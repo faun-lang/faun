@@ -14,6 +14,7 @@ name = "Faun"
 
 expect "hi ${name}!" == "hi Faun!"
 expect "${1 + 2} and ${[1, 2]}" == "3 and [1, 2]"
+
 inner : Str
 inner = "inner ${name}"
 

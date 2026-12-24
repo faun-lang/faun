@@ -26,7 +26,9 @@ Display : [Display].(
 )
 
 socket_path : (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missing])
-socket_path(directory, name) -> if name.first() == Ok(47) then Ok(name) else Ok(directory?.append(47).concat(name))
-expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8()) == Ok("/run/user/1000/wayland-0".to_utf8())
+socket_path(directory, name) ->
+  if name.first() == Ok(47) then Ok(name) else Ok(directory?.append(47).concat(name))
+expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8())
+  == Ok("/run/user/1000/wayland-0".to_utf8())
 expect socket_path(Error(Missing), "/tmp/w".to_utf8()) == Ok("/tmp/w".to_utf8())
 expect socket_path(Error(Missing), "wayland-0".to_utf8()) == Error(Missing)

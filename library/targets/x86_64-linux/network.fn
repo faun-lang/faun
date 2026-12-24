@@ -5,13 +5,83 @@
 # whose operations do and returns one whose operations return
 # `Error(WouldWait)` instead.
 
-import shared.types {Chunk, Address, Datagram, Change, Instant.*, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, LinesError, WatchError}
+import shared.types {
+  Chunk,
+  Address,
+  Datagram,
+  Change,
+  Instant.*,
+  CloseError,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
+  LinesError,
+  WatchError,
+}
 import shared.streams {filled, write_everything!, write_every_piece!}
-import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
+import shared.lines {
+  fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
+}
 import system {clock!}
-import calls {Handle, Queue, WatchedStopRequests, number, outcome, is_passing, Transport.*, open_socket!, connect!, connect_error, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!: another!, bind_error, sockaddr, address_in, close_error, accept_blocking!, accept_nonblocking!, is_waiting, accepts_again, accept_error, send_error, longest_read, receive_error, send_datagram_error, open_watcher!, register!, watch_stops!, changes!}
+import calls {
+  Handle,
+  Queue,
+  WatchedStopRequests,
+  number,
+  outcome,
+  is_passing,
+  Transport.*,
+  open_socket!,
+  connect!,
+  connect_error,
+  reuse!,
+  send_at_once!,
+  never_wait!,
+  wait_again!,
+  duplicate!: another!,
+  bind_error,
+  sockaddr,
+  address_in,
+  close_error,
+  accept_blocking!,
+  accept_nonblocking!,
+  is_waiting,
+  accepts_again,
+  accept_error,
+  send_error,
+  longest_read,
+  receive_error,
+  send_datagram_error,
+  open_watcher!,
+  register!,
+  watch_stops!,
+  changes!,
+}
 
-export {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher.*, StopRequests.*, WatchedStopRequests, received, sent}
+export {
+  Listeners.*,
+  TcpListener,
+  WatchedTcpListener,
+  Connections.*,
+  TcpStream,
+  NonblockingTcpStream,
+  ConnectingTcpStream,
+  WatchedConnectingTcpStream,
+  WatchedTcpStream,
+  Datagrams.*,
+  UdpSocket,
+  WatchedUdpSocket,
+  Watchers.*,
+  Watcher.*,
+  StopRequests.*,
+  WatchedStopRequests,
+  received,
+  sent,
+}
 
 # The capability to listen for TCP connections.
 Listeners : [Listeners].(
@@ -76,7 +146,8 @@ registering!(socket, queue, key) -> register!(queue, socket, key) is (
 TcpListener : [TcpListener(Handle)].(
   # Waits for a connection and returns it.
   accept! : TcpListener => Result(TcpStream, AcceptError)
-  accept!(TcpListener(socket)) -> accepted!(socket, accept_blocking!).map(TcpStream).map_error(accept_error)
+  accept!(TcpListener(socket)) ->
+    accepted!(socket, accept_blocking!).map(TcpStream).map_error(accept_error)
 
   # Returns the address the listener is at.
   address! : TcpListener => Result(Address, [Other(Nat)])
@@ -89,7 +160,8 @@ TcpListener : [TcpListener(Handle)].(
   # Has the watcher report under the key when a connection comes, and returns
   # the listener that never waits. Closes the listener on failure.
   watch_with! : (TcpListener, Watcher, U64) => Result(WatchedTcpListener, WatchError)
-  watch_with!(TcpListener(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedTcpListener)
+  watch_with!(TcpListener(socket), watcher, key) ->
+    watching!(socket, watcher, key).map(WatchedTcpListener)
 
   # Closes the listener so it accepts no more connections.
   close! : TcpListener => Result({}, CloseError)
@@ -100,10 +172,12 @@ TcpListener : [TcpListener(Handle)].(
 WatchedTcpListener : [WatchedTcpListener(Handle)].(
   # Returns the next connection as a stream that never waits, or
   # `Error(WouldWait)` where none has come.
-  accept! : WatchedTcpListener => Result(NonblockingTcpStream, [WouldWait, TooManyOpen, Other(Nat)])
+  accept! : WatchedTcpListener =>
+    Result(NonblockingTcpStream, [WouldWait, TooManyOpen, Other(Nat)])
   accept!(WatchedTcpListener(socket)) -> accepted!(socket, accept_nonblocking!) is (
     Ok(stream) then Ok(NonblockingTcpStream(stream))
-    Error(code) if is_waiting(code) then Error(WouldWait) else Error(accept_error(code))?
+    Error(code) if is_waiting(code) then Error(WouldWait)
+      else Error(accept_error(code))?
   )
 
   # Returns the address the listener is at.
@@ -185,7 +259,8 @@ reached!(socket, deadline) -> (
 connection! : (Handle, Nat) => Result(Result({}, ConnectError), [Unknown])
 connection!(socket, wait) -> outcome(socket.wait_ready!(writable, wait)) is (
   Ok(0) then Error(Unknown)
-  Error(code) if is_passing(code) then Error(Unknown) else Ok(Error(connect_error(code)))
+  Error(code) if is_passing(code) then Error(Unknown)
+    else Ok(Error(connect_error(code)))
   Ok(_) then outcome(socket.connection_error!()) is (
     Ok(0) then Ok(Ok({}))
     Ok(code) | Error(code) then Ok(Error(connect_error(code)))
@@ -205,7 +280,9 @@ milliseconds(duration) -> (nanoseconds(duration) + 999999) / 1000000
 
 # No more than a day, since not every system waits longer.
 nanoseconds : Duration -> Nat
-nanoseconds(duration) -> if duration <= Duration.zero then 0 else duration.to_nanoseconds().abs().min(longest_wait)
+nanoseconds(duration) ->
+  if duration <= Duration.zero then 0
+  else duration.to_nanoseconds().abs().min(longest_wait)
 
 longest_wait : Nat
 longest_wait = 86400000000000
@@ -226,7 +303,8 @@ TcpStream : [TcpStream(Handle)].(
 
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (TcpStream, List(U8)) => Result(Nat, SendError)
-  write_some!(TcpStream(socket), bytes) -> outcome(socket.write!(bytes)).map_error(send_error)
+  write_some!(TcpStream(socket), bytes) ->
+    outcome(socket.write!(bytes)).map_error(send_error)
 
   # Writes all the bytes.
   write! : (TcpStream, List(U8)) => Result({}, SendError)
@@ -235,7 +313,8 @@ TcpStream : [TcpStream(Handle)].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (TcpStream, List(List(U8))) => Result(Nat, SendError)
-  write_some_pieces!(TcpStream(socket), pieces) -> outcome(socket.write_pieces!(pieces)).map_error(send_error)
+  write_some_pieces!(TcpStream(socket), pieces) ->
+    outcome(socket.write_pieces!(pieces)).map_error(send_error)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (TcpStream, List(List(U8))) => Result({}, SendError)
@@ -246,13 +325,16 @@ TcpStream : [TcpStream(Handle)].(
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
-  fold_lines! : (TcpStream, s, (s, Str) -> s) => Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
-  fold_lines!(stream, state, step) -> without_writing(fold_every_line!(stream, state, step))
+  fold_lines! :
+    (TcpStream, s, (s, Str) -> s) => Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
+  fold_lines!(stream, state, step) ->
+    without_writing(fold_every_line!(stream, state, step))
 
   # Calls an effectful function on each line in order, without its line
   # ending. Stops at the first read error or invalid UTF-8 line. Earlier
   # effects remain visible.
-  each_line! : (TcpStream, Str => {}) => Result({}, [Reset, TimedOut, Other(Nat), NotUtf8])
+  each_line! :
+    (TcpStream, Str => {}) => Result({}, [Reset, TimedOut, Other(Nat), NotUtf8])
   each_line!(stream, step!) -> without_writing(run_every_line!(stream, step!))
 
   # Transforms each line without its ending and writes the result followed
@@ -260,14 +342,15 @@ TcpStream : [TcpStream(Handle)].(
   #
   # Returns `Error(NotUtf8)` for invalid text, `Error(Reading(error))` for a
   # read failure or `Error(Writing(error))` for a write failure.
-  map_lines! : (TcpStream, w, Str -> Str) => Result({}, LinesError(ReceiveError, f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
+  map_lines! : (TcpStream, w, Str -> Str) => Result({}, LinesError(ReceiveError, f))
+    where w.write! : (w, List(U8)) => Result({}, f)
   map_lines!(stream, output, step) -> map_every_line!(stream, output, step)
 
   # Writes zero or more lines for each input line, in order, with a newline
   # after each output line. Handles buffering and errors as `map_lines!` does.
-  flat_map_lines! : (TcpStream, w, Str -> List(Str)) => Result({}, LinesError(ReceiveError, f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines! :
+    (TcpStream, w, Str -> List(Str)) => Result({}, LinesError(ReceiveError, f))
+      where w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(stream, output, step) -> flat_map_every_line!(stream, output, step)
 
   # Ends what the peer reads, so nothing more can be written. What the peer
@@ -287,7 +370,8 @@ TcpStream : [TcpStream(Handle)].(
   # Has the watcher report the stream's changes under the key, and returns the
   # stream that never waits. Closes the stream on failure.
   watch_with! : (TcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
-  watch_with!(TcpStream(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedTcpStream)
+  watch_with!(TcpStream(socket), watcher, key) ->
+    watching!(socket, watcher, key).map(WatchedTcpStream)
 
   # Closes the connection. If the peer sent what was not read, the system
   # resets it, and the peer may lose the end of what was written. To be sure of
@@ -301,7 +385,8 @@ finishing!(socket) -> outcome(socket.shut!(1)).map(|_| {}).map_error(send_error)
 
 # A read of lines that writes nothing fails only where reading does, or where
 # a line is not UTF-8.
-without_writing : Result(s, LinesError(ReceiveError, [])) -> Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
+without_writing : Result(s, LinesError(ReceiveError, [])) ->
+  Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
 without_writing(Ok(state)) -> Ok(state)
 without_writing(Error(NotUtf8)) -> Error(NotUtf8)
 without_writing(Error(Reading(error))) -> Error(error)?
@@ -315,8 +400,10 @@ NonblockingTcpStream : [NonblockingTcpStream(Handle)].(
 
   # Has the watcher report the stream's changes under the key. Closes the
   # stream on failure.
-  watch_with! : (NonblockingTcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
-  watch_with!(NonblockingTcpStream(socket), Watcher(queue), key) -> registering!(socket, queue, key).map(WatchedTcpStream)
+  watch_with! :
+    (NonblockingTcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
+  watch_with!(NonblockingTcpStream(socket), Watcher(queue), key) ->
+    registering!(socket, queue, key).map(WatchedTcpStream)
 
   # Closes the stream.
   close! : NonblockingTcpStream => Result({}, CloseError)
@@ -332,8 +419,10 @@ ConnectingTcpStream : [ConnectingTcpStream(Handle)].(
   # Has the watcher report under the key that the stream is writable once it
   # has connected or failed to, and then its changes. Closes the stream on
   # failure.
-  watch_with! : (ConnectingTcpStream, Watcher, U64) => Result(WatchedConnectingTcpStream, WatchError)
-  watch_with!(ConnectingTcpStream(socket), Watcher(queue), key) -> registering!(socket, queue, key).map(WatchedConnectingTcpStream)
+  watch_with! : (ConnectingTcpStream, Watcher, U64) =>
+    Result(WatchedConnectingTcpStream, WatchError)
+  watch_with!(ConnectingTcpStream(socket), Watcher(queue), key) ->
+    registering!(socket, queue, key).map(WatchedConnectingTcpStream)
 
   # Closes the stream and gives up connecting.
   close! : ConnectingTcpStream => Result({}, CloseError)
@@ -344,7 +433,9 @@ ConnectingTcpStream : [ConnectingTcpStream(Handle)].(
 WatchedConnectingTcpStream : [WatchedConnectingTcpStream(Handle)].(
   # Returns the connected stream, still watched under the same key, or why it
   # did not connect, which closes it. `WouldWait` has what to finish later.
-  finish! : WatchedConnectingTcpStream => [Ready(WatchedTcpStream), WouldWait(WatchedConnectingTcpStream), Failed(ConnectError)]
+  finish! : WatchedConnectingTcpStream => [
+    Ready(WatchedTcpStream), WouldWait(WatchedConnectingTcpStream), Failed(ConnectError)
+  ]
   finish!(WatchedConnectingTcpStream(socket)) -> connection!(socket, 0) is (
     Ok(Ok(_)) then Ready(WatchedTcpStream(socket))
     Ok(Error(error)) then (
@@ -368,7 +459,8 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # Returns up to the requested number of bytes, `Ok(End)` when the peer
   # finishes sending, or `Error(WouldWait)` where none have come. A request
   # for zero returns `Ok(Data([]))`.
-  read_some! : (WatchedTcpStream, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
+  read_some! :
+    (WatchedTcpStream, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(stream, count) -> (
     (bytes, read) = stream.read_onto!([], count)
@@ -378,7 +470,8 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # Reads up to the requested number of bytes onto the end of the list, and
   # returns it and how many there were. None is the end of what the peer sends,
   # where more than zero were requested.
-  read_onto! : (WatchedTcpStream, List(U8), Nat) => (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Other(Nat)]))
+  read_onto! : (WatchedTcpStream, List(U8), Nat) =>
+    (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
   read_onto!(WatchedTcpStream(socket), bytes, count) -> (
     (read, result) = socket.read!(bytes, count.min(longest_read))
@@ -387,14 +480,17 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
 
   # Writes a prefix of the bytes and returns the number written, or
   # `Error(WouldWait)` where there is no room.
-  write_some! : (WatchedTcpStream, List(U8)) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some! : (WatchedTcpStream, List(U8)) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
   write_some!(WatchedTcpStream(socket), bytes) -> sent(outcome(socket.write!(bytes)))
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written, or `Error(WouldWait)` where there is no room. The write may
   # end partway through a piece.
-  write_some_pieces! : (WatchedTcpStream, List(List(U8))) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
-  write_some_pieces!(WatchedTcpStream(socket), pieces) -> sent(outcome(socket.write_pieces!(pieces)))
+  write_some_pieces! : (WatchedTcpStream, List(List(U8))) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some_pieces!(WatchedTcpStream(socket), pieces) ->
+    sent(outcome(socket.write_pieces!(pieces)))
 
   # Ends what the peer reads, so nothing more can be written. What the peer
   # sends can still be read.
@@ -404,7 +500,8 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # Returns another stream of the same connection, so that one can send while
   # the other receives. The connection closes once both are closed.
   duplicate! : WatchedTcpStream => Result(NonblockingTcpStream, [Other(Nat)])
-  duplicate!(WatchedTcpStream(socket)) -> another!(socket).map(NonblockingTcpStream).map_error(Other)
+  duplicate!(WatchedTcpStream(socket)) ->
+    another!(socket).map(NonblockingTcpStream).map_error(Other)
 
   # Returns the address of the peer. Fails once the peer has reset the
   # connection.
@@ -422,11 +519,14 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
 
 received : Result(a, Nat) -> Result(a, [WouldWait, Reset, TimedOut, Other(Nat)])
 received(Ok(value)) -> Ok(value)
-received(Error(code)) -> if is_waiting(code) then Error(WouldWait) else Error(receive_error(code))?
+received(Error(code)) ->
+  if is_waiting(code) then Error(WouldWait) else Error(receive_error(code))?
 
-sent : Result(Nat, Nat) -> Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+sent : Result(Nat, Nat) ->
+  Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
 sent(Ok(count)) -> Ok(count)
-sent(Error(code)) -> if is_waiting(code) then Error(WouldWait) else Error(send_error(code))?
+sent(Error(code)) ->
+  if is_waiting(code) then Error(WouldWait) else Error(send_error(code))?
 
 # The capability to send and receive UDP datagrams.
 Datagrams : [Datagrams].(
@@ -435,7 +535,8 @@ Datagrams : [Datagrams].(
   open! : (Datagrams, Address) => Result(UdpSocket, BindError)
   open!(_, address) -> open_socket!(Transport.Datagrams, address) is (
     Error(code) then Error(bind_error(code))
-    Ok(socket) then opening!(socket, outcome(socket.bind!(sockaddr(address)))).map(UdpSocket)
+    Ok(socket) then
+      opening!(socket, outcome(socket.bind!(sockaddr(address)))).map(UdpSocket)
   )
 )
 
@@ -449,7 +550,10 @@ UdpSocket : [UdpSocket(Handle)].(
 
   # Sends the bytes to the address as one datagram.
   send! : (UdpSocket, Address, List(U8)) => Result({}, SendDatagramError)
-  send!(UdpSocket(socket), address, bytes) -> outcome(socket.send_to!(bytes, sockaddr(address))).map(|_| {}).map_error(send_datagram_error)
+  send!(UdpSocket(socket), address, bytes) ->
+    outcome(socket.send_to!(bytes, sockaddr(address)))
+      .map(|_| {})
+      .map_error(send_datagram_error)
 
   # Returns the address the socket is at.
   address! : UdpSocket => Result(Address, [Other(Nat)])
@@ -462,7 +566,8 @@ UdpSocket : [UdpSocket(Handle)].(
   # Has the watcher report the socket's changes under the key, and returns the
   # socket that never waits. Closes the socket on failure.
   watch_with! : (UdpSocket, Watcher, U64) => Result(WatchedUdpSocket, WatchError)
-  watch_with!(UdpSocket(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedUdpSocket)
+  watch_with!(UdpSocket(socket), watcher, key) ->
+    watching!(socket, watcher, key).map(WatchedUdpSocket)
 
   # Closes the socket.
   close! : UdpSocket => Result({}, CloseError)
@@ -473,7 +578,8 @@ UdpSocket : [UdpSocket(Handle)].(
 WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
   # Returns the next datagram whole, or `Error(WouldWait)` where none has come.
   # One longer than `longest` bytes is lost, as `Error(TooLong)`.
-  receive! : (WatchedUdpSocket, Nat) => Result(Datagram, [WouldWait, TooLong, Other(Nat)])
+  receive! :
+    (WatchedUdpSocket, Nat) => Result(Datagram, [WouldWait, TooLong, Other(Nat)])
   receive!(WatchedUdpSocket(socket), longest) -> datagram!(socket, longest) is (
     Ok(datagram) then Ok(datagram)
     Error(TooLong) then Error(TooLong)
@@ -482,11 +588,14 @@ WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
 
   # Sends the bytes to the address as one datagram, or returns
   # `Error(WouldWait)` where there is no room.
-  send! : (WatchedUdpSocket, Address, List(U8)) => Result({}, [WouldWait, TooLong, Unreachable, Denied, Other(Nat)])
-  send!(WatchedUdpSocket(socket), address, bytes) -> outcome(socket.send_to!(bytes, sockaddr(address))) is (
-    Ok(_) then Ok({})
-    Error(code) if is_waiting(code) then Error(WouldWait) else Error(send_datagram_error(code))?
-  )
+  send! : (WatchedUdpSocket, Address, List(U8)) =>
+    Result({}, [WouldWait, TooLong, Unreachable, Denied, Other(Nat)])
+  send!(WatchedUdpSocket(socket), address, bytes) ->
+    outcome(socket.send_to!(bytes, sockaddr(address))) is (
+      Ok(_) then Ok({})
+      Error(code) if is_waiting(code) then Error(WouldWait)
+        else Error(send_datagram_error(code))?
+    )
 
   # Returns the address the socket is at.
   address! : WatchedUdpSocket => Result(Address, [Other(Nat)])
@@ -508,8 +617,10 @@ datagram!(socket, longest) -> (
   room = longest.min(65535)
   (received, result) = socket.receive_from!([], room + 29)
   outcome(result) is (
-    Ok(filled) if filled > room + 28 then Error(TooLong) else Ok({from: address_in(received), bytes: received.drop(28)})
-    Error(code) if is_passing(code) & !is_waiting(code) then datagram!(socket, longest) else Error(Other(code))
+    Ok(filled) if filled > room + 28 then Error(TooLong)
+      else Ok({from: address_in(received), bytes: received.drop(28)})
+    Error(code) if is_passing(code) & !is_waiting(code) then datagram!(socket, longest)
+      else Error(Other(code))
   )
 )
 
@@ -536,7 +647,8 @@ Watcher : [Watcher(Queue)].(
   # Waits for changes until the deadline at the latest and returns them. A
   # deadline that has passed returns what has changed already.
   wait_until! : (Watcher, Instant) => List(Change)
-  wait_until!(Watcher(queue), deadline) -> changes!(queue, nanoseconds(deadline.since(now!({}))))
+  wait_until!(Watcher(queue), deadline) ->
+    changes!(queue, nanoseconds(deadline.since(now!({}))))
 
   # Closes the watcher and leaves what it watched open.
   close! : Watcher => Result({}, CloseError)

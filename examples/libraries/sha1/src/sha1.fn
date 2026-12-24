@@ -17,7 +17,11 @@ expect Str.hex(sha1([])) == "da39a3ee5e6b4b0d3255bfef95601890afd80709"
 Sha1 : {state: State, pending: List(U8), size: Nat}.(
   # The SHA-1 of no bytes yet.
   empty : Sha1
-  empty = Sha1({state: (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0), pending: [], size: 0})
+  empty = Sha1({
+    state: (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0),
+    pending: [],
+    size: 0,
+  })
   expect Sha1.empty.digest() == sha1([])
 
   # Returns the SHA-1 with the bytes added after those it was already passed.
@@ -26,7 +30,8 @@ Sha1 : {state: State, pending: List(U8), size: Nat}.(
     (next, rest) = blocks(state, pending.concat(bytes))
     Sha1({state: next, pending: rest, size: size + bytes.size()})
   )
-  expect Sha1.empty.update("a".to_utf8()).update("bc".to_utf8()).digest() == sha1("abc".to_utf8())
+  expect Sha1.empty.update("a".to_utf8()).update("bc".to_utf8()).digest()
+    == sha1("abc".to_utf8())
 
   # Returns the 20-byte digest of the bytes so far. More may be added after.
   digest : Sha1 -> List(U8)
@@ -36,7 +41,8 @@ Sha1 : {state: State, pending: List(U8), size: Nat}.(
   )
   expect (
     prefix = Sha1.empty.update("ab".to_utf8())
-    prefix.digest() == sha1("ab".to_utf8()) & prefix.update("c".to_utf8()).digest() == sha1("abc".to_utf8())
+    prefix.digest() == sha1("ab".to_utf8())
+      & prefix.update("c".to_utf8()).digest() == sha1("abc".to_utf8())
   )
 )
 
@@ -45,7 +51,8 @@ State = (U32, U32, U32, U32, U32)
 
 # The state after every complete block, and the bytes that remain.
 blocks : (State, List(U8)) -> (State, List(U8))
-blocks(state, bytes) if bytes.size() >= 64 then blocks(compress(state, bytes.keep(64)), bytes.drop(64))
+blocks(state, bytes)
+  if bytes.size() >= 64 then blocks(compress(state, bytes.keep(64)), bytes.drop(64))
 blocks(state, rest) -> (state, rest)
 
 # The last bytes with a one bit after them, then zeros, then the message's size
@@ -63,12 +70,15 @@ expect padded("abc".to_utf8(), 3).drop(60) == [0, 0, 0, 24]
 
 compress : (State, List(U8)) -> State
 compress(start is (a, b, c, d, e), block) -> (
-  (a2, b2, c2, d2, e2) = schedule(block_words(block)).with_index().fold(start, |state, (at, word)| round(state, at, word))
+  (a2, b2, c2, d2, e2) = schedule(block_words(block))
+    .with_index()
+    .fold(start, |state, (at, word)| round(state, at, word))
   (a + a2, b + b2, c + c2, d + d2, e + e2)
 )
 
 round : (State, Nat, U32) -> State
-round((a, b, c, d, e), at, word) -> (a.rotate_left(5) + mixed(at, b, c, d) + e + word, a, b.rotate_left(30), c, d)
+round((a, b, c, d, e), at, word) ->
+  (a.rotate_left(5) + mixed(at, b, c, d) + e + word, a, b.rotate_left(30), c, d)
 
 # Each twenty rounds have a function of three words and a constant to add.
 mixed : (Nat, U32, U32, U32) -> U32
@@ -82,7 +92,9 @@ mixed(at, b, c, d)
 schedule : List(U32) -> List(U32)
 schedule(words)
   if words.size() >= 80 then words
-  else schedule(words.append((back(words, 3) ^ back(words, 8) ^ back(words, 14) ^ back(words, 16)).rotate_left(1)))
+  else schedule(words.append(
+    (back(words, 3) ^ back(words, 8) ^ back(words, 14) ^ back(words, 16)).rotate_left(1)
+  ))
 
 back : (List(U32), Nat) -> U32
 back(words, count) -> words.get(words.size() - count).ok_or(0)
@@ -98,11 +110,18 @@ word_bytes(word) -> (
 )
 
 # FIPS 180-4's examples.
-expect Str.hex(sha1("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_utf8())) == "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
-expect Str.hex(sha1("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu".to_utf8())) == "a49b2446a02c645bf419f995b67091253a04a259"
+expect Str.hex(sha1(
+  "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_utf8()
+)) == "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+expect Str.hex(sha1(
+  "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu".to_utf8(),
+)) == "a49b2446a02c645bf419f995b67091253a04a259"
 
 # Pieces may end anywhere in a block.
 expect (
   message = List.range(300).map(U8.wrap)
-  [0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 299, 300].all(|at| Sha1.empty.update(message.keep(at)).update(message.drop(at)).digest() == sha1(message))
+  [0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 299, 300].all(|at|
+    Sha1.empty.update(message.keep(at)).update(message.drop(at)).digest()
+      == sha1(message)
+  )
 )

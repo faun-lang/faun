@@ -27,4 +27,30 @@ import set {Set}
 import sorted_map {SortedMap}
 import sorted_set {SortedSet}
 
-export {Bool.*, Order.*, Nat, Int, U8, U16, U32, U64, Duration, Timestamp, List, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet}
+export {
+  Bool.*,
+  Order.*,
+  Nat,
+  Int,
+  U8,
+  U16,
+  U32,
+  U64,
+  Duration,
+  Timestamp,
+  List,
+  Result.*,
+  Str,
+  F32,
+  F64,
+  Hasher,
+  Equatable,
+  Ordered,
+  Printable,
+  Hashable,
+  Map,
+  Mixer,
+  Set,
+  SortedMap,
+  SortedSet,
+}

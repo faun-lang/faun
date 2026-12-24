@@ -6,7 +6,21 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, rename!, remove!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, environment_count!, environment_byte!}
+export {
+  Handle.*,
+  Stream.*,
+  open!,
+  rename!,
+  remove!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  argument_count!,
+  argument_byte!,
+  environment_count!,
+  environment_byte!,
+}
 
 # Something open, by WASI's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -48,4 +62,3 @@ argument_byte! : (Nat, Nat) => U8
 # The same of the environment's entries, each `NAME=value`.
 environment_count! : {} => Nat
 environment_byte! : (Nat, Nat) => U8
-

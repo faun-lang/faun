@@ -49,8 +49,12 @@ CloseCode : Nat.(
   expect CloseCode.from_nat(4001).map(.to_nat()) == Ok(4001)
   expect CloseCode.from_nat(1006) == Error(Reserved)
 
-  expect [999, 1004, 1005, 1015, 2999, 5000].all(|number| CloseCode.from_nat(number) == Error(Reserved))
-  expect [1000, 1003, 1007, 1014, 3000, 4999].all(|number| CloseCode.from_nat(number).is_ok())
+  expect [999, 1004, 1005, 1015, 2999, 5000].all(|number|
+    CloseCode.from_nat(number) == Error(Reserved)
+  )
+  expect [1000, 1003, 1007, 1014, 3000, 4999].all(|number|
+    CloseCode.from_nat(number).is_ok()
+  )
 
   # Returns the code's number, which is 1005 for `unstated`.
   to_nat : CloseCode -> Nat

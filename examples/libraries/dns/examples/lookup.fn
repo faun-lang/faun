@@ -47,8 +47,11 @@ Failure = [NoSuchName, Truncated, NoResponse, NoSocket, NoEntropy]
 found! : (Host, Name, List(Address)) => Result(List(Record), Failure)
 found!(host, name, servers) -> (
   host.entropy.bytes!(2) is Ok([high, low]) else return Error(NoEntropy)
-  Lookup.start(name, Ipv4, servers.concat(servers), U16.of_be_bytes(high, low)) is Ok(lookup) else return Error(NoResponse)
-  Poller.open!(host.watchers, host.monotonic_clock) is Ok(poller) else return Error(NoSocket)
+  Lookup.start(
+    name, Ipv4, servers.concat(servers), U16.of_be_bytes(high, low)
+  ) is Ok(lookup) else return Error(NoResponse)
+  Poller.open!(host.watchers, host.monotonic_clock) is Ok(poller)
+    else return Error(NoSocket)
   host.datagrams.open!({ip: V4(0), port: 0}) is Ok(socket) else return (
     _ = poller.close!()
     Error(NoSocket)
@@ -73,13 +76,17 @@ ask!(host, poller, socket, lookup) -> (
   )
 )
 
-waited! : (Host, Poller({}), WatchedUdpSocket, Lookup, Instant) => Result(List(Record), Failure)
+waited! :
+  (Host, Poller({}), WatchedUdpSocket, Lookup, Instant) => Result(List(Record), Failure)
 waited!(host, poller, socket, lookup, deadline) -> (
   left = deadline.since(host.monotonic_clock.now!())
   poller.add!(ReceiveDatagram(socket, longest_response, left, {})).wait!() is (
-    Fired(next, DatagramReceived(again, Ok({from, bytes}), _)) then step!(host, next, again, lookup.receive(from, bytes), deadline)
-    Fired(next, DatagramReceived(again, Error(TooLong), _)) then step!(host, next, again, Waiting(lookup), deadline)
-    Fired(next, DatagramReceived(again, Error(_), _)) then step!(host, next, again, lookup.give_up(), deadline)
+    Fired(next, DatagramReceived(again, Ok({from, bytes}), _)) then
+      step!(host, next, again, lookup.receive(from, bytes), deadline)
+    Fired(next, DatagramReceived(again, Error(TooLong), _)) then
+      step!(host, next, again, Waiting(lookup), deadline)
+    Fired(next, DatagramReceived(again, Error(_), _)) then
+      step!(host, next, again, lookup.give_up(), deadline)
     Fired(next, other) then (
       other.close!()
       _ = next.close!()
@@ -92,8 +99,10 @@ waited!(host, poller, socket, lookup, deadline) -> (
   )
 )
 
-step! : (Host, Poller({}), WatchedUdpSocket, Step, Instant) => Result(List(Record), Failure)
-step!(host, poller, socket, Waiting(lookup), deadline) -> waited!(host, poller, socket, lookup, deadline)
+step! :
+  (Host, Poller({}), WatchedUdpSocket, Step, Instant) => Result(List(Record), Failure)
+step!(host, poller, socket, Waiting(lookup), deadline) ->
+  waited!(host, poller, socket, lookup, deadline)
 step!(host, poller, socket, Asked(lookup), _) -> ask!(host, poller, socket, lookup)
 step!(_, poller, socket, Done(result), _) -> (
   _ = socket.close!()

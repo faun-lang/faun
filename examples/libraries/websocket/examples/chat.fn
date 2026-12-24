@@ -32,12 +32,18 @@ chat(guests, Joined(client, _)) -> (
   name = "guest ${guests.size() + 1}"
   (guests.insert(client, name), to_others(guests, client, "${name} is here"))
 )
-chat(guests, Left(client)) -> (guests.remove(client), to_others(guests, client, "${name_of(guests, client)} left"))
-chat(guests, Received(client, Text(text))) -> (guests, to_others(guests, client, "${name_of(guests, client)}: ${text}"))
-chat(guests, Received(client, Binary(_))) -> (guests, [Disconnect(client, CloseCode.unsupported, "only text")])
-expect chat(two_guests, Received(ann, Text("hi"))) == (two_guests, [Send(bob, Text("guest 1: hi"))])
-expect chat(two_guests, Left(ann)) == (Map.of_list([(bob, "guest 2")]), [Send(bob, Text("guest 1 left"))])
-expect chat(two_guests, Received(ann, Binary([1]))) == (two_guests, [Disconnect(ann, CloseCode.unsupported, "only text")])
+chat(guests, Left(client)) ->
+  (guests.remove(client), to_others(guests, client, "${name_of(guests, client)} left"))
+chat(guests, Received(client, Text(text))) ->
+  (guests, to_others(guests, client, "${name_of(guests, client)}: ${text}"))
+chat(guests, Received(client, Binary(_))) ->
+  (guests, [Disconnect(client, CloseCode.unsupported, "only text")])
+expect chat(two_guests, Received(ann, Text("hi")))
+  == (two_guests, [Send(bob, Text("guest 1: hi"))])
+expect chat(two_guests, Left(ann))
+  == (Map.of_list([(bob, "guest 2")]), [Send(bob, Text("guest 1 left"))])
+expect chat(two_guests, Received(ann, Binary([1])))
+  == (two_guests, [Disconnect(ann, CloseCode.unsupported, "only text")])
 
 ann : Client
 ann = Client.new(0, 0)
@@ -52,4 +58,5 @@ name_of : (Guests, Client) -> Str
 name_of(guests, client) -> guests.get(client).ok_or("someone")
 
 to_others : (Guests, Client, Str) -> List(Action)
-to_others(guests, client, text) -> guests.keys().drop_if(|other| other == client).map(|other| Send(other, Text(text)))
+to_others(guests, client, text) ->
+  guests.keys().drop_if(|other| other == client).map(|other| Send(other, Text(text)))

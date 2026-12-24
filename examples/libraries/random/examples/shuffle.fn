@@ -7,11 +7,7 @@
 #
 # argv[0] is the element count, argv[1] the seed.
 
-package {
-  uses: {
-    random: "../src/random"
-  }
-}
+package {uses: {random: "../src/random"}}
 
 import random {Pcg32}
 

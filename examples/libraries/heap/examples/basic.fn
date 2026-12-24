@@ -1,11 +1,7 @@
 # The heap observed from outside: jobs taken cheapest first, however they
 # were queued, and a pop leaving the rest to queue onto again.
 
-package {
-  uses: {
-    heap: "../src/heap"
-  }
-}
+package {uses: {heap: "../src/heap"}}
 
 import heap {Heap}
 

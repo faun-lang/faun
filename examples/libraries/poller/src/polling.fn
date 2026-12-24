@@ -8,7 +8,33 @@
 
 import faun.host {Change, ConnectError}
 
-export {Notice.*, Started.*, Polling, Cause, Step.*, polling, enrolled, wait_on, wait_again, with_deadline, finished, read_dry, paused, notified, wait_for_time, wait_for_stop, wait_for_window, cancelled, is_waiting_for_stops, stops_key, reported, next_step, forever, readable, writable}
+export {
+  Notice.*,
+  Started.*,
+  Polling,
+  Cause,
+  Step.*,
+  polling,
+  enrolled,
+  wait_on,
+  wait_again,
+  with_deadline,
+  finished,
+  read_dry,
+  paused,
+  notified,
+  wait_for_time,
+  wait_for_stop,
+  wait_for_window,
+  cancelled,
+  is_waiting_for_stops,
+  stops_key,
+  reported,
+  next_step,
+  forever,
+  readable,
+  writable,
+}
 
 # An operation on a socket: the way it needs the socket to be ready, the number
 # it was started as, and when it gives up, in nanoseconds after the poller
@@ -118,8 +144,12 @@ readiness(Vacant) -> 0
 # Replaces a socket's slot, making room for it where it is the first of its
 # number.
 placed : (Polling(c), Nat, Slot) -> Polling(c)
-placed(state, id, entry) if id < state.slots.size() then {slots: state.slots.set(id, entry), *state}
-placed(state, id, entry) -> {slots: state.slots.concat(List.repeat(Vacant, id - state.slots.size())).append(entry), *state}
+placed(state, id, entry)
+  if id < state.slots.size() then {slots: state.slots.set(id, entry), *state}
+placed(state, id, entry) -> {
+  slots: state.slots.concat(List.repeat(Vacant, id - state.slots.size())).append(entry),
+  *state,
+}
 
 # A socket just registered is taken as ready until trying says otherwise.
 enrolled : (Polling(c), Nat) -> Polling(c)
@@ -130,7 +160,10 @@ wait_on : (Polling(c), Nat, Nat, U64) -> (Polling(c), Started)
 wait_on(state, id, needed, deadline) -> (
   serial = state.counter
   started = {counter: serial + 1, busy: state.busy + 1, *state}
-  (waiting(started, id, readiness(slot(state, id)), {needed, serial, deadline}), OnSocket(id, serial))
+  (
+    waiting(started, id, readiness(slot(state, id)), {needed, serial, deadline}),
+    OnSocket(id, serial),
+  )
 )
 
 # Leaves an operation that was tried waiting. Its socket is no longer ready in
@@ -144,14 +177,17 @@ wait_again(state, id, spent) -> slot(state, id) is (
 # Gives an operation a new deadline.
 with_deadline : (Polling(c), Nat, U64) -> Polling(c)
 with_deadline(state, id, deadline) -> slot(state, id) is (
-  Busy(ways, {needed, serial, *}) then placed(state, id, Busy(ways, {needed, serial, deadline}))
+  Busy(ways, {needed, serial, *}) then
+    placed(state, id, Busy(ways, {needed, serial, deadline}))
   _ then state
 )
 
 waiting : (Polling(c), Nat, Nat, Waiting) -> Polling(c)
 waiting(state, id, ways, operation) -> (
   next = if (ways & operation.needed) != 0 then queued(state, Try(id)) else state
-  placed({soonest: next.soonest.min(operation.deadline), *next}, id, Busy(ways, operation))
+  placed(
+    {soonest: next.soonest.min(operation.deadline), *next}, id, Busy(ways, operation)
+  )
 )
 
 without : (Nat, Nat) -> Nat
@@ -160,24 +196,31 @@ expect without(3, 1) == 2
 expect without(2, 1) == 2
 
 queued : (Polling(c), Turn(c)) -> Polling(c)
-queued(state, turn) -> {queue: {coming: state.queue.coming.append(turn), *state.queue}, *state}
+queued(state, turn) ->
+  {queue: {coming: state.queue.coming.append(turn), *state.queue}, *state}
 
 # The socket without its operation.
 finished : (Polling(c), Nat) -> Polling(c)
-finished(state, id) -> placed({busy: state.busy - 1, *state}, id, Idle(readiness(slot(state, id))))
+finished(state, id) ->
+  placed({busy: state.busy - 1, *state}, id, Idle(readiness(slot(state, id))))
 
 # A socket is not readable once a read returned less than was asked for, unless
 # such a read says nothing.
 read_dry : (Polling(c), Nat) -> Polling(c)
 read_dry(state, id) -> (
   ways = readiness(slot(state, id))
-  if (ways & read_short) != 0 then state else placed(state, id, Idle(without(ways, readable)))
+  if (ways & read_short) != 0 then state
+  else placed(state, id, Idle(without(ways, readable)))
 )
 
 # A listener that failed to accept is not tried again until a time, since what
 # it failed for, such as too many open files, lasts and is not reported.
 paused : (Polling(c), Nat, U64) -> Polling(c)
-paused(state, id, until) -> placed({retries: state.retries.append((until, id)), *state}, id, Idle(without(readiness(slot(state, id)), readable)))
+paused(state, id, until) -> placed(
+  {retries: state.retries.append((until, id)), *state},
+  id,
+  Idle(without(readiness(slot(state, id)), readable)),
+)
 
 notified : (Polling(c), Notice(c)) -> Polling(c)
 notified(state, notice) -> queued(state, Tell(notice))
@@ -185,13 +228,23 @@ notified(state, notice) -> queued(state, Tell(notice))
 wait_for_time : (Polling(c), U64, c) -> (Polling(c), Started)
 wait_for_time(state, deadline, payload) -> (
   serial = state.counter
-  ({counter: serial + 1, timers: state.timers.insert((deadline, serial), payload), *state}, OnTimer(deadline, serial))
+  (
+    {
+      counter: serial + 1,
+      timers: state.timers.insert((deadline, serial), payload),
+      *state,
+    },
+    OnTimer(deadline, serial),
+  )
 )
 
 wait_for_stop : (Polling(c), c) -> (Polling(c), Started)
 wait_for_stop(state, payload) -> (
   serial = state.counter
-  ({counter: serial + 1, stops: state.stops.append((serial, payload)), *state}, OnStop(serial))
+  (
+    {counter: serial + 1, stops: state.stops.append((serial, payload)), *state},
+    OnStop(serial),
+  )
 )
 
 is_waiting_for_stops : Polling(c) -> Bool
@@ -199,24 +252,36 @@ is_waiting_for_stops(state) -> !state.stops.is_empty()
 
 # Waits for a window's changes under a key, until it is cancelled.
 wait_for_window : (Polling(c), Nat, c) -> (Polling(c), Started)
-wait_for_window(state, key, payload) -> ({windows: state.windows.append((key, payload)), *state}, OnWindow(key))
+wait_for_window(state, key, payload) ->
+  ({windows: state.windows.append((key, payload)), *state}, OnWindow(key))
 
 # Gives up what was started, where it is not over.
 cancelled : (Polling(c), Started) -> Polling(c)
 cancelled(state, Over) -> state
 cancelled(state, OnSocket(id, serial)) -> first(state, Cancel(id, serial))
 cancelled(state, OnTimer(deadline, serial)) -> state.timers.get((deadline, serial)) is (
-  Ok(payload) then first({timers: state.timers.remove((deadline, serial)), *state}, Tell(TimerDone(Error(Cancelled), payload)))
+  Ok(payload) then first(
+    {timers: state.timers.remove((deadline, serial)), *state},
+    Tell(TimerDone(Error(Cancelled), payload)),
+  )
   Error(_) then state
 )
-cancelled(state, OnStop(serial)) -> state.stops.find(|(started, _)| started == serial) is (
-  Ok((_, payload)) then first({stops: state.stops.drop_if(|(started, _)| started == serial), *state}, Tell(StopDone(Error(Cancelled), payload)))
-  Error(_) then state
-)
-cancelled(state, OnWindow(key)) -> state.windows.find(|(watched, _)| watched == key) is (
-  Ok((_, payload)) then first({windows: state.windows.drop_if(|(watched, _)| watched == key), *state}, Tell(WindowDone(Error(Cancelled), payload)))
-  Error(_) then state
-)
+cancelled(state, OnStop(serial)) ->
+  state.stops.find(|(started, _)| started == serial) is (
+    Ok((_, payload)) then first(
+      {stops: state.stops.drop_if(|(started, _)| started == serial), *state},
+      Tell(StopDone(Error(Cancelled), payload)),
+    )
+    Error(_) then state
+  )
+cancelled(state, OnWindow(key)) ->
+  state.windows.find(|(watched, _)| watched == key) is (
+    Ok((_, payload)) then first(
+      {windows: state.windows.drop_if(|(watched, _)| watched == key), *state},
+      Tell(WindowDone(Error(Cancelled), payload)),
+    )
+    Error(_) then state
+  )
 
 first : (Polling(c), Turn(c)) -> Polling(c)
 first(state, turn) -> {cancellations: state.cancellations.append(turn), *state}
@@ -228,10 +293,23 @@ reported : (Polling(c), List(Change), U64) -> Polling(c)
 reported(state, changes, now) -> (
   marked = changes.fold({now, *state}, changed)
   due = marked.retries.keep_while(|(until, _)| until <= now)
-  retried = due.fold({retries: marked.retries.drop(due.size()), *marked}, |known, (_, id)| marked_ready(known, id, readable))
-  timed = if retried.is_timing | !is_timer_due(retried) then retried else queued({is_timing: True, *retried}, Time)
+  retried = due.fold(
+    {retries: marked.retries.drop(due.size()), *marked},
+    |known, (_, id)| marked_ready(known, id, readable),
+  )
+  timed =
+    if retried.is_timing | !is_timer_due(retried) then retried
+    else queued({is_timing: True, *retried}, Time)
   swept = if timed.soonest <= now then swept(timed, now) else timed
-  {queue: {budget: (swept.queue.coming.size() + swept.queue.current.size() - swept.queue.at).max(least_budget), *swept.queue}, *swept}
+  {
+    queue: {
+      budget: (
+        swept.queue.coming.size() + swept.queue.current.size() - swept.queue.at
+      ).max(least_budget),
+      *swept.queue,
+    },
+    *swept,
+  }
 )
 
 # Enough that asking the system costs little beside what is done.
@@ -241,12 +319,20 @@ least_budget = 16
 changed : (Polling(c), Change) -> Polling(c)
 changed(state, change) -> (
   key = change.key.to_nat()
-  if key == stops_key then state.stops.fold({stops: [], *state}, |known, (_, payload)| notified(known, StopDone(Ok({}), payload)))
+  if key == stops_key then state.stops.fold({stops: [], *state}, |known, (_, payload)|
+    notified(known, StopDone(Ok({}), payload))
+  )
   if key > stops_key then state.windows.find(|(watched, _)| watched == key) is (
     Ok((_, payload)) then notified(state, WindowDone(Ok({}), payload))
     Error(_) then state
   )
-  else marked_ready(state, key, change.is_readable.select(readable, 0) + change.is_writable.select(writable, 0) + (change.is_ended | change.is_urgent).select(read_short, 0))
+  else marked_ready(
+    state,
+    key,
+    change.is_readable.select(readable, 0)
+      + change.is_writable.select(writable, 0)
+      + (change.is_ended | change.is_urgent).select(read_short, 0),
+  )
 )
 
 marked_ready : (Polling(c), Nat, Nat) -> Polling(c)
@@ -255,7 +341,9 @@ marked_ready(state, id, ways) -> slot(state, id) is (
   Idle(known) then placed(state, id, Idle(known | ways))
   Busy(known, operation) then (
     marked = placed(state, id, Busy(known | ways, operation))
-    if (ways & operation.needed) != 0 & (known & operation.needed) == 0 then queued(marked, Try(id)) else marked
+    if (ways & operation.needed) != 0 & (known & operation.needed) == 0 then
+      queued(marked, Try(id))
+    else marked
   )
 )
 
@@ -269,47 +357,73 @@ is_timer_due(state) -> state.timers.first() is (
 # deadline of the rest.
 swept : (Polling(c), U64) -> Polling(c)
 swept(state, now) -> (
-  (_, coming, soonest) = state.slots.fold((0, state.queue.coming, forever), |(id, found, least), entry| entry is (
-    Busy(_, {serial, deadline, *}) if deadline <= now then (id + 1, found.append(Expire(id, serial)), least)
-    Busy(_, {deadline, *}) then (id + 1, found, least.min(deadline))
-    _ then (id + 1, found, least)
-  ))
+  (_, coming, soonest) = state.slots.fold(
+    (0, state.queue.coming, forever),
+    |(id, found, least), entry| entry is (
+      Busy(_, {serial, deadline, *}) if deadline <= now then
+        (id + 1, found.append(Expire(id, serial)), least)
+      Busy(_, {deadline, *}) then (id + 1, found, least.min(deadline))
+      _ then (id + 1, found, least)
+    ),
+  )
   {queue: {coming, *state.queue}, soonest, *state}
 )
 
 next_step : Polling(c) -> Step(c)
-next_step(state is {cancellations: [turn, *rest], *}) -> taken({cancellations: rest, *state}, turn)
+next_step(state is {cancellations: [turn, *rest], *}) ->
+  taken({cancellations: rest, *state}, turn)
 next_step(state is {queue: {current, at, coming, budget}, *})
-  if budget > 0 & at < current.size() then taken({queue: {current, at: at + 1, coming, budget: budget - 1}, *state}, current.get(at).ok_or(Time))
-  if budget > 0 & !coming.is_empty() then next_step({queue: {current: coming, at: 0, coming: [], budget}, *state})
+  if budget > 0 & at < current.size() then taken(
+    {queue: {current, at: at + 1, coming, budget: budget - 1}, *state},
+    current.get(at).ok_or(Time),
+  )
+  if budget > 0 & !coming.is_empty() then
+    next_step({queue: {current: coming, at: 0, coming: [], budget}, *state})
   if at < current.size() | !coming.is_empty() then Wait(state, U64.zero)
-  if state.busy == 0 & state.timers.is_empty() & state.stops.is_empty() & state.windows.is_empty() then Finish(state)
-  else Wait(state, first_timer(state).min(state.soonest).min(state.retries.first().map(|(until, _)| until).ok_or(forever)))
+  if state.busy == 0
+    & state.timers.is_empty()
+    & state.stops.is_empty()
+    & state.windows.is_empty() then Finish(state)
+  else Wait(
+    state,
+    first_timer(state)
+      .min(state.soonest)
+      .min(state.retries.first().map(|(until, _)| until).ok_or(forever)),
+  )
 
 first_timer : Polling(c) -> U64
-first_timer(state) -> state.timers.first().map(|((deadline, _), _)| deadline).ok_or(forever)
+first_timer(state) ->
+  state.timers.first().map(|((deadline, _), _)| deadline).ok_or(forever)
 
 # Takes a turn, or the next where nothing is left of it to do.
 taken : (Polling(c), Turn(c)) -> Step(c)
 taken(state, Try(id)) -> slot(state, id) is (
-  Busy(ways, {needed, *}) if (ways & needed) != 0 then Perform(state, id) else next_step(state)
+  Busy(ways, {needed, *}) if (ways & needed) != 0 then Perform(state, id)
+    else next_step(state)
   _ then next_step(state)
 )
 # One that sent something in the turn before has a new deadline.
 taken(state, Expire(id, serial)) -> slot(state, id) is (
-  Busy(_, operation) if operation.serial == serial & operation.deadline <= state.now then GiveUp(finished(state, id), id, TimedOut) else next_step(state)
+  Busy(_, operation) if operation.serial == serial
+    & operation.deadline <= state.now then GiveUp(finished(state, id), id, TimedOut)
+    else next_step(state)
   _ then next_step(state)
 )
 taken(state, Cancel(id, serial)) -> slot(state, id) is (
-  Busy(_, operation) if operation.serial == serial then GiveUp(finished(state, id), id, Cancelled) else next_step(state)
+  Busy(_, operation) if operation.serial == serial then
+    GiveUp(finished(state, id), id, Cancelled)
+    else next_step(state)
   _ then next_step(state)
 )
 taken(state, Time) -> state.timers.first() is (
   Ok(((deadline, serial), payload)) if deadline <= state.now then (
     rest = {timers: state.timers.remove((deadline, serial)), *state}
-    Notify(if is_timer_due(rest) then queued(rest, Time) else {is_timing: False, *rest}, TimerDone(Ok({}), payload))
+    Notify(
+      if is_timer_due(rest) then queued(rest, Time) else {is_timing: False, *rest},
+      TimerDone(Ok({}), payload),
+    )
   )
-  else next_step({is_timing: False, *state})
+    else next_step({is_timing: False, *state})
   _ then next_step({is_timing: False, *state})
 )
 taken(state, Tell(notice)) -> Notify(state, notice)
@@ -321,7 +435,8 @@ described(GiveUp(_, id, cause)) -> "give up ${id} ${cause}"
 described(Notify(_, Unconnected(_, payload))) -> "unconnected ${payload}"
 described(Notify(_, TimerDone(result, payload))) -> "timer ${payload} ${result.is_ok()}"
 described(Notify(_, StopDone(result, payload))) -> "stop ${payload} ${result.is_ok()}"
-described(Notify(_, WindowDone(result, payload))) -> "window ${payload} ${result.is_ok()}"
+described(Notify(_, WindowDone(result, payload))) ->
+  "window ${payload} ${result.is_ok()}"
 described(Wait(_, until)) -> "wait ${until}"
 described(Finish(_)) -> "finish"
 
@@ -340,7 +455,13 @@ steps(state, count) -> (
 )
 
 change : (Nat, Nat) -> Change
-change(key, ways) -> {key: U64.wrap(key), is_readable: (ways & readable) != 0, is_writable: (ways & writable) != 0, is_ended: (ways & read_short) != 0, is_urgent: False}
+change(key, ways) -> {
+  key: U64.wrap(key),
+  is_readable: (ways & readable) != 0,
+  is_writable: (ways & writable) != 0,
+  is_ended: (ways & read_short) != 0,
+  is_urgent: False,
+}
 
 # What a poller waits for once something was started.
 after : ((Polling(Str), Started)) -> Polling(Str)
@@ -356,34 +477,60 @@ receiving = after(wait_on(quiet(polling, 5), 5, readable, 2000000))
 
 expect described(next_step(polling)) == "finish"
 expect described(next_step(receiving)) == "wait 2000000"
-expect described(next_step(after(wait_for_time(receiving, 1000000, "tick")))) == "wait 1000000"
+expect described(next_step(after(wait_for_time(receiving, 1000000, "tick"))))
+  == "wait 1000000"
 
 # A socket just registered is tried at once, once the round starts.
-expect steps(reported(after(wait_on(enrolled(polling, 7), 7, readable, forever)), [], 1), 9) == ["perform 7", "finish"]
+expect steps(
+  reported(after(wait_on(enrolled(polling, 7), 7, readable, forever)), [], 1), 9
+) == ["perform 7", "finish"]
 
 # Only the way an operation waits for gives it a turn.
-expect steps(reported(receiving, [change(5, readable)], 1), 9) == ["perform 5", "finish"]
+expect steps(reported(receiving, [change(5, readable)], 1), 9)
+  == ["perform 5", "finish"]
 expect steps(reported(receiving, [change(5, writable)], 1), 9) == ["wait 2000000"]
 expect steps(reported(receiving, [change(7, readable)], 1), 9) == ["wait 2000000"]
 
 # A socket that was read dry waits for more, unless its peer has finished.
-expect described(next_step(after(wait_on(read_dry(reported(quiet(polling, 5), [change(5, readable)], 1), 5), 5, readable, 9)))) == "wait 9"
-expect steps(reported(after(wait_on(read_dry(reported(quiet(polling, 5), [change(5, readable + read_short)], 1), 5), 5, readable, 9)), [], 1), 9) == ["perform 5", "finish"]
+expect described(next_step(after(wait_on(
+  read_dry(reported(quiet(polling, 5), [change(5, readable)], 1), 5), 5, readable, 9
+)))) == "wait 9"
+expect steps(
+  reported(
+    after(wait_on(
+      read_dry(reported(quiet(polling, 5), [change(5, readable + read_short)], 1), 5),
+      5,
+      readable,
+      9,
+    )),
+    [],
+    1,
+  ),
+  9,
+) == ["perform 5", "finish"]
 
 # Each ready socket has its turn before any has a second, and the system is
 # asked again after a round however many are ready.
 expect (
-  state = [1, 2, 3].fold(polling, |known, id| after(wait_on(enrolled(known, id), id, readable, forever)))
+  state = [1, 2, 3].fold(polling, |known, id|
+    after(wait_on(enrolled(known, id), id, readable, forever))
+  )
   steps(reported(state, [], 1), 9) == ["perform 1", "perform 2", "perform 3", "finish"]
 )
 expect (
-  state = List.range(40).fold(polling, |known, id| after(wait_on(enrolled(known, id), id, readable, forever)))
-  steps({queue: {budget: 2, *state.queue}, *state}, 9) == ["perform 0", "perform 1", "wait 0"]
+  state = List.range(40).fold(polling, |known, id|
+    after(wait_on(enrolled(known, id), id, readable, forever))
+  )
+  steps({queue: {budget: 2, *state.queue}, *state}, 9)
+    == ["perform 0", "perform 1", "wait 0"]
 )
 
 # A program that starts what fails at once does not keep a timer waiting.
 expect (
-  failing = List.repeat("again", 20).fold(after(wait_for_time(polling, 5, "tick")), |known, payload| notified(known, Unconnected(Refused, payload)))
+  failing = List.repeat("again", 20).fold(
+    after(wait_for_time(polling, 5, "tick")),
+    |known, payload| notified(known, Unconnected(Refused, payload)),
+  )
   steps(reported(failing, [], 5), 30).drop(20) == ["timer tick True", "finish"]
 )
 
@@ -396,13 +543,17 @@ expect (
 # Deadlines and timers, once their time has come.
 expect steps(reported(receiving, [], 1999999), 9) == ["wait 2000000"]
 expect steps(reported(receiving, [], 2000000), 9) == ["give up 5 TimedOut", "finish"]
-expect steps(reported(after(wait_for_time(receiving, 1000000, "tick")), [], 1000000), 9) == ["timer tick True", "wait 2000000"]
+expect steps(
+  reported(after(wait_for_time(receiving, 1000000, "tick")), [], 1000000), 9
+) == ["timer tick True", "wait 2000000"]
 
 # An operation that got further as its deadline passed goes on until the next.
 expect (
   late = reported(receiving, [change(5, readable)], 2000000)
   next_step(late) is (
-    Perform(state, 5) then steps(wait_again(with_deadline(state, 5, 4000000), 5, readable), 9) == ["wait 4000000"]
+    Perform(state, 5) then steps(
+      wait_again(with_deadline(state, 5, 4000000), 5, readable), 9
+    ) == ["wait 4000000"]
     _ then False
   )
 )
@@ -410,23 +561,28 @@ expect (
 # A listener that failed is tried again when its pause is over.
 expect (
   failed = after(wait_on(paused(enrolled(polling, 3), 3, 100), 3, readable, forever))
-  steps(reported(failed, [], 50), 9) == ["wait 100"] & steps(reported(failed, [], 100), 9) == ["perform 3", "finish"]
+  steps(reported(failed, [], 50), 9) == ["wait 100"]
+    & steps(reported(failed, [], 100), 9) == ["perform 3", "finish"]
 )
 
 # What is cancelled is over once, whatever it was, and what is over is left.
-expect steps(cancelled(receiving, OnSocket(5, 0)), 9) == ["give up 5 Cancelled", "finish"]
+expect steps(cancelled(receiving, OnSocket(5, 0)), 9)
+  == ["give up 5 Cancelled", "finish"]
 expect steps(cancelled(receiving, OnSocket(5, 7)), 9) == ["wait 2000000"]
 expect (
   (state, started) = wait_for_time(polling, 9, "tick")
-  steps(cancelled(cancelled(state, started), started), 9) == ["timer tick False", "finish"]
+  steps(cancelled(cancelled(state, started), started), 9)
+    == ["timer tick False", "finish"]
 )
 
 # A request to stop ends each wait for one, and a window's changes go on.
 expect (
   state = after(wait_for_stop(after(wait_for_stop(polling, "one")), "two"))
-  steps(reported(state, [change(stops_key, readable)], 1), 9) == ["stop one True", "stop two True", "finish"]
+  steps(reported(state, [change(stops_key, readable)], 1), 9)
+    == ["stop one True", "stop two True", "finish"]
 )
 expect (
   state = after(wait_for_window(polling, stops_key + 1, "window"))
-  steps(reported(state, [change(stops_key + 1, readable)], 1), 9) == ["window window True", "wait 18446744073709551615"]
+  steps(reported(state, [change(stops_key + 1, readable)], 1), 9)
+    == ["window window True", "wait 18446744073709551615"]
 )

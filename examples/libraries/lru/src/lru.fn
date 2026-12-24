@@ -35,9 +35,8 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
   get : (Lru(k, v), k) -> (Result(v, [Missing]), Lru(k, v)) where Equatable(k)
   get(Lru({recent, room}), key) -> (
     (found, remaining) = pluck(recent, key)
-    if found is Ok(value)
-      then (found, Lru({recent: [(key, value), *remaining], room}))
-      else (found, Lru({recent: remaining, room}))
+    if found is Ok(value) then (found, Lru({recent: [(key, value), *remaining], room}))
+    else (found, Lru({recent: remaining, room}))
   )
 
   # Insert or refresh: the entry goes to the front, any older entry under the

@@ -442,7 +442,9 @@ fn by_kind(page: &Page) -> Vec<(DefinitionKind, Vec<&Definition>)> {
 /// A signature without the name before it, which the result already shows.
 fn signature_type(definition: &Definition) -> String {
     let signature = definition.signature.as_deref().unwrap_or("");
-    let written = signature.split_once(" : ").map_or(signature, |(_, ty)| ty);
+    let written = signature
+        .split_once(" :")
+        .map_or(signature, |(_, ty)| ty.trim_start());
     search_text(written)
 }
 

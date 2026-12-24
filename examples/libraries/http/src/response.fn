@@ -1,6 +1,8 @@
 import header {Header}
 
-export {Response, bytes, text, html, json, not_found, redirect, with_header, status_line}
+export {
+  Response, bytes, text, html, json, not_found, redirect, with_header, status_line
+}
 
 # What a server returns for a request. The connection writes how the body is
 # delimited, so its headers may not. A client's response has its headers' names
@@ -9,8 +11,10 @@ Response = {status: Nat, headers: List(Header), body: List(U8)}
 
 # Returns a response with a body of a media type, such as `"image/png"`.
 bytes : (Nat, Str, List(U8)) -> Response
-bytes(status, media_type, body) -> {status, headers: [("Content-Type", media_type)], body}
-expect bytes(200, "image/gif", [1]) == {status: 200, headers: [("Content-Type", "image/gif")], body: [1]}
+bytes(status, media_type, body) ->
+  {status, headers: [("Content-Type", media_type)], body}
+expect bytes(200, "image/gif", [1])
+  == {status: 200, headers: [("Content-Type", "image/gif")], body: [1]}
 
 # Returns a response with plain text.
 text : (Nat, Str) -> Response
@@ -35,8 +39,10 @@ redirect(location) -> {status: 303, headers: [("Location", location)], body: []}
 
 # Returns the response with a header added after its others.
 with_header : (Response, Str, Str) -> Response
-with_header(response, name, value) -> {headers: response.headers.append((name, value)), *response}
-expect with_header(redirect("/a"), "Vary", "Cookie").headers == [("Location", "/a"), ("Vary", "Cookie")]
+with_header(response, name, value) ->
+  {headers: response.headers.append((name, value)), *response}
+expect with_header(redirect("/a"), "Vary", "Cookie").headers
+  == [("Location", "/a"), ("Vary", "Cookie")]
 
 # A response's first line. The reason may be empty, and no program reads it.
 status_line : Nat -> List(U8)

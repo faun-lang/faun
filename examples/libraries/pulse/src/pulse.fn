@@ -4,7 +4,9 @@
 package {}
 
 import faun.host {Sound, LocalSocket, Watcher, WatchError}
-import wire {Packet, split, packet, command, control, uint, boolean, bytes, properties, word}
+import wire {
+  Packet, split, packet, command, control, uint, boolean, bytes, properties, word
+}
 
 export {PulseStream, Frame, SoundFormat, SoundEvent, OpenError, PlayError}
 
@@ -42,7 +44,8 @@ PulseStream : [PulseStream(LocalSocket, State)].(
 
   # Has the watcher report under the key when the stream may have events. Watch a stream
   # once, before reading its events. It is closed on failure.
-  watch_with! : (PulseStream, Watcher, U64) => (Result(PulseStream, WatchError), Watcher)
+  watch_with! :
+    (PulseStream, Watcher, U64) => (Result(PulseStream, WatchError), Watcher)
   watch_with!(PulseStream(socket, state), watcher, key) -> (
     watched = socket.watch_with!(watcher, key)
     (watched.map(|watching| PulseStream(watching, state)), watcher)
@@ -59,16 +62,20 @@ PulseStream : [PulseStream(LocalSocket, State)].(
   # takes as many as its latest `Needs`, less those played since.
   play! : (PulseStream, List(Frame)) => (PulseStream, Result({}, PlayError))
   play!(PulseStream(socket, state), frames) -> state.phase is (
-    Open(_) if frames.size() > state.room then (PulseStream(socket, state), Error(TooMany))
-    Open(id) then (PulseStream(socket, flushed!(socket, played(state, id, frames))), Ok({}))
+    Open(_) if frames.size() > state.room then
+      (PulseStream(socket, state), Error(TooMany))
+    Open(id) then
+      (PulseStream(socket, flushed!(socket, played(state, id, frames))), Ok({}))
     Finishing | Ended(_) then (PulseStream(socket, state), Error(Closed))
-    _ then (PulseStream(socket, state), if frames.is_empty() then Ok({}) else Error(TooMany))
+    _ then
+      (PulseStream(socket, state), if frames.is_empty() then Ok({}) else Error(TooMany))
   )
 
   # Has the stream report `Finished` once every frame played has been heard. It takes no
   # more.
   finish! : PulseStream => PulseStream
-  finish!(PulseStream(socket, state)) -> PulseStream(socket, flushed!(socket, finished(state)))
+  finish!(PulseStream(socket, state)) ->
+    PulseStream(socket, flushed!(socket, finished(state)))
 
   # Returns how long after it is played a frame is heard, while the stream has all the
   # frames it needs. The server chooses it, near the latency asked for, before the
@@ -126,22 +133,24 @@ greeting(name, {frames_per_second, latency}) -> (
   shown = properties([("application.name", name), ("media.name", name)])
   authorize = command(8, authorizing, [uint(13), bytes(List.repeat(0, 256))])
   introduce = command(9, naming, [shown])
-  buffered = (latency.to_nanoseconds().abs() * frames_per_second / 1000000000).max(1) * frame_size
+  buffered = (
+    latency.to_nanoseconds().abs() * frames_per_second / 1000000000
+  ).max(1) * frame_size
   create = command(3, creating, [
     sample_format(frames_per_second),
-    ['m', 2, 1, 2], # left, right
-    uint(unset), # of any device
+    ['m', 2, 1, 2],  # left, right
+    uint(unset),     # of any device
     ['N'],
-    uint(unset), # the largest buffer
-    boolean(False), # not paused
+    uint(unset),     # the largest buffer
+    boolean(False),  # not paused
     uint(buffered),
-    uint(frame_size), # starts at the first frame
-    uint(unset), # how few to ask for at once
-    uint(0), # synchronized with no other
-    ['v', 2, 0, 1, 0, 0, 0, 1, 0, 0], # full volume
+    uint(frame_size),                  # starts at the first frame
+    uint(unset),                       # how few to ask for at once
+    uint(0),                           # synchronized with no other
+    ['v', 2, 0, 1, 0, 0, 0, 1, 0, 0],  # full volume
     List.repeat(False, 7).flat_map(boolean),
-    boolean(False), # not muted
-    boolean(True), # a latency that includes the device's
+    boolean(False),  # not muted
+    boolean(True),   # a latency that includes the device's
     shown,
   ])
   {
@@ -210,7 +219,13 @@ lost(state) -> ended(state, Disconnected)
 ended : (State, OpenError) -> State
 ended(state, error) -> state.phase is (
   Ended(_) then state
-  _ then {phase: Ended(error), outgoing: [], room: 0, events: state.events.append(Disconnected), *state}
+  _ then {
+    phase: Ended(error),
+    outgoing: [],
+    room: 0,
+    events: state.events.append(Disconnected),
+    *state,
+  }
 )
 
 # The state after a command from the server. Its values start after the command and
@@ -228,7 +243,8 @@ heard(state, 2, reply, values)
   if reply == finishing then {events: state.events.append(Finished), *state}
   else state
 heard(state, 61, _, values) -> {room: state.room + word(values, 6) / frame_size, *state}
-heard(state, 63, _, _) if state.phase is Open(_) then {events: state.events.append(Underrun), *state}
+heard(state, 63, _, _)
+  if state.phase is Open(_) then {events: state.events.append(Underrun), *state}
 heard(state, 64, _, _) -> lost(state)
 heard(state, _, _, _) -> state
 
@@ -240,21 +256,35 @@ server_error(code) -> Other(code)
 # device's latency in microseconds last.
 created : (State, List(U8)) -> State
 created(state, values) -> (
-  buffered = Duration.of_nanoseconds(Int.of_nat(word(values, 21) / frame_size * 1000000000 / state.frames_per_second.max(1)))
+  buffered = Duration.of_nanoseconds(Int.of_nat(
+    word(values, 21) / frame_size * 1000000000 / state.frames_per_second.max(1)
+  ))
   device = Duration.of_microseconds(Int.of_nat(word(values, values.size() - 4)))
-  {phase: Open(word(values, 1)), room: word(values, 11) / frame_size, latency: buffered + device, *state}
+  {
+    phase: Open(word(values, 1)),
+    room: word(values, 11) / frame_size,
+    latency: buffered + device,
+    *state,
+  }
 )
 
 # The state reporting its room, where that has grown.
 offered : State -> State
-offered(state) if state.phase is Open(_) & state.room > state.offered then {offered: state.room, events: state.events.append(Needs(state.room)), *state}
+offered(state)
+  if state.phase is Open(_) & state.room > state.offered then
+    {offered: state.room, events: state.events.append(Needs(state.room)), *state}
 offered(state) -> state
 
 played : (State, Nat, List(Frame)) -> State
 played(state, _, []) -> state
 played(state, id, frames) -> (
   room = state.room - frames.size()
-  {room, offered: room, outgoing: state.outgoing.concat(packet(id, encoded(frames))), *state}
+  {
+    room,
+    offered: room,
+    outgoing: state.outgoing.concat(packet(id, encoded(frames))),
+    *state,
+  }
 )
 
 encoded : List(Frame) -> List(U8)
@@ -267,14 +297,23 @@ expect encoded([{left: 1.0, right: -0.5}]) == [0, 0, 128, 63, 0, 0, 0, 191]
 
 finished : State -> State
 finished(state) -> state.phase is (
-  Open(id) then {phase: Finishing, room: 0, outgoing: state.outgoing.concat(command(12, finishing, [uint(id)])), *state}
-  Connecting | Asked then {phase: Finishing, events: state.events.append(Finished), *state}
+  Open(id) then {
+    phase: Finishing,
+    room: 0,
+    outgoing: state.outgoing.concat(command(12, finishing, [uint(id)])),
+    *state,
+  }
+  Connecting | Asked then
+    {phase: Finishing, events: state.events.append(Finished), *state}
   _ then state
 )
 
 # What the server sends, one byte at a time, as the state's events after it.
 events_after : List(U8) -> List(SoundEvent)
-events_after(received) -> offered(received.fold(greeting("a", {frames_per_second: 48000, latency: Duration.zero}), |state, byte| taken(state, [byte]))).events
+events_after(received) -> offered(received.fold(
+  greeting("a", {frames_per_second: 48000, latency: Duration.zero}),
+  |state, byte| taken(state, [byte]),
+)).events
 
 opened : List(U8)
 opened = command(2, authorizing, [uint(35)]).concat(command(2, creating, [
@@ -287,16 +326,25 @@ requested(size) -> command(61, unset, [uint(7), uint(size)])
 
 expect events_after(opened) == [Needs(96)]
 expect events_after(opened.concat(requested(80))) == [Needs(106)]
-expect events_after(opened.concat(command(63, unset, [uint(7)]))) == [Underrun, Needs(96)]
+expect events_after(opened.concat(command(63, unset, [uint(7)])))
+  == [Underrun, Needs(96)]
 expect events_after(command(0, creating, [uint(5)])) == [Disconnected]
 expect events_after(List.repeat(255, 20)) == [Disconnected]
 
 # A stream with room for 96 frames, which reports its room again only where that grows.
 playing : State
-playing = offered(taken(greeting("a", {frames_per_second: 48000, latency: Duration.zero}), opened))
+playing = offered(taken(
+  greeting("a", {frames_per_second: 48000, latency: Duration.zero}), opened
+))
 expect playing.latency == Duration.of_nanoseconds(2000000)
-expect offered(played(playing, 7, List.repeat({left: 0.0, right: 0.0}, 90))).events == [Needs(96)]
-expect offered(taken(played(playing, 7, List.repeat({left: 0.0, right: 0.0}, 90)), requested(80))).events == [Needs(96), Needs(16)]
+expect offered(played(playing, 7, List.repeat({left: 0.0, right: 0.0}, 90))).events
+  == [Needs(96)]
+expect offered(taken(
+  played(playing, 7, List.repeat({left: 0.0, right: 0.0}, 90)), requested(80)
+)).events == [Needs(96), Needs(16)]
 expect offered(taken(finished(playing), requested(80))).events == [Needs(96)]
-expect taken(finished(playing), command(2, finishing, [])).events == [Needs(96), Finished]
-expect taken(finished(greeting("a", {frames_per_second: 48000, latency: Duration.zero})), opened).events == [Finished]
+expect taken(finished(playing), command(2, finishing, [])).events
+  == [Needs(96), Finished]
+expect taken(
+  finished(greeting("a", {frames_per_second: 48000, latency: Duration.zero})), opened
+).events == [Finished]

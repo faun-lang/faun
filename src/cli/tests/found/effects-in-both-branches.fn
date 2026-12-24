@@ -7,7 +7,8 @@ report!(host, n) -> (
   if n > 5 then (
     host.print!("many")
     host.println!("!")
-  ) else {}
+  )
+  else {}
   if n < 3 then (if n == 1 then host.println!("one") else host.println!("few")) else (
     m = n + 1
     host.println!("${m}")

@@ -63,14 +63,16 @@ Duration : [Duration(Int)].(
   # It never overflows.
   add : (Duration, Duration) -> Duration
   add(Duration(a), Duration(b)) -> Duration(a + b)
-  expect Duration.of_seconds(1) + Duration.of_milliseconds(500) == Duration.of_milliseconds(1500)
+  expect Duration.of_seconds(1) + Duration.of_milliseconds(500)
+    == Duration.of_milliseconds(1500)
 
   # Subtracts the second length from the first.
   #
   # A longer second length gives a negative length. It never overflows.
   sub : (Duration, Duration) -> Duration
   sub(Duration(a), Duration(b)) -> Duration(a - b)
-  expect Duration.of_seconds(1) - Duration.of_milliseconds(1500) == Duration.of_milliseconds(-500)
+  expect Duration.of_seconds(1) - Duration.of_milliseconds(1500)
+    == Duration.of_milliseconds(-500)
 
   # Scales the duration by an integer factor.
   #
@@ -121,7 +123,7 @@ written(nanoseconds)
   if nanoseconds >= 1000000000 then in_unit(nanoseconds, 1000000000, 9, "s")
   if nanoseconds >= 1000000 then in_unit(nanoseconds, 1000000, 6, "ms")
   if nanoseconds >= 1000 then in_unit(nanoseconds, 1000, 3, "µs")
-  else nanoseconds.inspect().concat("ns")
+  else "${nanoseconds}ns"
 
 # `nanoseconds` as whole units of `scale`, then the rest as `digits` decimals
 # with the zeros that end them dropped, then `unit`.

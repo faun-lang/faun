@@ -16,7 +16,9 @@ mixed(word) -> U64.wrap(word.to_nat() * 6364136223846793005 + 144269504088896340
 
 total : (Nat, U64, U64) -> U64
 total(0, _, folded) -> folded
-total(n, word, folded) -> total(n - 1, mixed(word), U64.wrap(folded.to_nat() + saturated(word, mixed(word)).to_nat()))
+total(n, word, folded) -> total(
+  n - 1, mixed(word), U64.wrap(folded.to_nat() + saturated(word, mixed(word)).to_nat())
+)
 
 main!(host) -> (
   args = host.args!()

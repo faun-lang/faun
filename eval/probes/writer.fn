@@ -10,7 +10,8 @@ import faun {Succ}
 Writer = {out: List(U8), bits: Nat, count: Nat}
 
 put : (Writer, Nat, Nat) -> Writer
-put({out, bits, count}, value, width) -> whole_bytes(out, bits + value.shift_left(count), count + width)
+put({out, bits, count}, value, width) ->
+  whole_bytes(out, bits + value.shift_left(count), count + width)
 
 whole_bytes : (List(U8), Nat, Nat) -> Writer
 whole_bytes(out, bits, count)

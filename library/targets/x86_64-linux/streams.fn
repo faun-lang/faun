@@ -1,13 +1,46 @@
 # The standard streams and files, over what the system provides.
 
 import shared.types {Chunk, ReadError, LinesError, WriteError, WatchError}
-import shared.streams {beside, filled, read_everything!, read_everything_as_text!, read_every_line!, write_every_piece!}
-import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
+import shared.streams {
+  beside,
+  filled,
+  read_everything!,
+  read_everything_as_text!,
+  read_every_line!,
+  write_every_piece!,
+}
+import shared.lines {
+  fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
+}
 import system {exit!}
-import calls {Stream, input, output, errors, longest_read, longest_append, outcome, sized, is_waiting, would_wait, read_error, write_error, register_input!}
+import calls {
+  Stream,
+  input,
+  output,
+  errors,
+  longest_read,
+  longest_append,
+  outcome,
+  sized,
+  is_waiting,
+  would_wait,
+  read_error,
+  write_error,
+  register_input!,
+}
 import network {Watcher.*}
 
-export {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown, room, without_writing, read_count}
+export {
+  Stdin.*,
+  WatchedStdin,
+  Stdout.*,
+  Stderr.*,
+  print_from!,
+  dbg_shown,
+  room,
+  without_writing,
+  read_count,
+}
 
 # The standard input stream.
 Stdin : [Stdin].(
@@ -23,7 +56,9 @@ Stdin : [Stdin].(
 
   # Reads all remaining bytes.
   read_all! : Stdin => Result(List(U8), ReadError)
-  read_all!(_) -> read_everything!(waiting_input, room(sized(input.size!())), longest_read, read_count)
+  read_all!(_) -> read_everything!(
+    waiting_input, room(sized(input.size!())), longest_read, read_count
+  )
 
   # Reads the remaining bytes as text, or returns `Error(NotUtf8)` for
   # invalid UTF-8.
@@ -40,8 +75,10 @@ Stdin : [Stdin].(
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
-  fold_lines! : (Stdin, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), NotUtf8])
-  fold_lines!(input, state, step) -> without_writing(fold_every_line!(input, state, step))
+  fold_lines! :
+    (Stdin, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), NotUtf8])
+  fold_lines!(input, state, step) ->
+    without_writing(fold_every_line!(input, state, step))
 
   # Calls an effectful function on each line in order, without its line
   # ending. Stops at the first read error or invalid UTF-8 line. Earlier
@@ -54,14 +91,14 @@ Stdin : [Stdin].(
   #
   # Returns `Error(NotUtf8)` for invalid text, `Error(Reading(error))` for a
   # read failure or `Error(Writing(error))` for a write failure.
-  map_lines! : (Stdin, w, Str -> Str) => Result({}, LinesError(ReadError, f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
+  map_lines! : (Stdin, w, Str -> Str) => Result({}, LinesError(ReadError, f))
+    where w.write! : (w, List(U8)) => Result({}, f)
   map_lines!(input, output, step) -> map_every_line!(input, output, step)
 
   # Writes zero or more lines for each input line, in order, with a newline
   # after each output line. Handles buffering and errors as `map_lines!` does.
-  flat_map_lines! : (Stdin, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines! : (Stdin, w, Str -> List(Str)) => Result({}, LinesError(ReadError, f))
+    where w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(input, output, step) -> flat_map_every_line!(input, output, step)
 
   # Returns the stream's number, which no open socket has.
@@ -71,7 +108,8 @@ Stdin : [Stdin].(
   # Has the watcher report under the key when there may be something to read,
   # and returns the stream that never waits.
   watch_with! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
-  watch_with!(_, Watcher(queue), key) -> register_input!(queue, key).map(|_| WatchedStdin).map_error(Other)
+  watch_with!(_, Watcher(queue), key) ->
+    register_input!(queue, key).map(|_| WatchedStdin).map_error(Other)
 )
 
 # Standard input that a watcher watches, which never waits. Call `close!` when
@@ -80,7 +118,8 @@ WatchedStdin : [WatchedStdin].(
   # Returns up to the requested number of bytes, `Ok(End)` at the end of the
   # stream, or `Error(WouldWait)` where none have come. A request for zero
   # returns `Ok(Data([]))`.
-  read_some! : (WatchedStdin, Nat) => Result(Chunk, [WouldWait, IsADirectory, Other(Nat)])
+  read_some! :
+    (WatchedStdin, Nat) => Result(Chunk, [WouldWait, IsADirectory, Other(Nat)])
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(input, count) -> (
     (bytes, read) = input.read_onto!([], count)
@@ -93,7 +132,8 @@ WatchedStdin : [WatchedStdin].(
   #
   # It asks first whether there is something to read. Having the stream itself
   # never wait would outlast the program, for whatever shares its terminal.
-  read_onto! : (WatchedStdin, List(U8), Nat) => (List(U8), Result(Nat, [WouldWait, IsADirectory, Other(Nat)]))
+  read_onto! : (WatchedStdin, List(U8), Nat) =>
+    (List(U8), Result(Nat, [WouldWait, IsADirectory, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
   read_onto!(_, bytes, count) -> outcome(input.wait_ready!(1, 0)) is (
     Ok(0) then (bytes, Error(WouldWait))
@@ -164,15 +204,16 @@ write_some_of!(stream, pieces) -> outcome(stream.write_pieces!(pieces)) is (
 # constant is written from where it lies.
 write_rest! : (Stream, List(U8), Nat) => Result({}, WriteError)
 write_rest!(_, _, 0) -> Ok({})
-write_rest!(stream, bytes, left) -> outcome(stream.write!(bytes.drop(bytes.size() - left))) is (
-  Ok(0) then Error(Stalled)
-  Ok(went) then write_rest!(stream, bytes, left - went)
-  Error(code) if is_waiting(code) then (
-    stream.wait_ready!(to_write, forever)
-    write_rest!(stream, bytes, left)
+write_rest!(stream, bytes, left) ->
+  outcome(stream.write!(bytes.drop(bytes.size() - left))) is (
+    Ok(0) then Error(Stalled)
+    Ok(went) then write_rest!(stream, bytes, left - went)
+    Error(code) if is_waiting(code) then (
+      stream.wait_ready!(to_write, forever)
+      write_rest!(stream, bytes, left)
+    )
+    Error(code) then Error(write_error(code))
   )
-  Error(code) then Error(write_error(code))
-)
 
 # Prints the text from this byte on, waiting while the stream is full, or exits
 # with status 1 where writing fails.
@@ -267,7 +308,8 @@ room(size) -> size is (
 
 # A read of lines that writes nothing fails only where reading does, or where
 # a line is not UTF-8.
-without_writing : Result(s, LinesError(ReadError, [])) -> Result(s, [IsADirectory, Other(Nat), NotUtf8])
+without_writing :
+  Result(s, LinesError(ReadError, [])) -> Result(s, [IsADirectory, Other(Nat), NotUtf8])
 without_writing(Ok(state)) -> Ok(state)
 without_writing(Error(NotUtf8)) -> Error(NotUtf8)
 without_writing(Error(Reading(error))) -> Error(error)?

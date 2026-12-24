@@ -36,5 +36,10 @@ describe : (Nat, Request) -> (Nat, Response)
 describe(before, request) -> (
   body = Str.from_utf8(request.body).ok_or("?")
   response = text(200, "${request.method} ${request.path} ${before} ${body}")
-  (before + 1, if request.path == "/split" then with_header(response, "X-Path", "a\r\nSet-Cookie: b") else response)
+  (
+    before + 1,
+    if request.path == "/split" then
+      with_header(response, "X-Path", "a\r\nSet-Cookie: b")
+    else response,
+  )
 )

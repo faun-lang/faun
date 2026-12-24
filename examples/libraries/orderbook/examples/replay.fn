@@ -5,11 +5,7 @@
 # `R id quantity` reduces. The argument repeats the replay from the same
 # starting book, so the time it takes can be told from the time to read.
 
-package {
-  uses: {
-    orderbook: "../src/orderbook"
-  }
-}
+package {uses: {orderbook: "../src/orderbook"}}
 
 import orderbook {Book}
 
@@ -41,7 +37,12 @@ action : Str -> Action
 action(line) -> line.split(" ") is (
   ["C", id] then Cancel(number(id))
   ["R", id, quantity] then Reduce(number(id), number(quantity))
-  [side, id, quantity, price] then Submit(Quote({id: number(id), quantity: number(quantity), price: number(price), is_buy: side == "B"}))
+  [side, id, quantity, price] then Submit(Quote({
+    id: number(id),
+    quantity: number(quantity),
+    price: number(price),
+    is_buy: side == "B",
+  }))
   _ then Cancel(0)
 )
 
@@ -79,7 +80,9 @@ replayed(lines, rounds) -> (
     )
     _ then book
   ))
-  List.range(rounds).fold(U64.zero, |total, round| total + checksum(start, actions, U64.wrap(round)))
+  List.range(rounds).fold(U64.zero, |total, round|
+    total + checksum(start, actions, U64.wrap(round))
+  )
 )
 
 # A partial fill counts one fill, then the maker's identifier and the

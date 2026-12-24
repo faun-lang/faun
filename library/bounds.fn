@@ -19,6 +19,4 @@ Printable(a) = where a.inspect : a -> Str
 
 # A type that can be a `Map`'s key or a `Set`'s member: it has `equals`, and
 # a `hash_into` that feeds the map's own hasher.
-Hashable(a) = where
-  a.equals : (a, a) -> Bool &
-  a.hash_into : (a, Mixer) -> Mixer
+Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer

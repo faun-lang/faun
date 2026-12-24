@@ -6,7 +6,35 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, open!, random!, clock!, sleep!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_mask!, signal_fd!, has_environment_entry!, environment_byte!, memory_file!, events_by_milliseconds!, open_pipe!, open_null!, probe!, start_program!, wait_for_any!}
+export {
+  Handle.*,
+  Stream.*,
+  open!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  argument_count!,
+  argument_byte!,
+  socket!,
+  option!,
+  accept_from!,
+  control!,
+  poller!,
+  watch!,
+  events!,
+  signal_mask!,
+  signal_fd!,
+  has_environment_entry!,
+  environment_byte!,
+  memory_file!,
+  events_by_milliseconds!,
+  open_pipe!,
+  open_null!,
+  probe!,
+  start_program!,
+  wait_for_any!,
+}
 
 # Something open, by Linux's number for it, until it is closed.
 Handle : [Handle(U32)].(

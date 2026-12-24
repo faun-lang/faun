@@ -1,5 +1,6 @@
 # A number proved to be zero from a list's length printed as nothing on the
 # 6502, and a list of one such number as an empty list.
+
 package {}
 
 nothing : (Nat, Bool) -> Nat

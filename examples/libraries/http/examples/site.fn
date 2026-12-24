@@ -5,13 +5,21 @@
 #
 #     cd examples/site && faun run ../site.fn -- 8080
 
-package {
-  uses: {
-    http: "../src/http"
-  }
-}
+package {uses: {http: "../src/http"}}
 
-import http {Request, Response, Method.*, serve!, bytes, text, json, not_found, with_header, param, request_to}
+import http {
+  Request,
+  Response,
+  Method.*,
+  serve!,
+  bytes,
+  text,
+  json,
+  not_found,
+  with_header,
+  param,
+  request_to,
+}
 import faun {close_after!}
 import faun.host {Files, IoError, Ip}
 
@@ -22,7 +30,12 @@ Counts = {requests: Nat, paths: SortedMap(Str, Nat)}
 main!(host) -> (
   port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
   host.println!("serving http://127.0.0.1:${port}")
-  serve!(host, {ip: Ip.loopback, port}, {files: host.files, counts: {requests: 0, paths: SortedMap.empty}}, route!) is (
+  serve!(
+    host,
+    {ip: Ip.loopback, port},
+    {files: host.files, counts: {requests: 0, paths: SortedMap.empty}},
+    route!,
+  ) is (
     Ok({counts, *}) then (
       host.println!("stopped after ${counts.requests} requests: ${stats(counts)}")
       host.exit!(0)
@@ -72,18 +85,25 @@ greet(request, name) -> (
   greeting = param(request, "greeting").ok_or("Hello")
   text(200, "${greeting}, ${name}!\n")
 )
-expect greet(request_to(Get, "/hello/ada?greeting=Good+day"), "ada").body == "Good day, ada!\n".to_utf8()
+expect greet(request_to(Get, "/hello/ada?greeting=Good+day"), "ada").body
+  == "Good day, ada!\n".to_utf8()
 
 count : (Counts, Request) -> Counts
-count({requests, paths}, request) -> {requests: requests + 1, paths: paths.update_or(request.path, 0, |before| before + 1)}
+count({requests, paths}, request) ->
+  {requests: requests + 1, paths: paths.update_or(request.path, 0, |before| before + 1)}
 
 stats : Counts -> Str
 stats({requests, paths}) -> (
-  entries = paths.to_list().map(|(path, times)| "${json_string(path)}: ${times}").join(", ")
+  entries = paths.to_list()
+    .map(|(path, times)| "${json_string(path)}: ${times}")
+    .join(", ")
   "{\"requests\": ${requests}, \"paths\": {${entries}}}"
 )
 expect (
-  counts = count(count({requests: 0, paths: SortedMap.empty}, request_to(Get, "/")), request_to(Get, "/stats?pretty"))
+  counts = count(
+    count({requests: 0, paths: SortedMap.empty}, request_to(Get, "/")),
+    request_to(Get, "/stats?pretty"),
+  )
   stats(counts) == "{\"requests\": 2, \"paths\": {\"/\": 1, \"/stats\": 1}}"
 )
 

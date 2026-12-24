@@ -1,5 +1,6 @@
 # `x` needs `f` and `f` may read `x`, but this call of it does not. Where every
 # call would, building the program never ended.
+
 package {}
 
 x : Nat

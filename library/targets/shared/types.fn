@@ -1,7 +1,44 @@
 # The types every target shares, and what they mean.
 
-export {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Instant.*, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, Change, WindowEvent.*, PresentError, sockaddr, address_at, dbg_hidden}
-
+export {
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  EditMode.*,
+  Entry,
+  Kind,
+  Info,
+  IoError,
+  OpenError,
+  ListError,
+  InspectError,
+  ReadError,
+  LinesError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  EntropyError,
+  Instant.*,
+  Ip.*,
+  Address,
+  Datagram,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
+  WatchError,
+  Change,
+  WindowEvent.*,
+  PresentError,
+  sockaddr,
+  address_at,
+  dbg_hidden,
+}
 
 # A sequence of bytes.
 Bytes = List(U8)
@@ -32,7 +69,18 @@ Info = {kind: Kind, size: Nat}
 
 # A failure to open a file or directory. `Malformed` is a name that no file
 # can have on this system.
-OpenError = [Missing, Denied, AlreadyExists, NotADirectory, IsADirectory, Escapes, Malformed, NoSpace, Unsupported, Other(Nat)]
+OpenError = [
+  Missing,
+  Denied,
+  AlreadyExists,
+  NotADirectory,
+  IsADirectory,
+  Escapes,
+  Malformed,
+  NoSpace,
+  Unsupported,
+  Other(Nat),
+]
 
 # A failure to list a directory, including a name with invalid UTF-8.
 ListError = [Missing, Denied, NotUtf8, Other(Nat)]
@@ -58,17 +106,46 @@ CloseError = [NoSpace, Other(Nat)]
 
 # A failure to rename a file. `CrossesFileSystems` is a new name on another
 # file system, where only a copy can go.
-RenameError = [Missing, Denied, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, NoSpace, CrossesFileSystems, Other(Nat)]
+RenameError = [
+  Missing,
+  Denied,
+  NotADirectory,
+  IsADirectory,
+  NotEmpty,
+  Escapes,
+  Malformed,
+  NoSpace,
+  CrossesFileSystems,
+  Other(Nat),
+]
 
 # A failure to remove a file.
-RemoveError = [Missing, Denied, NotADirectory, IsADirectory, Escapes, Malformed, Other(Nat)]
+RemoveError = [
+  Missing, Denied, NotADirectory, IsADirectory, Escapes, Malformed, Other(Nat)
+]
 
 # A failure to obtain random bytes from the system.
 EntropyError = [NoEntropy]
 
 # A common error type for opening, reading, decoding, writing and renaming
 # files and streams. Includes `NotUtf8` for text that cannot be decoded.
-IoError = [Missing, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, NotUtf8, BrokenPipe, NoSpace, Stalled, Unsupported, CrossesFileSystems, Other(Nat)]
+IoError = [
+  Missing,
+  Denied,
+  AlreadyExists,
+  NotADirectory,
+  IsADirectory,
+  NotEmpty,
+  Escapes,
+  Malformed,
+  NotUtf8,
+  BrokenPipe,
+  NoSpace,
+  Stalled,
+  Unsupported,
+  CrossesFileSystems,
+  Other(Nat),
+]
 
 # A reading of the monotonic clock. Two readings in the same run give an
 # elapsed duration. The clock’s origin and whether it advances during
@@ -80,10 +157,13 @@ Instant : [Instant(U64)].(
 
   # Returns the signed duration from the second instant to the first.
   since : (Instant, Instant) -> Duration
-  since(Instant(later), Instant(earlier)) -> Duration.of_nanoseconds(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
+  since(Instant(later), Instant(earlier)) ->
+    Duration.of_nanoseconds(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
 
-  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000))) == Duration.of_microseconds(3)
-  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000))) == Duration.of_microseconds(-3)
+  expect Instant(U64.wrap(5000)).since(Instant(U64.wrap(2000)))
+    == Duration.of_microseconds(3)
+  expect Instant(U64.wrap(2000)).since(Instant(U64.wrap(5000)))
+    == Duration.of_microseconds(-3)
 
   # Returns the instant shifted by the given duration.
   #
@@ -93,13 +173,15 @@ Instant : [Instant(U64)].(
   # A negative duration moves the instant back. Shifts beyond the clock's
   # range stop at its first or last instant, about 584 years apart.
   shift : (Instant, Duration) -> Instant
-  shift(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
+  shift(Instant(at), duration) ->
+    Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanoseconds()))
 
   expect Instant(U64.wrap(5)).shift(Duration.of_nanoseconds(3)) == Instant(U64.wrap(8))
   expect Instant(U64.wrap(5)).shift(-Duration.of_nanoseconds(3)) == Instant(U64.wrap(2))
   expect Instant(U64.wrap(5)).shift(Duration.zero) == Instant(U64.wrap(5))
   expect Instant(U64.wrap(5)).shift(Duration.of_nanoseconds(-9)) == Instant(U64.zero)
-  expect Instant(U64.wrap(5)).shift(Duration.of_seconds(Int.of_nat(10.pow(12)))) == Instant(U64.wrap(18446744073709551615))
+  expect Instant(U64.wrap(5)).shift(Duration.of_seconds(Int.of_nat(10.pow(12))))
+    == Instant(U64.wrap(18446744073709551615))
 )
 
 # `nanoseconds` as an `Instant` holds it, kept to the moments one can hold.
@@ -135,8 +217,14 @@ Ip : [V4(U32), V6(U64, U64)].(
   # recommends, in lowercase and with `::` for the longest run of zero groups.
   to_text : Ip -> Str
   to_text(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).inspect()).join(".")
-  to_text(V6(high, low)) if high == U64.zero & (low >> 32) == U64.wrap(65535) then "::ffff:${V4(U32.wrap(low)).to_text()}"
-  to_text(V6(high, low)) -> v6_text([high, low].flat_map(|word| [48, 32, 16, 0].map(|at| ((word >> at) & 65535).to_nat())))
+  to_text(V6(high, low))
+    if high == U64.zero & (low >> 32) == U64.wrap(65535) then
+      "::ffff:${V4(U32.wrap(low)).to_text()}"
+  to_text(V6(high, low)) -> v6_text(
+    [high, low].flat_map(|word|
+      [48, 32, 16, 0].map(|at| ((word >> at) & 65535).to_nat())
+    ),
+  )
   expect Ip.loopback.to_text() == "127.0.0.1"
   expect V6(0x20010db800000000, 1).to_text() == "2001:db8::1"
 
@@ -155,9 +243,13 @@ expect Map.of_list([(Ip.loopback, 1), (V6(0, 1), 2)]).get(V6(0, 1)) == Ok(2)
 v4 : Str -> Result(U32, [Malformed])
 v4(text) -> (
   parts = text.split(".").try_map(decimal_byte)?
-  if parts.size() == 4 then Ok(parts.fold(U32.zero, |word, byte| (word << 8) | U32.wrap(byte))) else Error(Malformed)
+  if parts.size() == 4 then
+    Ok(parts.fold(U32.zero, |word, byte| (word << 8) | U32.wrap(byte)))
+  else Error(Malformed)
 )
-expect ["1.2.3", "1.2.3.4.5", "256.0.0.1", "+1.2.3.4", "1..2.3", " 1.2.3.4", ""].all(|text| v4(text) == Error(Malformed))
+expect ["1.2.3", "1.2.3.4.5", "256.0.0.1", "+1.2.3.4", "1..2.3", " 1.2.3.4", ""].all(
+  |text| v4(text) == Error(Malformed)
+)
 expect v4("255.0.10.9") == Ok(0xff000a09)
 
 decimal_byte : Str -> Result(Nat, [Malformed])
@@ -174,7 +266,9 @@ v6(text) -> text.split_once("::") is (
     high = if before == "" then [] else before.split(":").try_map(hex_group)?
     low = if after == "" then [] else last_groups(after.split(":"))?
     if high.size() + low.size() > 7 then Error(Malformed)
-    else Ok(v6_of_groups(high.concat(List.repeat(0, 8 - high.size() - low.size())).concat(low)))
+    else Ok(v6_of_groups(
+      high.concat(List.repeat(0, 8 - high.size() - low.size())).concat(low)
+    ))
   )
   Error(_) then (
     groups = last_groups(text.split(":"))?
@@ -187,7 +281,23 @@ expect v6("1:2:3:4:5:6:7::") == Ok(V6(0x0001000200030004, 0x0005000600070000))
 expect v6("FE80::ABcd") == Ok(V6(0xfe80000000000000, 0xabcd))
 expect v6("::ffff:127.0.0.1") == Ok(V6(0, 0x0000ffff7f000001))
 expect v6("1:2:3:4:5:6:1.2.3.4") == Ok(V6(0x0001000200030004, 0x0005000601020304))
-expect ["", ":", ":::", "1::2::3", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4::5:6:7:8", "12345::", "g::", ":1::", "1:", "1.2.3.4::", "::1.2.3.4:5", "::1.2.3", "fe80::1%eth0"].all(|text| v6(text) == Error(Malformed))
+expect [
+  "",
+  ":",
+  ":::",
+  "1::2::3",
+  "1:2:3:4:5:6:7",
+  "1:2:3:4:5:6:7:8:9",
+  "1:2:3:4::5:6:7:8",
+  "12345::",
+  "g::",
+  ":1::",
+  "1:",
+  "1.2.3.4::",
+  "::1.2.3.4:5",
+  "::1.2.3",
+  "fe80::1%eth0",
+].all(|text| v6(text) == Error(Malformed))
 
 v6_of_groups : List(Nat) -> Ip
 v6_of_groups(groups) -> (
@@ -197,15 +307,20 @@ v6_of_groups(groups) -> (
 
 last_groups : List(Str) -> Result(List(Nat), [Malformed])
 last_groups([]) -> Ok([])
-last_groups([last]) if last.to_utf8().contains(46) then v4(last).map(|word| [(word >> 16).to_nat(), (word & 65535).to_nat()])
-last_groups([first, *rest]) -> hex_group(first).try_map(|group| last_groups(rest).map(|groups| groups.prepend(group)))
+last_groups([last])
+  if last.to_utf8().contains(46) then
+    v4(last).map(|word| [(word >> 16).to_nat(), (word & 65535).to_nat()])
+last_groups([first, *rest]) -> hex_group(first).try_map(|group|
+  last_groups(rest).map(|groups| groups.prepend(group))
+)
 
 # Sixteen bits, in one to four hexadecimal digits.
 hex_group : Str -> Result(Nat, [Malformed])
 hex_group(text) -> (
   digits = text.to_utf8()
   if digits.is_empty() | digits.size() > 4 then Error(Malformed)
-  else digits.try_fold(0, |group, digit| hex_value(digit).map(|value| group * 16 + value))
+  else
+    digits.try_fold(0, |group, digit| hex_value(digit).map(|value| group * 16 + value))
 )
 
 hex_value : U8 -> Result(Nat, [Malformed])
@@ -222,15 +337,32 @@ v6_text(groups) -> (
   if count < 2 then written(groups)
   else "${written(groups.keep(start))}::${written(groups.drop(start + count))}"
 )
-expect ["::", "::1", "1::", "1:0:0:2::", "2001:db8::1:0:0:1", "1:0:2:3:4:5:6:7", "1:2:3:4:5:6:7:0", "::ffff:1.2.3.4", "fe80::abcd"].all(|text| Ip.from_str(text).map(Ip.to_text) == Ok(text))
+expect [
+  "::",
+  "::1",
+  "1::",
+  "1:0:0:2::",
+  "2001:db8::1:0:0:1",
+  "1:0:2:3:4:5:6:7",
+  "1:2:3:4:5:6:7:0",
+  "::ffff:1.2.3.4",
+  "fe80::abcd",
+].all(|text| Ip.from_str(text).map(Ip.to_text) == Ok(text))
 
 # The longest run of zeros, the first where two are as long.
 longest_zeros : List(Nat) -> {start: Nat, count: Nat}
 longest_zeros(groups) -> (
-  (_, longest) = groups.with_index().fold((0, {start: 0, count: 0}), |(run, longest), (at, group)| (
-    zeros = if group == 0 then run + 1 else 0
-    (zeros, if zeros > longest.count then {start: at + 1 - zeros, count: zeros} else longest)
-  ))
+  (_, longest) = groups.with_index().fold(
+    (0, {start: 0, count: 0}),
+    |(run, longest), (at, group)| (
+      zeros = if group == 0 then run + 1 else 0
+      (
+        zeros,
+        if zeros > longest.count then {start: at + 1 - zeros, count: zeros}
+        else longest,
+      )
+    ),
+  )
   longest
 )
 expect longest_zeros([1, 0, 0, 2, 0, 0, 0, 3]) == {start: 4, count: 3}
@@ -260,8 +392,12 @@ sockaddr({ip: V6(high, low), port}) -> (
   (hi, lo) = port.to_be_bytes()
   [10, 0, hi, lo, 0, 0, 0, 0, *ipv6_half(high), *ipv6_half(low), 0, 0, 0, 0]
 )
-expect sockaddr({ip: Ip.loopback, port: 8080}) == [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-expect sockaddr({ip: V6(0x20010db800000000, 1), port: 443}) == [10, 0, 1, 187, 0, 0, 0, 0, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+expect sockaddr({ip: Ip.loopback, port: 8080})
+  == [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+expect sockaddr({ip: V6(0x20010db800000000, 1), port: 443}) == [
+  10, 0, 1, 187, 0, 0, 0, 0, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
+  0, 0,
+]
 
 ipv6_half : U64 -> List(U8)
 ipv6_half(word) -> (
@@ -271,16 +407,20 @@ ipv6_half(word) -> (
 
 # The address in a `sockaddr` of the kind `sockaddr` lays out.
 address_at : (List(U8), [IsV4, IsV6]) -> Address
-address_at(bytes, IsV4) -> {ip: V4(U32.wrap(big_endian(bytes, 4, 4))), port: U16.wrap(big_endian(bytes, 2, 2))}
+address_at(bytes, IsV4) ->
+  {ip: V4(U32.wrap(big_endian(bytes, 4, 4))), port: U16.wrap(big_endian(bytes, 2, 2))}
 address_at(bytes, IsV6) -> {
   ip: V6(U64.wrap(big_endian(bytes, 8, 8)), U64.wrap(big_endian(bytes, 16, 8))),
   port: U16.wrap(big_endian(bytes, 2, 2)),
 }
-expect address_at(sockaddr({ip: Ip.loopback, port: 8080}), IsV4) == {ip: Ip.loopback, port: 8080}
-expect address_at(sockaddr({ip: V6(0x20010db800000000, 1), port: 443}), IsV6) == {ip: V6(0x20010db800000000, 1), port: 443}
+expect address_at(sockaddr({ip: Ip.loopback, port: 8080}), IsV4)
+  == {ip: Ip.loopback, port: 8080}
+expect address_at(sockaddr({ip: V6(0x20010db800000000, 1), port: 443}), IsV6)
+  == {ip: V6(0x20010db800000000, 1), port: 443}
 
 big_endian : (List(U8), Nat, Nat) -> Nat
-big_endian(bytes, at, count) -> bytes.drop(at).keep(count).fold(0, |number, byte| number * 256 + byte.to_nat())
+big_endian(bytes, at, count) ->
+  bytes.drop(at).keep(count).fold(0, |number, byte| number * 256 + byte.to_nat())
 
 # Bytes received whole, and where they came from.
 Datagram = {from: Address, bytes: List(U8)}
@@ -315,7 +455,9 @@ WatchError = [Other(Nat)]
 # a failure sets all three. `is_urgent` says that a read may return less than
 # is ready, since one stops at what the peer marked as urgent. macOS does not
 # report that. What is not a stream sets only `is_readable`.
-Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool, is_urgent: Bool}
+Change = {
+  key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool, is_urgent: Bool
+}
 
 # An input, close request or drawing event from a window.
 # Key numbers are USB HID usage codes for physical keys. A key held when another
@@ -325,7 +467,16 @@ Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool, is_urg
 # the window open. `Draw` gives the width and height in pixels when the window
 # opens, after it shows a picture and when it changes size. A dense screen
 # magnifies the picture, so these are the system's units and not the screen's.
-WindowEvent : [KeyDown(Nat), KeyUp(Nat), Text(Str), Pointer(Int, Int), ButtonDown(Nat), ButtonUp(Nat), CloseRequested, Draw(Nat, Nat)].(
+WindowEvent : [
+  KeyDown(Nat),
+  KeyUp(Nat),
+  Text(Str),
+  Pointer(Int, Int),
+  ButtonDown(Nat),
+  ButtonUp(Nat),
+  CloseRequested,
+  Draw(Nat, Nat),
+].(
   # Returns whether both events have the same tag and equal fields.
   equals : (WindowEvent, WindowEvent) -> Bool
 )

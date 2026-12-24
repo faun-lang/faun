@@ -7,12 +7,12 @@ export {close_after!}
 #
 # The callback can return early with `?`. It cannot close or return the
 # resource itself.
-close_after! : (r, r => Result(a, e)) => Result(a, e) where
-  r.close! : r => Result({}, e)
+close_after! : (r, r => Result(a, e)) => Result(a, e)
+  where r.close! : r => Result({}, e)
 close_after!(resource, use!) -> (
   used = use!(resource)
   closed = resource.close!()
   value = used?
-  _ = closed?
+  closed?
   Ok(value)
 )

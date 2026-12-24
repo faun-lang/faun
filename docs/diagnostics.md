@@ -140,10 +140,11 @@ word for how the compiler or its types work.
 
 ## What is checked
 
-What makes a message from text is private to `src/diagnostics`, and in a
-debug build it stops at one that breaks a rule a machine can check: person,
-capitals, full stops, length and the words no message uses. The tests of the
-programs above run a debug build. The rest is for whoever reads the diff.
+In a debug build, what makes a message from text stops at one that breaks a
+rule a machine can check: person, capitals, full stops, length and the words
+no message uses. The tests of the programs above run a debug build. The rest
+is for whoever reads the diff. `Diagnostic::new` is public for the tools in
+faun-tools, whose messages are their own. The compiler's crates don't call it.
 
 A broken rule of the compiler's own is reported as "this code triggers a
 compiler bug", with the rule as its note.

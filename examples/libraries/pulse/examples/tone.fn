@@ -13,9 +13,12 @@ import pulse {PulseStream, Frame}
 
 main!(host) -> (
   milliseconds = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(1000)
-  opened = PulseStream.open!(host.sound, "Tone", {frames_per_second, latency: Duration.of_milliseconds(50)})
+  opened = PulseStream.open!(host.sound, "Tone", {
+    frames_per_second, latency: Duration.of_milliseconds(50)
+  })
   opened is (
-    Ok(stream) then host.exit!(watched!(host, stream, milliseconds * frames_per_second / 1000))
+    Ok(stream) then
+      host.exit!(watched!(host, stream, milliseconds * frames_per_second / 1000))
     Error(error) then (
       host.println!("could not open a stream: ${error}")
       host.exit!(1)
@@ -64,6 +67,12 @@ played!(host, watcher, stream, from, end) -> (
 # A 440 Hz tone at a fifth of full volume.
 tone : Nat -> Frame
 tone(at) -> (
-  sample = F32.round_of_f64(F64.sin(F64.round_of_nat(at * 440 % frames_per_second) * 2.0 * F64.pi / F64.round_of_nat(frames_per_second)) * 0.2)
+  sample = F32.round_of_f64(
+    F64.sin(
+      F64.round_of_nat(at * 440 % frames_per_second) * 2.0 * F64.pi / F64.round_of_nat(
+        frames_per_second
+      ),
+    ) * 0.2,
+  )
   {left: sample, right: sample}
 )

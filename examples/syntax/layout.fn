@@ -2,6 +2,8 @@
 # line only as a call's, which touches what it calls. Line breaks and
 # indentation carry no meaning.
 
+# fmt: off
+
 # A body of several lines is a block: its bindings, one to a line, then its
 # answer, in parentheses.
 area : (Nat, Nat) -> Nat

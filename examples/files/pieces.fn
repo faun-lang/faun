@@ -18,7 +18,9 @@ read_pieces!(file) -> (
   file.read_some!(3)? is Data(second) else return Ok([first])
   file.read_some!(3)? is Data(third) else return Ok([first, second])
   rest = file.read_all!()?
-  Ok(["${size}".to_utf8(), first.concat(second), first.concat(third), first.concat(rest)])
+  Ok([
+    "${size}".to_utf8(), first.concat(second), first.concat(third), first.concat(rest)
+  ])
 )
 
 main!(host) -> (

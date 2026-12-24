@@ -15,7 +15,8 @@ Pcg32 : U64.(
   seed : U64 -> Pcg32
   # PCG starts from zero, steps, adds the seed and steps again. A step from
   # zero gives the increment, so one step remains.
-  seed(value) -> Pcg32((value + 0x14057b7ef767814f) * 0x5851f42d4c957f2d + 0x14057b7ef767814f)
+  seed(value) ->
+    Pcg32((value + 0x14057b7ef767814f) * 0x5851f42d4c957f2d + 0x14057b7ef767814f)
 
   # Creates a generator from 8 bytes of entropy, so that each run differs:
   # `Pcg32.from_entropy!(host.entropy)`.
@@ -77,20 +78,16 @@ draws(state, count) -> (
 )
 
 # PCG's own code draws the same numbers from this seed.
-expect draws(Pcg32.seed(42), 6) == [
-  0xc2f57bd6,
-  0x6b07c4a9,
-  0x72b7b29b,
-  0x44215383,
-  0xf5af5ead,
-  0x68beb632
-]
+expect draws(Pcg32.seed(42), 6)
+  == [0xc2f57bd6, 0x6b07c4a9, 0x72b7b29b, 0x44215383, 0xf5af5ead, 0x68beb632]
 
 # The first three of those draws, modulo 5, are 1, 4 and 0.
 expect choices(Pcg32.seed(42), [10, 20, 30, 40, 50], 3) == Ok([20, 50, 10])
 expect choices(Pcg32.seed(7), [9], 4) == Ok([9, 9, 9, 9])
 expect Pcg32.seed(7).choice(List.range(0)).is_error()
-expect choices(Pcg32.seed(3), [2, 4, 6, 8], 64).ok_or([]).all(|x| [2, 4, 6, 8].contains(x))
+expect choices(Pcg32.seed(3), [2, 4, 6, 8], 64)
+  .ok_or([])
+  .all(|x| [2, 4, 6, 8].contains(x))
 
 expect (
   (shuffled, _) = Pcg32.seed(42).shuffle([1, 2, 3, 4, 5, 6, 7, 8])

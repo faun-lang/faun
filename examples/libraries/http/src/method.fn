@@ -38,4 +38,15 @@ Method : [Get, Head, Post, Put, Delete, Patch, Options, Connect, Trace, Other(St
   inspect : Method -> Str
 )
 
-expect ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "CONNECT", "TRACE", "PROPFIND"].all(|name| Method.of_name(name).name() == name)
+expect [
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "DELETE",
+  "PATCH",
+  "OPTIONS",
+  "CONNECT",
+  "TRACE",
+  "PROPFIND",
+].all(|name| Method.of_name(name).name() == name)

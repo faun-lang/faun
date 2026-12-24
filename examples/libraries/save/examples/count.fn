@@ -1,11 +1,7 @@
 # Counts how many times it has run, in `count.txt`. A run that is stopped
 # partway leaves the last count, never an empty file.
 
-package {
-  uses: {
-    save: "../src/save"
-  }
-}
+package {uses: {save: "../src/save"}}
 
 import faun {close_after!}
 import faun.host {Host, Files}

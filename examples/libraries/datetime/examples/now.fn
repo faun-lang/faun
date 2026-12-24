@@ -6,11 +6,7 @@
 # `Files` opens nothing above where the program runs, so the database is
 # found from `/`, or with `--dir=PATH` beneath where it runs.
 
-package {
-  uses: {
-    datetime: "../src/datetime"
-  }
-}
+package {uses: {datetime: "../src/datetime"}}
 
 import datetime {TimeZone, TimeZoneDatabase, Zoned}
 import faun.host {Host}
@@ -49,6 +45,8 @@ shown!(host, Ok(db), now, names) -> (
 described : (Result(TimeZone, _), Timestamp, Str) -> Str
 described(Ok(tz), now, _) -> Zoned.new(now, tz)
   .set_error(MissingField("%Y"))
-  .try_map(|zoned| zoned.format("%Y-%m-%d %H:%M:%S %Z (%:z)  ").map(.concat(zoned.to_rfc9557())))
+  .try_map(|zoned|
+    zoned.format("%Y-%m-%d %H:%M:%S %Z (%:z)  ").map(.concat(zoned.to_rfc9557()))
+  )
   .ok_or("out of range")
 described(Error(error), _, name) -> "${name}: ${error}"

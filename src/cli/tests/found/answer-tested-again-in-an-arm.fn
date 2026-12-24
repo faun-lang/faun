@@ -2,12 +2,15 @@
 # the second time through what the first answered. Jump threading decided
 # the first and also threaded the second through it, which left the second's
 # answer unwritten, and the build panicked.
+
 package {}
 
 pick : Nat -> Bool
 pick(n) -> (
   small = if n < 5 then n == 3 else False
-  (!1.times(small, |_| small)).select(small, (if (if small then True else small) then 9 else n).gcd(12) == 3)
+  (!1.times(small, |_| small)).select(
+    small, (if (if small then True else small) then 9 else n).gcd(12) == 3
+  )
 )
 
 main!(host) -> (

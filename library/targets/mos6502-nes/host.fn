@@ -94,9 +94,7 @@ Ppu : [Ppu].(
 Pad : [Pad].(
   # Returns the buttons held when the last frame appeared.
   read! : Pad => Buttons
-  read!(_) -> (
-    Buttons(peek!(pad_one))
-  )
+  read!(_) -> (Buttons(peek!(pad_one)))
 )
 
 # The buttons held at the last controller reading.

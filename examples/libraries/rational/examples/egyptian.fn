@@ -2,11 +2,7 @@
 # one written as a sum of distinct unit fractions, greedily, Fibonacci's
 # way, each the largest unit fraction no greater than what is left.
 
-package {
-  uses: {
-    rational: "../src/rational"
-  }
-}
+package {uses: {rational: "../src/rational"}}
 
 import rational {Rational}
 
@@ -19,6 +15,9 @@ egyptian(r) -> (
 )
 
 expect egyptian(Rational.of_parts(4, 13)) == [4, 18, 468]
-expect egyptian(Rational.of_parts(5, 121)) == [25, 757, 763309, 873960180913, 1527612795642093418846225]
+expect egyptian(Rational.of_parts(5, 121))
+  == [25, 757, 763309, 873960180913, 1527612795642093418846225]
 expect egyptian(Rational.of_parts(1, 7)) == [7] & egyptian(Rational.zero) == []
-expect egyptian(Rational.of_parts(5, 121)).fold(Rational.zero, |sum, d| sum + Rational.of_nat(d).recip()) == Rational.of_parts(5, 121)
+expect egyptian(Rational.of_parts(5, 121)).fold(Rational.zero, |sum, d|
+  sum + Rational.of_nat(d).recip()
+) == Rational.of_parts(5, 121)

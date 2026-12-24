@@ -17,9 +17,15 @@ rounds!(_, _, 0) -> {}
 rounds!(host, environment, left) -> (
   _ = host.programs.run!(command("true", ["an argument"], environment))
   _ = host.programs.run!(command("no-such-program", [], environment))
-  _ = host.programs.run_with!(command("cat", [], environment), {stdin: List.repeat(0, 100000), longest_output: 1000, time: Unlimited})
-  _ = ended!(host.programs.start!(command("/no/such/program", [], environment), {stdin: Null, stdout: Null, stderr: Null}))
-  _ = ended!(host.programs.start!(command("sleep", ["60"], environment), {stdin: Null, stdout: Null, stderr: Null}))
+  _ = host.programs.run_with!(command("cat", [], environment), {
+    stdin: List.repeat(0, 100000), longest_output: 1000, time: Unlimited
+  })
+  _ = ended!(host.programs.start!(command("/no/such/program", [], environment), {
+    stdin: Null, stdout: Null, stderr: Null
+  }))
+  _ = ended!(host.programs.start!(command("sleep", ["60"], environment), {
+    stdin: Null, stdout: Null, stderr: Null
+  }))
   rounds!(host, environment, left - 1)
 )
 

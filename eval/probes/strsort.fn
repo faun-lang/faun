@@ -12,7 +12,8 @@ size(i) -> 3 + i * 7 % 10
 
 # A word of `length` letters.
 spelled : (Nat, Nat) -> Str
-spelled(length, seed) -> Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
+spelled(length, seed) ->
+  Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
 
 built : Nat -> List(Str)
 built(n) -> List.range(n).fold([], |words, i| words.append(spelled(size(i), i)))

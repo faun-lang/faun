@@ -1,11 +1,98 @@
 # What Darwin's results mean, and functions over the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr: linux_sockaddr, address_at}
-import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
+import shared.types {
+  OutputMode.*,
+  EditMode.*,
+  Ip.*,
+  Address,
+  Change,
+  OpenError,
+  ReadError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  SendDatagramError,
+  sockaddr: linux_sockaddr,
+  address_at,
+}
+import system {
+  Handle.*,
+  Stream.*,
+  open!,
+  socket!,
+  option!,
+  accept_from!,
+  control!,
+  poller!,
+  watch!,
+  events!,
+  signal_action!,
+  clock!,
+  wait!,
+}
 import appkit {Waker}
 
-export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened!, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, would_wait, accepts_again, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
+export {
+  Handle,
+  Stream,
+  Queue,
+  WatchedStopRequests,
+  input,
+  output,
+  errors,
+  number,
+  longest_read,
+  longest_append,
+  sleep!,
+  outcome,
+  sized,
+  opened!,
+  is_passing,
+  Access.*,
+  open_file!,
+  rename_file!,
+  remove_file!,
+  sync_file!,
+  Transport.*,
+  open_socket!,
+  connect!,
+  reuse!,
+  send_at_once!,
+  never_wait!,
+  wait_again!,
+  duplicate!,
+  sockaddr,
+  address_in,
+  accept_blocking!,
+  accept_nonblocking!,
+  open_watcher!,
+  register!,
+  register_input!,
+  changes!,
+  watch_stops!,
+  watch_window!,
+  tick!,
+  is_waiting,
+  would_wait,
+  accepts_again,
+  read_error,
+  write_error,
+  close_error,
+  bind_error,
+  accept_error,
+  connect_error,
+  receive_error,
+  send_error,
+  send_datagram_error,
+}
 
 input : Stream
 input = Stream(0)
@@ -107,7 +194,8 @@ rights(_) -> 438
 
 # Opens a file beneath where the program runs.
 open_file! : (Str, Access) => Result(Handle, OpenError)
-open_file!(name, access) -> open_beneath!(path(name)?, flags(access), rights(access)).map_error(open_error)
+open_file!(name, access) ->
+  open_beneath!(path(name)?, flags(access), rights(access)).map_error(open_error)
 
 # Opens a path beneath where the program runs. A signal, or a name that moved
 # while it was followed, has it opened again, some times at most.
@@ -116,7 +204,8 @@ open_beneath!(path, flags, rights) -> opening!(path, flags, rights, 8)
 
 opening! : (List(U8), Nat, Nat, Nat) => Result(Handle, Nat)
 opening!(path, flags, rights, tries) -> opened!(open!(path, flags, rights)) is (
-  Error(code) if is_passing(code) & tries > 0 then opening!(path, flags, rights, tries - 1)
+  Error(code) if is_passing(code) & tries > 0 then
+    opening!(path, flags, rights, tries - 1)
   opened then opened
 )
 
@@ -173,7 +262,8 @@ remove_file!(name) -> (
 )
 
 # A directory to change the entries of.
-open_directory! : List(U8) => Result(Handle, [Missing, Denied, NotADirectory, Escapes, Other(Nat)])
+open_directory! :
+  List(U8) => Result(Handle, [Missing, Denied, NotADirectory, Escapes, Other(Nat)])
 open_directory!(path) -> open_beneath!(path, directory_flags, 0).map_error(place_error)
 
 # Why a name's directory could not be opened.
@@ -238,7 +328,8 @@ write_error(code) -> Other(code)
 # empties. `F_FULLFSYNC` empties it first, but some file systems lack it.
 sync_file! : Handle => Result({}, SyncError)
 sync_file!(handle) -> outcome(control!(handle, 51, 0)) is (
-  Error(22) | Error(25) | Error(45) then outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+  Error(22) | Error(25) | Error(45) then
+    outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
   synced then synced.map(|_| {}).map_error(sync_error)
 )
 
@@ -282,9 +373,10 @@ reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
 sockaddr : Address -> List(U8)
 sockaddr(address) -> (
   linux = linux_sockaddr(address)
-  [U8.wrap(linux.size()), U8.wrap(family(address))].concat(linux.drop(2))
+  [U8.wrap(linux.size()), U8.wrap(family(address)), *linux.drop(2)]
 )
-expect sockaddr({ip: V4(0x7f000001), port: 8080}) == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+expect sockaddr({ip: V4(0x7f000001), port: 8080})
+  == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
 
 # The address a system call filled in.
 address_in : List(U8) -> Address
@@ -404,7 +496,8 @@ open_watcher!(_) -> opened!(poller!(0)).map(Alone)
 
 add! : (Queue, List(U8)) => Result({}, Nat)
 add!(Alone(kqueue), changes) -> outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})
-add!(BesideWindows(kqueue, _, _), changes) -> outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})
+add!(BesideWindows(kqueue, _, _), changes) ->
+  outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})
 
 # The queue, waited for with AppKit and reporting a window's events under `key`,
 # and another descriptor of its `kqueue`, for the window to time its pictures by.
@@ -420,7 +513,10 @@ watch_window!(BesideWindows(kqueue, waker, keys), key) -> (
 
 # Has `watcher` report each change to a descriptor under `key`.
 register! : (Queue, Handle, U64) => Result({}, Nat)
-register!(watcher, handle, key) -> add!(watcher, kevent(number(handle), reading, key).concat(kevent(number(handle), writing, key)))
+register!(watcher, handle, key) -> add!(
+  watcher,
+  kevent(number(handle), reading, key).concat(kevent(number(handle), writing, key)),
+)
 
 # Registers standard input, though a file or device that `kqueue` refuses with
 # `EINVAL` or `EPERM` is always ready and has nothing to report.
@@ -441,7 +537,8 @@ changes!(BesideWindows(kqueue, waker, keys), nanoseconds) -> (
 )
 
 window_change : U64 -> Change
-window_change(key) -> {key, is_readable: True, is_writable: False, is_ended: False, is_urgent: False}
+window_change(key) ->
+  {key, is_readable: True, is_writable: False, is_ended: False, is_urgent: False}
 
 kqueue_changes! : (Handle, Nat) => List(Change)
 kqueue_changes!(kqueue, nanoseconds) -> (
@@ -453,10 +550,24 @@ kqueue_changes!(kqueue, nanoseconds) -> (
 changes_from : (List(U8), Nat, List(Change)) -> List(Change)
 changes_from(events, at, found)
   if at + 32 > events.size() then found
-  else changes_from(events, at + 32, found.append(change(number_at(events, at + 8, 2), number_at(events, at + 10, 2), U64.wrap(number_at(events, at + 24, 4) + (number_at(events, at + 28, 4) << 32)))))
+  else changes_from(
+    events,
+    at + 32,
+    found.append(change(
+      number_at(events, at + 8, 2),
+      number_at(events, at + 10, 2),
+      U64.wrap(number_at(events, at + 24, 4) + (number_at(events, at + 28, 4) << 32)),
+    )),
+  )
 expect changes_from(kevent(5, reading, 5).concat(kevent(6, writing, 6 << 40)), 0, []) == [
   {key: 5, is_readable: True, is_writable: False, is_ended: False, is_urgent: False},
-  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False, is_urgent: False},
+  {
+    key: 6 << 40,
+    is_readable: False,
+    is_writable: True,
+    is_ended: False,
+    is_urgent: False,
+  },
 ]
 expect changes_from(kevent(2, signal, 9), 0, []) == [window_change(9)]
 expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
@@ -466,20 +577,34 @@ expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
 change : (Nat, Nat, U64) -> Change
 change(filter, flags, key) -> (
   is_over = (flags & 32768) != 0
-  {key, is_readable: filter != writing, is_writable: filter == writing, is_ended: is_over & filter == reading, is_urgent: False}
+  {
+    key,
+    is_readable: filter != writing,
+    is_writable: filter == writing,
+    is_ended: is_over & filter == reading,
+    is_urgent: False,
+  }
 )
-expect change(reading, 32768 + 33, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
-expect change(writing, 32768 + 33, 5) == {key: 5, is_readable: False, is_writable: True, is_ended: False, is_urgent: False}
+expect change(reading, 32768 + 33, 5)
+  == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
+expect change(writing, 32768 + 33, 5)
+  == {key: 5, is_readable: False, is_writable: True, is_ended: False, is_urgent: False}
 
 # The little-endian number of `count` bytes at `at`, four at most.
 number_at : (List(U8), Nat, Nat) -> Nat
-number_at(bytes, at, count) -> List.range(count).fold_right(U32.zero, |k, word| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0))).to_nat()
+number_at(bytes, at, count) -> List.range(count)
+  .fold_right(U32.zero, |k, word| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0)))
+  .to_nat()
 
 # Darwin's `struct kevent` adding `filter` to what is waited for, each reported
 # as it changes: what it is of, the filter, `EV_ADD | EV_CLEAR`, zeros and the
 # key.
 kevent : (Nat, Nat, U64) -> List(U8)
-kevent(number, filter, key) -> little_endian(number, 8).concat(little_endian(filter, 2)).concat([33, 0]).concat(List.repeat(0, 12)).concat(little_endian(key.to_nat(), 8))
+kevent(number, filter, key) -> little_endian(number, 8)
+  .concat(little_endian(filter, 2))
+  .concat([33, 0])
+  .concat(List.repeat(0, 12))
+  .concat(little_endian(key.to_nat(), 8))
 
 little_endian : (Nat, Nat) -> List(U8)
 little_endian(number, count) -> List.range(count).map(|k| U8.wrap(number >> (8 * k)))
@@ -510,7 +635,11 @@ tick!(kqueue, key, nanoseconds) -> (
 timer_kevent : (U64, Nat) -> List(U8)
 timer_kevent(key, nanoseconds) -> (
   named = little_endian(key.to_nat(), 8)
-  named.concat(little_endian(timer, 2)).concat([17, 0, 4, 0, 0, 0]).concat(little_endian(nanoseconds, 8)).concat(named)
+  named
+    .concat(little_endian(timer, 2))
+    .concat([17, 0, 4, 0, 0, 0])
+    .concat(little_endian(nanoseconds, 8))
+    .concat(named)
 )
 expect timer_kevent(1, 5).size() == 32
 
@@ -545,7 +674,7 @@ WatchedStopRequests : [WatchedStopRequests].(
 # Darwin's `struct __sigaction` for a signal ignored, and for one doing what it
 # would: a handler, its trampoline, a mask and flags.
 ignored : List(U8)
-ignored = [1].concat(List.repeat(0, 23))
+ignored = [1, *List.repeat(0, 23)]
 
 defaulted : List(U8)
 defaulted = List.repeat(0, 24)
@@ -554,9 +683,7 @@ defaulted = List.repeat(0, 24)
 # wait for what is left, and again where the wait ended sooner, since a
 # signal may end it. It answers zero.
 sleep! : (Nat, U64) => Nat
-sleep!(clock, deadline) -> (
-  slept!(clock, deadline, clock!(clock))
-)
+sleep!(clock, deadline) -> (slept!(clock, deadline, clock!(clock)))
 
 slept! : (Nat, U64, U64) => Nat
 slept!(_, deadline, now) if deadline <= now then 0
@@ -569,4 +696,5 @@ slept!(clock, deadline, now) -> (
 # whole microseconds, so this asks for one more than the nanoseconds round
 # down to.
 wait_for! : Nat => Nat
-wait_for!(nanoseconds) -> wait!(nanoseconds / 1000000000, nanoseconds % 1000000000 / 1000 + 1)
+wait_for!(nanoseconds) ->
+  wait!(nanoseconds / 1000000000, nanoseconds % 1000000000 / 1000 + 1)

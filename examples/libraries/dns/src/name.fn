@@ -12,7 +12,8 @@ Name : [Name(List(List(U8)))].(
   from_str : Str -> Result(Name, [Malformed])
   from_str(text) -> (
     labels = text.drop_suffix(".").split(".").map(Str.to_utf8)
-    if labels.all(is_host_label) & size_in_message(labels) <= 255 then Ok(Name(labels)) else Error(Malformed)
+    if labels.all(is_host_label) & size_in_message(labels) <= 255 then Ok(Name(labels))
+    else Error(Malformed)
   )
   expect Name.from_str("Example.com.").map(Name.to_text) == Ok("Example.com")
   expect Name.from_str("a..b") == Error(Malformed)
@@ -38,18 +39,22 @@ Name : [Name(List(List(U8)))].(
   inspect(name) -> name.to_text().inspect()
 )
 
-expect ["", ".", "a..b", ".a", "a b", "é", "a\n"].all(|text| Name.from_str(text) == Error(Malformed))
+expect ["", ".", "a..b", ".a", "a b", "é", "a\n"].all(|text|
+  Name.from_str(text) == Error(Malformed)
+)
 expect Name.from_str("a".repeat(63)).is_ok() & Name.from_str("a".repeat(64)).is_error()
 expect (
   label = "a".repeat(63)
-  Name.from_str([label, label, label, "a".repeat(61)].join(".")).is_ok() & Name.from_str([label, label, label, "a".repeat(62)].join(".")).is_error()
+  Name.from_str([label, label, label, "a".repeat(61)].join(".")).is_ok()
+    & Name.from_str([label, label, label, "a".repeat(62)].join(".")).is_error()
 )
 
 is_host_label : List(U8) -> Bool
 is_host_label(label) -> !label.is_empty() & label.size() < 64 & label.all(is_host_byte)
 
 is_host_byte : U8 -> Bool
-is_host_byte(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit() | byte == 45 | byte == 95
+is_host_byte(byte) ->
+  byte.is_ascii_letter() | byte.is_ascii_digit() | byte == 45 | byte == 95
 
 # Each label after its size, and the zero that ends them.
 size_in_message : List(List(U8)) -> Nat
@@ -67,7 +72,8 @@ lowercase : List(U8) -> List(U8)
 lowercase(label) -> label.map(.to_ascii_lower())
 
 encode_name : Name -> List(U8)
-encode_name(Name(labels)) -> labels.flat_map(|label| label.prepend(U8.wrap(label.size()))).append(0)
+encode_name(Name(labels)) ->
+  labels.flat_map(|label| label.prepend(U8.wrap(label.size()))).append(0)
 expect Name.from_str("a.bc").map(encode_name) == Ok([1, 97, 2, 98, 99, 0])
 
 # The name at a place in a message, and the place after it.
@@ -77,7 +83,9 @@ expect Name.from_str("a.bc").map(encode_name) == Ok([1, 97, 2, 98, 99, 0])
 # name with more of them than a name has labels is malformed, so that a message
 # of nothing else is not slow to read.
 name_at : (List(U8), Nat) -> Result((Name, Nat), [Malformed])
-name_at(message, at) -> labels_at(message, at, {began: at, jumps: 0, size: 1, labels: []}).map(|(labels, end)| (Name(labels), end))
+name_at(message, at) -> labels_at(message, at, {
+  began: at, jumps: 0, size: 1, labels: []
+}).map(|(labels, end)| (Name(labels), end))
 
 Unfinished = {began: Nat, jumps: Nat, size: Nat, labels: List(List(U8))}
 
@@ -88,26 +96,39 @@ labels_at(message, at, {began, jumps, size, labels}) -> message.get(at) is (
     end = at + 1 + count.to_nat()
     longer = size + 1 + count.to_nat()
     if end > message.size() | longer > 255 then Error(Malformed)
-    else labels_at(message, end, {began, jumps, size: longer, labels: labels.append(message.drop(at + 1).keep(count.to_nat()))})
+    else labels_at(message, end, {
+      began,
+      jumps,
+      size: longer,
+      labels: labels.append(message.drop(at + 1).keep(count.to_nat())),
+    })
   )
   Ok(high) if high >= 192 then (
     low = message.get(at + 1).set_error(Malformed)?
     earlier = (high.to_nat() - 192) * 256 + low.to_nat()
     if earlier >= began | jumps > 126 return Error(Malformed)
-    (rest, _) = labels_at(message, earlier, {began: earlier, jumps: jumps + 1, size, labels})?
+    (rest, _) = labels_at(message, earlier, {
+      began: earlier, jumps: jumps + 1, size, labels
+    })?
     Ok((rest, at + 2))
   )
   _ then Error(Malformed)
 )
 
-expect name_at([1, 97, 0, 2, 98, 99, 192, 0], 3).map(|(name, end)| (name.to_text(), end)) == Ok(("bc.a", 8))
+expect name_at([1, 97, 0, 2, 98, 99, 192, 0], 3).map(|(name, end)|
+  (name.to_text(), end)
+) == Ok(("bc.a", 8))
 
 # A place that is not earlier, a loop, and a name cut off.
-expect [[192, 0], [1, 97, 192, 0], [192, 2, 192, 0], [192], [3, 97], [1, 97], [64, 0], []].all(|message| name_at(message, 0) == Error(Malformed))
+expect [
+  [192, 0], [1, 97, 192, 0], [192, 2, 192, 0], [192], [3, 97], [1, 97], [64, 0], []
+].all(|message| name_at(message, 0) == Error(Malformed))
 expect name_at([1, 97, 192, 0], 2) == Error(Malformed)
 
 # Places that are each just after the one before: a hundred, and two thousand.
 expect (
-  chain = |count| List.range(count).fold([0], |message, at| message.concat([U8.wrap(192 + (at * 2 - 1) / 256), U8.wrap(at * 2 - 1)]))
+  chain = |count| List.range(count).fold([0], |message, at|
+    message.concat([U8.wrap(192 + (at * 2 - 1) / 256), U8.wrap(at * 2 - 1)])
+  )
   [100, 2000].map(|count| name_at(chain(count), count * 2 - 1).is_ok()) == [True, False]
 )

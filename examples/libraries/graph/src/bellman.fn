@@ -13,7 +13,9 @@ export {bellman_ford}
 # `Error(Unreachable)` for nodes that have no path from the source.
 # Returns `Error(InvalidSource)` if the source does not exist, or
 # `Error(NegativeCycle)` if a cycle the source reaches costs less than zero.
-bellman_ford : (g, Nat) -> Result(List(Result(e, [Unreachable])), [InvalidSource, NegativeCycle]) where Walkable(g, e) & Weight(e)
+bellman_ford :
+  (g, Nat) -> Result(List(Result(e, [Unreachable])), [InvalidSource, NegativeCycle])
+    where Walkable(g, e) & Weight(e)
 bellman_ford(graph, source) -> (
   n = graph.node_count()
   if source >= n return Error(InvalidSource)
@@ -23,13 +25,19 @@ bellman_ford(graph, source) -> (
 )
 
 # Every edge relaxed once, in order, and whether any cost fell.
-relaxed : (g, List(Result(e, [Unreachable]))) -> {costs: List(Result(e, [Unreachable])), changed: Bool} where Walkable(g, e) & Weight(e)
-relaxed(graph, costs) -> List.range(graph.node_count()).fold({costs, changed: False}, |state, node| (
-  state.costs.get(node) is Ok(Ok(here)) else return state
-  graph.edges_from(node).fold(state, |{costs, changed}, edge| (
-    through = here + edge.weight
-    if costs.get(edge.target) is Ok(Ok(known)) & known <= through return {costs, changed}
-    if edge.target >= costs.size() return {costs, changed}
-    {costs: costs.set(edge.target, Ok(through)), changed: True}
-  ))
-))
+relaxed : (g, List(Result(e, [Unreachable]))) ->
+  {costs: List(Result(e, [Unreachable])), changed: Bool}
+    where Walkable(g, e) & Weight(e)
+relaxed(graph, costs) -> List.range(graph.node_count()).fold(
+  {costs, changed: False},
+  |state, node| (
+    state.costs.get(node) is Ok(Ok(here)) else return state
+    graph.edges_from(node).fold(state, |{costs, changed}, edge| (
+      through = here + edge.weight
+      if costs.get(edge.target) is Ok(Ok(known)) & known <= through return
+        {costs, changed}
+      if edge.target >= costs.size() return {costs, changed}
+      {costs: costs.set(edge.target, Ok(through)), changed: True}
+    ))
+  ),
+)

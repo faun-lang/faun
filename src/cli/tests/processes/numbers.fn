@@ -47,7 +47,8 @@ watch_stops!(host, watcher) -> host.stop_requests.watch_with!(watcher, 0) is (
 
 write_numbers! : Host => {}
 write_numbers!(host) -> (
-  host.programs.run!(shell("ls /proc/$PPID/fd", [], host.environment!())) is Ok(ran) else return host.exit!(6)
+  host.programs.run!(shell("ls /proc/$PPID/fd", [], host.environment!())) is Ok(ran)
+    else return host.exit!(6)
   host.files.open_output!("result", Append) is Ok(output) else return host.exit!(7)
   _ = output.write!(ran.stdout)
   _ = output.close!()

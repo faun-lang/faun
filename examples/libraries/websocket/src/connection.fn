@@ -19,7 +19,13 @@ Message : [Text(Str), Binary(List(U8))].(
 # - `Broken`: it broke the protocol, so nothing more is read from it.
 #
 # The last event of a connection is one `Closing` or `Broken`.
-Event : [Received(Message), Pinged(List(U8)), Ponged(List(U8)), Closing(CloseCode, Str), Broken(Failure)].(
+Event : [
+  Received(Message),
+  Pinged(List(U8)),
+  Ponged(List(U8)),
+  Closing(CloseCode, Str),
+  Broken(Failure),
+].(
   equals : (Event, Event) -> Bool
   inspect : Event -> Str
 )
@@ -46,23 +52,31 @@ Failure = [
 # writes nothing itself: what arrived is passed to `receive`, and `send` returns
 # what to write. The parameter is what it masks frames with: `Unmasked` at a
 # server, and a `MaskKey` at a client.
-Connection(k) : {reading: Reading, partial: Partial, largest: Nat, is_masked: Bool, has_closed: Bool}.(
+Connection(k) : {
+  reading: Reading, partial: Partial, largest: Nat, is_masked: Bool, has_closed: Bool
+}.(
   # The server's end of a connection, which accepts messages up to a number of
   # bytes.
   server : Nat -> Connection(Unmasked)
-  server(largest) -> Connection({reading: InHead([]), partial: Nothing, largest, is_masked: True, has_closed: False})
+  server(largest) -> Connection({
+    reading: InHead([]), partial: Nothing, largest, is_masked: True, has_closed: False
+  })
 
   # The client's end of a connection, which accepts messages up to a number of
   # bytes.
   client : Nat -> Connection(MaskKey)
-  client(largest) -> Connection({reading: InHead([]), partial: Nothing, largest, is_masked: False, has_closed: False})
+  client(largest) -> Connection({
+    reading: InHead([]), partial: Nothing, largest, is_masked: False, has_closed: False
+  })
 
   # Returns the events that the bytes complete, in order. The bytes may end
   # anywhere, and the connection continues from there. Bytes after the peer's
   # `Close`, or after a failure, are ignored.
   receive : (Connection(k), List(U8)) -> (Connection(k), List(Event))
   receive(connection, bytes) -> received(connection, bytes, [])
-  expect Connection.client(100).receive([0x81, 2, 'h', 'i']) is (_, [Received(Text("hi"))])
+  expect Connection.client(100).receive([0x81, 2, 'h', 'i']) is (
+    _, [Received(Text("hi"))]
+  )
   expect Connection.client(100).receive([0x81, 2, 'h']) is (_, [])
   expect Connection.client(100).receive([0x83, 0]) is (_, [Broken(UnknownOpcode)])
 
@@ -75,27 +89,35 @@ Connection(k) : {reading: Reading, partial: Partial, largest: Nat, is_masked: Bo
 
   # Returns the pieces to write that send a message, or `Error(Closed)` after
   # `close`.
-  send : (Connection(k), Message, k) -> Result(List(List(U8)), [Closed]) where Masking(k)
+  send : (Connection(k), Message, k) -> Result(List(List(U8)), [Closed])
+    where Masking(k)
   send(connection, Text(text), key) -> sent(connection, TextFrame, text.to_utf8(), key)
   send(connection, Binary(bytes), key) -> sent(connection, BinaryFrame, bytes, key)
-  expect Connection.server(100).send(Text("hi"), Unmasked) == Ok([[0x81, 2], ['h', 'i']])
+  expect Connection.server(100).send(Text("hi"), Unmasked)
+    == Ok([[0x81, 2], ['h', 'i']])
 
   # Returns the pieces to write that ask the peer to send up to 125 bytes back.
-  ping : (Connection(k), List(U8), k) -> Result(List(List(U8)), [Closed, TooLong]) where Masking(k)
+  ping : (Connection(k), List(U8), k) -> Result(List(List(U8)), [Closed, TooLong])
+    where Masking(k)
   ping(_, payload, _) if payload.size() > 125 then Error(TooLong)
   ping(connection, payload, key) -> Ok(sent(connection, PingFrame, payload, key)?)
 
   # Returns the pieces to write that close this end, with a code and a reason, of
   # which up to 123 bytes are sent. Nothing can be sent after. There are none
   # where it was closed before.
-  close : (Connection(k), CloseCode, Str, k) -> (Connection(k), List(List(U8))) where Masking(k)
+  close : (Connection(k), CloseCode, Str, k) -> (Connection(k), List(List(U8)))
+    where Masking(k)
   close(connection, _, _, _) if connection.has_closed then (connection, [])
-  close(connection, code, reason, key) -> (Connection({has_closed: True, *connection}), frame(CloseFrame, close_payload(code, reason), key))
+  close(connection, code, reason, key) -> (
+    Connection({has_closed: True, *connection}),
+    frame(CloseFrame, close_payload(code, reason), key),
+  )
 
   # Returns the pieces to write that an event requires: a `Pong` for `Pinged`, a
   # `Close` for `Closing` and for `Broken`, and none for the others.
   reply : (Connection(k), Event, k) -> (Connection(k), List(List(U8))) where Masking(k)
-  reply(connection, Pinged(payload), key) -> (connection, sent(connection, PongFrame, payload, key).ok_or([]))
+  reply(connection, Pinged(payload), key) ->
+    (connection, sent(connection, PongFrame, payload, key).ok_or([]))
   reply(connection, Closing(code, _), key) -> connection.close(code, "", key)
   reply(connection, Broken(failure), key) -> connection.close(code_of(failure), "", key)
   reply(connection, _, _) -> (connection, [])
@@ -151,7 +173,11 @@ received(connection, bytes, events) -> connection.reading is (
         if !left.is_final then received(reading(grown, InHead([])), rest, events)
         else finished(partial) is (
           Error(failure) then failed(connection, events, failure)
-          Ok(message) then received(reading(Connection({partial: Nothing, *grown}), InHead([])), rest, events.append(Received(message)))
+          Ok(message) then received(
+            reading(Connection({partial: Nothing, *grown}), InHead([])),
+            rest,
+            events.append(Received(message)),
+          )
         )
       )
     )
@@ -162,7 +188,8 @@ received(connection, bytes, events) -> connection.reading is (
     if left.size > 0 then (reading(connection, InControl(left, joined)), events)
     else control_event(head.opcode, joined) is (
       Broken(failure) then failed(connection, events, failure)
-      Closing(code, reason) then (reading(connection, Over), events.append(Closing(code, reason)))
+      Closing(code, reason) then
+        (reading(connection, Over), events.append(Closing(code, reason)))
       event then received(reading(connection, InHead([])), rest, events.append(event))
     )
   )
@@ -172,11 +199,16 @@ reading : (Connection(k), Reading) -> Connection(k)
 reading(connection, next) -> Connection({reading: next, *connection})
 
 failed : (Connection(k), List(Event), Failure) -> (Connection(k), List(Event))
-failed(connection, events, failure) -> (Connection({reading: Over, partial: Nothing, *connection}), events.append(Broken(failure)))
+failed(connection, events, failure) -> (
+  Connection({reading: Over, partial: Nothing, *connection}),
+  events.append(Broken(failure)),
+)
 
 # The connection where a frame's payload comes next, unless its head may not come
 # now.
-started : (Connection(k), Head) -> Result(Connection(k), [MissingMask, UnexpectedMask, UnexpectedContinuation, InterruptedMessage, MessageTooBig])
+started : (Connection(k), Head) -> Result(Connection(k), [
+  MissingMask, UnexpectedMask, UnexpectedContinuation, InterruptedMessage, MessageTooBig
+])
 started(connection, head) -> (
   if connection.is_masked & head.key.is_error() return Error(MissingMask)
   if !connection.is_masked & head.key.is_ok() return Error(UnexpectedMask)
@@ -187,7 +219,8 @@ started(connection, head) -> (
 )
 
 # What a data frame adds to: the message under way, or a new one.
-continued : (Partial, Opcode) -> Result(Partial, [UnexpectedContinuation, InterruptedMessage])
+continued :
+  (Partial, Opcode) -> Result(Partial, [UnexpectedContinuation, InterruptedMessage])
 continued(Nothing, Continuation) -> Error(UnexpectedContinuation)
 continued(Nothing, TextFrame) -> Ok(PartialText(no_text))
 continued(Nothing, _) -> Ok(PartialBinary([]))
@@ -201,7 +234,8 @@ take_payload(head, bytes) -> (
   (payload, rest) = bytes.split_at(head.size)
   size = head.size - payload.size()
   head.key is (
-    Ok(key) then (key.apply(payload), rest, {size, key: Ok(key.skip(payload.size())), *head})
+    Ok(key) then
+      (key.apply(payload), rest, {size, key: Ok(key.skip(payload.size())), *head})
     Error(_) then (payload, rest, {size, *head})
   )
 )
@@ -215,17 +249,20 @@ control_event : (Opcode, List(U8)) -> Event
 control_event(PingFrame, payload) -> Pinged(payload)
 control_event(PongFrame, payload) -> Ponged(payload)
 control_event(_, []) -> Closing(CloseCode.unstated, "")
-control_event(_, [high, low, *reason]) -> CloseCode.from_nat(U16.of_be_bytes(high, low).to_nat()) is (
-  Ok(code) then Str.from_utf8(reason) is (
-    Ok(text) then Closing(code, text)
-    Error(_) then Broken(NotUtf8)
+control_event(_, [high, low, *reason]) ->
+  CloseCode.from_nat(U16.of_be_bytes(high, low).to_nat()) is (
+    Ok(code) then Str.from_utf8(reason) is (
+      Ok(text) then Closing(code, text)
+      Error(_) then Broken(NotUtf8)
+    )
+    Error(_) then Broken(InvalidClose)
   )
-  Error(_) then Broken(InvalidClose)
-)
 control_event(_, _) -> Broken(InvalidClose)
 
-sent : (Connection(k), Opcode, List(U8), k) -> Result(List(List(U8)), [Closed]) where Masking(k)
-sent(connection, opcode, payload, key) -> if connection.has_closed then Error(Closed) else Ok(frame(opcode, payload, key))
+sent : (Connection(k), Opcode, List(U8), k) -> Result(List(List(U8)), [Closed])
+  where Masking(k)
+sent(connection, opcode, payload, key) ->
+  if connection.has_closed then Error(Closed) else Ok(frame(opcode, payload, key))
 
 close_payload : (CloseCode, Str) -> List(U8)
 close_payload(code, _) if code == CloseCode.unstated then []
@@ -236,7 +273,10 @@ close_payload(code, reason) -> (
 
 # The scalars of a text that fit in a number of bytes.
 first_scalars : (Str, Nat) -> List(U8)
-first_scalars(text, size) -> add_bytes(no_text, text.to_utf8().keep(size)).map(|{text, begun: _}| text).ok_or("").to_utf8()
+first_scalars(text, size) -> add_bytes(no_text, text.to_utf8().keep(size))
+  .map(|{text, begun: _}| text)
+  .ok_or("")
+  .to_utf8()
 expect first_scalars("aé€", 5) == "aé".to_utf8()
 
 code_of : Failure -> CloseCode
@@ -249,7 +289,9 @@ code_of(_) -> CloseCode.protocol_error
 events : (Connection(k), List(U8)) -> Result(List(Event), [Differs(List(Event))])
 events(connection, bytes) -> (
   whole = in_pieces(connection, [bytes])
-  halves = List.range(bytes.size()).map(|at| in_pieces(connection, [bytes.keep(at), bytes.drop(at)]))
+  halves = List.range(bytes.size()).map(|at|
+    in_pieces(connection, [bytes.keep(at), bytes.drop(at)])
+  )
   singles = in_pieces(connection, bytes.map(|byte| [byte]))
   halves.append(singles).find(|split| split != whole) is (
     Ok(split) then Error(Differs(split))
@@ -273,20 +315,33 @@ at_server : List(U8) -> Result(List(Event), [Differs(List(Event))])
 at_server(bytes) -> events(Connection.server(1000), bytes)
 
 # RFC 6455's examples, section 5.7.
-expect at_client([0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]) == Ok([Received(Text("Hello"))])
-expect at_server([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]) == Ok([Received(Text("Hello"))])
-expect at_client([0x01, 0x03, 0x48, 0x65, 0x6c, 0x80, 0x02, 0x6c, 0x6f]) == Ok([Received(Text("Hello"))])
-expect at_client([0x89, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f]) == Ok([Pinged("Hello".to_utf8())])
-expect at_server([0x8a, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]) == Ok([Ponged("Hello".to_utf8())])
-expect at_client([0x82, 0x7e, 0x01, 0x00].concat(List.repeat(7, 256))) == Ok([Received(Binary(List.repeat(7, 256)))])
-expect in_pieces(Connection.client(65536), [[0x82, 0x7f, 0, 0, 0, 0, 0, 1, 0, 0], List.repeat(7, 65536)]) == [Received(Binary(List.repeat(7, 65536)))]
+expect at_client([0x81, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f])
+  == Ok([Received(Text("Hello"))])
+expect at_server([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
+  == Ok([Received(Text("Hello"))])
+expect at_client([0x01, 0x03, 0x48, 0x65, 0x6c, 0x80, 0x02, 0x6c, 0x6f])
+  == Ok([Received(Text("Hello"))])
+expect at_client([0x89, 0x05, 0x48, 0x65, 0x6c, 0x6c, 0x6f])
+  == Ok([Pinged("Hello".to_utf8())])
+expect at_server([0x8a, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
+  == Ok([Ponged("Hello".to_utf8())])
+expect at_client([0x82, 0x7e, 0x01, 0x00].concat(List.repeat(7, 256)))
+  == Ok([Received(Binary(List.repeat(7, 256)))])
+expect in_pieces(Connection.client(65536), [
+  [0x82, 0x7f, 0, 0, 0, 0, 0, 1, 0, 0], List.repeat(7, 65536)
+]) == [Received(Binary(List.repeat(7, 65536)))]
 
 # Control frames come between the frames of a message, and a scalar may be split
 # between two.
-expect at_client([0x01, 1, 0xc3, 0x89, 1, 'p', 0x00, 0, 0x8a, 0, 0x80, 1, 0xa9, 0x82, 0]) == Ok([Pinged(['p']), Ponged([]), Received(Text("é")), Received(Binary([]))])
+expect at_client([
+  0x01, 1, 0xc3, 0x89, 1, 'p', 0x00, 0, 0x8a, 0, 0x80, 1, 0xa9, 0x82, 0
+]) == Ok([Pinged(['p']), Ponged([]), Received(Text("é")), Received(Binary([]))])
 
 # Messages one after another, and nothing after a close.
-expect at_client([0x81, 0, 0x02, 1, 1, 0x80, 1, 2, 0x88, 5, 0x03, 0xe8, 'b', 'y', 'e', 0x81, 0]) == Ok([Received(Text("")), Received(Binary([1, 2])), Closing(CloseCode.normal, "bye")])
+expect at_client([
+  0x81, 0, 0x02, 1, 1, 0x80, 1, 2, 0x88, 5, 0x03, 0xe8, 'b', 'y', 'e', 0x81, 0
+])
+  == Ok([Received(Text("")), Received(Binary([1, 2])), Closing(CloseCode.normal, "bye")])
 expect at_client([0x88, 0]) == Ok([Closing(CloseCode.unstated, "")])
 
 # What breaks the protocol, sent to a client, and the only event of each.
@@ -321,14 +376,16 @@ expect [
 expect at_server([0x81, 1, 'a']) == Ok([Broken(MissingMask)])
 
 # A message of the largest size is accepted.
-expect at_client([0x82, 126, 0x03, 0xe8].concat(List.repeat(0, 1000))) == Ok([Received(Binary(List.repeat(0, 1000)))])
+expect at_client([0x82, 126, 0x03, 0xe8].concat(List.repeat(0, 1000)))
+  == Ok([Received(Binary(List.repeat(0, 1000)))])
 
 # What a client sends is what a server receives, masked.
 expect (
   key = MaskKey(1, 2, 3, 4)
   message = Text("héllo".repeat(30))
   pieces = Connection.client(0).send(message, key).ok_or([])
-  at_server(pieces.flatten()) == Ok([Received(message)]) & pieces.get(1) != Ok("héllo".repeat(30).to_utf8())
+  at_server(pieces.flatten()) == Ok([Received(message)])
+    & pieces.get(1) != Ok("héllo".repeat(30).to_utf8())
 )
 
 # Each end closes once, and sends nothing after.
@@ -342,6 +399,11 @@ expect (
   ))
   (server, replied) = server.receive(replies.flatten())
   (_, again) = server.close(CloseCode.normal, "", Unmasked)
-  events == [Closing(CloseCode.going_away, "bye")] & replied == [Closing(CloseCode.going_away, "")] & again == [] &
-    client.is_over() & server.is_over() & server.send(Text("late"), Unmasked) == Error(Closed) & server.receive_end() is (_, [])
+  events == [Closing(CloseCode.going_away, "bye")]
+    & replied == [Closing(CloseCode.going_away, "")]
+    & again == []
+    & client.is_over()
+    & server.is_over()
+    & server.send(Text("late"), Unmasked) == Error(Closed)
+    & server.receive_end() is (_, [])
 )

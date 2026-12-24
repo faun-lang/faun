@@ -1,34 +1,31 @@
 # Terminal styling through the ANSI library's qualified color, style, and
 # control builders.
 
-package {
-  uses: {
-    ansi_lib: "../src/ansi"
-  }
-}
+package {uses: {ansi_lib: "../src/ansi"}}
 
 import ansi_lib {Ansi, Color, Style, Control}
 
 banner : Str -> Str
-banner(text) -> Ansi.color(
-  Ansi.style(text, [Style.bold, Style.underline]),
-  {fg: Color.bright_cyan, bg: Color.default}
-)
+banner(text) -> Ansi.color(Ansi.style(text, [Style.bold, Style.underline]), {
+  fg: Color.bright_cyan, bg: Color.default
+})
 
 app : {stdin: List(U8), *} -> Result(Str, _)
 app(input) -> (
   stdin = Str.from_utf8(input.stdin)?
-  Ok(banner(stdin).concat("\n"))
+  Ok("${banner(stdin)}\n")
 )
 
 expect Ansi.escape(Control.erase_line).to_utf8() == [27, '[', '2', 'K']
 expect banner("Ori").to_utf8() == [
+  # fmt: off
   27, '[', '9', '6', 'm',
   27, '[', '4', '9', 'm',
   27, '[', '1', 'm',
   27, '[', '4', 'm',
   'O', 'r', 'i',
-  27, '[', '0', 'm'
+  27, '[', '0', 'm',
+  # fmt: on
 ]
 
 main!(host) -> host.run_stdin!(app)

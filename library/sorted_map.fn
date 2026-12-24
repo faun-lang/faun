@@ -34,22 +34,26 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # `insert`.
   of_list : List((k, v)) -> SortedMap(k, v) where Ordered(k)
   of_list(entries) -> entries.fold(Tip, |built, (key, value)| insert(built, key, value))
-  expect SortedMap.of_list([(2, "b"), (1, "a"), (2, "c")]).to_list() == [(1, "a"), (2, "c")]
+  expect SortedMap.of_list([(2, "b"), (1, "a"), (2, "c")]).to_list()
+    == [(1, "a"), (2, "c")]
 
   # Groups the list's elements by the key the function returns for each one.
   #
   # Keys appear in ascending order. Each group keeps the order of the list.
   # See also `counted`.
   grouped : (List(v), v -> k) -> SortedMap(k, List(v)) where Ordered(k)
-  grouped(values, key) -> values.fold(Tip, |table, value| update_or(table, key(value), [], .append(value)))
-  expect SortedMap.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list() == [(0, [2, 4]), (1, [1, 3, 5])]
+  grouped(values, key) ->
+    values.fold(Tip, |table, value| update_or(table, key(value), [], .append(value)))
+  expect SortedMap.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list()
+    == [(0, [2, 4]), (1, [1, 3, 5])]
 
   # Counts the occurrences of each element in the list.
   #
   # Keys appear in ascending order. Use `counts.get(key).ok_or(0)` to count
   # an absent key as zero. See also `grouped`.
   counted : List(k) -> SortedMap(k, Nat) where Ordered(k)
-  counted(values) -> values.fold(Tip, |tally, value| update_or(tally, value, 0, |count| count + 1))
+  counted(values) ->
+    values.fold(Tip, |tally, value| update_or(tally, value, 0, |count| count + 1))
   expect SortedMap.counted(["b", "a", "b"]).to_list() == [("a", 1), ("b", 2)]
   expect SortedMap.counted(["a"]).get("z").ok_or(0) == 0
 
@@ -74,7 +78,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # See also `contains`.
   get : (SortedMap(k, v), k) -> Result(v, [Missing]) where Ordered(k)
   get(Tip, _) -> Error(Missing)
-  get(Bin(left, found, value, right, _), key) -> got(key.compare(found), left, value, right, key)
+  get(Bin(left, found, value, right, _), key) ->
+    got(key.compare(found), left, value, right, key)
   expect SortedMap.of_list([(1, "a")]).get(1) == Ok("a")
   expect SortedMap.of_list([(1, "a")]).get(2) == Error(Missing)
 
@@ -103,7 +108,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   insert(Tip, key, value) -> Bin(Tip, key, value, Tip, 1)
   insert(Bin(left, found, existing, right, depth), key, value) ->
     inserted_at(key.compare(found), left, found, existing, right, depth, key, value)
-  expect SortedMap.empty.insert(2, "b").insert(1, "a").insert(2, "c").to_list() == [(1, "a"), (2, "c")]
+  expect SortedMap.empty.insert(2, "b").insert(1, "a").insert(2, "c").to_list()
+    == [(1, "a"), (2, "c")]
   expect SortedMap.empty.insert(1, "a").get(1) == Ok("a")
 
   # Returns the map with a function applied to the value bound to the key.
@@ -117,7 +123,11 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
     Eq then Bin(left, key, change(value), right, depth)
     Gt then Bin(left, found, value, update(right, key, change), depth)
   )
-  expect SortedMap.of_list([(1, 10)]).update(1, |n| n + 1).update(2, |n| n + 1).to_list() == [(1, 11)]
+  expect SortedMap.of_list([(1, 10)])
+    .update(1, |n| n + 1)
+    .update(2, |n| n + 1)
+    .to_list()
+    == [(1, 11)]
   # A map kept from before a change still has what it had.
   expect (
     before = SortedMap.of_list([(2, [2]), (1, [1]), (3, [3])])
@@ -136,7 +146,11 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   expect SortedMap.of_list([("a", 2)]).update_or("a", 10, |n| n + 1).get("a") == Ok(3)
   expect SortedMap.empty.update_or("a", 10, |n| n + 1).get("a") == Ok(11)
 
-  expect SortedMap.of_list([(2, [1])]).update_or(1, [], |xs| [0, *xs]).update_or(2, [], |xs| [0, *xs]).to_list() == [(1, [0]), (2, [0, 1])]
+  expect SortedMap.of_list([(2, [1])])
+    .update_or(1, [], |xs| [0, *xs])
+    .update_or(2, [], |xs| [0, *xs])
+    .to_list()
+    == [(1, [0]), (2, [0, 1])]
   expect SortedMap.empty.update_or("a", 0, |n| n + 1).get("a") == Ok(1)
   expect (
     before = SortedMap.of_list([(1, [1])])
@@ -160,7 +174,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # See also `range`.
   range_from : (SortedMap(k, v), k) -> List((k, v)) where Ordered(k)
   range_from(map, low) -> range_from_onto(map, low, [])
-  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range_from(2) == [(2, "b"), (3, "c")]
+  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range_from(2)
+    == [(2, "b"), (3, "c")]
   expect SortedMap.of_list([(1, "a")]).range_from(2) == []
 
   # Returns entries in ascending key order, including the lower bound and
@@ -170,7 +185,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # also `range_from`.
   range : (SortedMap(k, v), k, k) -> List((k, v)) where Ordered(k)
   range(map, low, high) -> range_onto(map, low, high, [])
-  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range(1, 3) == [(1, "a"), (2, "b")]
+  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).range(1, 3)
+    == [(1, "a"), (2, "b")]
   expect SortedMap.of_list([(1, "a"), (2, "b")]).range(2, 2) == []
   expect SortedMap.of_list([(1, "a"), (2, "b")]).range(0, 9).size() == 2
 
@@ -179,7 +195,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   map_values(Tip, _) -> Tip
   map_values(Bin(left, key, value, right, depth), change) ->
     Bin(map_values(left, change), key, change(value), map_values(right, change), depth)
-  expect SortedMap.of_list([(1, 1), (2, 2)]).map_values(|n| n * 10).to_list() == [(1, 10), (2, 20)]
+  expect SortedMap.of_list([(1, 1), (2, 2)]).map_values(|n| n * 10).to_list()
+    == [(1, 10), (2, 20)]
 
   # Combines the entries in ascending key order, starting from an initial
   # value.
@@ -190,7 +207,9 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   fold(Tip, initial, _) -> initial
   fold(Bin(left, key, value, right, _), initial, combine) ->
     fold(right, combine(fold(left, initial, combine), key, value), combine)
-  expect SortedMap.of_list([(2, "b"), (1, "a")]).fold("", |text, _, piece| text.concat(piece)) == "ab"
+  expect SortedMap.of_list([(2, "b"), (1, "a")]).fold("", |text, _, piece|
+    text.concat(piece)
+  ) == "ab"
   expect SortedMap.empty.fold(7, |total, _, n| total + n) == 7
 
   # Returns the map's keys, in ascending order.
@@ -212,20 +231,18 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   # Returns whether the two maps bind the same keys to equal values.
   #
   # Compares keys and values by `equals` in ascending key order.
-  equals : (SortedMap(k, v), SortedMap(k, v)) -> Bool where
-    Equatable(k) &
-    Equatable(v)
+  equals : (SortedMap(k, v), SortedMap(k, v)) -> Bool where Equatable(k) & Equatable(v)
   equals(map, other) -> to_list(map) == to_list(other)
-  expect SortedMap.of_list([(2, "b"), (1, "a")]) == SortedMap.of_list([(1, "a"), (2, "b")])
+  expect SortedMap.of_list([(2, "b"), (1, "a")])
+    == SortedMap.of_list([(1, "a"), (2, "b")])
   expect SortedMap.of_list([(1, "a")]) != SortedMap.of_list([(1, "b")])
 
   # Returns the `SortedMap.of_list` call that builds the map, with its entries
   # in ascending key order.
-  inspect : SortedMap(k, v) -> Str where
-    Printable(k) &
-    Printable(v)
+  inspect : SortedMap(k, v) -> Str where Printable(k) & Printable(v)
   inspect(map) -> "SortedMap.of_list(${to_list(map)})"
-  expect SortedMap.counted(["b", "a", "b"]).inspect() == "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
+  expect SortedMap.counted(["b", "a", "b"]).inspect()
+    == "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
 )
 
 height : SortedMap(k, v) -> Nat
@@ -233,7 +250,8 @@ height(Tip) -> 0
 height(Bin(_, _, _, _, depth)) -> depth
 
 node : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
-node(left, key, value, right) -> Bin(left, key, value, right, height(left).max(height(right)) + 1)
+node(left, key, value, right) ->
+  Bin(left, key, value, right, height(left).max(height(right)) + 1)
 
 # Rebuild a node whose children differ in height by at most one more than
 # AVL allows (one child just grew by one), restoring the invariant with the
@@ -248,36 +266,59 @@ balanced(left, key, value, right)
 # inner-right needs the double rotation through it.
 rotate_right : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
 rotate_right(Tip, key, value, right) -> node(Tip, key, value, right)
-rotate_right(Bin(inner_left, pivot_key, pivot_value, inner_right, _), key, value, right) if height(inner_right) <= height(inner_left) then
-  node(inner_left, pivot_key, pivot_value, node(inner_right, key, value, right))
+rotate_right(Bin(inner_left, pivot_key, pivot_value, inner_right, _), key, value, right)
+  if height(inner_right) <= height(inner_left) then
+    node(inner_left, pivot_key, pivot_value, node(inner_right, key, value, right))
 rotate_right(Bin(inner_left, pivot_key, pivot_value, Tip, depth), key, value, right) ->
   node(Bin(inner_left, pivot_key, pivot_value, Tip, depth), key, value, right)
-rotate_right(Bin(inner_left, pivot_key, pivot_value, Bin(middle_left, middle_key, middle_value, middle_right, _), _), key, value, right) ->
-  node(
-    node(inner_left, pivot_key, pivot_value, middle_left),
-    middle_key,
-    middle_value,
-    node(middle_right, key, value, right),
-  )
+rotate_right(
+  Bin(
+    inner_left,
+    pivot_key,
+    pivot_value,
+    Bin(middle_left, middle_key, middle_value, middle_right, _),
+    _,
+  ),
+  key,
+  value,
+  right,
+) -> node(
+  node(inner_left, pivot_key, pivot_value, middle_left),
+  middle_key,
+  middle_value,
+  node(middle_right, key, value, right),
+)
 
 # The mirror image: the right child grew.
 rotate_left : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
 rotate_left(left, key, value, Tip) -> node(left, key, value, Tip)
-rotate_left(left, key, value, Bin(inner_left, pivot_key, pivot_value, inner_right, _)) if height(inner_left) <= height(inner_right) then
-  node(node(left, key, value, inner_left), pivot_key, pivot_value, inner_right)
+rotate_left(left, key, value, Bin(inner_left, pivot_key, pivot_value, inner_right, _))
+  if height(inner_left) <= height(inner_right) then
+    node(node(left, key, value, inner_left), pivot_key, pivot_value, inner_right)
 rotate_left(left, key, value, Bin(Tip, pivot_key, pivot_value, inner_right, depth)) ->
   node(left, key, value, Bin(Tip, pivot_key, pivot_value, inner_right, depth))
-rotate_left(left, key, value, Bin(Bin(middle_left, middle_key, middle_value, middle_right, _), pivot_key, pivot_value, inner_right, _)) ->
-  node(
-    node(left, key, value, middle_left),
-    middle_key,
-    middle_value,
-    node(middle_right, pivot_key, pivot_value, inner_right),
-  )
+rotate_left(
+  left,
+  key,
+  value,
+  Bin(
+    Bin(middle_left, middle_key, middle_value, middle_right, _),
+    pivot_key,
+    pivot_value,
+    inner_right,
+    _,
+  ),
+) -> node(
+  node(left, key, value, middle_left),
+  middle_key,
+  middle_value,
+  node(middle_right, pivot_key, pivot_value, inner_right),
+)
 
 # The comparison's verdict walks left, stops, or walks right. The
 # children arrive straight from `get`'s pattern, so each walk descends.
-got : (Order, SortedMap(k, v), v, SortedMap(k, v), k) -> Result(v, [Missing]) where Ordered(k)
+got : (Order, SortedMap(k, v), v, SortedMap(k, v), k) -> Result(v, [Missing])
+  where Ordered(k)
 got(Lt, left, _, _, key) -> SortedMap.get(left, key)
 got(Eq, _, value, _, _) -> Ok(value)
 got(Gt, _, _, right, key) -> SortedMap.get(right, key)
@@ -285,8 +326,11 @@ got(Gt, _, _, right, key) -> SortedMap.get(right, key)
 # The comparison's verdict replaces in place or descends, rebalancing the
 # grown side. The node arrives as its pieces, and the recursion goes into
 # a child.
-inserted_at : (Order, SortedMap(k, v), k, v, SortedMap(k, v), Nat, k, v) -> SortedMap(k, v) where Ordered(k)
-inserted_at(Eq, left, _, _, right, depth, key, value) -> Bin(left, key, value, right, depth)
+inserted_at :
+  (Order, SortedMap(k, v), k, v, SortedMap(k, v), Nat, k, v) -> SortedMap(k, v)
+    where Ordered(k)
+inserted_at(Eq, left, _, _, right, depth, key, value) ->
+  Bin(left, key, value, right, depth)
 inserted_at(Lt, left, found, existing, right, _, key, value) ->
   balanced(SortedMap.insert(left, key, value), found, existing, right)
 inserted_at(Gt, left, found, existing, right, _, key, value) ->
@@ -295,7 +339,8 @@ inserted_at(Gt, left, found, existing, right, _, key, value) ->
 # The comparison's verdict removes here or descends, rebalancing the side
 # that did not shrink. The node arrives as its pieces, as for `inserted_at`,
 # and the recursion goes into a child.
-removed_at : (Order, SortedMap(k, v), k, v, SortedMap(k, v), k) -> SortedMap(k, v) where Ordered(k)
+removed_at : (Order, SortedMap(k, v), k, v, SortedMap(k, v), k) -> SortedMap(k, v)
+  where Ordered(k)
 removed_at(Lt, left, found, value, right, key) ->
   balanced(SortedMap.remove(left, key), found, value, right)
 removed_at(Gt, left, found, value, right, key) ->
@@ -318,17 +363,19 @@ joined(left, Bin(inner_left, key, value, inner_right, _)) -> (
 # one found further left, with the path back up rebalanced.
 split_smallest : (SortedMap(k, v), k, v, SortedMap(k, v)) -> ((k, v), SortedMap(k, v))
 split_smallest(Tip, key, value, right) -> ((key, value), right)
-split_smallest(Bin(inner_left, inner_key, inner_value, inner_right, _), key, value, right) -> (
+split_smallest(
+  Bin(inner_left, inner_key, inner_value, inner_right, _), key, value, right
+) -> (
   (least, rest) = split_smallest(inner_left, inner_key, inner_value, inner_right)
   (least, balanced(rest, key, value, right))
 )
-
 
 # Every entry of `map`, in ascending order, before `after`: the walk goes
 # right to left, so each entry is put on the front of what follows it.
 all_onto : (SortedMap(k, v), List((k, v))) -> List((k, v))
 all_onto(Tip, after) -> after
-all_onto(Bin(left, key, value, right, _), after) -> all_onto(left, [(key, value), *all_onto(right, after)])
+all_onto(Bin(left, key, value, right, _), after) ->
+  all_onto(left, [(key, value), *all_onto(right, after)])
 
 # The entries whose keys are at least `low`, before `after`.
 range_from_onto : (SortedMap(k, v), k, List((k, v))) -> List((k, v)) where Ordered(k)

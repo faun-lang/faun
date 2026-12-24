@@ -3,18 +3,40 @@
 
 import shared.types {Chunk, CloseError, LinesError, WatchError}
 import shared.streams {filled, write_everything!, write_every_piece!}
-import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
+import shared.lines {
+  fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
+}
 import network {Watcher.*}
-import calls {Handle, number, outcome, longest_read, is_waiting, never_wait!, register!, duplicate!: another!, close_error, open_ends!}
+import calls {
+  Handle,
+  number,
+  outcome,
+  longest_read,
+  is_waiting,
+  never_wait!,
+  register!,
+  duplicate!: another!,
+  close_error,
+  open_ends!,
+}
 
-export {InputPipe.*, OutputPipe.*, WatchedInputPipe, WatchedOutputPipe, PipeWriteError, new_pipe!}
+export {
+  InputPipe.*,
+  OutputPipe.*,
+  WatchedInputPipe,
+  WatchedOutputPipe,
+  PipeWriteError,
+  new_pipe!,
+}
 
 # A failure to write to a pipe. `BrokenPipe` is one that nothing reads, as where
 # the program reading it has ended.
 PipeWriteError = [BrokenPipe, Stalled, Other(Nat)]
 
 new_pipe! : {} => Result({reader: InputPipe, writer: OutputPipe}, Nat)
-new_pipe!(_) -> open_ends!({}).map(|(reader, writer)| {reader: InputPipe(reader), writer: OutputPipe(writer)})
+new_pipe!(_) -> open_ends!({}).map(|(reader, writer)| {
+  reader: InputPipe(reader), writer: OutputPipe(writer)
+})
 
 # The end of a pipe to read. Call `close!` when finished.
 InputPipe : [InputPipe(Handle)].(
@@ -62,14 +84,16 @@ InputPipe : [InputPipe(Handle)].(
   #
   # Returns `Error(NotUtf8)` for invalid text, `Error(Reading(error))` for a
   # read failure or `Error(Writing(error))` for a write failure.
-  map_lines! : (InputPipe, w, Str -> Str) => Result({}, LinesError([Other(Nat)], f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
+  map_lines! : (InputPipe, w, Str -> Str) =>
+    Result({}, LinesError([Other(Nat)], f)) where
+      w.write! : (w, List(U8)) => Result({}, f)
   map_lines!(pipe, output, step) -> map_every_line!(pipe, output, step)
 
   # Writes zero or more lines for each input line, in order, with a newline
   # after each output line. Handles buffering and errors as `map_lines!` does.
-  flat_map_lines! : (InputPipe, w, Str -> List(Str)) => Result({}, LinesError([Other(Nat)], f)) where
-    w.write! : (w, List(U8)) => Result({}, f)
+  flat_map_lines! : (InputPipe, w, Str -> List(Str)) =>
+    Result({}, LinesError([Other(Nat)], f)) where
+      w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(pipe, output, step) -> flat_map_every_line!(pipe, output, step)
 
   # Returns the pipe's number, unique among open pipes, sockets and programs.
@@ -79,7 +103,8 @@ InputPipe : [InputPipe(Handle)].(
   # Has the watcher report the pipe's changes under the key, and returns the
   # pipe that never waits. Closes the pipe on failure.
   watch_with! : (InputPipe, Watcher, U64) => Result(WatchedInputPipe, WatchError)
-  watch_with!(InputPipe(handle), watcher, key) -> watching!(handle, watcher, key).map(WatchedInputPipe)
+  watch_with!(InputPipe(handle), watcher, key) ->
+    watching!(handle, watcher, key).map(WatchedInputPipe)
 
   # Closes the end. Writing to a pipe with no end to read fails.
   close! : InputPipe => Result({}, CloseError)
@@ -91,7 +116,8 @@ InputPipe : [InputPipe(Handle)].(
 OutputPipe : [OutputPipe(Handle)].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (OutputPipe, List(U8)) => Result(Nat, PipeWriteError)
-  write_some!(OutputPipe(handle), bytes) -> outcome(handle.write!(bytes)).map_error(write_error)
+  write_some!(OutputPipe(handle), bytes) ->
+    outcome(handle.write!(bytes)).map_error(write_error)
 
   # Writes all the bytes, waiting while the pipe is full.
   write! : (OutputPipe, List(U8)) => Result({}, PipeWriteError)
@@ -100,7 +126,8 @@ OutputPipe : [OutputPipe(Handle)].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (OutputPipe, List(List(U8))) => Result(Nat, PipeWriteError)
-  write_some_pieces!(OutputPipe(handle), pieces) -> outcome(handle.write_pieces!(pieces)).map_error(write_error)
+  write_some_pieces!(OutputPipe(handle), pieces) ->
+    outcome(handle.write_pieces!(pieces)).map_error(write_error)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (OutputPipe, List(List(U8))) => Result({}, PipeWriteError)
@@ -118,7 +145,8 @@ OutputPipe : [OutputPipe(Handle)].(
   # Has the watcher report the pipe's changes under the key, and returns the
   # pipe that never waits. Closes the pipe on failure.
   watch_with! : (OutputPipe, Watcher, U64) => Result(WatchedOutputPipe, WatchError)
-  watch_with!(OutputPipe(handle), watcher, key) -> watching!(handle, watcher, key).map(WatchedOutputPipe)
+  watch_with!(OutputPipe(handle), watcher, key) ->
+    watching!(handle, watcher, key).map(WatchedOutputPipe)
 
   # Closes the end.
   close! : OutputPipe => Result({}, CloseError)
@@ -140,11 +168,17 @@ WatchedInputPipe : [WatchedInputPipe(Handle)].(
   # Reads up to the requested number of bytes onto the end of the list, and
   # returns it and how many there were. None is the end of what is written,
   # where more than zero were requested.
-  read_onto! : (WatchedInputPipe, List(U8), Nat) => (List(U8), Result(Nat, [WouldWait, Other(Nat)]))
+  read_onto! : (WatchedInputPipe, List(U8), Nat) =>
+    (List(U8), Result(Nat, [WouldWait, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
   read_onto!(WatchedInputPipe(handle), bytes, count) -> (
     (read, answer) = handle.read!(bytes, count.min(longest_read))
-    (read, outcome(answer).map_error(|code| if is_waiting(code) then WouldWait else Other(code)))
+    (
+      read,
+      outcome(answer).map_error(|code|
+        if is_waiting(code) then WouldWait else Other(code)
+      ),
+    )
   )
 
   # Returns the pipe's number, unique among open pipes, sockets and programs.
@@ -160,14 +194,17 @@ WatchedInputPipe : [WatchedInputPipe(Handle)].(
 WatchedOutputPipe : [WatchedOutputPipe(Handle)].(
   # Writes a prefix of the bytes and returns the number written, or
   # `Error(WouldWait)` where there is no room.
-  write_some! : (WatchedOutputPipe, List(U8)) => Result(Nat, [WouldWait, BrokenPipe, Stalled, Other(Nat)])
+  write_some! : (WatchedOutputPipe, List(U8)) =>
+    Result(Nat, [WouldWait, BrokenPipe, Stalled, Other(Nat)])
   write_some!(WatchedOutputPipe(handle), bytes) -> sent(outcome(handle.write!(bytes)))
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written, or `Error(WouldWait)` where there is no room. The write may
   # end partway through a piece.
-  write_some_pieces! : (WatchedOutputPipe, List(List(U8))) => Result(Nat, [WouldWait, BrokenPipe, Stalled, Other(Nat)])
-  write_some_pieces!(WatchedOutputPipe(handle), pieces) -> sent(outcome(handle.write_pieces!(pieces)))
+  write_some_pieces! : (WatchedOutputPipe, List(List(U8))) =>
+    Result(Nat, [WouldWait, BrokenPipe, Stalled, Other(Nat)])
+  write_some_pieces!(WatchedOutputPipe(handle), pieces) ->
+    sent(outcome(handle.write_pieces!(pieces)))
 
   # Returns the pipe's number, unique among open pipes, sockets and programs.
   id : WatchedOutputPipe -> Nat
@@ -205,11 +242,13 @@ write_error(code) -> Other(code)
 
 sent : Result(Nat, Nat) -> Result(Nat, [WouldWait, BrokenPipe, Stalled, Other(Nat)])
 sent(Ok(count)) -> Ok(count)
-sent(Error(code)) -> if is_waiting(code) then Error(WouldWait) else Error(write_error(code))?
+sent(Error(code)) ->
+  if is_waiting(code) then Error(WouldWait) else Error(write_error(code))?
 
 # A read of lines that writes nothing fails only where reading does, or where
 # a line is not UTF-8.
-without_writing : Result(s, LinesError([Other(Nat)], [])) -> Result(s, [Other(Nat), NotUtf8])
+without_writing :
+  Result(s, LinesError([Other(Nat)], [])) -> Result(s, [Other(Nat), NotUtf8])
 without_writing(Ok(state)) -> Ok(state)
 without_writing(Error(NotUtf8)) -> Error(NotUtf8)
 without_writing(Error(Reading(error))) -> Error(error)?

@@ -2,8 +2,8 @@ export {Unmasked.*, MaskKey.*, Masking}
 
 # What a connection masks the frames it sends with (RFC 6455, section 5.3).
 Masking(k) = where
-  k.key_bytes : k -> List(U8) &
-  k.apply : (k, List(U8)) -> List(U8)
+  k.key_bytes : k -> List(U8)
+  & k.apply : (k, List(U8)) -> List(U8)
 
 # What a server sends frames with: they are not masked.
 Unmasked : [Unmasked].(
@@ -52,5 +52,8 @@ expect (
   key = MaskKey(0x37, 0xfa, 0x21, 0x3d)
   bytes = List.range(40).map(U8.wrap)
   masked = key.apply(bytes)
-  key.apply(masked) == bytes & List.range(9).all(|at| key.apply(bytes.keep(at)).concat(key.skip(at).apply(bytes.drop(at))) == masked)
+  key.apply(masked) == bytes
+    & List.range(9).all(|at|
+      key.apply(bytes.keep(at)).concat(key.skip(at).apply(bytes.drop(at))) == masked
+    )
 )

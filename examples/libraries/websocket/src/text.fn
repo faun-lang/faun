@@ -36,15 +36,25 @@ expect unfinished_size("a😀".to_utf8().keep(4)) == 3
 # below or from above. So one of these two bytes completes any valid beginning.
 can_begin_scalar : List(U8) -> Bool
 can_begin_scalar([]) -> True
-can_begin_scalar(bytes) -> [0x80, 0xbf].any(|byte| [1, 2, 3].any(|count| Str.is_utf8(bytes.concat(List.repeat(byte, count)))))
-expect [[0xc3], [0xe2, 0x82], [0xf0, 0x9f, 0x98], [0xe0], [0xed], [0xf4]].all(can_begin_scalar)
-expect [[0xc0], [0xe0, 0x9f], [0xed, 0xa0], [0xf0, 0x8f], [0xf4, 0x90], [0xf5], [0xe2, 'a']].all(|bytes| !can_begin_scalar(bytes))
+can_begin_scalar(bytes) -> [0x80, 0xbf].any(|byte|
+  [1, 2, 3].any(|count| Str.is_utf8(bytes.concat(List.repeat(byte, count))))
+)
+expect [[0xc3], [0xe2, 0x82], [0xf0, 0x9f, 0x98], [0xe0], [0xed], [0xf4]].all(
+  can_begin_scalar
+)
+expect [
+  [0xc0], [0xe0, 0x9f], [0xed, 0xa0], [0xf0, 0x8f], [0xf4, 0x90], [0xf5], [0xe2, 'a']
+].all(|bytes| !can_begin_scalar(bytes))
 
 # The bytes added one at a time.
 one_by_one : List(U8) -> Result(Str, [NotUtf8])
-one_by_one(bytes) -> bytes.try_fold(no_text, |partial, byte| add_bytes(partial, [byte])).try_map(finished_text)
+one_by_one(bytes) -> bytes.try_fold(no_text, |partial, byte|
+  add_bytes(partial, [byte])
+).try_map(finished_text)
 
 expect one_by_one("aé€😀z".to_utf8()) == Ok("aé€😀z")
 expect one_by_one("é".to_utf8().keep(1)) == Error(NotUtf8)
 expect add_bytes(no_text, [0xf4, 0x90]) == Error(NotUtf8)
-expect [[0xc0, 0x80], [0xed, 0xa0, 0x80], [0xff], ['a', 0x80]].all(|bytes| one_by_one(bytes) == Error(NotUtf8))
+expect [[0xc0, 0x80], [0xed, 0xa0, 0x80], [0xff], ['a', 0x80]].all(|bytes|
+  one_by_one(bytes) == Error(NotUtf8)
+)

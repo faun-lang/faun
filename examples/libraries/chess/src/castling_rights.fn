@@ -8,15 +8,21 @@ import square {Square.*}
 export {CastlingRights.*, untouched}
 
 # The four rights, one for each side of each color.
-CastlingRights : {white_king: Bool, white_queen: Bool, black_king: Bool, black_queen: Bool}.(
+CastlingRights : {
+  white_king: Bool, white_queen: Bool, black_king: Bool, black_queen: Bool
+}.(
   # No right left, FEN's `-`.
   none : CastlingRights
-  none = CastlingRights({white_king: False, white_queen: False, black_king: False, black_queen: False})
+  none = CastlingRights({
+    white_king: False, white_queen: False, black_king: False, black_queen: False
+  })
   expect CastlingRights.none.to_fen() == "-"
 
   # Every right, as at the start, FEN's `KQkq`.
   all : CastlingRights
-  all = CastlingRights({white_king: True, white_queen: True, black_king: True, black_queen: True})
+  all = CastlingRights({
+    white_king: True, white_queen: True, black_king: True, black_queen: True
+  })
   expect CastlingRights.all.to_fen() == "KQkq"
 
   # Whether `color` may still castle on `side`.
@@ -55,7 +61,8 @@ CastlingRights : {white_king: Bool, white_queen: Bool, black_king: Bool, black_q
     ))?
     if rights.to_fen() == text then Ok(rights) else Error(Malformed)
   )
-  expect CastlingRights.from_str("Kq") == Ok(CastlingRights.none.with(White, KingSide).with(Black, QueenSide))
+  expect CastlingRights.from_str("Kq")
+    == Ok(CastlingRights.none.with(White, KingSide).with(Black, QueenSide))
   expect CastlingRights.from_str("-") == Ok(CastlingRights.none)
   expect CastlingRights.from_str("qK") == Error(Malformed)
   expect CastlingRights.from_str("KK") == Error(Malformed)
@@ -65,12 +72,18 @@ CastlingRights : {white_king: Bool, white_queen: Bool, black_king: Bool, black_q
   # `KQkq`, in that order.
   to_fen : CastlingRights -> Str
   to_fen(rights) -> (
-    letters = [(White, KingSide, 'K'), (White, QueenSide, 'Q'), (Black, KingSide, 'k'), (Black, QueenSide, 'q')]
+    letters = [
+      (White, KingSide, 'K'),
+      (White, QueenSide, 'Q'),
+      (Black, KingSide, 'k'),
+      (Black, QueenSide, 'q'),
+    ]
       .keep_if(|(color, side, _)| rights.has(color, side))
       .map(|(_, _, letter)| letter)
     if letters.is_empty() then "-" else Str.from_ascii(letters).ok_or("-")
   )
-  expect CastlingRights.all.without(White, KingSide).without(Black, KingSide).to_fen() == "Qq"
+  expect CastlingRights.all.without(White, KingSide).without(Black, KingSide).to_fen()
+    == "Qq"
 
   equals : (CastlingRights, CastlingRights) -> Bool
 )

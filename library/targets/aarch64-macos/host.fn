@@ -6,7 +6,38 @@ package {
   },
 }
 
-import shared.types {WindowEvent.*, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, PresentError, dbg_hidden}
+import shared.types {
+  WindowEvent.*,
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  EditMode.*,
+  IoError,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  EntropyError,
+  Instant,
+  Change,
+  Ip.*,
+  Address,
+  Datagram,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
+  WatchError,
+  PresentError,
+  dbg_hidden,
+}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown}
@@ -15,11 +46,92 @@ import shared.arguments {arguments!}
 import entropy {Entropy.*}
 import environment {Environment, read_environment!}
 import clocks {WallClock.*, MonotonicClock.*}
-import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, StopRequests.*, WatchedStopRequests}
+import network {
+  Listeners.*,
+  TcpListener,
+  WatchedTcpListener,
+  Connections.*,
+  TcpStream,
+  NonblockingTcpStream,
+  ConnectingTcpStream,
+  WatchedConnectingTcpStream,
+  WatchedTcpStream,
+  Datagrams.*,
+  UdpSocket,
+  WatchedUdpSocket,
+  Watchers.*,
+  Watcher,
+  StopRequests.*,
+  WatchedStopRequests,
+}
 import windows {Windows.*, Window, WindowError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Windows, Window, WindowError, WindowEvent.*, PresentError, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Environment}
+export {
+  Host.*,
+  Windows,
+  Window,
+  WindowError,
+  WindowEvent.*,
+  PresentError,
+  Reader,
+  Line,
+  Stdin,
+  WatchedStdin,
+  Stdout,
+  Stderr,
+  Files,
+  InputFile,
+  OutputFile,
+  EditFile,
+  Entropy,
+  MonotonicClock,
+  Instant,
+  WallClock,
+  Listeners,
+  TcpListener,
+  WatchedTcpListener,
+  Connections,
+  TcpStream,
+  NonblockingTcpStream,
+  ConnectingTcpStream,
+  WatchedConnectingTcpStream,
+  WatchedTcpStream,
+  Datagrams,
+  UdpSocket,
+  WatchedUdpSocket,
+  Watchers,
+  Watcher,
+  StopRequests,
+  WatchedStopRequests,
+  Change,
+  Ip.*,
+  Address,
+  Datagram,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
+  WatchError,
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  EditMode.*,
+  IoError,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  EntropyError,
+  Environment,
+}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -72,9 +184,7 @@ Host : {
   # Returns the command-line arguments as byte strings, starting with the
   # program name.
   args! : Host => List(List(U8))
-  args!(_) -> (
-    arguments!(argument_count!({}), argument_byte!)
-  )
+  args!(_) -> (arguments!(argument_count!({}), argument_byte!))
 
   # Returns the environment variables the program was started with. They often
   # hold secrets, so pass a library only those it needs.
@@ -114,9 +224,8 @@ Host : {
   #
   # On an `Error`, writes the error to standard error instead. Exits with
   # status 1 if that write succeeds and 2 if it fails.
-  try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => [] where
-    Printable(a) &
-    Printable(e)
+  try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => []
+    where Printable(a) & Printable(e)
   try_run!(host, app) -> (
     args = host.args!()
     host.exit!(try_finish!(host.stdout, host.stderr, app({args})))
@@ -127,7 +236,8 @@ Host : {
   #
   # On a read error, skips the app and writes the error to standard error.
   # Exits with status 1 if the report succeeds and 2 if it fails.
-  run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
+  run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => []
+    where Printable(a)
   run_stdin!(host, app) -> (
     args = host.args!()
     input = host.stdin.read_all!()
@@ -139,9 +249,8 @@ Host : {
   # and exits as `try_run!` does.
   #
   # On a read error, skips the app and reports the read error the same way.
-  try_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) => [] where
-    Printable(a) &
-    Printable(e)
+  try_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) => []
+    where Printable(a) & Printable(e)
   try_run_stdin!(host, app) -> (
     args = host.args!()
     input = host.stdin.read_all!()

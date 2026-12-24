@@ -2,6 +2,7 @@
 # not zero: the quotient's least is past what a 16-bit length can be, the
 # divisor was converted into the quotient's class, and the 6502 printed
 # 4294967295.
+
 package {}
 
 main!(host) -> (

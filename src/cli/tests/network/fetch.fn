@@ -15,7 +15,12 @@ main!(host) -> (
   settings = {limits: {head: 1000, body: 1000}, within: Duration.of_milliseconds(500)}
   args.drop(2).each!(|path| (
     target = Str.from_utf8(path).ok_or("?")
-    said = fetch_with!(host, {ip: Ip.loopback, port}, settings, {body: "ping".to_utf8(), *request_to(Post, target)}) is (
+    said = fetch_with!(
+      host,
+      {ip: Ip.loopback, port},
+      settings,
+      {body: "ping".to_utf8(), *request_to(Post, target)},
+    ) is (
       Ok(response) then (
         body = Str.from_utf8(response.body).ok_or("?")
         named = header(response, "X")

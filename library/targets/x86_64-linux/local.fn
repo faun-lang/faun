@@ -4,7 +4,16 @@
 
 import shared.types {Chunk, CloseError, WatchError, WriteError}
 import shared.streams {filled}
-import calls {Handle, outcome, opened!, never_wait!, longest_read, write_error, close_error, register!}
+import calls {
+  Handle,
+  outcome,
+  opened!,
+  never_wait!,
+  longest_read,
+  write_error,
+  close_error,
+  register!,
+}
 import network {Watcher.*, received, sent}
 import system {Handle.*, socket!, environment_byte!, memory_file!}
 
@@ -18,7 +27,8 @@ LocalError = [Missing, Malformed, Denied, Refused, NoSpace, Other(Nat)]
 # Connects to the server at a path.
 connected! : List(U8) => Result(LocalSocket, LocalError)
 connected!(path) if path.size() > 107 then Error(Malformed)
-connected!(path) -> attached!(opened!(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
+connected!(path) ->
+  attached!(opened!(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
 
 # Creates a zero-filled block of the given size in bytes.
 shared! : Nat => Result(SharedMemory, LocalError)
@@ -79,13 +89,14 @@ LocalSocket : [LocalSocket(Handle)].(
   # Has the watcher report under the key when the server sends something or
   # has room for more. Closes the connection on failure.
   watch_with! : (LocalSocket, Watcher, U64) => Result(LocalSocket, WatchError)
-  watch_with!(LocalSocket(socket), Watcher(queue), key) -> register!(queue, socket, key) is (
-    Ok(_) then Ok(LocalSocket(socket))
-    Error(code) then (
-      socket.close!()
-      Error(Other(code))
+  watch_with!(LocalSocket(socket), Watcher(queue), key) ->
+    register!(queue, socket, key) is (
+      Ok(_) then Ok(LocalSocket(socket))
+      Error(code) then (
+        socket.close!()
+        Error(Other(code))
+      )
     )
-  )
 
   # Waits until there is something to read. It may return sooner.
   wait! : LocalSocket => {}
@@ -96,18 +107,22 @@ LocalSocket : [LocalSocket(Handle)].(
 
   # Writes a prefix of the bytes and returns the number written, or
   # `Error(WouldWait)` where there is no room.
-  write_some! : (LocalSocket, List(U8)) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some! : (LocalSocket, List(U8)) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
   write_some!(LocalSocket(socket), bytes) -> sent(outcome(socket.write!(bytes)))
 
   # Writes a prefix of the bytes and shares the memory with the server.
   # Returns the number of bytes written, as `write_some!` does. The program
   # retains the memory.
-  write_some_sharing! : (LocalSocket, List(U8), SharedMemory) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
-  write_some_sharing!(LocalSocket(socket), bytes, SharedMemory(file)) -> sent(outcome(socket.send_handle!(bytes, file)))
+  write_some_sharing! : (LocalSocket, List(U8), SharedMemory) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some_sharing!(LocalSocket(socket), bytes, SharedMemory(file)) ->
+    sent(outcome(socket.send_handle!(bytes, file)))
 
   # Returns up to the given number of bytes, `Ok(End)` when the server
   # closes the connection, or `Error(WouldWait)` where none have come.
-  read_some! : (LocalSocket, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
+  read_some! :
+    (LocalSocket, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(LocalSocket(socket), count) -> (
     (bytes, answer) = socket.read!([], count.min(longest_read))
@@ -116,7 +131,8 @@ LocalSocket : [LocalSocket(Handle)].(
 
   # Closes the connection. The server destroys what was created through it.
   close! : LocalSocket => Result({}, CloseError)
-  close!(LocalSocket(socket)) -> outcome(socket.close!()).map(|_| {}).map_error(close_error)
+  close!(LocalSocket(socket)) ->
+    outcome(socket.close!()).map(|_| {}).map_error(close_error)
 )
 
 # A block of memory the program can share with a server.
@@ -131,11 +147,13 @@ SharedMemory : [SharedMemory(Handle)].(
   # space with zeros.
   resize! : (SharedMemory, Nat) => Result({}, WriteError)
   resize!(_, size) if size > largest_memory then Error(NoSpace)
-  resize!(SharedMemory(file), size) -> outcome(file.resize!(within(size))).map(|_| {}).map_error(write_error)
+  resize!(SharedMemory(file), size) ->
+    outcome(file.resize!(within(size))).map(|_| {}).map_error(write_error)
 
   # Closes the program’s handle to the shared memory.
   close! : SharedMemory => Result({}, CloseError)
-  close!(SharedMemory(file)) -> outcome(file.close!()).map(|_| {}).map_error(close_error)
+  close!(SharedMemory(file)) ->
+    outcome(file.close!()).map(|_| {}).map_error(close_error)
 )
 
 # The most memory a program shares, a terabyte, which keeps a size within what
