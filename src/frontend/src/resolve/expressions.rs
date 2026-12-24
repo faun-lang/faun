@@ -285,8 +285,11 @@ impl ClauseResolver<'_> {
                 } else {
                     self.named_call = named_call(tree[tree.bare(head)].span);
                     let applied = self.expr(head)?;
-                    if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
-                        && self.is_value_reference(&applied.kind)
+                    let is_empty_tag =
+                        tree[arguments].is_empty() && matches!(applied.kind, h::ExprKind::Tag(_));
+                    if is_empty_tag
+                        || matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
+                            && self.is_value_reference(&applied.kind)
                     {
                         return Err(self.called_value(tree[head].span));
                     }
