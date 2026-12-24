@@ -29,7 +29,7 @@ use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Instance, Pattern, Type, TypeKind};
 use crate::{ModuleId, Symbol, Symbols};
-use faun_diagnostics::functions::worker_with_resource;
+use faun_diagnostics::functions::{state_that_leaves, worker_with_resource};
 use faun_diagnostics::resources::{
     Disagreement, Extent, GoneBy, JoinKind, Leaving, Owner, PathEnd, Resource, ResourceError,
 };
@@ -63,6 +63,7 @@ pub(crate) fn check(
         return Ok(());
     }
     facts.reject_captured_by_worker(package)?;
+    facts.reject_state_that_leaves(package)?;
     let settled = settle(&facts);
     // A lambda is blamed before the definition that calls it again.
     let (lambdas, written): (Vec<_>, Vec<_>) =
@@ -187,9 +188,7 @@ impl<'a> Facts<'a> {
             .functions
             .iter()
             .map(|function| {
-                let d::Definition::External(provider) = function.definition else {
-                    return None;
-                };
+                let provider = function.definition.provider()?;
                 consumes(symbols.text(provider)).then_some(0)
             })
             .collect();
@@ -240,6 +239,33 @@ impl<'a> Facts<'a> {
                 let call = self.package_call(at, package);
                 let Place { module, span } = call.map_or(function.site, |(call, _)| call);
                 return Err(worker_with_resource().at(module, span));
+            }
+        }
+        Ok(())
+    }
+
+    /// A type that holds something wrapped is of a state that tasks share, which
+    /// is only where the function it was passed to runs. Whatever leaves that is
+    /// wrapped, as a task's result is, or packed for another thread.
+    fn reject_state_that_leaves(&self, package: &[ModuleId]) -> Result<(), PassError> {
+        let external = |function: &d::Function| {
+            let provider = function.definition.provider()?;
+            Some(self.symbols.text(provider))
+        };
+        let functions = &self.program.functions;
+        let wrap = functions
+            .iter()
+            .find(|&each| external(each) == Some("wrap"));
+        let Some(wrapped) = wrap.map(|wrap| wrap.key.signature.result) else {
+            return Ok(());
+        };
+        let leaves = |ty: &Type| self.contains(*ty, |each| each == wrapped);
+        for (at, function) in functions.iter().enumerate() {
+            let is_way_out = matches!(external(function), Some("wrap" | "pack" | "start_worker!"));
+            if is_way_out && function.key.signature.parameters.iter().any(leaves) {
+                let call = self.package_call(at, package);
+                let Place { module, span } = call.map_or(function.site, |(call, _)| call);
+                return Err(state_that_leaves().at(module, span));
             }
         }
         Ok(())
@@ -431,8 +457,6 @@ impl<'a> Facts<'a> {
         matches!(ty.kind(), TypeKind::Named(name, _) if self.resources.contains(name))
     }
 
-    /// Search transitively through fields. A cycle alone proves nothing, and a
-    /// failed search can cache every visited type as resource-free.
     /// Whether a value of the type has in it one of a type that `is_it` says.
     fn contains(&self, ty: Type, is_it: impl Fn(Type) -> bool) -> bool {
         let mut waiting = vec![ty];
@@ -462,6 +486,8 @@ impl<'a> Facts<'a> {
         }
     }
 
+    /// Search transitively through fields. A cycle alone proves nothing, and a
+    /// failed search can cache every visited type as resource-free.
     fn carries(&self, ty: Type) -> bool {
         if let Some(&known) = self.carries.borrow().get(&ty) {
             return known;

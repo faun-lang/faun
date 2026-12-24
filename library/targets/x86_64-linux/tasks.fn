@@ -589,7 +589,10 @@ nanoseconds(duration) -> if duration <= Duration.zero then U64.zero
 # ---- State that tasks change
 
 # A state that tasks may read and change, only where they do not wait.
-Shared(s) : [Shared(Nat, List(s))].(
+#
+# The list is always empty. It gives this the type of the state, and what is wrapped in it
+# has the checker reject a program that takes this out of the function it is passed to.
+Shared(s) : [Shared(Nat, List((s, Wrapped)))].(
   # Replaces the state with the first of what the step returns, and returns the second.
   change! : (Shared(s), s -> (s, r)) => r
   change!(Shared(id, _), step) -> (
@@ -689,8 +692,7 @@ sharing!(state, use!) -> (
     Level(id) then id
     _ then 0
   )
-  # The empty list only gives `Shared` its type.
-  shared = Shared(id, [state].drop(1))
+  shared = Shared(id, [])
   step = start_task!(shared, |given| packed!(|_| use!(given), |_| False))
   (result, last) = holding!(step, {
     id,
