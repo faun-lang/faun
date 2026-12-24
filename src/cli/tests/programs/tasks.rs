@@ -204,6 +204,31 @@ fn every_order_goes_through_work_on_other_threads() {
     assert_eq!(ran.stdout, "False True\nTrue True\n", "{}", ran.stderr);
 }
 
+/// The type of its error has no values, and so no constructor to tell states apart by.
+#[test]
+fn every_order_of_tasks_that_cannot_fail() {
+    let source = "import faun.host {Host, both!, try_every_order!}
+
+        main!(host) -> (
+          world = {connecting: [], reading: [], typing: [], can_stop: False}
+          tried = try_every_order!(world, |_| both!(
+            |_| Ok(host.workers.run!(1, |n| later!(host, n))?),
+            |_| Ok(host.workers.run!(2, |n| later!(host, n))?),
+          ), |ended| ended == Ok((1, 2)))
+          host.println!(\"${tried.outcome.is_ok()}\")
+          host.exit!(0)
+        )
+
+        later! : (Host, Nat) => Result(Nat, _)
+        later!(host, n) -> (
+          _ = host.monotonic_clock.sleep!(Duration.of_seconds(1))
+          Ok(n)
+        )";
+    let package = Package::new("tasks-cannot-fail", source);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.stdout, "True\n", "{}", ran.stderr);
+}
+
 /// Its number would be of another state, or of none.
 #[test]
 fn state_stays_with_the_function_it_is_passed_to() {
