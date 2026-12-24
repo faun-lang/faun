@@ -418,6 +418,60 @@ fn not_above(format: Format, left: u64, right: u64) -> bool {
 /// What a function of `args` chooses between: `x` and `y`, `x` and zero, zero
 /// and `x`, and `x` and what is not a float, each by `x` not above `y` and by
 /// its failing.
+/// Whether `args` are above, below or neither, by a compare each way.
+fn order(b: &mut Builder, format: Format, args: &[ValueId]) {
+    let answer = |b: &mut Builder, way| {
+        let way = b.constant(Class::Word, way);
+        b.ret(&[way]);
+    };
+    let not_above = b.compare(Relation::FloatNotAbove(format), args[0], args[1]);
+    b.if_(
+        not_above,
+        &[],
+        |b| {
+            let not_below = b.compare(Relation::FloatNotAbove(format), args[1], args[0]);
+            b.if_(not_below, &[], |b| answer(b, 3), |b| answer(b, 5));
+        },
+        |b| answer(b, 7),
+    );
+}
+
+/// Every ordered pair of patterns, both zeros, equal numbers and NaNs among
+/// them, with the second compare left out.
+#[test]
+fn one_compare_orders_two_floats() {
+    for format in [Format::Binary32, Format::Binary64] {
+        let class = Class::fixed(format.bits());
+        let (mut program, main) = Program::new("main");
+        let ordered = program.declare("ordered", &[class; 2], &[Class::Word]);
+        program.define(ordered, |b, args| order(b, format, args));
+        program.define(main, |b, _| {
+            let mut wrong = b.constant(Class::Word, 0);
+            for &x in scalar_patterns(format) {
+                for &y in scalar_patterns(format) {
+                    let args = [x, y].map(|bits| b.constant(class, bits));
+                    let way = b.call_one(ordered, &args);
+                    let expected = match (not_above(format, x, y), not_above(format, y, x)) {
+                        (false, _) => 7,
+                        (true, false) => 5,
+                        (true, true) => 3,
+                    };
+                    let expected = b.constant(Class::Word, expected);
+                    let differs = b.binary(Binary::Xor, way, expected);
+                    wrong = b.binary(Binary::Or, wrong, differs);
+                }
+            }
+            b.ret(&[wrong]);
+        });
+        assert_eq!(status(&program), 0, "{format:?}");
+        let code = crate::linux::tests::allocate(&program).unwrap();
+        let compares = (code.instructions().iter())
+            .filter(|inst| matches!(inst, Inst::FloatCompare { .. }))
+            .count();
+        assert_eq!(compares, 1, "{format:?}");
+    }
+}
+
 const CHOICES: usize = 8;
 
 fn float_choices(b: &mut Builder, format: Format, args: &[ValueId]) {
