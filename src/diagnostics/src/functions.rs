@@ -32,10 +32,10 @@ pub fn lambda_with_effect(callee: Callee<'_>, effect: &str) -> Message {
 }
 
 #[must_use]
-pub fn worker_with_capture() -> Message {
-    Message::new("a worker captures a value")
-        .note("a worker runs in memory of its own, so what it uses is sent to it")
-        .help("pass the value to the worker as what it starts with")
+pub fn worker_with_resource() -> Message {
+    Message::new("this function captures a resource and runs on another thread")
+        .note("whoever lent the resource to it may close it before it runs")
+        .help("pass the resource to the worker as what it starts with")
 }
 
 #[must_use]

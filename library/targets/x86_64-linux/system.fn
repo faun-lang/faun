@@ -191,11 +191,23 @@ Event : [Event(U32)].(
 )
 
 # The compiler writes the bodies of these three. `start_worker!` runs the
-# function on a thread of its own, which has nothing of this one's but the
-# number, and answers as `clone` does. `pack` adds a value to the bytes, with
-# how to add a number and bytes, and `unpack` reads one from the front, with how
-# to read them and a remainder.
-start_worker! : (U64 => [], U64) => Nat
+# function on another thread, which has nothing of this one's but the number and
+# what the function captured. It is also passed what starts a thread there, from
+# the worker's number, the number and the captured values packed, what reads
+# those from the number, and how to pack and unpack. `pack` adds a value to the
+# bytes, with how to add a number and bytes, and `unpack` reads one from the
+# front, with how to read them and a remainder.
+start_worker! : (
+  U64 => [],
+  U64,
+  (Nat, U64, List(U8)) => Nat,
+  U64 => List(U8),
+  (Nat, List(U8)) -> List(U8),
+  (List(U8), List(U8)) -> List(U8),
+  List(U8) -> (Nat, List(U8)),
+  List(U8) -> (List(U8), List(U8)),
+  (Nat, Nat) -> Nat,
+) => Nat
 pack : (a, List(U8), (Nat, List(U8)) -> List(U8), (List(U8), List(U8)) -> List(U8)) ->
   List(U8)
 unpack : (

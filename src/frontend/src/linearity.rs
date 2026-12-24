@@ -27,6 +27,7 @@ use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Instance, Pattern, Type, TypeKind};
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::functions::worker_with_resource;
 use faun_diagnostics::resources::{
     Disagreement, Extent, GoneBy, JoinKind, Leaving, Owner, PathEnd, Resource, ResourceError,
 };
@@ -57,6 +58,7 @@ pub(crate) fn check(
     if facts.resources.is_empty() {
         return Ok(());
     }
+    facts.reject_captured_by_worker(package)?;
     let settled = settle(&facts);
     // A lambda is blamed before the definition that calls it again.
     let (lambdas, written): (Vec<_>, Vec<_>) =
@@ -212,6 +214,34 @@ impl<'a> Facts<'a> {
         if package.contains(&found.at.module) {
             return found.error.at(found.at);
         }
+        match self.package_call(at, package) {
+            Some((call, callee)) => found.error.at_call(call, self.name(callee)),
+            None => found.error.at(found.at),
+        }
+    }
+
+    /// Whoever lent a resource to a function closes it, perhaps while a worker
+    /// that runs the function still uses it.
+    fn reject_captured_by_worker(&self, package: &[ModuleId]) -> Result<(), PassError> {
+        for (at, function) in self.program.functions.iter().enumerate() {
+            let d::Definition::External(provider) = function.definition else {
+                continue;
+            };
+            let parameters = &function.key.signature.parameters;
+            if self.symbols.text(provider) == "start_worker!"
+                && parameters.iter().any(|ty| self.carries(*ty))
+            {
+                let call = self.package_call(at, package);
+                let Place { module, span } = call.map_or(function.site, |(call, _)| call);
+                return Err(worker_with_resource().at(module, span));
+            }
+        }
+        Ok(())
+    }
+
+    /// The package's nearest call that reaches the function `at`, and what it
+    /// calls.
+    fn package_call(&self, at: usize, package: &[ModuleId]) -> Option<(Place, usize)> {
         let mut reached = HashSet::from_iter([at]);
         let mut waiting = VecDeque::from([at]);
         while let Some(callee) = waiting.pop_front() {
@@ -220,14 +250,14 @@ impl<'a> Facts<'a> {
                     continue;
                 };
                 if package.contains(&call.module) {
-                    return found.error.at_call(call, self.name(callee));
+                    return Some((call, callee));
                 }
                 if reached.insert(caller) {
                     waiting.push_back(caller);
                 }
             }
         }
-        found.error.at(found.at)
+        None
     }
 
     fn given(&self) -> Vec<Vec<Contract>> {

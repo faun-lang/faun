@@ -12,6 +12,7 @@ import system {
   End.*,
   Event.*,
   start_worker!,
+  start_thread!,
   end_thread!,
   exit!,
   pack,
@@ -39,8 +40,9 @@ Workers : [Workers].(
   # Starts a worker, which calls the function with the value on a thread of its
   # own. Returns `Error(NoRoom(value))` where the system has no thread for it.
   #
-  # The worker has memory of its own and what the value contains, so pass it the
-  # capabilities and the ends of channels it needs.
+  # The worker has memory of its own and copies of the value and of what the
+  # function captures. Pass a resource, such as the end of a channel, as the
+  # value.
   start! : (Workers, a, a => r) => Result(Worker(r), [NoRoom(a)])
   start!(_, value, run!) -> (
     message = packed(value)
@@ -57,10 +59,21 @@ Workers : [Workers].(
           store!(parcel, U64.wrap(message.size()))
           store!(parcel + 8, U64.wrap(number(ended)))
           copy_out!(parcel + message_at, message)
-          outcome(start_worker!(|given| work!(given, run!), parcel)) is (
+          outcome(start_worker!(
+            |given| work!(given, run!),
+            parcel,
+            begin!,
+            captured!,
+            put_number,
+            put_bytes,
+            take_number,
+            take_bytes,
+            remainder,
+          )) is (
             Ok(_) then Ok(Worker(ended, parcel))
             Error(_) then (
               ended.close!()
+              captured!(parcel)
               unmap_memory!(parcel, size)
               Error(NoRoom(unpacked(message)))
             )
@@ -100,9 +113,31 @@ Workers : [Workers].(
 )
 
 # How a parcel is laid out: how long its message is, the event that says the
-# worker has ended, where its result is and how long, and then the message.
+# worker has ended, where its result is and how long, the same of what the
+# function captured, and then the message.
 message_at : U64
-message_at = 32
+message_at = 48
+
+# Starts a thread for a worker, by the worker's number.
+begin! : (Nat, U64, List(U8)) => Nat
+begin!(worker, parcel, []) -> start_thread!(worker, parcel)
+begin!(worker, parcel, captured) -> (
+  address = mapped!(captured.size())
+  copy_out!(address, captured)
+  store!(parcel + 32, address)
+  store!(parcel + 40, U64.wrap(captured.size()))
+  start_thread!(worker, parcel)
+)
+
+# What the worker's function captured, whose memory this gives back.
+captured! : U64 => List(U8)
+captured!(parcel) -> (
+  (address, size) = (load!(parcel + 32), load!(parcel + 40).to_nat())
+  if size == 0 return []
+  bytes = copied!(address, size)
+  unmap_memory!(address, size)
+  bytes
+)
 
 work! : (U64, a => r) => []
 work!(parcel, run!) -> (

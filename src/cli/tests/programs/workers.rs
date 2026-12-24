@@ -137,7 +137,7 @@ fn worker_ends_program() {
 }
 
 #[test]
-fn worker_must_be_joined_and_captures_no_value() {
+fn worker_must_be_joined_and_captures_no_resource() {
     let unjoined = run(
         "worker-unjoined",
         "main!(host) -> (
@@ -155,20 +155,49 @@ fn worker_must_be_joined_and_captures_no_value() {
         unjoined.stderr
     );
     let captures = run(
+        "worker-captures-resource",
+        "main!(host) -> (
+          host.workers.channel!() is Ok((sender, receiver)) else return host.exit!(1)
+          host.workers.start!(1, |n| sender.send!(n)) is (
+            Ok(worker) then host.println!(\"${worker.join!().inspect()}\")
+            Error(_) then {}
+          )
+          sender.close!()
+          receiver.close!()
+          host.exit!(0)
+        )",
+    );
+    assert_eq!(captures.status, Some(1));
+    assert!(
+        captures
+            .stderr
+            .contains("this function captures a resource and runs on another thread"),
+        "{}",
+        captures.stderr
+    );
+}
+
+/// Values and a capability, of which only the values are sent.
+#[test]
+fn worker_uses_what_its_function_captures() {
+    let ran = run(
         "worker-captures",
         "main!(host) -> (
-          count = host.args!().size()
-          host.workers.start!(1, |n| n + count) is (
+          names = host.args!().map(|_| [\"one\", \"two\"])
+          large = 2.pow(100) + names.size()
+          host.workers.start!(1, |n| (
+            host.println!(names.flatten().inspect())
+            large + n
+          )) is (
             Ok(worker) then host.println!(\"${worker.join!()}\")
             Error(_) then {}
           )
           host.exit!(0)
         )",
     );
-    assert_eq!(captures.status, Some(1));
-    assert!(
-        captures.stderr.contains("a worker captures a value"),
+    assert_eq!(
+        ran.stdout, "[\"one\", \"two\"]\n1267650600228229401496703205378\n",
         "{}",
-        captures.stderr
+        ran.stderr
     );
 }

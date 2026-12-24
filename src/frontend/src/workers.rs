@@ -6,6 +6,9 @@
 //! runs as: zero is the program itself, and each call of `start_worker!` in
 //! the specialized program has a number of its own.
 //!
+//! A function may capture values, as a call of it is specialized to them. They
+//! are packed as the worker starts and unpacked in its entry.
+//!
 //! `pack` writes a value's tags and numbers in order, and `unpack` reads them
 //! back, so what crosses between two heaps is bytes, and no count is shared.
 //!
@@ -24,7 +27,6 @@ use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::literal::Sign;
 use crate::specialize::{FunctionKey, Instance, Pattern, Signature, Type, TypeKind};
-use faun_diagnostics::functions;
 
 /// Replace each declaration this module writes by its body, and where one
 /// starts a worker, the entry by one that asks which worker it is.
@@ -47,18 +49,21 @@ pub(crate) fn lower(
         }
         writer.program.functions.push(function);
     }
+    if !workers.is_empty() {
+        writer.entry(&workers)?;
+    }
     while let Some(part) = writer.waiting.pop() {
         let function = writer.part(part)?;
         writer.program.functions.push(function);
-    }
-    if !workers.is_empty() {
-        writer.entry(&workers)?;
     }
     Ok(writer.program)
 }
 
 struct Worker {
     run: FunctionKey,
+    /// Reads the bytes of what `run` captured from what the worker was sent.
+    captured: FunctionKey,
+    leaves: Leaves,
     site: ModuleSite,
 }
 
@@ -149,11 +154,20 @@ impl<'a> Writer<'a> {
         let site = function.site;
         match self.cx.symbols.text(provider) {
             "start_worker!" => {
+                let [run, start, captured, pack @ .., number, bytes, remainder] = passed else {
+                    return Err(defect("a worker is started with nine functions").at(site));
+                };
                 workers.push(Worker {
-                    run: passed[0].clone(),
+                    run: run.clone(),
+                    captured: captured.clone(),
+                    leaves: Leaves {
+                        number: number.clone(),
+                        bytes: bytes.clone(),
+                        remainder: Some(remainder.clone()),
+                    },
                     site,
                 });
-                Ok(self.start(workers.len(), &function.key, site))
+                self.start(workers.len(), &function.key, start, pack, site)
             }
             "pack" => self.whole(Direction::Pack, &function.key, passed, site),
             "unpack" => self.whole(Direction::Unpack, &function.key, passed, site),
@@ -186,17 +200,42 @@ impl<'a> Writer<'a> {
         key
     }
 
-    /// `start_worker!(captures…, parcel)` is `start_thread!(number, parcel)`.
-    fn start(&mut self, number: usize, key: &FunctionKey, site: ModuleSite) -> d::Definition {
-        let last = key.signature.parameters.len() - 1;
-        let sent = key.signature.parameters[last];
-        let start = self.external("start_thread!", vec![self.nat, sent], self.nat, site);
-        let mut patterns = vec![Pattern::Wild; last];
-        patterns.push(Pattern::Bind(LocalId(0)));
+    /// `start_worker!(captures…, parcel)` starts a thread with the worker's
+    /// number, the parcel and the packed captures.
+    fn start(
+        &mut self,
+        number: usize,
+        key: &FunctionKey,
+        start: &FunctionKey,
+        pack: &[FunctionKey],
+        site: ModuleSite,
+    ) -> Result<d::Definition, PassError> {
+        let [pack_number, pack_bytes] = pack else {
+            return Err(defect("a worker is started with how to pack two leaves").at(site));
+        };
+        let leaves = Leaves {
+            number: pack_number.clone(),
+            bytes: pack_bytes.clone(),
+            remainder: None,
+        };
+        let parameters = &key.signature.parameters;
+        let nil = ExprKind::Construct(self.cx.prelude.list_nil, Vec::new());
+        let mut packed = expr(site, self.bytes, nil);
+        for (at, &ty) in (0..).zip(&parameters[..parameters.len() - 1]) {
+            if self.nothing(ty, site, &mut Vec::new())?.is_none() {
+                let field = self.key(Direction::Pack, ty, &leaves, site);
+                packed = call(site, &field, vec![local(site, ty, at), packed]);
+            }
+        }
         let number = expr(site, self.nat, ExprKind::Natural(number.into()));
-        let parcel = local(site, sent, 0);
-        let result = call(site, &start, vec![number, parcel]);
-        body(site, patterns, Vec::new(), result)
+        let last = parameters.len() - 1;
+        let parcel = local(
+            site,
+            parameters[last],
+            u32::try_from(last).expect("few captures"),
+        );
+        let result = call(site, start, vec![number, parcel, packed]);
+        Ok(body(site, binds(parameters.len()), Vec::new(), result))
     }
 
     /// The program's entry, which runs what its thread was started for.
@@ -215,10 +254,11 @@ impl<'a> Writer<'a> {
             .expect("what is sent");
         let parcel = self.external("parcel!", Vec::new(), sent, site);
         let mut arms = Vec::new();
+        let mut next = 0;
         for (at, worker) in workers.iter().enumerate() {
             arms.push(d::Arm {
                 rows: vec![row(number(at + 1))],
-                body: self.work(worker, &parcel)?,
+                body: self.work(worker, &parcel, &mut next)?,
             });
         }
         arms.push(d::Arm {
@@ -243,19 +283,58 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// What the thread of `worker` does with what it was started with.
-    fn work(&self, worker: &Worker, parcel: &FunctionKey) -> Result<d::Expr, PassError> {
-        let Worker { run, site } = worker;
-        let parameters = &run.signature.parameters;
+    /// What the thread of `worker` does with what it was started with, with
+    /// locals from `next` on.
+    fn work(
+        &mut self,
+        worker: &Worker,
+        parcel: &FunctionKey,
+        next: &mut u32,
+    ) -> Result<d::Expr, PassError> {
+        let Worker {
+            run,
+            captured,
+            leaves,
+            site,
+        } = worker;
+        let site = *site;
+        let mut fresh = || {
+            *next += 1;
+            *next - 1
+        };
+        let (sent, mut rest) = (fresh(), fresh());
+        let given = local(site, parcel.signature.result, sent);
+        let mut bindings = vec![
+            d::Binding {
+                pattern: bind(sent),
+                value: call(site, parcel, Vec::new()),
+            },
+            d::Binding {
+                pattern: bind(rest),
+                value: call(site, captured, vec![given.clone()]),
+            },
+        ];
         let mut arguments = Vec::new();
+        let parameters = &run.signature.parameters;
         for &ty in &parameters[..parameters.len() - 1] {
-            let nothing = self.nothing(ty, *site, &mut Vec::new())?.ok_or_else(|| {
-                functions::worker_with_capture().at(site.module, site.span)
-            })?;
-            arguments.push(nothing);
+            if let Some(nothing) = self.nothing(ty, site, &mut Vec::new())? {
+                arguments.push(nothing);
+                continue;
+            }
+            let key = self.key(Direction::Unpack, ty, leaves, site);
+            let (value, after) = (fresh(), fresh());
+            bindings.push(d::Binding {
+                pattern: Pattern::Product(vec![bind(value), bind(after)]),
+                value: call(site, &key, vec![local(site, self.bytes, rest)]),
+            });
+            arguments.push(local(site, ty, value));
+            rest = after;
         }
-        arguments.push(call(*site, parcel, Vec::new()));
-        Ok(call(*site, run, arguments))
+        arguments.push(given);
+        let result = call(site, run, arguments);
+        let ty = result.ty;
+        let block = d::Body { bindings, result };
+        Ok(expr(site, ty, ExprKind::Block(Box::new(block))))
     }
 
     /// The one value of `ty`, if it has only one, as a capability does.
