@@ -19,21 +19,23 @@ use faun_diagnostics::operators::{self, Regrouped};
 /// comparison.
 pub(super) fn add_hint(error: PassError, program: &n::Program, text: &str) -> PassError {
     let module = error.at.module;
+    let regrouped = |expression: &h::Expr| hint(expression, &error, text);
     let found = program
         .functions
         .iter()
         .filter(|function| function.module == module)
         .flat_map(|function| &function.clauses)
         .flat_map(|clause| clause.body.exprs().chain(clause.guard.as_ref()))
-        .find_map(|expression| hint(expression, &error, text));
+        .find_map(|expression| expression.find(&|inner| regrouped(inner).is_some()))
+        .and_then(regrouped);
     match found {
         Some(regrouped) => operators::because_of_grouping(error, &regrouped),
         None => error,
     }
 }
 
-/// What to write for the bitwise operator in `expression` whose operands
-/// `error` marks, where one side is a comparison.
+/// What to write for `expression`, a bitwise operator whose operands `error`
+/// marks, where one side is a comparison.
 fn hint(expression: &h::Expr, error: &PassError, text: &str) -> Option<Regrouped> {
     let marks_left = |left: Span| error.secondary.iter().any(|label| label.site.span == left);
     if let h::ExprKind::Binary(operator, left, right) = &expression.kind
@@ -90,13 +92,7 @@ fn hint(expression: &h::Expr, error: &PassError, text: &str) -> Option<Regrouped
             });
         }
     }
-    let mut found = None;
-    expression.for_each_child(|child| {
-        if found.is_none() {
-            found = hint(child, error, text);
-        }
-    });
-    found
+    None
 }
 
 const fn bitwise(operator: BinaryOp) -> Option<&'static str> {
