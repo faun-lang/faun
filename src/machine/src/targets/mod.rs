@@ -129,6 +129,12 @@ pub enum ImageFile {
 pub trait Target: fmt::Debug {
     fn name(&self) -> &'static str;
 
+    /// What a person calls the system, as documentation names it. No two
+    /// targets share one.
+    fn title(&self) -> &'static str {
+        self.name()
+    }
+
     /// Unbounded naturals are legalized separately from fixed widths.
     fn word(&self) -> u16;
 
