@@ -86,7 +86,7 @@ struct Branch {
 
 /// What a branch of a run tests.
 #[derive(Clone, Copy)]
-enum Test {
+pub(super) enum Test {
     /// The run's condition.
     Same,
     /// The opposite of the run's condition: its arms are the run's the other
@@ -139,11 +139,7 @@ const CARRIED: usize = 24;
 /// answers and which together answer at most `transfers` values, by the
 /// first branch's first arm.
 fn runs(source: &Program, limits: Limits) -> HashMap<RegionId, Rc<Run>> {
-    let conditions = Conditions {
-        source,
-        word_bits: limits.word_bits,
-        definitions: std::cell::OnceCell::new(),
-    };
+    let conditions = Conditions::of(source, limits.word_bits);
     let mut ops = Vec::new();
     let mut found = HashMap::default();
     for (region, _) in source.regions.iter_enumerated() {
@@ -411,7 +407,7 @@ fn reads_of(source: &Program, op: &Op, reads: &mut HashMap<ValueId, u32>) {
 }
 
 /// The condition a branch both of whose arms answer is on.
-fn branch_on(source: &Program, op: &Op) -> Option<ValueId> {
+pub(super) fn branch_on(source: &Program, op: &Op) -> Option<ValueId> {
     let Op::If {
         condition,
         then_region,
@@ -431,13 +427,21 @@ fn branch_on(source: &Program, op: &Op) -> Option<ValueId> {
 /// to one class twice is one condition, so a tag tested again after a
 /// branch on it is the same test, and a sum of tags is false only where
 /// each tag is.
-struct Conditions<'a> {
+pub(super) struct Conditions<'a> {
     source: &'a Program,
     word_bits: u16,
     definitions: std::cell::OnceCell<Definitions<'a>>,
 }
 
-impl Conditions<'_> {
+impl<'a> Conditions<'a> {
+    pub(super) const fn of(source: &'a Program, word_bits: u16) -> Self {
+        Self {
+            source,
+            word_bits,
+            definitions: std::cell::OnceCell::new(),
+        }
+    }
+
     // Equal IDs need no lookup. Only index definitions when a pair of
     // different tests could merge, then inspect just the values they read.
     fn definition(&self, value: ValueId) -> Option<Op> {
@@ -485,7 +489,12 @@ impl Conditions<'_> {
 
     /// How a branch testing `tested`, whose second arm is `else_region`, can
     /// join a run on `condition`.
-    fn test(&self, condition: ValueId, tested: ValueId, else_region: RegionId) -> Option<Test> {
+    pub(super) fn test(
+        &self,
+        condition: ValueId,
+        tested: ValueId,
+        else_region: RegionId,
+    ) -> Option<Test> {
         if tested == condition {
             return Some(Test::Same);
         }
@@ -605,7 +614,7 @@ enum Question {
 
 /// A value converted to a class, named by what it converts.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Name {
+pub(super) struct Name {
     value: ValueId,
     class: Class,
 }

@@ -165,6 +165,13 @@ const REDUCTION: &[Pass<Lowered>] = &[
         }
         program
     }),
+    // What a branch decides again is written where it was decided first.
+    ("asked-again", |program, machine| {
+        rewritten(program, |p| {
+            super::asked_again::asked_again(p, machine.ample()?)
+                .map(|split| simplify(&split, machine.optimization()))
+        })
+    }),
     // A natural a branch found small is a number in the arm it took.
     ("guarded-naturals", |program, machine| {
         swept(program, |p| {

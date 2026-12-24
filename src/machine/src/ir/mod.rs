@@ -64,6 +64,7 @@ mod agreed;
 mod append_arms;
 mod arithmetic;
 mod arm_sums;
+mod asked_again;
 pub mod block;
 mod bounds;
 mod branch_bounds;
@@ -214,6 +215,8 @@ mod append_arms_tests;
 mod arithmetic_tests;
 #[cfg(test)]
 mod arm_sums_tests;
+#[cfg(test)]
+mod asked_again_tests;
 #[cfg(test)]
 mod block_tests;
 #[cfg(test)]
