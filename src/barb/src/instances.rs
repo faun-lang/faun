@@ -281,6 +281,26 @@ impl Flow {
         }
     }
 
+    /// Keep every list of one type in one family throughout a recognised
+    /// operation, those it makes on the way with the one it answers: with two
+    /// representations it would be written out, and copy what a target
+    /// writes in place.
+    fn join_lists(&mut self, layouts: &Layouts, id: FnId) {
+        let mut nodes = self.interfaces[id.index()].leaves.clone();
+        for site in self.sites[id.index()].values() {
+            let (Site::Value(leaves) | Site::Call(leaves)) = site;
+            nodes.extend(leaves);
+        }
+        let mut first: HashMap<TypeId, Node> = HashMap::default();
+        for node in nodes {
+            let ty = self.types[node];
+            if layouts.list(ty) {
+                let joined = *first.entry(ty).or_insert(node);
+                self.union(joined, node);
+            }
+        }
+    }
+
     fn global(&mut self, global: Global, ty: TypeId) -> Node {
         if let Some(&node) = self.global_nodes.get(&global) {
             return node;
@@ -559,6 +579,7 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
         ..Flow::default()
     };
     let policies = copy_policies(program);
+    let recognised = program.recognition();
     let mut within = vec![false; count];
     for round in &program.graph().rounds {
         for &id in round {
@@ -567,6 +588,9 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
         }
         for &id in round {
             followed(program, layouts, &within, &mut flow, id);
+            if (recognised.sequences.get(id.index())).is_some_and(Option::is_some) {
+                flow.join_lists(layouts, id);
+            }
         }
         for &id in round {
             within[id.index()] = false;
