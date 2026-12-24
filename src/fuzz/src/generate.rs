@@ -689,7 +689,7 @@ impl Generator {
         }
         let element = self.types().element();
         let list = self.expr(&Ty::list(element.clone()), scope, depth - 1);
-        let start = self.expr(ty, scope, depth - 1);
+        let start = self.expr(ty, scope, depth - 1).typed(&self.types);
         let (carried, each) = (self.name("a"), self.name("x"));
         let inner = self.enter_loop(scope).with(&each, &element);
         let body = self.step(ty, &carried, &inner, depth - 1);
