@@ -216,6 +216,32 @@ fn truncated(b: &mut Builder, x: ValueId, _: ValueId) -> ValueId {
     )
 }
 
+/// `x` and `y` added, the magnitude moved down by a number of bits for each
+/// sign.
+fn moved(b: &mut Builder, [x, y]: [ValueId; 2], by: [u16; 2]) -> ValueId {
+    let sum = b.binary(Binary::Add, x, y);
+    by_sign(
+        b,
+        sum,
+        |b, m| {
+            let moved = b.shift(MAGNITUDE, Direction::Down, m, by[0]);
+            positive(b, moved)
+        },
+        |b, m| {
+            let moved = b.shift(MAGNITUDE, Direction::Down, m, by[1]);
+            negative(b, moved)
+        },
+    )
+}
+
+fn eighth(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
+    moved(b, [x, y], [3, 3])
+}
+
+fn eighth_or_quarter(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
+    moved(b, [x, y], [3, 2])
+}
+
 /// The distance of `x` from zero.
 fn distance(b: &mut Builder, x: ValueId, _: ValueId) -> ValueId {
     by_sign(b, x, positive, |b, m| {
@@ -274,7 +300,7 @@ fn calculating(calculate: fn(&mut Builder, ValueId, ValueId) -> ValueId) -> Prog
 
 #[test]
 fn works_out_once_what_every_arm_comes_to() {
-    for calculate in [sum, product] {
+    for calculate in [sum, product, eighth] {
         let p = calculating(calculate);
         let once = prune(arm_sums(&p, 64).expect("arms that agree"));
         validate(&once).unwrap();
@@ -285,7 +311,7 @@ fn works_out_once_what_every_arm_comes_to() {
 
 #[test]
 fn leaves_arms_that_come_to_different_numbers() {
-    for calculate in [quotient, truncated, distance, clamped] {
+    for calculate in [quotient, truncated, eighth_or_quarter, distance, clamped] {
         let p = calculating(calculate);
         if let Some(changed) = arm_sums(&p, 64) {
             assert!(changed.ops.iter().any(|op| matches!(op, Op::If { .. })));

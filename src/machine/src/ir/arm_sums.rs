@@ -18,7 +18,9 @@
 //! Each arm's answer is read as a sum of products of what stands outside
 //! the branch, modulo the word. A difference stopping at zero is one where
 //! a branch around it says which number is greater. Where the arms agree on
-//! all they answer, that is worked out instead of the branch.
+//! all they answer, that is worked out instead of the branch. A magnitude
+//! moved down is the word moved down below its sign, as the complement of
+//! one is of the other, so arms may agree on such a quotient too.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -29,6 +31,13 @@ use super::{Binary, Builder, Class, Direction, Op, Program, RegionId, Relation, 
 
 type Sum = super::sums::Sum<ValueId>;
 
+/// A sum moved down below its sign, by so many bits.
+#[derive(Clone)]
+struct Quotient {
+    sum: Sum,
+    by: u16,
+}
+
 /// The most instructions read of one branch.
 const MOST_READ: usize = 200;
 
@@ -37,7 +46,7 @@ const MOST_READ: usize = 200;
 #[must_use]
 pub(super) fn arm_sums(source: &Program, word_bits: u16) -> Option<Program> {
     let definitions = source.definitions();
-    let mut sums: HashMap<ValueId, Vec<Sum>> = HashMap::default();
+    let mut sums: HashMap<ValueId, Vec<Quotient>> = HashMap::default();
     for (op, results) in source.ops.iter().zip(&source.results) {
         let Op::If {
             then_region,
@@ -134,7 +143,7 @@ impl<'a> Reader<'a> {
     }
 
     /// What the branch `op` answers at `at`, where both arms do and agree.
-    fn answer(&mut self, op: &Op, at: usize) -> Option<Sum> {
+    fn answer(&mut self, op: &Op, at: usize) -> Option<Quotient> {
         let Op::If {
             condition,
             then_region,
@@ -148,54 +157,82 @@ impl<'a> Reader<'a> {
         let otherwise = self.arm(else_region, at, found.as_ref()?.positive[0].clone())?;
         // Where the test finds two numbers equal, the other arm's answer is
         // this one's too if they differ by as much.
-        let apart = self.words.minus(&otherwise, &then)?;
+        let apart = self.words.minus(&otherwise.sum, &then.sum)?;
         let agree = apart.0.is_empty()
             || found?.zero.is_some_and(|zero| {
                 let gaps = [1, u64::MAX].map(|times| self.words.plus(&apart, &zero, times));
                 gaps.contains(&Some(Sum::default()))
             });
-        agree.then_some(otherwise)
+        (agree && then.by == otherwise.by).then_some(otherwise)
     }
 
-    fn arm(&mut self, region: RegionId, at: usize, fact: Option<Sum>) -> Option<Sum> {
+    fn arm(&mut self, region: RegionId, at: usize, fact: Option<Sum>) -> Option<Quotient> {
         let answer = *self.source.yielded(region)?.get(at)?;
         let known = self.facts.len();
         self.facts.extend(fact);
-        let sum = self.sum(answer);
+        let read = self.quotient(answer);
         self.facts.truncate(known);
-        sum
+        read
     }
 
-    /// `value` as a sum of what stands outside the branch being read.
+    /// `value` as a sum that is not moved down.
     fn sum(&mut self, value: ValueId) -> Option<Sum> {
+        let read = self.quotient(value)?;
+        (read.by == 0).then_some(read.sum)
+    }
+
+    /// `value` as a sum of what stands outside the branch being read, or as
+    /// a quotient of one.
+    fn quotient(&mut self, value: ValueId) -> Option<Quotient> {
+        let whole = |sum| Quotient { sum, by: 0 };
         if let Some(number) = self.source.constant_value(value) {
-            return Some(self.words.number(number));
+            return Some(whole(self.words.number(number)));
         }
         if !self.is_word(value) {
             return None;
         }
         if !self.inside.contains(&value) {
-            return Some(Sum::one(value));
+            return Some(whole(Sum::one(value)));
         }
         self.left = self.left.checked_sub(1)?;
         let (op, at) = self.definitions.result(value)?;
         match op {
-            Op::Convert { value: from } => {
-                let [held, class] = [from, value].map(|value| self.source.class(value));
-                let whole =
-                    self.source.fitted.contains(&value) || held.fits(class, self.source.word());
-                whole.then(|| self.sum(from)).flatten()
+            Op::Convert { value: from } if self.keeps(from, value) => self.quotient(from),
+            // Every bit flipped is one less than the negation.
+            Op::Binary {
+                op: Binary::Xor,
+                left,
+                right,
+            } if self.source.constant_value(right) == Some(self.words.mask) => {
+                let Quotient { sum, by } = self.quotient(left)?;
+                let sum = self.words.minus(&self.words.number(u64::MAX), &sum)?;
+                Some(Quotient { sum, by })
             }
-            Op::Binary { op, left, right } => self.binary(op, left, right),
+            Op::Binary { op, left, right } => self.binary(op, left, right).map(whole),
             Op::Shift {
-                direction: Direction::Up,
+                direction,
                 value,
                 by,
-            } if by < self.word_bits => {
-                let sum = self.sum(value)?;
-                self.words.product(&sum, &self.words.number(1 << by))
-            }
+            } => self.moved(direction, value, by),
             Op::If { .. } => self.answer(&op, at),
+            _ => None,
+        }
+    }
+
+    /// Whether converting `from` to `value` keeps the number it is.
+    fn keeps(&self, from: ValueId, value: ValueId) -> bool {
+        let [held, class] = [from, value].map(|value| self.source.class(value));
+        self.source.fitted.contains(&value) || held.fits(class, self.source.word())
+    }
+
+    fn moved(&mut self, direction: Direction, value: ValueId, by: u16) -> Option<Quotient> {
+        let sum = self.sum(value)?;
+        match direction {
+            Direction::Up if by < self.word_bits => {
+                let sum = self.words.product(&sum, &self.words.number(1 << by))?;
+                Some(Quotient { sum, by: 0 })
+            }
+            Direction::Down if self.has_spare(value, 1) => Some(Quotient { sum, by }),
             _ => None,
         }
     }
@@ -208,10 +245,6 @@ impl<'a> Reader<'a> {
             Binary::Sub => self.words.minus(&left, &right),
             Binary::Mul => self.words.product(&left, &right),
             Binary::Monus if spare => self.difference(self.words.minus(&left, &right)?),
-            // Every bit flipped is one less than the negation.
-            Binary::Xor if right.known() == Some(self.words.mask) => {
-                self.words.minus(&right, &left)
-            }
             _ => None,
         }
     }
@@ -296,7 +329,7 @@ impl<'a> Reader<'a> {
 
 struct Agree {
     /// What each branch answers, by the first of its results.
-    sums: HashMap<ValueId, Vec<Sum>>,
+    sums: HashMap<ValueId, Vec<Quotient>>,
     words: Words,
 }
 
@@ -305,10 +338,18 @@ impl Pass for Agree {
         let Some(sums) = results.first().and_then(|first| self.sums.remove(first)) else {
             return false;
         };
-        for (&result, sum) in results.iter().zip(sums) {
-            let sum = self.words.written(b, &sum, |b, value| {
+        for (&result, Quotient { sum, by }) in results.iter().zip(sums) {
+            let mut sum = self.words.written(b, &sum, |b, value| {
                 b.convert(Class::Word, rebuild.value(value))
             });
+            if by > 0 {
+                // With half of all a word holds added, none is below zero.
+                let half = self.words.mask / 2 + 1;
+                let [more, less] = [half, half >> by].map(|half| b.constant(Class::Word, half));
+                sum = b.binary(Binary::Add, sum, more);
+                sum = b.shift(Class::Word, Direction::Down, sum, by);
+                sum = b.binary(Binary::Sub, sum, less);
+            }
             rebuild.stands_for(result, b.fit_word(rebuild.source().class(result), sum));
         }
         true
