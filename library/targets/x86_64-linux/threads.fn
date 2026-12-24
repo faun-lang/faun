@@ -25,7 +25,7 @@ import system {
 }
 import tasks {task_is_running!, wait_for_number!, close_now!}
 import calls {
-  Queue, outcome, opened!, number, is_passing, register_event!
+  Queue, outcome, opened!, number, is_passing, register_event!, leave_stops_to_others!
 }
 import packing {
   packed, unpacked, put_number, put_bytes, take_number, take_bytes, remainder
@@ -166,6 +166,7 @@ captured!(parcel) -> (
 # so that whoever waits for that and starts another has this thread.
 work! : (U64, a => r) => []
 work!(parcel, run!) -> (
+  leave_stops_to_others!({})
   message = copied!(parcel + message_at, load!(parcel + message_size).to_nat())
   result = packed(run!(unpacked(message)))
   answer = mapped!(result.size().max(1))

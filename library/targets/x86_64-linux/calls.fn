@@ -9,6 +9,7 @@ export {
   Stream,
   watch_number!,
   pretend_closed!,
+  leave_stops_to_others!,
   watch_stop_number!,
   unwatch_stop_number!,
   Queue,
@@ -547,6 +548,14 @@ WatchedStopRequests : [WatchedStopRequests(Handle)].(
     signal_mask!(1, stop_signals)
     {}
   )
+)
+
+# Has the system bring no request to stop the program to this thread. One that came here
+# would end the program, though another thread waits for it.
+leave_stops_to_others! : {} => {}
+leave_stops_to_others!(_) -> (
+  signal_mask!(0, stop_signals)
+  {}
 )
 
 # `SIGINT` and `SIGTERM`, as Linux's signal set has them: bits 1 and 14.
