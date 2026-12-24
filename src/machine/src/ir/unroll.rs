@@ -27,6 +27,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Exit, Terminator, wrap};
 use super::rewrite::{self, Pass, Rebuild};
+use super::unread_params::reshapable;
 use super::{Binary, Builder, Class, Op, Program, RegionId, Relation, ValueId};
 
 /// The most rounds written out, the last of which only leaves.
@@ -50,6 +51,9 @@ pub(super) fn unroll(source: &Program) -> Option<Program> {
             constants[source.values(*results)[0].index()] = Some(value);
         }
     }
+    for (param, passed) in passed_alike(source, &constants) {
+        constants[param.index()] = passed;
+    }
     let extended = extended(source);
     let mut rounds = HashMap::default();
     for (op, &results) in source.ops.iter().zip(&source.results) {
@@ -64,6 +68,42 @@ pub(super) fn unroll(source: &Program) -> Option<Program> {
         return None;
     }
     Some(rewrite::rebuild(source, &mut Unroll { rounds }))
+}
+
+/// The constant each parameter is, where every call passes that one: a loop
+/// that is a function's own may count from what its callers write.
+fn passed_alike(source: &Program, constants: &[Option<u64>]) -> HashMap<ValueId, Option<u64>> {
+    let mut passed: HashMap<ValueId, Option<u64>> = HashMap::default();
+    let mut enter = |function, args| {
+        let Some(body) = source.function(function).body() else {
+            return;
+        };
+        if !reshapable(source, function) {
+            return;
+        }
+        let params = source.values(source.region(body).params);
+        for (&param, &arg) in params.iter().zip(source.values(args)) {
+            let known = constants[arg.index()];
+            let all = passed.entry(param).or_insert(known);
+            *all = all.filter(|_| *all == known);
+        }
+    };
+    for op in &source.ops {
+        if let Op::Call { function, args, .. } = *op {
+            enter(function, args);
+        }
+    }
+    for region in &source.regions {
+        if let Some(Terminator {
+            exit: Exit::TailCall(function),
+            values,
+            ..
+        }) = region.terminator
+        {
+            enter(function, values);
+        }
+    }
+    passed
 }
 
 /// The lists put behind another element, or copied into a longer one.
