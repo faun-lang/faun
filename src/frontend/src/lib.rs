@@ -404,7 +404,8 @@ fn resolve_after(
         warnings,
     };
     if let Some(dbg) = dbg {
-        debug::locate(&mut program, dbg, debug, &mut context);
+        let located = debug::locate(&mut program, dbg, debug, &mut context);
+        context.report(located)?;
     }
     Ok(ResolvedProgram { program, context })
 }
