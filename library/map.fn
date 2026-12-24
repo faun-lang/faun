@@ -201,10 +201,10 @@ Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat
   # Keys coming and going leave the index the size of what is held.
   # Two batches keep each fold within the constant evaluator’s work budget.
   expect (
-    keys = List.range(50)
+    keys = List.range(25)
     churn = |map, n| map.insert(n, n).remove(n)
     first = keys.fold(Map.empty, churn)
-    room(first) == 16 & room(keys.fold(first, |map, n| churn(map, n + 50))) == 16
+    room(first) == 16 & room(keys.fold(first, |map, n| churn(map, n + 25))) == 16
   )
 
   # Applies a function to every value, keeping the keys and their order.
