@@ -54,8 +54,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
   effect.
 - `Reader` is for input that is not all lines, such as a header and a body.
 - Join a read to a list with `concat`. The compiler reads into the list's
-  own storage where nothing else holds it, and `faun emit storage` says where
-  each read lands.
+  own storage where nothing else holds it, and `faun emit storage
+  --facts` says where each read lands.
 
 **Files**
 
