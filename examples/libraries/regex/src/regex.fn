@@ -253,9 +253,9 @@ replaced(regex, bytes, with) -> (
 compiled : Str -> Result(Regex, {at: Nat, problem: Problem})
 compiled(source) -> (
   bytes = source.to_utf8()
-  (starts_anchored, from) = if bytes.get(0) == Ok('^') then (True, 1) else (False, 0)
+  (starts_anchored, from) = if bytes.first() == Ok('^') then (True, 1) else (False, 0)
   ends_anchored = bytes.size() > from
-    & bytes.get(bytes.size() - 1) == Ok('$')
+    & bytes.last() == Ok('$')
     & !escaped(bytes, bytes.size() - 1)
   until = if ends_anchored then bytes.size() - 1 else bytes.size()
   (node, at) = alternation(bytes.keep(until), from)?
@@ -749,8 +749,7 @@ and(nodes) -> (
     .flat_map(|node| if node is And(inner) then inner else [node])
     .keep_if(|node| node != top)
   if spread.contains(Bottom) return Bottom
-  classes = spread.keep_if(|node| node is Class(_))
-  others = spread.drop_if(|node| node is Class(_))
+  (classes, others) = spread.partition(|node| node is Class(_))
   set = classes.fold(every, |set, node|
     if node is Class(bytes) then intersect(set, bytes) else set
   )

@@ -218,7 +218,7 @@ descended([part, *rest], parts) -> descended(rest, parts.append(part))
 is_valid : Str -> Bool
 is_valid(part) -> (
   bytes = part.to_utf8()
-  stem = part.split(".").get(0).ok_or("").trim().to_utf8().map(upper)
+  stem = part.split(".").first().ok_or("").trim().to_utf8().map(upper)
   !(bytes.any(is_kept) | part.ends_with(".") | part.ends_with(" ") | is_device(stem))
 )
 expect is_valid("a b.txt")

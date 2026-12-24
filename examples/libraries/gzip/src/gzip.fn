@@ -192,8 +192,7 @@ Header : {
     )
     fixed = [0x1f, 0x8b, 8, U8.wrap(flags), a, b, c, d, slowest, os_byte(os)]
     extra_bytes = extra is (
-      Ok(field) then
-        [U8.wrap(field.size() % 256), U8.wrap(field.size() / 256)].concat(field)
+      Ok(field) then [U8.wrap(field.size() % 256), U8.wrap(field.size() / 256), *field]
       Error(_) then []
     )
     fixed.concat(extra_bytes).concat(zero_ended(name)).concat(zero_ended(comment))

@@ -218,7 +218,7 @@ reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
 sockaddr : Address -> List(U8)
 sockaddr(address) -> (
   linux = linux_sockaddr(address)
-  [U8.wrap(linux.size()), U8.wrap(family(address))].concat(linux.drop(2))
+  [U8.wrap(linux.size()), U8.wrap(family(address)), *linux.drop(2)]
 )
 expect sockaddr({ip: V4(0x7f000001), port: 8080})
   == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -499,7 +499,7 @@ WatchedStopRequests : [WatchedStopRequests].(
 # Darwin's `struct __sigaction` for a signal ignored, and for one doing what it
 # would: a handler, its trampoline, a mask and flags.
 ignored : List(U8)
-ignored = [1].concat(List.repeat(0, 23))
+ignored = [1, *List.repeat(0, 23)]
 
 defaulted : List(U8)
 defaulted = List.repeat(0, 24)
