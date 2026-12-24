@@ -337,8 +337,8 @@ expect (
     (next, pieces) = client.reply(event, key)
     (next, before.concat(pieces))
   ))
-  (server, answers) = server.receive(replies.flatten())
+  (server, replied) = server.receive(replies.flatten())
   (_, again) = server.close(CloseCode.normal, "", Unmasked)
-  events == [Closing(CloseCode.going_away, "bye")] & answers == [Closing(CloseCode.going_away, "")] & again == [] &
+  events == [Closing(CloseCode.going_away, "bye")] & replied == [Closing(CloseCode.going_away, "")] & again == [] &
     client.is_over() & server.is_over() & server.send(Text("late"), Unmasked) == Error(Closed) & server.receive_end() is (_, [])
 )

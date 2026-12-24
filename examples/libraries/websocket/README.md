@@ -17,7 +17,7 @@ returns pieces to write. The program, or a runner, does the reading and writing.
 - **Any split of the input gives the same events.** A head of at most 14 bytes is
   the only thing read again. Text is checked as it arrives, so a message that
   cannot become valid fails at once, and each byte is checked once.
-- **The caller answers a ping, with `reply`.** An answer needs a mask key at a
+- **The caller replies to a ping, with `reply`.** The pong needs a mask key at a
   client, takes room in the queue of a peer that may not be reading, and must
   stop once the end is closed. All three are the caller's to know. `reply` takes
   any event and returns what the protocol requires, so a runner passes it every
