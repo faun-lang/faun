@@ -39,8 +39,13 @@ fn documents_standard_library() {
     let site = scratch.root().join("site");
     let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
     document(&standard.join("faun.fn"), &site, &["--deny-warnings"]);
-    assert!(read(&site.join("index.html")).contains(r#"href="List.html""#));
+    let front = read(&site.join("index.html"));
+    assert!(front.contains(r#"href="List.html""#));
+    assert!(front.contains("<title>Standard library</title>"));
+    assert!(front.contains("<h1>Standard library <small>module</small></h1>"));
+    assert!(front.contains(r#"placeholder="Search the standard library""#));
     let list = read(&site.join("List.html"));
+    assert!(list.contains("<title>List · Standard library</title>"));
     assert!(list.contains(r#"id="map""#));
     assert!(list.contains(r#"<pre class="examples">"#));
     assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));

@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use super::definitions::{Definition, Origin};
 use super::highlight::{escape, highlight};
-use super::{Links, Page, PageKind};
+use super::{Links, PackageName, Page, PageKind};
 
 /// The files every page shares, each by its path from the site's root.
 pub(crate) const SHARED: [(&str, &[u8]); 8] = [
@@ -27,14 +27,14 @@ pub(crate) const SHARED: [(&str, &[u8]); 8] = [
 /// What every page shares: the package's name, the pages, what links to
 /// each name, and the site the header leads back to, if any.
 pub(crate) struct Site<'a> {
-    package: &'a str,
+    package: PackageName<'a>,
     home: Option<&'a str>,
     pages: &'a [Page],
     links: Links,
 }
 
 impl<'a> Site<'a> {
-    pub(crate) fn new(package: &'a str, pages: &'a [Page], home: Option<&'a str>) -> Self {
+    pub(crate) fn new(package: PackageName<'a>, pages: &'a [Page], home: Option<&'a str>) -> Self {
         let mut links = Links::new();
         for page in pages {
             let prefix = qualified_prefix(page);
@@ -57,10 +57,16 @@ impl<'a> Site<'a> {
     pub(crate) fn render(&self, page: &Page) -> String {
         let root = "../".repeat(page.path.matches('/').count());
         let main = self.main(page, &root);
+        let title = if page.path == "index.html" {
+            self.package.title.to_owned()
+        } else {
+            format!("{} · {}", page.title, self.package.title)
+        };
         format!(
             include_str!("page.html"),
-            title = escape(&page.title),
-            package = escape(self.package),
+            title = escape(&title),
+            package = escape(self.package.title),
+            searched = escape(self.package.in_sentence),
             home = self.home.map_or_else(String::new, |url| {
                 // Shown as its address, without the scheme or a final slash.
                 let shown = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -122,7 +128,7 @@ impl<'a> Site<'a> {
         let _ = write!(
             html,
             r#"<details class="pages" open><summary>All of {}</summary><ul>"#,
-            escape(self.package)
+            escape(self.package.in_sentence)
         );
         for other in self.pages {
             let module = module_directory(other);
@@ -324,7 +330,7 @@ impl<'a> Site<'a> {
 
     fn title_of(&self, page: &Page) -> String {
         if page.path == "index.html" {
-            self.package.to_owned()
+            self.package.title.to_owned()
         } else {
             page.title.clone()
         }
