@@ -31,7 +31,9 @@ runs at a small size, and at a larger one that the 6502 is not given.
 **A program** always ends, uses every value it binds, and draws library calls
 from the table in `src/library.rs`. A new library function is one entry
 there. Some programs bind scenes that share and drop cells, or grow lists
-that something else still holds, since that is where counts go wrong.
+that something else still holds, since that is where counts go wrong. Others
+print from inside arguments, conditions, arms, callbacks and helpers that
+fail, so that an effect moved, repeated or dropped changes what is printed.
 
 **A finding** is a directory under `fuzz-findings`, with the program, a
 smaller one that fails the same way, and both outputs. When it is fixed, the

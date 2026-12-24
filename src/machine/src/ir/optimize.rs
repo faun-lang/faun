@@ -184,6 +184,10 @@ fn steady_words(program: Program, word: Option<u16>, watch: Watch<'_>) -> Progra
     };
     let steadied = super::steady_words::steady_words(program, word_bits);
     watch("steady-words", &steadied);
+    // A sum only compared with a number is not added.
+    let steadied =
+        super::word_sums::word_sums(&steadied, word_bits).map_or(steadied, |apart| prune(&apart));
+    watch("word-sums", &steadied);
     // A sum only asked whether it is a small index is one of words.
     let summed = super::index_sums::index_sums(&steadied, word_bits).unwrap_or(steadied);
     watch("index-sums", &summed);
