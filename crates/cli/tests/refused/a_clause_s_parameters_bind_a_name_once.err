@@ -1,7 +1,10 @@
-error: this pattern names `x` twice
+error: `x` is already bound
  --> a_clause_s_parameters_bind_a_name_once.fn:2:9
   |
 2 | same(x, x) -> True
-  |         ^ named again here
+  |      -  ^ bound again here
+  |      |
+  |      bound here
   |
-  = help: write `==x` to compare the two
+  = note: `x = f(x)` gives `x` its next value, in its own block
+  = help: write `==x` to compare the two, or give this value another name

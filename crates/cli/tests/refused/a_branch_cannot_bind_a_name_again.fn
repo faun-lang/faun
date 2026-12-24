@@ -1,0 +1,25 @@
+clamped : (Nat, Nat) -> Nat
+clamped(n, limit) -> (
+  if n > limit then (n = limit) else {}
+  n
+)
+
+raised : (Nat, Bool) -> Nat
+raised(n, more) -> (
+  shown = if more then (
+    n = n + 1
+    n * 10
+  ) else 0
+  n + shown
+)
+
+halved : (Result(Nat, [Gone]), Nat) -> Nat
+halved(r, least) -> r is (
+  Ok(n) if n > least then List.range(3).fold(0, |sum, x| if x > 1 then (
+    sum = sum + x
+    sum
+  ) else n)
+  _ then least
+)
+
+main!(host) -> host.exit!(U8.wrap(clamped(9, 5) + raised(1, True) + halved(Ok(3), 1)))

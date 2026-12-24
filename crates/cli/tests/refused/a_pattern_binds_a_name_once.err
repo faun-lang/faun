@@ -1,7 +1,10 @@
-error: this pattern names `a` twice
+error: `a` is already bound
  --> a_pattern_binds_a_name_once.fn:2:13
   |
 2 | doubled([a, a, *_]) -> True
-  |             ^ named again here
+  |          -  ^ bound again here
+  |          |
+  |          bound here
   |
-  = help: write `==a` to compare the two
+  = note: `a = f(a)` gives `a` its next value, in its own block
+  = help: write `==a` to compare the two, or give this value another name

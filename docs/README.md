@@ -37,7 +37,7 @@ topic has one note, which says what is true today and why.
 | ---------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------- |
 | loops, `break`, `continue`                     | a function calling itself, a fold, a list's method | [computation](language/computation.md#why-no-loops)               |
 | exceptions, panics, null                       | a `Result`, passed on with `?`                     | [data](language/data.md)                                          |
-| mutation                                       | `x = f(x)`, a new binding                          | [patterns](language/patterns.md#binding-again)                    |
+| mutation                                       | `x = f(x)`, its next value                         | [patterns](language/patterns.md#binding-again)                    |
 | pointers, lifetimes, a tracing collector       | nothing: values are counted and reused             | [memory](memory.md)                                               |
 | cyclic data                                    | indices or keys into a list or a `Map`             | [memory](memory.md#why)                                           |
 | destructors                                    | `close!`, which the checker requires               | [effects](language/effects.md#resources)                          |

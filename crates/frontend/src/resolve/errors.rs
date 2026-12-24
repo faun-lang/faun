@@ -96,15 +96,9 @@ pub(super) enum ResolveError {
 
     BindingNamesWhole,
     BindingWithAlternatives,
-    RepeatedName {
+    AlreadyBound {
         name: String,
-        comparison: Comparison,
-    },
-    RepeatedInAlternative {
-        name: String,
-    },
-    ConditionalAssignment {
-        name: String,
+        again: Again,
     },
     UnevenAlternatives {
         name: String,
@@ -265,11 +259,19 @@ impl From<TypeKind> for OwnerKind {
     }
 }
 
-/// Whether a pattern may test what it matches with `==name`.
+/// Where a name in scope is bound again, and not as its next value.
 #[derive(Clone, Copy)]
-pub(super) enum Comparison {
-    Allowed,
-    Rejected,
+pub(super) enum Again {
+    InPattern {
+        /// Whether the pattern may test what it matches with `==name`.
+        can_compare: bool,
+    },
+    /// By a line in a lambda that the name is outside of.
+    InLambda,
+    /// By a line in a branch, an arm or another block inside the name's own.
+    InBranch,
+    /// By a line whose value does not read the earlier one.
+    Unread,
 }
 
 #[derive(Clone, Copy)]
@@ -429,25 +431,7 @@ impl From<ResolveError> for Unplaced {
             }
             E::BindingWithAlternatives => Self::from("this binding cannot contain alternatives")
                 .help("test the value: `value is (A(x) | B(x)) else return …`"),
-            E::RepeatedName { name, comparison } => {
-                let help = match comparison {
-                    Comparison::Allowed => format!("write `=={name}` to compare the two"),
-                    Comparison::Rejected => "give each part its own name".to_owned(),
-                };
-                Self::from(format!("this pattern names `{name}` twice"))
-                    .label("named again here")
-                    .help(help)
-            }
-            E::RepeatedInAlternative { name } => {
-                Self::from(format!("this alternative names `{name}` twice"))
-                    .label("named again here")
-                    .help("give each part its own name, and compare them in a guard")
-            }
-            E::ConditionalAssignment { name } => {
-                Self::from(format!("this assignment to `{name}` might not execute"))
-                    .label("this is in a condition, or the right of `&` or `|`")
-                    .help(format!("assign `{name}` on its own line"))
-            }
+            E::AlreadyBound { name, again } => already_bound(&name, again),
             E::UnevenAlternatives { name } => Self::from(uneven(&name)),
             E::UngroupedAlternatives {
                 name,
@@ -610,4 +594,36 @@ impl From<ResolveError> for Unplaced {
 
 fn uneven(name: &str) -> String {
     format!("this `|` binds `{name}` in only some alternatives")
+}
+
+fn already_bound(name: &str, again: Again) -> Unplaced {
+    let another = "give this value another name";
+    let (label, help) = match again {
+        Again::InPattern { can_compare: true } => (
+            "bound again here".to_owned(),
+            format!("write `=={name}` to compare the two, or {another}"),
+        ),
+        Again::InPattern { can_compare: false } => {
+            ("bound again here".to_owned(), another.to_owned())
+        }
+        Again::InLambda => (
+            format!("the `{name}` outside this lambda would not change"),
+            "carry a value from call to call with a fold: `xs.fold(0, |sum, x| sum + x)`"
+                .to_owned(),
+        ),
+        Again::InBranch => (
+            format!("the `{name}` outside this block would not change"),
+            format!("bind the result of the whole: `{name} = if … then … else {name}`"),
+        ),
+        Again::Unread => (
+            format!("this line does not read the earlier `{name}`"),
+            another.to_owned(),
+        ),
+    };
+    Unplaced::from(format!("`{name}` is already bound"))
+        .label(label)
+        .note(format!(
+            "`{name} = f({name})` gives `{name}` its next value, in its own block"
+        ))
+        .help(help)
 }

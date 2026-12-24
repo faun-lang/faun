@@ -1,37 +1,35 @@
 use crate::diagnostic::ModuleSite;
 
 use super::{
-    Alternatives, BindingContext, BoundLambda, ClauseResolver, HashMap, HashSet, ModuleSyntax,
-    PassError, PatternAlternatives, PatternContext, ResolveError, Symbol, UnusedBinding, Warning,
-    WrittenBinding, equalities, error, h, names_bound, prepend_equalities, s,
+    Again, Alternatives, BlockNumber, BoundLambda, ClauseResolver, HashMap, Line, ModuleSyntax,
+    PassError, PatternAlternatives, ResolveError, Symbol, UnusedBinding, Warning, WrittenBinding,
+    equalities, error, h, names_bound, prepend_equalities, s,
 };
 
 impl ClauseResolver<'_> {
     pub(super) fn hide(&mut self, before: &HashMap<Symbol, h::LocalId>) {
-        for (name, local) in &self.locals {
-            if before.get(name) != Some(local) {
-                self.hidden.insert(*name);
-                self.tested.push(*name);
-            }
+        for name in self.bound_since(before).into_keys() {
+            self.hidden.insert(name);
+            self.tested.push(name);
         }
+    }
+
+    fn bound_since(&self, before: &HashMap<Symbol, h::LocalId>) -> HashMap<Symbol, h::LocalId> {
+        self.locals
+            .iter()
+            .filter(|(name, local)| before.get(*name) != Some(*local))
+            .map(|(&name, &local)| (name, local))
+            .collect()
     }
 
     /// A condition exposes all bindings along an `&` chain and those shared by
     /// both sides of an `|`.
-    pub(super) fn condition(&mut self, expression: s::ExprId) -> Result<h::Expr, PassError> {
-        self.conditional += 1;
-        let resolved = self.resolve_condition(expression);
-        self.conditional -= 1;
-        resolved
-    }
-
-    /// See [`Self::condition`].
-    pub(super) fn resolve_condition(&mut self, id: s::ExprId) -> Result<h::Expr, PassError> {
+    pub(super) fn condition(&mut self, id: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
         let expression = &tree[id];
         let kind = match expression.kind {
             s::ExprKind::Paren(inner) => {
-                let mut resolved = self.resolve_condition(inner)?;
+                let mut resolved = self.condition(inner)?;
                 resolved.span = expression.span;
                 return Ok(resolved);
             }
@@ -39,13 +37,9 @@ impl ClauseResolver<'_> {
             s::ExprKind::Is(tested, pattern) => {
                 self.part_compared(pattern, tree[tested].span.text(self.source))?;
                 let value = self.expr(tested)?;
-                let outer = std::mem::replace(&mut self.pattern_context, PatternContext::Match);
                 let comparing = self.compared.replace(Vec::new());
-                self.shadowing = Some(HashSet::default());
                 let pattern_span = tree[pattern].span();
                 let pattern = self.pattern(pattern);
-                self.shadowing = None;
-                self.pattern_context = outer;
                 let compared = std::mem::replace(&mut self.compared, comparing);
                 let tested = h::ExprKind::Is(Box::new(h::Test {
                     value,
@@ -97,12 +91,8 @@ impl ClauseResolver<'_> {
     ) -> Result<h::Arm, PassError> {
         self.part_compared(written, "value")?;
         let before = self.locals.clone();
-        let outer = std::mem::replace(&mut self.pattern_context, PatternContext::Match);
         let comparing = self.compared.replace(Vec::new());
-        self.shadowing = Some(HashSet::default());
         let pattern = self.pattern(written);
-        self.shadowing = None;
-        self.pattern_context = outer;
         let compared = std::mem::replace(&mut self.compared, comparing).unwrap_or_default();
         let resolved = pattern.and_then(|pattern| {
             let condition = branch
@@ -110,10 +100,7 @@ impl ClauseResolver<'_> {
                 .map(|guard| self.condition(guard))
                 .transpose()?;
             let guard = prepend_equalities(compared, condition, self.sites);
-            self.nested += 1;
-            let body = self.expr(branch.result);
-            self.nested -= 1;
-            let body = body?;
+            let body = self.body(branch.result, &before)?;
             Ok(h::Arm {
                 pattern,
                 pattern_span: self.tree[written].span(),
@@ -146,52 +133,10 @@ impl ClauseResolver<'_> {
         ))
     }
 
-    /// Assignment shadows the old local with a fresh one for the rest of the
-    /// block.
-    pub(super) fn assign(
-        &mut self,
-        name: s::Name,
-        spelling: Symbol,
-    ) -> Result<h::Pattern, PassError> {
-        if self.conditional > 0 {
-            return Err(error(
-                self.module,
-                name.0,
-                ResolveError::ConditionalAssignment {
-                    name: name.text(self.source).to_owned(),
-                },
-            ));
-        }
-        Ok(self.rebind(name, spelling))
-    }
-
-    /// The caller has checked that this pattern does not bind the name yet.
-    pub(super) fn rebind(&mut self, name: s::Name, spelling: Symbol) -> h::Pattern {
-        if let Some(bound) = self.shadowing.as_mut() {
-            bound.insert(spelling);
-        }
-        let local = self.fresh_local();
-        self.locals.insert(spelling, local);
-        let kind = if self.nested > 0 {
-            UnusedBinding::AgainInBranch
-        } else {
-            UnusedBinding::Again
-        };
-        self.record_binding(WrittenBinding {
-            local,
-            span: name.0,
-            name: spelling,
-            kind,
-        });
-        h::Pattern::Bind(local)
-    }
-
     /// A parameter or a name in a test documents a shape, so only the names of
     /// a line's `=` are recorded. A leading `_` marks a name as unused.
     pub(super) fn record_binding(&mut self, binding: WrittenBinding) {
-        if self.binding_context == BindingContext::Binding
-            && !self.symbols.text(binding.name).starts_with('_')
-        {
+        if self.line.is_some() && !self.symbols.text(binding.name).starts_with('_') {
             self.bound.push(binding);
         }
     }
@@ -285,22 +230,16 @@ impl ClauseResolver<'_> {
     ) -> Result<Alternatives, PassError> {
         let before = self.locals.clone();
         let left = self.condition(left)?;
-        let after_left = std::mem::replace(&mut self.locals, before.clone());
-        let first = after_left
-            .iter()
-            .filter(|(name, local)| before.get(*name) != Some(*local))
-            .map(|(&name, &local)| (name, local))
-            .collect();
-        let outer = self.alternative.replace(first);
+        let first = self.bound_since(&before);
+        self.locals.clone_from(&before);
+        let outer = self.alternative.replace(first.clone());
         let right = self.condition(right);
-        let first = std::mem::replace(&mut self.alternative, outer).unwrap_or_default();
+        self.alternative = outer;
         let right = right?;
-        let after_right = std::mem::replace(&mut self.locals, before.clone());
-        for (name, local) in after_left.iter().chain(&after_right) {
-            if before.get(name) == Some(local) {
-                continue;
-            }
-            if first.get(name) == Some(local) && after_right.get(name) == Some(local) {
+        let second = self.bound_since(&before);
+        self.locals = before;
+        for (name, local) in first.iter().chain(&second) {
+            if first.get(name) == second.get(name) {
                 self.locals.insert(*name, *local);
             } else {
                 self.hidden.insert(*name);
@@ -346,14 +285,18 @@ impl ClauseResolver<'_> {
                 }
             };
             let scope = self.locals.clone();
-            let resolved = self.expr(value)?;
+            let read_before = std::mem::take(&mut self.read);
+            let resolved = self.expr(value);
+            let read = std::mem::replace(&mut self.read, read_before);
+            self.read.extend(read.iter().copied());
+            let resolved = resolved?;
             let lambda = matches!(tree[value].kind, s::ExprKind::Lambda(..));
             if lambda && let Some(pattern) = pattern {
                 self.no_effects(pattern, value)?;
             }
             let pattern_span = pattern.map_or(tree[value].span, |pattern| tree[pattern].span());
-            self.shadowing = Some(HashSet::default());
-            self.binding_context = BindingContext::Binding;
+            let first = h::LocalId(self.next_local);
+            self.line = Some(Line { read, first });
             let pattern = match pattern {
                 Some(pattern) => self.binding_pattern(pattern),
                 None if tree.is_effect_call(value, self.source) => {
@@ -365,8 +308,7 @@ impl ClauseResolver<'_> {
                     open: false,
                 }),
             };
-            self.binding_context = BindingContext::Outside;
-            self.shadowing = None;
+            self.line = None;
             if let Ok(h::Pattern::Bind(local)) = pattern {
                 if lambda {
                     let lambda = BoundLambda {
@@ -441,7 +383,7 @@ impl ClauseResolver<'_> {
             (kind, whole)
         } else {
             let returned =
-                condition.and_then(|condition| Ok((condition, self.expr(early_return)?)));
+                condition.and_then(|condition| Ok((condition, self.body(early_return, &before)?)));
             self.hide(&before);
             self.locals.clone_from(&before);
             let (condition, returned) = returned?;
@@ -459,21 +401,80 @@ impl ClauseResolver<'_> {
         })
     }
 
-    /// Lambda parameters can shadow outer locals.
+    /// The body of a branch, an arm or a lambda. The names bound since
+    /// `before`, by its test, pattern or parameters, belong to its block.
+    pub(super) fn body(
+        &mut self,
+        body: s::ExprId,
+        before: &HashMap<Symbol, h::LocalId>,
+    ) -> Result<h::Expr, PassError> {
+        for local in self.bound_since(before).into_values() {
+            if let Some(bound) = self.bound_at.get_mut(&local) {
+                bound.block = BlockNumber(self.blocks);
+            }
+        }
+        // A body with no lines still counts as a block, which no line is in.
+        if !matches!(self.tree[self.tree.bare(body)].kind, s::ExprKind::Block(_)) {
+            self.blocks += 1;
+        }
+        self.expr(body)
+    }
+
+    fn lambda_body(
+        &mut self,
+        body: s::ExprId,
+        before: &HashMap<Symbol, h::LocalId>,
+    ) -> Result<h::Expr, PassError> {
+        let outer = std::mem::replace(&mut self.lambda, BlockNumber(self.blocks));
+        let resolved = self.body(body, before);
+        self.lambda = outer;
+        resolved
+    }
+
+    /// A block written inside an expression.
+    pub(super) fn block(&mut self, lines: &[s::Statement]) -> Result<h::Body, PassError> {
+        let outer = std::mem::replace(&mut self.block, BlockNumber(self.blocks));
+        self.blocks += 1;
+        let locals = self.locals.clone();
+        let body = self.lines(lines, None);
+        self.locals = locals;
+        self.block = outer;
+        body
+    }
+
+    /// Why the pattern being resolved may not bind the name of `earlier`
+    /// again. A line may, in the block the name belongs to, where its value
+    /// reads the earlier one.
+    pub(super) fn refused_again(&self, earlier: h::LocalId) -> Option<Again> {
+        let line = self.line.as_ref();
+        let Some(line) = line.filter(|line| earlier < line.first) else {
+            let can_compare =
+                self.compared.is_some() && self.alternatives == PatternAlternatives::Outside;
+            return Some(Again::InPattern { can_compare });
+        };
+        let block = self.bound_at[&earlier].block;
+        if block < self.lambda {
+            Some(Again::InLambda)
+        } else if block != self.block {
+            Some(Again::InBranch)
+        } else if !line.read.contains(&earlier) {
+            Some(Again::Unread)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn lambda(
         &mut self,
         parameters: impl FnOnce(&mut Self) -> Result<Vec<h::Pattern>, PassError>,
         body: s::ExprId,
     ) -> Result<h::ExprKind, PassError> {
-        let saved = std::mem::take(&mut self.locals);
+        let before = self.locals.clone();
         let patterns = parameters(self);
-        let bound = std::mem::replace(&mut self.locals, saved.clone());
+        let bound = self.bound_since(&before);
         self.mark_effects(&bound);
-        self.locals.extend(bound);
-        self.nested += 1;
-        let body = patterns.and_then(|patterns| Ok((patterns, self.expr(body)?)));
-        self.nested -= 1;
-        self.locals = saved;
+        let body = patterns.and_then(|patterns| Ok((patterns, self.lambda_body(body, &before)?)));
+        self.locals = before;
         let (patterns, body) = body?;
         Ok(h::ExprKind::Lambda(patterns, Box::new(body)))
     }
@@ -485,24 +486,17 @@ impl ClauseResolver<'_> {
         alternatives: &[s::PatternId],
     ) -> Result<h::Pattern, PassError> {
         let before = self.locals.clone();
-        let newly = |locals: &HashMap<Symbol, h::LocalId>| -> HashMap<Symbol, h::LocalId> {
-            locals
-                .iter()
-                .filter(|(name, local)| before.get(*name) != Some(*local))
-                .map(|(&name, &local)| (name, local))
-                .collect()
-        };
         // An equality test must be present in every alternative because it
         // guards the whole clause.
         let choosing = std::mem::replace(&mut self.alternatives, PatternAlternatives::Inside);
         let first = self.pattern(alternatives[0])?;
-        let bound = newly(&self.locals);
+        let bound = self.bound_since(&before);
         let outer = self.alternative.replace(bound.clone());
         let mut resolved = vec![first];
         for &alternative in &alternatives[1..] {
             let after_first = std::mem::replace(&mut self.locals, before.clone());
             let pattern = self.pattern(alternative)?;
-            let these = newly(&self.locals);
+            let these = self.bound_since(&before);
             if let Some(name) = bound
                 .keys()
                 .chain(these.keys())
@@ -636,12 +630,12 @@ impl ClauseResolver<'_> {
             return Ok(h::ExprKind::Call(Box::new(caller), passed));
         }
         let values = self.parts(tree[arguments].iter().copied())?;
-        let outer = std::mem::replace(&mut self.locals, scope);
+        let outer = std::mem::replace(&mut self.locals, scope.clone());
         let resolved = tree[parameters]
             .iter()
             .map(|&parameter| self.total_pattern(parameter))
             .collect::<Result<Vec<_>, _>>()
-            .and_then(|patterns| Ok((patterns, self.expr(body)?)));
+            .and_then(|patterns| Ok((patterns, self.lambda_body(body, &scope)?)));
         self.locals = outer;
         let (patterns, result) = resolved?;
         let mut bindings = Vec::with_capacity(patterns.len());

@@ -1,0 +1,10 @@
+error: `n` is already bound
+ --> a_name_cannot_be_bound_again_in_a_condition.fn:3:3
+  |
+2 | f(n) -> if (
+  |   - bound here
+3 |   n = n + 1
+  |   ^ the `n` outside this block would not change
+  |
+  = note: `n = f(n)` gives `n` its next value, in its own block
+  = help: bind the result of the whole: `n = if … then … else n`

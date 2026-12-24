@@ -1,0 +1,10 @@
+error: `total` is already bound
+ --> a_lambda_s_parameter_cannot_bind_a_name_again.fn:2:38
+  |
+2 | summed(xs, total) -> xs.fold(total, |total, x| total + x)
+  |            -----                     ^^^^^ bound again here
+  |            |
+  |            bound here
+  |
+  = note: `total = f(total)` gives `total` its next value, in its own block
+  = help: give this value another name

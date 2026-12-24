@@ -55,10 +55,8 @@ pub(crate) enum UnusedBinding {
     Part,
     /// The name is also the field's, as in `{x, *} = point`.
     Field,
+    /// The line gives the name its next value.
     Again,
-    /// The branch or lambda that binds the name again ends, and the new value
-    /// with it.
-    AgainInBranch,
 }
 
 impl From<Warning> for Unplaced {
@@ -107,9 +105,6 @@ fn unused_binding(name: &str, kind: UnusedBinding) -> Unplaced {
         )),
         UnusedBinding::Again => warning.label("bound again here").help(format!(
             "read `{name}` after this line, or remove the binding"
-        )),
-        UnusedBinding::AgainInBranch => warning.label("bound again here").help(format!(
-            "bind the branch result to keep the new value: `{name} = if … then … else {name}`"
         )),
     }
 }
