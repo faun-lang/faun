@@ -9,11 +9,15 @@
 //! A loop is written out where one test that decides whether it goes on
 //! reads only constants in every round, its rounds are at most
 //! [`MOST_ROUNDS`], and the rounds together hold at most [`MOST_WRITTEN`]
-//! instructions that writing them out does not fold away. One holding
-//! another loop is left as it is. What the rounds add to a list one after
-//! another still finds room once: see [`super::reserved`]. A list that more
-//! is then put in front of or built round is left to its loop, which finds
-//! the room for that too.
+//! instructions that writing them out does not fold away, or up to
+//! [`MOST_TURNED`] where the rounds hand on many values in other places: a
+//! block cipher's round permutes its words, each a move the loop makes and
+//! rounds written out do not. A rotate, which such a round is full of, counts
+//! as the one instruction it is on a target rather than the three here. One
+//! holding another loop is left as it is. What the rounds add to a list one
+//! after another still finds room once: see [`super::reserved`]. A list that
+//! more is then put in front of or built round is left to its loop, which
+//! finds the room for that too.
 //!
 //! `range(9).all(fits)` also leaves at the first index that does not fit,
 //! which only the running program finds. The rounds after such a test are
@@ -36,9 +40,13 @@ pub(super) const MOST_ROUNDS: usize = 17;
 /// constants and what is worked out from them.
 const MOST_WRITTEN: usize = 320;
 
+/// The most they may come to where values changing places pay for them.
+const MOST_TURNED: usize = 1024;
+
 /// Rounds that may leave early may never run, so they are written out only
 /// where, beside the count, one instruction folds away for this many that
-/// stay.
+/// stay. So are rounds of more than [`MOST_WRITTEN`], where a value passed
+/// on in another's place is one that folds away.
 const LEAST_FOLDED: usize = 8;
 
 /// `source` with each loop of a few known rounds written out, if any is.
@@ -143,10 +151,22 @@ impl Deciding {
     }
 }
 
+/// How many shifts of `body` only make the halves of a rotate.
+fn halves_of_rotates(source: &Program, body: RegionId) -> usize {
+    let plan = super::word_rotates::Plan::new(source, source.word().bits());
+    source
+        .walk_within(body)
+        .filter(|(op, _)| matches!(op, Op::Shift { .. }))
+        .filter(|(_, results)| results.iter().all(|shift| plan.omitted.contains(shift)))
+        .count()
+}
+
 /// The rounds of a loop, worked out from the constants it counts in.
 struct Counted<'a> {
     source: &'a Program,
     constants: &'a [Option<u64>],
+    /// What a round is passed.
+    params: &'a [ValueId],
     /// What this round has worked out as constants.
     round: HashMap<ValueId, u64>,
     /// What each deciding branch of this round does, in the order written.
@@ -157,6 +177,8 @@ struct Counted<'a> {
     written: usize,
     /// How many they work out from constants.
     folded: usize,
+    /// How many values they hand on in the place of another.
+    turned: usize,
     /// Whether a round leaves on what the program finds as it runs.
     early: bool,
 }
@@ -166,11 +188,13 @@ impl<'a> Counted<'a> {
         Self {
             source,
             constants,
+            params: &[],
             round: HashMap::default(),
             taken: Vec::new(),
             passed: None,
             written: 0,
             folded: 0,
+            turned: 0,
             early: false,
         }
     }
@@ -185,19 +209,28 @@ impl<'a> Counted<'a> {
             return None;
         }
         let params = source.values(source.region(body).params);
+        self.params = params;
         self.passed = Some(self.known_of(initial));
         let mut rounds = Vec::new();
+        let mut halves = 0;
         while let Some(passed) = self.passed.take() {
             if rounds.len() == MOST_ROUNDS {
                 return None;
             }
             self.enter(params, &passed);
             self.walk(body, 0, None)?;
+            // So few values changing places never pay for longer rounds.
+            if rounds.is_empty() && self.turned * MOST_ROUNDS * LEAST_FOLDED > MOST_WRITTEN {
+                halves = halves_of_rotates(source, body);
+            }
+            self.written = self.written.saturating_sub(halves);
             rounds.push(std::mem::take(&mut self.taken));
         }
         // Every loop written out saves stepping and testing its count.
         let folded = self.folded.saturating_sub(2 * rounds.len());
-        (!self.early || folded * LEAST_FOLDED >= self.written).then_some(rounds)
+        let pays = |saved: usize| saved * LEAST_FOLDED >= self.written;
+        let fits = self.written <= MOST_WRITTEN || pays(self.turned);
+        (fits && (!self.early || pays(folded))).then_some(rounds)
     }
 
     /// Start a round whose parameters are passed these constants.
@@ -267,7 +300,7 @@ impl<'a> Counted<'a> {
                 return self.decide(&branch, &rest);
             }
             self.count(*op, results);
-            if self.written > MOST_WRITTEN {
+            if self.written > MOST_TURNED {
                 return None;
             }
         }
@@ -310,6 +343,10 @@ impl<'a> Counted<'a> {
             Exit::Break | Exit::Return | Exit::TailCall(_) => Some(()),
             Exit::Continue if self.passed.is_none() => {
                 self.passed = Some(self.known_of(terminator.values));
+                let passed = self.source.values(terminator.values).iter();
+                self.turned += (passed.zip(self.params))
+                    .filter(|&(value, param)| value != param && self.params.contains(value))
+                    .count();
                 Some(())
             }
             Exit::Continue => None,

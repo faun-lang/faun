@@ -198,13 +198,19 @@ impl Shapes<'_> {
         self.defs[value.index()].copied()
     }
 
-    fn bits(&self, value: ValueId) -> u16 {
-        self.program.class(value).bits(self.word_bits)
+    /// How wide `value` is, or none for a number of no fixed width, which
+    /// is not rotated.
+    fn bits(&self, value: ValueId) -> Option<u16> {
+        match self.program.class(value) {
+            Class::Natural => None,
+            Class::Bounded(bounds) => bounds.width(),
+            class => Some(class.bits(self.word_bits)),
+        }
     }
 
     fn high_part(&self, high: ValueId) -> Option<HighPart> {
         let (high_shift, kept) = match self.op(high) {
-            Some(Op::Convert { value }) => (value, self.bits(high)),
+            Some(Op::Convert { value }) => (value, self.bits(high)?),
             _ => (high, self.word_bits),
         };
         let Op::Shift {
@@ -215,7 +221,7 @@ impl Shapes<'_> {
         else {
             return None;
         };
-        (kept >= self.bits(moved).saturating_sub(by)).then_some(HighPart {
+        (kept >= self.bits(moved)?.saturating_sub(by)).then_some(HighPart {
             value: moved,
             shift: by,
         })
@@ -230,13 +236,13 @@ impl Shapes<'_> {
             shift: by,
         } = self.high_part(high)?;
         let (low_shift, bits) = match self.op(low)? {
-            Op::Convert { value } => (value, self.bits(low)),
+            Op::Convert { value } => (value, self.bits(low)?),
             // A left shift of a word already drops the bits above it.
             Op::Shift {
                 direction: Direction::Up,
                 ..
-            } if self.bits(low) == 64 || self.program.class(low) == Class::Word => {
-                (low, self.bits(low))
+            } if self.bits(low) == Some(64) || self.program.class(low) == Class::Word => {
+                (low, self.bits(low)?)
             }
             _ => return None,
         };
@@ -245,12 +251,12 @@ impl Shapes<'_> {
         }
         let shift = self.shifted(low_shift)?;
         let Shifted { value, count } = shift;
-        if self.bits(value) > bits {
+        if self.bits(value)? > bits {
             return None;
         }
         // The high part is a word above the low one where the shift was
         // made in a word, or a number held whole, wider than the rotate.
-        if by == bits && bits < self.word_bits.max(self.bits(moved)) {
+        if by == bits && bits < self.word_bits.max(self.bits(moved)?) {
             if self.shifted(moved)? != shift {
                 return None;
             }
@@ -263,7 +269,7 @@ impl Shapes<'_> {
         // where its inferred range has a tighter upper bound.
         let bounded = match count {
             Count::Immediate(n) => u16::from(n) < bits,
-            Count::Register(n) => self.bits(n) <= u16::try_from(bits.ilog2()).ok()?,
+            Count::Register(n) => self.bits(n)? <= u16::try_from(bits.ilog2()).ok()?,
         };
         bounded.then_some(Rotate { value, bits, count })
     }
@@ -385,5 +391,23 @@ mod tests {
                 .collect();
             assert_eq!(roots, [0, 1, 2].map(|at| at == rotated), "{bits}");
         }
+    }
+
+    /// A pass before naturals are given words asks of their shifts too.
+    #[test]
+    fn rotates_no_number_without_a_width() {
+        let (mut p, main) = Program::new_with_params("main", &[("x", Class::Natural)]);
+        let mut joins = Vec::new();
+        p.define(main, |b, a| {
+            let moved = b.shift(Class::Natural, Direction::Up, a[0], 7);
+            let low = b.convert(Class::fixed(32), moved);
+            for by in [25, 32] {
+                let high = b.shift(Class::Natural, Direction::Down, a[0], by);
+                let high = b.convert(Class::fixed(32), high);
+                joins.push(b.binary_at(Class::Word, Binary::Or, low, high));
+            }
+            b.ret(&joins);
+        });
+        assert!(Plan::new(&p, 64).roots.is_empty());
     }
 }

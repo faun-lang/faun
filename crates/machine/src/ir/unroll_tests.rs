@@ -1,5 +1,5 @@
 use super::test_support::returned;
-use super::{Binary, Class, Op, Program, Relation, ValueId, unroll::unroll, validate};
+use super::{Binary, Class, Direction, Op, Program, Relation, ValueId, unroll::unroll, validate};
 
 /// What a loop summing squares is like.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +141,77 @@ fn counts_only_the_instructions_left_to_run() {
         returned(&folded, folded.entry())
     );
     assert!(unroll(&adding(true)).is_none());
+}
+
+/// What a round does to a word before it adds its index to it.
+#[derive(Clone, Copy)]
+enum Mixed {
+    Tripled,
+    /// Shifted up by 7 and down by this, and the two put together.
+    Shifted(u16),
+}
+
+/// Five rounds, each adding its index `sums` times to one of twelve words
+/// it mixes, which it hands on in the places after their own where `turned`.
+fn turning(sums: usize, mixed: Mixed, turned: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_word(super::WordWidth::new(64)).unwrap();
+    let asked = p.declare("asked", &[], &[Class::Word; 12]);
+    p.define(asked, |b, _| {
+        let words: Vec<_> = (0..12).map(|at| b.constant(Class::Word, at * at)).collect();
+        b.ret(&words);
+    });
+    p.define(main, |b, _| {
+        let [zero, rounds] = [0, 5].map(|value| b.constant(Class::Word, value));
+        let mut start = vec![zero];
+        start.extend(b.call(asked, &[]));
+        let answer = b.loop_(&start, &[Class::Word], |b, state| {
+            let (index, words) = (state[0], &state[1..]);
+            let done = b.compare(Relation::Equal, index, rounds);
+            b.exit_if(done, |b| b.break_(&words[..1]));
+            let three = b.constant(Class::Word, 3);
+            let first = (0..sums).fold(words[0], |sum, _| {
+                let mixed = match mixed {
+                    Mixed::Tripled => b.binary(Binary::Mul, sum, three),
+                    Mixed::Shifted(down) => {
+                        let high = b.shift(Class::Word, Direction::Up, sum, 7);
+                        let low = b.shift(Class::Word, Direction::Down, sum, down);
+                        b.binary(Binary::Or, high, low)
+                    }
+                };
+                b.binary(Binary::Add, mixed, index)
+            });
+            let one = b.constant(Class::Word, 1);
+            let mut next = vec![b.binary(Binary::Add, index, one), first];
+            next.extend(&words[1..]);
+            if turned {
+                next[1..].rotate_left(1);
+            }
+            b.continue_(&next);
+        });
+        b.ret(&answer);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+#[test]
+fn writes_out_longer_rounds_that_turn_their_words() {
+    // A word changes places for each eight instructions, a rotate being one.
+    for mixed in [Mixed::Tripled, Mixed::Shifted(57)] {
+        let p = turning(40, mixed, true);
+        let written = unroll(&p).expect("the words pay for the rounds");
+        validate(&written).unwrap();
+        assert_eq!(count(&written, is_loop), 0);
+        assert_eq!(returned(&written, written.entry()), returned(&p, p.entry()));
+    }
+    for (sums, mixed, turned) in [
+        (40, Mixed::Tripled, false),
+        (60, Mixed::Tripled, true),
+        (40, Mixed::Shifted(56), true),
+    ] {
+        assert!(unroll(&turning(sums, mixed, turned)).is_none());
+    }
 }
 
 #[test]
