@@ -29,7 +29,7 @@ Checked at this commit: clippy clean on every crate, 3,423 of 3,423 tests pass (
 
 ## Not landed, in the order to take them
 
-### agent/runtime-heap, `e8d94e7cb`: go on from where the search for a free block was
+### agent/runtime-heap (pushed as claude/wip-allocator), `e8d94e7cb`: go on from where the search for a free block was
 State: one commit on the maps branch. It type-checks with its test. **Never built, run or measured.**
 - Why: concordance took 1.78x C's time (331 ms to 186, checked with split.py on `9cb6959b3`), but 1.13x its instructions.
   `nat.search` walks the headers of blocks in use, which are cache misses: 16 to 18% of the time.
@@ -43,7 +43,7 @@ State: one commit on the maps branch. It type-checks with its test. **Never buil
 - What may be wrong: a block between the start and the furthest place may have been freed since. The search goes round to
   it later, so I believe memory use rises little, but that is what the peak has to show.
 
-### agent/runtime-halves, `fabc93da3`: bound what a shift down leaves
+### agent/runtime-halves (pushed as claude/wip-shift-bound), `fabc93da3`: bound what a shift down leaves
 State: four commits on the maps branch. They type-check. **Not built in this form.** An earlier form, without the first
 commit, was built: 1335 of 1337 tests passed, and the two that failed hold recorded sizes that shrank ("reading the count":
 wasm 4688 to 4666, x86-64 6192 to 6088). Record those again.
@@ -61,7 +61,7 @@ wasm 4688 to 4666, x86-64 6192 to 6088). Record those again.
   takes nothing off. Say how many still grow, and by how much.
 - Next: build, test all crates, `grew.py`, `counts.py` over the 81, land. The last commit is only notes for FINDINGS.
 
-### agent/runtime-wide, `65dc51672`: rejected
+### agent/runtime-wide (pushed as claude/wip-6502-product), `65dc51672`: rejected
 The 6502's own 64-bit product. About 120 lines added and 32 removed outside tests, and little faster than what the shift
 bound leaves. Type-checks, never built. It sits on an older form of agent/runtime-halves. Kept only for reference;
 the timed assembly is in `tools/runtime/product6502` (98 bytes and 8,081 cycles, or 387 bytes and 3,596).
@@ -112,7 +112,7 @@ A compiler is given by an absolute path. All but `counts.py`, `evals.py` and `gr
 which wants C built into `$S/bench-build`. I ran `cg.py` and `ab.py` after making them portable; the others only parse.
 
 - `ab.py N OLD,NEW PROGRAM...` least user and system time of N interleaved runs, beside C, with peak memory.
-- `split.py FAUN PROGRAM...` user time, system time and page faults, beside C. It needs the coordinator's `fb.py` in `$S`.
+- `split.py FAUN PROGRAM...` user time, system time and page faults, beside C. It needs `fb.py`, from `tools/shared`, in `$S`.
 - `hot.py PROGRAM FAUN|c [least %] [size]` where time goes, by function and source line, sampled. It needs `sample.c` in `$S`.
 - `cg.py FAUN PROGRAM [size]` the functions with the most instructions.
 - `cen.py FAUN PROGRAM [size]` which lists and blocks are live at the peak.

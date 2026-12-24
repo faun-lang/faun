@@ -4,7 +4,10 @@ Two rules that the user decided. "Checked" below means that I ran it; "believed"
 
 ## 1. Binding again: `x = f(x)` gives a name its next value, in its own block. Anything else needs a new name.
 
-LANDING-STATE
+State: faun `agent/names`, 09cd04d76, three commits on aa25a1067: two of renames, then the rule. It is the base of `agent/batch`, which the
+coordinator lands as a whole. Checked: clippy on the workspace; the blessed messages, read; every example, workload and benchmark (04af2ff)
+checks, but for 23 files that fail for other causes (other targets, or not a program's root); 300 of the fuzzer's programs. Tests of the
+whole workspace: TESTS-STATE Not done: comparing images or counts with the compiler before; the batch's counts stand for it.
 
 - **What it refuses:** a name in scope bound again by a pattern (`is`, an arm), by a lambda's parameter, by `=` in an inner block or a
   lambda's body, or by `=` whose right side does not read the earlier value. Whether a line is allowed can be told from the line and its
@@ -87,6 +90,9 @@ names the grammar's folder; the default is `/home/user/faun/editors/tree-sitter-
   It takes a few minutes. `REWRITTEN … baskets` is the one to do by hand; `UNMATCHED crc32 … n` is a name that main added. THEIRS must
   still have main's names. For faun's own .fn files the trees would be aa25a1067 and 59cf7d259; I have not tried that.
 - `viol.py ROOT`: what the rule still refuses in any `.fn` under ROOT, without a compiler. `inner.py` holds the rule it applies.
+- `embedded.py ROOT`, run in an empty folder with `PYTHONPATH` naming this one: takes the Faun code out of Rust strings and Markdown into
+  `chunks/`; then `viol.py chunks`. Fragments that do not parse are only partly seen. On `agent/batch` at 54ff4e6f6 what it finds is
+  not programs (rendered output, a grammar test), so nothing there should break the rule.
 - `names.py same A B`: whether two files are one program but for the names of locals; `names.py batch FILE` renames bindings by line.
 - `same_two.py FAUN_A,FAUN_B ROOT_A ROOT_B FILES`: build ROOT_A's files with one compiler and ROOT_B's with the other for x86-64, wasm
   and the 6502, and compare the images.

@@ -19,14 +19,16 @@ compare dev with dev.
 
 aa25a1067 landed before its rebased tree was tested. The run made afterwards
 had one failure, a known one. I shared a target directory with a second
-checkout during that run, so by the board's rule it is not settled. The run on
-de0bbd0d8 below settles it.
+checkout during that run, so by the board's rule it is not settled. The full run
+of claude/wip-batch, which holds it and builds every crate anew, settles it.
 
 ## Unlanded branches
 
 ### data-reader, de0bbd0d8 (on aa25a1067): patterns of more than 4 elements
-Not landed. Its full run (all crates, clippy) is queued and has not started; it
-has only been type-checked, and built with other commits beside it.
+In claude/wip-batch, as its last commit (ed606b35d when I looked), and tested by
+the one full run over all of that. Before that run it had only been
+type-checked, and built with other commits beside it. Still owed: images of
+every probe, eval workload, example and std with and without it.
 
 `line.split(" ") is [a, b, c, d, e, f]` made a list of the pieces, since the
 split was written out for at most 4 elements. Now one limit on what is written
@@ -34,7 +36,7 @@ out, 2304, covers both the split's size and the number of elements. +65 -38
 with its test. save-load 60.2M to 54.4M, access-log unchanged. That count is
 from a build that also held loops' rotate commit.
 
-### agent/data-rows, 35f969a2f (on aa25a1067): short lists as records
+### claude/wip-rows, here agent/data-rows, 35f969a2f (on aa25a1067): short lists as records
 A list whose length is one number wherever the program stores it, at most 16
 elements and 32 words, becomes a record of its elements: a row. Barb does it,
 in rows.rs and rows/write.rs. It finds the places to a fixed point and writes

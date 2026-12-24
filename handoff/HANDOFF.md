@@ -42,10 +42,31 @@ In faun-lang/benchmarks: claude/magical-fermi-my52ah, and claude/wip-names, whos
 - **Say which programs a mean covers.** Means with binary-trees look better than they are.
 - Four or five agents at once, a build queue (tools/shared/heavy), and set times when everything stops for a timing run.
 
-## First steps
-1. Finish what the state below leaves open.
-2. Time all 81 with nothing else running: the compiler at 290ea64, our branch, C. This has not been done for what landed. Take cache misses with `perf stat` too.
-3. Choose the work from those times. By instructions the furthest from C were richards, towers, camera-pipe, conjugate-gradient, lz77, game-of-life, shortest-path, blake3 and scene.
+## First: measure, before any agent starts
+The user asked for this order: time what has been done so far, find out which changes really help, and only then start agents on more. Until now almost everything was judged by instruction counts, on a shared machine without hardware counters.
+
+1. **Prepare the machine.** Write down processor, cores, memory and kernel. Fix the clock if you may (performance governor, no turbo), keep one or two cores for timing (`taskset`), and check that `perf stat` gives cycles, instructions, branch misses and cache misses. Time one compiler against itself first: the spread between two equal builds is the smallest difference that you may believe.
+2. **Time all 81 programs, with nothing else running:** C, 290ea64 (where we began), and our branch now. Report the mean without binary-trees, and every program over 1.11x C.
+3. **Then the steps between,** to see what each group of changes gave in time:
+
+| compiler at | what it added | by instructions |
+|---|---|---|
+| 290ea64 | the start | 1 |
+| 601758f70 | register allocation, and what came before it | 0.973 over 80 programs |
+| dad465d0b | first loops set, slot clearing deleted | spectral-norm 0.485, fft 0.887 |
+| 68c6e9929 | compile time; images identical | |
+| aa25a1067 | sizes, endless loops, solver bounds | |
+| claude/wip-batch, in its parts | names (no change), maps and 6502, read rule, calls, second loops set, exact patterns | each area's note |
+
+4. **Time the branches that only time can judge:** wip-rows (richards, blake3, camera-pipe), and in wip-loops the choice without a branch (edit-distance, cd, dijkstra) and the carried quotient (bilateral-grid).
+5. **Sort every change into three groups:** helps in time; helps only in counts or size; helps nothing. A change in the last two that added much code is a candidate for removal: the branch is some 2,000 lines above where it began, and the user likes lines removed.
+6. **Show the user the table and a plan, and wait for their word before starting agents.**
+
+## Later: agents and timing on one machine
+- Everything that uses a processor for more than a few seconds goes through one queue (tools/shared/heavy): builds, tests, counts, profiles. Here agents ran counts beside the queue, so the machine was never quiet.
+- **A timing window is announced, then waited for.** The coordinator closes the queue to new jobs, lets the running ones end, checks that the load is near zero, times, and opens it again. `fb.py time` took the slots one by one instead, held the first idle while it waited for the second, and stopped everyone: do not copy that.
+- Agents do not time by themselves. They ask, with two compilers and a list of programs, and the coordinator gathers the requests into the next window.
+- Between windows agents use counts, simulated cache misses, and images.
 
 ## State when we stopped
 (written last)

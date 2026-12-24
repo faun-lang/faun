@@ -25,9 +25,10 @@ sources and block counts: the last column for fasta, word-frequency and reverse-
 
 ## The read rule: branch agent/memory-reads
 
-State, 24 December 05:00: **not landed.** Tip 0d42a3365, on aa25a1067. It compiles with its tests; its clippy
-run, full tests and the counts over all 81 are queued, not yet run. The numbers below are from an earlier version
-that differs in names and in how functions are split.
+State, 24 December 05:15: **not landed.** Tip 5c3bcca5c, on aa25a1067. It is in agent/batch, whose one run lints
+and tests it with everyone's work. It compiles with its tests. Not run on it: clippy past the barb crate, the full
+tests, the counts over all 81. The numbers below are from an earlier version that differs in names and in how
+functions are split.
 
 - **What it does.** `read_lines!` followed by one fold no longer builds the list of lines: the fold
   runs in the reader's loop. `crates/barb/src/fuse/carried.rs`, a pass named "carried" after "reread".
@@ -44,7 +45,7 @@ that differs in names and in how functions are split.
   other image of 403 programs (eval, examples, the 81) changes on x86-64, wasm32 or the 6502. Compile
   instructions +0.1%, range not looked at one by one.
 - **Commits:** a small restructuring of `Fusion`, a test helper for a failing read, the rule,
-  and FINDINGS. Four commits, in that order.
+  FINDINGS, and two small repairs.
 - **After the merge of main:** the test finds the loop by its name, `lines_after!`. If main's reader
   names or shapes it differently, the first test in the file fails. Check then with
   `faun emit barb`, on a program that folds `read_lines!`, that no list of lines is built.
@@ -52,6 +53,7 @@ that differs in names and in how functions are split.
 Superseded, keep only to look at: agent/memory-next and agent/memory, the same rule for every pure
 loop that returns a list in a field. It gave 3 MB on fasta and 1-2 MB on small programs, and cost
 particles 17% more instructions when it carried folds of floats, so only the reader part was kept.
+agent/memory-next-old, deleted, was 617cc6c9b: the same commits on an older base (checked by range-diff).
 
 ## Not started, in order
 

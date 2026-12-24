@@ -15,7 +15,7 @@ Counted: spectral-norm 0.485, fft 0.887, camera-pipe 0.984; no program worse by 
 
 ## Second set: branch loops-land, eight commits and a FINDINGS note
 
-**State at 04:50: not landed. Its test run is queued; until this line says otherwise, clippy and the tests have not run on the final commits.** Earlier forms of the same changes passed the 1,309 tests of the machine, barb and x86-64 crates. The numbers below are from those earlier forms.
+**State at 05:00: not landed on its own. All nine commits are in the coordinator's branch agent/batch (there 3f531f69f to 1989c4cd2), whose one run of lints, tests and counts decides for them. Until that run is green, clippy, the tests and the counts have not been run on the final commits.** Earlier forms of the same changes passed the 1,309 tests of the machine, barb and x86-64 crates, and the numbers below are from those earlier forms. Look at primes first in the new counts: it should be back at 1.00.
 
 | commit | gain, counted | lines outside tests |
 |---|---|---|
