@@ -34,6 +34,7 @@ And in every contract:
 | TCP, UDP, the watcher, stopping     | yes   | yes   |         |      |       |
 | directories                         | yes   |       |         |      |       |
 | windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
+| sound                               | yes   |       |         |      |       |
 
 The NES has a picture and a controller, and the board has pins and a timer.
 
@@ -129,20 +130,44 @@ The NES has a picture and a controller, and the board has pins and a timer.
   `watch_with!` has a watcher say when there may be events. So one loop waits for
   windows, sockets, timers and Ctrl-C.
 - `Draw` is an event, sent once the window can show another picture. A game
-  presents one each time. An editor presents when something changed, and sleeps
-  between. `present!` returns an error for a picture that cannot be shown, such as
-  one of an earlier size.
+  presents one each time. An editor keeps the latest `Draw` until something has changed,
+  and sleeps meanwhile. `present!` returns an error for a picture that cannot be
+  shown, such as one of an earlier size.
+- `Draw` comes from the compositor on Linux, as often as the screen is refreshed and
+  never while the window is hidden. On macOS a timer sends sixty a second.
 - The [pixels](../../examples/libraries/pixels/README.md) library runs a pure
   program in anything with those methods.
-- A picture is a `List(U32)`, one `0xAARRGGBB` to a pixel, which the system
-  reads as it lies. A program never holds the address of shared memory.
+- A picture is a `List(U32)`, one `0xAARRGGBB` to a pixel, which one system call
+  copies from where it lies to the memory the compositor reads. That is a millisecond
+  for 1920 by 1080, and in return a program never holds the address of shared
+  memory.
+- A pixel is the system's unit of size, which a dense screen magnifies.
+- A key held when the window loses the keyboard is reported as released.
 - AppKit reads its events from a run loop, so with a window open the watcher
   waits in that loop, and its kqueue wakes the loop. A program without a window
   waits on the kqueue alone and never loads AppKit.
 - AppKit's callbacks stop in the target. The close button adds itself to an
-  array that `events!` reads.
+  array that `events!` reads. While a person resizes or moves a window there, AppKit
+  runs its own loop and `events!` does not return.
 - A window is a resource on both. On Linux it contains a connection, and on
   macOS the AppKit objects it owns, so a program closes it exactly once.
+
+**Sound**
+
+- The system says how many frames it needs, and the program sends them. A callback
+  would need Faun to run on a thread that must not be late.
+- So a stream has a window's shape. `events!` returns `Needs(count)`, the room there
+  is now, and `play!` takes that many frames or fewer. `watch_with!` lets one loop
+  wait for both.
+- `play!` takes all the frames or none. It never waits, and never queues more than
+  the stream's latency.
+- `Underrun` says that frames came too late and silence was heard.
+- `finish!` lets what was played be heard, and the event `Finished` says when it was.
+  `close!` drops it.
+- A frame is a left and a right `F32`, which every system mixes. The number of
+  frames per second is the program's choice, and the system converts it.
+- Linux's host only connects to the sound server, PulseAudio or PipeWire. The
+  [pulse](../../examples/libraries/pulse/README.md) library speaks its protocol.
 
 **A program for several targets**
 
@@ -166,8 +191,10 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - **Processes:** a complete description and no `fork`. Nothing is inherited
   unless it says so. One call runs a child and collects its output, since
   reading two pipes in turn deadlocks.
-- **Audio:** the program pushes frames when the poller asks. A render
-  callback would need Faun to run on a real-time thread.
+- **Sound elsewhere:** the same contract. macOS's audio queue calls back on the run loop
+  a window's program already waits in, and Windows signals an event and says how
+  much room there is. The NES makes sound from its own channels and takes no
+  frames, so it has another contract. Recording is a capability of its own.
 - **Graphics:** more layers that a target may offer separately: a GPU
   contract shaped like WebGPU, and what is native. Drawing and widgets are
   libraries.
@@ -179,6 +206,9 @@ what needs C symbols.
 
 ## Open questions
 
+- Whether a Linux program that uses a graphics driver is loaded by the system's
+  dynamic linker, as every program is on macOS. Such a driver is a C library and
+  has no protocol. Any other program would stay one static file.
 - Whether a deadline belongs on every blocking call, and not only on connecting
   and the poller's.
 - Whether a target for browsers, which cannot block, calls the program once
