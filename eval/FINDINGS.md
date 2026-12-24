@@ -197,6 +197,40 @@ no longer computes those.
   the last.** They took concordance from 1.54x C to between 1.08x and 1.20x,
   but save-load from 1.38x to 1.58x, since its blocks no longer came in the
   order of their addresses, and conjugate-gradient's peak from 277 to 323 MB.
+- **Carrying a fold through any loop that returns its list in a field,** as
+  one over lines read is. It took at most 3 MB off a program, and particles ran
+  17% more instructions: a fold of floats over a finished list computes several
+  elements at once.
+- **Building a table's rows while its lines are read.** csv-stats held 636 MB
+  instead of 641 MB, since the rows are what is large. In group-by the lines
+  would save 24 of 767 MB.
+- **Smaller list headers, counted and not built.** A header is 24 bytes, or 48
+  where the elements are heap values. At 8 and 16, by the lists alive at the
+  peak of each program on 24 December 2026, this comes off the live heap:
+
+  | program | lists | saved | of the peak |
+  | --- | --- | --- | --- |
+  | csv-stats | 2,001,115 | 61 MB | 9% |
+  | records | 1,997,960 | 30 MB | 6% |
+  | deltablue | 1,000,006 | 15 MB | 5% |
+  | graph | 999,659 | 15 MB | 10% |
+  | conjugate-gradient | 499,854 | 7.6 MB | 4% |
+  | scene | 283,636 | 8.7 MB | 12% |
+  | error-handling | 249,735 | 3.8 MB | 15% |
+  | concordance | 144,609 | 2.9 MB | 12% |
+
+  No other program saves 3 MB. The step from 48 to 24 alone is worth 46 MB in
+  csv-stats and 6.5 MB in scene. The branch buffer-derived-capacity built it
+  once: code for each family of buffers replaces the variant, the block's size
+  gives the capacity, and one word holds the live slots.
+- **One source for each record of texts, not built.** It is the largest gain
+  known for two programs. Pieces cut from one line could be stored as one
+  buffer and a 4-byte start and length each. A row of csv-stats would take
+  about 88 bytes instead of 240, up to 290 of 647 MB, and a purchase of
+  group-by 32 instead of 56, up to 40% of 695 MB in lists. It needs a proof
+  that every piece in a record is cut from the same buffer, on each path that
+  makes such a record, and a start and length that fit 4 bytes. One source for
+  a whole list does not do: a reader's lines lie in chunks of 64 KB.
 
 ## The 6502
 
