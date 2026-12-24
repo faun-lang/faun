@@ -120,6 +120,9 @@ fn with_source<T>(text: &str, compile: impl FnOnce(&Path) -> T) -> T {
     compiled
 }
 
+/// What a target declares and `faun_frontend`'s `workers` gives a body.
+const WRITTEN_BY_COMPILER: [&str; 3] = ["start_worker!", "pack", "unpack"];
+
 /// Checks that `table`, the names of the routines `target` performs, is
 /// exactly what the target's Faun package declares without a body and what
 /// the compiler calls itself at some level, each named once.
@@ -131,7 +134,11 @@ pub fn check_routines(target: &dyn Target, table: impl IntoIterator<Item = &'sta
     let declared = declared(package);
     assert!(!declared.is_empty());
     for name in &declared {
-        assert!(target.provides(name), "{package} has no routine for {name}");
+        assert_ne!(
+            target.provides(name),
+            WRITTEN_BY_COMPILER.contains(&name.as_str()),
+            "{package}'s {name} is a routine or the compiler's to write"
+        );
     }
     let compiler: Vec<_> = std::iter::once(target)
         .chain(target.levels().iter().copied())

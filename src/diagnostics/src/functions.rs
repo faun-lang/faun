@@ -32,6 +32,13 @@ pub fn lambda_with_effect(callee: Callee<'_>, effect: &str) -> Message {
 }
 
 #[must_use]
+pub fn worker_with_capture() -> Message {
+    Message::new("a worker captures a value")
+        .note("a worker runs in memory of its own, so what it uses is sent to it")
+        .help("pass the value to the worker as what it starts with")
+}
+
+#[must_use]
 pub fn effect_as_argument(callee: Callee<'_>, effect: &str) -> Message {
     Message::new(format!("{callee} cannot take the effect `{effect}`"))
         .note(CALLBACK_NOTE)

@@ -34,7 +34,7 @@ use faun_diagnostics::resources::{
 /// Whether the target routine called `name` consumes its first argument:
 /// one that closes a handle, or gives up a claim on an object of a library.
 fn consumes(name: &str) -> bool {
-    matches!(name, "close!" | "release!")
+    matches!(name, "close!" | "release!" | "pack")
 }
 
 mod closing;
