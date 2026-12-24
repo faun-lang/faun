@@ -252,6 +252,39 @@ impl Simplify<'_> {
         false
     }
 
+    /// A number moved down some places fits the places that are left. The
+    /// shift itself reads its operand in its result's class, so what it
+    /// leaves is fitted after, once, where nothing simplifies it again.
+    pub(super) fn shortened(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        value: ValueId,
+        by: u16,
+        result: ValueId,
+    ) -> bool {
+        let most = |class: Class| match class {
+            Class::Word => self.word_bits.map(|bits| u64::MAX >> (64 - bits)),
+            Class::Bounded(bounds) => bounds.high,
+            _ => None,
+        };
+        let source = rebuild.source();
+        let class = source.class(result);
+        let Some(left) = most(source.class(value)).map(|most| most >> by) else {
+            return false;
+        };
+        if !self.legalized || most(class).is_none_or(|most| most <= left) {
+            return false;
+        }
+        let moved = b.shift(class, Direction::Down, rebuild.value(value), by);
+        let bounds = Bounds {
+            low: 0,
+            high: Some(left),
+        };
+        rebuild.stands_for(result, b.fit_word(Class::Bounded(bounds), moved));
+        true
+    }
+
     /// A value moved up some places at a word and down as many is what it
     /// was, where it had room at the top for them: an immediate natural's
     /// number, made one and read back.
