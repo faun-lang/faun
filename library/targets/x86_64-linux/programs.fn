@@ -225,11 +225,6 @@ Process : [Process(Handle)].(
   request_stop! : Process => Result({}, [Denied, Other(Nat)])
   request_stop!(Process(handle)) -> signalled!(handle, 15)
 
-  # Returns the program's number, unique among open pipes, sockets and
-  # programs. It is not the system's process number.
-  id : Process -> Nat
-  id(Process(handle)) -> number(handle)
-
   # Has the watcher report under the key when the program ends, and returns the
   # program that never waits. Kills the program on failure, as `close!` does.
   watch_with! : (Process, Watcher, U64) => Result(WatchedProcess, WatchError)
@@ -264,11 +259,6 @@ WatchedProcess : [WatchedProcess(Handle)].(
   # Asks the program to stop, as `Process.request_stop!` does.
   request_stop! : WatchedProcess => Result({}, [Denied, Other(Nat)])
   request_stop!(WatchedProcess(handle)) -> signalled!(handle, 15)
-
-  # Returns the program's number, unique among open pipes, sockets and
-  # programs. It is not the system's process number.
-  id : WatchedProcess -> Nat
-  id(WatchedProcess(handle)) -> number(handle)
 
   # Kills the program if it still runs, and waits until it has ended.
   close! : WatchedProcess => Result({}, CloseError)
