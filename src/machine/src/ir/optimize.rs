@@ -185,6 +185,19 @@ const REDUCTION: &[Pass<Lowered>] = &[
     }),
 ];
 
+/// The passes of [`REDUCTION`] run again once loops are written out. The
+/// others then find next to nothing for what they cost.
+const AFTER_WRITING_OUT: [&str; 8] = [
+    "simplify",
+    "steady-words",
+    "common",
+    "prune",
+    "unread-params",
+    "join-ifs",
+    "thread",
+    "guarded-naturals",
+];
+
 /// The program with some of its loops written out, if any pay for it.
 type WriteOut = fn(&Program) -> Option<Program>;
 
@@ -261,7 +274,11 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
         watch(name, &program);
     }
     if is_written_out {
-        program = run(program, &machine, REDUCTION, &mut |_, _| {});
+        for (name, pass) in REDUCTION {
+            if AFTER_WRITING_OUT.contains(name) {
+                program = pass(program, &machine);
+            }
+        }
     }
     super::drop_unwritten(&mut program);
     watch("reduce", &program);
