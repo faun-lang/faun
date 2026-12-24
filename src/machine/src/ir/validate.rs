@@ -1142,7 +1142,8 @@ impl Checker<'_> {
         let [result] = results else {
             return Err("a truncation must have one result".into());
         };
-        if !Class::fixed(63).fits(self.program.class(*result), self.program.word()) {
+        let class = self.program.class(*result);
+        if class != Class::Word && !Class::fixed(63).fits(class, self.program.word()) {
             return Err(format!("{format} truncate must answer as many as 63 bits"));
         }
         self.require(value, Class::fixed(format.bits()))

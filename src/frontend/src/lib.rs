@@ -377,6 +377,7 @@ fn resolve_after(
     let mut warnings = Warnings::default();
     let input = modules::LoadedSources {
         modules: &loaded.modules,
+        host: Some(loaded.host),
         sources: &loaded.sources,
         symbols: &mut loaded.symbols,
     };
@@ -388,9 +389,8 @@ fn resolve_after(
         &mut warnings,
         recording,
     )?;
-    let host = names
-        .host
-        .unwrap_or_else(|| host::HostIds::resolved_in(&loaded, &program));
+    let find_host = || host::HostIds::resolved_in(&loaded, &program);
+    let host = names.host.unwrap_or_else(find_host);
     let mut context = Context {
         sources: loaded.sources,
         symbols: loaded.symbols,

@@ -37,12 +37,30 @@ export {Files.*, InputFile, OutputFile, EditFile}
 
 # The capability to open files under the working directory.
 #
-# Separate path components with `/`. A zero byte returns `Error(Malformed)`,
-# as does a reserved name such as `CON` on Windows.
+# Separate path components with `/`. An absolute path, or one that leaves the
+# working directory through `..`, returns `Error(Escapes)`. A path with a zero
+# byte returns `Error(Malformed)`.
 #
-# An absolute path or a path that escapes the working directory through
-# `..` or a link returns `Error(Escapes)`. Windows rejects all links.
-# On macOS 15 the error may be `Error(Denied)`.
+# A link that leaves it also returns `Error(Escapes)`, and on Windows every
+# link does. On macOS 15 the error may be `Error(Denied)`. A reserved name on
+# Windows, such as `CON`, returns `Error(Malformed)`.
+#
+# ```faun
+# import faun {close_after!}
+# import faun.host {Files, IoError, OutputMode.*}
+#
+# copy! : (Files, Str, Str) => Result({}, IoError)
+# copy!(files, from, to) -> (
+#   bytes = close_after!(files.open!(from)?, .read_all!())?
+#   close_after!(files.open_output!(to, Overwrite)?, .write!(bytes))
+# )
+#
+# main!(host) -> (
+#   copied = copy!(host.files, "notes.txt", "backup.txt")
+#   host.println!("${copied}")
+#   host.exit!(0)
+# )
+# ```
 Files : [Files].(
   # Opens a file to read.
   open! : (Files, Str) => Result(InputFile, OpenError)
@@ -68,6 +86,21 @@ opening!(path, access, tries) -> (
 )
 
 # A file open to be read, from its start on. Call `close!` when finished.
+#
+# ```faun
+# import faun {close_after!}
+# import faun.host {Files, IoError}
+#
+# count_lines! : (Files, Str) => Result(Nat, IoError)
+# count_lines!(files, path) ->
+#   close_after!(files.open!(path)?, .fold_lines!(0, |count, _| count + 1))
+#
+# main!(host) -> (
+#   count = count_lines!(host.files, "notes.txt")
+#   host.println!("${count}")
+#   host.exit!(0)
+# )
+# ```
 InputFile : [InputFile(Handle)].(
   # Reads up to the requested number of bytes, or returns `Ok(End)` at the
   # end of the stream. A request for zero returns `Ok(Data([]))` without

@@ -375,6 +375,46 @@ fn compares_a_natural_with_an_immediate_once() {
     }
 }
 
+/// That two naturals are below one power of two is one test of the bits of
+/// both. Below two limits, or one that is no power of two, it is two tests.
+#[test]
+fn tests_that_two_naturals_are_small_at_once() {
+    for (limits, tests) in [([256, 256], 1), ([256, 128], 2), ([255, 255], 2)] {
+        let params = [("m", Class::Word), ("n", Class::Word)];
+        let (mut p, main) = test_support::program_with_params("main", &params);
+        p.define(main, |b, args| {
+            let nothing = b.natural(&BigUint::ZERO);
+            let below = [0, 1].map(|at| {
+                let n = b.convert(Class::Natural, args[at]);
+                let n = b.binary_at(Class::Natural, Binary::Add, n, nothing);
+                let bound = b.constant(Class::Natural, limits[at]);
+                b.compare(Relation::Less, n, bound)
+            });
+            let both = b.binary(Binary::And, below[0], below[1]);
+            b.ret(&[both]);
+        });
+        let config = fixed_heap(64, 512);
+        let scalar = legalize(&p, config).unwrap();
+        let scalar = simplify(&scalar, Optimization::Unspecified);
+        let scalar = prune(scalar);
+        validate(&scalar).unwrap();
+        let body = scalar.function(main).body().unwrap();
+        let compares = |op: &&Op| matches!(op, Op::Compare { .. });
+        // Each word is tested too as it becomes a natural.
+        assert_eq!(scalar.every(body).filter(compares).count(), tests + 2);
+        let edges = limits.iter().flat_map(|&limit| [limit - 1, limit]);
+        let numbers: Vec<u64> = edges.chain([0, 1 << 62, 1 << 63]).collect();
+        for (&m, &n) in numbers
+            .iter()
+            .flat_map(|m| numbers.iter().map(move |n| (m, n)))
+        {
+            let actual = run(&scalar, main, &[m, n].map(BigUint::from), 64);
+            let both = u8::from(m < limits[0] && n < limits[1]);
+            assert_eq!(actual.returned(), Some(&[BigUint::from(both)][..]));
+        }
+    }
+}
+
 /// How many claims the legalized entry makes of a natural it passes on in
 /// one arm of `n < 100`, the arm where that holds when `below`, and again
 /// after the branch.

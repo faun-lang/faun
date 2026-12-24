@@ -114,6 +114,14 @@ before trying again.
   often such branches are mispredicted. A distance between two loaded numbers
   is chosen all the same: it does not say which was the greater, so nothing
   follows from it.
+- **Keeping the branch where what it chooses is part of an address.**
+  camera-pipe ran 0.7% fewer instructions but took 2.8% longer.
+- **Keeping the branch that asks whether a value is in the block it was in,**
+  as a branch predictor foresees it. Only richards changed, and not its time.
+- **Negating a small integer in one signed word,** as sums of integers are
+  worked out. The test that both ways need costs as much as the one branch a
+  negation has. Only a run of branches that asks three signs or orders, or two
+  after rounding a float, is done in words.
 - **Subtracting down to zero without a branch on x86-64,** by a conditional
   move from a zero in memory. The misses moved to the next test of the same
   sign.
@@ -255,9 +263,12 @@ every seed:
   of one degree less, and a key of one word is only added to the secret point.
   That took 9% of the instructions off `k-nucleotide` and 7% off `lru`, with
   as few places examined for numbers that count up.
-- **An index filled to half, not three quarters,** ran 14% cheaper on `lru`,
-  counting a branch miss as 60 instructions, and 8% on `reconcile`. But peak
-  memory rose 57% on `datalog`, 59% on `reconcile` and 98% on `lru`.
+- **An index filled to half at every size** raised peak memory by 57% on
+  `datalog` and 59% on `reconcile`. Kept below half only up to a megabyte, it
+  ran 14% cheaper on `lru` and 9% on `k-nucleotide`, counting a branch miss as
+  60 instructions. Below half matters: 2^n keys fill exactly half. Doing the
+  same for the first index of 16 places made `baskets`, which fills many small
+  maps, 7% dearer.
 - **Four-byte entries in an index filled to half** leave no room for the bits of
   the digest that growing needs, so it hashes every key again. By the same
   count `k-nucleotide` ran 2% cheaper and `reconcile` 4%, but `datalog` cost

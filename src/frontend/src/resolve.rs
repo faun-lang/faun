@@ -14,6 +14,7 @@ use super::ast as s;
 use super::diagnostic::{Diagnostic, ModuleSite, PassError};
 use super::examples::{Example, examples};
 use super::hir as h;
+use super::host::CALLED_BY_COMPILER;
 use super::literal;
 use super::modules::{
     Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, TypeKind, name_clash,
@@ -111,6 +112,7 @@ impl Resolution {
     ) -> Result<h::Program, Diagnostic> {
         let LoadedSources {
             modules,
+            host,
             sources,
             symbols,
         } = input;
@@ -169,6 +171,10 @@ impl Resolution {
                     constraint_aliases: &mut constraint_aliases,
                 },
             );
+            if Some(module.id) == host {
+                let called = CALLED_BY_COMPILER.iter();
+                scope.mark_used(called.filter_map(|name| symbols.find(name)));
+            }
             scope.warn_of_unused_imports(module, package, source, symbols, warnings);
             resolved.extend(errors.collect(outcome));
         }

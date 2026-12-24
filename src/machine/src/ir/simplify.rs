@@ -446,6 +446,7 @@ impl rewrite::Pass for Simplify<'_> {
                     || self
                         .masked(rebuild.source(), left)
                         .is_some_and(|bits| Self::remainder(rebuild, b, right, bits, results[0]))
+                    || self.clear_together(rebuild, b, [left, right], results[0])
             }
             Op::If {
                 condition,

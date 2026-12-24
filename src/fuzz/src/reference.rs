@@ -328,25 +328,10 @@ mod tests {
     use super::{Evaluated, Limits, Schedule, lower, prepare, run};
     use crate::oracle::Observation;
 
-    /// Every interpreter reads a value only within its class, and packing
-    /// reads the field a known `Error(Bad)` lacks beside an `Ok(True)`.
-    #[test]
-    fn reads_a_field_a_known_constructor_lacks() {
+    fn exits_with(name: &str, text: &str, expected: u8) {
         prepare();
-        let source = std::env::temp_dir().join(format!("faun-lacks-{}.fn", std::process::id()));
-        std::fs::write(
-            &source,
-            "package {}
-
-             Fault = [Bad, Worse(Nat)]
-
-             main!(host) -> (
-               args = host.args!()
-               all = [Ok(True), *List.repeat(Error(Bad), args.size())]
-               host.exit!(U8.wrap(all.fold(0, |count, x| count + 1)))
-             )",
-        )
-        .unwrap();
+        let source = std::env::temp_dir().join(format!("faun-{name}-{}.fn", std::process::id()));
+        std::fs::write(&source, text).unwrap();
         let lowered = lower(&source);
         let _ = std::fs::remove_file(&source);
         let lowered = lowered.unwrap_or_else(|observation| panic!("{observation}"));
@@ -357,9 +342,47 @@ mod tests {
         for schedule in [Schedule::Skipped, Schedule::Run, Schedule::RunAt32] {
             let Evaluated { observation, .. } = run(&lowered, schedule, 1, limits);
             assert!(
-                matches!(observation, Observation::Ran { status: 3, .. }),
+                matches!(observation, Observation::Ran { status, .. } if status == expected.into()),
                 "{schedule:?}: {observation}"
             );
         }
+    }
+
+    /// Every interpreter reads a value only within its class, and packing
+    /// reads the field a known `Error(Bad)` lacks beside an `Ok(True)`.
+    #[test]
+    fn reads_a_field_a_known_constructor_lacks() {
+        exits_with(
+            "lacks",
+            "package {}
+
+             Fault = [Bad, Worse(Nat)]
+
+             main!(host) -> (
+               args = host.args!()
+               all = [Ok(True), *List.repeat(Error(Bad), args.size())]
+               host.exit!(U8.wrap(all.fold(0, |count, x| count + 1)))
+             )",
+            3,
+        );
+    }
+
+    /// The elements share their tag, which is stored as nothing, and the
+    /// skipped schedule leaves the tag unknown where they are repeated.
+    #[test]
+    fn repeats_an_element_that_takes_no_room() {
+        exits_with(
+            "roomless",
+            "package {}
+
+             main!(host) -> (
+               first = List.repeat(Ok(Only), host.args!().size()).first().ok_or(Error(Bad))
+               host.exit!(first is (
+                 Ok(_) then 4
+                 Error(_) then 5
+               ))
+             )",
+            4,
+        );
     }
 }

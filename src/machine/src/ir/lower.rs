@@ -137,13 +137,7 @@ fn attach_contracts(
         };
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
-        function.contract.numeric = if facts.signed_add(program, source) {
-            super::contract::NumericRole::SignedAdd
-        } else if facts.prepends_decimal(program, source) {
-            super::contract::NumericRole::PrependDecimal
-        } else {
-            super::contract::NumericRole::Other
-        };
+        function.contract.prepends_decimal = facts.prepends_decimal(program, source);
         // Only bounded text uses this proof. Keep result analysis lazy on other targets.
         function.contract.returns_piece =
             bounded_text && !optimized.returned_pieces(source).is_empty();
@@ -1208,7 +1202,7 @@ impl Lowering<'_> {
     /// The shape of each element of the sequence `push` builds, whose
     /// element is its field `element`.
     fn element_shape(&self, b: &mut super::Builder, push: barb::CtorId, element: usize) -> ShapeId {
-        if self.stored.has_bounded() {
+        if self.stored.has_bounded() || self.one_tag(push, element) {
             return self.stored_shape(b, push, element..element + 1);
         }
         let leaves = self
@@ -1470,9 +1464,15 @@ impl Lowering<'_> {
         else {
             return Vec::new();
         };
-        self.field_carried(push, usize::from(recursive == 0))
-            .map(|carried| self.classes(&carried).to_vec())
-            .unwrap_or_default()
+        let element = usize::from(recursive == 0);
+        let Some(carried) = self.field_carried(push, element) else {
+            return Vec::new();
+        };
+        let mut classes = self.classes(&carried).to_vec();
+        if self.one_tag(push, element) {
+            classes[0] = Class::fixed(0);
+        }
+        classes
     }
 
     /// Two sequence parameters with their common first elements dropped,

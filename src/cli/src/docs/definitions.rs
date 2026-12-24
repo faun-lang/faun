@@ -306,6 +306,18 @@ fn comment_above(source: &str, at: u32) -> String {
     comment_text(&above[above.len() - length..])
 }
 
+/// The comment on the lines after the first of what separates two exports,
+/// where one ends beside the other's name.
+pub(crate) fn heading(between: &str) -> Option<String> {
+    let (_, lines) = between.split_once('\n')?;
+    let comments: Vec<&str> = lines
+        .lines()
+        .filter(|line| line.trim_start().starts_with('#'))
+        .collect();
+    let text = comment_text(&comments).replace('\n', " ");
+    (!text.is_empty()).then_some(text)
+}
+
 fn comment_text(lines: &[&str]) -> String {
     let text: Vec<&str> = lines
         .iter()

@@ -8,10 +8,12 @@ use barb::index::{Pool, Range};
 use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
     Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp, Program,
-    RegionId, Relation, Slot, Terminator as SourceTerminator, ValueId, word_rotates as rotates,
+    RegionId, Relation, Slot, Terminator as SourceTerminator, ValueId, float_reads,
+    word_rotates as rotates,
 };
 
 use super::addresses::linear_step;
+use super::arguments::{Passed, parameters};
 use super::in_turn::Asked;
 use super::{BlockDraft, Callee, Draft, Function, Immediate, Inst, Lends, Opcode, append, rounds};
 use crate::FunctionId as Owner;
@@ -29,8 +31,11 @@ pub trait Machine: Sized {
     /// Starts each error the selector reports.
     const NAME: &'static str;
     const WORD_BITS: u16;
-    /// Where a call's first arguments travel, in order.
+    /// Where a call's arguments travel: the vector registers for those read
+    /// as floats, the last first, and then the general ones in order.
     const ARG_REGISTERS: &'static [Self::Reg];
+    /// How many of those are vector registers.
+    const VECTOR_ARGUMENTS: usize;
     const RESULT_REGISTERS: &'static [Self::Reg];
     /// Where the program's entry returns its exit status.
     const EXIT_REGISTER: &'static [Self::Reg];
@@ -41,6 +46,20 @@ pub trait Machine: Sized {
     /// Whether a base-only memory operand can also hold a byte displacement.
     const BASE_DISPLACEMENT: bool = Self::INDEX_DISPLACEMENT;
     const SCALED_ADD: Option<Self::Extra> = None;
+
+    /// Where the operands of a call travel, the first `floats` of them in
+    /// vector registers.
+    #[must_use]
+    fn argument_registers(floats: usize) -> &'static [Self::Reg] {
+        &Self::ARG_REGISTERS[Self::VECTOR_ARGUMENTS - floats..]
+    }
+
+    /// Where operand `at` of a call with this immediate travels.
+    #[must_use]
+    fn argument_register(call: Immediate, at: usize) -> Option<Self::Reg> {
+        let registers = Self::argument_registers(call.float_arguments());
+        registers.get(at).copied()
+    }
 
     /// Selects a call of the routine `name`, which the program does not
     /// define, at the end of `block`, and returns the block selection goes
@@ -122,6 +141,8 @@ pub struct Selector<'a, M: Machine> {
     passed_to_blocks: Vec<bool>,
     /// The locals of the function being selected.
     locals: FrameLayout,
+    /// Whether each value is read as a float.
+    float_reads: Vec<bool>,
     /// The words of stack arguments each function's caller reserves.
     room: Vec<usize>,
 }
@@ -698,7 +719,7 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
         let first = if source_id == entry {
             selector.block(owner_of(source_id), &[])
         } else {
-            selector.function_entry(owner_of(source_id), params)?
+            selector.function_entry(source_id, params)?
         };
         let result_registers = if source_id == entry {
             M::EXIT_REGISTER
@@ -709,7 +730,7 @@ pub fn select<M: Machine>(source: &Program, machine: M) -> Result<Selection<M>, 
         selector.draft.functions.push(Function {
             source: owner_of(source_id),
             entry: first,
-            stack_params: params.len().saturating_sub(M::ARG_REGISTERS.len()),
+            stack_params: selector.passed(source_id, params).stacked.len(),
             stack_results: (function.returns.classes().len())
                 .saturating_sub(result_registers.len()),
             locals: selector.locals.bytes(),
@@ -752,7 +773,15 @@ impl<'a, M: Machine> Selector<'a, M> {
                 read.passed,
             )
         };
+        let float_reads = float_reads(source);
+        let stacked = |function| {
+            let params = parameters(source, function);
+            let passed = Passed::new::<M>(source, &float_reads, function, params);
+            passed.stacked.len()
+        };
         Ok(Self {
+            room: super::stack_argument_room(source, stacked),
+            float_reads,
             source,
             machine,
             draft: Draft::new(widths),
@@ -764,26 +793,29 @@ impl<'a, M: Machine> Selector<'a, M> {
             forwarded: vec![None; source.values_count()],
             passed_to_blocks,
             locals: FrameLayout::default(),
-            room: super::stack_argument_room(source, M::ARG_REGISTERS.len()),
             rotates,
         })
     }
 }
 
 impl<M: Machine> Selector<'_, M> {
-    fn function_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
-        let registers = params.len().min(M::ARG_REGISTERS.len());
-        let block = self.block(owner, &params[..registers]);
-        for (at, spec) in self.draft.blocks[block].param_specs.iter_mut().enumerate() {
-            spec.constraint =
-                Constraint::Fixed(M::ARG_REGISTERS.get(at).copied().ok_or_else(|| {
-                    format!(
-                        "{} function has more parameters than argument registers",
-                        M::NAME
-                    )
-                })?);
+    /// How `args` are passed to `function`.
+    fn passed(&self, function: FunctionId, args: &[ValueId]) -> Passed {
+        Passed::new::<M>(self.source, &self.float_reads, function, args)
+    }
+
+    fn function_entry(
+        &mut self,
+        function: FunctionId,
+        params: &[ValueId],
+    ) -> Result<BlockId, String> {
+        let passed = self.passed(function, params);
+        let block = self.block(owner_of(function), &passed.registers);
+        let specs = &mut self.draft.blocks[block].param_specs;
+        for (spec, &reg) in specs.iter_mut().zip(M::argument_registers(passed.floats)) {
+            spec.constraint = Constraint::Fixed(reg);
         }
-        for (slot, &value) in params[registers..].iter().enumerate() {
+        for (slot, &value) in passed.stacked.iter().enumerate() {
             self.emit(
                 block,
                 Opcode::LoadIncoming,
@@ -1037,8 +1069,8 @@ impl<M: Machine> Selector<'_, M> {
         function: FunctionId,
         args: &[ValueId],
     ) -> Result<(), String> {
-        let registers = args.len().min(M::ARG_REGISTERS.len());
-        for (slot, &value) in args[registers..].iter().enumerate() {
+        let passed = self.passed(function, args);
+        for (slot, &value) in passed.stacked.iter().enumerate() {
             self.emit(
                 block,
                 Opcode::StoreIncoming,
@@ -1047,12 +1079,12 @@ impl<M: Machine> Selector<'_, M> {
                 stack_slot::<M>(slot)?,
             );
         }
-        let values = self.return_values(block, &args[..registers]);
+        let values = self.return_values(block, &passed.registers);
         self.terminate(
             block,
             Terminator::Return {
                 values,
-                registers: M::ARG_REGISTERS,
+                registers: M::argument_registers(passed.floats),
                 becomes: Some(owner_of(function)),
             },
         );
@@ -1413,8 +1445,8 @@ impl<M: Machine> Selector<'_, M> {
                         continue;
                     }
                     {
-                        let registers = args.len().min(M::ARG_REGISTERS.len());
-                        for (slot, &value) in args[registers..].iter().enumerate() {
+                        let passed = self.passed(function, args);
+                        for (slot, &value) in passed.stacked.iter().enumerate() {
                             self.emit(
                                 block,
                                 Opcode::StoreOutgoing,
@@ -1440,10 +1472,11 @@ impl<M: Machine> Selector<'_, M> {
                             block,
                             Opcode::Call,
                             results.first().copied(),
-                            &args[..registers],
+                            &passed.registers,
                             Immediate::Function(Callee {
                                 function,
                                 lends,
+                                floats: passed.floats,
                                 area,
                             }),
                         );

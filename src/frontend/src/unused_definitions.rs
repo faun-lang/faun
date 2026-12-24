@@ -6,6 +6,7 @@ use crate::ast::Span;
 use crate::context::Context;
 use crate::diagnostic::ModuleSite;
 use crate::hir as h;
+use crate::host::{CALLED_BY_COMPILER, find_value};
 use crate::modules::LoadedProgram;
 use crate::package_names::{Methods, Package};
 use crate::{ModuleId, Symbol};
@@ -13,7 +14,8 @@ use faun_diagnostics::warnings::Warning;
 
 /// What the warning reads of a loaded program before resolution consumes it.
 pub(crate) struct Entrances {
-    /// What any module exports, and `main!`.
+    /// What any module exports, `main!`, and what the compiler calls in a
+    /// host.
     names: Vec<Symbol>,
     methods: Methods,
 }
@@ -30,6 +32,11 @@ impl Entrances {
         let namespace = loaded.module(loaded.entry).namespace;
         let main = format!("{}$$main!", loaded.symbols.text(namespace));
         names.extend(loaded.symbols.find(&main));
+        if loaded.package.contains(&loaded.host) {
+            let view = loaded.view();
+            let called = CALLED_BY_COMPILER.iter();
+            names.extend(called.filter_map(|name| find_value(&view, loaded.host, name)));
+        }
         Self {
             names,
             methods: Methods::of(loaded),

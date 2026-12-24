@@ -78,6 +78,10 @@ impl Scope {
         self.names.constructors.get(&spelling).map(Vec::as_slice)
     }
 
+    pub(super) fn mark_used(&self, names: impl Iterator<Item = Symbol>) {
+        self.used.borrow_mut().extend(names);
+    }
+
     /// An export uses a name too. Importing a whole module of the package is
     /// how its expectations come to run.
     pub(super) fn warn_of_unused_imports(

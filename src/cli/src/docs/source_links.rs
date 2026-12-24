@@ -4,7 +4,7 @@
 //! commit. A site whose source has no known address links to none.
 
 use std::env;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use super::definitions::Lines;
@@ -12,7 +12,7 @@ use super::definitions::Lines;
 #[derive(Debug)]
 pub(crate) struct SourceLinks {
     /// The package's directory, which a module's path is read from.
-    root: std::path::PathBuf,
+    root: PathBuf,
     /// The package's directory online, without a final `/`.
     url: String,
 }
@@ -44,8 +44,25 @@ impl SourceLinks {
     }
 }
 
+/// The directory that a package is in: its root module's, or the nearest one
+/// above them all where it has a root module for each target.
+pub(crate) fn directory_of<'a>(mut roots: impl Iterator<Item = &'a Path>) -> PathBuf {
+    let parent = |root: &'a Path| {
+        root.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    };
+    let first = roots.next().map_or_else(|| Path::new("."), parent);
+    roots.fold(first.to_owned(), |directory, root| {
+        let parent = canonical(parent(root));
+        let above = canonical(&directory);
+        let above = above.ancestors().find(|above| parent.starts_with(above));
+        above.map_or(directory, Path::to_owned)
+    })
+}
+
 /// `path` made absolute, where it exists.
-fn canonical(path: &Path) -> std::path::PathBuf {
+fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
