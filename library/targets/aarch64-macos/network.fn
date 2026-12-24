@@ -51,6 +51,13 @@ address_of!(socket) -> (
   outcome(answer).map(|_| address_in(bytes)).map_error(Other)
 )
 
+# The address the socket is connected to.
+peer_address_of! : Handle => Result(Address, [Other(Nat)])
+peer_address_of!(socket) -> (
+  (bytes, answer) = socket.peer_address!([], 28)
+  outcome(answer).map(|_| address_in(bytes)).map_error(Other)
+)
+
 # A socket that `watcher` reports under `key` and whose operations never wait.
 watching! : (Handle, Watcher, U64) => Result(Handle, WatchError)
 watching!(socket, Watcher(queue), key) -> (
@@ -280,6 +287,11 @@ TcpStream : [TcpStream(Handle)].(
   finish_writing! : TcpStream => Result({}, SendError)
   finish_writing!(TcpStream(socket)) -> finishing!(socket)
 
+  # Returns the address of the peer. Fails once the peer has reset the
+  # connection.
+  peer_address! : TcpStream => Result(Address, [Other(Nat)])
+  peer_address!(TcpStream(socket)) -> peer_address_of!(socket)
+
   # Returns the socket's number, unique among open sockets.
   id : TcpStream -> Nat
   id(TcpStream(socket)) -> number(socket)
@@ -413,6 +425,11 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   duplicate! : WatchedTcpStream => Result(NonblockingTcpStream, [Other(Nat)])
   duplicate!(WatchedTcpStream(socket)) ->
     another!(socket).map(NonblockingTcpStream).map_error(Other)
+
+  # Returns the address of the peer. Fails once the peer has reset the
+  # connection.
+  peer_address! : WatchedTcpStream => Result(Address, [Other(Nat)])
+  peer_address!(WatchedTcpStream(socket)) -> peer_address_of!(socket)
 
   # Returns the socket's number, unique among open sockets.
   id : WatchedTcpStream -> Nat

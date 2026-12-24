@@ -57,8 +57,9 @@ Handle : [Handle(U32)].(
   connect! : (Handle, List(U8)) => Nat
   # The number of the error that connecting met, or zero.
   connection_error! : Handle => Nat
-  # The socket's own address, as `sockaddr` lays it out.
+  # The socket's own address, as `sockaddr` lays it out, and its peer's.
   address! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  peer_address! : (Handle, List(U8), Nat) => (List(U8), Nat)
   # Bytes sent to an address.
   send_to! : (Handle, List(U8), List(U8)) => Nat
   # The sender's address, 28 bytes long, then what it sent.

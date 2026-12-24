@@ -77,7 +77,8 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("shut!", checked::<134>),
     ("wait_ready!", wait_ready),
     ("connection_error!", connection_error),
-    ("address!", address),
+    ("address!", address::<SYS_GETSOCKNAME>),
+    ("peer_address!", address::<SYS_GETPEERNAME>),
     ("send_to!", send_to),
     ("receive_from!", receive_from),
     ("poller!", checked::<362>),
@@ -560,6 +561,7 @@ fn signal_action(builder: &mut Builder, args: &[VReg]) -> VReg {
 // Sockets.
 
 const SYS_RECVFROM: u64 = 29;
+const SYS_GETPEERNAME: u64 = 31;
 const SYS_GETSOCKNAME: u64 = 32;
 const SYS_GETSOCKOPT: u64 = 118;
 const SYS_SENDTO: u64 = 133;
@@ -601,14 +603,14 @@ fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(answer, answer, error)
 }
 
-/// Fills the room with the socket's own address, and returns the room's size
-/// or `-errno`.
-fn address(builder: &mut Builder, args: &[VReg]) -> VReg {
+/// Fills the room with the address that the system call `NUMBER` reads, the
+/// socket's own or its peer's, and returns the room's size or `-errno`.
+fn address<const NUMBER: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (socket, room, size) = (args[0], args[1], args[2]);
     let length = builder.local(8);
     builder.store(length, 0, size);
     let length = builder.local(8);
-    let answer = builder.checked_call(SYS_GETSOCKNAME, &[socket, room, length]);
+    let answer = builder.checked_call(NUMBER, &[socket, room, length]);
     builder.select(answer, answer, size)
 }
 

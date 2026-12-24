@@ -97,6 +97,9 @@ stream_next_line!(reader) -> reader.next_line!()
 stream_finish_writing! : TcpStream => Result({}, SendError)
 stream_finish_writing!(stream) -> stream.finish_writing!()
 
+stream_peer_address! : TcpStream => Result(Address, [Other(Nat)])
+stream_peer_address!(stream) -> stream.peer_address!()
+
 stream_id : TcpStream -> Nat
 stream_id(stream) -> stream.id()
 
@@ -156,6 +159,9 @@ watched_stream_finish_writing!(stream) -> stream.finish_writing!()
 watched_stream_duplicate! :
   WatchedTcpStream => Result(NonblockingTcpStream, [Other(Nat)])
 watched_stream_duplicate!(stream) -> stream.duplicate!()
+
+watched_stream_peer_address! : WatchedTcpStream => Result(Address, [Other(Nat)])
+watched_stream_peer_address!(stream) -> stream.peer_address!()
 
 watched_stream_id : WatchedTcpStream -> Nat
 watched_stream_id(stream) -> stream.id()

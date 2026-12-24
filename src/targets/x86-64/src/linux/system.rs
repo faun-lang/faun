@@ -175,7 +175,8 @@ pub(crate) const ROUTINES: Routines = &[
     ("shut!", system_call::<48>),
     ("wait_ready!", wait_ready),
     ("connection_error!", connection_error),
-    ("address!", address),
+    ("address!", address::<SYS_GETSOCKNAME>),
+    ("peer_address!", address::<SYS_GETPEERNAME>),
     ("send_to!", send_to),
     ("receive_from!", receive_from),
     ("read_at!", read_at),
@@ -525,6 +526,7 @@ const SYS_POLL: u16 = 7;
 const SYS_SENDTO: u16 = 44;
 const SYS_RECVFROM: u16 = 45;
 const SYS_GETSOCKNAME: u16 = 51;
+const SYS_GETPEERNAME: u16 = 52;
 const SYS_GETSOCKOPT: u16 = 55;
 const SO_ERROR: u64 = 4;
 /// The bytes of the longest address, a `struct sockaddr_in6`.
@@ -558,13 +560,13 @@ fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(answer, answer, error)
 }
 
-/// Fills the room with the socket's own address, and returns the room's size
-/// or `-errno`.
-fn address(builder: &mut Builder, args: &[VReg]) -> VReg {
+/// Fills the room with the address that the system call `NUMBER` reads, the
+/// socket's own or its peer's, and returns the room's size or `-errno`.
+fn address<const NUMBER: u16>(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (socket, room, size) = (args[0], args[1], args[2]);
     let length = builder.local(8);
     builder.store(Width::Word, length, 0, size);
-    let answer = builder.system_call(SYS_GETSOCKNAME, &[socket, room, length]);
+    let answer = builder.system_call(NUMBER, &[socket, room, length]);
     builder.select(answer, answer, size)
 }
 
