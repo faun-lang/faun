@@ -80,8 +80,7 @@ fn chosen(
                 then_region,
                 else_region,
             } if !results.iter().any(|result| tested.contains(result))
-                && (is_unpredictable(defined, condition, 0)
-                    || follows_choice(program, defined, condition, [then_region, else_region])) =>
+                && is_loaded(program, defined, condition) =>
             {
                 Leaving::of(program, [then_region, else_region], results).map(|_| condition)
             }
@@ -178,52 +177,6 @@ fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<Va
     }
 }
 
-/// A bound applied to a data-dependent choice can be just as
-/// unpredictable as the choice itself.
-fn follows_choice(
-    program: &Program,
-    defined: &Definitions<'_>,
-    condition: ValueId,
-    arms: [RegionId; 2],
-) -> bool {
-    let Some(Op::Compare {
-        left,
-        right,
-        relation: Relation::Less,
-    }) = defined.op(condition)
-    else {
-        return false;
-    };
-    picks_operands(program, arms, left, right)
-        && [left, right]
-            .into_iter()
-            .any(|value| loaded_choice(program, defined, value, 0))
-}
-
-// A predictable bounds check may still yield unpredictable data.
-// Follow the selected field through one more choice for chained min/max.
-fn loaded_choice(program: &Program, defined: &Definitions<'_>, value: ValueId, depth: u8) -> bool {
-    let Some((op, at)) = defined.result(value) else {
-        return false;
-    };
-    let Op::If {
-        condition,
-        then_region,
-        else_region,
-    } = op
-    else {
-        return false;
-    };
-    is_unpredictable(defined, condition, 0)
-        || [then_region, else_region].into_iter().any(|arm| {
-            program.yielded(arm).is_some_and(|values| {
-                let input = values[at];
-                is_unpredictable(defined, input, 0)
-                    || (depth == 0 && loaded_choice(program, defined, input, depth + 1))
-            })
-        })
-}
-
 fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: ValueId) -> bool {
     let yields = arms.map(|arm| {
         let &[value] = program.yielded(arm)? else {
@@ -234,23 +187,47 @@ fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: 
     yields == [Some(left), Some(right)] || yields == [Some(right), Some(left)]
 }
 
+/// The most values [`is_loaded`] looks at before it gives up.
+const MOST_READ: usize = 64;
+
 /// Whether `value` is computed from what a load just read, which a
 /// processor cannot predict as it can a count or an index: choosing pays
 /// only where a branch would often be mispredicted, as on the flags a sieve
-/// counts.
-fn is_unpredictable(defined: &Definitions<'_>, value: ValueId, depth: u32) -> bool {
-    if depth > 6 {
-        return false;
-    }
-    let read = |value| is_unpredictable(defined, value, depth + 1);
-    match defined.op(value) {
-        Some(Op::Load { .. }) => true,
-        Some(Op::Compare { left, right, .. } | Op::Binary { left, right, .. }) => {
-            read(left) || read(right)
+/// counts. The check around a load may be predictable and what it loads not,
+/// so what a branch yields is followed into its arms.
+fn is_loaded(program: &Program, defined: &Definitions<'_>, value: ValueId) -> bool {
+    let mut read = vec![value];
+    let mut at = 0;
+    while let Some(&value) = read.get(at).filter(|_| at < MOST_READ) {
+        at += 1;
+        let Some((op, result)) = defined.result(value) else {
+            continue;
+        };
+        let from: Vec<ValueId> = match op {
+            Op::Load { .. } => return true,
+            Op::Float { .. }
+            | Op::Binary { .. }
+            | Op::Compare { .. }
+            | Op::Convert { .. }
+            | Op::Select { .. }
+            | Op::Shift { .. } => program.operands(&op).collect(),
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => [then_region, else_region]
+                .into_iter()
+                .filter_map(|arm| Some(program.yielded(arm)?[result]))
+                .collect(),
+            _ => continue,
+        };
+        for value in from {
+            if !read.contains(&value) {
+                read.push(value);
+            }
         }
-        Some(Op::Convert { value } | Op::Shift { value, .. }) => read(value),
-        _ => false,
     }
+    false
 }
 
 /// Which values are comparisons, and the comparisons that only an `If` to

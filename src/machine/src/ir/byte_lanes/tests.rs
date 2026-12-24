@@ -819,7 +819,7 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                     );
                     let sum = match kind {
                         Stencil::Positive(n) => rectify(b, format, sum, n, format.sign()),
-                        Stencil::WrongSign => rectify(b, format, sum, 1, format.sign() - 1),
+                        Stencil::WrongSign => rectify(b, format, sum, 0, format.sign() - 1),
                         _ => sum,
                     };
                     let delta = b.shift(W, Direction::Up, write, shift);
@@ -910,6 +910,23 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
         for kind in [Stencil::WrongArm, Stencil::ExtraStore, Stencil::WrongSign] {
             let p = stencil(format, 10, 15, 128, kind);
             assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+        }
+    }
+}
+
+/// A limit at zero that was written as a choice of values batches as its
+/// branch does.
+#[test]
+fn floating_rows_batch_a_chosen_limit() {
+    for format in [Format::Binary32, Format::Binary64] {
+        for (kind, chunks) in [(Stencil::Positive(0), 1), (Stencil::WrongSign, 0)] {
+            let p = stencil(format, 10, 15, 128, kind);
+            let p = crate::ir::choose(&p);
+            assert!(p.ops.iter().any(|op| matches!(op, Op::Select { .. })));
+            let expected = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            assert_eq!(wide.byte_chunks().len(), chunks);
+            assert_eq!(run(&wide).globals, expected.globals);
         }
     }
 }
