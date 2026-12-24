@@ -6,10 +6,10 @@ package {
   },
 }
 
-import shared.types {WindowEvent.*, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, PresentError, dbg_hidden}
+import shared.types {WindowEvent.*, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, PresentError, dbg_hidden}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown}
+import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown}
 import files {Files.*, InputFile, OutputFile, EditFile}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
@@ -19,7 +19,7 @@ import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, Tcp
 import windows {Windows.*, Window, WindowError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Windows, Window, WindowError, WindowEvent.*, PresentError, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Environment}
+export {Host.*, Windows, Window, WindowError, WindowEvent.*, PresentError, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, ConnectingTcpStream, WatchedConnectingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, ReceiveDatagramError, SendDatagramError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Environment}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -85,10 +85,7 @@ Host : {
   #
   # Use `host.stdout.write!` to handle the error yourself.
   print! : (Host, Str) => {}
-  print!(host, text) -> host.stdout.write!(text.to_utf8()) is (
-    Ok(_) then {}
-    Error(_) then host.exit!(1)
-  )
+  print!(_, text) -> print_from!(text, U64.zero)
 
   # Writes the text followed by a newline to standard output. Exits with
   # status 1 on failure.

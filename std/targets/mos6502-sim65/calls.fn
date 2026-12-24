@@ -1,13 +1,13 @@
-# What sim65's answers mean, and what is made of the hooks `system` declares:
+# What sim65's results mean, and functions over the hooks `system` declares:
 # everything here is Faun.
 
 import shared.types {OutputMode.*, OpenError, ReadError, WriteError, CloseError}
 import system {Opened.*, Stream.*}
 
-export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error}
+export {Handle, input, output, errors, longest_read, longest_append, outcome, sized, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error}
 
-# Something open, until it is closed: what the system opened, with what is
-# made of its routines, as streams and files use it.
+# Something open, until it is closed. Adds to the system's routines the ones
+# that this target makes of them, so that files use it as on other targets.
 Handle : [Handle(Opened)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   read!(Handle(held), bytes, count) -> held.read!(bytes, count)
@@ -55,13 +55,17 @@ output = Output(Stream(1))
 errors : Output
 errors = Output(Stream(2))
 
-# No error is more than 4095, so an answer that near the top of a word is one.
+# No error is more than 4095, so a result that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) -> if answer < 61441 then Ok(answer) else Error(65535 - (answer - 1))
+outcome(result) -> if result < 61441 then Ok(result) else Error(65535 - (result - 1))
 
-# What an answer opened, where the system answered one by opening something.
+# The size of something open.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
+
+# What the system opened, whose number its result is.
 opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
+opened(result) -> handled(outcome(result))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(Opened(U16.wrap(number))))
@@ -107,7 +111,7 @@ path(name) -> checked(name.to_utf8())
 
 checked : List(U8) -> Result(List(U8), OpenError)
 checked(name)
-  if name.contains(0) then Error(Other(22))
+  if name.contains(0) then Error(Malformed)
   if name.size() > 1023 then Error(Other(36))
   if escapes(name) then Error(Escapes)
   else Ok(name.append(0))

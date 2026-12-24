@@ -363,7 +363,7 @@ fn rejects_zero_byte_name() {
            closed = file.close!()
            0
          )
-         shut!(Error(Other(_))) -> 6
+         shut!(Error(Malformed)) -> 6
          shut!(Error(_)) -> 7",
     );
     let ExitedAmongFiles {

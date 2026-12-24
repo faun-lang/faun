@@ -80,7 +80,7 @@ It's harder than in C to tell how memory is laid out, or whether something was o
 - Integers of any size, stored in a machine word when they fit
 - Numbers, lists and strings written in Faun, in the [standard library](https://faun-lang.org/std/)
 - Compile times under 200 ms for every benchmark
-- Small binaries. On Linux they are static, and hello world is under 250 bytes.
+- Small binaries. On Linux they are static, and hello world is 288 bytes.
 - Its own code generator, without LLVM
 - Builds for x86-64 Linux and Windows, Arm macOS and WebAssembly from any machine, and as experiments for the 6502, the NES and an Arduino
 

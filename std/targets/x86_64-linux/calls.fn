@@ -1,10 +1,10 @@
-# What Linux's answers mean, and what is made of the calls `system` declares:
+# What Linux's results mean, and functions over the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr, address_at}
-import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!, open_pipe!}
+import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr, address_at}
+import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!, open_pipe!}
 
-export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error, open_ends!, above_streams!}
+export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened!, is_passing, path, Access.*, open_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, would_wait, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error, open_ends!, open_beneath!, rename_file!, remove_file!, sync_file!}
 
 input : Stream
 input = Stream(0)
@@ -15,23 +15,36 @@ output = Stream(1)
 errors : Stream
 errors = Stream(2)
 
-# The number of what a handle holds open, from which nothing makes a handle.
+# The number of an open handle. Nothing makes a handle from one.
 number : Handle -> Nat
 number(Handle(number)) -> number.to_nat()
 
-# No error is more than 4095, so an answer that near the top of a word is one.
+# No error is more than 4095, so a result that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer)
-  if answer < 18446744073709547521 then Ok(answer)
-  else Error(18446744073709551615 - (answer - 1))
+outcome(result)
+  if result < 18446744073709547521 then Ok(result)
+  else Error(18446744073709551615 - (result - 1))
 
-# What an answer opened, where the system answered one by opening something.
-opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
+# The size of something open.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
 
-handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
-handled(Error(code)) -> Error(code)
+# What the system opened, whose number its result is. Linux gives the lowest
+# number that is free, which is a standard stream's where the program was started
+# with one closed, and what the program prints would go into what it opened. So
+# that is moved to a number above the streams', closed in any program this one
+# starts (`F_DUPFD_CLOEXEC`).
+opened! : Nat => Result(Handle, Nat)
+opened!(result) -> (
+  handle = outcome(result).map(handle_of)?
+  if number(handle) > 2 return Ok(handle)
+  moved = outcome(control!(handle, 1030, 3)).map(handle_of)
+  handle.close!()
+  moved
+)
+
+handle_of : Nat -> Handle
+handle_of(number) -> Handle(U32.wrap(number))
 
 # The most bytes one read asks for, and the most one read onto a list asks
 # for, which is all Linux reads at once.
@@ -42,8 +55,8 @@ longest_append : Nat
 longest_append = 2147479552
 
 # A name as the system reads it, ended by a zero byte, so none may be in it.
-path : Str -> Result(List(U8), OpenError)
-path(name) -> if name.to_utf8().contains(0) then Error(Other(22)) else Ok(name.to_utf8().append(0))
+path : Str -> Result(List(U8), [Malformed])
+path(name) -> if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8().append(0))
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.
@@ -54,7 +67,7 @@ is_passing(code) -> code == 4 | code == 11
 Access : [Reading, Writing(OutputMode), Editing(EditMode)]
 
 # The flags to open a file with, each with `O_CLOEXEC`, so that no program
-# this one starts is handed it.
+# this one starts inherits it.
 flags : Access -> Nat
 flags(Reading) -> 524288
 flags(Writing(Overwrite)) -> 524865
@@ -69,6 +82,108 @@ rights : Access -> Nat
 rights(Reading) -> 0
 rights(Editing(Existing)) -> 0
 rights(_) -> 438
+
+# Opens a file beneath where the program runs.
+open_file! : (Str, Access) => Result(Handle, OpenError)
+open_file!(name, access) -> open_beneath!(path(name)?, flags(access), rights(access)).map_error(open_error)
+
+# Opens a path beneath where the program runs. A signal, or a name that moved
+# while it was followed, has it opened again, some times at most.
+open_beneath! : (List(U8), Nat, Nat) => Result(Handle, Nat)
+open_beneath!(path, flags, rights) -> opening!(path, flags, rights, 8)
+
+opening! : (List(U8), Nat, Nat, Nat) => Result(Handle, Nat)
+opening!(path, flags, rights, tries) -> opened!(open!(path, flags, rights)) is (
+  Error(code) if is_passing(code) & tries > 0 then opening!(path, flags, rights, tries - 1)
+  opened then opened
+)
+
+# What a directory is opened with to change its entries: `O_PATH | O_DIRECTORY |
+# O_CLOEXEC`.
+directory_flags : Nat
+directory_flags = 2686976
+
+# A name's directory and its last part, as `rename_in!` and `remove_in!` take
+# them. Only the directory is resolved, so the last part must name an entry.
+Placed = {directory: List(U8), name: List(U8)}
+
+placed : Str -> Result(Placed, [Escapes, Malformed])
+placed(name) -> (
+  parts = name.split("/")
+  last = parts.last().ok_or("")
+  if last == ".." | name.starts_with("/") return Error(Escapes)
+  if last == "" | last == "." return Error(Malformed)
+  above = parts.keep(parts.size() - 1).join("/")
+  Ok({directory: path(if above == "" then "." else above)?, name: path(last)?})
+)
+expect placed("a.txt") == Ok({directory: ".\0".to_utf8(), name: "a.txt\0".to_utf8()})
+expect placed("a/b/c") == Ok({directory: "a/b\0".to_utf8(), name: "c\0".to_utf8()})
+expect placed("/a") == Error(Escapes)
+expect placed("a/..") == Error(Escapes)
+expect placed("a/") == Error(Malformed)
+expect placed("") == Error(Malformed)
+
+rename_file! : (Str, Str) => Result({}, RenameError)
+rename_file!(from, to) -> (
+  from = placed(from)?
+  to = placed(to)?
+  old = open_directory!(from.directory)?
+  renamed = rename_into!(old, from.name, to)
+  old.close!()
+  renamed
+)
+
+rename_into! : (Handle, List(U8), Placed) => Result({}, RenameError)
+rename_into!(old, name, to) -> (
+  new = open_directory!(to.directory)?
+  renamed = outcome(old.rename_in!(name, new, to.name)).map_error(rename_error)
+  new.close!()
+  renamed.map(|_| {})
+)
+
+remove_file! : Str => Result({}, RemoveError)
+remove_file!(name) -> (
+  placed = placed(name)?
+  directory = open_directory!(placed.directory)?
+  removed = outcome(directory.remove_in!(placed.name)).map_error(remove_error)
+  directory.close!()
+  removed.map(|_| {})
+)
+
+# A directory to change the entries of.
+open_directory! : List(U8) => Result(Handle, [NotFound, Denied, NotADirectory, Escapes, Other(Nat)])
+open_directory!(path) -> open_beneath!(path, directory_flags, 0).map_error(place_error)
+
+# Why a name's directory could not be opened.
+place_error : Nat -> [NotFound, Denied, NotADirectory, Escapes, Other(Nat)]
+place_error(code) -> open_error(code) is (
+  NotFound then NotFound
+  Denied then Denied
+  NotADirectory then NotADirectory
+  Escapes then Escapes
+  _ then Other(code)
+)
+
+rename_error : Nat -> RenameError
+rename_error(1) -> Denied
+rename_error(2) -> NotFound
+rename_error(13) -> Denied
+rename_error(17) -> NotEmpty
+rename_error(18) -> CrossesFileSystems
+rename_error(20) -> NotADirectory
+rename_error(21) -> IsADirectory
+rename_error(28) -> NoSpace
+rename_error(39) -> NotEmpty
+rename_error(122) -> NoSpace
+rename_error(code) -> Other(code)
+
+remove_error : Nat -> RemoveError
+remove_error(1) -> Denied
+remove_error(2) -> NotFound
+remove_error(13) -> Denied
+remove_error(20) -> NotADirectory
+remove_error(21) -> IsADirectory
+remove_error(code) -> Other(code)
 
 open_error : Nat -> OpenError
 open_error(1) -> Denied
@@ -95,13 +210,19 @@ read_error : Nat -> ReadError
 read_error(21) -> IsADirectory
 read_error(code) -> Other(code)
 
-# Writing to a pipe nobody reads answers an error: the target ignores
+# Writing to a pipe nobody reads returns an error: the target ignores
 # `SIGPIPE`, which would end the program.
 write_error : Nat -> WriteError
 write_error(28) -> NoSpace
 write_error(32) -> BrokenPipe
 write_error(122) -> NoSpace
 write_error(code) -> Other(code)
+
+sync_file! : Handle => Result({}, SyncError)
+sync_file!(handle) -> outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+
+sync_error : Nat -> SyncError
+sync_error(code) -> close_error(code)
 
 close_error : Nat -> CloseError
 close_error(28) -> NoSpace
@@ -115,7 +236,7 @@ Transport : [Connection, Datagrams]
 open_socket! : (Transport, Address) => Result(Handle, Nat)
 open_socket!(transport, address) -> (
   kind = if transport is Connection then 524289 else 524290
-  opened(socket!(family(address), kind, 0))
+  opened!(socket!(family(address), kind, 0))
 )
 
 family : Address -> Nat
@@ -158,19 +279,24 @@ wait_again!(socket) -> (
 # Another descriptor for what `handle` is one of, closed in any program this one
 # starts.
 duplicate! : Handle => Result(Handle, Nat)
-duplicate!(handle) -> opened(control!(handle, 1030, 0))
+duplicate!(handle) -> opened!(control!(handle, 1030, 3))
 
 # The next connection, closed in any program this one starts.
 accept_blocking! : Handle => Result(Handle, Nat)
-accept_blocking!(socket) -> opened(accept_from!(socket, 0, 0, 524288))
+accept_blocking!(socket) -> opened!(accept_from!(socket, 0, 0, 524288))
 
 # The same, whose operations never wait.
 accept_nonblocking! : Handle => Result(Handle, Nat)
-accept_nonblocking!(socket) -> opened(accept_from!(socket, 0, 0, 526336))
+accept_nonblocking!(socket) -> opened!(accept_from!(socket, 0, 0, 526336))
 
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
 is_waiting(code) -> code == 11
+
+# The result of an operation that would wait: `-EAGAIN`.
+would_wait : Nat
+would_wait = 18446744073709551605
+expect outcome(would_wait) is Error(code) & is_waiting(code)
 
 # Whether to accept again: a signal came first, or a client left before it was
 # accepted.
@@ -225,7 +351,7 @@ Queue = Handle
 
 # One closed in any program this one starts.
 open_watcher! : {} => Result(Queue, Nat)
-open_watcher!(_) -> opened(poller!(524288))
+open_watcher!(_) -> opened!(poller!(524288))
 
 # `EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
 either_way : Nat
@@ -299,7 +425,7 @@ epoll_event(events, key) -> [0, 8, 16, 24].map(|at| U8.wrap(events >> at)).conca
 watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (
   signal_mask!(0, stop_signals)
-  caught!(watcher, key, opened(signal_fd!(18446744073709551615, stop_signals, 526336)))
+  caught!(watcher, key, opened!(signal_fd!(18446744073709551615, stop_signals, 526336)))
 )
 
 caught! : (Queue, U64, Result(Handle, Nat)) => Result(WatchedStopRequests, Nat)
@@ -333,13 +459,13 @@ stop_signals : List(U8)
 stop_signals = [2, 64, 0, 0, 0, 0, 0, 0]
 
 # A new pipe's end to read and its end to write, each closed in any program this
-# one starts, and neither numbered as a standard stream, for `start_program!`.
+# one starts.
 open_ends! : {} => Result((Handle, Handle), Nat)
 open_ends!(_) -> (
   (ends, answer) = open_pipe!(524288, 8)
   _ = outcome(answer)?
-  reader = above_streams!(Handle(U32.wrap(word_at(ends, 0))))
-  writer = above_streams!(Handle(U32.wrap(word_at(ends, 4))))
+  reader = opened!(word_at(ends, 0))
+  writer = opened!(word_at(ends, 4))
   both!(reader, writer)
 )
 
@@ -353,14 +479,4 @@ both!(Ok(only), Error(code)) -> (
 both!(Error(code), Ok(only)) -> (
   only.close!()
   Error(code)
-)
-
-# The same open thing numbered above the standard streams. The system gives the
-# number of one that this program was started without to what is opened next.
-above_streams! : Handle => Result(Handle, Nat)
-above_streams!(handle) if number(handle) > 2 then Ok(handle)
-above_streams!(handle) -> (
-  above = opened(control!(handle, 1030, 3))
-  handle.close!()
-  above
 )

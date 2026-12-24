@@ -167,15 +167,6 @@ pub(crate) fn library(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A program of the Computer Language Benchmarks Game, copied from
-/// faun-lang/benchmarks into `eval/workloads` under the license
-/// beside it, for the tests that need a real program's floats or strings.
-pub(crate) fn game_program(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../eval/workloads")
-        .join(format!("{name}.fn"))
-}
-
 pub(crate) struct BuiltExamples(pub(crate) PathBuf);
 
 impl BuiltExamples {

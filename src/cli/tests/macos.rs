@@ -8,10 +8,14 @@
 //! ```
 mod support;
 
-// Sockets and the poller, which build for this machine's own target.
+// Sockets, the poller and the standard streams, which build for this machine's
+// own target.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "programs/network.rs"]
 mod network;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "programs/streams.rs"]
+mod streams;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -252,6 +256,16 @@ act!(host, ["edit", name, *rest]) -> (
   host.println!(said)
   act!(host, rest)
 )
+act!(host, ["rename", name, *rest]) -> (
+  renamed = host.files.rename!(name, "sub/renamed")
+  host.println!("${renamed}")
+  act!(host, rest)
+)
+act!(host, ["remove", name, *rest]) -> (
+  removed = host.files.remove!(name)
+  host.println!("${removed}")
+  act!(host, rest)
+)
 act!(_, _) -> {}
 "#;
 
@@ -302,15 +316,61 @@ fn files_open_by_mode_and_name() {
     let steps = cases.map(|(act, name, _)| (act, name));
     let said = act(&package, &steps);
     for ((act, name, expected), said) in cases.into_iter().zip(&said) {
-        // macOS 15 refuses a name reaching above with `EACCES`, which says
-        // no more than that the file may not be read.
-        if expected == "Escapes" && said == "Denied" {
-            continue;
-        }
         assert_eq!(said, expected, "{act} {name}");
     }
     assert_eq!(said.len(), cases.len());
     assert!(directory.join(wide).exists());
+}
+
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn files_are_renamed_and_removed() {
+    let package = Package::new("macos-renamed", FILES);
+    std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
+    let cases = [
+        ("new", "a.txt", "Ok({})"),
+        ("new", "b.txt", "Ok({})"),
+        ("rename", "b.txt", "Ok({})"),
+        ("rename", "a.txt", "Ok({})"),
+        ("get", "a.txt", "NotFound"),
+        ("get", "sub/renamed", "Ok(\"ab\")"),
+        ("rename", "none", "Error(NotFound)"),
+        ("rename", "../a.txt", "Error(Escapes)"),
+        ("remove", "sub/renamed", "Ok({})"),
+        ("remove", "sub/renamed", "Error(NotFound)"),
+        ("remove", "/a.txt", "Error(Escapes)"),
+        ("remove", "sub", "Error(Denied)"),
+    ];
+    let steps = cases.map(|(act, name, _)| (act, name));
+    let said = act(&package, &steps);
+    let expected = cases.map(|(_, _, expected)| expected);
+    assert_eq!(said, expected);
+}
+
+/// The flag that has the system refuse it is newer than any other call a
+/// program makes, and an older system ignores it.
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn links_never_leave_the_directory() {
+    let package = Package::new("macos-links", FILES);
+    std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
+    let link = package.entry().with_file_name("above");
+    std::os::unix::fs::symlink("..", link).unwrap();
+    let steps = [
+        ("overwrite", "above/out"),
+        ("remove", "above/out"),
+        ("rename", "above/out"),
+    ];
+    for said in act(&package, &steps) {
+        let refused = ["Denied", "Escapes", "Error(Denied)", "Error(Escapes)"];
+        assert!(refused.contains(&said.as_str()), "{said}");
+    }
 }
 
 #[test]

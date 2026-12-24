@@ -1,10 +1,11 @@
 # AArch64 macOS target
 
-Builds a self-signed Mach-O program for Apple Silicon macOS. The program
-makes its system calls itself, with `svc #0x80`. libSystem is loaded, as
-every macOS program must load it. A program that opens a window also calls
-AppKit, Core Graphics and the Objective-C runtime, whose functions dyld
-binds into a table in `__DATA` as it loads them.
+Builds a self-signed Mach-O program for macOS 15.4 or later on Apple
+Silicon. The program makes its system calls itself, with `svc #0x80`.
+libSystem is loaded, as every macOS program must load it. A program that
+opens a window also calls AppKit, Core Graphics and the Objective-C
+runtime, whose functions dyld binds into a table in `__DATA` as it loads
+them.
 
 ```sh
 nix develop -c cargo build --locked --release -p faun

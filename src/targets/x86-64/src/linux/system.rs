@@ -188,6 +188,9 @@ pub(crate) const ROUTINES: Routines = &[
     ("read_at!", read_at),
     ("write_at!", system_call::<18>),
     ("resize!", system_call::<77>),
+    ("sync!", system_call::<74>),
+    ("rename_in!", rename_in),
+    ("remove_in!", remove_in),
     ("send_handle!", send_handle),
     ("memory_file!", memory_file),
     ("open_pipe!", open_pipe),
@@ -417,6 +420,24 @@ fn size(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(answer, answer, size)
 }
 
+const SYS_RENAMEAT: u16 = 264;
+const SYS_UNLINKAT: u16 = 263;
+
+/// Gives the path in the first directory the second path in the second one,
+/// in place of the file there.
+fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let &[from, old, _, to, new, _] = args else {
+        unreachable!("two directories, and two paths with their lengths");
+    };
+    builder.system_call(SYS_RENAMEAT, &[from, old, to, new])
+}
+
+/// Removes the path in the directory, unless it is a directory itself.
+fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let no_flags = builder.word(0);
+    builder.system_call(SYS_UNLINKAT, &[args[0], args[1], no_flags])
+}
+
 const SYS_PREAD64: u16 = 17;
 
 /// Fills the room with the file's bytes from the place of the second operand.
@@ -562,9 +583,8 @@ const ADDRESS_BYTES: u64 = 28;
 /// then the ways in the half word after it.
 fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
     let polled = builder.local(8);
-    let ways = builder.multiply_by(args[1], 1 << 32);
-    let word = builder.add(args[0], ways);
-    builder.store(Width::Word, polled, 0, word);
+    builder.store(Width::Bits32, polled, 0, args[0]);
+    builder.store(Width::Bits32, polled, 4, args[1]);
     let one = builder.word(1);
     builder.system_call(SYS_POLL, &[polled, one, args[2]])
 }

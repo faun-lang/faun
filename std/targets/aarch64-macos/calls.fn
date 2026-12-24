@@ -1,11 +1,11 @@
-# What Darwin's answers mean, and what is made of the calls `system` declares:
+# What Darwin's results mean, and functions over the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr: linux_sockaddr, address_at}
-import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
+import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr: linux_sockaddr, address_at}
+import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
 import appkit {Waker}
 
-export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
+export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened!, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, would_wait, accepts_again, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
 
 input : Stream
 input = Stream(0)
@@ -16,23 +16,36 @@ output = Stream(1)
 errors : Stream
 errors = Stream(2)
 
-# The number of what a handle holds open, from which nothing makes a handle.
+# The number of an open handle. Nothing makes a handle from one.
 number : Handle -> Nat
 number(Handle(number)) -> number.to_nat()
 
-# No error is more than 4095, so an answer that near the top of a word is one.
+# No error is more than 4095, so a result that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer)
-  if answer < 18446744073709547521 then Ok(answer)
-  else Error(18446744073709551615 - (answer - 1))
+outcome(result)
+  if result < 18446744073709547521 then Ok(result)
+  else Error(18446744073709551615 - (result - 1))
 
-# What an answer opened, where the system answered one by opening something.
-opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
+# The size of something open.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
 
-handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
-handled(Error(code)) -> Error(code)
+# What the system opened, whose number its result is. Darwin gives the lowest
+# number that is free, which is a standard stream's where the program was started
+# with one closed, and what the program prints would go into what it opened. So
+# that is moved to a number above the streams', closed in any program this one
+# starts (`F_DUPFD_CLOEXEC`).
+opened! : Nat => Result(Handle, Nat)
+opened!(result) -> (
+  handle = outcome(result).map(handle_of)?
+  if number(handle) > 2 return Ok(handle)
+  moved = outcome(control!(handle, 67, 3)).map(handle_of)
+  handle.close!()
+  moved
+)
+
+handle_of : Nat -> Handle
+handle_of(number) -> Handle(U32.wrap(number))
 
 # The most bytes one read asks for.
 longest_read : Nat
@@ -44,8 +57,27 @@ longest_append : Nat
 longest_append = 2147479552
 
 # A name as the system reads it, ended by a zero byte, so none may be in it.
-path : Str -> Result(List(U8), OpenError)
-path(name) -> if name.to_utf8().contains(0) then Error(Other(22)) else Ok(name.to_utf8().append(0))
+# `O_RESOLVE_BENEATH` has the system refuse a name that leaves, but until version
+# 26 with the error of a file it may not read. So a name whose parts alone leave
+# is found here, to be `Escapes` on every version.
+path : Str -> Result(List(U8), [Escapes, Malformed])
+path(name)
+  if name.to_utf8().contains(0) then Error(Malformed)
+  if climbs(name) then Error(Escapes)
+  else Ok(name.to_utf8().append(0))
+
+# Whether a name reaches above where it starts, by its parts alone.
+climbs : Str -> Bool
+climbs(name) -> name.starts_with("/") | climbs_from(name.split("/"), 0)
+
+climbs_from : (List(Str), Nat) -> Bool
+climbs_from([], _) -> False
+climbs_from(["..", *_], 0) -> True
+climbs_from(["..", *rest], depth) -> climbs_from(rest, depth - 1)
+climbs_from(["" | ".", *rest], depth) -> climbs_from(rest, depth)
+climbs_from([_, *rest], depth) -> climbs_from(rest, depth + 1)
+expect !climbs("a/../b") & !climbs("./a..") & !climbs("")
+expect climbs("..") & climbs("/a") & climbs("a/.././../b")
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.
@@ -56,7 +88,7 @@ is_passing(code) -> code == 4 | code == 35
 Access : [Reading, Writing(OutputMode), Editing(EditMode)]
 
 # The flags to open a file with, each with `O_CLOEXEC`, so that no program
-# this one starts is handed it, and `O_RESOLVE_BENEATH`, so that no name
+# this one starts inherits it, and `O_RESOLVE_BENEATH`, so that no name
 # reaches above where the program runs.
 flags : Access -> Nat
 flags(Reading) -> 16781312
@@ -73,6 +105,108 @@ rights(Reading) -> 0
 rights(Editing(Existing)) -> 0
 rights(_) -> 438
 
+# Opens a file beneath where the program runs.
+open_file! : (Str, Access) => Result(Handle, OpenError)
+open_file!(name, access) -> open_beneath!(path(name)?, flags(access), rights(access)).map_error(open_error)
+
+# Opens a path beneath where the program runs. A signal, or a name that moved
+# while it was followed, has it opened again, some times at most.
+open_beneath! : (List(U8), Nat, Nat) => Result(Handle, Nat)
+open_beneath!(path, flags, rights) -> opening!(path, flags, rights, 8)
+
+opening! : (List(U8), Nat, Nat, Nat) => Result(Handle, Nat)
+opening!(path, flags, rights, tries) -> opened!(open!(path, flags, rights)) is (
+  Error(code) if is_passing(code) & tries > 0 then opening!(path, flags, rights, tries - 1)
+  opened then opened
+)
+
+# What a directory is opened with to change its entries:
+# `O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH`.
+directory_flags : Nat
+directory_flags = 17829888
+
+# A name's directory and its last part, as `rename_in!` and `remove_in!` take
+# them. Only the directory is resolved, so the last part must name an entry.
+Placed = {directory: List(U8), name: List(U8)}
+
+placed : Str -> Result(Placed, [Escapes, Malformed])
+placed(name) -> (
+  parts = name.split("/")
+  last = parts.last().ok_or("")
+  if last == ".." | name.starts_with("/") return Error(Escapes)
+  if last == "" | last == "." return Error(Malformed)
+  above = parts.keep(parts.size() - 1).join("/")
+  Ok({directory: path(if above == "" then "." else above)?, name: path(last)?})
+)
+expect placed("a.txt") == Ok({directory: ".\0".to_utf8(), name: "a.txt\0".to_utf8()})
+expect placed("a/b/c") == Ok({directory: "a/b\0".to_utf8(), name: "c\0".to_utf8()})
+expect placed("/a") == Error(Escapes)
+expect placed("a/..") == Error(Escapes)
+expect placed("a/") == Error(Malformed)
+expect placed("") == Error(Malformed)
+
+rename_file! : (Str, Str) => Result({}, RenameError)
+rename_file!(from, to) -> (
+  from = placed(from)?
+  to = placed(to)?
+  old = open_directory!(from.directory)?
+  renamed = rename_into!(old, from.name, to)
+  old.close!()
+  renamed
+)
+
+rename_into! : (Handle, List(U8), Placed) => Result({}, RenameError)
+rename_into!(old, name, to) -> (
+  new = open_directory!(to.directory)?
+  renamed = outcome(old.rename_in!(name, new, to.name)).map_error(rename_error)
+  new.close!()
+  renamed.map(|_| {})
+)
+
+remove_file! : Str => Result({}, RemoveError)
+remove_file!(name) -> (
+  placed = placed(name)?
+  directory = open_directory!(placed.directory)?
+  removed = outcome(directory.remove_in!(placed.name)).map_error(remove_error)
+  directory.close!()
+  removed.map(|_| {})
+)
+
+# A directory to change the entries of.
+open_directory! : List(U8) => Result(Handle, [NotFound, Denied, NotADirectory, Escapes, Other(Nat)])
+open_directory!(path) -> open_beneath!(path, directory_flags, 0).map_error(place_error)
+
+# Why a name's directory could not be opened.
+place_error : Nat -> [NotFound, Denied, NotADirectory, Escapes, Other(Nat)]
+place_error(code) -> open_error(code) is (
+  NotFound then NotFound
+  Denied then Denied
+  NotADirectory then NotADirectory
+  Escapes then Escapes
+  _ then Other(code)
+)
+
+rename_error : Nat -> RenameError
+rename_error(1) -> Denied
+rename_error(2) -> NotFound
+rename_error(13) -> Denied
+rename_error(17) -> NotEmpty
+rename_error(18) -> CrossesFileSystems
+rename_error(20) -> NotADirectory
+rename_error(21) -> IsADirectory
+rename_error(28) -> NoSpace
+rename_error(66) -> NotEmpty
+rename_error(69) -> NoSpace
+rename_error(code) -> Other(code)
+
+remove_error : Nat -> RemoveError
+remove_error(1) -> Denied
+remove_error(2) -> NotFound
+remove_error(13) -> Denied
+remove_error(20) -> NotADirectory
+remove_error(21) -> IsADirectory
+remove_error(code) -> Other(code)
+
 open_error : Nat -> OpenError
 open_error(1) -> Denied
 open_error(2) -> NotFound
@@ -84,10 +218,7 @@ open_error(20) -> NotADirectory
 open_error(21) -> IsADirectory
 open_error(28) -> NoSpace
 open_error(45) -> Unsupported
-open_error(62) -> Escapes
 open_error(69) -> NoSpace
-# What the manual says a name reaching above gets. macOS 15 answers 13, as
-# for a file it may not read, so there it is Denied.
 open_error(107) -> Escapes
 open_error(code) -> Other(code)
 
@@ -95,13 +226,24 @@ read_error : Nat -> ReadError
 read_error(21) -> IsADirectory
 read_error(code) -> Other(code)
 
-# Writing to a pipe nobody reads answers an error: the target ignores
+# Writing to a pipe nobody reads returns an error: the target ignores
 # `SIGPIPE`, which would end the program.
 write_error : Nat -> WriteError
 write_error(28) -> NoSpace
 write_error(32) -> BrokenPipe
 write_error(69) -> NoSpace
 write_error(code) -> Other(code)
+
+# Darwin's `fsync` leaves bytes in the drive's own cache, which a loss of power
+# empties. `F_FULLFSYNC` empties it first, but some file systems lack it.
+sync_file! : Handle => Result({}, SyncError)
+sync_file!(handle) -> outcome(control!(handle, 51, 0)) is (
+  Error(22) | Error(25) | Error(45) then outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+  synced then synced.map(|_| {}).map_error(sync_error)
+)
+
+sync_error : Nat -> SyncError
+sync_error(code) -> close_error(code)
 
 close_error : Nat -> CloseError
 close_error(28) -> NoSpace
@@ -115,7 +257,7 @@ Transport : [Connection, Datagrams]
 open_socket! : (Transport, Address) => Result(Handle, Nat)
 open_socket!(transport, address) -> (
   kind = if transport is Connection then 1 else 2
-  kept!(opened(socket!(family(address), kind, 0)))
+  kept!(opened!(socket!(family(address), kind, 0)))
 )
 
 family : Address -> Nat
@@ -176,12 +318,12 @@ wait_again!(socket) -> (
 # Another descriptor for what `handle` is one of, closed in any program this one
 # starts.
 duplicate! : Handle => Result(Handle, Nat)
-duplicate!(handle) -> opened(control!(handle, 67, 0))
+duplicate!(handle) -> opened!(control!(handle, 67, 3))
 
 # The next connection. Darwin gives it its listener's flags, so its operations
 # wait where the listener's do.
 accept_blocking! : Handle => Result(Handle, Nat)
-accept_blocking!(socket) -> kept!(opened(accept_from!(socket, 0, 0, 0)))
+accept_blocking!(socket) -> kept!(opened!(accept_from!(socket, 0, 0, 0)))
 
 # The same, of a listener whose operations never wait.
 accept_nonblocking! : Handle => Result(Handle, Nat)
@@ -190,6 +332,11 @@ accept_nonblocking!(socket) -> accept_blocking!(socket)
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
 is_waiting(code) -> code == 35
+
+# The result of an operation that would wait: `-EAGAIN`.
+would_wait : Nat
+would_wait = 18446744073709551581
+expect outcome(would_wait) is Error(code) & is_waiting(code)
 
 # Whether to accept again: a signal came first, or a client left before it was
 # accepted.
@@ -253,7 +400,7 @@ Queue : [Alone(Handle), BesideWindows(Handle, Waker, List(U64))].(
 
 # A `kqueue` takes no flags.
 open_watcher! : {} => Result(Queue, Nat)
-open_watcher!(_) -> opened(poller!(0)).map(Alone)
+open_watcher!(_) -> opened!(poller!(0)).map(Alone)
 
 add! : (Queue, List(U8)) => Result({}, Nat)
 add!(Alone(kqueue), changes) -> outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})

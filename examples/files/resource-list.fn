@@ -1,9 +1,7 @@
-# Files held in a list are split, merged, and closed by functions that each
-# take some of them and hand the rest on, as Ori's `resource-list` does:
-# every one closed once, however it travelled. `inspect_all!` only looks at
-# the files it is passed; `close_head!` closes one and returns the rest;
-# `close_all!` closes every one. Nothing says which: each is found from
-# what the function does.
+# Passes a list of files between functions. `inspect_all!` borrows them,
+# `close_head!` closes one and returns the rest, and `close_all!` closes every
+# one. No signature says so: the compiler finds it from what each does, and
+# checks that each file is closed once.
 
 import std.host {OutputFile, Files, IoError, OutputMode.*}
 

@@ -1,15 +1,15 @@
-# What Windows's answers mean, and what is made of the routines `system`
+# What Windows's results mean, and functions over the routines `system`
 # declares: everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, CloseError}
+import shared.types {OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError}
 import environment {Environment, entries_in}
-import system {Opened.*, Stream.*, EnvironmentCopy.*, copy_environment!, sleep!}
-import text {located, utf8_lossy}
+import system {Opened.*, Stream.*, open!, EnvironmentCopy.*, copy_environment!, sleep!}
+import text {located, placed, rename_information, utf8_lossy}
 
-export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error, read_environment!}
+export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, sized, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, read_error, write_error, close_error, read_environment!}
 
-# Something open, until it is closed: what the system opened, with what is
-# made of its routines, as streams and files use it.
+# Something open, until it is closed. Adds to the system's routines the ones
+# that this target makes of them, so that files use it as on other targets.
 Handle : [Handle(Opened)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   read!(Handle(held), bytes, count) -> held.read!(bytes, count)
@@ -25,6 +25,9 @@ Handle : [Handle(Opened)].(
 
   size! : Handle => Nat
   size!(Handle(held)) -> held.size!()
+
+  sync! : Handle => Nat
+  sync!(Handle(held)) -> held.sync!()
 
   close! : Handle => Nat
   close!(Handle(held)) -> held.close!()
@@ -99,15 +102,19 @@ output = Output(Stream(1))
 errors : Output
 errors = Output(Stream(2))
 
-# No error is more than 65535, so an answer that near the top of a word is one.
+# No error is more than 65535, so a result that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer)
-  if answer < 18446744073709486081 then Ok(answer)
-  else Error(18446744073709551615 - (answer - 1))
+outcome(result)
+  if result < 18446744073709486081 then Ok(result)
+  else Error(18446744073709551615 - (result - 1))
 
-# What an answer opened, where the system answered one by opening something.
+# The size of something open.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
+
+# What the system opened, whose number its result is.
 opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
+opened(result) -> handled(outcome(result))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(Opened(U32.wrap(number))))
@@ -124,14 +131,6 @@ longest_append = 2147479552
 # No error here says only to ask again.
 is_passing : Nat -> Bool
 is_passing(_) -> False
-
-# A name as a path Windows opens, in UTF-16. One Windows cannot give a file,
-# such as `CON` or `a:b`, is rejected as `Other(51)`.
-path : Str -> Result(List(U8), OpenError)
-path(name) -> (
-  path = located(name)?
-  Ok(path)
-)
 
 # What a file is opened for.
 Access : [Reading, Writing(OutputMode), Editing(EditMode)]
@@ -154,6 +153,106 @@ rights(Writing(Overwrite)) -> 0x120116
 rights(Writing(Append)) -> 0x120114
 rights(Writing(CreateNew)) -> 0x120116
 rights(_) -> 0x12019f
+
+# Opens a file beneath where the program runs.
+open_file! : (Str, Access) => Result(Handle, OpenError)
+open_file!(name, access) -> (
+  opened(open!(located(name)?, flags(access), file_options, rights(access))).map_error(open_error)
+)
+
+# `FILE_SYNCHRONOUS_IO_NONALERT`, with `FILE_NON_DIRECTORY_FILE` or
+# `FILE_DIRECTORY_FILE`, and with `FILE_OPEN_REPARSE_POINT`, which opens a link
+# itself.
+file_options : Nat
+file_options = 0x60
+
+directory_options : Nat
+directory_options = 0x21
+
+entry_options : Nat
+entry_options = 0x200020
+
+file_entry_options : Nat
+file_entry_options = 0x200060
+
+# `FILE_OPEN`.
+open_existing : Nat
+open_existing = 1
+
+# `DELETE`, which renaming needs too, and `FILE_LIST_DIRECTORY | FILE_TRAVERSE`,
+# each with `SYNCHRONIZE`.
+to_delete : Nat
+to_delete = 0x110000
+
+to_traverse : Nat
+to_traverse = 0x100021
+
+rename_file! : (Str, Str) => Result({}, RenameError)
+rename_file!(from, to) -> (
+  from = located(from)?
+  to = placed(to)?
+  file = opened(open!(from, open_existing, entry_options, to_delete)).map_error(change_error)?
+  renamed = opened(open!(to.directory, open_existing, directory_options, to_traverse)) is (
+    Ok(directory) then (
+      within = number(directory)
+      renamed = changed!(file, (65, rename_information(67, within, to.name)), (10, rename_information(1, within, to.name)))
+      directory.close!()
+      renamed
+    )
+    Error(code) then Error(code)
+  )
+  file.close!()
+  renamed.map_error(change_error)
+)
+
+remove_file! : Str => Result({}, RemoveError)
+remove_file!(name) -> (
+  file = opened(open!(located(name)?, open_existing, file_entry_options, to_delete)).map_error(remove_error)?
+  removed = changed!(file, (64, [19, 0, 0, 0]), (13, [1]))
+  file.close!()
+  removed.map_error(remove_error)
+)
+
+# Changes what is open in the first way, or in the second where Windows does
+# not know the first. The first replaces or removes a file that something has
+# open or that is read-only. It needs Windows 10's version 1809 and NTFS.
+changed! : (Handle, (Nat, List(U8)), (Nat, List(U8))) => Result({}, Nat)
+changed!(Handle(file), (class, bytes), (older_class, older_bytes)) -> outcome(file.set_information!(bytes, class)) is (
+  Error(2) | Error(3) | Error(13) | Error(16) | Error(187) then outcome(file.set_information!(older_bytes, older_class)).map(|_| {})
+  result then result.map(|_| {})
+)
+
+number : Handle -> Nat
+number(Handle(Opened(number))) -> number.to_nat()
+
+# As for `open_error`, the low half of an `NTSTATUS`.
+change_error : Nat -> RenameError
+change_error(34) -> Denied
+change_error(52) -> NotFound
+change_error(53) -> Denied
+change_error(58) -> NotFound
+change_error(67) -> Denied
+change_error(86) -> Denied
+change_error(127) -> NoSpace
+change_error(186) -> IsADirectory
+change_error(212) -> CrossesFileSystems
+change_error(257) -> NotEmpty
+change_error(259) -> NotADirectory
+change_error(289) -> Denied
+change_error(1291) -> Escapes
+change_error(code) -> Other(code)
+
+remove_error : Nat -> RemoveError
+remove_error(34) -> Denied
+remove_error(52) -> NotFound
+remove_error(58) -> NotFound
+remove_error(67) -> Denied
+remove_error(86) -> Denied
+remove_error(186) -> IsADirectory
+remove_error(259) -> NotADirectory
+remove_error(289) -> Denied
+remove_error(1291) -> Escapes
+remove_error(code) -> Other(code)
 
 # An error opening a file is the low half of an `NTSTATUS`, as the lower layer
 # of Windows opens it. A file another program holds to itself is `Denied`.
@@ -181,6 +280,12 @@ write_error(112) -> NoSpace
 write_error(232) -> BrokenPipe
 write_error(233) -> BrokenPipe
 write_error(code) -> Other(code)
+
+sync_file! : Handle => Result({}, SyncError)
+sync_file!(handle) -> outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+
+sync_error : Nat -> SyncError
+sync_error(code) -> close_error(code)
 
 close_error : Nat -> CloseError
 close_error(112) -> NoSpace
