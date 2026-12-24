@@ -223,7 +223,7 @@ fn blocking_sockets_exchange() {
     assert_eq!(
         ran.stdout,
         format!(
-            "streams Ok({{}}) Ok({{}}) Ok(\"one two;\") Ok({{}}) True Ok(End)\n\
+            "streams Ok({{}}) Ok({{}}) Ok(\"one two;\") Ok({{}}) True Ok(End) [True, True]\n\
              refused Refused\n\
              datagrams Ok({{}}) Ok({{}}) Ok([104, 101, 108, 108, 111]) True Ok([])\n\
              lengths Ok([1, 2]) Error(TooLong) Ok([4]) Error(TooLong)\n\
