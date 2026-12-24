@@ -69,36 +69,35 @@ Turn(o, c) : [
   Try(Nat), Expire(Nat, Nat), Cancel(Nat, Nat), Forsake(Nat, Nat), Time, Tell(Event(c))
 ]
 
-# Turns in order: those from `at` in `current`, then those in `coming`. After
-# `budget` more the system is asked what else is ready, so that nothing keeps
-# anything else waiting for long.
-Queue(o, c) = {
-  current: List(Turn(o, c)), at: Nat, coming: List(Turn(o, c)), budget: Nat
-}
+# Turns in order. After `budget` more the system is asked what else is ready, so
+# that nothing keeps anything else waiting for long.
+Queue(o, c) = {turns: List(Turn(o, c)), budget: Nat}
 
 # Everything a poller waits for, with an operation of type `o` for a side.
 #
 # `generations` counts the sockets that each slot had before, and `free` are the slots
 # without one. `behind` has the operations of each side that wait for the one before,
-# with their serials. `soonest` is no later than the first deadline in `sides`. `retries` are
-# listeners to try again and when, soonest first. `now` is when the system last said
-# what is ready. `cancellations` go before every other turn. `is_timing` is whether
-# `queue` has a turn for the timers.
+# with their serials. `soonest` is no later than the first deadline in `sides`.
+# `retries` are when to try listeners again. `stops` are by serial, and `windows` by the
+# key of each. `now` is when the system last said what is ready. `cancellations` go
+# before every other turn. `is_timing` is whether `queue` has a turn for the timers.
+#
+# It has few enough fields to be passed by value, as the compiler does up to 32 words.
 Polling(o, c) = {
   generations: List(Nat),
   free: List(Nat),
   sides: List(Side),
   operations: List(Result(o, [Missing])),
-  behind: Map(Nat, List((Nat, o))),
+  behind: SortedMap(Nat, List((Nat, o))),
   busy: Nat,
   soonest: U64,
   queue: Queue(o, c),
   cancellations: List(Turn(o, c)),
   timers: SortedMap((U64, Nat), c),
   is_timing: Bool,
-  retries: List((U64, Nat)),
-  stops: List((Nat, c)),
-  windows: List((Nat, c)),
+  retries: SortedMap((U64, Nat), {}),
+  stops: SortedMap(Nat, c),
+  windows: SortedMap(Nat, c),
   now: U64,
   counter: Nat,
 }
@@ -124,16 +123,16 @@ polling = {
   free: [],
   sides: [Vacant, Vacant],
   operations: [Error(Missing), Error(Missing)],
-  behind: Map.empty,
+  behind: SortedMap.empty,
   busy: 0,
   soonest: forever,
-  queue: {current: [], at: 0, coming: [], budget: 0},
+  queue: {turns: [], budget: 0},
   cancellations: [],
   timers: SortedMap.empty,
   is_timing: False,
-  retries: [],
-  stops: [],
-  windows: [],
+  retries: SortedMap.empty,
+  stops: SortedMap.empty,
+  windows: SortedMap.empty,
   now: U64.zero,
   counter: 0,
 }
@@ -315,7 +314,7 @@ expect without(2, 1) == 2
 
 queued : (Polling(o, c), Turn(o, c)) -> Polling(o, c)
 queued(state, turn) ->
-  {queue: {coming: state.queue.coming.append(turn), *state.queue}, *state}
+  {queue: {turns: state.queue.turns.append(turn), *state.queue}, *state}
 
 # The side without its operation.
 finished : (Polling(o, c), Nat) -> Polling(o, c)
@@ -339,7 +338,7 @@ read_dry(state, at) -> (
 # is not reported.
 paused : (Polling(o, c), Nat, U64) -> Polling(o, c)
 paused(state, at, until) -> placed(
-  {busy: state.busy - 1, retries: state.retries.append((until, at)), *state},
+  {busy: state.busy - 1, retries: state.retries.insert((until, at), {}), *state},
   at,
   Idle(without(readiness(side(state, at)), ready)),
 )
@@ -365,7 +364,7 @@ wait_for_stop : (Polling(o, c), c) -> (Polling(o, c), Started)
 wait_for_stop(state, payload) -> (
   serial = state.counter
   (
-    {counter: serial + 1, stops: state.stops.append((serial, payload)), *state},
+    {counter: serial + 1, stops: state.stops.insert(serial, payload), *state},
     OnStop(serial),
   )
 )
@@ -376,7 +375,7 @@ is_waiting_for_stops(state) -> !state.stops.is_empty()
 # Waits for a window's changes under a key, until it is cancelled.
 wait_for_window : (Polling(o, c), Nat, c) -> (Polling(o, c), Started)
 wait_for_window(state, key, payload) ->
-  ({windows: state.windows.append((key, payload)), *state}, OnWindow(key))
+  ({windows: state.windows.insert(key, payload), *state}, OnWindow(key))
 
 # Gives up what was started, where it is not over.
 cancelled : (Polling(o, c), Started) -> Polling(o, c)
@@ -389,22 +388,20 @@ cancelled(state, OnTimer(deadline, serial)) -> state.timers.get((deadline, seria
   )
   Error(_) then state
 )
-cancelled(state, OnStop(serial)) ->
-  state.stops.find(|(started, _)| started == serial) is (
-    Ok((_, payload)) then first(
-      {stops: state.stops.drop_if(|(started, _)| started == serial), *state},
-      Tell(StopRequested(Error(Cancelled), payload)),
-    )
-    Error(_) then state
+cancelled(state, OnStop(serial)) -> state.stops.get(serial) is (
+  Ok(payload) then first(
+    {stops: state.stops.remove(serial), *state},
+    Tell(StopRequested(Error(Cancelled), payload)),
   )
-cancelled(state, OnWindow(key)) ->
-  state.windows.find(|(watched, _)| watched == key) is (
-    Ok((_, payload)) then first(
-      {windows: state.windows.drop_if(|(watched, _)| watched == key), *state},
-      Tell(WindowChanged(Error(Cancelled), payload)),
-    )
-    Error(_) then state
+  Error(_) then state
+)
+cancelled(state, OnWindow(key)) -> state.windows.get(key) is (
+  Ok(payload) then first(
+    {windows: state.windows.remove(key), *state},
+    Tell(WindowChanged(Error(Cancelled), payload)),
   )
+  Error(_) then state
+)
 
 first : (Polling(o, c), Turn(o, c)) -> Polling(o, c)
 first(state, turn) -> {cancellations: state.cancellations.append(turn), *state}
@@ -415,16 +412,27 @@ first(state, turn) -> {cancellations: state.cancellations.append(turn), *state}
 reported : (Polling(o, c), List(Change), U64) -> Polling(o, c)
 reported(state, changes, now) -> (
   marked = changes.fold({now, *state}, changed)
-  due = marked.retries.keep_while(|(until, _)| until <= now)
-  retried = due.fold(
-    {retries: marked.retries.drop(due.size()), *marked},
-    |known, (_, at)| marked_ready(known, at, ready),
-  )
+  retried = retrying(marked)
   timed =
     if retried.is_timing | !is_timer_due(retried) then retried
     else queued({is_timing: True, *retried}, Time)
   swept = if timed.soonest <= now then swept(timed, now) else timed
-  {queue: {budget: (swept.queue.coming.size() + swept.queue.current.size() - swept.queue.at).max(least_budget), *swept.queue}, *swept}
+  {
+    queue: {
+      budget: swept.queue.turns.size().max(least_budget),
+      *swept.queue,
+    },
+    *swept,
+  }
+)
+
+# Has listeners tried again whose time has come.
+retrying : Polling(o, c) -> Polling(o, c)
+retrying(state) -> state.retries.first() is (
+  Ok(((until, at), _)) if until <= state.now then retrying(marked_ready(
+    {retries: state.retries.remove((until, at)), *state}, at, ready
+  ))
+  _ then state
 )
 
 # Enough that asking the system costs little beside what is done.
@@ -434,11 +442,12 @@ least_budget = 16
 changed : (Polling(o, c), Change) -> Polling(o, c)
 changed(state, change) -> (
   key = change.key.to_nat()
-  if key == stops_key then state.stops.fold({stops: [], *state}, |known, (_, payload)|
-    notified(known, StopRequested(Ok({}), payload))
+  if key == stops_key then state.stops.fold(
+    {stops: SortedMap.empty, *state},
+    |known, _, payload| notified(known, StopRequested(Ok({}), payload)),
   )
-  if key > stops_key then state.windows.find(|(watched, _)| watched == key) is (
-    Ok((_, payload)) then notified(state, WindowChanged(Ok({}), payload))
+  if key > stops_key then state.windows.get(key) is (
+    Ok(payload) then notified(state, WindowChanged(Ok({}), payload))
     Error(_) then state
   )
   else (
@@ -474,8 +483,8 @@ is_timer_due(state) -> state.timers.first() is (
 # deadline of the rest.
 swept : (Polling(o, c), U64) -> Polling(o, c)
 swept(state, now) -> (
-  (_, coming, soonest) = state.sides.fold(
-    (0, state.queue.coming, forever),
+  (_, turns, soonest) = state.sides.fold(
+    (0, state.queue.turns, forever),
     |(at, found, least), entry| entry is (
       Busy(_, {serial, deadline, *}) if deadline <= now then
         (at + 1, found.append(Expire(at, serial)), least)
@@ -483,18 +492,26 @@ swept(state, now) -> (
       _ then (at + 1, found, least)
     ),
   )
-  {queue: {coming, *state.queue}, soonest, *state}
+  {queue: {turns, *state.queue}, soonest, *state}
 )
 
 next_step : Polling(o, c) -> Step(o, c)
 next_step(state is {cancellations: [turn, *rest], *}) ->
   taken({cancellations: rest, *state}, turn)
-next_step(state is {queue: {current, at, coming, budget}, *})
-  if budget > 0 & at < current.size() then taken({queue: {current, at: at + 1, coming, budget: budget - 1}, *state}, current.get(at).ok_or(Time))
-  if budget > 0 & !coming.is_empty() then next_step({queue: {current: coming, at: 0, coming: [], budget}, *state})
-  if at < current.size() | !coming.is_empty() then Wait(state, U64.zero)
-  if state.busy == 0 & state.timers.is_empty() & state.stops.is_empty() & state.windows.is_empty() then Finish(state)
-  else Wait(state, first_timer(state).min(state.soonest).min(state.retries.first().map(|(until, _)| until).ok_or(forever)))
+next_step(state is {queue: {turns: [turn, *rest], budget}, *}) ->
+  if budget == 0 then Wait(state, U64.zero)
+  else taken({queue: {turns: rest, budget: budget - 1}, *state}, turn)
+next_step(state)
+  if state.busy == 0
+    & state.timers.is_empty()
+    & state.stops.is_empty()
+    & state.windows.is_empty() then Finish(state)
+  else Wait(
+    state,
+    first_timer(state)
+      .min(state.soonest)
+      .min(state.retries.first().map(|((until, _), _)| until).ok_or(forever)),
+  )
 
 first_timer : Polling(o, c) -> U64
 first_timer(state) ->
