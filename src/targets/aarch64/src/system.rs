@@ -52,11 +52,11 @@ pub(crate) type Body = fn(&mut Builder<'_, '_>, &[VReg]) -> VReg;
 /// Each routine's name, in the target's Faun package or as the compiler
 /// calls it, and what builds it.
 pub(crate) const ROUTINES: &[(&str, Body)] = &[
-    ("write!", checked::<SYS_WRITE>),
+    ("write!", write),
     ("read!", checked::<3>),
     ("close!", checked::<6>),
     ("read_at!", read_at),
-    ("write_at!", checked::<154>),
+    ("write_at!", write_at),
     ("open!", open),
     ("size!", size),
     ("write_pieces!", checked::<SYS_WRITEV>),
@@ -150,6 +150,16 @@ impl<'s, 'a> Builder<'s, 'a> {
 
     fn subtract(&mut self, left: VReg, right: VReg) -> VReg {
         self.binary(Opcode::Subtract, left, right)
+    }
+
+    /// The value, or `most` where it is more, which `subs` and `csel` find.
+    fn at_most(&mut self, value: VReg, most: u64) -> VReg {
+        if self.constant(value).is_some_and(|value| value <= most) {
+            return value;
+        }
+        let most = self.word(most);
+        let past = self.binary(Opcode::Monus, value, most);
+        self.subtract(value, past)
     }
 
     fn multiply(&mut self, left: VReg, right: VReg) -> VReg {
@@ -448,11 +458,7 @@ const ENTROPY_MAX_BYTES: u64 = 256;
 /// Fills at most 256 bytes and returns how many, or `-errno`, as
 /// `getentropy` fills all it is asked for and returns zero.
 fn random(builder: &mut Builder, args: &[VReg]) -> VReg {
-    // What is asked for less what it is past the most, which `subs` and
-    // `csel` find.
-    let most = builder.word(ENTROPY_MAX_BYTES);
-    let past = builder.binary(Opcode::Monus, args[1], most);
-    let bytes = builder.subtract(args[1], past);
+    let bytes = builder.at_most(args[1], ENTROPY_MAX_BYTES);
     let answer = builder.checked_call(SYS_GETENTROPY, &[args[0], bytes]);
     builder.select(answer, answer, bytes)
 }
@@ -674,6 +680,22 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (path, flags, mode) = (args[0], args[2], args[3]);
     let directory = builder.word(AT_FDCWD);
     builder.checked_call(SYS_OPENAT, &[directory, path, flags, mode])
+}
+
+/// The most bytes Darwin writes at once. It rejects a call asking for more,
+/// where Linux writes a part.
+const MOST_BYTES: u64 = 0x7FFF_FFFF;
+
+fn write(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let bytes = builder.at_most(args[2], MOST_BYTES);
+    builder.checked_call(SYS_WRITE, &[args[0], args[1], bytes])
+}
+
+const SYS_PWRITE: u64 = 154;
+
+fn write_at(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let bytes = builder.at_most(args[2], MOST_BYTES);
+    builder.checked_call(SYS_PWRITE, &[args[0], args[1], bytes, args[3]])
 }
 
 const SYS_PREAD: u64 = 153;
