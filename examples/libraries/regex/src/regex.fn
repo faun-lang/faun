@@ -482,9 +482,9 @@ start(dfa) -> 512 + dfa.nodes.get(2).map(nullable).ok_or(False).to_nat()
 explored : (Dfa, Alphabet, Nat) -> Dfa
 explored(dfa, alphabet, id) -> (
   if id >= dfa.nodes.size() | dfa.nodes.size() > ahead return dfa
-  filled = alphabet.representatives.fold(dfa, |dfa, byte| (
-    if dfa.table.get(id * 256 + byte.to_nat()).ok_or(0) != 0 then dfa else (
-      (grown, _) = step(dfa, id, byte, alphabet)
+  filled = alphabet.representatives.fold(dfa, |so_far, byte| (
+    if so_far.table.get(id * 256 + byte.to_nat()).ok_or(0) != 0 then so_far else (
+      (grown, _) = step(so_far, id, byte, alphabet)
       grown
     )
   ))
@@ -549,7 +549,7 @@ backwards(node) -> node
 sets : (Node, List(Bytes)) -> List(Bytes)
 sets(Class(set), found) -> found.append(set)
 sets(Concat(a, b), found) -> sets(b, sets(a, found))
-sets(Or(nodes) | And(nodes), found) -> nodes.fold(found, |found, node| sets(node, found))
+sets(Or(nodes) | And(nodes), found) -> nodes.fold(found, |so_far, node| sets(node, so_far))
 sets(Not(node) | Star(node), found) -> sets(node, found)
 sets(_, found) -> found
 
@@ -740,14 +740,14 @@ repeated(bytes, at, node, once) -> (
   if byte == '+' return repeated(bytes, at + 1, concat(node, star(node)), True)
   if byte == '?' return repeated(bytes, at + 1, or([node, Epsilon]), True)
   (low, after) = number(bytes, at + 1, Error({}))
-  low is Ok(low) else return Error({at, problem: BadRepeat})
+  low is Ok(least) else return Error({at, problem: BadRepeat})
   bytes.get(after) is (
-    Ok('}') then repeated(bytes, after + 1, times(node, low, Ok(low)), True)
+    Ok('}') then repeated(bytes, after + 1, times(node, least, Ok(least)), True)
     Ok(',') then (
       (high, end) = number(bytes, after + 1, Error({}))
       if bytes.get(end) != Ok('}') return Error({at, problem: BadRepeat})
-      if high is Ok(high) & high < low return Error({at, problem: BadRepeat})
-      repeated(bytes, end + 1, times(node, low, high.set_error(Unbounded)), True)
+      if high is Ok(most) & most < least return Error({at, problem: BadRepeat})
+      repeated(bytes, end + 1, times(node, least, high.set_error(Unbounded)), True)
     )
     _ then Error({at, problem: BadRepeat})
   )
@@ -768,7 +768,7 @@ times : (Node, Nat, Result(Nat, [Unbounded])) -> Node
 times(node, 0, Error(Unbounded)) -> star(node)
 times(node, 0, Ok(0)) -> Epsilon
 times(node, 0, Ok(high)) -> or([concat(node, times(node, 0, Ok(high - 1))), Epsilon])
-times(node, low, high) -> concat(node, times(node, low - 1, high.map(|high| high - 1)))
+times(node, low, high) -> concat(node, times(node, low - 1, high.map(|most| most - 1)))
 
 # One thing to match: a group, a class, `.`, an escape, or a character.
 atom : (List(U8), Nat) -> Parsed
@@ -833,9 +833,9 @@ escaped_spec(bytes, at) -> (
       digits = bytes.drop(at + 1).keep(2)
       value = digits.try_fold(0, |value, digit| hex(digit).map(|d| value * 16 + d))
       if digits.size() != 2 return Error({at, problem: BadEscape})
-      value is Ok(value) else return Error({at, problem: BadEscape})
-      if value >= 0x80 return Error({at, problem: Unsupported})
-      Ok(({ascii: single(U8.wrap(value)), others: False, listed: []}, at + 3))
+      value is Ok(code) else return Error({at, problem: BadEscape})
+      if code >= 0x80 return Error({at, problem: Unsupported})
+      Ok(({ascii: single(U8.wrap(code)), others: False, listed: []}, at + 3))
     )
     _ if byte < 0x80 & !byte.is_ascii_letter() & !byte.is_ascii_digit() then held(single(byte), at)
     _ then Error({at, problem: BadEscape})

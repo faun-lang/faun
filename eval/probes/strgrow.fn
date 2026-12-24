@@ -22,7 +22,7 @@ weight : Str -> Nat
 weight(word) -> word.size() + word.to_utf8().first().ok_or(0).to_nat()
 
 mixed : (List(Str), Nat) -> Nat
-mixed(words, sum) -> words.fold(sum, |sum, word| (sum * 31 + weight(word)) % 65521)
+mixed(words, sum) -> words.fold(sum, |hash, word| (hash * 31 + weight(word)) % 65521)
 
 main!(host) -> (
   args = host.args!()

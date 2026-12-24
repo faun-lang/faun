@@ -73,12 +73,10 @@ released({ready, degrees}, target) -> (
 expect toposort([[1, 2], [2], []]) == Ok([0, 1, 2]) & toposort([[1], [0]]) == Error(Cycle)
 
 # A lambda's parameters are its own, so a fold may name its record's fields
-# as the names it folds into.
+# as the names bound to what it yields.
 mean : List(Nat) -> Nat
 mean(xs) -> (
-  total = 0
-  count = 0
-  {total, count} = xs.fold({total, count}, |{total, count}, x| {total: total + x, count: count + 1})
+  {total, count} = xs.fold({total: 0, count: 0}, |{total, count}, x| {total: total + x, count: count + 1})
   if count == 0 then 0 else total / count
 )
 
@@ -100,15 +98,14 @@ signs(xs) -> xs.fold((0, 0), |(below, above), x| x is (
 
 expect signs([-2, 0, 3, 4]) == (1, 2)
 
-# A name bound again shadows the one before it on the lines below, to the
-# end of the block it is bound in: the branch's `n` is the branch's.
-shadowed : Nat -> (Nat, Nat)
-shadowed(n) -> (
-  inner = if n > 0 then (
-    n = n * 10
-    n + 1
-  ) else 0
-  (n, inner)
+# A name is its block's, so the two branches may each bind one.
+apart : Nat -> Nat
+apart(n) -> if n > 0 then (
+  step = n * 10
+  step + 1
+) else (
+  step = n + 2
+  step * 3
 )
 
-expect shadowed(2) == (2, 21) & shadowed(0) == (0, 0)
+expect apart(2) == 21 & apart(0) == 6

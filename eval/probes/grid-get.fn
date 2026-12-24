@@ -12,7 +12,7 @@ around : (List(List(Nat)), Nat, Nat) -> Nat
 around(rows, y, x) -> cell(rows, y, x + 1) + cell(rows, y + 1, x) + cell(rows, y + 1, x + 1) + cell(rows, y + 2, x + 1) + cell(rows, y + 1, x + 2)
 
 total : (List(List(Nat)), Nat) -> Nat
-total(rows, n) -> List.range(n).fold(0, |sum, y| List.range(n).fold(sum, |sum, x| sum + around(rows, y, x) * (x % 3 + 1)))
+total(rows, n) -> List.range(n).fold(0, |sum, y| List.range(n).fold(sum, |row, x| row + around(rows, y, x) * (x % 3 + 1)))
 
 main!(host) -> (
   args = host.args!()

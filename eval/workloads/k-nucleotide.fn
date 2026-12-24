@@ -43,8 +43,8 @@ runs : (List(U64), Nat) -> Map(U64, U32)
 runs(codes, k) -> (
   mask = 1.shift_left(2 * k) - 1
   (front, rest) = codes.split_at(k - 1)
-  key = front.fold(0, |key, base| key.shift_left(2) | base)
-  (_, counts) = rest.fold((key, Map.empty), |(key, counts), base| (
+  first = front.fold(0, |key, base| key.shift_left(2) | base)
+  (_, counts) = rest.fold((first, Map.empty), |(key, counts), base| (
     key = (key.shift_left(2) | base) & mask
     (key, counts.update_or(key, 0, .add(1)))
   ))

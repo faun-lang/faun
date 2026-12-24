@@ -26,10 +26,10 @@ bellman_ford(graph, source) -> (
 relaxed : (g, List(Result(e, [Unreachable]))) -> {costs: List(Result(e, [Unreachable])), changed: Bool} where Walkable(g, e) & Weight(e)
 relaxed(graph, costs) -> List.range(graph.node_count()).fold({costs, changed: False}, |state, node| (
   state.costs.get(node) is Ok(Ok(here)) else return state
-  graph.edges_from(node).fold(state, |{costs, changed}, edge| (
+  graph.edges_from(node).fold(state, |{costs: found, changed}, edge| (
     through = here + edge.weight
-    if costs.get(edge.target) is Ok(Ok(known)) & known <= through return {costs, changed}
-    if edge.target >= costs.size() return {costs, changed}
-    {costs: costs.set(edge.target, Ok(through)), changed: True}
+    if found.get(edge.target) is Ok(Ok(known)) & known <= through return {costs: found, changed}
+    if edge.target >= found.size() return {costs: found, changed}
+    {costs: found.set(edge.target, Ok(through)), changed: True}
   ))
 ))

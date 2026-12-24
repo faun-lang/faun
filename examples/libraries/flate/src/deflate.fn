@@ -441,7 +441,7 @@ huffman_lengths(counts, limit) -> (
   weights = leaves.map(|(_, count)| count)
   parents = tree(weights, m, 0, 0, 0, [], List.repeat(0, 2 * m - 1))
   depths = depths_of(parents, 2 * m - 2, List.repeat(0, 2 * m - 1))
-  per_length = depths.keep(m).fold(List.repeat(0, limit + 2), |counts, depth| bump(counts, depth.min(limit)))
+  per_length = depths.keep(m).fold(List.repeat(0, limit + 2), |tally, depth| bump(tally, depth.min(limit)))
   fitted = fit(per_length, limit)
   # The rarest symbols take the longest codes.
   (_, lengths) = leaves.fold((longest_first(fitted, limit), List.repeat(0, counts.size())), |(left, lengths), (symbol, _)|

@@ -30,7 +30,7 @@ factor(['-', *rest]) -> (
   Ok((Negate(inner), rest))
 )
 factor(['(', *rest]) -> sum(rest)? is (
-  (inner, [')', *rest]) then Ok((Group(inner), rest))
+  (inner, [')', *after]) then Ok((Group(inner), after))
   _ then Error(Stopped)
 )
 factor([digit, *rest]) if digit.is_ascii_digit() then Ok((Number(U32.of_u8(digit - '0')), rest))
