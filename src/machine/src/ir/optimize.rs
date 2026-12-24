@@ -273,17 +273,44 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
         }
         watch(name, &program);
     }
-    if is_written_out {
-        for (name, pass) in REDUCTION {
-            if AFTER_WRITING_OUT.contains(name) {
-                program = pass(program, &machine);
-            }
-        }
-    }
-    super::drop_unwritten(&mut program);
-    watch("reduce", &program);
-    report_unused(&program);
-    program
+    watch("thread", &pruned);
+    // A natural a branch found small is a number in the arm it took.
+    let pruned = match word {
+        Some(word_bits) => super::guarded_naturals::guarded_naturals(&pruned, word_bits)
+            .map_or(pruned, |narrowed| prune(&narrowed)),
+        _ => pruned,
+    };
+    watch("guarded-naturals", &pruned);
+    // A branch's results are held as narrow as what its arms answer.
+    let pruned = super::branch_bounds::narrow_branches(&pruned, word)
+        .map_or(pruned, |narrowed| prune(&narrowed));
+    watch("branch-bounds", &pruned);
+    // A chain of tests of one value is asked as one test.
+    let pruned = super::chain::chains(&pruned).map_or(pruned, |chained| prune(&chained));
+    watch("chains", &pruned);
+    // A test of a clamp against a number it cannot answer is of the value.
+    let pruned =
+        super::select_compare::select_compares(&pruned).map_or(pruned, |folded| prune(&folded));
+    watch("select-compares", &pruned);
+    pruned
+}
+
+/// Converts a natural a loop carries unchanged to a word once before the
+/// loop, when the target word is known.
+fn steady_words(program: Program, word: Option<u16>, watch: Watch<'_>) -> Program {
+    let Some(word_bits) = word else {
+        return program;
+    };
+    let steadied = super::steady_words::steady_words(program, word_bits);
+    watch("steady-words", &steadied);
+    // A sum only compared with a number is not added.
+    let steadied =
+        super::word_sums::word_sums(&steadied, word_bits).map_or(steadied, |apart| prune(&apart));
+    watch("word-sums", &steadied);
+    // A sum only asked whether it is a small index is one of words.
+    let summed = super::index_sums::index_sums(&steadied, word_bits).unwrap_or(steadied);
+    watch("index-sums", &summed);
+    summed
 }
 
 /// A legalized program with each parameter and result that is one constant

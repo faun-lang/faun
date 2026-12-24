@@ -40,9 +40,33 @@ pub fn lower_to_machine_ir(
 }
 
 /// The passes [`lower_to_machine_ir`] runs, in order.
-pub fn pass_names() -> impl Iterator<Item = &'static str> {
-    std::iter::once("lower").chain(ir::pass_names())
-}
+pub const MACHINE_PASSES: [&str; 25] = [
+    "lower",
+    "unbuilt-joins",
+    "fronts",
+    "simplify",
+    "steady-words",
+    "word-sums",
+    "index-sums",
+    "common",
+    "hoist",
+    "echoes",
+    "prune",
+    "unread-params",
+    "append-arms",
+    "orders",
+    "join-ifs",
+    "thread",
+    "guarded-naturals",
+    "branch-bounds",
+    "chains",
+    "select-compares",
+    "in-range",
+    "called-loops",
+    "unroll",
+    "reduce",
+    "accumulate",
+];
 
 /// [`lower_to_machine_ir`], passing the name of each of [`pass_names`] and the
 /// program it produced to `watch`.
