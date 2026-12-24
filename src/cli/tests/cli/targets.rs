@@ -169,15 +169,15 @@ fn a_level_must_be_one_the_target_has() {
     let package = Package::new("unleveled", "main!(host) -> host.exit!(0)");
     for (command, said) in [
         (
-            &["check", "--target", "wasm32-wasi", "--level", "x86-64-v3"][..],
+            &["test", "--target", "wasm32-wasi", "--level", "x86-64-v3"][..],
             "wasm32-wasi has no levels, and `--level` is for x86_64-linux and x86_64-windows",
         ),
         (
-            &["check", "--target", "aarch64-macos", "--level", "native"],
+            &["test", "--target", "aarch64-macos", "--level", "native"],
             "aarch64-macos has no levels",
         ),
         (
-            &["check", "--target", "x86_64-linux", "--level", "x86-64-v5"],
+            &["test", "--target", "x86_64-linux", "--level", "x86-64-v5"],
             "expected x86-64-v1, x86-64-v2, x86-64-v3, x86-64-v4 or native",
         ),
     ] {
@@ -186,13 +186,7 @@ fn a_level_must_be_one_the_target_has() {
         assert!(ran.stderr.contains(said), "{command:?}: {}", ran.stderr);
     }
     let ran = faun(
-        &[
-            "check",
-            "--target",
-            "x86_64-windows",
-            "--level",
-            "x86-64-v4",
-        ],
+        &["test", "--target", "x86_64-windows", "--level", "x86-64-v4"],
         &package.entry(),
         &[],
         b"",

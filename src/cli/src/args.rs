@@ -268,7 +268,7 @@ fn check() -> impl Parser<Invocation> {
 }
 
 fn build() -> impl Parser<Invocation> {
-    let target = target();
+    let target = target_at_level();
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
     let output = short('o')
         .long("output")
@@ -298,7 +298,7 @@ fn build() -> impl Parser<Invocation> {
 }
 
 fn run() -> impl Parser<Invocation> {
-    let target = target();
+    let target = target_at_level();
     let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
     let args = positional::<OsString>("ARGS")
         .help("The program's own arguments; write `--` before any that look like options")
@@ -314,7 +314,7 @@ fn run() -> impl Parser<Invocation> {
 }
 
 fn test() -> impl Parser<Invocation> {
-    let target = target();
+    let target = target_at_level();
     let source = positional::<PathBuf>("PATH").help("The source file whose package to test");
     let only = long("only")
         .help("Run only this module's expectations, or only the one at `MODULE:LINE`, as a failure shows it")
@@ -364,7 +364,7 @@ fn stage(written: &str) -> Result<Stage, String> {
 }
 
 fn emit() -> impl Parser<Invocation> {
-    let target = target();
+    let target = target_at_level();
     let stage = positional::<String>("STAGE")
         .help("The stage to print: barb, machine, claims, target or storage, which is what each function and type does with memory")
         .parse(|written| stage(&written));
@@ -480,12 +480,16 @@ fn without_warnings(command: impl Parser<Command>) -> impl Parser<Invocation> {
 }
 
 fn target() -> impl Parser<&'static dyn Target> {
-    let target = long("target")
+    long("target")
         .help("Machine to compile for")
         .argument::<String>("TARGET")
         .parse(|name| targets::named(&name))
         .fallback_with(|| targets::NATIVE.ok_or_else(commands::no_native_target))
-        .debug_fallback();
+        .debug_fallback()
+}
+
+fn target_at_level() -> impl Parser<&'static dyn Target> {
+    let target = target();
     let level = long("level")
         .help("Instructions to assume the processor has, which change speed, never results: x86-64-v1, which every x86-64 processor runs, to x86-64-v4, or native for this machine's. The default is x86-64-v3")
         .argument::<String>("LEVEL")
