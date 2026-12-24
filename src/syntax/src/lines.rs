@@ -237,7 +237,7 @@ impl<'s> Grouping<'s> {
             Line::Typed(head, typed) => self.typed(tree, head, typed),
             Line::Alias(head, ty) => {
                 let span = tree[head].span.through(tree[ty].span());
-                let TypeHead { name, params } = self.type_head(tree, head)?;
+                let TypeHead { name, params } = self.declared_type(tree, head)?;
                 self.item(
                     span,
                     Item::Alias(AliasDecl {
@@ -339,11 +339,8 @@ impl<'s> Grouping<'s> {
         list: WhereList,
     ) -> Result<(), SyntaxError> {
         let span = tree[head].span;
-        let TypeHead {
-            name,
-            params: Some(parameters),
-        } = self.type_head(tree, head)?
-        else {
+        let TypeHead { name, params } = self.type_head(tree, head)?;
+        let Some(parameters) = params.filter(|parameters| !parameters.is_empty()) else {
             let first = tree[list.constraints].first();
             let bounded = first.map_or("a", |bound| match bound {
                 Constraint::Member { variable, .. } => variable.text(self.source),
@@ -356,7 +353,7 @@ impl<'s> Grouping<'s> {
                 LateCheck::TypeHead,
                 span,
                 definitions::named_bounds_need_parameter(
-                    span.text(self.source),
+                    name.text(self.source),
                     bounded,
                     bounds.as_deref(),
                 ),
@@ -422,6 +419,24 @@ impl<'s> Grouping<'s> {
             ExprKind::Name(name) if is_type_name(name, self.source) => Some(name),
             _ => None,
         }
+    }
+
+    /// The head of a type or an alias, which has no parentheses or has a
+    /// parameter in them.
+    fn declared_type(&self, tree: &Tree, head: ExprId) -> Result<TypeHead, SyntaxError> {
+        let declared = self.type_head(tree, head)?;
+        if declared.params.as_ref().is_some_and(Vec::is_empty) {
+            let name = declared.name.0;
+            return Err(SyntaxError::late(
+                LateCheck::TypeHead,
+                Span {
+                    start: name.end,
+                    end: tree[head].span.end,
+                },
+                definitions::type_with_empty_parentheses(name.text(self.source)),
+            ));
+        }
+        Ok(declared)
     }
 
     fn type_head(&self, tree: &Tree, head: ExprId) -> Result<TypeHead, SyntaxError> {
@@ -524,7 +539,7 @@ impl<'s> Grouping<'s> {
 
     fn data(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
         let span = tree[head].span.through(typed.end(tree));
-        let TypeHead { name, params } = self.type_head(tree, head)?;
+        let TypeHead { name, params } = self.declared_type(tree, head)?;
         if !typed.parameters.is_empty() {
             let function = typed.types(tree);
             return Err(SyntaxError::late(
