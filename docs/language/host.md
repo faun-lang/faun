@@ -84,8 +84,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - A name is relative to where the program starts and cannot leave it, by
   `..`, a leading `/` or a link. Before version 15.4 macOS has no way to refuse
   a link that leaves.
-- A file never takes the number of a standard stream that was closed when the
-  program started, so what is printed cannot end up in it.
+- Nothing a program opens takes the number of a standard stream that was closed
+  when it started, so what it prints cannot end up in a file or a connection.
 - What a file is opened for is its type: `open!` returns an `InputFile`,
   `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
   method that opening it that way would refuse.

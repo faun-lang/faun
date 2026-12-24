@@ -5,7 +5,7 @@ import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError,
 import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
 import appkit {Waker}
 
-export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened!, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
 
 input : Stream
 input = Stream(0)
@@ -34,13 +34,22 @@ outcome(result)
 sized : Nat -> Result(Nat, Nat)
 sized(result) -> outcome(result)
 
-# What the system opened, whose number its result is.
-opened : Nat -> Result(Handle, Nat)
-opened(result) -> handled(outcome(result))
+# What the system opened, whose number its result is. Darwin gives the lowest
+# number that is free, which is a standard stream's where the program was started
+# with one closed, and what the program prints would go into what it opened. So
+# that is moved to a number above the streams', closed in any program this one
+# starts (`F_DUPFD_CLOEXEC`).
+opened! : Nat => Result(Handle, Nat)
+opened!(result) -> (
+  handle = outcome(result).map(handle_of)?
+  if number(handle) > 2 return Ok(handle)
+  moved = outcome(control!(handle, 67, 3)).map(handle_of)
+  handle.close!()
+  moved
+)
 
-handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
-handled(Error(code)) -> Error(code)
+handle_of : Nat -> Handle
+handle_of(number) -> Handle(U32.wrap(number))
 
 # The most bytes one read asks for.
 longest_read : Nat
@@ -110,21 +119,10 @@ open_beneath! : (List(U8), Nat, Nat) => Result(Handle, Nat)
 open_beneath!(path, flags, rights) -> opening!(path, flags, rights, 8)
 
 opening! : (List(U8), Nat, Nat, Nat) => Result(Handle, Nat)
-opening!(path, flags, rights, tries) -> above_streams!(opened(open!(path, flags, rights))) is (
+opening!(path, flags, rights, tries) -> opened!(open!(path, flags, rights)) is (
   Error(code) if is_passing(code) & tries > 0 then opening!(path, flags, rights, tries - 1)
   opened then opened
 )
-
-# Darwin opens a file under the lowest number that is free. Where the program was
-# started with a standard stream closed, that is the stream's number, and what
-# the program prints would go into the file.
-above_streams! : Result(Handle, Nat) => Result(Handle, Nat)
-above_streams!(Ok(handle)) if number(handle) < 3 then (
-  moved = opened(control!(handle, 67, 3))
-  handle.close!()
-  moved
-)
-above_streams!(opened) -> opened
 
 # What a directory is opened with to change its entries:
 # `O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH`.
@@ -263,7 +261,7 @@ Transport : [Connection, Datagrams]
 open_socket! : (Transport, Address) => Result(Handle, Nat)
 open_socket!(transport, address) -> (
   kind = if transport is Connection then 1 else 2
-  kept!(opened(socket!(family(address), kind, 0)))
+  kept!(opened!(socket!(family(address), kind, 0)))
 )
 
 family : Address -> Nat
@@ -325,12 +323,12 @@ wait_again!(socket) -> (
 # Another descriptor for what `handle` is one of, closed in any program this one
 # starts.
 duplicate! : Handle => Result(Handle, Nat)
-duplicate!(handle) -> opened(control!(handle, 67, 0))
+duplicate!(handle) -> opened!(control!(handle, 67, 3))
 
 # The next connection. Darwin gives it its listener's flags, so its operations
 # wait where the listener's do.
 accept_blocking! : Handle => Result(Handle, Nat)
-accept_blocking!(socket) -> kept!(opened(accept_from!(socket, 0, 0, 0)))
+accept_blocking!(socket) -> kept!(opened!(accept_from!(socket, 0, 0, 0)))
 
 # The same, of a listener whose operations never wait.
 accept_nonblocking! : Handle => Result(Handle, Nat)
@@ -402,7 +400,7 @@ Queue : [Alone(Handle), BesideWindows(Handle, Waker, List(U64))].(
 
 # A `kqueue` takes no flags.
 open_watcher! : {} => Result(Queue, Nat)
-open_watcher!(_) -> opened(poller!(0)).map(Alone)
+open_watcher!(_) -> opened!(poller!(0)).map(Alone)
 
 add! : (Queue, List(U8)) => Result({}, Nat)
 add!(Alone(kqueue), changes) -> outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})

@@ -4,7 +4,7 @@
 import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, BindError, AcceptError, ConnectError, ReceiveError, SendError, sockaddr, address_at}
 import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!}
 
-export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened, is_passing, Access.*, open_file!, path, above_streams!, open_beneath!, rename_file!, remove_file!, sync_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened!, is_passing, path, Access.*, open_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error, open_ends!, open_beneath!, rename_file!, remove_file!, sync_file!}
 
 input : Stream
 input = Stream(0)
@@ -33,13 +33,22 @@ outcome(result)
 sized : Nat -> Result(Nat, Nat)
 sized(result) -> outcome(result)
 
-# What the system opened, whose number its result is.
-opened : Nat -> Result(Handle, Nat)
-opened(result) -> handled(outcome(result))
+# What the system opened, whose number its result is. Linux gives the lowest
+# number that is free, which is a standard stream's where the program was started
+# with one closed, and what the program prints would go into what it opened. So
+# that is moved to a number above the streams', closed in any program this one
+# starts (`F_DUPFD_CLOEXEC`).
+opened! : Nat => Result(Handle, Nat)
+opened!(result) -> (
+  handle = outcome(result).map(handle_of)?
+  if number(handle) > 2 return Ok(handle)
+  moved = outcome(control!(handle, 1030, 3)).map(handle_of)
+  handle.close!()
+  moved
+)
 
-handled : Result(Nat, Nat) -> Result(Handle, Nat)
-handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
-handled(Error(code)) -> Error(code)
+handle_of : Nat -> Handle
+handle_of(number) -> Handle(U32.wrap(number))
 
 # The most bytes one read asks for, and the most one read onto a list asks
 # for, which is all Linux reads at once.
@@ -88,7 +97,7 @@ open_beneath! : (List(U8), Nat, Nat) => Result(Handle, Nat)
 open_beneath!(path, flags, rights) -> opening!(path, flags, rights, 8)
 
 opening! : (List(U8), Nat, Nat, Nat) => Result(Handle, Nat)
-opening!(path, flags, rights, tries) -> above_streams!(opened(open!(path, flags, rights))) is (
+opening!(path, flags, rights, tries) -> opened!(open!(path, flags, rights)) is (
   Error(code) if is_passing(code) & tries > 0 then opening!(path, flags, rights, tries - 1)
   opened then opened
 )
@@ -242,7 +251,7 @@ Transport : [Connection, Datagrams]
 open_socket! : (Transport, Address) => Result(Handle, Nat)
 open_socket!(transport, address) -> (
   kind = if transport is Connection then 524289 else 524290
-  opened(socket!(family(address), kind, 0))
+  opened!(socket!(family(address), kind, 0))
 )
 
 family : Address -> Nat
@@ -285,15 +294,15 @@ wait_again!(socket) -> (
 # Another descriptor for what `handle` is one of, closed in any program this one
 # starts.
 duplicate! : Handle => Result(Handle, Nat)
-duplicate!(handle) -> opened(control!(handle, 1030, 0))
+duplicate!(handle) -> opened!(control!(handle, 1030, 3))
 
 # The next connection, closed in any program this one starts.
 accept_blocking! : Handle => Result(Handle, Nat)
-accept_blocking!(socket) -> opened(accept_from!(socket, 0, 0, 524288))
+accept_blocking!(socket) -> opened!(accept_from!(socket, 0, 0, 524288))
 
 # The same, whose operations never wait.
 accept_nonblocking! : Handle => Result(Handle, Nat)
-accept_nonblocking!(socket) -> opened(accept_from!(socket, 0, 0, 526336))
+accept_nonblocking!(socket) -> opened!(accept_from!(socket, 0, 0, 526336))
 
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
@@ -352,7 +361,7 @@ Queue = Handle
 
 # One closed in any program this one starts.
 open_watcher! : {} => Result(Queue, Nat)
-open_watcher!(_) -> opened(poller!(524288))
+open_watcher!(_) -> opened!(poller!(524288))
 
 # `EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
 either_way : Nat
@@ -440,7 +449,7 @@ epoll_event(events, key) -> [0, 8, 16, 24]
 watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (
   signal_mask!(0, stop_signals)
-  caught!(watcher, key, opened(signal_fd!(18446744073709551615, stop_signals, 526336)))
+  caught!(watcher, key, opened!(signal_fd!(18446744073709551615, stop_signals, 526336)))
 )
 
 caught! : (Queue, U64, Result(Handle, Nat)) => Result(WatchedStopRequests, Nat)
@@ -476,13 +485,13 @@ stop_signals : List(U8)
 stop_signals = [2, 64, 0, 0, 0, 0, 0, 0]
 
 # A new pipe's end to read and its end to write, each closed in any program this
-# one starts, and neither numbered as a standard stream, for `start_program!`.
+# one starts.
 open_ends! : {} => Result((Handle, Handle), Nat)
 open_ends!(_) -> (
   (ends, answer) = open_pipe!(524288, 8)
   _ = outcome(answer)?
-  reader = above_streams!(Handle(U32.wrap(word_at(ends, 0))))
-  writer = above_streams!(Handle(U32.wrap(word_at(ends, 4))))
+  reader = opened!(word_at(ends, 0))
+  writer = opened!(word_at(ends, 4))
   both!(reader, writer)
 )
 
@@ -496,14 +505,4 @@ both!(Ok(only), Error(code)) -> (
 both!(Error(code), Ok(only)) -> (
   only.close!()
   Error(code)
-)
-
-# The same open thing numbered above the standard streams. The system gives the
-# number of one that this program was started without to what is opened next.
-above_streams! : Handle => Result(Handle, Nat)
-above_streams!(handle) if number(handle) > 2 then Ok(handle)
-above_streams!(handle) -> (
-  above = opened(control!(handle, 1030, 3))
-  handle.close!()
-  above
 )

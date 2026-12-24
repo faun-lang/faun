@@ -8,7 +8,7 @@ import files {InputFile.*, OutputFile.*}
 import network {Watcher.*}
 import pipes {InputPipe.*, OutputPipe.*, new_pipe!}
 import system {clock!, open_null!, probe!, start_program!, wait_for_any!}
-import calls {Handle, number, outcome, opened, longest_read, is_waiting, is_passing, never_wait!, register!, open_ends!, above_streams!}
+import calls {Handle, number, outcome, opened!, longest_read, is_waiting, is_passing, never_wait!, register!, open_ends!}
 
 export {Programs.*, Command, command, shell, Streams, Status, StartError, Process, WatchedProcess, RunLimits, Finished, RunError}
 
@@ -303,7 +303,7 @@ start_at! : (Description, List(U8), Numbers) => Result(Handle, StartError)
 start_at!({strings, places, arguments, directory, *}, path, {input, output, errors}) -> (
   placed = places.set(0, U64.wrap(strings.size()))
   (_, answer) = start_program!(strings.concat(path).append(0), placed, arguments, input, output, errors, 8 * places.size())
-  opened(answer) is (
+  opened!(answer) is (
     Ok(process) then Ok(process)
     Error(code) then Error(why!(code, directory))
   )
@@ -338,23 +338,20 @@ opening_error(code) -> Other(code)
 Source = {number: Result(Nat, Nat), opened: List(Handle)}
 
 input_source! : [Null, Inherited, FromFile(InputFile), FromPipe(InputPipe)] => Source
-input_source!(Null) -> source!(opened(open_null!({})))
+input_source!(Null) -> source(opened!(open_null!({})))
 input_source!(Inherited) -> {number: Ok(0), opened: []}
-input_source!(FromFile(InputFile(handle))) -> source!(Ok(handle))
-input_source!(FromPipe(InputPipe(handle))) -> source!(Ok(handle))
+input_source!(FromFile(InputFile(handle))) -> source(Ok(handle))
+input_source!(FromPipe(InputPipe(handle))) -> source(Ok(handle))
 
 output_source! : ([Null, Inherited, ToFile(OutputFile), ToPipe(OutputPipe)], Nat) => Source
-output_source!(Null, _) -> source!(opened(open_null!({})))
+output_source!(Null, _) -> source(opened!(open_null!({})))
 output_source!(Inherited, stream) -> {number: Ok(stream), opened: []}
-output_source!(ToFile(OutputFile(handle)), _) -> source!(Ok(handle))
-output_source!(ToPipe(OutputPipe(handle)), _) -> source!(Ok(handle))
+output_source!(ToFile(OutputFile(handle)), _) -> source(Ok(handle))
+output_source!(ToPipe(OutputPipe(handle)), _) -> source(Ok(handle))
 
-source! : Result(Handle, Nat) => Source
-source!(Error(code)) -> {number: Error(code), opened: []}
-source!(Ok(handle)) -> above_streams!(handle) is (
-  Ok(handle) then {number: Ok(number(handle)), opened: [handle]}
-  Error(code) then {number: Error(code), opened: []}
-)
+source : Result(Handle, Nat) -> Source
+source(Ok(handle)) -> {number: Ok(number(handle)), opened: [handle]}
+source(Error(code)) -> {number: Error(code), opened: []}
 
 # How a program ended.
 
@@ -441,8 +438,8 @@ open_plumbing!(is_fed) -> open_input!(is_fed) is (
 )
 
 open_input! : Bool => Result((Handle, Feed), Nat)
-open_input!(False) -> opened(open_null!({})) is (
-  Ok(handle) then above_streams!(handle).map(|handle| (handle, Fed))
+open_input!(False) -> opened!(open_null!({})) is (
+  Ok(handle) then Ok((handle, Fed))
   Error(code) then Error(code)
 )
 open_input!(True) -> open_ends!({}) is (

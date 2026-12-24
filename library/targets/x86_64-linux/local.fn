@@ -4,7 +4,7 @@
 
 import shared.types {Chunk, CloseError, WatchError, WriteError}
 import shared.streams {filled}
-import calls {Handle, outcome, opened, never_wait!, longest_read, write_error, close_error, register!}
+import calls {Handle, outcome, opened!, never_wait!, longest_read, write_error, close_error, register!}
 import network {Watcher.*, received, sent}
 import system {Handle.*, socket!, environment_byte!, memory_file!}
 
@@ -17,12 +17,12 @@ LocalError = [NotFound, Denied, Refused, Other(Nat)]
 # Connects to the server at a path that is no longer than Linux reads.
 connected! : List(U8) => Result(LocalSocket, LocalError)
 connected!(path) if path.size() > 107 then Error(Other(36))
-connected!(path) -> attached!(opened(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
+connected!(path) -> attached!(opened!(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
 
 # Creates a zero-filled block of the given size in bytes.
 shared! : Nat => Result(SharedMemory, LocalError)
 shared!(size) if size > largest_memory then Error(Other(27))
-shared!(size) -> sized!(opened(memory_file!("faun".to_utf8().append(0))), size)
+shared!(size) -> sized!(opened!(memory_file!("faun".to_utf8().append(0))), size)
 
 # The value of the environment's entry that starts with `prefix`, from the
 # entry at `index`.
