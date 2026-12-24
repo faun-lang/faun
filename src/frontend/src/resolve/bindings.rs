@@ -61,7 +61,7 @@ impl ClauseResolver<'_> {
             // Run explicit pattern equalities only after the shape matches.
             s::ExprKind::Is(tested, pattern) => {
                 self.part_compared(pattern, tree[tested].span.text(self.source))?;
-                let value = self.expr(tested)?;
+                let value = self.own_names(tested)?;
                 let comparing = self.compared.replace(Vec::new());
                 let pattern_span = tree[pattern].span();
                 let pattern = self.pattern(pattern);
@@ -95,9 +95,18 @@ impl ClauseResolver<'_> {
                 let Alternatives { left, right } = self.either(left, right)?;
                 h::ExprKind::Binary(s::BinaryOp::Or, Box::new(left), Box::new(right))
             }
-            _ => return self.expr(id),
+            _ => return self.own_names(id),
         };
         Ok(self.sites.expr(expression.span, kind))
+    }
+
+    /// A value within a condition, whose names are its own: only a test shares
+    /// its names with the one left of an `|`.
+    fn own_names(&mut self, value: s::ExprId) -> Result<h::Expr, PassError> {
+        let shared = self.alternative.take();
+        let resolved = self.expr(value);
+        self.alternative = shared;
+        resolved
     }
 
     /// An arm's guard and body share its pattern bindings.

@@ -86,6 +86,27 @@ const RUNNING: &[Program] = &[
         expected: 157,
     },
     Program {
+        name: "a value right of an `|` has names of its own, at types of their own",
+        source: "asked : (Result(Nat, [Gone]), List(Bool), Result(Bool, [Gone])) -> Nat
+         asked(r, xs, s) -> (
+           listed = if r is Ok(n) | xs.any(|n| n) then 1 else 0
+           counted = if r is Ok(n) | (
+             n = xs.is_empty()
+             n
+           ) then 2 else 0
+           denied = if r is Ok(n) | !(s is Ok(n) & n) then 4 else 0
+           listed + counted + denied
+         )
+
+         main!(host) -> (
+           args = host.args!()
+           few = asked(Error(Gone), [args.is_empty(), True], Ok(True))
+           more = asked(Error(Gone), [], Error(Gone))
+           host.exit!(U8.wrap(few * 10 + more))
+         )",
+        expected: 16,
+    },
+    Program {
         name: "a lambda bound to a name may name a parameter's whole and unpack it",
         source: "Box : [Box(Nat)]
          Pair : [Pair(Box, Nat)]
