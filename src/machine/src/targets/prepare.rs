@@ -130,15 +130,16 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     ("final-merge-ifs", |program, machine| {
         ir::merge_ifs(&program, machine.budget.transfers(), machine.word)
     }),
-    ("final-sink", |mut program, _| {
-        ir::sink(&mut program);
-        program
-    }),
+    // A byte that only other arms still read is then sunk into them.
     ("joined-loads", |program, machine| {
         match machine.tuning.joined_reads {
             widest @ 16.. => rewritten(program, |p| ir::join_loads(p, widest)),
             _ => program,
         }
+    }),
+    ("final-sink", |mut program, _| {
+        ir::sink(&mut program);
+        program
     }),
     // A machine that holds a word in registers reads the memory first either
     // way, so when it is given up does not matter.
