@@ -1,7 +1,5 @@
 # `n` numbers, each appended to one of 64 cells' lists with `update`: an
 # element holding a list, changed where the list of cells holds it.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 20000
 
 package {}
 

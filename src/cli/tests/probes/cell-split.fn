@@ -1,7 +1,5 @@
 # The column and row of each of `n` cells of a grid, from its position and
 # a width read from the arguments, which nothing bounds.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

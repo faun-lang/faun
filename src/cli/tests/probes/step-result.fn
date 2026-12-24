@@ -1,7 +1,5 @@
 # `n` cards moved between two piles, one at a time: each move returns both
 # piles in `Ok`, or `Error` once the pile it takes from is spent.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

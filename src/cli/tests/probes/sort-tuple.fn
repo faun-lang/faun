@@ -1,8 +1,6 @@
 # `n` items, item `i` scoring `i * 7919 % 101`, in order of score, then of
 # position, and the positions so ordered hashed:
 # each item a record, sorted on a tuple of its score and position.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 100
 
 package {}
 

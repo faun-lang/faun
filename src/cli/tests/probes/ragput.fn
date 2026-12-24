@@ -1,7 +1,5 @@
 # `n` rows of 0 to 15 numbers in a list of lists, an eighth of them replaced
 # by a row as long.
-#
-# Sizes: x86_64-linux 200000, wasm32-wasi 30000, mos6502-sim65 100
 
 package {}
 

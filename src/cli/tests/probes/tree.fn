@@ -1,7 +1,5 @@
 # `n` scattered keys put in a sorted map one at a time, and half of them
 # taken out again: each step rebuilds the way down to one key.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000
 
 package {}
 

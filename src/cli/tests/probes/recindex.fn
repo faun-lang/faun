@@ -1,7 +1,5 @@
 # `n` sales, each an id, a name of 3 to 12 letters, a quantity and a price, in
 # a list of records, read `n` times at scattered places with `get`.
-#
-# Sizes: x86_64-linux 200000, wasm32-wasi 30000, mos6502-sim65 100
 
 package {}
 

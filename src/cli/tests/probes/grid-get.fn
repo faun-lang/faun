@@ -1,7 +1,5 @@
 # A grid of rows read cell by cell, `rows.get(y).get(x)`: the live
 # neighbours of every cell of a board, summed.
-#
-# Sizes: x86_64-linux 1000, wasm32-wasi 300, mos6502-sim65 12
 
 package {}
 

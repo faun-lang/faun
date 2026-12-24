@@ -1,6 +1,4 @@
 # Adler-32's sums over `n` bytes, a byte at a time, as crc.fn writes them.
-#
-# Sizes: x86_64-linux 500000, wasm32-wasi 100000, mos6502-sim65 200
 
 package {}
 

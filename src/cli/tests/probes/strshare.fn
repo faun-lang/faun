@@ -1,7 +1,5 @@
 # One string of 64 letters appended `n` times to a list of strings, which
 # shares its bytes.
-#
-# Sizes: x86_64-linux 200000, wasm32-wasi 30000, mos6502-sim65 100
 
 package {}
 

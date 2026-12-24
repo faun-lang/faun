@@ -3,8 +3,6 @@
 # `find(pattern, text)` compiles the pattern it is passed. The size is
 # written where the helper is called, so the table is closed there, though
 # not in the helper.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 2000
 
 package {}
 

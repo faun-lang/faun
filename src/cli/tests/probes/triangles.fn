@@ -1,8 +1,6 @@
 # The reciprocals of the first `n` triangle numbers, added up: a natural
 # product in a loop, `i * (i + 1)`, which no bound on `i` keeps in a word,
 # as spectral-norm's matrix entry over naturals has it.
-#
-# Sizes: x86_64-linux 200000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

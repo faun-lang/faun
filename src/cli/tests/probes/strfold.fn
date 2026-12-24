@@ -1,7 +1,5 @@
 # `n` words of 3 to 12 letters in a list of strings, folded four times over
 # their lengths and first letters.
-#
-# Sizes: x86_64-linux 200000, wasm32-wasi 30000, mos6502-sim65 100
 
 package {}
 

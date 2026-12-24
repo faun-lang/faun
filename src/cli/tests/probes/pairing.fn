@@ -1,8 +1,6 @@
 # Each of a list of `n` naturals paired with its position, Cantor's way,
 # the pairs added up modulo 1000003: the position a natural that only the
 # list's length bounds, so the pairing's product can pass a word.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

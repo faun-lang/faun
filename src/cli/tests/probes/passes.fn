@@ -1,7 +1,5 @@
 # A tree of `n` keys built once and summed in four passes by a fold, which
 # carries the tree round and only reads it.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 20000
 
 package {}
 

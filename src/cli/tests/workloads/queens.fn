@@ -1,7 +1,5 @@
 # Count the ways to put a queen in each row of a board so that no two share
 # a column or a diagonal.
-#
-# Sizes: x86_64-linux 9, wasm32-wasi 8, mos6502-sim65 6
 
 # Whether a queen in `column` is clear of those in the rows before it, the
 # nearest row first: `distance` rows away, a diagonal is as many columns off.

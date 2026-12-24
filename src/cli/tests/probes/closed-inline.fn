@@ -2,8 +2,6 @@
 # it is read: a closed call, `keys(64)`, taking nothing from the walk,
 # named inside the definition the walk calls, as a pattern compiled where
 # it is matched is.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 2000
 
 package {}
 

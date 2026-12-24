@@ -11,8 +11,6 @@
 # the pixels are packed eight to a byte.
 #
 # The first argument is `n`. What is written is the game's own output.
-#
-# Sizes: x86_64-linux 400, wasm32-wasi 12, mos6502-sim65 4
 
 import faun.host {Host, WriteError}
 

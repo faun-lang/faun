@@ -2,8 +2,6 @@
 # check it is the input again, through the gzip library: deflate's search
 # and codes, CRC-32, and inflate. Prints the length read back, its CRC-32
 # and whether the round trip matched.
-#
-# Input sizes: x86_64-linux 524288, wasm32-wasi 131072, mos6502-sim65 256
 
 package {
   uses: {

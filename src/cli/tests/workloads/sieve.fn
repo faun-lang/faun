@@ -1,6 +1,4 @@
 # Count the primes below a limit with the sieve of Eratosthenes.
-#
-# Sizes: x86_64-linux 1000000, wasm32-wasi 500000, mos6502-sim65 1000
 
 # Strike every `step`th number from `at` on.
 strike : (List(Bool), Nat, Nat) -> List(Bool)

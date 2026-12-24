@@ -1,7 +1,5 @@
 # Sort numbers drawn from a small generator, and print the least, the
 # middle and the greatest with a sum that depends on every place.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 24
 
 # The generator's next seed, below 65,536.
 next : Nat -> Nat

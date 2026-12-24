@@ -2,8 +2,6 @@
 # position, and the positions so ordered hashed: a merge sort written over
 # lists, which halves the list, sorts each half, and merges the two by
 # putting the lesser first element before what is built, reversed at the end.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 100
 
 package {}
 

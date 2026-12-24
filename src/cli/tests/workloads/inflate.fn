@@ -3,8 +3,6 @@
 # code, its matches found by LZ77 through short hash chains, and then
 # inflated. Prints the compressed length, the length read back and its
 # CRC-32.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 import faun {Succ}
 

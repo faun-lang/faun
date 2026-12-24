@@ -1,7 +1,5 @@
 # The multiples of 3 or 5 below `n`, added up: a recursion carrying the
 # count and the sum.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

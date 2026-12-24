@@ -1,8 +1,6 @@
 # `n` sums of a small tree of numbers, each node asking `?` of both sides.
 # The error names what it could not read in a string, and never happens at
 # these sizes.
-#
-# Sizes: x86_64-linux 30000, wasm32-wasi 10000, mos6502-sim65 20
 
 package {}
 

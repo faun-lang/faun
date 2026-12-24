@@ -1,7 +1,5 @@
 # `n` numbers put in a list of 64, each taking out the one before it there,
 # by `List.replace`, which is written as a walk.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 100
 
 package {}
 

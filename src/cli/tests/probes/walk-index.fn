@@ -1,7 +1,5 @@
 # The elements of a list of `n` naturals, added up: a walk over the
 # positions, reading each with `get`.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

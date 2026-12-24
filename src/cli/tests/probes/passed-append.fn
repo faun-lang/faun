@@ -1,7 +1,5 @@
 # A list passed, call after call, to a helper that appends a counted few
 # elements to it.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 100
 
 package {}
 

@@ -1,7 +1,5 @@
 # The dot product of two lists of `n` numbers: the lists zipped, each pair
 # multiplied, and the products summed.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

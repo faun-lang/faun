@@ -1,8 +1,6 @@
 # The numbers below `n` grouped by their square modulo 97: the number of
 # groups and a sum over each group's key, length and first number. Each
 # number is put before its group, and every group reversed at the end.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 20000
 
 package {}
 

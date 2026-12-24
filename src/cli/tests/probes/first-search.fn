@@ -1,8 +1,6 @@
 # The first of every way to choose, for each of `n` seeds: a search that
 # returns all its results, the first branch's before the second's, read
 # only for the first. Each search has 1024 results.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 20
 
 package {}
 

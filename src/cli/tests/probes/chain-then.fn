@@ -1,7 +1,5 @@
 # `n` readings, each two steps that may fail, added up with 1 for a failed one:
 # the steps chained with `try_map` and `map`.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

@@ -1,7 +1,5 @@
 # The numbers below `n`, each modulo 1000, written out parted by commas:
 # a fold concatenating a comma and each onto the text so far.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 100
 
 package {}
 

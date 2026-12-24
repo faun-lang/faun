@@ -2,8 +2,6 @@
 # and a 32-bit word, each against numbers of 33 and 53 bits whose low 32
 # bits are zero, the byte or the word, with ==, <, > and monus, each way
 # round, as a software float's addition asks whether a mantissa cancelled.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 20
 
 package {}
 

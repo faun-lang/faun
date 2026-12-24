@@ -1,8 +1,6 @@
 # A block's symbols as a list of tags, a literal byte or a match's length
 # and distance, `n` of them gathered and then counted, as deflate.fn gathers
 # a block.
-#
-# Sizes: x86_64-linux 300000, wasm32-wasi 100000, mos6502-sim65 100
 
 package {}
 

@@ -1,7 +1,5 @@
 # The `n`th Fibonacci number modulo 1000003: its two last values forwarded
 # as two parameters.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

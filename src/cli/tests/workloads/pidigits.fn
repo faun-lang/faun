@@ -9,8 +9,6 @@
 # integers rather than naturals.
 #
 # The first argument is `n`. What is printed is the game's own output.
-#
-# Sizes: x86_64-linux 500, wasm32-wasi 300, mos6502-sim65 20
 
 # The spigot's state: a fraction's numerator, accumulator and denominator.
 Spigot = {num: Int, acc: Int, den: Int}

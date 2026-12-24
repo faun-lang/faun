@@ -1,7 +1,5 @@
 # Reads 9-bit fields, least significant bit first, from `n` bytes, the
 # position a natural: a bit reader as inflate writes one.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 100
 
 package {}
 

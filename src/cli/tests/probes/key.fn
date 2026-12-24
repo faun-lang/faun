@@ -1,7 +1,5 @@
 # Whether each of `n` samples is tRNS's key, `key == [sample]`, as png.fn
 # asks of a grey pixel: a one-element list built to be compared.
-#
-# Sizes: x86_64-linux 500000, wasm32-wasi 100000, mos6502-sim65 300
 
 package {}
 

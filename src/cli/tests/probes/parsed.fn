@@ -1,7 +1,5 @@
 # `n` sums of digits, negations and groups, each parsed into a tree and the
 # tree then evaluated. One text in eight ends inside a group.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 20000
 
 package {}
 

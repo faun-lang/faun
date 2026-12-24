@@ -1,7 +1,5 @@
 # `n` bodies, each two coordinates, a mass and a kind, in a list of records,
 # `n` times one at a scattered place given another mass.
-#
-# Sizes: x86_64-linux 200000, wasm32-wasi 30000, mos6502-sim65 100
 
 package {}
 

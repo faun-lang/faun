@@ -1,7 +1,5 @@
 # An expression of `n` operations whose every node builds its operands and
 # then chooses which operation joins them, evaluated twice.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 20000
 
 package {}
 

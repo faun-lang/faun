@@ -1,7 +1,5 @@
 # A scanner run `n` steps: its widest state has ten numbers, and the loop
 # that steps it calls nothing.
-#
-# Sizes: x86_64-linux 1000000, wasm32-wasi 100000, mos6502-sim65 300
 
 package {}
 

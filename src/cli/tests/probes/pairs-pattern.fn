@@ -1,7 +1,5 @@
 # The dot product of two lists of `n` numbers: a recursion taking the
 # first of each apart.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

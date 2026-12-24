@@ -1,8 +1,6 @@
 # The low `k` bits of a natural, `k` known only at run time, as inflate
 # reads a symbol's extra bits: `x % 2.pow(k)`, `k` the same each of `n`
 # steps.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 100
 
 package {}
 

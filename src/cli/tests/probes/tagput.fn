@@ -1,7 +1,5 @@
 # `n` events, each a tick, a key or a message with a sender and a text, in a
 # list of tagged values, an eighth of them replaced by another event.
-#
-# Sizes: x86_64-linux 200000, wasm32-wasi 30000, mos6502-sim65 100
 
 package {}
 

@@ -1,7 +1,5 @@
 # A natural number type of the program's own, filled from the library's
 # `Nat` and read back as one: each conversion a walk of one unit a step.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

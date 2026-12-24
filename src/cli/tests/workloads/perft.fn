@@ -1,8 +1,6 @@
 # Count the paths of legal chess moves to a depth from two positions, the
 # start and Kiwipete, through the chess library: perft, the count that
 # checks a move generator.
-#
-# Sizes: x86_64-linux 3, wasm32-wasi 3, mos6502-sim65 1
 
 package {uses: {chess: "../../../../examples/libraries/chess/src/chess"}}
 

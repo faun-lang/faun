@@ -1,8 +1,6 @@
 # `n` values dealt into 16 buckets by their last hex digit, as a radix
 # sort's pass deals them, and joined in order: a fold appending each value
 # to the bucket a match on reading it out of the list of buckets finds.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000, mos6502-sim65 100
 
 package {}
 

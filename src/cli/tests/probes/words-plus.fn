@@ -1,7 +1,5 @@
 # The little-endian 32-bit words of `4 * n` bytes, added up: a position
 # stepping four bytes while `at + 3 < len`.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

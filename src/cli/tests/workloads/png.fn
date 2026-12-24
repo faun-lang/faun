@@ -5,8 +5,6 @@
 # printed with its size, the CRC-32 of the pixels read back and whether
 # they are the pixels written. What is printed is fixed by the images, not
 # by how they were compressed.
-#
-# Sizes: x86_64-linux 256, wasm32-wasi 128, mos6502-sim65 8
 
 package {
   uses: {

@@ -1,8 +1,6 @@
 # How many bytes from two places agree, up to 258, as deflate's match search
 # compares them, positions naturals; asked at every position of `n` bytes of
 # text against the place 64 bytes back.
-#
-# Sizes: x86_64-linux 5000, wasm32-wasi 2000, mos6502-sim65 300
 
 package {}
 

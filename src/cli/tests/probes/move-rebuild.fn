@@ -2,8 +2,6 @@
 # `(i * i + i / 7) % 3` quarters, then continues a square east, north, west
 # or south:
 # each step builds the record anew, naming every field.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

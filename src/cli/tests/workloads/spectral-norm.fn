@@ -9,8 +9,6 @@
 # Every multiplication walks a list of `n` `F64`s once for each of its `n`
 # rows, so this measures `F64` division and folds over long lists. The first
 # argument is `n`; what is printed is the norm to nine decimal places.
-#
-# Sizes: x86_64-linux 300, wasm32-wasi 6, mos6502-sim65 2
 
 # The matrix's entry at row `i` and column `j`, counting from zero. The
 # indices are floats, as Chapel's and Haskell's programs take them: each

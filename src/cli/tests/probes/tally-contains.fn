@@ -1,7 +1,5 @@
 # How often each of `n` keys, the squares modulo 97, occurs: a fold
 # asking whether each key is there, and updating its count or inserting 1.
-#
-# Sizes: x86_64-linux 20000, wasm32-wasi 5000
 
 package {}
 

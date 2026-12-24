@@ -1,7 +1,5 @@
 # Four bytes a pixel for each of `n` columns of `n` rows, written through
 # `List.range(n).fold`, as png.fn reads a row's pixels.
-#
-# Sizes: x86_64-linux 256, wasm32-wasi 128, mos6502-sim65 8
 
 package {}
 

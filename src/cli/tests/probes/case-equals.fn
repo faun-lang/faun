@@ -1,7 +1,5 @@
 # How many of `n` notes are the note two before them: two cases compared
 # with the equality the type derives.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 

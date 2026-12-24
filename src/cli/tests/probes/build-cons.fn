@@ -1,7 +1,5 @@
 # A list of `i * i % 1000` for each `i` below `n`, its length and sum
 # printed: each element before the list of those after it.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 200
 
 package {}
 
