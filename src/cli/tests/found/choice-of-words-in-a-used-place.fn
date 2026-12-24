@@ -1,0 +1,13 @@
+# A choice of one word or another, kept on the 6502 as whether it is the
+# first. The byte above that was left as it had been, and so read as true.
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  v49 = List.repeat(U64.wrap(0), n).append((n is (
+    5 then U64.wrap(281474976710656)
+    m54 then U64.wrap(0)
+  )))
+  host.println!("${v49.last()}")
+  host.exit!(0)
+)

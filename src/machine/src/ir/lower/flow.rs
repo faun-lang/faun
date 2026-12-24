@@ -170,7 +170,10 @@ impl Lowering<'_> {
         *self.looping.borrow_mut() = looping;
         *self.onward.borrow_mut() = leaving;
         self.round.borrow_mut().pop();
-        b.continue_(&next);
+        // What is known of its arguments may leave no path to the next round.
+        if b.loop_breaks() {
+            b.continue_(&next);
+        }
     }
 
     /// Whether `expr` is a call of the function being lowered as a loop, to

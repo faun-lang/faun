@@ -989,6 +989,15 @@ impl Builder<'_> {
         self.push(Op::Loop { initial, body }, results)
     }
 
+    /// Whether a round of the loop just written breaks out of it, without
+    /// which nothing written after it is reached.
+    pub(super) fn loop_breaks(&self) -> bool {
+        let Some(&Op::Loop { body, .. }) = self.ops.last() else {
+            unreachable!("asked of the loop just written");
+        };
+        !self.program.exits(body, Exit::Break).is_empty()
+    }
+
     pub fn ret(&mut self, values: &[ValueId]) {
         self.exit(Exit::Return, values);
     }
