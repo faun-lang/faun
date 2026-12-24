@@ -9,10 +9,14 @@ Timing takes a machine-wide lock; keep runs to the programs you need."""
 import sys, os, fcntl, subprocess, resource, time, math, tempfile, re, shutil
 from pathlib import Path
 sys.dont_write_bytecode = True
-S = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent
+S = Path(os.environ.get("FB_WORK", HERE))  # builds and inputs go here, and `heavy`'s slots are read from here
 os.environ["BENCH_BUILD"] = str(S / "bench-build")
-sys.path.insert(0, "/home/user/benchmarks")
+sys.path.insert(0, os.environ.get("FAUN_BENCHMARKS", "/home/user/benchmarks"))
 import bench
+# The benchmarks dropped their middle size, which is what counting needs: quick.json keeps it.
+for name, size in __import__("json").loads((HERE / "quick.json").read_text()).items():
+    if name in bench.PROGRAMS: bench.PROGRAMS[name].setdefault("quick", size)
 GCC = "/nix/store/2kc8y3acq22x2s36q52haxkagvvkj8ag-gcc-wrapper-16.2.0/bin/gcc"
 ROUNDS = int(os.environ.get("ROUNDS", 5))
 OUT = S / "bench-build"; (OUT / "c").mkdir(parents=True, exist_ok=True)
