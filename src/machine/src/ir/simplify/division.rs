@@ -529,8 +529,6 @@ impl Simplify<'_> {
     }
 }
 
-impl Simplify<'_> {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
