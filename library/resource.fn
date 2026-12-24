@@ -13,6 +13,6 @@ close_after!(resource, use!) -> (
   used = use!(resource)
   closed = resource.close!()
   value = used?
-  _ = closed?
+  closed?
   Ok(value)
 )
