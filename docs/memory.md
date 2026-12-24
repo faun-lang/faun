@@ -69,11 +69,22 @@ next write a copy.
 
 ## The heap
 
-The allocator is written in machine IR, the same on every target. A freed
-small block joins a list for its size, and other requests search on from the
-last allocation. A heap over 1 MiB grows before it is searched whole, unless
-a sixteenth of it was freed, since a search that fails passes every live
-block.
+The allocator is written in machine IR. A freed small block joins a list for
+its size. What follows depends on where the memory comes from.
+
+A heap that grows finds a free block without passing blocks in use, whose
+headers are mostly not in the cache:
+
+- A larger freed block is joined to the free blocks after it and put in a bin,
+  with others of up to twice its size.
+- A new block is split from one free block, the front, where no list or bin
+  has room. So blocks made in turn lie end to end.
+- Where nothing has room, a sweep of the whole heap joins every free block to
+  its neighbours. It passes every block, so in a heap over 1 MiB it waits until
+  a sixteenth of the heap was freed. Until then the heap grows.
+
+A heap that cannot grow is searched on from the last allocation, which takes
+less code.
 
 A target provides memory in one of two ways:
 

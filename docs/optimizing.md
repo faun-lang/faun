@@ -191,6 +191,16 @@ before trying again.
   the last.** concordance took less time, but save-load 14% more, since its
   blocks no longer came in the order of their addresses, and
   conjugate-gradient's peak rose from 277 to 323 MB.
+- **Jumping from a freed large block to the end of what was used,** to pass
+  fewer blocks in use when searching for room. concordance took 15% less time,
+  but peak memory rose 72% on sat and 17% on concordance: the holes jumped over
+  were not used again until the search came round. Bins find the holes without
+  passing what lies between.
+- **Splitting new blocks from whichever hole was found last,** rather than from
+  one front. In a simulation of the allocations, sat's heap was 5.3 times as
+  large and error-handling's 1.2 times.
+- **Asking more blocks of a bin before the next,** in place of rounding sizes
+  up. In the same simulation access-log's heap was 1.8 times as large.
 - **Copying a new key of a map out of the input it is a slice of.** No less
   memory and no time gained: word-frequency reads its input whole, and
   access-log had little to let go.

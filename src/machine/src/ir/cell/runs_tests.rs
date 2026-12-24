@@ -38,6 +38,7 @@ fn runs_runtime(program: &mut Program) -> (Runs, FunctionId) {
         natural::append(program, HEAP, [Helper::Allocate].into(), None, Some(sweep)).unwrap();
     let heap = RunsHeap {
         allocate: library.require(Helper::Allocate),
+        free: library.free,
         sweep,
         run: RunsHeap::run_count(u64::MAX),
         most_run: 65536,

@@ -572,8 +572,7 @@ fn keeps_blocks_apart_under_random_use() {
     }
 }
 
-/// Blocks too large for a size list are freed and taken again, so the
-/// search often starts at one freed behind it.
+/// Blocks too large for a size list are freed, joined and taken again.
 #[test]
 fn keeps_blocks_apart_in_a_heap_that_grows() {
     for (bits, seed) in [32, 64]
@@ -1133,12 +1132,12 @@ fn reuses_and_coalesces_blocks_before_growth() {
     }
 }
 
-/// A heap that grows passes out each block from the front of the free
-/// block where the search starts, so blocks asked for in turn lie end to
-/// end; a request that would leave less than the smallest block behind is
-/// the search's, which takes the free block whole rather than growing.
+/// A heap that grows passes out each block from the front of one free
+/// block, so blocks asked for in turn lie end to end; a request that would
+/// leave less than the smallest block behind takes the free block whole
+/// rather than growing.
 #[test]
-fn splits_blocks_from_where_the_search_starts() {
+fn splits_blocks_from_one_free_block() {
     for bits in [32, 64] {
         let word = u64::from(bits / 8);
         let conf = Config {
@@ -1189,10 +1188,10 @@ fn allocating(config: Config) -> (Program, Library, FunctionId) {
     (fixture.program, fixture.library, allocate)
 }
 
-/// A block too large for a size list, freed before where the search starts,
-/// is taken again for a request it fits rather than the heap's free end;
-/// for a request larger than it, the free end is taken. One with room to
-/// split is split, and the next request continues in it.
+/// A block too large for a size list is taken again, once freed, for a
+/// request it fits rather than the heap's free end; for a request larger
+/// than it, the free end is taken. One with room to split is split, and the
+/// next request takes the rest.
 #[test]
 fn takes_a_freed_large_block_before_the_free_end() {
     for bits in [32, 64] {
@@ -1218,22 +1217,21 @@ fn takes_a_freed_large_block_before_the_free_end() {
             let bytes = b.constant(WORD, large / 2 * word);
             let front_end = b.binary(Binary::Add, front_at, bytes);
             let continued = b.compare(Relation::Equal, front_end, back_at);
-            let in_larger = b.compare(Relation::Equal, front, larger);
+            let in_first = b.compare(Relation::Equal, front, first);
             for block in [kept, front, back] {
                 b.call(lib.release, &[block]);
             }
-            let all = all(b, &[reused, past, in_larger, continued]);
+            let all = all(b, &[reused, past, in_first, continued]);
             b.ret(&[all]);
         });
         returns_one(&p, check, conf);
     }
 }
 
-/// Blocks freed together, as a region frees its chunks, start the search at
-/// the lowest of them that lies before where it started: a block freed
-/// after it, above it, does not move it on.
+/// Blocks given back without a release, as a region gives its chunks, are
+/// taken again, the last first.
 #[test]
-fn search_starts_at_the_lowest_block_freed_together() {
+fn takes_again_blocks_given_back() {
     for bits in [32, 64] {
         let word = u64::from(bits / 8);
         let conf = growing_heap(bits);
@@ -1242,17 +1240,12 @@ fn search_starts_at_the_lowest_block_freed_together() {
         p.define(check, |b, _| {
             let large = 60;
             let blocks = [(); 2].map(|()| block_of(b, allocate, large, word));
-            let kept = block_of(b, allocate, 4, word);
+            block_of(b, allocate, 4, word);
             for block in blocks {
-                let free = b.constant(WORD, 0);
-                b.store(super::Width::Word, block, super::Offset::Words(1), free);
-                lib.resume_at(b, block);
+                lib.give(b, block);
             }
             let again = [(); 2].map(|()| block_of(b, allocate, large, word));
-            let same = [0, 1].map(|at| b.compare(Relation::Equal, again[at], blocks[at]));
-            for block in again.into_iter().chain([kept]) {
-                b.call(lib.release, &[block]);
-            }
+            let same = [0, 1].map(|at| b.compare(Relation::Equal, again[at], blocks[1 - at]));
             let both = all(b, &same);
             b.ret(&[both]);
         });
@@ -1274,8 +1267,7 @@ fn block_grows_over_the_whole_free_block_after_it() {
             let half = 40;
             let whole = block_of(b, allocate, 2 * half, word);
             let kept = block_of(b, allocate, 4, word);
-            // The front of the freed block, with the rest free after it and
-            // the search starting there.
+            // The front of the freed block, with the rest free after it.
             b.call(lib.release, &[whole]);
             let front = block_of(b, allocate, half, word);
             let grown = [2 * half + 1, 2 * half - 1].map(|words| {
@@ -1291,6 +1283,26 @@ fn block_grows_over_the_whole_free_block_after_it() {
             b.ret(&[both]);
         });
         returns_one(&p, check, conf);
+    }
+}
+
+/// A block that takes the whole of a new arena is given back and taken again:
+/// nothing past the arena's end counts as free.
+#[test]
+fn block_as_large_as_its_arena_is_taken_again() {
+    for bits in [16, 32, 64] {
+        let word = u64::from(bits / 8);
+        let config = growing_heap(bits);
+        let (mut p, lib, allocate) = allocating(config);
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let large = block_of(b, allocate, 1000, word);
+            b.call(lib.release, &[large]);
+            let again = block_of(b, allocate, 1000, word);
+            let same = b.compare(Relation::Equal, again, large);
+            b.ret(&[same]);
+        });
+        returns_one(&p, check, config);
     }
 }
 
@@ -1337,8 +1349,8 @@ fn block_grown_over_a_freed_block_is_forgotten() {
             let whole = block_of(b, allocate, 2 * large, word);
             let second = block_of(b, allocate, later, word);
             let kept = block_of(b, allocate, 4, word);
-            // The freed block's halves are taken in turn, the second by the
-            // search, which then starts at the second block, then freed.
+            // The freed block's halves are taken in turn, and the second
+            // block, which follows them, is freed.
             b.call(lib.release, &[whole]);
             let front = block_of(b, allocate, large, word);
             let first = block_of(b, allocate, large, word);
@@ -1382,8 +1394,9 @@ fn blocks_end_to_end(
     };
     let first = allocate_words(b, 4);
     let second = allocate_words(b, 5);
-    // The rest of the arena, after its header of two words.
-    let last = allocate_words(b, 1024 / word - 2 - 4 - 5);
+    // The rest of the arena, but a word, past the two words before its
+    // blocks and the two after.
+    let last = allocate_words(b, 1024 / word - 4 - 4 - 5 - 1);
     let end_to_end = |b: &mut Builder<'_>, block: ValueId, next: ValueId, words: u64| {
         let block = b.convert(WORD, block);
         let bytes = b.constant(WORD, words * word);
@@ -1431,16 +1444,16 @@ fn apart(
     b.binary(Binary::Or, before, after)
 }
 
-/// Ask for the blocks [`resumes_free_list_search_after_coalescing`]
+/// Ask for the blocks [`a_block_joined_by_a_sweep_is_listed_once`]
 /// asks for, `word` bytes a word, and answer whether the last two share no
 /// memory.
 fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, word: u64) -> ValueId {
     // Two blocks too large for a list, three small enough, and the rest of
-    // the arena's blocks, after its header of two words.
+    // the arena, past the two words before its blocks and the two after.
     let (big, small) = (53, 23);
-    let rest = 4096 / word - 2 - 2 * big - 3 * small;
+    let rest = 4096 / word - 4 - 2 * big - 3 * small;
     // Too large for the two joined, and not for the second and the listed
-    // three, which the search may join only once the lists are given back.
+    // three, which only a sweep joins.
     let (requested, over) = (2 * big + 8, 2 * big - 6);
     // A block of `words` words, header and all.
     let allocate_words = |b: &mut Builder<'_>, words: u64| {
@@ -1450,8 +1463,7 @@ fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, wor
     let first = allocate_words(b, big);
     let second = allocate_words(b, big);
     let listed: Vec<_> = (0..3).map(|_| allocate_words(b, small)).collect();
-    allocate_words(b, rest);
-    // The search now begins at the second.
+    fill(b, allocate, rest, word);
     b.call(lib.release, &[first]);
     let first = allocate_words(b, big);
     for block in [first, second].into_iter().chain(listed) {
@@ -1478,14 +1490,11 @@ fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, wor
     )
 }
 
-/// A search that finds no room iterates every arena, joining free blocks
-/// as it goes, and may join the block it began at into the one before it.
-/// Looking again once the size lists are given back, it begins at the
-/// first block, not inside that joined one: a block met there would be
-/// passed out while the joined one, which still counts it, is passed out
-/// again over it.
+/// A sweep joins blocks in bins and on size lists into the one before them,
+/// and lists only the joined one: a block still listed inside it would be
+/// passed out, and the joined one again over it.
 #[test]
-fn resumes_free_list_search_after_coalescing() {
+fn a_block_joined_by_a_sweep_is_listed_once() {
     for bits in [32, 64] {
         let conf = Config {
             heap: natural::Heap::Requested { first_bytes: 4096 },
@@ -1514,12 +1523,12 @@ fn resumes_free_list_search_after_coalescing() {
     }
 }
 
-/// The first arena of a heap large enough that a search goes round it
-/// only for what pays. A heap counts what it first asks for twice, so this
-/// one counts two mebibytes, and a sixteenth of the one past what a heap is
-/// always gone round at pays for a round.
+/// The first arena of a heap large enough that it is swept only for what
+/// pays. A heap counts what it first asks for twice, so this one counts two
+/// mebibytes, and a sixteenth of the one past what is swept for anything
+/// pays for a sweep.
 const LARGE_ARENA: u64 = 1 << 20;
-const PAYS_FOR_A_ROUND: u64 = 64 << 10;
+const PAYS_FOR_A_SWEEP: u64 = 64 << 10;
 
 fn large_heap(bits: u16) -> Config {
     Config {
@@ -1532,37 +1541,37 @@ fn large_heap(bits: u16) -> Config {
 
 /// How many bytes `p`'s heap has asked the target for.
 fn heap_bytes(p: &Program, evaluation: &Evaluation) -> u64 {
-    u64::try_from(evaluation.globals.len() - p.globals().len()).unwrap()
+    let globals = p.globals().len().next_multiple_of(8);
+    u64::try_from(evaluation.globals.len() - globals).unwrap()
 }
 
-/// Free a block of `hole` bytes among the blocks of a large heap's first
-/// arena, with too little left at its end, and ask for as many again.
-/// Returns whether the block was taken again, and the heap's bytes.
-fn takes_a_hole_in_a_large_heap(bits: u16, hole: u64) -> (bool, u64) {
+/// Ask for blocks of sizes that are not rounded, `words` words in all.
+fn fill(b: &mut Builder<'_>, allocate: FunctionId, words: u64, word: u64) {
+    let each = 30;
+    repeat(b, words / each - 1, |b| {
+        block_of(b, allocate, each, word);
+    });
+    block_of(b, allocate, each + words % each, word);
+}
+
+/// Free two blocks of half of `freed` bytes, the first first, end to end in
+/// a large heap's first arena, with too little left at its end, and ask for
+/// one block as large as both, which only a sweep joins. Returns whether it
+/// lies where the first did, and the heap's bytes.
+fn joins_blocks_in_a_large_heap(bits: u16, freed: u64) -> (bool, u64) {
     let word = u64::from(bits / 8);
     let conf = large_heap(bits);
     let (mut p, lib, allocate) = allocating(conf);
     let check = p.declare("check", &[], &[WORD]);
     p.define(check, |b, _| {
-        // The block freed last, too large for a list and too small for
-        // the request, is the one remembered, so only a search finds the
-        // other.
-        let (hole, last, kept, left) = (hole / word, 50, 4, 8);
-        let first = block_of(b, allocate, hole, word);
-        let second = block_of(b, allocate, last, word);
-        block_of(b, allocate, kept, word);
-        // The rest of the arena, after its header of two words.
-        block_of(
-            b,
-            allocate,
-            LARGE_ARENA / word - 2 - hole - last - kept - left,
-            word,
-        );
-        for block in [first, second] {
+        let (half, left) = (freed / 2 / word, 8);
+        let blocks = [(); 2].map(|()| block_of(b, allocate, half, word));
+        fill(b, allocate, LARGE_ARENA / word - 4 - 2 * half - left, word);
+        for block in blocks {
             b.call(lib.release, &[block]);
         }
-        let again = block_of(b, allocate, hole, word);
-        let same = b.compare(Relation::Equal, again, first);
+        let joined = block_of(b, allocate, 2 * half, word);
+        let same = b.compare(Relation::Equal, joined, blocks[0]);
         b.ret(&[same]);
     });
     let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);
@@ -1570,17 +1579,16 @@ fn takes_a_hole_in_a_large_heap(bits: u16, hole: u64) -> (bool, u64) {
     (same, heap_bytes(&p, &evaluation))
 }
 
-/// A large heap with no room at its end goes round for a freed block that
-/// pays for passing every block in use, and takes it; for one that does
-/// not, it grows.
+/// A large heap with no room is swept where enough was freed to pay for
+/// passing every block, and joins what was freed; where less was, it grows.
 #[test]
-fn large_heap_goes_round_only_for_what_pays() {
+fn large_heap_is_swept_only_for_what_pays() {
     for bits in [32, 64] {
-        let (taken, bytes) = takes_a_hole_in_a_large_heap(bits, PAYS_FOR_A_ROUND);
-        assert!(taken, "{bits}");
+        let (joined, bytes) = joins_blocks_in_a_large_heap(bits, PAYS_FOR_A_SWEEP);
+        assert!(joined, "{bits}");
         assert_eq!(bytes, LARGE_ARENA, "{bits}");
-        let (taken, bytes) = takes_a_hole_in_a_large_heap(bits, PAYS_FOR_A_ROUND / 2);
-        assert!(!taken, "{bits}");
+        let (joined, bytes) = joins_blocks_in_a_large_heap(bits, PAYS_FOR_A_SWEEP / 2);
+        assert!(!joined, "{bits}");
         assert!(bytes > LARGE_ARENA, "{bits}");
     }
 }
@@ -1604,9 +1612,8 @@ fn joins_listed_blocks_in_a_large_heap(bits: u16, listed: u64) -> (bool, bool, u
             block_of(b, allocate, small, word);
         });
         block_of(b, allocate, kept, word);
-        // The rest of the arena, after its header of two words.
-        let rest = LARGE_ARENA / word - 2 - count * small - kept - left;
-        block_of(b, allocate, rest, word);
+        let rest = LARGE_ARENA / word - 4 - count * small - kept - left;
+        fill(b, allocate, rest, word);
         let start = b.convert(WORD, first);
         release_end_to_end(b, &lib, start, count, small * word);
         let joined = block_of(b, allocate, wanted, word);
@@ -1645,17 +1652,16 @@ fn release_end_to_end(b: &mut Builder<'_>, lib: &Library, start: ValueId, count:
     });
 }
 
-/// A large heap with no room at its end gives its size lists back to the
-/// search, which joins their blocks, where they pay for going round it.
-/// Where they do not, it grows and the lists keep their blocks.
+/// A sweep of a large heap joins the blocks on its size lists, where they
+/// pay for it. Where they do not, it grows and the lists keep their blocks.
 #[test]
-fn large_heap_gives_its_lists_back_only_where_they_pay() {
+fn large_heap_joins_listed_blocks_only_where_they_pay() {
     for bits in [32, 64] {
-        let (joined, listed, bytes) = joins_listed_blocks_in_a_large_heap(bits, PAYS_FOR_A_ROUND);
+        let (joined, listed, bytes) = joins_listed_blocks_in_a_large_heap(bits, PAYS_FOR_A_SWEEP);
         assert!(joined && !listed, "{bits}");
         assert_eq!(bytes, LARGE_ARENA, "{bits}");
         let (joined, listed, bytes) =
-            joins_listed_blocks_in_a_large_heap(bits, PAYS_FOR_A_ROUND / 2);
+            joins_listed_blocks_in_a_large_heap(bits, PAYS_FOR_A_SWEEP / 2);
         assert!(!joined && listed, "{bits}");
         assert!(bytes > LARGE_ARENA, "{bits}");
     }
@@ -1825,6 +1831,8 @@ fn freed_cell_leaves_its_size_alone_in_word_0() {
                 .into_iter()
                 .map(|words| {
                     let cell = block_of(b, allocate, words, word);
+                    // Freed, it is not joined to what is free after it.
+                    block_of(b, allocate, 6, word);
                     share_word_0(b, cell, beside);
                     b.call(library.release, &[cell]);
                     word_0_is(b, cell, words * word)
@@ -1890,9 +1898,8 @@ fn cell_allocator_answers_a_block_holding_the_shared_word() {
 
 /// A free block of six words between two in use is too small to split
 /// for a cell of four, so the cell is given all of it and keeps the
-/// block's size beside its own tag. A heap of one run meets that block
-/// where its search goes round; one that grows meets room at its end
-/// first.
+/// block's size beside its own tag. The search of a heap of one run comes to
+/// that block; one that grows splits its front first.
 #[test]
 fn cell_in_a_block_left_larger_keeps_the_blocks_size() {
     for config in shared_heaps() {

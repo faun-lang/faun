@@ -512,6 +512,7 @@ impl CellPlan {
         let max = u64::MAX >> (64 - word_bits);
         let heap = natural::RunsHeap {
             allocate: library.require(Helper::Allocate),
+            free: library.free,
             sweep,
             run: natural::RunsHeap::run_count(max),
             most_run: 1 << 16,

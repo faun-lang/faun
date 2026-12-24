@@ -683,10 +683,8 @@ impl Chunks {
                 let block = b.convert(A, state[0]);
                 let next = b.load(Width::Word, block, NEXT);
                 // A chunk is exclusively owned from allocation to here.
-                let free = b.constant(W, 0);
                 b.census_free(block);
-                b.store(Width::Word, block, Offset::Words(1), free);
-                library.resume_at(b, block);
+                library.give(b, block);
                 b.continue_(&[next]);
             });
         });

@@ -1,9 +1,9 @@
 use super::large::Mapped;
+use super::requested::{Requested, bin_count};
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
-    declare, eq, header, lt, number, set_length, size64, sub,
+    declare, eq, lt, number, set_length, size64, sub,
 };
-use crate::ir::Direction;
 
 #[derive(Clone, Copy)]
 pub(super) struct CountRoutines {
@@ -180,779 +180,52 @@ pub(super) fn block_size(b: &mut Builder<'_>, cap: ValueId, word: usize) -> Valu
     b.binary(Binary::And, size, whole_words)
 }
 
-/// Words at the start of every arena: the next arena, and where its blocks
-/// end. A next of zero is the first arena, the one in the globals.
-const ARENA_WORDS: usize = 2;
-
-/// The words of a growing heap's state after where its search starts: how
-/// many bytes the heap is counted as, and how often the search under way
-/// has reached the end of a round.
-const TOTAL: u8 = 2;
-const ROUNDS: u8 = 3;
-
-/// A heap counted as no more bytes than this is searched whole before it
-/// grows: its blocks are few enough to pass every time, and a small
-/// program holds no more than it needs. Past it, a search goes round the
-/// heap only for [`WORTH_A_ROUND`] of what the heap is counted as beyond
-/// it, in bytes freed since a search last went round: with less to find,
-/// passing every block in use costs more than the memory is worth, and
-/// the heap grows instead.
-const SEARCHED_WHOLE: u64 = 1 << 20;
-/// The part of a heap that must have been freed for a search to go round
-/// it, as a shift: a sixteenth. An eighth and a sixteenth saved the same
-/// walks where they were measured, and a sixteenth leaves half as much
-/// unseen.
-const WORTH_A_ROUND: u16 = 4;
-
-/// The allocator of a heap that grows: a ring of arenas, searched first-fit
-/// from where the last allocation ended. The first is in the globals and
-/// holds no blocks, so the image holds none of the heap: every other comes
-/// from the target's `grow`, the first of them `first_bytes` large, which the
-/// first allocation asks for. Where no arena has room, a new one at least as
-/// large as the heap so far is asked for, so the heap doubles and a program
-/// asks the target a number of times logarithmic in what it holds. Where the
-/// target has not that much, it is asked for no more than is wanted.
-///
-/// Where the search starts is kept in the globals with the heap's size.
-/// Every allocation moves it, so a search that coalesced blocks around it
-/// never starts inside one.
-///
-/// A search goes on from arena to arena, older each time and then round to
-/// the newest, whose end is where a round of the ring ends. There the heap
-/// grows, unless going round again pays for passing every block in use:
-/// see [`Rover::goes_round_again`].
-#[expect(
-    clippy::too_many_lines,
-    reason = "the search and the growth share the state they keep"
-)]
-pub(super) fn growing(
-    p: &mut Program,
-    first_bytes: usize,
-    arena: Arena,
-    classes: Option<SizeClasses>,
-    mapped: Option<Mapped>,
-) -> Allocator {
-    let Arena {
-        word, max, fail, ..
-    } = arena;
-    let sizes = arena.sizes();
-    let padding = (word - p.globals().len() % word) % word;
-    if padding != 0 {
-        p.global(&vec![0; padding]);
-    }
-    let start = ARENA_WORDS * word;
-    // The first arena: its header, and no blocks, since its blocks end
-    // where they begin.
-    let mut bytes = vec![0; start];
-    header(&mut bytes, 1, size64(start), word);
-    let heap = p.global(&bytes);
-    // Where the search starts, as an arena (zero for the first) and an
-    // offset in it; how large the heap is counted as, which is what the
-    // first arena asked for is; and how often a search has reached the end
-    // of a round, kept here rather than iterating with it so that a search
-    // carries two values, as the narrowest target does.
-    let mut state = vec![0; 4 * word];
-    header(&mut state, 1, size64(start), word);
-    header(&mut state, usize::from(TOTAL), size64(first_bytes), word);
-    let kept_at = p.global(&state);
-    let rover = Rover {
-        heap,
-        kept_at,
-        word,
-        freed: classes.and_then(|classes| classes.freed),
-        mapped,
-    };
-    p.kept_heap = Some(KeptHeap {
-        kept_pages: mapped.map(|mapped| mapped.kept().slots()),
-        ..KeptHeap::new(Place::Arenas { first: heap }, arena, classes)
-    });
-    let grow = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
-    let coalesce = coalescing(p);
-    let claim = claiming(p, word);
-    let allocate = declare(p, "nat.allocate", &[W], &[A]);
-    // Apart from the search, taking a listed block or the heap's free end
-    // needs no frame.
-    // The search takes the capacity first, where the request leaves it, so
-    // a miss reaches it with nothing to move.
-    let search = classes.map(|_| declare(p, "nat.search", &[W, W], &[A]));
-    let found = |b: &mut Builder<'_>, requested: ValueId, cap: ValueId| {
-        rover.forget_freed(b);
-        let nil = number(b, 0);
-        let first = b.address_of(heap);
-        let kept = b.address_of(kept_at);
-        // An arena named by a word, where zero is the first.
-        let arena_at = |b: &mut Builder<'_>, named: ValueId| rover.arena(b, named);
-        let named = b.load(Width::Word, kept, Offset::Words(0));
-        let arena = arena_at(b, named);
-        let offset = b.load(Width::Word, kept, Offset::Words(1));
-        b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), nil);
-        let found = b.loop_(&[arena, offset], &[A, W], |b, state| {
-            let (arena, offset) = (state[0], state[1]);
-            let end = b.load(Width::Word, arena, Offset::Words(1));
-            let at_end = eq(b, offset, end);
-            b.exit_if(at_end, |b| {
-                // The first arena comes before the newest, and is the
-                // newest where there is no other.
-                let first = b.address_of(heap);
-                let newest = b.load(Width::Word, first, Offset::Words(0));
-                let newest = arena_at(b, newest);
-                let (here, newest) = (b.convert(W, arena), b.convert(W, newest));
-                let round_ends = eq(b, here, newest);
-                b.when(round_ends, |b| {
-                    let again = rover.goes_round_again(b, classes);
-                    b.exit_unless(again, |b| {
-                        let nil = number(b, 0);
-                        let first = b.address_of(heap);
-                        b.break_(&[first, nil]);
-                    });
-                });
-                let next = b.load(Width::Word, arena, Offset::Words(0));
-                let next = arena_at(b, next);
-                let start = number(b, size64(start));
-                b.continue_(&[next, start]);
-            });
-            let at = address(b, arena, offset);
-            let size = b.load(Width::Word, at, Offset::Words(0));
-            let refs = b.load(Width::Word, at, Offset::Words(1));
-            let nil = number(b, 0);
-            let free = eq(b, refs, nil);
-            b.if_(
-                free,
-                &[],
-                |b| {
-                    let merged = b.call_one(coalesce, &[arena, offset, end]);
-                    b.store(Width::Word, at, Offset::Words(0), merged);
-                    let small = lt(b, merged, requested);
-                    b.if_(
-                        small,
-                        &[],
-                        |b| {
-                            let next = add(b, offset, merged);
-                            b.continue_(&[arena, next]);
-                        },
-                        |b| {
-                            b.call(claim, &[at, requested, cap]);
-                            let taken = b.load(Width::Word, at, Offset::Words(0));
-                            let after = add(b, offset, taken);
-                            let named = b.convert(W, arena);
-                            let kept = b.address_of(kept_at);
-                            b.store(Width::Word, kept, Offset::Words(0), named);
-                            b.store(Width::Word, kept, Offset::Words(1), after);
-                            let one = number(b, 1);
-                            b.break_(&[at, one]);
-                        },
-                    );
-                },
-                |b| {
-                    let size = sizes.size(b, size);
-                    let next = add(b, offset, size);
-                    b.continue_(&[arena, next]);
-                },
-            );
-        });
-        let (block, met) = (found[0], found[1]);
-        let one = number(b, 1);
-        let met = eq(b, met, one);
-        b.exit_if(met, |b| b.ret(&[block]));
-        if let Some(mapped) = mapped {
-            mapped.kept().unmap_all(b);
-        }
-        // Nothing had room: a new arena, at least as large as the heap.
-        let total = b.load(Width::Word, kept, Offset::Words(i32::from(TOTAL)));
-        let header_bytes = number(b, size64(start));
-        let least = add(b, requested, header_bytes);
-        let smaller = lt(b, least, total);
-        let chunk = b.if_(
-            smaller,
-            &[W],
-            |b| b.yield_(&[total]),
-            |b| b.yield_(&[least]),
-        )[0];
-        // A target that has no more answers an address the chunk would run
-        // past the end of the address space from. Rejected as much as the
-        // heap so far, it is asked for as much as is wanted.
-        let growth_failed = |b: &mut Builder<'_>, page: ValueId, chunk: ValueId| {
-            let top = number(b, max);
-            let room = sub(b, top, chunk);
-            let from = b.convert(W, page);
-            lt(b, room, from)
-        };
-        let page = b.call_one(grow, &[chunk]);
-        let initial_growth_failed = growth_failed(b, page, chunk);
-        let got = b.if_(
-            initial_growth_failed,
-            &[A, W],
-            |b| {
-                let page = b.call_one(grow, &[least]);
-                b.yield_(&[page, least]);
-            },
-            |b| b.yield_(&[page, chunk]),
-        );
-        let (page, chunk) = (got[0], got[1]);
-        let growth_failed = growth_failed(b, page, chunk);
-        b.fail_if(growth_failed, fail);
-        if let Some(mapped) = mapped {
-            mapped.fill_fresh(b, page, chunk);
-        }
-        b.census_arena(page, chunk);
-        let from = b.convert(W, page);
-        let after_first = b.load(Width::Word, first, Offset::Words(0));
-        let grown = add(b, total, chunk);
-        b.store(Width::Word, kept, Offset::Words(i32::from(TOTAL)), grown);
-        // Where the target hands out memory in one run, what it grants
-        // begins where the latest arena ends, and that arena is made longer
-        // rather than a new one begun: blocks either side of where they
-        // met are then one run, which a later search joins.
-        let latest = b.convert(A, after_first);
-        let any = lt(b, nil, after_first);
-        let extends = b.if_(
-            any,
-            &[W],
-            |b| {
-                let end = b.load(Width::Word, latest, Offset::Words(1));
-                let ends_at = add(b, after_first, end);
-                let joins = eq(b, ends_at, from);
-                b.yield_(&[joins]);
-            },
-            |b| b.yield_(&[nil]),
-        )[0];
-        b.exit_if(extends, |b| {
-            let end = b.load(Width::Word, latest, Offset::Words(1));
-            let longer = add(b, end, chunk);
-            b.store(Width::Word, latest, Offset::Words(1), longer);
-            let nil = number(b, 0);
-            b.store(Width::Word, page, Offset::Words(0), chunk);
-            b.store(Width::Word, page, Offset::Words(1), nil);
-            b.call(claim, &[page, requested, cap]);
-            let taken = b.load(Width::Word, page, Offset::Words(0));
-            let after = add(b, end, taken);
-            let kept = b.address_of(kept_at);
-            b.store(Width::Word, kept, Offset::Words(0), after_first);
-            b.store(Width::Word, kept, Offset::Words(1), after);
-            b.ret(&[page]);
-        });
-        b.store(Width::Word, page, Offset::Words(0), after_first);
-        b.store(Width::Word, first, Offset::Words(0), from);
-        b.store(Width::Word, page, Offset::Words(1), chunk);
-        let at = address(b, page, header_bytes);
-        let blocks = sub(b, chunk, header_bytes);
-        let nil = number(b, 0);
-        b.store(Width::Word, at, Offset::Words(0), blocks);
-        b.store(Width::Word, at, Offset::Words(1), nil);
-        b.call(claim, &[at, requested, cap]);
-        let taken = b.load(Width::Word, at, Offset::Words(0));
-        let after = add(b, header_bytes, taken);
-        b.store(Width::Word, kept, Offset::Words(0), from);
-        b.store(Width::Word, kept, Offset::Words(1), after);
-        b.ret(&[at]);
-    };
-    Allocator {
-        allocate,
-        search,
-        rover: Some(rover),
-        mapped,
-    }
-    .define(p, arena, classes, found)
-}
-
 /// The allocator's entries. Where blocks are kept on size lists and cells
 /// share word 0, the search is a routine of its own, entered where a list
 /// has no block, as the allocator of cells does too. So it is on a heap
-/// that grows, whose free end is taken before the search is entered.
+/// that grows, whose front is split before the search is entered.
 #[derive(Clone, Copy)]
 pub(super) struct Allocator {
     pub(super) allocate: FunctionId,
     pub(super) search: Option<FunctionId>,
-    pub(super) rover: Option<Rover>,
-    /// Where a large block is a mapping of its own.
-    pub(super) mapped: Option<Mapped>,
+    /// The heap, where it grows.
+    pub(super) requested: Option<Requested>,
 }
 
-impl Allocator {
-    /// Declare the search as a routine of its own where the allocator of
-    /// cells enters it.
-    pub(super) fn search(
-        p: &mut Program,
-        classes: Option<SizeClasses>,
-        cells: Option<SizeWord>,
-    ) -> Option<FunctionId> {
-        (classes.is_some() && cells.is_some()).then(|| declare(p, "nat.search", &[W, W], &[A]))
-    }
-
-    /// Define the entries around `found`, which returns a claimed block of
-    /// the bytes asked for, for a request of the capacity it is passed
-    /// second.
-    pub(super) fn define(
-        self,
-        p: &mut Program,
-        arena: Arena,
-        classes: Option<SizeClasses>,
-        found: impl FnOnce(&mut Builder<'_>, ValueId, ValueId),
-    ) -> Self {
-        let Self {
-            allocate,
-            search,
-            rover,
-            mapped,
-        } = self;
-        let enter = |b: &mut Builder<'_>, cap: ValueId| {
-            // A request for nothing, or one whose size wraps, comes to less
-            // than the smallest block, so no size list answers either.
-            let requested = block_size(b, cap, arena.word);
-            let larger = |b: &mut Builder<'_>| {
-                arena.answer_unusual(b, cap);
-                if let Some(mapped) = mapped {
-                    mapped.take(b, requested, cap);
-                }
-                if let Some(rover) = rover {
-                    rover.take_freed(b, requested, cap);
-                }
-            };
-            match classes {
-                Some(classes) => classes.take(b, requested, cap, larger),
-                None => larger(b),
-            }
-            requested
-        };
-        let Some(search) = search else {
-            p.define(allocate, |b, args| {
-                let requested = enter(b, args[0]);
-                found(b, requested, args[0]);
-            });
-            return self;
-        };
-        p.define(allocate, |b, args| {
-            let requested = enter(b, args[0]);
-            if let Some(rover) = rover {
-                rover.take(b, requested, Claimed::Block { cap: args[0] });
-            }
-            let block = b.call_one(search, &[args[0], requested]);
-            b.ret(&[block]);
-        });
-        p.define(search, |b, args| found(b, args[1], args[0]));
-        self
-    }
-}
-
-/// Where the search starts: `kept_at` names an arena, zero for the first,
-/// which is `heap`, and an offset in it.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Rover {
-    heap: DataId,
-    kept_at: DataId,
-    word: usize,
-    freed: Option<Freed>,
-    mapped: Option<Mapped>,
-}
-
-/// Two global words. The first is the last block too large for a size
-/// list freed since the last search, or zero. A block may lie inside
-/// another only once the search has joined it to the free block before it,
-/// or a block grown where it lies has taken it: each forgets it. The second
-/// is how many bytes have gone back to the heap, off the size lists, since
-/// a search last went round it.
-#[derive(Clone, Copy, Debug)]
-struct Freed(DataId);
-
-impl Freed {
-    fn load(self, b: &mut Builder<'_>) -> ValueId {
-        let slot = b.address_of(self.0);
-        b.load(Width::Word, slot, Offset::Words(0))
-    }
-
-    /// How many bytes have gone back to the heap since a search last went
-    /// round it.
-    fn bytes(self, b: &mut Builder<'_>) -> ValueId {
-        let slot = b.address_of(self.0);
-        b.load(Width::Word, slot, Offset::Words(1))
-    }
-
-    fn set_bytes(self, b: &mut Builder<'_>, bytes: ValueId) {
-        let slot = b.address_of(self.0);
-        b.store(Width::Word, slot, Offset::Words(1), bytes);
-    }
-
-    /// Count `bytes` more as gone back to the heap.
-    fn count(self, b: &mut Builder<'_>, bytes: ValueId) {
-        let before = self.bytes(b);
-        let after = add(b, before, bytes);
-        self.set_bytes(b, after);
-    }
-
-    /// Count `bytes` fewer, of a block taken again before a search passed
-    /// it, where that many are counted.
-    fn discount(self, b: &mut Builder<'_>, bytes: ValueId) {
-        let before = self.bytes(b);
-        let after = b.binary(Binary::Monus, before, bytes);
-        self.set_bytes(b, after);
-    }
-
-    fn remember(self, b: &mut Builder<'_>, block: ValueId) {
-        let slot = b.address_of(self.0);
-        let named = b.convert(W, block);
-        b.store(Width::Word, slot, Offset::Words(0), named);
-    }
-
-    fn forget(self, b: &mut Builder<'_>) {
-        let slot = b.address_of(self.0);
-        let nil = number(b, 0);
-        b.store(Width::Word, slot, Offset::Words(0), nil);
-    }
-}
-
-/// How far a block lies into the arena where the search starts, and
-/// whether that is before where it starts.
-struct Behind {
-    offset: ValueId,
-    behind: ValueId,
-}
-
-/// The block where the search starts, and how far into its arena it lies.
-struct Start {
-    at: ValueId,
-    offset: ValueId,
-    /// The size of the block before it.
-    size: ValueId,
-}
-
-/// What a block taken from the heap's free end holds beside its count.
+/// What a block split from the front of a free one holds beside its count.
 #[derive(Clone, Copy)]
-enum Claimed {
+pub(super) enum Claimed {
     /// Its size, and the capacity asked for where a natural keeps its length.
     Block { cap: ValueId },
     /// The word 0 a cell that shares it asked for.
     Cell { shared: ValueId },
 }
 
-impl Rover {
-    /// Return a block of `requested` bytes split from the front of the free
-    /// block where the search starts, where that leaves at least the
-    /// smallest block behind: the block the search would choose. A heap
-    /// that grows takes most of its blocks this way, with nothing to search
-    /// or join.
-    fn take(self, b: &mut Builder<'_>, requested: ValueId, claimed: Claimed) {
-        let kept = b.address_of(self.kept_at);
-        let named = b.load(Width::Word, kept, Offset::Words(0));
-        // The first arena holds no blocks: there the search grows the heap.
-        let nil = number(b, 0);
-        let later = lt(b, nil, named);
-        b.when(later, |b| {
-            let arena = b.convert(A, named);
-            let offset = b.load(Width::Word, kept, Offset::Words(1));
-            let end = b.load(Width::Word, arena, Offset::Words(1));
-            let inside = lt(b, offset, end);
-            b.when(inside, |b| {
-                let at = address(b, arena, offset);
-                let refs = b.load(Width::Word, at, Offset::Words(1));
-                let nil = number(b, 0);
-                let free = eq(b, refs, nil);
-                b.when(free, |b| self.split(b, at, requested, claimed));
-            });
-        });
-    }
-
-    /// Return the front of the free block at `at`, `requested` bytes, where
-    /// that leaves at least the smallest block behind.
-    fn split(self, b: &mut Builder<'_>, at: ValueId, requested: ValueId, claimed: Claimed) {
-        // A free block's word 0 is its size alone.
-        let size = b.load(Width::Word, at, Offset::Words(0));
-        // One short of the bytes asked for and the smallest block.
-        let short = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
-        let short = add(b, requested, short);
-        let fits = lt(b, short, size);
-        b.exit_if(fits, |b| {
-            let rest = sub(b, size, requested);
-            let tail = address(b, at, requested);
-            let nil = number(b, 0);
-            // Only a listed block's third word is read: the rest, free,
-            // needs its size and a count of zero.
-            b.store(Width::Word, tail, Offset::Words(0), rest);
-            b.store(Width::Word, tail, Offset::Words(1), nil);
-            let one = number(b, 1);
-            b.store(Width::Word, at, Offset::Words(1), one);
-            match claimed {
-                Claimed::Block { cap } => {
-                    b.store(Width::Word, at, Offset::Words(0), requested);
-                    set_length(b, at, cap);
-                }
-                Claimed::Cell { shared } => {
-                    b.store(Width::Word, at, Offset::Words(0), shared);
-                }
-            }
-            let kept = b.address_of(self.kept_at);
-            let offset = b.load(Width::Word, kept, Offset::Words(1));
-            let after = add(b, offset, requested);
-            b.store(Width::Word, kept, Offset::Words(1), after);
-            b.ret(&[at]);
-        });
-    }
-
-    /// `nat.extend(block, cap)`: make the block at `block`, whose word 0 is
-    /// its size, hold `cap` bytes, more than it does, and return where it
-    /// lies now, or zero where it could not.
-    /// A block in the heap can where nothing else holds it, it ends where
-    /// the search starts, and the free block there has the room. It takes
-    /// the front it needs where that leaves at least the smallest block,
-    /// which begins with its size alone, and the whole free block
-    /// otherwise; the search starts after the block. A mapped block moves
-    /// where its mapping cannot grow. Word 2 is the caller's to write.
-    pub(super) fn extending(self, p: &mut Program) -> FunctionId {
-        let f = declare(p, "nat.extend", &[A, W], &[W]);
-        p.define(f, |b, args| {
-            let (block, cap) = (args[0], args[1]);
-            let nil = number(b, 0);
-            let requested = block_size(b, cap, self.word);
-            let size = size_held_alone(b, block);
-            if let Some(mapped) = self.mapped {
-                mapped.extend(b, block, size, requested);
-            }
-            let after = self.free_after(b, block, size, requested);
-            let more = sub(b, requested, after.size);
-            let room = b.load(Width::Word, after.at, Offset::Words(0));
-            let short = lt(b, room, more);
-            b.exit_if(short, |b| b.ret(&[nil]));
-            let rest = sub(b, room, more);
-            let smallest = number(b, SMALLEST_BLOCK * size64(self.word));
-            let whole = lt(b, rest, smallest);
-            // Only a listed block's third word is read: the rest, free,
-            // needs its size and a count of zero.
-            let taken = b.if_(
-                whole,
-                &[W],
-                |b| b.yield_(&[room]),
-                |b| {
-                    let tail = address(b, after.at, more);
-                    b.store(Width::Word, tail, Offset::Words(0), rest);
-                    let nil = number(b, 0);
-                    b.store(Width::Word, tail, Offset::Words(1), nil);
-                    b.yield_(&[more]);
-                },
-            )[0];
-            let size = add(b, after.size, taken);
-            b.store(Width::Word, block, Offset::Words(0), size);
-            let resumed = add(b, after.offset, taken);
-            let kept = b.address_of(self.kept_at);
-            b.store(Width::Word, kept, Offset::Words(1), resumed);
-            self.forget_freed(b);
-            let named = b.convert(W, block);
-            b.ret(&[named]);
-        });
-        f
-    }
-
-    /// The free block `block`, of `size` bytes, ends at, where it is smaller
-    /// than `requested` and the search starts there, and otherwise a return
-    /// of zero.
-    fn free_after(
-        self,
-        b: &mut Builder<'_>,
-        block: ValueId,
-        size: ValueId,
-        requested: ValueId,
-    ) -> Start {
-        let nil = number(b, 0);
-        // A request so large it wraps is smaller than the block.
-        let short = lt(b, size, requested);
-        b.exit_unless(short, |b| b.ret(&[nil]));
-        let kept = b.address_of(self.kept_at);
-        // The first arena, named zero, holds no blocks, and no block ends
-        // within its header's bytes past address zero, so the search
-        // starting there is never where a block ends.
-        let named = b.load(Width::Word, kept, Offset::Words(0));
-        let arena = b.convert(A, named);
-        let offset = b.load(Width::Word, kept, Offset::Words(1));
-        let past = address(b, block, size);
-        let at = address(b, arena, offset);
-        let (past, starts) = (b.convert(W, past), b.convert(W, at));
-        let last = eq(b, past, starts);
-        b.exit_unless(last, |b| b.ret(&[nil]));
-        let end = b.load(Width::Word, arena, Offset::Words(1));
-        let at_end = eq(b, offset, end);
-        b.exit_if(at_end, |b| b.ret(&[nil]));
-        let refs = b.load(Width::Word, at, Offset::Words(1));
-        b.exit_if(refs, |b| b.ret(&[nil]));
-        Start { at, offset, size }
-    }
-
-    /// Start the search at `block`, a block just freed, where it lies
-    /// before where the search starts, in the same arena, and count its
-    /// bytes as gone back to the heap.
-    pub(super) fn resume_at(self, b: &mut Builder<'_>, block: ValueId) {
-        if let Some(freed) = self.freed {
-            let size = b.load(Width::Word, block, Offset::Words(0));
-            freed.count(b, size);
+/// Claim the front `requested` bytes of a free block.
+pub(super) fn claim_front(
+    b: &mut Builder<'_>,
+    block: ValueId,
+    requested: ValueId,
+    claimed: Claimed,
+) {
+    let one = number(b, 1);
+    b.store(Width::Word, block, Offset::Words(1), one);
+    match claimed {
+        Claimed::Block { cap } => {
+            b.store(Width::Word, block, Offset::Words(0), requested);
+            set_length(b, block, cap);
         }
-        let named = b.convert(W, block);
-        let Behind { offset, behind } = self.behind(b, named);
-        b.when(behind, |b| {
-            let kept = b.address_of(self.kept_at);
-            b.store(Width::Word, kept, Offset::Words(1), offset);
-        });
-    }
-
-    fn forget_freed(self, b: &mut Builder<'_>) {
-        if let Some(freed) = self.freed {
-            freed.forget(b);
+        Claimed::Cell { shared } => {
+            b.store(Width::Word, block, Offset::Words(0), shared);
         }
-    }
-
-    /// Whether the search under way, at the end of a round, goes round the
-    /// heap again, and not on to grow it.
-    ///
-    /// It goes round at most twice. First as the heap is, where what was
-    /// freed into it since a search last went round pays for the round.
-    /// Then once with the size lists given back, where they pay for it with
-    /// what was freed and not yet gone round. Where they do not, the lists
-    /// keep their blocks, and what was freed is counted on towards the next
-    /// round.
-    fn goes_round_again(self, b: &mut Builder<'_>, classes: Option<SizeClasses>) -> ValueId {
-        let kept = b.address_of(self.kept_at);
-        let rounds = b.load(Width::Word, kept, Offset::Words(i32::from(ROUNDS)));
-        let nil = number(b, 0);
-        let one = number(b, 1);
-        let begun = eq(b, rounds, nil);
-        let (Some(classes), Some(freed)) = (classes, self.freed) else {
-            b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), one);
-            return begun;
-        };
-        let price = self.price_of_a_round(b, classes);
-        let unseen = freed.bytes(b);
-        let lacking = lt(b, unseen, price);
-        let pays = eq(b, lacking, nil);
-        let as_it_is = b.binary(Binary::And, begun, pays);
-        b.if_(
-            as_it_is,
-            &[W],
-            |b| {
-                // The round passes all that was freed.
-                freed.set_bytes(b, nil);
-                b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), one);
-                b.yield_(&[one]);
-            },
-            |b| {
-                let twice = number(b, 2);
-                let more = lt(b, rounds, twice);
-                b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), twice);
-                let again = b.if_(
-                    more,
-                    &[W],
-                    |b| {
-                        let paid = classes.pay_for_a_round(b, freed, price);
-                        b.yield_(&[paid]);
-                    },
-                    |b| b.yield_(&[nil]),
-                )[0];
-                b.yield_(&[again]);
-            },
-        )[0]
-    }
-
-    /// How many bytes must have been freed for a search to go round the
-    /// heap: [`WORTH_A_ROUND`] of what it is counted as beyond
-    /// [`SEARCHED_WHOLE`], so for a heap no larger, none.
-    fn price_of_a_round(self, b: &mut Builder<'_>, classes: SizeClasses) -> ValueId {
-        let kept = b.address_of(self.kept_at);
-        let total = b.load(Width::Word, kept, Offset::Words(i32::from(TOTAL)));
-        let whole = number(b, SEARCHED_WHOLE.min(classes.listed));
-        let beyond = b.binary(Binary::Monus, total, whole);
-        b.shift(W, Direction::Down, beyond, WORTH_A_ROUND)
-    }
-
-    /// Take the large block freed where it is free, has `requested` bytes
-    /// and lies before where the search starts, in the same arena, and
-    /// forget it. Next-fit would reach that hole only after all the memory
-    /// ahead, untouched too. A block with room to split starts the search,
-    /// whose free block the fast path splits, so later requests continue in
-    /// the hole; one it fits whole is returned, claimed for `cap` bytes, the
-    /// search stays where it was, and the block after it is remembered.
-    fn take_freed(self, b: &mut Builder<'_>, requested: ValueId, cap: ValueId) {
-        let Some(freed) = self.freed else {
-            return;
-        };
-        let named = freed.load(b);
-        b.when(named, |b| {
-            freed.forget(b);
-            // Before where the search starts, the block's header is read
-            // safely.
-            let Behind { offset, behind } = self.behind(b, named);
-            b.when(behind, |b| {
-                let block = b.convert(A, named);
-                let refs = b.load(Width::Word, block, Offset::Words(1));
-                b.unless(refs, |b| {
-                    let size = b.load(Width::Word, block, Offset::Words(0));
-                    let short = number(b, SMALLEST_BLOCK * size64(self.word) - 1);
-                    let short = add(b, requested, short);
-                    let splits = lt(b, short, size);
-                    b.if_(
-                        splits,
-                        &[],
-                        |b| {
-                            let kept = b.address_of(self.kept_at);
-                            b.store(Width::Word, kept, Offset::Words(1), offset);
-                            b.yield_(&[]);
-                        },
-                        |b| {
-                            let small = lt(b, size, requested);
-                            b.exit_unless(small, |b| {
-                                let one = number(b, 1);
-                                b.store(Width::Word, block, Offset::Words(1), one);
-                                set_length(b, block, cap);
-                                let after = address(b, block, size);
-                                freed.remember(b, after);
-                                freed.discount(b, size);
-                                b.ret(&[block]);
-                            });
-                            b.yield_(&[]);
-                        },
-                    );
-                });
-            });
-        });
-    }
-
-    /// How far `named`, an address, lies into the arena where the search
-    /// starts, and whether that is before where it starts. The first arena,
-    /// named zero, holds no blocks, and no block lies within its header's
-    /// bytes past address zero.
-    fn behind(self, b: &mut Builder<'_>, named: ValueId) -> Behind {
-        let kept = b.address_of(self.kept_at);
-        let arena = b.load(Width::Word, kept, Offset::Words(0));
-        let from = b.load(Width::Word, kept, Offset::Words(1));
-        let offset = sub(b, named, arena);
-        let behind = lt(b, offset, from);
-        Behind { offset, behind }
-    }
-
-    /// The arena `named` names, where zero is the first.
-    fn arena(self, b: &mut Builder<'_>, named: ValueId) -> ValueId {
-        let nil = number(b, 0);
-        let is_first = eq(b, named, nil);
-        b.if_(
-            is_first,
-            &[A],
-            |b| {
-                let first = b.address_of(self.heap);
-                b.yield_(&[first]);
-            },
-            |b| {
-                let at = b.convert(A, named);
-                b.yield_(&[at]);
-            },
-        )[0]
     }
 }
 
-/// The size of `block`, whose word 0 is its size, after a return of zero
-/// where something else holds it.
-fn size_held_alone(b: &mut Builder<'_>, block: ValueId) -> ValueId {
-    let refs = b.load(Width::Word, block, Offset::Words(1));
+/// Claim a free block, whose word 0 is its size, for `cap` bytes.
+pub(super) fn claim_whole(b: &mut Builder<'_>, block: ValueId, cap: ValueId) {
     let one = number(b, 1);
-    let alone = eq(b, refs, one);
-    b.exit_unless(alone, |b| {
-        let nil = number(b, 0);
-        b.ret(&[nil]);
-    });
-    b.load(Width::Word, block, Offset::Words(0))
+    b.store(Width::Word, block, Offset::Words(1), one);
+    set_length(b, block, cap);
 }
 
 impl Arena {
@@ -963,7 +236,7 @@ impl Arena {
 
     /// Return the one empty object for a request for no bytes, and fail for
     /// one too large to meet.
-    fn answer_unusual(self, b: &mut Builder<'_>, cap: ValueId) {
+    pub(super) fn answer_unusual(self, b: &mut Builder<'_>, cap: ValueId) {
         let nil = number(b, 0);
         let is_empty = eq(b, cap, nil);
         b.exit_if(is_empty, |b| {
@@ -990,7 +263,8 @@ pub(in crate::ir) const fn block_bytes(cap: u64, word: u64) -> u64 {
 
 /// The most bytes a block answering a request for `cap` bytes holds: a
 /// free block is taken whole where splitting it would leave less than the
-/// smallest block.
+/// smallest block. A heap that grows rounds a large request up first, but
+/// not a cell's, whose size may have to fit beside its tag.
 pub(in crate::ir) const fn most_block_bytes(cap: u64, word: u64) -> u64 {
     block_bytes(cap, word) + (SMALLEST_BLOCK - 1) * word
 }
@@ -1043,8 +317,8 @@ pub(super) fn cell_blocks(
         let mask = number(b, size);
         let requested = b.binary(Binary::And, shared, mask);
         classes.take_cell(b, requested, shared);
-        if let Some(rover) = allocator.rover {
-            rover.take(b, requested, Claimed::Cell { shared });
+        if let Some(heap) = allocator.requested {
+            heap.split_front(b, requested, Claimed::Cell { shared });
         }
         let search = allocator
             .search
@@ -1071,19 +345,18 @@ const SIZE_CLASSES: u64 = 32;
 /// its third word, which a live block holds its length in, and holds a
 /// count of one short of an immortal's, so the heap's search, which takes
 /// only blocks counting zero, passes over it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct SizeClasses {
     heads: DataId,
-    word: usize,
+    pub(super) word: usize,
     /// The count a block on a list holds.
-    listed: u64,
-    sizes: SizeWord,
-    /// `nat.flush(least)`: gives the runs of cells found empty back to the
-    /// search, and every listed block where the two come to `least` bytes,
-    /// and answers how many bytes went back.
-    flush: FunctionId,
-    /// Where the heap grows, the last block freed too large for a list.
-    freed: Option<Freed>,
+    pub(super) listed: u64,
+    pub(super) sizes: SizeWord,
+    /// Where the heap grows, `nat.free`, which is given each block too large
+    /// for a list.
+    pub(super) free: Option<FunctionId>,
+    /// How many bins of larger blocks follow the lists.
+    pub(super) bins: u64,
 }
 
 impl SizeClasses {
@@ -1093,126 +366,105 @@ impl SizeClasses {
         max: u64,
         sizes: SizeWord,
         heap: Heap,
-        sweep: Option<FunctionId>,
     ) -> Self {
         let padding = (word - p.globals().len() % word) % word;
         if padding != 0 {
             p.global(&vec![0; padding]);
         }
-        let classes = usize::try_from(SIZE_CLASSES).expect("a few classes");
-        let heads = p.global(&vec![0; classes * word]);
-        let freed = heap
-            .is_requested()
-            .then(|| Freed(p.global(&vec![0; 2 * word])));
-        let flush = Self::flushing(p, heads, word, sweep);
+        let bins = if heap.is_requested() {
+            bin_count(size64(word))
+        } else {
+            0
+        };
+        let heads = usize::try_from(SIZE_CLASSES + bins).expect("a few lists");
         Self {
-            heads,
+            heads: p.global(&vec![0; heads * word]),
+            bins,
             word,
             listed: max - 1,
             sizes,
-            flush,
-            freed,
+            free: heap
+                .is_requested()
+                .then(|| declare(p, "nat.free", &[A], &[])),
         }
     }
 
-    /// Give the runs of cells found empty back to the search, and every
-    /// listed block where the two come to at least `least` bytes. Returns
-    /// how many bytes went back.
-    pub(super) fn flush(self, b: &mut Builder<'_>, least: ValueId) -> ValueId {
-        b.call_one(self.flush, &[least])
+    /// Where the first bin is.
+    pub(super) fn first_bin(self, b: &mut Builder<'_>) -> ValueId {
+        let heads = b.address_of(self.heads);
+        let lists = number(b, SIZE_CLASSES * size64(self.word));
+        address(b, heads, lists)
     }
 
-    /// Give the lists and the empty runs of cells back to the search where,
-    /// with the bytes `freed` counts, they come to `price`, and count none
-    /// then; where they do not, count what did go back. Returns whether
-    /// they did, and anything went back.
-    fn pay_for_a_round(self, b: &mut Builder<'_>, freed: Freed, price: ValueId) -> ValueId {
+    /// Empty the lists and the bins.
+    pub(super) fn forget_all(self, b: &mut Builder<'_>) {
         let nil = number(b, 0);
-        let unseen = freed.bytes(b);
-        let short = b.binary(Binary::Monus, price, unseen);
-        let given = self.flush(b, short);
-        let unseen = add(b, unseen, given);
-        let lacking = lt(b, unseen, price);
-        let none = eq(b, given, nil);
-        let stays = b.binary(Binary::Or, lacking, none);
-        let left = b.if_(stays, &[W], |b| b.yield_(&[unseen]), |b| b.yield_(&[nil]))[0];
-        freed.set_bytes(b, left);
-        eq(b, stays, nil)
-    }
-
-    /// The routine giving back every run of cells `sweep` finds empty, and
-    /// every listed block where they come to enough.
-    fn flushing(
-        p: &mut Program,
-        heads: DataId,
-        word: usize,
-        sweep: Option<FunctionId>,
-    ) -> FunctionId {
-        let flush = declare(p, "nat.flush", &[W], &[W]);
-        p.define(flush, |b, args| {
-            let least = args[0];
+        b.loop_(&[nil], &[], |b, state| {
+            let end = number(b, (SIZE_CLASSES + self.bins) * size64(self.word));
+            let done = eq(b, state[0], end);
+            b.exit_if(done, |b| b.break_(&[]));
+            let base = b.address_of(self.heads);
+            let at = address(b, base, state[0]);
             let nil = number(b, 0);
-            let swept = sweep.map_or(nil, |sweep| b.call_one(sweep, &[]));
-            let listed = Self::listed_bytes(b, heads, word);
-            let given = add(b, swept, listed);
-            let short = lt(b, given, least);
-            b.exit_if(short, |b| b.ret(&[swept]));
-            b.loop_(&[nil], &[], |b, state| {
-                let class = state[0];
-                let all = number(b, SIZE_CLASSES);
-                let done = eq(b, class, all);
-                b.exit_if(done, |b| b.break_(&[]));
-                let slot = Self::slot(b, heads, class, word);
-                let first = b.load(Width::Word, slot, Offset::Words(0));
-                let nil = number(b, 0);
-                b.store(Width::Word, slot, Offset::Words(0), nil);
-                b.loop_(&[first], &[], |b, state| {
-                    let listed = state[0];
-                    let nil = number(b, 0);
-                    let end = eq(b, listed, nil);
-                    b.exit_if(end, |b| b.break_(&[]));
-                    let block = b.convert(A, listed);
-                    let next = b.load(Width::Word, block, Offset::Words(2));
-                    b.store(Width::Word, block, Offset::Words(1), nil);
-                    b.continue_(&[next]);
-                });
-                let one = number(b, 1);
-                let class = add(b, class, one);
-                b.continue_(&[class]);
-            });
-            b.ret(&[given]);
+            b.store(Width::Word, at, Offset::Words(0), nil);
+            let word = number(b, size64(self.word));
+            let next = add(b, state[0], word);
+            b.continue_(&[next]);
         });
-        flush
     }
 
-    /// How many bytes the lists at `heads` hold: a list's blocks are one
-    /// size.
-    fn listed_bytes(b: &mut Builder<'_>, heads: DataId, word: usize) -> ValueId {
+    /// Give every listed block back to a search for blocks that count zero.
+    /// Returns whether there was one, as a word that is not zero.
+    pub(super) fn flush(self, b: &mut Builder<'_>) -> ValueId {
         let nil = number(b, 0);
-        b.loop_(&[nil, nil], &[W], |b, state| {
-            let (class, bytes) = (state[0], state[1]);
+        let any = self.each(b, nil, |b, listed, _, any| {
+            let block = b.convert(A, listed);
+            let nil = number(b, 0);
+            b.store(Width::Word, block, Offset::Words(1), nil);
+            b.binary(Binary::Or, any, listed)
+        });
+        self.forget_all(b);
+        any
+    }
+
+    /// How many bytes the lists hold.
+    pub(super) fn listed_bytes(self, b: &mut Builder<'_>) -> ValueId {
+        let nil = number(b, 0);
+        self.each(b, nil, |b, _, size, bytes| add(b, bytes, size))
+    }
+
+    /// Run `step` on every listed block, with where it lies, the size of its
+    /// list's blocks and what the step before returned, `first` at the
+    /// start. Returns what the last did.
+    fn each(
+        self,
+        b: &mut Builder<'_>,
+        first: ValueId,
+        step: impl FnOnce(&mut Builder<'_>, ValueId, ValueId, ValueId) -> ValueId,
+    ) -> ValueId {
+        let nil = number(b, 0);
+        b.loop_(&[nil, first], &[W], |b, state| {
+            let (class, result) = (state[0], state[1]);
             let all = number(b, SIZE_CLASSES);
             let done = eq(b, class, all);
-            b.exit_if(done, |b| b.break_(&[bytes]));
-            let slot = Self::slot(b, heads, class, word);
-            let first = b.load(Width::Word, slot, Offset::Words(0));
-            let width = number(b, size64(word));
+            b.exit_if(done, |b| b.break_(&[result]));
+            let slot = Self::slot(b, self.heads, class, self.word);
+            let head = b.load(Width::Word, slot, Offset::Words(0));
+            let width = number(b, size64(self.word));
             let past = b.binary(Binary::Mul, class, width);
-            let smallest = number(b, SMALLEST_BLOCK * size64(word));
+            let smallest = number(b, SMALLEST_BLOCK * size64(self.word));
             let size = add(b, smallest, past);
-            let bytes = b.loop_(&[first, bytes], &[W], |b, state| {
-                let (listed, bytes) = (state[0], state[1]);
-                let nil = number(b, 0);
-                let end = eq(b, listed, nil);
-                b.exit_if(end, |b| b.break_(&[bytes]));
+            let result = b.loop_(&[head, result], &[W], |b, state| {
+                let (listed, result) = (state[0], state[1]);
+                b.exit_unless(listed, |b| b.break_(&[result]));
                 let block = b.convert(A, listed);
                 let next = b.load(Width::Word, block, Offset::Words(2));
-                let bytes = add(b, bytes, size);
-                b.continue_(&[next, bytes]);
+                let result = step(b, listed, size, result);
+                b.continue_(&[next, result]);
             })[0];
             let one = number(b, 1);
             let class = add(b, class, one);
-            b.continue_(&[class, bytes]);
+            b.continue_(&[class, result]);
         })[0]
     }
 
@@ -1243,17 +495,16 @@ impl SizeClasses {
         address(b, base, class.offset)
     }
 
-    /// Put the block at `block`, whose last claim is going, on its size's
-    /// list, and return, where it has one. Where the heap grows, a block
-    /// larger is remembered for the search to start at.
-    pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId, mapped: Option<Mapped>) {
-        let size = b.load(Width::Word, block, Offset::Words(0));
-        let size = self.sizes.size(b, size);
+    /// Whether a block of `size` bytes is kept on a list.
+    pub(super) fn keeps(self, b: &mut Builder<'_>, size: ValueId) -> ValueId {
+        self.class(b, size).kept
+    }
+
+    /// Put the free block at `block`, of `size` bytes, on its size's list,
+    /// and return, where it has one.
+    pub(super) fn list(self, b: &mut Builder<'_>, block: ValueId, size: ValueId) {
         let class = self.class(b, size);
         b.exit_if(class.kept, |b| {
-            if self.sizes != SizeWord::Whole {
-                b.store(Width::Word, block, Offset::Words(0), size);
-            }
             let slot = self.listed(b, &class);
             let first = b.load(Width::Word, slot, Offset::Words(0));
             b.store(Width::Word, block, Offset::Words(2), first);
@@ -1263,18 +514,26 @@ impl SizeClasses {
             b.store(Width::Word, block, Offset::Words(1), listed);
             b.ret(&[]);
         });
+    }
+
+    /// Give back the block at `block`, whose last claim is going, and
+    /// return, where a list or the heap is given it.
+    pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId, mapped: Option<Mapped>) {
+        let size = b.load(Width::Word, block, Offset::Words(0));
+        let size = self.sizes.size(b, size);
+        if self.sizes != SizeWord::Whole {
+            b.store(Width::Word, block, Offset::Words(0), size);
+        }
+        self.list(b, block, size);
         if let Some(mapped) = mapped {
             mapped.give(b, block, size);
         }
         // A buffer slot outside the heap counts its size as zero, which is
         // below the lists too.
-        if let Some(freed) = self.freed {
+        if let Some(free) = self.free {
             let smallest = number(b, SMALLEST_BLOCK * size64(self.word));
             let slot = lt(b, size, smallest);
-            b.unless(slot, |b| {
-                freed.remember(b, block);
-                freed.count(b, size);
-            });
+            b.exit_unless(slot, |b| b.tail_call(free, &[block]));
         }
     }
 
@@ -1301,8 +560,8 @@ impl SizeClasses {
 
     /// Return a block of `requested` bytes from its size's list, claimed for
     /// `cap` bytes, where the list has one. A listed block is exactly that
-    /// large, so there is nothing to split. A size too large for a list
-    /// passes to `larger`.
+    /// large, so there is nothing to split. For a size too large for
+    /// a list, `larger` says how the region it is given ends.
     pub(super) fn take(
         self,
         b: &mut Builder<'_>,
@@ -1330,10 +589,7 @@ impl SizeClasses {
                 });
                 b.yield_(&[]);
             },
-            |b| {
-                larger(b);
-                b.yield_(&[]);
-            },
+            larger,
         );
     }
 }
@@ -1405,17 +661,17 @@ pub(super) fn claiming(p: &mut Program, word: usize) -> FunctionId {
 )]
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ir) struct KeptHeap {
-    place: Place,
+    pub(super) place: Place,
     pub(in crate::ir) sizes: SizeWord,
-    word: usize,
+    pub(super) word: usize,
     /// The count of an object no release frees.
-    immortal: u64,
+    pub(super) immortal: u64,
     /// The count of a free block on a size list, where there are lists.
-    listed: Option<u64>,
+    pub(super) listed: Option<u64>,
     /// Where the program keeps cells in runs, the slots of their sizes.
     pub(in crate::ir) runs: Option<KeptRuns>,
     /// The slots of the runs of pages kept for the next large blocks.
-    kept_pages: Option<DataId>,
+    pub(super) kept_pages: Option<DataId>,
 }
 
 /// The slots of the sizes of cells kept in runs: where they lie, how many
@@ -1444,22 +700,40 @@ impl KeptRuns {
     }
 }
 
-/// What runs of cells take from the heap: its allocator, the routine
-/// giving empty runs back that the heap calls before it grows, the count
-/// that marks a run, and the most bytes a run grows to.
+/// What runs of cells take from the heap: its allocator and what gives a
+/// block back, the routine giving empty runs back that the heap calls before
+/// it grows, the count that marks a run, and the most bytes a run grows to.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ir) struct RunsHeap {
     pub allocate: FunctionId,
+    /// Gives back a block no longer in use, where the heap grows.
+    pub free: Option<FunctionId>,
     pub sweep: FunctionId,
     pub run: u64,
     pub most_run: u64,
 }
 
 impl RunsHeap {
+    /// Give back the block at `block`, whose word 0 is its size alone.
+    pub(in crate::ir) fn give(self, b: &mut Builder<'_>, block: ValueId) {
+        give(b, self.free, block);
+    }
+
     /// The count that marks a block holding a run of cells: below a listed
     /// block's, which is below an immortal's.
     pub(in crate::ir) const fn run_count(max: u64) -> u64 {
         max - 2
+    }
+}
+
+/// Give back the block at `block`, whose word 0 is its size alone, to
+/// `free`, where the heap grows. Another finds it by its count of zero.
+pub(super) fn give(b: &mut Builder<'_>, free: Option<FunctionId>, block: ValueId) {
+    if let Some(free) = free {
+        b.call(free, &[block]);
+    } else {
+        let nil = number(b, 0);
+        b.store(Width::Word, block, Offset::Words(1), nil);
     }
 }
 
@@ -1532,8 +806,8 @@ pub(super) enum Place {
     /// One run in the globals, and the global whose second word is how
     /// many bytes of it are in use.
     Run { blocks: DataId, state: DataId },
-    /// A ring of arenas whose first, in the globals, holds no blocks.
-    Arenas { first: DataId },
+    /// Arenas, and the global whose first word is where the newest lies.
+    Arenas { newest: DataId },
     /// Memory the target hands over, which a run does not show.
     Target,
 }
@@ -1563,7 +837,7 @@ pub fn live_objects(
             let used = memory.word(u64::from(program.datum(state).start) + size64(kept.word))?;
             vec![(start, start + used)]
         }
-        Place::Arenas { first } => memory.arenas(u64::from(program.datum(first).start))?,
+        Place::Arenas { newest } => memory.arenas(u64::from(program.datum(newest).start))?,
         Place::Target => return None,
     };
     let kept_pages = match kept.kept_pages {
@@ -1615,16 +889,16 @@ impl Memory<'_> {
             .collect()
     }
 
-    /// Where each arena's blocks begin and end, following the ring from
-    /// the first arena, at `first`, back to it.
-    fn arenas(&self, first: u64) -> Option<Vec<(u64, u64)>> {
+    /// Where each arena's blocks begin and end, from the newest, which the
+    /// word at `newest` names, to the oldest.
+    fn arenas(&self, newest: u64) -> Option<Vec<(u64, u64)>> {
         let word = size64(self.word);
         let mut runs = Vec::new();
-        let mut next = self.word(first)?;
+        let mut next = self.word(newest)?;
         while next != 0 {
             let at = next.checked_sub(self.base)?;
             let end = self.word(at + word)?;
-            runs.push((at + size64(ARENA_WORDS) * word, at + end));
+            runs.push((at + super::requested::ARENA_WORDS * word, at + end));
             next = self.word(at)?;
             if runs.len() > 1 << 16 {
                 return None;
