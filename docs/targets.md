@@ -1,7 +1,7 @@
 # Targets
 
 A target is two things: a Rust crate that turns machine IR into an
-executable, and a Faun package, `std/targets/<target>`, that says what a
+executable, and a Faun package, `library/targets/<target>`, that says what a
 program can do there.
 
 ## The Faun package
@@ -16,7 +16,7 @@ write! : (Nat, List(U8)) => Nat
 exit! : U8 => []
 ```
 
-`host.fn` is the root. What it exports is `std.host`, and its `start!` runs
+`host.fn` is the root. What it exports is `faun.host`, and its `start!` runs
 the program:
 
 ```ruby ignore

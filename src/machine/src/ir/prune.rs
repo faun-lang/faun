@@ -1,8 +1,9 @@
 //! Delete unused computations and results from the lowered IR.
 //!
 //! Calls and observable stores remain even when their results are unused. Entry
-//! and external signatures follow their interface contracts. A pure loop may be
-//! elided when its result is unused and divergence is unobservable.
+//! and external signatures follow their interface contracts. A pure call or loop
+//! goes where nothing reads its results and it is known to end: an unread result
+//! may have been replaced by a range that holds only if it does.
 
 use barb::index::append_range;
 
@@ -307,7 +308,7 @@ impl Prune {
     ) -> Option<()> {
         let p = r.source();
         let f = p.function(function);
-        if p.layout.is_some() || f.contract.effects != Effects::Inert {
+        if p.layout.is_some() || f.contract.effects == Effects::Observable {
             return None;
         }
         let entry = f.body()?;
@@ -581,6 +582,7 @@ impl Read {
             Op::Loop { body, .. } => {
                 returned()
                     || self.acts(source, body)
+                    || may_hang(source, body)
                     || returns(source, body)
                     || source.exits(body, Exit::Break).is_empty()
             }
@@ -593,6 +595,7 @@ impl Read {
             Op::Store { address, .. } => !self.unread(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
             Op::Block { block, .. } if block.writes() => true,
+            Op::Loop { body, .. } => may_hang(source, body),
             _ => false,
         })
     }
@@ -612,6 +615,11 @@ impl Read {
     fn unread(&self, address: ValueId) -> bool {
         self.address_of[address.index()].is_some_and(|data| !self.usage.globals[data.index()])
     }
+}
+
+/// A loop that no longer continues ends, whatever was known of it before.
+fn may_hang(source: &Program, body: RegionId) -> bool {
+    source.region(body).may_hang && !source.exits(body, Exit::Continue).is_empty()
 }
 
 fn leaves(source: &Program, region: RegionId) -> bool {

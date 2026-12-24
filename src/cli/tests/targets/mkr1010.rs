@@ -74,7 +74,7 @@ fn button_lights_led_and_sleeps_between() {
 fn waits_keep_changes_and_return_each_once() {
     let package = Package::new(
         "mkr1010-waits",
-        "import std.host {Pull.*, Source.*}
+        "import faun.host {Pull.*, Source.*}
 
         waits!(host, first, second, left, seen) -> (
           one = host.wait!([Changed(first, 1), Changed(second, 2), After(Duration.of_milliseconds(50), 3)])
@@ -109,7 +109,7 @@ fn pull_moves_unconnected_pin() {
     );
 }
 
-const PULL: &str = "import std.host {Pull.*, Source.*}
+const PULL: &str = "import faun.host {Pull.*, Source.*}
 
     tried!(host, pin) -> (
       drive = pin.output!()
@@ -139,7 +139,7 @@ const PULL: &str = "import std.host {Pull.*, Source.*}
 fn exits_with_computed_status() {
     let package = Package::new(
         "mkr1010-status",
-        "import std.host {Timer}
+        "import faun.host {Timer}
 
         collatz! : (Timer, U32, U32) => U32
         collatz!(_, 1, steps) -> steps

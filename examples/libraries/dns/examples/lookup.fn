@@ -9,7 +9,7 @@ package {
   },
 }
 
-import std.host {Address, Host, Instant, Ip.*, WatchedUdpSocket}
+import faun.host {Address, Host, Instant, Ip.*, WatchedUdpSocket}
 import dns {Kind.*, Lookup, Name, Record, Step.*, addresses, longest_response}
 import poller {Event.*, Next.*, Poller, Source.*}
 

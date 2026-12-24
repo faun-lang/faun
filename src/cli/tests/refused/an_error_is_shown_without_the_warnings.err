@@ -1,4 +1,4 @@
-error: mismatched types
+error: these operands have different types
  --> an_error_is_shown_without_the_warnings.fn:4:7
   |
 4 |   n + "one"
@@ -6,4 +6,4 @@ error: mismatched types
   |   |
   |   expected because this is `Nat`
   |
-  = help: join them with `concat`: `"${n}".concat("one")`
+  = help: write one string: `"${n}one"`

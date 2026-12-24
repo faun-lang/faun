@@ -1,4 +1,4 @@
-import std.host {Files, OutputMode.*}
+import faun.host {Files, OutputMode.*}
 
 # The way the file is still held on returns at the last line, not at the
 # leaving line before it.

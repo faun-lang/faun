@@ -1,0 +1,8 @@
+older(person) -> (
+  person.age = 37
+  person
+)
+moved(shape) -> (
+  shape.corner.x = 1
+  shape
+)

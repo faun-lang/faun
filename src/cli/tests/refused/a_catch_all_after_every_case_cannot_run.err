@@ -4,4 +4,4 @@ error: this clause cannot run
 6 | f(_, _) -> 4
   |   ^^^^ earlier clauses match all of these values
   |
-  = help: remove this clause, or move it up
+  = help: remove this clause

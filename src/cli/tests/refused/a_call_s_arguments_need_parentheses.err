@@ -1,0 +1,15 @@
+error: this call needs parentheses
+ --> a_call_s_arguments_need_parentheses.fn:5:7
+  |
+5 |   p = Point { x: n, y: 2 }
+  |       ^^^^^
+  |
+  = help: write `Point({ x: n, y: 2 })`
+
+error: this call needs parentheses
+  --> a_call_s_arguments_need_parentheses.fn:14:7
+   |
+14 |   n = count [3, 4]
+   |       ^^^^^
+   |
+   = help: write `count([3, 4])`

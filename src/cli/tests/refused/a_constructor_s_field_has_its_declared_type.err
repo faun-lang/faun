@@ -1,9 +1,7 @@
-error: mismatched types
+error: argument 1 of `Named` has the wrong type
  --> a_constructor_s_field_has_its_declared_type.fn:4:15
   |
 4 | f(n) -> Named(n, n)
-  |         ----- ^ expected `Str`, found `Nat`
-  |         |
-  |         this constructor needs another type for argument 1
+  |               ^ expected `Str`, found `Nat`
   |
   = help: splice the value into a string: `"${n}"`

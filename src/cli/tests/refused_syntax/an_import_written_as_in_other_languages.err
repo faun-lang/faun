@@ -1,39 +1,79 @@
-error: expected a name, found `{`
+error: this import needs its module before the braces
  --> an_import_written_as_in_other_languages.fn:1:8
   |
-1 | import {permutations} from std.combinatorics
+1 | import {permutations} from faun.combinatorics
   |        ^
   |
-  = help: write the module before the braces: `import module {a, b}`
+  = help: write `import faun.combinatorics {permutations}`
 
-error: expected a name, found `{`
- --> an_import_written_as_in_other_languages.fn:2:26
+error: this import cannot have a `.` before its braces
+ --> an_import_written_as_in_other_languages.fn:2:27
   |
-2 | import std.combinatorics.{permutations}
-  |                          ^
+2 | import faun.combinatorics.{permutations}
+  |                           ^
   |
-  = help: write a space in place of the `.`: `import std.combinatorics {…}`
+  = help: write a space: `import faun.combinatorics {permutations}`
 
-error: expected a new line, found `(`
- --> an_import_written_as_in_other_languages.fn:3:26
+error: this import needs its names in braces
+ --> an_import_written_as_in_other_languages.fn:3:27
   |
-3 | import std.combinatorics (permutations)
-  |                          ^
+3 | import faun.combinatorics (permutations)
+  |                           ^
   |
-  = help: write the names in braces: `import module {a, b}`
+  = help: write `import faun.combinatorics {permutations}`
 
 error: unknown operator `::`
- --> an_import_written_as_in_other_languages.fn:4:11
+ --> an_import_written_as_in_other_languages.fn:4:12
   |
-4 | import std::combinatorics
-  |           ^^
+4 | import faun::combinatorics
+  |            ^^
   |
-  = help: write `.`: `std.combinatorics`
+  = help: write `.`: `faun.combinatorics`
 
-error: expected `{`, found `double`
+error: this export needs its names in braces
  --> an_import_written_as_in_other_languages.fn:5:8
   |
 5 | export double
   |        ^^^^^^
   |
-  = help: write the names in braces: `export {a, b}`
+  = help: write `export {double}`
+
+error: this import needs its module before the braces
+ --> an_import_written_as_in_other_languages.fn:6:8
+  |
+6 | import {readFile} from "std.fs"
+  |        ^
+  |
+  = help: write `import std.fs {readFile}`
+
+error: this import cannot have an `as`
+ --> an_import_written_as_in_other_languages.fn:7:27
+  |
+7 | import faun.combinatorics as combinatorics
+  |                           ^^
+  |
+  = help: import the names to use: `import faun.combinatorics {…}`
+
+error: this name cannot be changed with `as`
+ --> an_import_written_as_in_other_languages.fn:8:41
+  |
+8 | import faun.combinatorics {permutations as p}
+  |                                         ^^
+  |
+  = help: write `:` for the `as`: `permutations: p`
+
+error: this import needs a module's name, not a string
+ --> an_import_written_as_in_other_languages.fn:9:8
+  |
+9 | import "std.fs"
+  |        ^^^^^^^^
+  |
+  = help: write `import std.fs {…}`
+
+error: this import needs its module before the braces
+  --> an_import_written_as_in_other_languages.fn:10:8
+   |
+10 | import { double } from "./maths"
+   |        ^
+   |
+   = help: write `import maths {double}`

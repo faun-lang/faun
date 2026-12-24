@@ -1,7 +1,7 @@
 # Strings, lists and maps
 
-All of these are ordinary Faun in [`std`](../../std). Each file's signatures
-and `expect` lines are the reference.
+All of these are ordinary Faun in [`library`](../../library). Each file's
+signatures and `expect` lines are the reference.
 
 ## `Str`
 
@@ -15,7 +15,7 @@ and arguments are bytes.
   `size` counts bytes. `pad_start` and `pad_end` count Unicode scalars.
 - **`split_once` keeps the rest intact.** `"a=b=c".split_once("=")` gives
   `Ok({before: "a", after: "b=c"})`. A missing or empty separator gives
-  `Error(NotFound)`. Use `split` for all the pieces.
+  `Error(Missing)`. Use `split` for all the pieces.
 - **`compare` is byte order,** which is Unicode scalar order and not a
   dictionary's: `"Zebra" < "apple"`.
 

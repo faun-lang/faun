@@ -1,7 +1,7 @@
 # Streams that wait for nothing, each kept by its number until it is needed. A
 # stream is a resource, so one cannot be read out of a `Map` and left there.
 
-import std.host {WatchedTcpStream}
+import faun.host {WatchedTcpStream}
 
 export {Parked, no_streams, park!, unpark, close_parked!}
 

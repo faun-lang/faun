@@ -4,7 +4,7 @@
 use crate::support::{MACHINES, Package, Ran, faun};
 
 const READING: &str = r#"
-    import std.host {Stdin, Host}
+    import faun.host {Stdin, Host}
 
     main!(host) -> (
       input = host.stdin

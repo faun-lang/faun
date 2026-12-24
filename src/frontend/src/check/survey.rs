@@ -75,15 +75,7 @@ pub(crate) fn survey(
     environment: Environment,
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Surveyed {
-    let (mut checker, _) = Checker::declare_program(
-        environment,
-        program,
-        earlier,
-        &cx.symbols,
-        &cx.prelude,
-        &cx.sites,
-        &cx.package,
-    );
+    let (mut checker, _) = Checker::declare_program(environment, program, earlier, cx);
     checker.survey = Some(Survey::default());
     let mut found = checker.survey_program();
     let data = earlier.iter().chain(&program.data);

@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 # An `if` on a line of its own may choose between effects.
 report! : (Host, Nat) => {}

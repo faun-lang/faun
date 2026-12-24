@@ -1,8 +1,8 @@
 # Copies the start of a file to another. `close_after!` closes each, whether or
 # not its use fails.
 
-import std {close_after!}
-import std.host {Files, Stdout, Chunk, IoError, OutputMode.*}
+import faun {close_after!}
+import faun.host {Files, Stdout, Chunk, IoError, OutputMode.*}
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
@@ -25,6 +25,6 @@ bytes(End) -> []
 
 status : Result(Nat, IoError) -> U8
 status(Ok(_)) -> 0
-status(Error(NotFound)) -> 2
+status(Error(Missing)) -> 2
 status(Error(Escapes)) -> 3
 status(Error(_)) -> 1

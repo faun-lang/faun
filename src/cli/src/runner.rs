@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
 
-use faun_frontend::Diagnostic;
+use faun_diagnostics::{Diagnostic, commands};
 use faun_machine::targets::Target;
 
 use crate::output::report_line;
@@ -53,13 +53,15 @@ impl<'a> Runner<'a> {
         start: impl FnOnce(&mut Command) -> io::Result<T>,
     ) -> Result<T, Diagnostic> {
         let directory = std::env::temp_dir().join(format!("faun-run-{}", std::process::id()));
-        fs::create_dir_all(&directory).map_err(|error| file_error("create", &directory, &error))?;
+        fs::create_dir_all(&directory)
+            .map_err(|error| commands::cannot_create(&directory, &error))?;
         let path = directory.join(image_name(source));
         let outcome = write(self.target, image, &path).and_then(|program| {
             let mut process = self.command_for(&program);
             start(&mut process).map_err(|error| self.run_error(&process, &error))
         });
-        fs::remove_dir_all(&directory).map_err(|error| file_error("remove", &directory, &error))?;
+        fs::remove_dir_all(&directory)
+            .map_err(|error| commands::cannot_remove(&directory, &error))?;
         outcome
     }
 
@@ -76,14 +78,10 @@ impl<'a> Runner<'a> {
 
     fn run_error(&self, process: &Command, error: &io::Error) -> Diagnostic {
         let command = Path::new(process.get_program());
-        let diagnostic = file_error("run", command, error);
         if self.command.is_empty() || error.kind() != io::ErrorKind::NotFound {
-            return diagnostic;
+            return commands::cannot_run(command, error);
         }
-        let runner = command.display();
-        diagnostic
-            .note(format!("{} programs run in `{runner}`", self.target.name()))
-            .help(format!("install `{runner}`, and add it to the `PATH`"))
+        commands::missing_runner(self.target.name(), command, error)
     }
 }
 
@@ -108,11 +106,7 @@ fn runner_command(target: &dyn Target) -> Result<&'static [&'static str], Diagno
         "wasm32-wasi" => Ok(&["wasmtime", "run", "--dir", "."]),
         "mos6502-sim65" => Ok(&["sim65"]),
         "mos6502-nes" => Ok(&["Mesen"]),
-        name => Err(
-            Diagnostic::new(format!("{name} programs cannot run on this machine")).help(format!(
-                "build the program instead: `faun build --target {name}`"
-            )),
-        ),
+        name => Err(commands::no_runner(name)),
     }
 }
 
@@ -153,13 +147,9 @@ pub(crate) fn keep_sources(source: &Path, output: &Path) -> Result<(), Diagnosti
     if !is_entry && !is_module {
         return Ok(());
     }
-    let error = Diagnostic::new(format!("output `{}` is a source file", output.display()));
-    let free = output.with_extension("");
-    Err(if free.exists() {
-        error.help("write to another path")
-    } else {
-        error.help(format!("write to another path: `-o {}`", free.display()))
-    })
+    let unsuffixed = output.with_extension("");
+    let free = (!unsuffixed.exists()).then_some(unsuffixed.as_path());
+    Err(commands::output_is_source(output, free))
 }
 
 pub(crate) fn write(
@@ -169,11 +159,7 @@ pub(crate) fn write(
 ) -> Result<PathBuf, Diagnostic> {
     target
         .write(image, output)
-        .map_err(|error| file_error("write", output, &error))
-}
-
-fn file_error(action: &str, path: &Path, error: &io::Error) -> Diagnostic {
-    Diagnostic::new(format!("cannot {action} `{}`: {error}", path.display()))
+        .map_err(|error| commands::cannot_write(output, &error))
 }
 
 #[cfg(test)]

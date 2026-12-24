@@ -1,7 +1,7 @@
 use super::{
-    ModuleId, ModuleScope, ModuleSyntax, NameKind, OwnerKind, ParameterOwner, PassError,
-    PassErrors, ResolutionIds, ResolveError, Scope, Symbol, Symbols, TypeBinding,
-    declared_parameters, error, h, method_name, repeated, resolve_clause, s, similar, twice,
+    ModuleId, ModuleScope, ModuleSyntax, NameError, NameKind, OwnerKind, ParameterOwner, PassError,
+    PassErrors, Repeated, ResolutionIds, Scope, Symbol, Symbols, TypeBinding, declared_parameters,
+    error, h, method_name, reject_repeated_field, resolve_clause, s, similar, twice,
 };
 use crate::ast::Arrow;
 use crate::modules::TypeKind;
@@ -22,7 +22,7 @@ pub(super) fn resolve_data(
         error(
             module,
             data.name.0,
-            ResolveError::Unknown {
+            NameError::Unknown {
                 kind: NameKind::Type,
                 name: data.name.text(source).to_owned(),
                 similar: None,
@@ -228,7 +228,7 @@ pub(super) fn resolve_signature(
         return Err(error(
             module,
             span,
-            ResolveError::HandedOutRest { alias: None },
+            NameError::HandedOutRest { alias: None },
         ));
     }
     Ok(h::SignatureDecl {
@@ -251,6 +251,10 @@ pub(super) fn resolve_signature(
             parameters: parameters.iter().map(|&ty| tree[ty].span()).collect(),
             arrow: signature.arrow.map(|written| written.span),
             result: tree[signature.result].span(),
+            constraints: tree[signature.constraints]
+                .iter()
+                .map(s::Constraint::span)
+                .collect(),
         },
         constraints: tree[signature.constraints]
             .iter()
@@ -281,7 +285,9 @@ pub(super) fn resolve_constraint(
     } = constraint
         && written.arrow != Arrow::of_name(member.text(source))
     {
-        return Err(crate::check::wrong_arrow(member.text(source)).at(module, written.span));
+        return Err(
+            faun_diagnostics::effects::wrong_arrow(member.text(source)).at(module, written.span)
+        );
     }
     Ok(match constraint {
         s::Constraint::Member {
@@ -320,13 +326,26 @@ pub(super) fn resolve_constraint(
                 error(
                     module,
                     name.0,
-                    ResolveError::Unknown {
+                    NameError::Unknown {
                         kind: NameKind::ConstraintAlias,
                         name: name.text(source).to_owned(),
                         similar: similar(name.text(source), scope.names.types.keys(), symbols),
                     },
                 )
             })?;
+            let written = || name.text(source).to_owned();
+            if binding.kind != TypeKind::Constraints {
+                let problem = NameError::NotConstraintAlias { name: written() };
+                return Err(error(module, name.0, problem));
+            }
+            if binding.parameters.len() != arguments.len() {
+                let problem = NameError::ConstraintAliasArguments {
+                    alias: written(),
+                    expected: binding.parameters.len(),
+                    given: arguments.len(),
+                };
+                return Err(error(module, constraint.span(), problem));
+            }
             h::Constraint::Alias {
                 name: binding.canonical,
                 arguments: tree[*arguments]
@@ -349,7 +368,7 @@ pub(super) fn written_type(
     symbols: &mut Symbols,
 ) -> Result<h::Type, PassError> {
     if let Some(span) = hole(tree, ty) {
-        return Err(error(module, span, ResolveError::MisplacedHole));
+        return Err(error(module, span, NameError::MisplacedHole));
     }
     resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
 }
@@ -466,7 +485,7 @@ fn resolve_type(
                     Err(error(
                         module,
                         span,
-                        ResolveError::VariableWithArguments {
+                        NameError::VariableWithArguments {
                             variable: name.text(source).to_owned(),
                         },
                     ))
@@ -475,21 +494,27 @@ fn resolve_type(
                 let binding = scope.use_type(name, spelling).ok_or_else(|| {
                     super::suggestions::unknown_type(module, name, source, scope, symbols)
                 })?;
-                // A constraint alias is no type at all, which expansion reports.
-                if binding.kind != TypeKind::Constraints
-                    && arguments.len() != binding.parameters.len()
-                {
+                let parameters = || {
+                    let parameters = binding.parameters.iter();
+                    parameters
+                        .map(|&parameter| symbols.text(parameter).to_owned())
+                        .collect()
+                };
+                if binding.kind == TypeKind::Constraints {
+                    let problem = NameError::ConstraintAliasAsType {
+                        alias: name.text(source).to_owned(),
+                        parameters: parameters(),
+                    };
+                    return Err(error(module, span, problem));
+                }
+                if arguments.len() != binding.parameters.len() {
                     return Err(error(
                         module,
                         span,
-                        ResolveError::TypeArguments {
+                        NameError::TypeArguments {
                             owner: binding.kind.into(),
                             name: name.text(source).to_owned(),
-                            parameters: binding
-                                .parameters
-                                .iter()
-                                .map(|&parameter| symbols.text(parameter).to_owned())
-                                .collect(),
+                            parameters: parameters(),
                             given: arguments.len(),
                         },
                     ));
@@ -530,13 +555,12 @@ fn resolve_type(
             let tags = tree[constructors]
                 .iter()
                 .map(|constructor| constructor.name);
-            if let Some(tag) = twice(tags, source) {
-                let tag_name = tag.text(source).to_owned();
-                return Err(error(
-                    module,
-                    tag.0,
-                    ResolveError::RepeatedTag { tag: tag_name },
-                ));
+            if let Some(Repeated { first, again }) = twice(tags, source) {
+                let problem = NameError::RepeatedTag {
+                    tag: again.text(source).to_owned(),
+                    first: first.0,
+                };
+                return Err(error(module, again.0, problem));
             }
             Ok(h::Type::Variants(
                 tree[constructors]
@@ -592,9 +616,8 @@ fn resolve_type(
                     ))
                 })
                 .collect::<Result<Vec<_>, PassError>>()?;
-            if let Some(written) = twice(tree[fields].iter().map(|field| field.name), source) {
-                return Err(repeated(module, written.0, written.text(source)));
-            }
+            let names = tree[fields].iter().map(|field| field.name);
+            reject_repeated_field(module, names, source)?;
             resolved.sort_by_key(|(name, _)| *name);
             Ok(h::Type::Record(resolved, open))
         }

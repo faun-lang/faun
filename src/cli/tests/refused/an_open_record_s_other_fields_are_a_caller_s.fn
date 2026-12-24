@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 same : ({x: Nat, *}, {x: Nat, *}) -> Bool
 same(a, b) -> a == b

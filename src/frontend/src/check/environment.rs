@@ -8,16 +8,16 @@ use super::View;
 use super::render::TypeNames;
 use super::unify::{Scheme, free_variables};
 use super::{
-    Bound, Checker, Environment, FUNCTION_USE_NOTE, FieldImpl, InferenceWork, MethodImpl,
-    MethodSource, Reach, UnsignedMethod, Untyped, first_order, has_hole, passable,
+    Bound, Checker, Environment, FieldImpl, InferenceWork, MethodImpl, MethodSource, Reach,
+    UnsignedMethod, Untyped, first_order, has_hole, passable,
 };
 use crate::ast::Span;
-use crate::blessed::PreludeIds;
+use crate::context::Context;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError, defect};
+use crate::diagnostic::{PassError, defect};
 use crate::hir as h;
-use crate::pass_errors::PassErrors;
-use crate::{ModuleId, Symbol, Symbols};
+use crate::{ModuleId, Symbol};
+use faun_diagnostics::{PassErrors, function_values, signatures};
 
 impl<'a> Checker<'a> {
     /// An error leaves out its declaration, which every definition may depend
@@ -26,21 +26,19 @@ impl<'a> Checker<'a> {
         environment: Environment,
         program: &'a n::Program,
         earlier: &'a HashMap<Symbol, n::Data>,
-        symbols: &'a Symbols,
-        prelude: &'a PreludeIds,
-        sites: &'a h::Sites,
-        package: &'a [ModuleId],
+        cx: &'a Context,
     ) -> (Self, PassErrors) {
         let mut checker = Self {
             program,
             earlier,
-            symbols,
-            prelude,
-            sites,
-            package,
+            cx,
+            symbols: &cx.symbols,
+            prelude: &cx.prelude,
+            sites: &cx.sites,
+            package: &cx.package,
             env: environment,
             untyped: Untyped::default(),
-            names: TypeNames::new(symbols),
+            names: TypeNames::new(&cx.symbols),
             work: InferenceWork::default(),
             survey: None,
         };
@@ -82,11 +80,8 @@ impl<'a> Checker<'a> {
             );
         for (constructor, fields) in written {
             if !fields.iter().all(first_order) {
-                let message = format!(
-                    "constructor `{}` cannot contain a function",
-                    self.symbols.spelling(constructor)
-                );
-                return Err(PassError::at(module, data.span, message).note(FUNCTION_USE_NOTE));
+                let constructor = self.symbols.spelling(constructor);
+                return Err(function_values::in_constructor(constructor).at(module, data.span));
             }
         }
         // A declared type must fix its fields and tags. Wrapped records are
@@ -169,10 +164,7 @@ impl<'a> Checker<'a> {
 
     fn open_declaration(&self, data: &n::Data) -> PassError {
         let name = self.symbols.spelling(data.name);
-        let message = format!("type `{name}` cannot contain `*`");
-        PassError::at(data.module, data.span, message)
-            .note("a declared type lists all of its fields and tags")
-            .help("write the `*` in the signatures that take more")
+        signatures::open_declaration(name).at(data.module, data.span)
     }
 
     fn add_signature(
@@ -192,10 +184,7 @@ impl<'a> Checker<'a> {
             .any(has_hole)
         {
             if !signature.constraints.is_empty() {
-                let message = "this signature cannot have both `_` and `where`";
-                return Err(PassError::at(module, signature.span, message)
-                    .note("the compiler infers the bounds of a signature with `_`")
-                    .help("write a type in place of `_`, or remove the `where`"));
+                return Err(signatures::hole_with_where().at(module, signature.span));
             }
             self.env.partial.insert(signature.name, signature.clone());
             return Ok(());
@@ -372,14 +361,7 @@ impl<'a> Checker<'a> {
             .find_map(|(constraint, bound)| bound.is_none().then_some(constraint))
         {
             let variable = self.symbols.text(*variable);
-            return Err(PassError::at(
-                module,
-                signature.span,
-                format!("`where` bounds `{variable}`, but no parameter or result names it"),
-            )
-            .help(format!(
-                "name `{variable}` in a parameter or the result, or remove the bound"
-            )));
+            return Err(signatures::unnamed_variable(variable).at(module, signature.span));
         }
         Ok(bounds.into_iter().flatten().collect())
     }
@@ -532,19 +514,12 @@ fn misplaced_function(
     let ty = misplaced.map_or(&signature.result, |at| &signature.parameters[at]);
     let is_function = matches!(ty, h::Type::Function(..));
     let message = match (misplaced, is_function) {
-        (Some(_), true) => "this callback cannot return a function".to_owned(),
-        (Some(_), false) => format!("`{name}` cannot take a value that contains a function"),
-        (None, true) => format!("`{name}` cannot return a function"),
-        (None, false) => format!("`{name}` cannot return a value that contains a function"),
+        (Some(_), true) => function_values::returned_by_callback(),
+        (Some(_), false) => function_values::in_parameter(name),
+        (None, true) => function_values::returned(name),
+        (None, false) => function_values::in_result(name),
     };
-    let error = PassError::at(module, span, message).note(FUNCTION_USE_NOTE);
-    Some(if misplaced.is_none() && is_function {
-        error.help(format!(
-            "add its parameters to those of `{name}`, and return its result"
-        ))
-    } else {
-        error
-    })
+    Some(message.at(module, span))
 }
 
 fn has_open_row(ty: &h::Type) -> bool {

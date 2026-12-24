@@ -3,7 +3,7 @@
 # reading a result one of the helper's calls did not have.
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 Fault = [Bad, Worse(Nat)]
 

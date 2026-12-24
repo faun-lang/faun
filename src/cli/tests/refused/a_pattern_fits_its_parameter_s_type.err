@@ -1,4 +1,4 @@
-error: mismatched types
+error: this pattern has the wrong type
  --> a_pattern_fits_its_parameter_s_type.fn:2:3
   |
 1 | f : (Nat, Nat) -> Nat

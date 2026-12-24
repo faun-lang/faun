@@ -26,8 +26,11 @@ arm  ::= Ctor(x*) -> body         fields bound as the next locals
   are kept as written. A function that reaches one is observable too. There
   is no world value.
 - **Everything else is pure.** Pure work may be moved, or left out where
-  nothing reads it, even if it would never have returned. Nothing is ever
-  concluded from a call having returned.
+  the source does not need it, even if it would never have returned. Nothing
+  is ever concluded from a call having returned.
+- **A range holds once a call has returned.** One that replaces a read of the
+  result leaves the call unread but needed, so machine IR drops a call only
+  where `Facts::returns` knows that it returns.
 - **A pass does no more work on any path than its input did.** This is an
   aim under budgets, not a promise to the frontend.
 - **A call of an uninhabited type fits an arm of any type.**

@@ -1,0 +1,8 @@
+error: this update copies a `Line` without naming the type it builds
+ --> a_wrapper_s_update_in_another_constructor_names_its_type.fn:4:39
+  |
+4 | reversed(line) -> Ok({to: line.from, *line})
+  |                                       ^^^^ this is a `Line`
+  |
+  = note: braces alone build a record, and a wrapper is copied only inside its own constructor
+  = help: name the type it builds: `Line({to: line.from, *line})`

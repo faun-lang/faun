@@ -10,7 +10,8 @@ use std::cell::RefCell;
 use super::render::{TypeNames, show};
 use super::ty::{TagList, Ty, View};
 use crate::Symbol;
-use crate::diagnostic::counted;
+use crate::diagnostic::Message;
+use faun_diagnostics::types::{self, Conflict};
 
 /// Represent a record field as a row entry with one type.
 pub(super) type Tag = (Symbol, &'static [Ty]);
@@ -82,9 +83,7 @@ pub(super) fn tags(tags: TagList) -> Tags {
 
 #[derive(Clone, Debug)]
 pub(super) enum Mismatch {
-    Reason(&'static str),
-    /// The same tag appears with two arities.
-    Fields(usize, usize),
+    Conflict(Conflict),
     /// The other row lacks these tags and has no tail that can absorb them.
     NotAmong {
         tags: Vec<Symbol>,
@@ -93,37 +92,21 @@ pub(super) enum Mismatch {
 }
 
 impl Mismatch {
-    pub(super) fn describe(&self, names: &TypeNames<'_>) -> String {
+    pub(super) fn message(&self, names: &TypeNames<'_>) -> Message {
         let symbols = names.symbols;
         match self {
-            Self::Reason(reason) => (*reason).to_owned(),
-            Self::Fields(one, other) => {
-                format!(
-                    "a tag has {} in one type and {other} in the other",
-                    counted(*one, "field")
-                )
-            }
-            Self::NotAmong { tags: fields, row } if matches!(row.view(), View::Record(..)) => {
-                let mut fields = fields.clone();
-                fields.sort_by(|a, b| symbols.order(*a, *b));
-                let fields: Vec<_> = fields
-                    .iter()
-                    .map(|field| format!("`{}`", symbols.text(*field)))
-                    .collect();
-                format!(
-                    "`{}` has no field {}",
-                    show(*row, names),
-                    fields.join(" or ")
-                )
-            }
+            Self::Conflict(conflict) => types::conflict(*conflict),
             Self::NotAmong { tags, row } => {
                 let mut tags = tags.clone();
                 tags.sort_by(|a, b| symbols.order(*a, *b));
-                let tags: Vec<_> = tags
-                    .iter()
-                    .map(|tag| format!("`{}`", symbols.spelling(*tag)))
-                    .collect();
-                format!("`{}` has no tag {}", show(*row, names), tags.join(" or "))
+                let row_shown = show(*row, names);
+                if matches!(row.view(), View::Record(..)) {
+                    let fields: Vec<_> = tags.iter().map(|field| symbols.text(*field)).collect();
+                    types::no_field(&row_shown, &fields)
+                } else {
+                    let tags: Vec<_> = tags.iter().map(|tag| symbols.spelling(*tag)).collect();
+                    types::no_tag(&row_shown, &tags)
+                }
             }
         }
     }
@@ -342,7 +325,7 @@ impl Infer {
                 Row::new(&entries(b), bt),
             ),
             (View::Tuple(a), View::Tuple(b)) if a.len() == b.len() => self.unify_all(a, b),
-            _ => Err(Mismatch::Reason(INCOMPATIBLE)),
+            _ => Err(Mismatch::Conflict(Conflict::Incompatible)),
         }
     }
 
@@ -355,7 +338,7 @@ impl Infer {
 
     fn bind_checked(&mut self, id: u32, ty: Ty) -> Result<(), Mismatch> {
         if contains(ty, id) {
-            Err(Mismatch::Reason(CONTAINS_ITSELF))
+            Err(Mismatch::Conflict(Conflict::ContainsItself))
         } else {
             self.bind(id, ty);
             Ok(())
@@ -427,7 +410,10 @@ impl Infer {
         for (name, fields) in a {
             if let Some((_, other)) = b.iter().find(|(found, _)| found == name) {
                 if fields.len() != other.len() {
-                    return Err(Mismatch::Fields(fields.len(), other.len()));
+                    return Err(Mismatch::Conflict(Conflict::TagFields(
+                        fields.len(),
+                        other.len(),
+                    )));
                 }
                 self.subsume_all(fields, other)?;
             }
@@ -500,7 +486,10 @@ impl Infer {
         for (name, fields) in left {
             if let Some((_, other)) = right.iter().find(|(found, _)| found == name) {
                 if fields.len() != other.len() {
-                    return Err(Mismatch::Fields(fields.len(), other.len()));
+                    return Err(Mismatch::Conflict(Conflict::TagFields(
+                        fields.len(),
+                        other.len(),
+                    )));
                 }
                 self.unify_all(fields, other)?;
             }
@@ -537,9 +526,7 @@ impl Infer {
                     return if only_left.is_empty() && only_right.is_empty() {
                         Ok(())
                     } else {
-                        Err(Mismatch::Reason(
-                            "two rows with the same rest have different entries",
-                        ))
+                        Err(Mismatch::Conflict(Conflict::SameRest))
                     };
                 }
                 let rest = if self.is_produced(v) && self.is_produced(w) {
@@ -567,8 +554,10 @@ impl Infer {
             {
                 Ok(())
             }
-            (Some(View::Rigid(_)), Some(View::Rigid(_))) => Err(Mismatch::Reason(OTHER_REST)),
-            _ => Err(Mismatch::Reason(NO_REST)),
+            (Some(View::Rigid(_)), Some(View::Rigid(_))) => {
+                Err(Mismatch::Conflict(Conflict::OtherRest))
+            }
+            _ => Err(Mismatch::Conflict(Conflict::NoRest)),
         }
     }
 
@@ -828,18 +817,6 @@ impl TyEmbedding {
         }
     }
 }
-
-pub(super) const CONTAINS_ITSELF: &str = "the unknown type `_` would contain itself";
-
-pub(super) const INCOMPATIBLE: &str = "incompatible types";
-
-/// Explain why a rigid tail cannot meet a row without one.
-pub(super) const NO_REST: &str =
-    "the caller chooses what `*` stands for, and the other type has none";
-
-/// Explain why independently quantified rigid tails cannot unify.
-pub(super) const OTHER_REST: &str =
-    "each `*` in a signature stands for a different rest, which the caller chooses";
 
 #[cfg(test)]
 mod tests {

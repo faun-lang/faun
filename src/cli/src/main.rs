@@ -15,10 +15,8 @@ mod census {
     pub(crate) fn run(
         _: &crate::args::CensusCommand,
         _: crate::Reports,
-    ) -> Result<(), faun_frontend::Diagnostic> {
-        Err(faun_frontend::Diagnostic::new(
-            "census requires x86_64-linux",
-        ))
+    ) -> Result<(), faun_diagnostics::Diagnostic> {
+        Err(faun_diagnostics::commands::no_census())
     }
 }
 mod diagnostics;
@@ -34,9 +32,10 @@ use std::process::ExitCode;
 
 use args::{Command, Invocation, Reports};
 use diagnostics::{report_diagnostic, report_tests, report_warnings};
+use faun_diagnostics::Diagnostic;
+use faun_diagnostics::commands::mistyped_file;
 use faun_driver::Ran;
 use faun_fetch::Fetcher;
-use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::Packages;
 use faun_frontend::platform::{DebugMode, Platform};
 use faun_frontend::{Package, Reporting, Selection};
@@ -240,7 +239,7 @@ fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {
     Fetcher::new()?
         .resolve(source)
         .map_err(|error| match file_with_suffix(source) {
-            Some(file) => error.help(format!("did you mean `{}`?", file.display())),
+            Some(file) => mistyped_file(error, &file),
             None => error,
         })
 }

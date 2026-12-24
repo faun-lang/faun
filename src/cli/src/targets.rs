@@ -2,6 +2,7 @@
 
 use faun_aarch64::Aarch64Macos;
 use faun_armv6m::Armv6mMkr1010;
+use faun_diagnostics::commands;
 use faun_machine::targets::Target;
 use faun_mos6502::{Mos6502Nes, Mos6502Sim65};
 use faun_wasm32::Wasm32Wasi;
@@ -33,13 +34,7 @@ pub(crate) fn named(name: &str) -> Result<&'static dyn Target, String> {
     TARGETS
         .into_iter()
         .find(|target| target.name() == name)
-        .ok_or_else(expected_targets)
-}
-
-fn expected_targets() -> String {
-    let names = TARGETS.map(Target::name);
-    let (last, others) = names.split_last().expect("the compiler has a target");
-    format!("expected {} or {last}", others.join(", "))
+        .ok_or_else(|| commands::unknown_choice(&TARGETS.map(Target::name)))
 }
 
 /// `target` at the instruction set level named `level`, or at this
@@ -55,15 +50,10 @@ pub(crate) fn at_level(
             .filter(|target| !target.levels().is_empty())
             .map(Target::name)
             .collect();
-        return Err(format!(
-            "{} has no levels; `--level` applies to {}",
-            target.name(),
-            leveled.join(" and ")
-        ));
+        return Err(commands::no_levels(target.name(), &leveled));
     }
     if level == "native" {
-        return native(levels)
-            .ok_or_else(|| "`native` is this machine's level, and it is not x86-64".to_owned());
+        return native(levels).ok_or_else(|| commands::no_native_level().to_owned());
     }
     levels
         .iter()
@@ -73,8 +63,9 @@ pub(crate) fn at_level(
             let names: Vec<_> = levels
                 .iter()
                 .filter_map(|leveled| leveled.level())
+                .chain(["native"])
                 .collect();
-            format!("expected {} or native", names.join(", "))
+            commands::unknown_choice(&names)
         })
 }
 

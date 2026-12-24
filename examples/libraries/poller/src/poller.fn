@@ -5,7 +5,7 @@
 
 package {}
 
-import std.host {Address, CloseError, ConnectError, Connections, Datagram, Instant, MonotonicClock, StopRequests, WatchError, WatchedStdin, WatchedStopRequests, WatchedConnectingTcpStream, WatchedTcpListener, WatchedTcpStream, WatchedUdpSocket, Watcher, Watchers}
+import faun.host {Address, CloseError, ConnectError, Connections, Datagram, Instant, MonotonicClock, StopRequests, WatchError, WatchedStdin, WatchedStopRequests, WatchedConnectingTcpStream, WatchedTcpListener, WatchedTcpStream, WatchedUdpSocket, Watcher, Watchers}
 import polling {Notice.*, Started.*, Polling, Cause, Step.*, polling, enrolled, wait_on, wait_again, with_deadline, finished, read_dry, paused, notified, wait_for_time, wait_for_stop, wait_for_window, cancelled, is_waiting_for_stops, stops_key, reported, next_step, forever, readable, writable}
 import stored {Stored, take, put!, close_all!}
 

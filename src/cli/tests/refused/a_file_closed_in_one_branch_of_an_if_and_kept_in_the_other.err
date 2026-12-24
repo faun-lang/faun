@@ -1,8 +1,8 @@
-error: only one branch of this `if` consumes the `InputFile`
+error: only one branch of this `if` closes the `InputFile`
   --> a_file_closed_in_one_branch_of_an_if_and_kept_in_the_other.fn:12:27
    |
 12 |   closed = if n == 0 then file.close!() else Ok({})
-   |            ---------------------------------------- the other branch does not consume it
-   |                           ^^^^ consumed here
+   |            ---------------------------------------- the other branch leaves it open
+   |                           ^^^^ closed here
    |
-   = help: consume it in both branches, or in neither
+   = help: close it in both branches, or in neither

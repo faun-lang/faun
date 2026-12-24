@@ -282,9 +282,9 @@ impl Expr {
 impl Program {
     /// The program as Faun source.
     pub(crate) fn render(&self) -> String {
-        let mut out = String::from("package {}\n\nimport std {Succ}\n");
+        let mut out = String::from("package {}\n\nimport faun {Succ}\n");
         if self.helpers.iter().any(|helper| helper.name.ends_with('!')) {
-            out.push_str("import std.host {Host}\n");
+            out.push_str("import faun.host {Host}\n");
         }
         out.push('\n');
         out.push_str("Fault = [Bad, Worse(Nat)]\n\n");

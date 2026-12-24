@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 shown : a -> _ where a.inspect : a -> Str
 shown(x) -> x.inspect()

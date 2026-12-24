@@ -1,0 +1,17 @@
+error: unknown keyword `for`
+ --> a_loop_over_a_range_lists_its_numbers.fn:2:3
+  |
+2 |   for i in 1..101 {
+  |   ^^^
+  |
+  = note: there are no loops in Faun
+  = help: call a list's method: `List.range(101).drop(1).map(|i| …)`, `.fold(start, |total, i| …)`, or `.each!(|i| …)` for an effect
+
+error: unknown keyword `for`
+ --> a_loop_over_a_range_lists_its_numbers.fn:9:3
+  |
+9 |   for i in range(n):
+  |   ^^^
+  |
+  = note: there are no loops in Faun
+  = help: call a list's method: `List.range(n).map(|i| …)`, `.fold(start, |total, i| …)`, or `.each!(|i| …)` for an effect

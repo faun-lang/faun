@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 first : List(a) -> Result(a, [Empty])
 first([]) -> Error(Nope)

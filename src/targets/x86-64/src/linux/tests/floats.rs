@@ -808,8 +808,8 @@ fn difference_program(format: Format, expression: &str) -> Program {
     };
     let source = format!(
         r"
-import std.host {{Host}}
-import std {{Succ}}
+import faun.host {{Host}}
+import faun {{Succ}}
 orbit : (F{bits}, Nat) -> Bool
 orbit(x, n) -> (
   if ({expression}).sign_bit() return False

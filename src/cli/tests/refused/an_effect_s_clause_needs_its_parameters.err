@@ -4,4 +4,4 @@ error: `main!` needs parameters before its `->`
 1 | main! -> 10
   | ^^^^^
   |
-  = help: write its parameters: `main!(host) -> …`
+  = help: write its parameters: `main!(host) -> 10`

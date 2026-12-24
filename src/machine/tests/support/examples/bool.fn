@@ -1,7 +1,7 @@
 # A type whose constructors carry nothing is a tag: `Bool` is held as which
 # one it is, and matching one asks which.
 
-import std {Succ}
+import faun {Succ}
 
 is_zero : Nat -> Bool
 is_zero(0) -> True

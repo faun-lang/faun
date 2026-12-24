@@ -62,10 +62,10 @@ arguments: Exited(0) "|a b|$HOME|\"'\\|*|" ""
 environment: Exited(0) "onetwo\n" ""
 nothing inherited: Exited(0) "[]\n" ""
 directory: Exited(0) "/\n" ""
-missing: NotFound
-missing path: NotFound
-no path: NotFound
-relative path: NotFound
+missing: Missing
+missing path: Missing
+no path: Missing
+relative path: Missing
 no directory: NoDirectory
 a directory: Denied
 zero byte: Malformed
@@ -103,7 +103,7 @@ stopped: Ok({}) Ok(Killed(15))
 closed: Ok({}) True
 watched: Error(WouldWait) [{is_ended: False, is_readable: True, is_urgent: False, is_writable: False, key: 7}] Ok(Exited(4))
 unread: Ok(Killed(13)) True Ok({})
-unstarted: Ok([]) NotFound
+unstarted: Ok([]) Missing
 "#
     );
 }

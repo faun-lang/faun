@@ -8,7 +8,7 @@ package {
   },
 }
 
-import std.host {Host, Watcher}
+import faun.host {Host, Watcher}
 import pulse {PulseStream, Frame}
 
 main!(host) -> (

@@ -36,7 +36,7 @@ target/release/faun build --target aarch64-macos examples/hello.fn -o target/hel
   loads its address from the table and `blr`s to it, with integers in x0
   up and floats in d0 up. Only the libraries of the functions called are
   loaded, so a program that opens no window is the image it was. A window
-  is AppKit's, driven in Faun in `std/targets/aarch64-macos/windows.fn`.
+  is AppKit's, driven in Faun in `library/targets/aarch64-macos/windows.fn`.
 - Files open beneath the working directory by `O_RESOLVE_BENEATH`.
 - Sockets are opened and then closed on `exec` by `fcntl`, since Darwin's
   `socket` and `accept` have no flag for it. Their addresses start with a

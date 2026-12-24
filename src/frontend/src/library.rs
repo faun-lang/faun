@@ -22,6 +22,7 @@ use crate::packages::Packages;
 use crate::resolve::Resolution;
 use crate::typed;
 use crate::warnings::Warnings;
+use faun_diagnostics::standard::unreadable_snapshot;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Names {
@@ -62,7 +63,7 @@ pub(crate) struct LoadedWithLibrary {
 
 static SNAPSHOT: OnceLock<&'static [u8]> = OnceLock::new();
 
-/// Builds the snapshot from the built-in sources regardless of `FAUN_STD`.
+/// Builds the snapshot from the built-in sources regardless of `FAUN_LIBRARY`.
 ///
 /// # Errors
 /// Reports errors loading or checking the standard package.
@@ -72,7 +73,7 @@ pub fn standard_snapshot() -> Result<Vec<u8>, Diagnostic> {
     Ok(library.write())
 }
 
-/// Uses [`standard_snapshot`]'s bytes unless `FAUN_STD` selects other sources.
+/// Uses [`standard_snapshot`]'s bytes unless `FAUN_LIBRARY` selects other sources.
 pub fn use_standard_snapshot(snapshot: &'static [u8]) {
     let _ = SNAPSHOT.set(snapshot);
 }
@@ -169,6 +170,7 @@ impl Library {
             prelude,
             host: None,
             warnings: Warnings::default(),
+            discarded: Vec::new(),
         };
         Ok(crate::ResolvedProgram {
             program,
@@ -191,11 +193,7 @@ impl Library {
     /// # Errors
     /// Reports an unreadable snapshot.
     fn read(snapshot: &[u8]) -> Result<Self, Diagnostic> {
-        check::Ty::in_snapshot(|| postcard::from_bytes(snapshot)).map_err(|error| {
-            Diagnostic::new(format!(
-                "the standard library's snapshot is unreadable: {error}"
-            ))
-        })
+        check::Ty::in_snapshot(|| postcard::from_bytes(snapshot)).map_err(unreadable_snapshot)
     }
 
     fn load_package(
@@ -278,7 +276,7 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("snapshot is unreadable"));
 
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std/std.fn");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/faun.fn");
         let library = Library::load(&root, entry, invalid, &Packages::default()).unwrap();
         assert!(library.names.prelude.is_some());
     }

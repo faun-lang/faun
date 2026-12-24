@@ -29,7 +29,7 @@ fn grown_lists_keep_each_claim_once() {
     let package = Package::new(
         "grown-lists",
         r"
-        import std {Succ}
+        import faun {Succ}
 
         appended : (Nat, Nat, List(Nat)) -> List(Nat)
         appended(0, _, built) -> built
@@ -73,7 +73,7 @@ fn grown_lists_keep_each_claim_once() {
 }
 
 const STRINGS: &str = r#"
-    import std {Succ}
+    import faun {Succ}
 
     word : Nat -> Str
     word(at) -> "w${at % 97}"
@@ -178,7 +178,7 @@ fn list_shared_on_entry_to_an_appending_loop_is_copied() {
 }
 
 const TEXTS: &str = r#"
-    import std {Succ}
+    import faun {Succ}
 
     spelled : (List(U8), Nat, Nat) -> List(U8)
     spelled(text, 0, _) -> text

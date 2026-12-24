@@ -4,7 +4,7 @@
 use crate::support::{Package, Ran, faun};
 
 const SOURCE: &str = r#"
-    import std {Succ}
+    import faun {Succ}
 
     squares : Nat -> Nat
     squares(0) -> 0
@@ -131,7 +131,7 @@ fn annotates_types_and_functions_in_optimized_barb() {
     assert!(all.contains("# Node field 1 (Tree): tag 0..1"), "{all}");
     let annotated = query(&["emit", "barb", "--only", "tree", "--facts"]);
     assert!(
-        annotated.contains("# pure\n  # tree builder"),
+        annotated.contains("# pure, not known to return\n  # tree builder"),
         "{annotated}"
     );
     assert!(annotated.contains("# result: tag 1"), "{annotated}");
@@ -151,7 +151,7 @@ fn avoids_applying_facts_to_another_program() {
         assert!(
             result
                 .stderr
-                .contains("--facts requires final optimized Barb")
+                .contains("`--facts` needs the Barb that the last pass returns")
         );
     }
     let result = emitted(&["barb", "--facts", "--only", "cubes"]);

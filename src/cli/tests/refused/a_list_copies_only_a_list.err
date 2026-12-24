@@ -1,4 +1,4 @@
-error: mismatched types
+error: the value after `*` is not a list
  --> a_list_copies_only_a_list.fn:2:11
   |
 2 | f(s) -> [*s]

@@ -5,7 +5,7 @@
 # Each file opened is the program's to close, and is closed. Nothing to read
 # is status two.
 
-import std.host {Files, InputFile, OutputFile, Chunk, CloseError, IoError, OutputMode.*}
+import faun.host {Files, InputFile, OutputFile, Chunk, CloseError, IoError, OutputMode.*}
 
 main!(host) -> (
   copied = copy!(host.files)

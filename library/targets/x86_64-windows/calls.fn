@@ -1,0 +1,315 @@
+# What Windows's results mean, and functions over the routines `system`
+# declares: everything here is Faun.
+
+import shared.types {OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError}
+import environment {Environment, entries_in}
+import system {Opened.*, Stream.*, open!, EnvironmentCopy.*, copy_environment!, sleep!}
+import text {located, placed, rename_information, utf8_lossy}
+
+export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, sized, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, read_error, write_error, close_error, read_environment!}
+
+# Something open, until it is closed. Adds to the system's routines the ones
+# that this target makes of them, so that files use it as on other targets.
+Handle : [Handle(Opened)].(
+  read! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  read!(Handle(held), bytes, count) -> held.read!(bytes, count)
+
+  write! : (Handle, List(U8)) => Nat
+  write!(Handle(held), bytes) -> held.write!(bytes)
+
+  read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
+  read_at!(Handle(held), place, bytes, count) -> held.read_at!(place, bytes, count)
+
+  write_at! : (Handle, List(U8), U64) => Nat
+  write_at!(Handle(held), bytes, place) -> held.write_at!(bytes, place)
+
+  size! : Handle => Nat
+  size!(Handle(held)) -> held.size!()
+
+  sync! : Handle => Nat
+  sync!(Handle(held)) -> held.sync!()
+
+  close! : Handle => Nat
+  close!(Handle(held)) -> held.close!()
+
+  # Some of the bytes of `pieces`: each in turn, while each goes whole, as
+  # Windows writes one run of bytes at a time.
+  write_pieces! : (Handle, List(List(U8))) => Nat
+  write_pieces!(Handle(held), pieces) -> pieces_written!(held, pieces, 0)
+)
+
+# Standard input. What is typed into a console is UTF-16, which makes at most
+# three bytes of each unit. Only fewer than four bytes are read as the console's
+# own code page has them, as a character may take four. Anything but a console
+# is read as it is.
+Input : [Input].(
+  read! : (Input, List(U8), Nat) => (List(U8), Nat)
+  read!(_, bytes, count) if count < 4 then Stream(0).read!(bytes, count)
+  read!(_, bytes, count) -> (
+    (units, answer) = Stream(0).read_console!(count / 3 * 2)
+    typed!(bytes, count, units, outcome(answer))
+  )
+
+  size! : Input => Nat
+  size!(_) -> Stream(0).size!()
+)
+
+# What was typed after `bytes`, and how many bytes it made. Control-Z at the
+# start of a line ends it.
+typed! : (List(U8), Nat, List(U8), Result(Nat, Nat)) => (List(U8), Nat)
+typed!(bytes, count, _, Error(_)) -> Stream(0).read!(bytes, count)
+typed!(bytes, _, [26, 0, *_], _) -> (bytes, 0)
+typed!(bytes, _, units, _) -> (
+  text = utf8_lossy(units)
+  (bytes.concat(text), text.size())
+)
+
+# Standard output or standard error.
+Output : [Output(Stream)].(
+  write! : (Output, List(U8)) => Nat
+  write!(Output(stream), bytes) -> stream.write!(bytes)
+
+  # Some of the bytes of `pieces`: each in turn, while each goes whole, as
+  # Windows writes one run of bytes at a time.
+  write_pieces! : (Output, List(List(U8))) => Nat
+  write_pieces!(Output(stream), pieces) -> pieces_written!(stream, pieces, 0)
+)
+
+# How many bytes writing `pieces` in turn moves after `went` did: until one
+# does not go whole. An error is returned only where nothing went before it.
+pieces_written! : (w, List(List(U8)), Nat) => Nat where
+  w.write! : (w, List(U8)) => Nat
+pieces_written!(_, [], went) -> went
+pieces_written!(output, [piece, *rest], went) -> (
+  piece_written!(output, rest, went, piece.size(), output.write!(piece))
+)
+
+piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where
+  w.write! : (w, List(U8)) => Nat
+piece_written!(output, rest, went, len, answer) -> outcome(answer) is (
+  Error(_) if went == 0 then answer
+  Error(_) then went
+  Ok(moved) if moved < len then went + moved
+  Ok(moved) then pieces_written!(output, rest, went + moved)
+)
+
+input : Input
+input = Input
+
+output : Output
+output = Output(Stream(1))
+
+errors : Output
+errors = Output(Stream(2))
+
+# No error is more than 65535, so a result that near the top of a word is one.
+outcome : Nat -> Result(Nat, Nat)
+outcome(result)
+  if result < 18446744073709486081 then Ok(result)
+  else Error(18446744073709551615 - (result - 1))
+
+# The size of something open.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
+
+# What the system opened, whose number its result is.
+opened : Nat -> Result(Handle, Nat)
+opened(result) -> handled(outcome(result))
+
+handled : Result(Nat, Nat) -> Result(Handle, Nat)
+handled(Ok(number)) -> Ok(Handle(Opened(U32.wrap(number))))
+handled(Error(code)) -> Error(code)
+
+# The most bytes one read asks for, and one read onto a list, which is
+# below the most Windows reads at once.
+longest_read : Nat
+longest_read = 65536
+
+longest_append : Nat
+longest_append = 2147479552
+
+# No error here says only to ask again.
+is_passing : Nat -> Bool
+is_passing(_) -> False
+
+# What a file is opened for.
+Access : [Reading, Writing(OutputMode), Editing(EditMode)]
+
+# What opening does with a file that is there, or is not: open it, make it,
+# either, or empty or make it.
+flags : Access -> Nat
+flags(Reading) -> 1
+flags(Editing(Existing)) -> 1
+flags(Writing(CreateNew)) -> 2
+flags(Writing(Append)) -> 3
+flags(Editing(ExistingOrNew)) -> 3
+flags(Writing(Overwrite)) -> 5
+
+# What may be done with what a mode opens: to read it, to write it, to write
+# only past its end, or to read and write it, as Windows's generic rights.
+rights : Access -> Nat
+rights(Reading) -> 0x120089
+rights(Writing(Overwrite)) -> 0x120116
+rights(Writing(Append)) -> 0x120114
+rights(Writing(CreateNew)) -> 0x120116
+rights(_) -> 0x12019f
+
+# Opens a file beneath where the program runs.
+open_file! : (Str, Access) => Result(Handle, OpenError)
+open_file!(name, access) -> (
+  opened(open!(located(name)?, flags(access), file_options, rights(access))).map_error(open_error)
+)
+
+# `FILE_SYNCHRONOUS_IO_NONALERT`, with `FILE_NON_DIRECTORY_FILE` or
+# `FILE_DIRECTORY_FILE`, and with `FILE_OPEN_REPARSE_POINT`, which opens a link
+# itself.
+file_options : Nat
+file_options = 0x60
+
+directory_options : Nat
+directory_options = 0x21
+
+entry_options : Nat
+entry_options = 0x200020
+
+file_entry_options : Nat
+file_entry_options = 0x200060
+
+# `FILE_OPEN`.
+open_existing : Nat
+open_existing = 1
+
+# `DELETE`, which renaming needs too, and `FILE_LIST_DIRECTORY | FILE_TRAVERSE`,
+# each with `SYNCHRONIZE`.
+to_delete : Nat
+to_delete = 0x110000
+
+to_traverse : Nat
+to_traverse = 0x100021
+
+rename_file! : (Str, Str) => Result({}, RenameError)
+rename_file!(from, to) -> (
+  from = located(from)?
+  to = placed(to)?
+  file = opened(open!(from, open_existing, entry_options, to_delete)).map_error(change_error)?
+  renamed = opened(open!(to.directory, open_existing, directory_options, to_traverse)) is (
+    Ok(directory) then (
+      within = number(directory)
+      renamed = changed!(file, (65, rename_information(67, within, to.name)), (10, rename_information(1, within, to.name)))
+      directory.close!()
+      renamed
+    )
+    Error(code) then Error(code)
+  )
+  file.close!()
+  renamed.map_error(change_error)
+)
+
+remove_file! : Str => Result({}, RemoveError)
+remove_file!(name) -> (
+  file = opened(open!(located(name)?, open_existing, file_entry_options, to_delete)).map_error(remove_error)?
+  removed = changed!(file, (64, [19, 0, 0, 0]), (13, [1]))
+  file.close!()
+  removed.map_error(remove_error)
+)
+
+# Changes what is open in the first way, or in the second where Windows does
+# not know the first. The first replaces or removes a file that something has
+# open or that is read-only. It needs Windows 10's version 1809 and NTFS.
+changed! : (Handle, (Nat, List(U8)), (Nat, List(U8))) => Result({}, Nat)
+changed!(Handle(file), (class, bytes), (older_class, older_bytes)) -> outcome(file.set_information!(bytes, class)) is (
+  Error(2) | Error(3) | Error(13) | Error(16) | Error(187) then outcome(file.set_information!(older_bytes, older_class)).map(|_| {})
+  result then result.map(|_| {})
+)
+
+number : Handle -> Nat
+number(Handle(Opened(number))) -> number.to_nat()
+
+# As for `open_error`, the low half of an `NTSTATUS`.
+change_error : Nat -> RenameError
+change_error(34) -> Denied
+change_error(52) -> Missing
+change_error(53) -> Denied
+change_error(58) -> Missing
+change_error(67) -> Denied
+change_error(86) -> Denied
+change_error(127) -> NoSpace
+change_error(186) -> IsADirectory
+change_error(212) -> CrossesFileSystems
+change_error(257) -> NotEmpty
+change_error(259) -> NotADirectory
+change_error(289) -> Denied
+change_error(1291) -> Escapes
+change_error(code) -> Other(code)
+
+remove_error : Nat -> RemoveError
+remove_error(34) -> Denied
+remove_error(52) -> Missing
+remove_error(58) -> Missing
+remove_error(67) -> Denied
+remove_error(86) -> Denied
+remove_error(186) -> IsADirectory
+remove_error(259) -> NotADirectory
+remove_error(289) -> Denied
+remove_error(1291) -> Escapes
+remove_error(code) -> Other(code)
+
+# An error opening a file is the low half of an `NTSTATUS`, as the lower layer
+# of Windows opens it. A file another program holds to itself is `Denied`.
+open_error : Nat -> OpenError
+open_error(34) -> Denied
+open_error(52) -> Missing
+open_error(53) -> AlreadyExists
+open_error(58) -> Missing
+open_error(67) -> Denied
+open_error(86) -> Denied
+open_error(127) -> NoSpace
+open_error(186) -> IsADirectory
+open_error(259) -> NotADirectory
+open_error(1291) -> Escapes
+open_error(code) -> Other(code)
+
+# Any other error is one of Windows's own numbers.
+read_error : Nat -> ReadError
+read_error(code) -> Other(code)
+
+write_error : Nat -> WriteError
+write_error(39) -> NoSpace
+write_error(109) -> BrokenPipe
+write_error(112) -> NoSpace
+write_error(232) -> BrokenPipe
+write_error(233) -> BrokenPipe
+write_error(code) -> Other(code)
+
+sync_file! : Handle => Result({}, SyncError)
+sync_file!(handle) -> outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+
+sync_error : Nat -> SyncError
+sync_error(code) -> close_error(code)
+
+close_error : Nat -> CloseError
+close_error(112) -> NoSpace
+close_error(code) -> Other(code)
+
+# The variables the program was started with.
+read_environment! : {} => Environment
+read_environment!(_) -> (
+  copy = copy_environment!({})
+  units = units!(copy)
+  copy.release!()
+  Environment.of_entries(entries_in(units))
+)
+
+units! : EnvironmentCopy => List(U8)
+units!(EnvironmentCopy(address)) if address == U64.zero then []
+units!(copy) -> units_from!(copy, 0, 0, [])
+
+# The units from a place on, two bytes each, after `units`, up to the second of
+# two zeros. `before` is the unit before them.
+units_from! : (EnvironmentCopy, Nat, U16, List(U8)) => List(U8)
+units_from!(copy, at, before, units) -> (
+  unit = copy.environment_unit!(at)
+  if unit == 0 & before == 0 return units
+  (high, low) = unit.to_be_bytes()
+  units_from!(copy, at + 1, unit, units.append(low).append(high))
+)

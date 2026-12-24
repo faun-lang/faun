@@ -4,4 +4,4 @@ error: `v` is not in scope here
 7 |   base + v
   |          ^ the test that binds `v` might not succeed here
   |
-  = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind
+  = note: the names in an arm's pattern are in scope only in that arm

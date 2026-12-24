@@ -5,4 +5,4 @@ error: the compiler cannot derive `compare` for `Pair`
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: `Pair` contains `{aardvark: Nat, zebra: Nat}`, and a record has no order
-  = help: write a `compare` clause in the block of `Pair`: `compare(Pair(a), Pair(b)) -> a.aardvark.compare(b.aardvark)`
+  = help: write a `compare` clause in the block of `Pair`: `compare(Pair(a), Pair(b)) -> (a.aardvark, a.zebra).compare((b.aardvark, b.zebra))`

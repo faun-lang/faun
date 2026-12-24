@@ -12,7 +12,7 @@
 //! builds records. A field named `_` is passed to the function, and the
 //! lambdas leave it out of the record.
 
-use super::{ClauseResolver, PassError, ResolveError, Symbol, error, h, repeated, s};
+use super::{ClauseResolver, NameError, PassError, Symbol, error, h, s};
 
 impl ClauseResolver<'_> {
     pub(super) fn built(
@@ -26,7 +26,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 tree[function].span,
-                ResolveError::BuilderFunction,
+                NameError::BuilderFunction,
             ));
         }
         let fields = match tree[record].kind {
@@ -35,7 +35,7 @@ impl ClauseResolver<'_> {
                 return Err(error(
                     self.module,
                     tree[record].span,
-                    ResolveError::BuilderBase,
+                    NameError::BuilderBase,
                 ));
             }
             _ => unreachable!("the parser reads a record after a builder's `.`"),
@@ -44,7 +44,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 tree[record].span,
-                ResolveError::BuilderFields {
+                NameError::BuilderFields {
                     count: fields.len(),
                 },
             ));
@@ -57,12 +57,17 @@ impl ClauseResolver<'_> {
                 return Err(error(
                     self.module,
                     tree[record].span,
-                    ResolveError::NestedFieldOutsideUpdate,
+                    NameError::NestedFieldOutsideUpdate,
                 ));
             };
             let name = self.symbols.intern(written.text(self.source));
-            if name != wild && built.iter().any(|field: &Built| field.name == name) {
-                return Err(repeated(self.module, written.0, written.text(self.source)));
+            let earlier = built.iter().position(|field: &Built| field.name == name);
+            if let Some(earlier) = earlier.filter(|_| name != wild) {
+                let problem = NameError::RepeatedField {
+                    field: written.text(self.source).to_owned(),
+                    first: tree.get(fields[earlier].path, 0).0,
+                };
+                return Err(error(self.module, written.0, problem));
             }
             let value = self.expr(field.value)?;
             let local = self.fresh_local();

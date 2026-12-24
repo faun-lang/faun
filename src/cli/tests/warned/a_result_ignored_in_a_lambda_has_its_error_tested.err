@@ -1,0 +1,8 @@
+warning: this `Result` is ignored
+ --> a_result_ignored_in_a_lambda_has_its_error_tested.fn:6:5
+  |
+6 |     host.stdout.write!(text)
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: test it, `host.stdout.write!(text) is Ok(_) else return …`, or discard it: `_ = host.stdout.write!(text)`
+

@@ -31,10 +31,10 @@ impl faun_frontend::packages::Fetch for LocalFiles {
         &mut self,
         url: &faun_frontend::packages::PackageUrl,
     ) -> Result<PathBuf, faun_frontend::diagnostic::Diagnostic> {
-        Err(faun_frontend::diagnostic::Diagnostic::new(format!(
+        panic!(
             "the tests build nothing that depends on a package by URL, as `{}` does",
             url.written
-        )))
+        )
     }
 }
 
@@ -137,7 +137,7 @@ impl Package {
             .join("\n");
         // An unused import is a warning. The line stays, as tests count them.
         let import = if body.contains("Host") {
-            "import std.host {Host}"
+            "import faun.host {Host}"
         } else {
             ""
         };

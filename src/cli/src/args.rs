@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
+use faun_diagnostics::commands::{self, MissingArgument};
 use faun_frontend::Selection;
 use faun_frontend::platform::DebugMode;
 use faun_machine::targets::{SymbolTable, Target};
@@ -163,7 +164,7 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
             let first = given[0].to_string_lossy();
             ParseOutcome::Misused(
                 describe_missing_argument(&parser, &first, message)
-                    .unwrap_or_else(|| format!("error: {message}{}", file_hint(&given[0]))),
+                    .unwrap_or_else(|| commands::misused(message, given_file(&given[0]))),
             )
         }
     }
@@ -253,7 +254,7 @@ fn describe_missing_argument(
     } else {
         expected.strip_suffix("`, pass `--help` for usage information")?
     };
-    let needed = describe_positional(command, metavar)?;
+    let missing = positional_named(command, metavar)?;
     let help = help(parser, &[command, "--help"]);
     let usage = help
         .lines()
@@ -261,28 +262,25 @@ fn describe_missing_argument(
         .take_while(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    Some(format!(
-        "error: faun {command} needs {needed}\n\n{usage}\n\nFor more, try `faun {command} --help`"
-    ))
+    Some(commands::missing_argument(command, missing, &usage))
 }
 
-fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
+fn positional_named(command: &str, metavar: &str) -> Option<MissingArgument> {
     match (command, metavar) {
-        ("check" | "build" | "run" | "test" | "emit" | "census", "PATH") => Some("a source file"),
-        ("bundle" | "fetch" | "docs", "PATH") => Some("a package's root module"),
-        ("emit", "STAGE") => Some("a stage to print: barb, machine, claims, target or storage"),
+        ("check" | "build" | "run" | "test" | "emit" | "census", "PATH") => {
+            Some(MissingArgument::SourceFile)
+        }
+        ("bundle" | "fetch" | "docs", "PATH") => Some(MissingArgument::RootModule),
+        ("emit", "STAGE") => Some(MissingArgument::Stage),
         _ => None,
     }
 }
 
-fn file_hint(first: &OsStr) -> String {
+/// The file that was given where a command goes.
+fn given_file(first: &OsStr) -> Option<&Path> {
     let path = Path::new(first);
-    let file = path.extension().is_some_and(|extension| extension == "fn") || path.is_file();
-    if file && !first.to_string_lossy().starts_with('-') {
-        format!("\n\nhelp: did you mean `faun run {}`?", path.display())
-    } else {
-        String::new()
-    }
+    let is_file = path.extension().is_some_and(|extension| extension == "fn") || path.is_file();
+    (is_file && !first.to_string_lossy().starts_with('-')).then_some(path)
 }
 
 fn check() -> impl Parser<Invocation> {
@@ -383,18 +381,24 @@ fn selection(given: PathBuf) -> Selection {
     }
 }
 
+fn stage(written: &str) -> Result<Stage, String> {
+    match written {
+        "barb" => Ok(Stage::Barb),
+        "machine" => Ok(Stage::Machine),
+        "claims" => Ok(Stage::Claims),
+        "target" => Ok(Stage::Target),
+        "storage" => Ok(Stage::Storage),
+        _ => Err(commands::unknown_choice(&[
+            "barb", "machine", "claims", "target", "storage",
+        ])),
+    }
+}
+
 fn emit() -> impl Parser<Invocation> {
     let target = target();
     let stage = positional::<String>("STAGE")
         .help("The stage to print: barb, machine, claims, target or storage, which is each value's layout and where each function allocates")
-        .parse(|stage| match stage.as_str() {
-            "barb" => Ok(Stage::Barb),
-            "machine" => Ok(Stage::Machine),
-            "claims" => Ok(Stage::Claims),
-            "target" => Ok(Stage::Target),
-            "storage" => Ok(Stage::Storage),
-            _ => Err("expected barb, machine, claims, target or storage"),
-        });
+        .parse(|written| stage(&written));
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
     let only = long("only")
         .help("Print one definition, by name, in place of the whole program")
@@ -528,7 +532,7 @@ fn color() -> impl Parser<Color> {
             "auto" => Ok(Color::Auto),
             "always" => Ok(Color::Always),
             "never" => Ok(Color::Never),
-            _ => Err("expected auto, always or never"),
+            _ => Err(commands::unknown_choice(&["auto", "always", "never"])),
         })
         .fallback(Color::Auto)
 }
@@ -538,7 +542,7 @@ fn target() -> impl Parser<&'static dyn Target> {
         .help("Machine to compile for")
         .argument::<String>("TARGET")
         .parse(|name| targets::named(&name))
-        .fallback_with(|| targets::NATIVE.ok_or(NO_NATIVE))
+        .fallback_with(|| targets::NATIVE.ok_or_else(commands::no_native_target))
         .debug_fallback();
     let level = long("level")
         .help("Instructions to assume the processor has, which change speed, never results: x86-64-v1, which every x86-64 processor runs, to x86-64-v4, or native for this machine's. The default is x86-64-v3")
@@ -550,8 +554,6 @@ fn target() -> impl Parser<&'static dyn Target> {
         level.map_or(Ok(target), |level| targets::at_level(target, &level))
     })
 }
-
-const NO_NATIVE: &str = "this machine is not a target, so `--target` is needed";
 
 #[derive(Clone, Debug)]
 pub(crate) struct CensusCommand {

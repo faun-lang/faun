@@ -14,7 +14,7 @@ package {
   },
 }
 
-import std.host {Ip}
+import faun.host {Ip}
 import server {serve!, default_limits, Client, Happening.*, Action}
 import websocket {Message.*, CloseCode}
 

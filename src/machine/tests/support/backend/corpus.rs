@@ -59,7 +59,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
     ("a status it was told", "main!(host) -> host.exit!(3)", 3),
     (
         "a name that leaves",
-        "import std.host {Host}
+        "import faun.host {Host}
          die! : (Host, Nat) => []
          die!(host, n) -> host.exit!(U8.wrap(n))
          main!(host) -> die!(host, 2)",
@@ -72,8 +72,8 @@ const WRITTEN: &[(&str, &str, i32)] = &[
     ),
     (
         "how many arguments",
-        "import std.host {Host}
-         import std {Succ}
+        "import faun.host {Host}
+         import faun {Succ}
          below : (Nat, Nat) -> Bool
          below(_, 0) -> False
          below(0, Succ(_)) -> True
@@ -90,8 +90,8 @@ const WRITTEN: &[(&str, &str, i32)] = &[
     ),
     (
         "a runtime guard exits early",
-        "import std.host {Host}
-         import std {Succ}
+        "import faun.host {Host}
+         import faun {Succ}
          below : (Nat, Nat) -> Bool
          below(_, 0) -> False
          below(0, Succ(_)) -> True
@@ -130,7 +130,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
 macro_rules! ordering {
     ($which:literal) => {
         concat!(
-            "import std {Succ}
+            "import faun {Succ}
              Place : [First, Second, Third]
              rank : Place -> Nat
              rank(First) -> 0
@@ -153,7 +153,7 @@ const ORDER_GT: &str = ordering!("1");
 macro_rules! columns {
     ($expected:literal) => {
         concat!(
-            "import std {Succ}
+            "import faun {Succ}
              sub : (Nat, Nat) -> Nat
              sub(0, _) -> 0
              sub(Succ(m), 0) -> Succ(m)
@@ -186,8 +186,8 @@ const COLUMNS_MORE: &str = columns!("rank(compare(3, 1))");
 macro_rules! arithmetic {
     ($expected:literal) => {
         concat!(
-            "import std.host {Host}
-             import std {Succ}
+            "import faun.host {Host}
+             import faun {Succ}
              below : (Nat, Nat) -> Bool
              below(_, 0) -> False
              below(0, Succ(_)) -> True
@@ -228,7 +228,7 @@ const ARITHMETIC_UNEQUAL: &str = arithmetic!("a.equals(b).to_nat()");
 macro_rules! listed {
     ($expected:literal) => {
         concat!(
-            "import std {Succ}
+            "import faun {Succ}
              small : Nat -> Nat
              small(0) -> 0
              small(Succ(_)) -> 1
@@ -545,7 +545,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // where it is not the program continues with the other's value.
     (
         "a way that never answers meets one that does",
-        "import std.host {Host}
+        "import faun.host {Host}
 
          fail! : (Host, Nat) => []
          fail!(host, status) -> host.exit!(U8.wrap(status))

@@ -1,0 +1,39 @@
+error: unknown keyword `throw`
+ --> errors_of_other_languages.fn:1:27
+  |
+1 | half(n) -> if n == 1 then throw "odd" else n / 2
+  |                           ^^^^^
+  |
+  = help: make an `Error` the function's result: `Error("odd")`
+
+error: unknown keyword `throw`
+ --> errors_of_other_languages.fn:2:13
+  |
+2 | third(n) -> throw new Error("not a multiple")
+  |             ^^^^^
+  |
+  = help: make an `Error` the function's result: `Error("not a multiple")`
+
+error: unknown keyword `try`
+ --> errors_of_other_languages.fn:3:15
+  |
+3 | quarter(n) -> try { half(n) } catch { 0 }
+  |               ^^^
+  |
+  = help: return an `Error` early with `?` after a call, or match its result: `value is (Ok(x) then … Error(e) then …)`
+
+error: unknown keyword `new`
+ --> errors_of_other_languages.fn:4:13
+  |
+4 | point(x) -> new Point(x)
+  |             ^^^
+  |
+  = help: remove it: `Point(x)`
+
+error: unknown keyword `try`
+ --> errors_of_other_languages.fn:6:3
+  |
+6 |   try (half(x)) catch (x)
+  |   ^^^
+  |
+  = help: return an `Error` early with `?` after a call, or match its result: `value is (Ok(x) then … Error(e) then …)`

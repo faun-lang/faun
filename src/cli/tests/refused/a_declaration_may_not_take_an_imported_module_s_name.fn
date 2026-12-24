@@ -1,4 +1,4 @@
-import std.combinatorics
+import faun.combinatorics
 
 combinatorics : Nat -> Nat
 combinatorics(n) -> n

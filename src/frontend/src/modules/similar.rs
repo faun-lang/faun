@@ -10,16 +10,24 @@ use crate::spelling::closest;
 use crate::{Symbol, Symbols};
 
 /// The path to write in place of `parts`, which `importer` imports and which
-/// names no module.
+/// names no module. Other languages have made `std` a habit, so it suggests
+/// `faun`.
 pub(super) fn module(
     loader: &Loader,
     root: &Root,
     parts: &[String],
     importer: &Path,
 ) -> Option<String> {
-    let standard = [&["std".to_owned()], parts].concat();
+    let standard = [&["faun".to_owned()], parts].concat();
     if loader.can_import_package(root, &standard) {
         return Some(standard.join("."));
+    }
+    let is_abbreviated = parts[0] == "std";
+    if is_abbreviated {
+        let whole = [&["faun".to_owned()], &parts[1..]].concat();
+        if loader.can_import_package(root, &whole) {
+            return Some(whole.join("."));
+        }
     }
     let mut directory = root.directory.clone();
     let mut wrong = 0;
@@ -27,10 +35,13 @@ pub(super) fn module(
         directory.push(&parts[wrong]);
         wrong += 1;
     }
+    if is_abbreviated && wrong == 0 {
+        return Some("faun".to_owned());
+    }
     let mut names = names_in(&directory);
     if wrong == 0 {
         names.extend(root.dependencies.keys().cloned());
-        names.push("std".to_owned());
+        names.push("faun".to_owned());
     }
     let replaced = |name: &str| {
         let mut path = parts.to_vec();

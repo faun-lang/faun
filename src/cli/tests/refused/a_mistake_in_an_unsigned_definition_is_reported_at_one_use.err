@@ -5,4 +5,4 @@ error: `Nat` has no method `round_up`
   |               ^^^^^^^^^^^^
 ...
 5 | expect rounded(1) == 1
-  |                - this numeral defaults to `Nat`
+  |                - this number defaults to `Nat`

@@ -1,0 +1,9 @@
+import counter {Counter}
+
+start = Counter({count: 1})
+
+next = Counter.Counter({count: 2})
+
+none = Counter.Nothing
+
+output = Stdout

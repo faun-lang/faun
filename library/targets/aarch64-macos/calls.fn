@@ -1,0 +1,572 @@
+# What Darwin's results mean, and functions over the calls `system` declares:
+# everything here is Faun.
+
+import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr: linux_sockaddr, address_at}
+import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
+import appkit {Waker}
+
+export {Handle, Stream, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, sized, opened!, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, would_wait, accepts_again, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
+
+input : Stream
+input = Stream(0)
+
+output : Stream
+output = Stream(1)
+
+errors : Stream
+errors = Stream(2)
+
+# The number of an open handle. Nothing makes a handle from one.
+number : Handle -> Nat
+number(Handle(number)) -> number.to_nat()
+
+# No error is more than 4095, so a result that near the top of a word is one.
+outcome : Nat -> Result(Nat, Nat)
+outcome(result)
+  if result < 18446744073709547521 then Ok(result)
+  else Error(18446744073709551615 - (result - 1))
+
+# The size of something open.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
+
+# What the system opened, whose number its result is. Darwin gives the lowest
+# number that is free, which is a standard stream's where the program was started
+# with one closed, and what the program prints would go into what it opened. So
+# that is moved to a number above the streams', closed in any program this one
+# starts (`F_DUPFD_CLOEXEC`).
+opened! : Nat => Result(Handle, Nat)
+opened!(result) -> (
+  handle = outcome(result).map(handle_of)?
+  if number(handle) > 2 return Ok(handle)
+  moved = outcome(control!(handle, 67, 3)).map(handle_of)
+  handle.close!()
+  moved
+)
+
+handle_of : Nat -> Handle
+handle_of(number) -> Handle(U32.wrap(number))
+
+# The most bytes one read asks for.
+longest_read : Nat
+longest_read = 65536
+
+# The most one read onto a list asks for, below the most Darwin reads at
+# once.
+longest_append : Nat
+longest_append = 2147479552
+
+# A name as the system reads it, ended by a zero byte, so none may be in it.
+# `O_RESOLVE_BENEATH` has the system refuse a name that leaves, but until version
+# 26 with the error of a file it may not read. So a name whose parts alone leave
+# is found here, to be `Escapes` on every version.
+path : Str -> Result(List(U8), [Escapes, Malformed])
+path(name)
+  if name.to_utf8().contains(0) then Error(Malformed)
+  if climbs(name) then Error(Escapes)
+  else Ok(name.to_utf8().append(0))
+
+# Whether a name reaches above where it starts, by its parts alone.
+climbs : Str -> Bool
+climbs(name) -> name.starts_with("/") | climbs_from(name.split("/"), 0)
+
+climbs_from : (List(Str), Nat) -> Bool
+climbs_from([], _) -> False
+climbs_from(["..", *_], 0) -> True
+climbs_from(["..", *rest], depth) -> climbs_from(rest, depth - 1)
+climbs_from(["" | ".", *rest], depth) -> climbs_from(rest, depth)
+climbs_from([_, *rest], depth) -> climbs_from(rest, depth + 1)
+expect !climbs("a/../b") & !climbs("./a..") & !climbs("")
+expect climbs("..") & climbs("/a") & climbs("a/.././../b")
+
+# Whether an error says only to ask again: a signal came first, or the name was
+# moving.
+is_passing : Nat -> Bool
+is_passing(code) -> code == 4 | code == 35
+
+# What a file is opened for.
+Access : [Reading, Writing(OutputMode), Editing(EditMode)]
+
+# The flags to open a file with, each with `O_CLOEXEC`, so that no program
+# this one starts inherits it, and `O_RESOLVE_BENEATH`, so that no name
+# reaches above where the program runs.
+flags : Access -> Nat
+flags(Reading) -> 16781312
+flags(Writing(Overwrite)) -> 16782849
+flags(Writing(Append)) -> 16781833
+flags(Writing(CreateNew)) -> 16783873
+flags(Editing(Existing)) -> 16781314
+flags(Editing(ExistingOrNew)) -> 16781826
+
+# Who may read and write a file a mode makes, before the umask: anyone, and
+# zero for a mode that makes none.
+rights : Access -> Nat
+rights(Reading) -> 0
+rights(Editing(Existing)) -> 0
+rights(_) -> 438
+
+# Opens a file beneath where the program runs.
+open_file! : (Str, Access) => Result(Handle, OpenError)
+open_file!(name, access) -> open_beneath!(path(name)?, flags(access), rights(access)).map_error(open_error)
+
+# Opens a path beneath where the program runs. A signal, or a name that moved
+# while it was followed, has it opened again, some times at most.
+open_beneath! : (List(U8), Nat, Nat) => Result(Handle, Nat)
+open_beneath!(path, flags, rights) -> opening!(path, flags, rights, 8)
+
+opening! : (List(U8), Nat, Nat, Nat) => Result(Handle, Nat)
+opening!(path, flags, rights, tries) -> opened!(open!(path, flags, rights)) is (
+  Error(code) if is_passing(code) & tries > 0 then opening!(path, flags, rights, tries - 1)
+  opened then opened
+)
+
+# What a directory is opened with to change its entries:
+# `O_DIRECTORY | O_CLOEXEC | O_RESOLVE_BENEATH`.
+directory_flags : Nat
+directory_flags = 17829888
+
+# A name's directory and its last part, as `rename_in!` and `remove_in!` take
+# them. Only the directory is resolved, so the last part must name an entry.
+Placed = {directory: List(U8), name: List(U8)}
+
+placed : Str -> Result(Placed, [Escapes, Malformed])
+placed(name) -> (
+  parts = name.split("/")
+  last = parts.last().ok_or("")
+  if last == ".." | name.starts_with("/") return Error(Escapes)
+  if last == "" | last == "." return Error(Malformed)
+  above = parts.keep(parts.size() - 1).join("/")
+  Ok({directory: path(if above == "" then "." else above)?, name: path(last)?})
+)
+expect placed("a.txt") == Ok({directory: ".\0".to_utf8(), name: "a.txt\0".to_utf8()})
+expect placed("a/b/c") == Ok({directory: "a/b\0".to_utf8(), name: "c\0".to_utf8()})
+expect placed("/a") == Error(Escapes)
+expect placed("a/..") == Error(Escapes)
+expect placed("a/") == Error(Malformed)
+expect placed("") == Error(Malformed)
+
+rename_file! : (Str, Str) => Result({}, RenameError)
+rename_file!(from, to) -> (
+  from = placed(from)?
+  to = placed(to)?
+  old = open_directory!(from.directory)?
+  renamed = rename_into!(old, from.name, to)
+  old.close!()
+  renamed
+)
+
+rename_into! : (Handle, List(U8), Placed) => Result({}, RenameError)
+rename_into!(old, name, to) -> (
+  new = open_directory!(to.directory)?
+  renamed = outcome(old.rename_in!(name, new, to.name)).map_error(rename_error)
+  new.close!()
+  renamed.map(|_| {})
+)
+
+remove_file! : Str => Result({}, RemoveError)
+remove_file!(name) -> (
+  placed = placed(name)?
+  directory = open_directory!(placed.directory)?
+  removed = outcome(directory.remove_in!(placed.name)).map_error(remove_error)
+  directory.close!()
+  removed.map(|_| {})
+)
+
+# A directory to change the entries of.
+open_directory! : List(U8) => Result(Handle, [Missing, Denied, NotADirectory, Escapes, Other(Nat)])
+open_directory!(path) -> open_beneath!(path, directory_flags, 0).map_error(place_error)
+
+# Why a name's directory could not be opened.
+place_error : Nat -> [Missing, Denied, NotADirectory, Escapes, Other(Nat)]
+place_error(code) -> open_error(code) is (
+  Missing then Missing
+  Denied then Denied
+  NotADirectory then NotADirectory
+  Escapes then Escapes
+  _ then Other(code)
+)
+
+rename_error : Nat -> RenameError
+rename_error(1) -> Denied
+rename_error(2) -> Missing
+rename_error(13) -> Denied
+rename_error(17) -> NotEmpty
+rename_error(18) -> CrossesFileSystems
+rename_error(20) -> NotADirectory
+rename_error(21) -> IsADirectory
+rename_error(28) -> NoSpace
+rename_error(66) -> NotEmpty
+rename_error(69) -> NoSpace
+rename_error(code) -> Other(code)
+
+remove_error : Nat -> RemoveError
+remove_error(1) -> Denied
+remove_error(2) -> Missing
+remove_error(13) -> Denied
+remove_error(20) -> NotADirectory
+remove_error(21) -> IsADirectory
+remove_error(code) -> Other(code)
+
+open_error : Nat -> OpenError
+open_error(1) -> Denied
+open_error(2) -> Missing
+open_error(9) -> Denied
+open_error(13) -> Denied
+open_error(17) -> AlreadyExists
+open_error(18) -> Escapes
+open_error(20) -> NotADirectory
+open_error(21) -> IsADirectory
+open_error(28) -> NoSpace
+open_error(45) -> Unsupported
+open_error(69) -> NoSpace
+open_error(107) -> Escapes
+open_error(code) -> Other(code)
+
+read_error : Nat -> ReadError
+read_error(21) -> IsADirectory
+read_error(code) -> Other(code)
+
+# Writing to a pipe nobody reads returns an error: the target ignores
+# `SIGPIPE`, which would end the program.
+write_error : Nat -> WriteError
+write_error(28) -> NoSpace
+write_error(32) -> BrokenPipe
+write_error(69) -> NoSpace
+write_error(code) -> Other(code)
+
+# Darwin's `fsync` leaves bytes in the drive's own cache, which a loss of power
+# empties. `F_FULLFSYNC` empties it first, but some file systems lack it.
+sync_file! : Handle => Result({}, SyncError)
+sync_file!(handle) -> outcome(control!(handle, 51, 0)) is (
+  Error(22) | Error(25) | Error(45) then outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+  synced then synced.map(|_| {}).map_error(sync_error)
+)
+
+sync_error : Nat -> SyncError
+sync_error(code) -> close_error(code)
+
+close_error : Nat -> CloseError
+close_error(28) -> NoSpace
+close_error(69) -> NoSpace
+close_error(code) -> Other(code)
+
+# What carries a socket's bytes: a connection, or each on its own.
+Transport : [Connection, Datagrams]
+
+# A socket for an address of this kind.
+open_socket! : (Transport, Address) => Result(Handle, Nat)
+open_socket!(transport, address) -> (
+  kind = if transport is Connection then 1 else 2
+  kept!(opened!(socket!(family(address), kind, 0)))
+)
+
+family : Address -> Nat
+family({ip: V4(_), *}) -> 2
+family({ip: V6(_, _), *}) -> 30
+
+# A socket closed in any program this one starts. Darwin has no flag saying so as
+# it is opened.
+kept! : Result(Handle, Nat) => Result(Handle, Nat)
+kept!(Error(code)) -> Error(code)
+kept!(Ok(socket)) -> (
+  control!(socket, 2, 1)
+  Ok(socket)
+)
+
+# Lets a socket take an address whose last connections are still ending.
+reuse! : Handle => Nat
+reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
+
+# Darwin's `sockaddr` has its length and family, a byte each, and then what
+# Linux's has after its family.
+sockaddr : Address -> List(U8)
+sockaddr(address) -> (
+  linux = linux_sockaddr(address)
+  [U8.wrap(linux.size()), U8.wrap(family(address))].concat(linux.drop(2))
+)
+expect sockaddr({ip: V4(0x7f000001), port: 8080}) == [16, 2, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+
+# The address a system call filled in.
+address_in : List(U8) -> Address
+address_in(bytes) -> address_at(bytes, if bytes.get(1) == Ok(2) then IsV4 else IsV6)
+
+# Connects a socket that never waits, which goes on after this returns.
+connect! : (Handle, Address) => Result({}, Nat)
+connect!(socket, address) -> outcome(socket.connect!(sockaddr(address))) is (
+  Ok(_) | Error(4) | Error(36) then Ok({})
+  Error(code) then Error(code)
+)
+
+# Sends what is written at once, rather than wait to join it to what is
+# written next (`TCP_NODELAY`). A connection has this from its listener.
+send_at_once! : Handle => Nat
+send_at_once!(socket) -> option!(socket, 6, 1, [1, 0, 0, 0])
+
+# Makes a socket's operations never wait, or wait again.
+never_wait! : Handle => {}
+never_wait!(socket) -> (
+  control!(socket, 4, 4)
+  {}
+)
+
+wait_again! : Handle => {}
+wait_again!(socket) -> (
+  control!(socket, 4, 0)
+  {}
+)
+
+# Another descriptor for what `handle` is one of, closed in any program this one
+# starts.
+duplicate! : Handle => Result(Handle, Nat)
+duplicate!(handle) -> opened!(control!(handle, 67, 3))
+
+# The next connection. Darwin gives it its listener's flags, so its operations
+# wait where the listener's do.
+accept_blocking! : Handle => Result(Handle, Nat)
+accept_blocking!(socket) -> kept!(opened!(accept_from!(socket, 0, 0, 0)))
+
+# The same, of a listener whose operations never wait.
+accept_nonblocking! : Handle => Result(Handle, Nat)
+accept_nonblocking!(socket) -> accept_blocking!(socket)
+
+# Whether an error says only that an operation would wait.
+is_waiting : Nat -> Bool
+is_waiting(code) -> code == 35
+
+# The result of an operation that would wait: `-EAGAIN`.
+would_wait : Nat
+would_wait = 18446744073709551581
+expect outcome(would_wait) is Error(code) & is_waiting(code)
+
+# Whether to accept again: a signal came first, or a client left before it was
+# accepted.
+accepts_again : Nat -> Bool
+accepts_again(code) -> code == 4 | code == 53
+
+bind_error : Nat -> BindError
+bind_error(13) -> Denied
+bind_error(23) -> TooManyOpen
+bind_error(24) -> TooManyOpen
+bind_error(48) -> AddressInUse
+bind_error(49) -> AddressUnavailable
+bind_error(code) -> Other(code)
+
+accept_error : Nat -> AcceptError
+accept_error(23) -> TooManyOpen
+accept_error(24) -> TooManyOpen
+accept_error(code) -> Other(code)
+
+connect_error : Nat -> ConnectError
+connect_error(1) -> Denied
+connect_error(13) -> Denied
+connect_error(23) -> TooManyOpen
+connect_error(24) -> TooManyOpen
+connect_error(51) -> Unreachable
+connect_error(60) -> TimedOut
+connect_error(61) -> Refused
+connect_error(64) -> Unreachable
+connect_error(65) -> Unreachable
+connect_error(code) -> Other(code)
+
+receive_error : Nat -> ReceiveError
+receive_error(54) -> Reset
+receive_error(60) -> TimedOut
+receive_error(code) -> Other(code)
+
+send_error : Nat -> SendError
+send_error(32) -> BrokenPipe
+send_error(54) -> Reset
+send_error(60) -> TimedOut
+send_error(code) -> Other(code)
+
+send_datagram_error : Nat -> SendDatagramError
+send_datagram_error(1) -> Denied
+send_datagram_error(13) -> Denied
+send_datagram_error(40) -> TooLong
+send_datagram_error(51) -> Unreachable
+send_datagram_error(65) -> Unreachable
+send_datagram_error(code) -> Other(code)
+
+# Darwin's `kqueue`, waited for alone, or with AppKit once a window is watched,
+# with the keys of the windows it has watched.
+Queue : [Alone(Handle), BesideWindows(Handle, Waker, List(U64))].(
+  close! : Queue => Nat
+  close!(Alone(kqueue)) -> kqueue.close!()
+  close!(BesideWindows(kqueue, waker, _)) -> (
+    waker.close!()
+    kqueue.close!()
+  )
+)
+
+# A `kqueue` takes no flags.
+open_watcher! : {} => Result(Queue, Nat)
+open_watcher!(_) -> opened!(poller!(0)).map(Alone)
+
+add! : (Queue, List(U8)) => Result({}, Nat)
+add!(Alone(kqueue), changes) -> outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})
+add!(BesideWindows(kqueue, _, _), changes) -> outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})
+
+# The queue, waited for with AppKit and reporting a window's events under `key`,
+# and another descriptor of its `kqueue`, for the window to time its pictures by.
+watch_window! : (Queue, U64) => (Queue, Result(Handle, Nat))
+watch_window!(Alone(kqueue), key) -> (
+  waker = Waker.open!(kqueue)
+  watch_window!(BesideWindows(kqueue, waker, []), key)
+)
+watch_window!(BesideWindows(kqueue, waker, keys), key) -> (
+  copy = duplicate!(kqueue)
+  (BesideWindows(kqueue, waker, if copy.is_ok() then keys.append(key) else keys), copy)
+)
+
+# Has `watcher` report each change to a descriptor under `key`.
+register! : (Queue, Handle, U64) => Result({}, Nat)
+register!(watcher, handle, key) -> add!(watcher, kevent(number(handle), reading, key).concat(kevent(number(handle), writing, key)))
+
+# Registers standard input, though a file or device that `kqueue` refuses with
+# `EINVAL` or `EPERM` is always ready and has nothing to report.
+register_input! : (Queue, U64) => Result({}, Nat)
+register_input!(watcher, key) -> add!(watcher, kevent(0, reading, key)) is (
+  Error(1) | Error(22) then Ok({})
+  result then result
+)
+
+# What changed, waiting some nanoseconds at most for something: as many as 64
+# events at once, 32 bytes each, which the target counts on.
+changes! : (Queue, Nat) => List(Change)
+changes!(Alone(kqueue), nanoseconds) -> kqueue_changes!(kqueue, nanoseconds)
+changes!(BesideWindows(kqueue, waker, keys), nanoseconds) -> (
+  has_events = waker.wait!(nanoseconds)
+  changes = kqueue_changes!(kqueue, 0)
+  if has_events then changes.concat(keys.map(window_change)) else changes
+)
+
+window_change : U64 -> Change
+window_change(key) -> {key, is_readable: True, is_writable: False, is_ended: False, is_urgent: False}
+
+kqueue_changes! : (Handle, Nat) => List(Change)
+kqueue_changes!(kqueue, nanoseconds) -> (
+  (events, _) = events!(kqueue, nanoseconds, 2048)
+  changes_from(events, 0, [])
+)
+
+# What `events` says from the event at `at`, after `found`.
+changes_from : (List(U8), Nat, List(Change)) -> List(Change)
+changes_from(events, at, found)
+  if at + 32 > events.size() then found
+  else changes_from(events, at + 32, found.append(change(number_at(events, at + 8, 2), number_at(events, at + 10, 2), U64.wrap(number_at(events, at + 24, 4) + (number_at(events, at + 28, 4) << 32)))))
+expect changes_from(kevent(5, reading, 5).concat(kevent(6, writing, 6 << 40)), 0, []) == [
+  {key: 5, is_readable: True, is_writable: False, is_ended: False, is_urgent: False},
+  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False, is_urgent: False},
+]
+expect changes_from(kevent(2, signal, 9), 0, []) == [window_change(9)]
+expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
+
+# An event's filter says which way something is ready, and `EV_EOF` that its
+# peer sends no more, or for writing that it is gone.
+change : (Nat, Nat, U64) -> Change
+change(filter, flags, key) -> (
+  is_over = (flags & 32768) != 0
+  {key, is_readable: filter != writing, is_writable: filter == writing, is_ended: is_over & filter == reading, is_urgent: False}
+)
+expect change(reading, 32768 + 33, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
+expect change(writing, 32768 + 33, 5) == {key: 5, is_readable: False, is_writable: True, is_ended: False, is_urgent: False}
+
+# The little-endian number of `count` bytes at `at`, four at most.
+number_at : (List(U8), Nat, Nat) -> Nat
+number_at(bytes, at, count) -> List.range(count).fold_right(U32.zero, |k, word| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0))).to_nat()
+
+# Darwin's `struct kevent` adding `filter` to what is waited for, each reported
+# as it changes: what it is of, the filter, `EV_ADD | EV_CLEAR`, zeros and the
+# key.
+kevent : (Nat, Nat, U64) -> List(U8)
+kevent(number, filter, key) -> little_endian(number, 8).concat(little_endian(filter, 2)).concat([33, 0]).concat(List.repeat(0, 12)).concat(little_endian(key.to_nat(), 8))
+
+little_endian : (Nat, Nat) -> List(U8)
+little_endian(number, count) -> List.range(count).map(|k| U8.wrap(number >> (8 * k)))
+
+# The filters of something to read, of room to write and of a signal, by its
+# number, and of a timer: -1, -2, -6 and -7.
+reading : Nat
+reading = 65535
+
+writing : Nat
+writing = 65534
+
+signal : Nat
+signal = 65530
+
+timer : Nat
+timer = 65529
+
+# Have the kqueue report `key` once, after some nanoseconds, in place of what it
+# was last asked for that key.
+tick! : (Handle, U64, Nat) => {}
+tick!(kqueue, key, nanoseconds) -> (
+  watch!(kqueue, 0, 0, timer_kevent(key, nanoseconds))
+  {}
+)
+
+# `EV_ADD | EV_ONESHOT`, and `NOTE_NSECONDS`.
+timer_kevent : (U64, Nat) -> List(U8)
+timer_kevent(key, nanoseconds) -> (
+  named = little_endian(key.to_nat(), 8)
+  named.concat(little_endian(timer, 2)).concat([17, 0, 4, 0, 0, 0]).concat(little_endian(nanoseconds, 8)).concat(named)
+)
+expect timer_kevent(1, 5).size() == 32
+
+# Has `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the program. A
+# kqueue hears of a signal that is ignored, and by no descriptor.
+watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
+watch_stops!(watcher, key) -> (
+  signal_action!(2, ignored)
+  signal_action!(15, ignored)
+  add!(watcher, kevent(2, signal, key).concat(kevent(15, signal, key))) is (
+    Ok(_) then Ok(WatchedStopRequests)
+    Error(code) then (
+      stops = WatchedStopRequests
+      stops.close!()
+      Error(code)
+    )
+  )
+)
+
+# Requests to stop that a watcher reports, in place of stopping the program,
+# until this is closed.
+WatchedStopRequests : [WatchedStopRequests].(
+  # Lets the next request stop the program.
+  close! : WatchedStopRequests => {}
+  close!(_) -> (
+    signal_action!(2, defaulted)
+    signal_action!(15, defaulted)
+    {}
+  )
+)
+
+# Darwin's `struct __sigaction` for a signal ignored, and for one doing what it
+# would: a handler, its trampoline, a mask and flags.
+ignored : List(U8)
+ignored = [1].concat(List.repeat(0, 23))
+
+defaulted : List(U8)
+defaulted = List.repeat(0, 24)
+
+# Sleep until `clock` reads `deadline`, as other systems do in one call:
+# wait for what is left, and again where the wait ended sooner, since a
+# signal may end it. It answers zero.
+sleep! : (Nat, U64) => Nat
+sleep!(clock, deadline) -> (
+  slept!(clock, deadline, clock!(clock))
+)
+
+slept! : (Nat, U64, U64) => Nat
+slept!(_, deadline, now) if deadline <= now then 0
+slept!(clock, deadline, now) -> (
+  wait_for!((deadline - now).to_nat())
+  sleep!(clock, deadline)
+)
+
+# Wait `nanoseconds` at least, unless a signal comes first. Darwin counts
+# whole microseconds, so this asks for one more than the nanoseconds round
+# down to.
+wait_for! : Nat => Nat
+wait_for!(nanoseconds) -> wait!(nanoseconds / 1000000000, nanoseconds % 1000000000 / 1000 + 1)

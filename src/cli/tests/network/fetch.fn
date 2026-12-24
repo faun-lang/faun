@@ -6,7 +6,7 @@ package {
   },
 }
 
-import std.host {Ip}
+import faun.host {Ip}
 import http {Method.*, fetch_with!, request_to, header}
 
 main!(host) -> (

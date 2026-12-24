@@ -11,7 +11,7 @@
 # Every place in the sequence adds one to some run's count, for seven
 # lengths of run, so this measures a hash map under load.
 
-import std {Reverse}
+import faun {Reverse}
 
 # A base as its two bits: A, C, G and T are 0 to 3, capitals or not.
 code : U8 -> U64

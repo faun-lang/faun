@@ -1,4 +1,4 @@
-import std.combinatorics
-import std.combinatorics {permutations: combinatorics}
+import faun.combinatorics
+import faun.combinatorics {permutations: combinatorics}
 
 value = 1

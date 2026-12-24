@@ -181,7 +181,7 @@ fn clock_sleeps_and_entropy_draws() {
     assert_eq!(run(&package.entry(), &[], b"").status, Some(0));
 }
 
-const FILES: &str = r#"import std.host {Host, Files, InputFile, OutputFile, EditFile, OutputMode.*, EditMode.*, OpenError}
+const FILES: &str = r#"import faun.host {Host, Files, InputFile, OutputFile, EditFile, OutputMode.*, EditMode.*, OpenError}
 
 edit! : (Files, Str) => Str
 edit!(files, name) -> (
@@ -306,8 +306,8 @@ fn files_open_by_mode_and_name() {
         ("new", wide, "Ok({})"),
         ("get", wide, "Ok(\"ab\")"),
         ("get", "big.txt", big_said.as_str()),
-        ("edit", "none", "NotFound"),
-        ("get", "no/file", "NotFound"),
+        ("edit", "none", "Missing"),
+        ("get", "no/file", "Missing"),
         ("overwrite", "sub", "IsADirectory"),
         ("get", "../a.txt", "Escapes"),
         ("get", "sub/../../a.txt", "Escapes"),
@@ -335,12 +335,12 @@ fn files_are_renamed_and_removed() {
         ("new", "b.txt", "Ok({})"),
         ("rename", "b.txt", "Ok({})"),
         ("rename", "a.txt", "Ok({})"),
-        ("get", "a.txt", "NotFound"),
+        ("get", "a.txt", "Missing"),
         ("get", "sub/renamed", "Ok(\"ab\")"),
-        ("rename", "none", "Error(NotFound)"),
+        ("rename", "none", "Error(Missing)"),
         ("rename", "../a.txt", "Error(Escapes)"),
         ("remove", "sub/renamed", "Ok({})"),
-        ("remove", "sub/renamed", "Error(NotFound)"),
+        ("remove", "sub/renamed", "Error(Missing)"),
         ("remove", "/a.txt", "Error(Escapes)"),
         ("remove", "sub", "Error(Denied)"),
     ];

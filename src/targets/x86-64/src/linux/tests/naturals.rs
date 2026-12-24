@@ -111,7 +111,7 @@ fn bit_counts_use_scans_not_popcnt() {
         ("count_ones", None),
     ] {
         let source = format!(
-            "import std.host {{Host}}
+            "import faun.host {{Host}}
 
              main!(host) -> (
                wrote = host.stdout.write_some!([])

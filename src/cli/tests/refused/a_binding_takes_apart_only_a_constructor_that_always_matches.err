@@ -5,4 +5,4 @@ error: this binding does not handle every constructor of `Two`
   |   ^^^^^^ only this pattern matches
   |
   = note: the missing case is `Other`
-  = help: test the value: `value is … else return …`
+  = help: test the value: `t is One(n) else return …`

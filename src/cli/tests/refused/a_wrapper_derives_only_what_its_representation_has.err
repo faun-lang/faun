@@ -5,4 +5,4 @@ error: the compiler cannot derive `compare` for `Point`
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: `Point` contains `{x: Nat, y: Nat}`, and a record has no order
-  = help: write a `compare` clause in the block of `Point`: `compare(Point(a), Point(b)) -> a.x.compare(b.x)`
+  = help: write a `compare` clause in the block of `Point`: `compare(Point(a), Point(b)) -> (a.x, a.y).compare((b.x, b.y))`

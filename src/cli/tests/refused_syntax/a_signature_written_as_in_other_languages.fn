@@ -1,0 +1,2 @@
+add : (a: Int, b: Int) -> Int
+double : (n: Int) -> Int

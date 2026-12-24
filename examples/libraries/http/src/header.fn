@@ -77,7 +77,7 @@ trimmed(bytes) -> bytes
 text_of : List(U8) -> Str
 text_of(bytes) -> Str.from_utf8(bytes) is (
   Ok(text) then text
-  Error(InvalidUtf8) then latin1(bytes)
+  Error(NotUtf8) then latin1(bytes)
 )
 
 latin1 : List(U8) -> Str

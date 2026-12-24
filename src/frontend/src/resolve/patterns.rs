@@ -1,7 +1,7 @@
 use super::{
-    ClauseResolver, Compared, Comparison, NameKind, PassError, PatternAlternatives, PatternContext,
-    ResolveError, UnusedBinding, WrittenBinding, capitalised, error, h, literal, named_whole,
-    repeated, s, similar, twice,
+    Alone, ClauseResolver, Compared, Comparison, NameError, NameKind, PassError,
+    PatternAlternatives, PatternContext, Tested, UnusedBinding, WrittenBinding, capitalised, error,
+    h, literal, named_whole, reject_repeated_field, s, similar,
 };
 
 impl ClauseResolver<'_> {
@@ -12,7 +12,7 @@ impl ClauseResolver<'_> {
         pattern: s::PatternId,
     ) -> Result<h::Pattern, PassError> {
         let resolved = match named_whole(self.tree, pattern) {
-            Some(span) => Err(error(self.module, span, ResolveError::BindingNamesWhole)),
+            Some(span) => Err(error(self.module, span, NameError::BindingNamesWhole)),
             None => self.total_pattern(pattern),
         };
         self.or_wild(resolved)
@@ -35,7 +35,21 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 self.tree[pattern].span(),
-                ResolveError::BindingWithAlternatives,
+                NameError::BindingWithAlternatives {
+                    within: self.within,
+                },
+            ));
+        }
+        // A binding's test is one of the values its pattern does not match,
+        // which coverage lists.
+        if !matches!(self.within, Alone::Binding { .. })
+            && let Some(tested) = test_in(&resolved)
+        {
+            let within = self.within;
+            return Err(error(
+                self.module,
+                self.tree[pattern].span(),
+                NameError::TestInLambda { tested, within },
             ));
         }
         Ok(resolved)
@@ -64,7 +78,7 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         name.0,
-                        ResolveError::LocalNamesTypeVariable {
+                        NameError::LocalNamesTypeVariable {
                             name: name.text(self.source).to_owned(),
                         },
                     ));
@@ -82,7 +96,7 @@ impl ClauseResolver<'_> {
                     if self.pattern_context == PatternContext::Match {
                         return Ok(self.rebind(*name, spelling));
                     }
-                    return self.assign(*name, spelling);
+                    return self.bind_again(*name, spelling);
                 }
                 // Reuse the bindings allocated for the first alternative.
                 let alternate = self
@@ -93,12 +107,14 @@ impl ClauseResolver<'_> {
                     Some(bound) => !bound.insert(spelling) && !alternate,
                     None => self.locals.contains_key(&spelling),
                 };
+                let first = self.bound_at.insert(spelling, name.0).unwrap_or(name.0);
                 if again_here && self.alternatives == PatternAlternatives::Outside {
                     return Err(error(
                         self.module,
                         name.0,
-                        ResolveError::RepeatedName {
+                        NameError::RepeatedName {
                             name: name.text(self.source).to_owned(),
+                            first,
                             comparison: if self.compared.is_some() {
                                 Comparison::Allowed
                             } else {
@@ -111,8 +127,9 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         name.0,
-                        ResolveError::RepeatedInAlternative {
+                        NameError::RepeatedInAlternative {
                             name: name.text(self.source).to_owned(),
+                            first,
                         },
                     ));
                 }
@@ -157,7 +174,7 @@ impl ClauseResolver<'_> {
                         return Err(error(
                             self.module,
                             *span,
-                            ResolveError::Unknown {
+                            NameError::Unknown {
                                 kind: NameKind::Constructor,
                                 name: name.text(self.source).to_owned(),
                                 similar: similar(
@@ -234,11 +251,8 @@ impl ClauseResolver<'_> {
                         Ok((self.symbols.intern(field.name.text(self.source)), pattern))
                     })
                     .collect::<Result<Vec<_>, PassError>>()?;
-                if let Some(written) =
-                    twice(tree[*fields].iter().map(|field| field.name), self.source)
-                {
-                    return Err(repeated(self.module, written.0, written.text(self.source)));
-                }
+                let names = tree[*fields].iter().map(|field| field.name);
+                reject_repeated_field(self.module, names, self.source)?;
                 resolved.sort_by_key(|(name, _)| *name);
                 Ok(h::Pattern::Record(resolved, *open))
             }
@@ -249,14 +263,17 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         *span,
-                        ResolveError::EqualityInAlternative { written },
+                        NameError::EqualityInAlternative { written },
                     ));
                 }
                 if self.compared.is_none() {
                     return Err(error(
                         self.module,
                         *span,
-                        ResolveError::EqualityInBinding { written },
+                        NameError::EqualityInBinding {
+                            written,
+                            within: self.within,
+                        },
                     ));
                 }
                 let value = self.written(&s::Expr {
@@ -282,5 +299,15 @@ impl ClauseResolver<'_> {
                 Ok(h::Pattern::As(local, Box::new(self.pattern(*pattern)?)))
             }
         }
+    }
+}
+
+/// The test a pattern makes that only a clause can, wherever in it one is.
+fn test_in(pattern: &h::Pattern) -> Option<Tested> {
+    match pattern {
+        h::Pattern::Range(..) => Some(Tested::Range),
+        h::Pattern::String(_) => Some(Tested::String),
+        h::Pattern::Ending(..) => Some(Tested::ListEnd),
+        _ => pattern.parts().find_map(test_in),
     }
 }

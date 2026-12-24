@@ -1,0 +1,9 @@
+Pair : {zebra: Nat, aardvark: Nat}
+
+Only : {size: Nat}
+
+larger : (Pair, Pair) -> Bool
+larger(a, b) -> a > b
+
+wider : (Only, Only) -> Bool
+wider(a, b) -> a > b

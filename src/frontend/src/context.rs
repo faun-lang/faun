@@ -5,12 +5,12 @@
 
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
-use crate::diagnostic::{Diagnostic, Location};
+use crate::diagnostic::{Diagnostic, Location, PassError};
 use crate::hir as h;
 use crate::host::HostIds;
-use crate::pass_errors::PassErrors;
 use crate::warnings::Warnings;
 use crate::{ModuleId, Source, SourceId, Sources, Symbols};
+use faun_diagnostics::PassErrors;
 
 #[derive(Clone, Debug)]
 pub struct Context {
@@ -26,6 +26,8 @@ pub struct Context {
     /// The host is absent while checking the standard package alone.
     pub host: Option<HostIds>,
     pub(crate) warnings: Warnings,
+    /// Lines whose values nothing reads, reported once the types are right.
+    pub(crate) discarded: Vec<PassError>,
 }
 
 impl Context {
@@ -36,15 +38,6 @@ impl Context {
     #[must_use]
     pub const fn host(&self) -> &HostIds {
         self.host.as_ref().expect("the host is loaded")
-    }
-
-    /// Places a message at a span in a loaded module.
-    ///
-    /// # Panics
-    /// Panics if `module` is outside this program.
-    #[must_use]
-    pub fn diagnostic(&self, module: ModuleId, span: Span, message: String) -> Diagnostic {
-        Diagnostic::new(message).at(self.source(module), span)
     }
 
     pub(crate) fn take_warnings(&mut self) -> Vec<Diagnostic> {

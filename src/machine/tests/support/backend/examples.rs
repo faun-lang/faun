@@ -43,7 +43,7 @@ fn preserves_values_across_list_layouts() {
         ("strings", "records"),
     ] {
         let text = format!(
-            "import std.host {{Host}}
+            "import faun.host {{Host}}
 
              main!(host) -> (
                args = host.args!()
@@ -103,7 +103,7 @@ fn reads_bytes_and_eof_from_stdin() {
 #[test]
 fn preserves_effect_order_in_recursive_walks() {
     let program = read(
-        "import std.host {Host, Stdout, IoError}
+        "import faun.host {Host, Stdout, IoError}
 
          summed! : (Stdout, List(Nat), Nat) => Result(Nat, IoError)
          summed!(_, [], total) -> Ok(total)
@@ -251,7 +251,7 @@ fn runs_tail_recursion_in_constant_stack() {
 fn builds_recursive_lists_in_constant_stack() {
     let length: u64 = if TARGET.word() == 16 { 300 } else { 200_000 };
     let text = format!(
-        "import std.host {{Host}}
+        "import faun.host {{Host}}
 
          doubled : List(Nat) -> List(Nat)
          doubled([]) -> []
@@ -305,7 +305,7 @@ fn builds_recursive_lists_in_constant_stack() {
 fn runs_nested_walks_in_constant_stack() {
     let rounds: u64 = if TARGET.word() == 16 { 300 } else { 200_000 };
     let text = format!(
-        "import std.host {{Host}}
+        "import faun.host {{Host}}
 
          marked : Nat -> Nat
          marked(count) -> (
@@ -405,7 +405,7 @@ fn runs_nested_walks_in_constant_stack() {
 fn preserves_sums_across_loop_specialization_threshold() {
     let base: u64 = if TARGET.word() == 16 { 254 } else { 65_534 };
     let text = format!(
-        "import std.host {{Host}}
+        "import faun.host {{Host}}
 
          summed : (List(Nat), Nat) -> Nat
          summed([], total) -> total
@@ -532,7 +532,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
             .map(|(_, call, _)| format!("${{{call}}}"))
             .collect();
         let text = format!(
-            "import std.host {{Host}}
+            "import faun.host {{Host}}
 
              {}
 
@@ -711,7 +711,7 @@ fn replaces_overlapping_molecule_matches() {
 fn orders_molecule_search_by_estimated_cost() {
     let text = include_str!("../aoc/201519.fn").replace(
         "main!(host) -> host.run_stdin!(app)",
-        "import std {Succ}
+        "import faun {Succ}
 
          ordered : (Work, Nat, Nat) -> Bool
          ordered(Empty, _, 0) -> True

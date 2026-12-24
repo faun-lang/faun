@@ -1,7 +1,7 @@
 # Starts many programs in each way one can end, and prints what this one had open,
 # running and in memory before and after, as a program it starts sees them.
 
-import std.host {Host, Environment, Process, StartError, command, shell}
+import faun.host {Host, Environment, Process, StartError, command, shell}
 
 main!(host) -> (
   environment = host.environment!()

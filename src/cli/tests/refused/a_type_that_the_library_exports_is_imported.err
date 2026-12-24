@@ -1,0 +1,21 @@
+error: unknown type `Host`
+ --> a_type_that_the_library_exports_is_imported.fn:1:7
+  |
+1 | go! : Host => {}
+  |       ^^^^
+  |
+  = help: import it: `import faun.host {Host}`
+
+error: unknown type `Reverse`
+ --> a_type_that_the_library_exports_is_imported.fn:4:10
+  |
+4 | f : List(Reverse(Nat)) -> Nat
+  |          ^^^^^^^
+  |
+  = help: import it: `import faun {Reverse}`
+
+error: unknown type `Nowhere`
+ --> a_type_that_the_library_exports_is_imported.fn:7:5
+  |
+7 | g : Nowhere -> Nat
+  |     ^^^^^^^

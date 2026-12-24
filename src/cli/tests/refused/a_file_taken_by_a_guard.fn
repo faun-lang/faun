@@ -1,6 +1,6 @@
-import std.host {Host}
+import faun.host {Host}
 
-import std.host {Files, InputFile, IoError}
+import faun.host {Files, InputFile, IoError}
 
     main! : Host => []
     main!(host) -> (

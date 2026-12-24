@@ -3,9 +3,10 @@
 
 use crate::ast::Span;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError, counted};
+use crate::diagnostic::{ModuleSite, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbols};
+use faun_diagnostics::signatures::{self, ParameterCount};
 
 pub(super) fn check(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
     let expected = function.signature.as_ref().map_or_else(
@@ -28,20 +29,19 @@ fn miscounted(
     symbols: &Symbols,
 ) -> PassError {
     let module = function.module;
-    let message = format!(
-        "`{}` takes {}, but this clause has {}",
-        symbols.spelling(function.name),
-        counted(expected, "parameter"),
-        clause.patterns.len()
-    );
-    let error = PassError::at(module, parameters_span(clause, symbols), message);
+    let name = symbols.spelling(function.name);
+    let error = signatures::miscounted_parameters(name, expected, clause.patterns.len())
+        .at(module, parameters_span(clause, symbols));
     let Some(signature) = &function.signature else {
-        let first = parameters_span(&function.clauses[0], symbols);
-        return error.also(module, first, has_parameters("this clause", expected));
+        let first = ModuleSite {
+            module,
+            span: parameters_span(&function.clauses[0], symbols),
+        };
+        return signatures::because_of_count(error, first, ParameterCount::FirstClause(expected));
     };
     let error = point_at_signature(error, module, signature);
     if confuses_tuple(&signature.parameters, &clause.patterns) {
-        error.note("`(A, B) -> C` takes 2 parameters, and `((A, B)) -> C` takes one tuple")
+        signatures::parameters_or_tuple(error)
     } else {
         error
     }
@@ -72,15 +72,8 @@ fn point_at_signature(
         [first, .., last] => first.through(*last),
         [only] => *only,
     };
-    let label = has_parameters("the signature", parameters.len());
-    error.also(module, span, label)
-}
-
-fn has_parameters(subject: &str, count: usize) -> String {
-    match count {
-        0 => format!("{subject} has no parameters"),
-        _ => format!("{subject} has {}", counted(count, "parameter")),
-    }
+    let count = ParameterCount::Signature(parameters.len());
+    signatures::because_of_count(error, ModuleSite { module, span }, count)
 }
 
 /// The name stands in for the parameters of a clause that has none.

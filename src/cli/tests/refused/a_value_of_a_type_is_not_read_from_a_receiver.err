@@ -4,4 +4,4 @@ error: `Box.empty` is a value, not a method
 6 | f(b) -> b.empty
   |         ^^^^^^^
   |
-  = help: write it without a receiver: `Box.empty`
+  = help: read it from the type: `Box.empty`

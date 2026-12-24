@@ -35,7 +35,7 @@ use faun_mos6502::Mos6502Sim65;
 /// for `asked` bytes: the read, released, and its one test, for an error.
 fn baseline_for(asked: u32) -> String {
     format!(
-        "import std.host {{Host}}
+        "import faun.host {{Host}}
 
 main!(host) -> host.exit!(if host.stdin.read_some!({asked}) is Ok(_) then 1 else 0)
 "

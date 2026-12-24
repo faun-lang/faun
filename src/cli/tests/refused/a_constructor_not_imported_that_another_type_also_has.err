@@ -4,4 +4,4 @@ error: constructor `Nat.Zero` is not imported
 4 | start = Zero
   |         ^^^^
   |
-  = help: write `0`, or import it: `import std {Zero}`
+  = help: write `0`, or import it: `import faun {Zero}`

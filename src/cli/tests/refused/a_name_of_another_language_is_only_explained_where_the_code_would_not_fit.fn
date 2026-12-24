@@ -1,0 +1,10 @@
+# `n` may not be a `Str`, `range` may start elsewhere, and there is no host.
+age(n) -> int(n)
+
+counts(n) -> range(1, n)
+
+contents(path) -> open(path)
+
+lines(n) -> input()
+
+nested(n) -> "${size(str(n))}"

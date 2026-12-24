@@ -1,31 +1,38 @@
 use super::{
-    Advised, Checker, Defaulted, HashSet, IntegerLiteral, Marks, ModuleSite, Notation,
-    NumeralOperation, NumeralType, PassError, PendingMethod, PendingNumeral, Reach, Symbol, Ty,
-    View, blessed, free_variables, is_never, show,
+    Checker, Defaulted, HashSet, IntegerLiteral, Marks, ModuleSite, Notation, NumeralOperation,
+    NumeralType, PassError, PendingMethod, PendingNumeral, Reach, Symbol, Ty, View, blessed,
+    free_variables, is_never, show,
 };
-use crate::check::{Cause, DECIMAL_NOTE, NEVER_RETURNS_HELP, NUMERAL_NOTE};
-use crate::diagnostic::{Piece, with_article};
+use crate::check::{Cause, Mismatch, TypedSpan};
 use crate::warnings::VisibleOwner;
+use faun_diagnostics::numerals::{self, Literal};
+use faun_diagnostics::returns;
+use faun_diagnostics::types::{self, Alike};
 
-/// The character that `numeral` writes, as a string.
-fn as_string(numeral: &PendingNumeral) -> Option<String> {
+/// The character that `numeral` writes, if a string can contain it as it is.
+fn plain_character(numeral: &PendingNumeral) -> Option<char> {
     let scalar = u32::try_from(&numeral.magnitude).ok()?;
     let character = char::from_u32(scalar)?;
     let is_plain = character == ' ' || character.is_ascii_graphic();
-    (is_plain && !matches!(character, '"' | '\\' | '$')).then(|| format!("\"{character}\""))
+    (is_plain && !matches!(character, '"' | '\\' | '$')).then_some(character)
+}
+
+const fn literal(notation: Notation) -> Literal {
+    match notation {
+        Notation::Character => Literal::Character,
+        Notation::Numeric => Literal::Numeral,
+    }
 }
 
 fn without_point(numeral: &PendingNumeral, float: &str) -> PassError {
-    if numeral.notation == Notation::Character {
-        let message = format!("this character cannot be {}", with_article(float));
-        return PassError::at(numeral.module, numeral.span, message);
-    }
-    let sign = if numeral.sign.is_negative() { "-" } else { "" };
-    let message = format!("this numeral needs a decimal point or an exponent to be an `{float}`");
-    PassError::at(numeral.module, numeral.span, message).help(format!(
-        "write a decimal point: `{sign}{}.0`",
-        numeral.magnitude
-    ))
+    let error = match numeral.notation {
+        Notation::Character => numerals::cannot_be(Literal::Character, float),
+        Notation::Numeric => {
+            let sign = if numeral.sign.is_negative() { "-" } else { "" };
+            numerals::needs_point(&format!("{sign}{}", numeral.magnitude), float)
+        }
+    };
+    error.at(numeral.module, numeral.span)
 }
 
 impl Checker<'_> {
@@ -81,8 +88,9 @@ impl Checker<'_> {
         })
     }
 
-    /// The integer numeral in the marked code whose missing decimal point
-    /// makes the decimal beside it an integer, as `1` does in `1 + 1.5`.
+    /// The integer in the marked code that makes the decimal beside it an
+    /// integer too, as `1` does in `1 + 1.5`, and `n` in `n * 1.5`. One that is
+    /// written there lacks its decimal point.
     pub(in crate::check) fn point_left_out(
         &self,
         ModuleSite { module, span }: ModuleSite,
@@ -105,17 +113,55 @@ impl Checker<'_> {
             module,
             span: decimal.span,
         };
-        let Some(Cause::Equal(other)) = self.work.causes.get(&at) else {
-            return None;
+        let other = match self.work.causes.get(&at) {
+            Some(Cause::Equal(_, other)) => *other,
+            _ => self.right_operand(at)?,
         };
-        let integer =
-            numerals().find(|numeral| numeral.scale.is_none() && numeral.span == other.span)?;
         let floats = &self.prelude.floats;
-        let float = floats
+        let needed = floats
             .iter()
-            .find(|float| expected == Some(Ty::named(float.ty, Vec::new())))
-            .or_else(|| floats.first())?;
-        Some(without_point(integer, &float.name))
+            .find(|float| expected == Some(Ty::named(float.ty, Vec::new())));
+        let integer =
+            numerals().find(|numeral| numeral.scale.is_none() && numeral.span == other.span);
+        match integer {
+            Some(integer) => {
+                let float = needed.or_else(|| floats.first())?;
+                Some(without_point(integer, &float.name))
+            }
+            None if is_integer(other.ty) => {
+                let float = Ty::named(needed?.ty, Vec::new());
+                Some(self.integer_beside_decimal(other, at, float))
+            }
+            None => None,
+        }
+    }
+
+    /// The right operand of the operator whose left one is at the site.
+    fn right_operand(&self, left: ModuleSite) -> Option<TypedSpan> {
+        self.work.pending_methods.iter().find_map(|pending| {
+            let places = pending.places.as_ref()?;
+            let written = ModuleSite {
+                module: pending.module,
+                span: places.receiver,
+            };
+            (places.same_operands && written == left).then(|| TypedSpan {
+                span: places.arguments[0],
+                ty: pending.arguments[0],
+            })
+        })
+    }
+
+    /// `integer` is the other operand of an operator on `decimal`, a `float`.
+    fn integer_beside_decimal(
+        &self,
+        integer: TypedSpan,
+        decimal: ModuleSite,
+        float: Ty,
+    ) -> PassError {
+        let reason = Mismatch::Conflict(types::Conflict::Incompatible);
+        let error = self.mismatch(decimal.module, integer.span, &integer.ty, &float, &reason);
+        let error = types::between(error, Alike::Operands);
+        types::because_of_value(error, decimal, Some(&show(float, &self.names)))
     }
 
     /// A numeral of a type that is not a number's. Where the numeral reaches
@@ -128,19 +174,19 @@ impl Checker<'_> {
             span: numeral.span,
         };
         if let Some(used) = self.carried(at, ty) {
-            let error = PassError::at(at.module, used, "mismatched types")
-                .label(format!("expected `{shown}`, found a number"));
+            let error = numerals::carried_mismatch(&shown).at(at.module, used);
             let at = ModuleSite { span: used, ..at };
             let error = self.explain_recorded(error, at, Some(ty));
             return self.splice_text(error, ty);
         }
-        let noun = match numeral.notation {
-            Notation::Character => "character",
-            Notation::Numeric => "numeral",
-        };
-        let message = format!("this {noun} cannot be {}", with_article(&shown));
-        PassError::at(numeral.module, numeral.span, message)
-            .label(format!("expected `{shown}`, found a {noun}"))
+        if self.success(ty).is_some()
+            && let Some(&Cause::Equal(Alike::Operands, operand)) = self.work.causes.get(&at)
+        {
+            return types::result_as_operand(&shown)
+                .at(at.module, operand.span)
+                .rewritten(self.value_or_fallback().of(operand.span));
+        }
+        numerals::mismatch(literal(numeral.notation), &shown).at(numeral.module, numeral.span)
     }
 
     /// Write a numeral used as text as a string.
@@ -154,16 +200,12 @@ impl Checker<'_> {
         }
         let at = error.at;
         let error = self.explain_recorded(error, at, Some(ty));
-        let help = "write a string";
         match numeral.notation {
-            Notation::Character => match as_string(numeral) {
-                Some(string) => error.rewrite(help, vec![Piece::Text(string)]),
+            Notation::Character => match plain_character(numeral) {
+                Some(character) => error.rewritten(numerals::quoted_character(character)),
                 None => error,
             },
-            Notation::Numeric => {
-                let quote = || Piece::text("\"");
-                error.rewrite(help, vec![quote(), Piece::Source(numeral.span), quote()])
-            }
+            Notation::Numeric => error.rewritten(numerals::quoted_numeral(numeral.span)),
         }
     }
 
@@ -195,15 +237,8 @@ impl Checker<'_> {
                 if let Some(error) = self.point_left_out(at, None) {
                     return Err(error);
                 }
-                let error = PassError::at(
-                    numeral.module,
-                    numeral.span,
-                    format!(
-                        "this numeral cannot be {}",
-                        with_article(&show(ty, &self.names))
-                    ),
-                )
-                .note(DECIMAL_NOTE);
+                let error = numerals::decimal_cannot_be(&show(ty, &self.names))
+                    .at(numeral.module, numeral.span);
                 return Err(self.explain_recorded(error, at, Some(ty)));
             }
             (None, Some(float)) => {
@@ -245,22 +280,21 @@ impl Checker<'_> {
                 if let Some(error) = unimported {
                     return Err(error);
                 }
-                let error = error.note(if is_never(&ty) {
-                    "no value has type `[]`"
+                let error = if is_never(&ty) {
+                    numerals::no_value_has_type(error)
+                } else if self.is_own_type(ty) {
+                    numerals::because_of_numeral_types(error)
                 } else {
-                    NUMERAL_NOTE
-                });
+                    error
+                };
                 let error = self.explain_recorded(error, at, Some(ty));
                 let converts = matches!(ty.view(), View::Named(owner, _)
                     if self.symbols.find("of_nat").and_then(|of_nat| self.env.methods.get(&of_nat))
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
                 return Err(if converts && !numeral.sign.is_negative() {
-                    error.help(format!(
-                        "build one from a `Nat`: `{shown}.of_nat({})`",
-                        numeral.magnitude
-                    ))
-                } else if is_never(&ty) {
-                    error.help(NEVER_RETURNS_HELP)
+                    numerals::build_from_nat(error, &shown, &numeral.magnitude.to_string())
+                } else if is_never(&ty) && error.advice.help().is_empty() {
+                    returns::end_without_returning(error)
                 } else {
                     error
                 });
@@ -309,6 +343,15 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Whether the package declares the type `ty`.
+    fn is_own_type(&self, ty: Ty) -> bool {
+        let View::Named(owner, _) = ty.view() else {
+            return false;
+        };
+        let declared = self.declaration(owner);
+        declared.is_some_and(|data| self.package.contains(&data.module))
+    }
+
     /// Leave pending work that later bindings in the definition can resolve.
     pub(in crate::check) fn finish_binding(&mut self, marks: Marks) -> Result<(), PassError> {
         for index in marks.numerals..self.work.pending_numerals.len() {
@@ -323,7 +366,7 @@ impl Checker<'_> {
         let closings = self.work.pending_closings.split_off(marks.closings);
         for closing in closings {
             self.close_rows(&closing.ty, closing.rows)
-                .map_err(|message| PassError::at(closing.module, closing.span, message))?;
+                .map_err(|message| message.at(closing.module, closing.span))?;
         }
         Ok(())
     }

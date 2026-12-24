@@ -1,4 +1,4 @@
-import std {Pos}
+import faun {Pos}
 
 size : (Int, Bool) -> Nat
 size(Pos(n), _) -> n

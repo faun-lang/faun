@@ -8,7 +8,7 @@
 #
 # Sizes: x86_64-linux 100000, wasm32-wasi 100000, mos6502-sim65 50
 
-import std.host {Host, WriteError}
+import faun.host {Host, WriteError}
 
 alu : List(U8)
 alu =

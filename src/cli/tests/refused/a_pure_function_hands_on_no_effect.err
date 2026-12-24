@@ -5,4 +5,4 @@ error: `go` cannot pass the effect `say!`
   |                 ^^^^
   |
   = note: `go` is pure, since its name does not end in `!`
-  = help: rename it to `go!`, here and where it is called
+  = help: rename it to `go!`, and pass `say!` to an effect such as `List.each!`

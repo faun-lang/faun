@@ -87,7 +87,7 @@ fn joins_reads_and_writes_pieces() {
 fn diverging_branch_closes_file() {
     let package = Package::new(
         "never-answers",
-        "import std.host {Host, OutputMode.*}
+        "import faun.host {Host, OutputMode.*}
 
          main!(host) -> (
            opened = host.files.open_output!(\"a.txt\", Overwrite)
@@ -119,7 +119,7 @@ fn diverging_branch_closes_file() {
 fn if_closes_file_once() {
     let package = Package::new(
         "both-branches",
-        "import std.host {Host, Files, IoError, OutputMode.*}
+        "import faun.host {Host, Files, IoError, OutputMode.*}
 
          main!(host) -> (
            args = host.args!()
@@ -150,7 +150,7 @@ fn if_closes_file_once() {
 fn fileless_value_needs_no_close() {
     let package = Package::new(
         "nothing-held",
-        "import std.host {Host, OutputFile, IoError, OutputMode.*}
+        "import faun.host {Host, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
            opened = host.files.open_output!(\"a.txt\", Overwrite)
@@ -194,7 +194,7 @@ fn fileless_value_needs_no_close() {
 fn consumes_record_fields() {
     let package = Package::new(
         "record-fields",
-        "import std.host {Host, OutputFile, IoError, OutputMode.*}
+        "import faun.host {Host, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
            a = host.files.open_output!(\"a.txt\", Overwrite)
@@ -229,7 +229,7 @@ fn consumes_record_fields() {
 fn update_replaces_a_closed_file() {
     let package = Package::new(
         "replaced-file",
-        "import std.host {Files, OutputFile, OutputMode.*}
+        "import faun.host {Files, OutputFile, OutputMode.*}
 
          Logs = {current: OutputFile, errors: OutputFile, count: Nat}
 
@@ -274,10 +274,10 @@ fn a_macos_window_is_closed_once() {
     };
     for (body, error) in [
         ("window.close!()", None),
-        ("{}", Some("does not consume")),
+        ("{}", Some("this `Window` is never closed")),
         (
             "(\n window.close!()\n window.close!()\n)",
-            Some("already consumed"),
+            Some("this `Window` is already closed"),
         ),
     ] {
         let package = Package::new(
@@ -302,7 +302,7 @@ fn a_macos_window_is_closed_once() {
 fn lends_fake_to_generic() {
     let package = Package::new(
         "logged",
-        "import std.host {Host, OutputFile, OutputMode.*}
+        "import faun.host {Host, OutputFile, OutputMode.*}
 
          Logged : [Logged(OutputFile)].(
            write! : (Logged, List(U8)) => Result({}, [Lost])
@@ -350,7 +350,7 @@ fn lends_fake_to_generic() {
 fn rejects_zero_byte_name() {
     let package = Package::new(
         "nought-name",
-        "import std.host {Host, OutputFile, IoError, OutputMode.*}
+        "import faun.host {Host, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
            opened = host.files.open_output!(\"bad\\0name\", Overwrite)
@@ -412,8 +412,8 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
 fn close_after_closes_whatever_was_returned() {
     let package = Package::new(
         "close-after",
-        "import std {close_after!}
-         import std.host {Stdout}
+        "import faun {close_after!}
+         import faun.host {Stdout}
 
          Door : [Door(Stdout, Result({}, [Stuck]))].(
            close! : Door => Result({}, [Stuck])
@@ -448,7 +448,7 @@ fn close_after_closes_whatever_was_returned() {
 fn function_that_calls_itself_in_an_arm_lends() {
     let package = Package::new(
         "lent-by-recursion",
-        "import std.host {InputFile}
+        "import faun.host {InputFile}
 
          main!(host) -> host.files.open!(\"a.txt\") is (
            Ok(file) then (

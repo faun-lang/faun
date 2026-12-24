@@ -10,8 +10,8 @@
 # wraps: a value needing three bits is held in whatever a target has that
 # holds three bits, and what it holds above them is zero.
 
-import std.host {Host}
-import std {Succ}
+import faun.host {Host}
+import faun {Succ}
 
 double : Nat -> Nat
 double(n) -> n + n

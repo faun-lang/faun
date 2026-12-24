@@ -83,7 +83,7 @@ matters and a record held by a name has none.
 A tuple is two or more values by position, `(1, "a")`. It is destructured by
 a pattern, and there is no `pair.0`: a name says more than a position. Use
 one where names would say nothing, and as a sort key:
-`people.sort_on(|p| (p.surname, p.name))`. `Reverse`, from `std`, turns one
+`people.sort_on(|p| (p.surname, p.name))`. `Reverse`, from `faun`, turns one
 position around.
 
 ## What every value can do

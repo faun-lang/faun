@@ -8,47 +8,16 @@
 //! comparison written without parentheses, this adds the reading the author
 //! likely meant.
 
-use crate::ast::{BinaryOp, Span, UnaryOp};
+use crate::ast::{BinaryOp, Span};
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError};
+use crate::diagnostic::PassError;
 use crate::hir as h;
-
-/// What a prefix operator applies to, where a reader may expect another operand.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Prefix {
-    /// `!x is P` tests `!x`.
-    Tested,
-    /// `-x.abs()` negates the result of the call.
-    BeforePostfix(UnaryOp),
-}
-
-impl Prefix {
-    pub(super) fn explain(self, error: PassError) -> PassError {
-        match self {
-            Self::Tested => error
-                .note("`!` binds tighter than `is`")
-                .help("negate the whole test: `!(x is P)`"),
-            Self::BeforePostfix(operator) => {
-                let operator = match operator {
-                    UnaryOp::Negate => "-",
-                    UnaryOp::Not => "!",
-                };
-                error
-                    .note(format!(
-                        "a method call, a field and `?` bind tighter than `{operator}`"
-                    ))
-                    .help(format!(
-                        "group the operand to apply `{operator}` first: `({operator}x).f()`"
-                    ))
-            }
-        }
-    }
-}
+use faun_diagnostics::operators::{self, Regrouped};
 
 /// `refused`, with what to write instead where it falls on the right of a
 /// bitwise operator whose other side, or whose right, is an unparenthesized
 /// comparison.
-pub(super) fn add_hint(mut error: PassError, program: &n::Program, text: &str) -> PassError {
+pub(super) fn add_hint(error: PassError, program: &n::Program, text: &str) -> PassError {
     let crate::diagnostic::ModuleSite { module, span: at } = error.at;
     let found = program
         .functions
@@ -57,21 +26,10 @@ pub(super) fn add_hint(mut error: PassError, program: &n::Program, text: &str) -
         .flat_map(|function| &function.clauses)
         .flat_map(|clause| clause.body.exprs().chain(clause.guard.as_ref()))
         .find_map(|expression| hint(expression, at, text));
-    if let Some(Regrouped {
-        looser,
-        tighter,
-        fix,
-    }) = found
-    {
-        // What an error of its own would advise, such as converting a
-        // numeral, does not apply to an operand the author did not mean.
-        error.advice.help.clear();
-        error = error
-            .unrewritten()
-            .note(format!("`{looser}` binds looser than `{tighter}`"))
-            .help(format!("group the `{looser}`: `{fix}`"));
+    match found {
+        Some(regrouped) => operators::because_of_grouping(error, &regrouped),
+        None => error,
     }
-    error
 }
 
 /// What to write for the bitwise operator in `expression` whose right
@@ -98,7 +56,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<Regrouped> {
             right: high,
         }) = comparison(right, text)
         {
-            let fix = format!(
+            let code = format!(
                 "({} {bitwise} {}) {compared} {}",
                 written(left.span),
                 beside(low),
@@ -107,7 +65,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<Regrouped> {
             return Some(Regrouped {
                 looser: bitwise,
                 tighter: compared,
-                fix,
+                code,
             });
         }
         // `0 == flags & 4`, read `(0 == flags) & 4`.
@@ -117,7 +75,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<Regrouped> {
             right: high,
         }) = comparison(left, text)
         {
-            let fix = format!(
+            let code = format!(
                 "{} {compared} ({} {bitwise} {})",
                 written(low.span),
                 beside(high),
@@ -126,7 +84,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<Regrouped> {
             return Some(Regrouped {
                 looser: bitwise,
                 tighter: compared,
-                fix,
+                code,
             });
         }
     }
@@ -137,12 +95,6 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<Regrouped> {
         }
     });
     found
-}
-
-struct Regrouped {
-    looser: &'static str,
-    tighter: &'static str,
-    fix: String,
 }
 
 const fn bitwise(operator: BinaryOp) -> Option<&'static str> {

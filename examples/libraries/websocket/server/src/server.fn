@@ -9,7 +9,7 @@ package {
   },
 }
 
-import std.host {Host, Address, WatchedTcpListener, WatchedTcpStream}
+import faun.host {Host, Address, WatchedTcpListener, WatchedTcpStream}
 import poller {Poller, Source, Event, Next.*, Started}
 import websocket {Message, CloseCode}
 import request {Request}

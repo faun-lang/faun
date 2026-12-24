@@ -35,7 +35,7 @@ fn build(package: &support::Package) -> PathBuf {
 fn printing_never_goes_into_an_opened_file() {
     let package = support::Package::new(
         "closed-streams",
-        r#"import std.host {OutputMode.*}
+        r#"import faun.host {OutputMode.*}
 
         main!(host) -> (
           host.files.open_output!("data.txt", Overwrite) is Ok(file) else return host.exit!(2)

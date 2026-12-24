@@ -1,4 +1,4 @@
-error: type variable `int` has no method `add`
+error: type `int` has no method `add`
  --> a_type_named_without_its_capital.fn:4:9
   |
 4 | f(n) -> n + 1

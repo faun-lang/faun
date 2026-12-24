@@ -1,7 +1,7 @@
 # Adds what two programs wrote, and what a third read, to the file `result`,
 # since this one may have no streams of its own.
 
-import std.host {OutputMode.*, shell}
+import faun.host {OutputMode.*, shell}
 
 main!(host) -> (
   environment = host.environment!()

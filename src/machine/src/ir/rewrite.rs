@@ -188,6 +188,7 @@ fn declare(output: &mut Program, id: FunctionId) {
         params,
         ops: Range::EMPTY,
         terminator: None,
+        may_hang: false,
     });
     output.functions[id].definition = Definition::Declared(body);
 }
@@ -284,6 +285,7 @@ impl<'a> Rebuild<'a> {
     ) {
         pass.region(region);
         let old = self.source.region(region);
+        b.keep_hanging(old);
         for (&was, &now) in self.source.values(old.params).iter().zip(params) {
             self.stands_for(was, now);
         }

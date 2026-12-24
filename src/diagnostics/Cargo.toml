@@ -1,0 +1,13 @@
+[package]
+name = "faun-diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What the Faun compiler says: every message, and how it is shown"
+
+[dependencies]
+serde.workspace = true
+unicode-width = "0.2"
+
+[lints]
+workspace = true

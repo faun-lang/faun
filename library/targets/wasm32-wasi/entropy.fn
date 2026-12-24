@@ -1,0 +1,27 @@
+import shared.types {EntropyError}
+import system {random!}
+import calls {longest_read, outcome}
+
+export {Entropy.*}
+
+# A source of cryptographically secure random bytes. Each call draws fresh
+# bytes from the system. For repeatable sequences, use a separate
+# generator with a known seed.
+Entropy : [Entropy].(
+  # Returns the requested number of random bytes, or
+  # `Error(NoEntropy)` if the generator cannot supply them.
+  bytes! : (Entropy, Nat) => Result(List(U8), EntropyError)
+  bytes!(_, count) -> drawn!([], count)
+)
+
+# `count` more random bytes after `bytes`, however few each draw returns. A
+# draw of none where some were asked is the generator having none to give.
+drawn! : (List(U8), Nat) => Result(List(U8), EntropyError)
+drawn!(bytes, 0) -> Ok(bytes)
+drawn!(bytes, count) -> (
+  (more, result) = random!(bytes, count.min(longest_read))
+  outcome(result) is (
+    Ok(drawn) if drawn > 0 then drawn!(more, count - drawn)
+    _ then Error(NoEntropy)
+  )
+)

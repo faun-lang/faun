@@ -7,8 +7,8 @@ package {
   }
 }
 
-import std {close_after!}
-import std.host {Host, Files}
+import faun {close_after!}
+import faun.host {Host, Files}
 import save {save!}
 
 main!(host) -> count!(host) is (
@@ -36,6 +36,6 @@ last_count!(files) -> files.open!("count.txt") is (
     text = close_after!(file, .read_text!())?
     Ok(Nat.from_str(text.trim())?)
   )
-  Error(NotFound) then Ok(0)
+  Error(Missing) then Ok(0)
   Error(error) then Error(error)?
 )

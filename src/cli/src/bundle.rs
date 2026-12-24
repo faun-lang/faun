@@ -9,9 +9,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use faun_diagnostics::{Diagnostic, commands};
 use faun_fetch::Fetcher;
 use faun_frontend::ast::{HeaderValue, Item, Module};
-use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::modules::LoadedProgram;
 use faun_frontend::packages::{self, DependencySpec, PackageUrl};
 use faun_machine::targets::Target;
@@ -33,28 +33,16 @@ pub(crate) fn bundle(
     } in program.declared_dependencies()?
     {
         if !PackageUrl::is_url(&written) {
-            return Err(
-                Diagnostic::new(format!("dependency `{name}` is a path, not a URL"))
-                    .at_location(location)
-                    .note("a bundle contains one package")
-                    .help("bundle that package too, and depend on its URL"),
-            );
+            return Err(commands::bundled_path_dependency(&name, location));
         }
     }
     let mut files = collect_files(&program)?;
     files.sort();
     let bytes = build_archive(&files)?;
     let hash = packages::base58(blake3::hash(&bytes).as_bytes());
-    fs::create_dir_all(directory).map_err(|error| {
-        Diagnostic::new(format!(
-            "cannot write into `{}`: {error}",
-            directory.display()
-        ))
-    })?;
+    fs::create_dir_all(directory).map_err(|error| commands::cannot_create(directory, &error))?;
     let written = directory.join(format!("{hash}.tar.zst"));
-    fs::write(&written, bytes).map_err(|error| {
-        Diagnostic::new(format!("cannot write `{}`: {error}", written.display()))
-    })?;
+    fs::write(&written, bytes).map_err(|error| commands::cannot_write(&written, &error))?;
     Ok(written)
 }
 
@@ -79,20 +67,11 @@ fn collect_files(program: &LoadedProgram) -> Result<Vec<File>, Diagnostic> {
         let path = &program.module(id).path;
         let relative = path
             .strip_prefix(base)
-            .map_err(|_| {
-                Diagnostic::new(format!(
-                    "module `{}` is outside the package's directory",
-                    path.display()
-                ))
-            })?
+            .map_err(|_| commands::module_outside_package(path))?
             .to_string_lossy()
             .replace('\\', "/");
         if relative == "main.fn" {
-            return Err(
-                Diagnostic::new("module `main.fn` is not the root of this package")
-                    .note("a bundle stores the root module as `main.fn`")
-                    .help("rename the module, or bundle it as the root"),
-            );
+            return Err(commands::second_root_module());
         }
         files.push(File {
             path: relative,
@@ -167,8 +146,7 @@ fn add_language_version(text: &str, module: &Module) -> String {
 }
 
 fn build_archive(files: &[File]) -> Result<Vec<u8>, Diagnostic> {
-    let failed =
-        |error: std::io::Error| Diagnostic::new(format!("cannot write the bundle: {error}"));
+    let failed = |error: std::io::Error| commands::cannot_bundle(&error);
     let mut builder = tar::Builder::new(Vec::new());
     builder.mode(tar::HeaderMode::Deterministic);
     for File { path, text } in files {

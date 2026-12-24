@@ -1,0 +1,228 @@
+# Directories beneath where the program runs, and what is in them. Only
+# Linux has built them, so they are a capability of their own.
+
+import shared.types {Entry, Kind, Info, OpenError, ListError, InspectError, SyncError, CloseError}
+import calls {Handle, outcome, opened!, is_passing, path, open_beneath!, sync_file!, open_error, close_error, directory_error}
+
+export {Directories.*, Directory}
+
+# The capability to open directories under the working directory.
+Directories : [Directories].(
+  # Opens a directory relative to the working directory (`.`). Use `/` to
+  # separate path components.
+  #
+  # Returns `Error(Escapes)` for absolute paths or paths that escape through
+  # `..` or a link, `Error(NotADirectory)` for a file and `Error(Malformed)`
+  # for a zero byte.
+  open! : (Directories, Str) => Result(Directory, OpenError)
+  open!(_, name) -> open_beneath!(path(name)?, directory_flags, 0).map(Directory).map_error(open_error)
+)
+
+# An open directory. Call `close!` when finished.
+Directory : [Directory(Handle)].(
+  # Lists all entries except `.` and `..` in system order. Each call lists
+  # the whole directory. A link has kind `Link`. An invalid UTF-8 name
+  # returns `Error(NotUtf8)`.
+  entries! : Directory => Result(List(Entry), ListError)
+  entries!(Directory(handle)) -> (
+    _ = outcome(handle.seek!(0, 0)).map_error(directory_error)?
+    listed!(handle, [])
+  )
+
+  # Returns the kind and size in bytes of a named entry without following
+  # links.
+  #
+  # The name must be a single path component. Returns `Error(Escapes)` for `..`
+  # and `Error(Malformed)` for an empty name, `.` or a name containing `/` or a
+  # zero byte.
+  inspect! : (Directory, Str) => Result(Info, InspectError)
+  inspect!(Directory(handle), name) -> (
+    path = component(name)?
+    info = inspected!(handle, path)?
+    Ok(info)
+  )
+
+  # Opens a child directory by a single name, as for `inspect!`. Returns
+  # `Error(NotADirectory)` for a symbolic link, even one to a directory.
+  open_directory! : (Directory, Str) => Result(Directory, OpenError)
+  open_directory!(Directory(handle), name) -> (
+    path = component(name)?
+    opening_in!(handle, path, 8).map(Directory).map_error(open_error)
+  )
+
+  # Waits until storage has every change to the directory's entries so far, so
+  # that a file created, renamed or removed in it remains so after a loss of
+  # power. The contents of a file need its own `sync!`.
+  sync! : Directory => Result({}, SyncError)
+  sync!(Directory(handle)) -> sync_file!(handle)
+
+  # Closes the directory. The directory cannot be used again, even on
+  # failure.
+  close! : Directory => Result({}, CloseError)
+  close!(Directory(handle)) -> (
+    outcome(handle.close!()).map(|_| {}).map_error(close_error)
+  )
+)
+
+# `O_RDONLY | O_DIRECTORY | O_CLOEXEC`, so that no program this one starts
+# inherits it, and with `O_NOFOLLOW`, for a name in a directory. One part
+# without `..` that is not a link cannot leave the directory.
+directory_flags : Nat
+directory_flags = 589824
+
+entry_flags : Nat
+entry_flags = 720896
+
+# `AT_SYMLINK_NOFOLLOW`.
+not_following : Nat
+not_following = 256
+
+# Linux's `struct stat` on x86-64, which `status!` fills.
+stat_bytes : Nat
+stat_bytes = 144
+
+# How many bytes of entries one read asks for. A directory of a thousand
+# short names takes one read and the read that finds the end.
+listing_room : Nat
+listing_room = 32768
+
+# Opens a path in the directory, again some times at most where a signal came
+# or the name moved.
+opening_in! : (Handle, List(U8), Nat) => Result(Handle, Nat)
+opening_in!(directory, path, tries) -> opened!(directory.open_in!(path, entry_flags)) is (
+  Error(code) if is_passing(code) & tries > 0 then opening_in!(directory, path, tries - 1)
+  opened then opened
+)
+
+# `name` as the system reads it, where it is one part of a name.
+component : Str -> Result(List(U8), [Escapes, Malformed])
+component(name)
+  if name == ".." then Error(Escapes)
+  if name == "" | name == "." | name.to_utf8().any(|byte| byte == '/' | byte == 0) then Error(Malformed)
+  else Ok(name.to_utf8().append(0))
+expect component("a.txt") == Ok("a.txt".to_utf8().append(0))
+expect component("..") == Error(Escapes)
+expect component("../a") == Error(Malformed)
+expect component("a/b") == Error(Malformed)
+expect component(".") == Error(Malformed)
+expect component("") == Error(Malformed)
+expect component(Str.from_utf8([97, 0, 98]).ok_or("")) == Error(Malformed)
+expect component("...") == Ok("...".to_utf8().append(0))
+
+# `found`, followed by the entries of the directory from where the last
+# read ended.
+listed! : (Handle, List(Entry)) => Result(List(Entry), ListError)
+listed!(directory, found) -> (
+  (bytes, result) = directory.read_directory!([], listing_room)
+  read = outcome(result).map_error(directory_error)?
+  if read == 0 then Ok(found)
+  else listed!(directory, entries_in!(directory, bytes, 0, found)?)
+)
+
+# `found`, followed by the entries `bytes` holds from `at` on, but `.` and
+# `..`. Where the system did not say an entry's kind, it is asked.
+entries_in! : (Handle, List(U8), Nat, List(Entry)) => Result(List(Entry), ListError)
+entries_in!(directory, bytes, at, found)
+  if at >= bytes.size() then Ok(found)
+  else (
+    {name, code, next} = record(bytes, at)?
+    if name == "." | name == ".." then entries_in!(directory, bytes, next, found)
+    else (
+      kind = kind_of!(directory, name, code)?
+      entries_in!(directory, bytes, next, found.append({name, kind}))
+    )
+  )
+
+# The kind `code` says, or, where it says none, what the system says of
+# `name` in the directory.
+kind_of! : (Handle, Str, Nat) => Result(Kind, [Missing, Denied, Other(Nat)])
+kind_of!(directory, name, 0) -> (
+  info = inspected!(directory, name.to_utf8().append(0))?
+  Ok(info.kind)
+)
+kind_of!(_, _, code) -> Ok(listed_kind(code))
+
+# An entry of a directory: its name, the kind its `d_type` says, and where
+# the next entry starts.
+Record = {name: Str, code: Nat, next: Nat}
+
+# The entry at `at` of what `getdents64` filled: Linux's `struct
+# linux_dirent64`, an inode and an offset of eight bytes each, its length in
+# two, its `d_type` in one, then its name, ended by a zero byte.
+record : (List(U8), Nat) -> Result(Record, [NotUtf8])
+record(bytes, at) -> (
+  length = byte_at(bytes, at + 16) + 256 * byte_at(bytes, at + 17)
+  next = if length < 20 then bytes.size() else at + length
+  named = bytes.keep(next).drop(at + 19)
+  name = Str.from_utf8(named.keep(named.find_index(|byte| byte == 0).ok_or(named.size())))?
+  Ok({name, code: byte_at(bytes, at + 18), next})
+)
+expect record(dirent("a.fire", 8), 0) == Ok({name: "a.fire", code: 8, next: 32})
+expect record(dirent("b", 4).concat(dirent("..", 0)), 24) == Ok({name: "..", code: 0, next: 48})
+expect record(dirent("x", 10).concat([0, 0]), 0).map(|found| found.next) == Ok(24)
+expect record(dirent_bytes([102, 255], 8), 0) == Error(NotUtf8)
+expect record([1, 2, 3], 0).map(|found| found.next) == Ok(3)
+
+# A `struct linux_dirent64` of `name`, padded to eight bytes as Linux pads it.
+dirent : (Str, Nat) -> List(U8)
+dirent(name, code) -> dirent_bytes(name.to_utf8(), code)
+
+dirent_bytes : (List(U8), Nat) -> List(U8)
+dirent_bytes(name, code) -> (
+  length = (19 + name.size() + 1 + 7) / 8 * 8
+  List.repeat(U8.wrap(7), 16)
+    .concat([U8.wrap(length), U8.wrap(length >> 8), U8.wrap(code)])
+    .concat(name)
+    .concat(List.repeat(U8.zero, length - 19 - name.size()))
+)
+
+byte_at : (List(U8), Nat) -> Nat
+byte_at(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
+
+# A `d_type`: `DT_REG`, `DT_DIR`, `DT_LNK`, and the rest, which are devices,
+# pipes and sockets. `DT_UNKNOWN`, zero, is asked of the system instead.
+listed_kind : Nat -> Kind
+listed_kind(8) -> Regular
+listed_kind(4) -> Folder
+listed_kind(10) -> Link
+listed_kind(_) -> Special
+
+# What the system says of `path` in the directory, without following a link.
+inspected! : (Handle, List(U8)) => Result(Info, [Missing, Denied, Other(Nat)])
+inspected!(directory, path) -> (
+  (stat, result) = directory.status!(path, not_following, stat_bytes)
+  _ = outcome(result).map_error(directory_error)?
+  Ok(info(stat))
+)
+
+# A `struct stat`'s kind, from the type bits of `st_mode` at 24, and its
+# `st_size` at 48.
+info : List(U8) -> Info
+info(stat) -> {kind: stat_kind(little_endian(stat, 24, 4) & 61440), size: little_endian(stat, 48, 8)}
+expect info(stat_of(33188, 5050)) == {kind: Regular, size: 5050}
+expect info(stat_of(16877, 4096)) == {kind: Folder, size: 4096}
+expect info(stat_of(41471, 9)) == {kind: Link, size: 9}
+expect info(stat_of(4480, 0)) == {kind: Special, size: 0}
+expect info(stat_of(33188, 2.pow(40) + 1)).size == 2.pow(40) + 1
+
+# A `struct stat` with only a mode and a size.
+stat_of : (Nat, Nat) -> List(U8)
+stat_of(mode, size) -> List.repeat(U8.zero, 24)
+  .concat(le(mode, 4))
+  .concat(List.repeat(U8.zero, 20))
+  .concat(le(size, 8))
+  .concat(List.repeat(U8.zero, 88))
+
+le : (Nat, Nat) -> List(U8)
+le(value, count) -> List.range(count).map(|at| U8.wrap(value >> (8 * at)))
+
+# `S_IFREG`, `S_IFDIR`, `S_IFLNK`, and the rest.
+stat_kind : Nat -> Kind
+stat_kind(32768) -> Regular
+stat_kind(16384) -> Folder
+stat_kind(40960) -> Link
+stat_kind(_) -> Special
+
+# The little-endian number of `count` bytes at `at`.
+little_endian : (List(U8), Nat, Nat) -> Nat
+little_endian(bytes, at, count) -> List.range(count).fold(U64.zero, |word, k| word | (U64.wrap(byte_at(bytes, at + k)) << (8 * k))).to_nat()

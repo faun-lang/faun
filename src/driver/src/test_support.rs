@@ -152,7 +152,7 @@ pub fn check_routines(target: &dyn Target, table: impl IntoIterator<Item = &'sta
 fn declared(package: &str) -> BTreeSet<String> {
     let path: PathBuf = [
         env!("CARGO_MANIFEST_DIR"),
-        "../../std/targets",
+        "../../library/targets",
         package,
         "system.fn",
     ]

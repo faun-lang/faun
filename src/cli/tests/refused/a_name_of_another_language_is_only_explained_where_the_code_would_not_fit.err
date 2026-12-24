@@ -1,0 +1,45 @@
+error: unknown name `int`
+ --> a_name_of_another_language_is_only_explained_where_the_code_would_not_fit.fn:2:11
+  |
+2 | age(n) -> int(n)
+  |           ^^^
+  |
+  = note: `Int.from_str` reads a number from a `Str`
+
+error: unknown name `range`
+ --> a_name_of_another_language_is_only_explained_where_the_code_would_not_fit.fn:4:14
+  |
+4 | counts(n) -> range(1, n)
+  |              ^^^^^
+  |
+  = note: `List.range(3)` is `[0, 1, 2]`, and a range always starts at 0
+
+error: unknown name `open`
+ --> a_name_of_another_language_is_only_explained_where_the_code_would_not_fit.fn:6:19
+  |
+6 | contents(path) -> open(path)
+  |                   ^^^^
+  |
+  = note: `host.files.open!("a.txt")` opens a file, where `host` is what `main!` receives
+
+error: unknown name `input`
+ --> a_name_of_another_language_is_only_explained_where_the_code_would_not_fit.fn:8:13
+  |
+8 | lines(n) -> input()
+  |             ^^^^^
+  |
+  = note: `host.stdin.read_text!()` reads the input, where `host` is what `main!` receives
+
+error: unknown name `size`
+  --> a_name_of_another_language_is_only_explained_where_the_code_would_not_fit.fn:10:17
+   |
+10 | nested(n) -> "${size(str(n))}"
+   |                 ^^^^
+   |
+   = help: call it as a method: `str(n).size()`
+
+error: unknown name `str`
+  --> a_name_of_another_language_is_only_explained_where_the_code_would_not_fit.fn:10:22
+   |
+10 | nested(n) -> "${size(str(n))}"
+   |                      ^^^

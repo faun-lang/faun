@@ -1,6 +1,6 @@
 # What becomes of programs started in each way: each line says what one came to.
 
-import std.host {Host, Command, Finished, Environment, RunError, command, shell}
+import faun.host {Host, Command, Finished, Environment, RunError, command, shell}
 
 main!(host) -> (
   environment = host.environment!()

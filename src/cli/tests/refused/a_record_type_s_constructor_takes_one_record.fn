@@ -1,0 +1,12 @@
+Point : {y: Nat, x: Nat}
+Line : {from: Point, to: Point, width: Nat}
+
+given : Nat -> Point
+given(n) -> Point(n + 1, 2)
+
+none : {} -> Point
+none(_) -> Point()
+
+# Nothing says which two of the three fields these are.
+fewer : Point -> Line
+fewer(p) -> Line(p, p)

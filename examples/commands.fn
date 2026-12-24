@@ -1,7 +1,7 @@
 # Runs other programs: `git` to its end, a script with the shell, and two
 # programs of which one reads what the other writes.
 
-import std.host {Host, Process, Programs, StartError, command, shell}
+import faun.host {Host, Process, Programs, StartError, command, shell}
 
 main!(host) -> (
   environment = host.environment!()

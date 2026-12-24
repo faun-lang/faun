@@ -1,8 +1,8 @@
 # Arithmetic as recursion over the constructors it is written in, on a
 # count nothing knows before the program runs.
 
-import std.host {Host}
-import std {Succ}
+import faun.host {Host}
+import faun {Succ}
 
 compare : (Nat, Nat) -> Order
 compare(0, 0) -> Eq

@@ -2,8 +2,8 @@
 # arithmetic can widen it: one more than what standard output took of an
 # empty write, which reads no arguments and allocates nothing.
 
-import std.host {Host}
-import std {Succ}
+import faun.host {Host}
+import faun {Succ}
 
 below : (Nat, Nat) -> Bool
 below(_, 0) -> False

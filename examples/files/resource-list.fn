@@ -3,7 +3,7 @@
 # one. No signature says so: the compiler finds it from what each does, and
 # checks that each file is closed once.
 
-import std.host {OutputFile, Files, IoError, OutputMode.*}
+import faun.host {OutputFile, Files, IoError, OutputMode.*}
 
 inspect_all! : List(OutputFile) => Nat
 inspect_all!([]) -> 0

@@ -14,19 +14,20 @@ use super::joins::is_never;
 use super::render::{TypePair, show, show_pair};
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
-    Bound, CallMismatch, Checker, ComponentUse, FUNCTION_USE_NOTE, Finish, Marks, MethodImpl,
-    MethodSource, NumeralOperation, PendingMethod, PendingNumeral, Places, Reach, apply_signature,
-    extra_arguments, missing_arguments,
+    Bound, CallMismatch, Checker, ComponentUse, Finish, Marks, MethodImpl, MethodSource,
+    NumeralOperation, PendingMethod, PendingNumeral, Places, Reach, apply_signature,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
-    Requirement, SuppliedArguments, Ty, View,
+    Requirement, Ty, View,
 };
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError, counted, defect, given, with_article};
+use crate::diagnostic::{PassError, defect};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
+use faun_diagnostics::types::Alike;
+use faun_diagnostics::{function_values, methods as method_messages};
 
 /// A written literal or a conversion required by an inferred bound.
 struct DefaultCandidate {
@@ -40,8 +41,8 @@ struct DefaultCandidate {
 /// A record a declared type holds in a constructor's fields.
 struct ConstructorRecord {
     constructor: Symbol,
-    /// Its first field, in the order of their names.
-    first: Option<Symbol>,
+    /// In the order of their names.
+    fields: Vec<Symbol>,
 }
 
 /// How far a pass over pending methods goes with one whose receiver is
@@ -101,11 +102,14 @@ impl Checker<'_> {
         for (at, argument) in arguments.iter().enumerate() {
             let ty = self.expr(module, argument, locals)?;
             let cause = member.map_or(
-                Cause::Equal(TypedSpan {
-                    span: receiver.span,
-                    ty: receiver_type,
-                }),
-                |member| Callee::method(member, None).argument(at, arguments.len()),
+                Cause::Equal(
+                    Alike::Operands,
+                    TypedSpan {
+                        span: receiver.span,
+                        ty: receiver_type,
+                    },
+                ),
+                |_| Callee::method(name, None).argument(at, arguments.len()),
             );
             if self.prelude.equals == Some(name) && arguments.len() == 1 {
                 // Check written tags before unification can widen either row.
@@ -135,7 +139,12 @@ impl Checker<'_> {
                     span: argument.span,
                     ty,
                 };
-                self.record_cause(module, receiver, &receiver_type, Cause::Equal(operand));
+                self.record_cause(
+                    module,
+                    receiver,
+                    &receiver_type,
+                    Cause::Equal(Alike::Operands, operand),
+                );
             }
             argument_types.push(ty);
         }
@@ -286,13 +295,7 @@ impl Checker<'_> {
                 }
                 if ty_embeds(earlier, required_ty) {
                     let name = self.symbols.spelling(member);
-                    return Err(PassError::at(
-                        module,
-                        span,
-                        format!("this call needs `{name}` at larger and larger types"),
-                    )
-                    .note(format!("each `{name}` needs another, through its `where`"))
-                    .help("write the bound with types no larger than the method's own"));
+                    return Err(method_messages::endless_requirement(name).at(module, span));
                 }
                 if ty_embeds(without_names(earlier), without_names(*required_ty)) {
                     repeated = Some(pending);
@@ -368,10 +371,7 @@ impl Checker<'_> {
                 continue;
             }
             let shown = show(resolved, &self.names);
-            let message = "this value cannot contain a function";
-            return Err(PassError::at(inputs.module, inputs.span, message)
-                .label(format!("this is {}", with_article(&shown)))
-                .note(FUNCTION_USE_NOTE));
+            return Err(function_values::stored(&shown).at(inputs.module, inputs.span));
         }
         Ok(())
     }
@@ -410,7 +410,7 @@ impl Checker<'_> {
         let closings = self.work.pending_closings.split_off(marks.closings);
         for closing in closings {
             self.close_rows(&closing.ty, closing.rows)
-                .map_err(|message| PassError::at(closing.module, closing.span, message))?;
+                .map_err(|message| message.at(closing.module, closing.span))?;
         }
         Ok(())
     }
@@ -633,8 +633,6 @@ fn without_names(ty: Ty) -> Ty {
 mod methods;
 mod numerals;
 mod tags;
-
-pub(super) use tags::OWNED_WORDS_NOTE;
 
 /// Whether an inferred type holds a function anywhere, itself included.
 fn contains_function(ty: &Ty) -> bool {

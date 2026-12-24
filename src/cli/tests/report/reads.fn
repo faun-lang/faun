@@ -1,4 +1,4 @@
-import std.host {InputFile, Ip, TcpStream}
+import faun.host {InputFile, Ip, TcpStream}
 
 # The list is known before the read and joined to what it reads.
 gather! : (InputFile, List(U8)) => List(U8)

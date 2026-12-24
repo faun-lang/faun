@@ -490,7 +490,7 @@ fn repository_programs() -> Vec<SourceFile> {
     }
     let mut found = Vec::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for directory in ["src", "std", "examples", "eval"] {
+    for directory in ["src", "library", "examples", "eval"] {
         gather(&root.join(directory), &mut found);
     }
     assert!(found.len() > 20, "the repository's programs are found");
@@ -550,7 +550,7 @@ fn grammar_matches_parser_on_repository_programs() {
 /// Programs both accept, one probing each rule.
 const ACCEPTED: &[&str] = &[
     "f(x) -> x .y ? . z\nf(a, b) -> [a ==b, *a *b, - a, ! b]\nf(xs) -> xs.map(. a) == xs.map( .a )\n",
-    "import std.host {Host, List.*, x: y}\nexport {f, Host.*}\npackage {faun: \"0.1\", uses: {md5: \"../md5\"}}\n",
+    "import faun.host {Host, List.*, x: y}\nexport {f, Host.*}\npackage {faun: \"0.1\", uses: {md5: \"../md5\"}}\n",
     "f : (List(a), a -> b) -> {x: a, *} where Show(a) & Eq(a) & a.show : a -> Str\n",
     "sum : List(a) -> a where\n  a.zero : a &\n  a.add : (a, a) -> a\n",
     "f : a -> a where a.zero : a & Show(a) & a.add : (a, a) -> a\n",
@@ -901,7 +901,7 @@ fn each_late_check_rejects_what_the_grammar_reads() {
         let tokens = lex::lex(source).expect("a small source");
         assert!(grammar.reads(&tokens).is_ok(), "the grammar reads {source}");
         let error = first_error(source).unwrap_or_else(|| panic!("{source} is rejected"));
-        assert_eq!(error.late, Some(check), "{source}: {}", error.message);
+        assert_eq!(error.late, Some(check), "{source}: {}", error.message.text);
     }
 }
 
@@ -922,7 +922,7 @@ fn only_late_checks_reject_what_the_grammar_reads() {
         assert!(
             grammar.reads(&tokens).is_err() || error.late.is_some(),
             "{}: {source}",
-            error.message
+            error.message.text
         );
     }
 }

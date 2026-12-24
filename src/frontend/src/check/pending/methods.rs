@@ -1,19 +1,23 @@
 use super::{
-    Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashSet,
+    BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashSet,
     MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Reach,
-    Requirement, Scheme, SuppliedArguments, Symbol, Ty, TypePair, View, apply_signature,
-    argument_at, counted, defect, extra_arguments, free_variables, given, h, missing_arguments, n,
-    show, show_pair,
+    Requirement, Scheme, Symbol, Ty, TypePair, View, apply_signature, argument_at, defect,
+    free_variables, h, n, show, show_pair,
 };
 use crate::ModuleId;
-use crate::ast::Arrow;
+use crate::ast::{Arrow, Span};
 use crate::check::calls::PassedArguments;
-use crate::check::conversions::{Operand, concatenation};
-use crate::check::{
-    Callee, Cause, FieldUse, Mismatch, NUMERAL_NOTE, TO_STR_HELP, TO_STR_NOTE, TypedSpan,
-};
-use crate::diagnostic::{Piece, Rewrite, with_article};
+use crate::check::{Callee, Cause, FieldUse, Mismatch, TypedSpan};
+use crate::diagnostic::{HasAdvice, Rewrite};
 use crate::spelling::{self, closest};
+use faun_diagnostics::calls::{self, Called, ExtraArgument, MissingArguments};
+use faun_diagnostics::conversions::{Conversion, concatenation};
+use faun_diagnostics::methods::{
+    self, ComparedRecord, Derived, Given, MemberKind, MissingBound, NatOrigin, RecordOrder,
+    TypeMemberKind, Uncompared, Unknown,
+};
+use faun_diagnostics::types::{self, Alike, Rest};
+use faun_diagnostics::{numerals, operators, records};
 
 /// How many method calls a numeral's types are followed through.
 const NUMERAL_CHAIN: usize = 8;
@@ -24,10 +28,10 @@ struct TypeMember {
     kind: TypeMemberKind,
 }
 
-#[derive(Clone, Copy)]
-enum TypeMemberKind {
-    Value,
-    Function,
+/// A member that the compiler derives in the block of a declared type.
+struct Derivable<'a> {
+    member: Derived,
+    data: &'a n::Data,
 }
 
 impl Checker<'_> {
@@ -199,32 +203,20 @@ impl Checker<'_> {
             return None;
         }
         let shown = show(receiver, &self.names);
-        let message = pending.required_by.map_or_else(
-            || format!("this numeral cannot be {}", with_article(&shown)),
-            |Requirement { definition, .. }| {
-                let definition = self.symbols.spelling(definition);
-                format!(
-                    "`{definition}` needs a numeral type, not {}",
-                    with_article(&shown)
-                )
-            },
-        );
-        let error = PassError::at(pending.module, pending.span, message).note(NUMERAL_NOTE);
         let at = ModuleSite {
             module: pending.module,
             span: pending.span,
         };
+        let error = match pending.required_by {
+            None => numerals::integer_cannot_be(&shown),
+            Some(Requirement { definition, .. }) => {
+                numerals::needs_numeral_type(self.symbols.spelling(definition), &shown)
+            }
+        };
+        let error = error.at(at.module, at.span);
         let error = self.explain_recorded(error, at, Some(receiver));
         Some(match pending.origin {
-            Some(ModuleSite { module, span })
-                if (module, span) != (pending.module, pending.span) =>
-            {
-                error.also(
-                    module,
-                    span,
-                    format!("this numeral would be {}", with_article(&shown)),
-                )
-            }
+            Some(origin) if origin != at => numerals::would_be(error, origin, &shown),
             _ => error,
         })
     }
@@ -237,35 +229,37 @@ impl Checker<'_> {
         }
         let name = self.symbols.text(pending.name);
         let shown = show(receiver, &self.names);
-        let message = format!("`{shown}` has no {} `{name}`", member_noun(pending));
+        let error = methods::lacks(&shown, member_kind(pending), name);
+        let passed = self.passed_value(pending, *receiver);
         let error = match &pending.defaulted {
             Some(Defaulted {
-                written: ModuleSite { module, span },
+                written,
                 ty: default,
             }) => {
-                let ModuleSite {
-                    module: at_module,
-                    span: at_span,
-                } = pending.origin.unwrap_or(ModuleSite {
+                let at = pending.origin.unwrap_or(ModuleSite {
                     module: pending.module,
                     span: pending.span,
                 });
                 let default = show(default, &self.names);
-                PassError::at(at_module, at_span, message).also(
-                    *module,
-                    *span,
-                    format!("this numeral defaults to `{default}`"),
-                )
+                numerals::defaults_to(error.at(at.module, at.span), *written, &default)
             }
-            None => PassError::at(pending.module, pending.span, message),
+            None if let (Some(passed), Some(required)) = (passed, pending.required_by) => {
+                let definition = self.required_by(required);
+                let error = methods::this_is(error, &shown).at(pending.module, passed);
+                match pending.origin {
+                    Some(origin) => methods::needed_here(error, origin, definition, name),
+                    None => methods::because_of_definition(error, definition, name),
+                }
+            }
+            None => error.at(pending.module, pending.span),
         };
         if let Some(prefix) = pending.site.and_then(|site| self.work.prefixes.get(&site)) {
-            return prefix.explain(error);
+            return operators::because_of_prefix(error, *prefix);
         }
         let error = self.explain_use(error, pending);
         if pending.reach == Reach::Bare {
             if self.has_getter(pending, *receiver) {
-                return error.complete("call the method", "()");
+                return methods::call_getter(error);
             }
             if let Some(owner) = self.type_value(pending, *receiver) {
                 return self.type_member_called(pending, owner, TypeMemberKind::Value);
@@ -275,28 +269,36 @@ impl Checker<'_> {
             }
             if let Some(constructor) = self.misnamed_wrapper(pending.name, receiver) {
                 let owner = show(receiver, &self.names);
-                return error
-                    .note("a record's fields are read through a constructor named like its type")
-                    .help(format!(
-                        "name the constructor `{owner}`, or take the record out first: `{constructor}(fields) = …`"
-                    ));
+                return records::misnamed_wrapper(error, &owner, constructor);
             }
         }
         if let Some(data) = self.record_to_order(pending.name, receiver) {
-            let name = self.symbols.spelling(data.name);
-            return error
-                .note(format!("`{name}` contains a record, which has no order"))
-                .help(self.write_compare(data));
+            return self.uncompared(data, |uncompared| {
+                methods::wrapped_record_has_no_order(error, uncompared)
+            });
         }
-        if let Some(help) = self.derivable(pending.name, receiver) {
-            return error.help(help);
+        if let Some(Derivable { member, data }) = self.derivable(pending.name, receiver) {
+            let owner = self.symbols.spelling(data.name);
+            let variables: Vec<_> = data
+                .parameters
+                .iter()
+                .map(|parameter| self.symbols.text(*parameter))
+                .collect();
+            return methods::derive_member(error, member, owner, &variables);
         }
         if spelling::converts_to_text(name) {
-            return error.note(TO_STR_NOTE).help(TO_STR_HELP);
+            let value = pending.places.as_ref().map(|places| places.receiver);
+            if let Some(value) = value
+                && self.is_bytes(*receiver)
+            {
+                return error.rewritten(Conversion::Decoding.of(value));
+            }
+            return methods::call_inspect(error, value);
         }
         let help = self
             .joined(pending)
             .or_else(|| self.taken_out(pending))
+            .or_else(|| self.destructured(pending, *receiver))
             .or_else(|| self.converted(pending));
         if let Some(help) = help {
             return error.rewritten(help);
@@ -315,16 +317,208 @@ impl Checker<'_> {
             .get(&pending.name)
             .is_some_and(|implementations| implementations.iter().any(|it| it.owner == int));
         if *receiver == Ty::named(self.prelude.nat, Vec::new()) && int_has {
-            let help = if pending.defaulted.is_some() {
-                "give it the type `Int` in a signature, or convert it: `Int.of_nat(…)`"
+            let origin = if pending.defaulted.is_some() {
+                NatOrigin::Default
             } else {
-                "convert it to an `Int`: `Int.of_nat(…)`"
+                NatOrigin::Known
             };
-            return error
-                .note(format!("`Int` has a method `{name}`"))
-                .help(help);
+            let value = pending.places.as_ref().map(|places| places.receiver);
+            return methods::method_of_int(error, name, origin, value);
         }
-        error.did_you_mean(self.similar_member(pending, receiver).as_deref())
+        match self.similar_member(pending, receiver) {
+            Some(similar) => error.did_you_mean(Some(&similar)),
+            None => self
+                .read_unopened(&error, pending, *receiver)
+                .or_else(|| self.of_fields(&error, pending, *receiver))
+                .unwrap_or_else(|| self.name_members(error, pending, *receiver)),
+        }
+    }
+
+    /// The one argument of the type `ty` in a call that asks a member of it.
+    fn passed_value(&self, pending: &PendingMethod, ty: Ty) -> Option<Span> {
+        pending.required_by?;
+        let is_call = |expression: &h::Expr| matches!(&expression.kind, h::ExprKind::Call(head, _) if head.span == pending.span);
+        let call = self.program.find_expression(pending.module, is_call)?;
+        let h::ExprKind::Call(_, arguments) = &call.kind else {
+            unreachable!("the test finds a call")
+        };
+        let is_wrong = |argument: &&h::Expr| {
+            let mut typed = self.work.expression_types.iter().rev();
+            typed
+                .find(|typed| typed.site == argument.site)
+                .is_some_and(|typed| self.env.infer.resolve(typed.ty) == ty)
+        };
+        let mut wrong = arguments.iter().filter(is_wrong);
+        let only = wrong.next()?;
+        wrong.next().is_none().then_some(only.span)
+    }
+
+    /// `files.read!(name)` or `host.read_file!(name)`, for a file that has
+    /// to be opened first.
+    fn read_unopened(
+        &self,
+        error: &PassError,
+        pending: &PendingMethod,
+        receiver: Ty,
+    ) -> Option<PassError> {
+        let opens = |ty: Ty| {
+            matches!(ty.view(), View::Named(owner, _)
+                if self.symbols.spelling(owner) == "Files" && self.has_method(owner, "open!"))
+        };
+        let places = pending.places.as_ref()?;
+        let member = places.member?;
+        if !spelling::reads_a_file(self.symbols.text(pending.name)) || pending.arguments.len() != 1
+        {
+            return None;
+        }
+        let open = if opens(receiver) {
+            ".open!"
+        } else {
+            let files = self.symbols.find("files")?;
+            let View::Function(_, ty) = self.declared_field_of(files, receiver)?.ty.view() else {
+                return None;
+            };
+            if !opens(ty) {
+                return None;
+            }
+            ".files.open!"
+        };
+        let arguments = Span {
+            start: member.end,
+            end: pending.span.end,
+        };
+        let call = methods::open_first(places.receiver, open, arguments);
+        Some(error.clone().rewritten(call))
+    }
+
+    /// Say which fields of the receiver have the method, or one that its name
+    /// mentions, as `read_file!` does `files`.
+    fn of_fields(
+        &self,
+        error: &PassError,
+        pending: &PendingMethod,
+        receiver: Ty,
+    ) -> Option<PassError> {
+        let View::Named(owner, _) = receiver.view() else {
+            return None;
+        };
+        let places = pending.places.as_ref()?;
+        let member = places.member?;
+        let name = self.symbols.text(pending.name);
+        let mut held: Vec<(&str, Symbol)> = self
+            .fields_of(owner)
+            .into_iter()
+            .filter_map(|field| {
+                let View::Function(_, ty) = self.declared_field_of(field, receiver)?.ty.view()
+                else {
+                    return None;
+                };
+                let View::Named(held, _) = ty.view() else {
+                    return None;
+                };
+                Some((self.symbols.text(field), held))
+            })
+            .collect();
+        held.sort_unstable();
+        let takes = pending.arguments.len() + 1;
+        let has_it = |held: Symbol| {
+            let methods = self.env.methods.get(&pending.name).into_iter().flatten();
+            methods.clone().any(|method| {
+                method.owner == held
+                    && matches!(method.scheme.ty.view(), View::Function(parameters, _)
+                        if parameters.len() == takes)
+            })
+        };
+        let fields: Vec<&str> = held
+            .iter()
+            .filter(|(_, held)| has_it(*held))
+            .map(|(field, _)| *field)
+            .collect();
+        match fields.as_slice() {
+            [] => {}
+            [field] => {
+                let call = Span {
+                    start: member.start,
+                    end: pending.span.end,
+                };
+                let call = methods::method_of_field(places.receiver, field, call);
+                return Some(error.clone().rewritten(call));
+            }
+            _ => return Some(methods::fields_with_method(error.clone(), &fields, name)),
+        }
+        let (field, ty) = held
+            .iter()
+            .find(|(field, _)| spelling::mentions(name, field))?;
+        let methods = self.member_texts(self.methods_of(*ty));
+        Some(methods::mentioned_field(error.clone(), field, &methods))
+    }
+
+    fn member_texts(&self, members: Vec<Symbol>) -> Vec<&str> {
+        let mut texts: Vec<&str> = members
+            .into_iter()
+            .map(|member| self.symbols.text(member))
+            .collect();
+        texts.sort_unstable();
+        texts
+    }
+
+    /// The parts of a tuple whose field is read.
+    fn destructured(&self, pending: &PendingMethod, receiver: Ty) -> Option<Rewrite> {
+        let View::Tuple(parts) = receiver.view() else {
+            return None;
+        };
+        if pending.reach != Reach::Bare {
+            return None;
+        }
+        let read = format!(".{}", self.symbols.text(pending.name));
+        let tuple = self.span_before(pending.module, pending.span, &read)?;
+        Some(methods::destructure(tuple, parts.len()))
+    }
+
+    /// Say what the receiver's type has, for a member the program writes.
+    fn name_members(&self, error: PassError, pending: &PendingMethod, receiver: Ty) -> PassError {
+        let View::Named(owner, _) = receiver.view() else {
+            return error;
+        };
+        if !names_member(pending) || pending.required_by.is_some() {
+            return error;
+        }
+        let is_sealed = self.sealed_record(receiver, reader(pending)).is_some();
+        let fields = if is_sealed {
+            Vec::new()
+        } else {
+            self.fields_of(owner)
+        };
+        let members = methods::Members {
+            owner: self.symbols.spelling(owner),
+            methods: &self.member_texts(self.methods_of(owner)),
+            fields: &self.member_texts(fields),
+        };
+        methods::name_members(error, members)
+    }
+
+    /// The methods that a value of the type `owner` has.
+    fn methods_of(&self, owner: Symbol) -> Vec<Symbol> {
+        let takes_value = |method: &MethodImpl| {
+            let View::Function([receiver, ..], _) = method.scheme.ty.view() else {
+                return false;
+            };
+            method.owner == owner
+                && !matches!(receiver.view(), View::Named(taken, _) if taken != owner)
+        };
+        let methods = self.env.methods.iter();
+        methods
+            .filter(|(_, methods)| methods.iter().any(takes_value))
+            .map(|(name, _)| *name)
+            .collect()
+    }
+
+    fn fields_of(&self, owner: Symbol) -> Vec<Symbol> {
+        let fields = self.env.fields.iter();
+        fields
+            .filter(|(_, fields)| fields.iter().any(|field| field.owner == owner))
+            .map(|(name, _)| *name)
+            .collect()
     }
 
     /// A method read as a field. Where a function is needed, the help is a
@@ -342,21 +536,12 @@ impl Checker<'_> {
         if !self.has_method(owner, name) {
             return None;
         }
-        let error = error.note(format!("`{name}` is a method, which can only be called"));
-        let View::Function(parameters, _) = self.env.infer.resolve(pending.result).view() else {
-            return Some(error.complete("call it", "(…)"));
-        };
-        let parameters: Vec<String> = match parameters.len() {
-            1 => vec!["x".to_owned()],
-            count => (1..=count).map(|at| format!("x{at}")).collect(),
-        };
-        let parameters = parameters.join(", ");
-        let code = vec![
-            Piece::Text(format!("|{parameters}| ")),
-            Piece::Source(pending.span),
-            Piece::Text(format!("({parameters})")),
-        ];
-        Some(error.rewrite("pass a lambda that calls it", code))
+        Some(match self.env.infer.resolve(pending.result).view() {
+            View::Function(parameters, _) => {
+                methods::call_method_in_lambda(error, name, pending.span, parameters.len())
+            }
+            _ => methods::call_method(error, name),
+        })
     }
 
     /// The `+` whose operands are both of type `ty`, where `ty` has `concat`
@@ -369,8 +554,8 @@ impl Checker<'_> {
         })
     }
 
-    /// `a + b` written with `concat`. An operand is spliced into a string
-    /// where a number was given the type of the text beside it.
+    /// What to write for `a + b`, where `concat` joins their type. A number
+    /// may have been given the type of the text beside it.
     fn joined(&self, pending: &PendingMethod) -> Option<Rewrite> {
         let receiver = self.env.infer.resolve(pending.receiver);
         let View::Named(owner, _) = receiver.view() else {
@@ -389,25 +574,26 @@ impl Checker<'_> {
                 && self.work.pending_numerals.iter().any(|numeral| {
                     !numeral.resolved && self.env.infer.resolve(numeral.ty) == receiver
                 });
-        let is_string = |span| {
-            let string = |written: &h::Expr| {
-                written.span == span && matches!(written.kind, h::ExprKind::String(_))
-            };
-            self.program
-                .find_expression(pending.module, string)
-                .is_some()
-        };
-        let operand = |span| Operand {
-            span,
-            is_spliced: has_number && !is_string(span),
-        };
-        Some(concatenation(operand(places.receiver), operand(argument)))
+        let operands = [places.receiver, argument];
+        Some(if self.is_text(receiver) {
+            self.joined_text(pending.module, operands, !has_number)
+        } else {
+            concatenation(places.receiver, argument)
+        })
     }
 
     /// What to write for `to_nat`, `to_f64` and the like on a number that has
     /// another conversion.
     fn converted(&self, pending: &PendingMethod) -> Option<Rewrite> {
-        let target = self.symbols.text(pending.name).strip_prefix("to_")?;
+        let name = self.symbols.text(pending.name);
+        let target = match name {
+            "parse" | "parse_int" | "int"
+                if self.is_text(self.env.infer.resolve(pending.receiver)) =>
+            {
+                "int"
+            }
+            _ => name.strip_prefix("to_")?,
+        };
         let places = pending.places.as_ref()?;
         let conversion = self.conversion_to(pending.receiver, target)?;
         Some(conversion.of(places.receiver))
@@ -444,32 +630,9 @@ impl Checker<'_> {
         {
             return None;
         }
-        let has_receiver = |method: &MethodImpl| {
-            match method.scheme.ty.view() {
-            View::Function(parameters, _) => parameters.first().is_some_and(|parameter| {
-                !matches!(parameter.view(), View::Named(taken, _) if taken != method.owner)
-            }),
-            _ => false,
-        }
-        };
         let members: Vec<Symbol> = match receiver.view() {
             View::Record(fields, _) => fields.iter().map(|(name, _)| *name).collect(),
-            View::Named(owner, _) => {
-                let methods = self.env.methods.iter().filter(|(_, implementations)| {
-                    implementations
-                        .iter()
-                        .any(|method| method.owner == owner && has_receiver(method))
-                });
-                let fields = self
-                    .env
-                    .fields
-                    .iter()
-                    .filter(|(_, fields)| fields.iter().any(|field| field.owner == owner));
-                methods
-                    .map(|(name, _)| *name)
-                    .chain(fields.map(|(name, _)| *name))
-                    .collect()
-            }
+            View::Named(owner, _) => [self.methods_of(owner), self.fields_of(owner)].concat(),
             _ => return None,
         };
         let written = self.symbols.text(pending.name);
@@ -501,21 +664,25 @@ impl Checker<'_> {
             span: pending.span,
         };
         let name = self.symbols.text(pending.name);
-        if let Some(Requirement { definition, .. }) = pending.required_by {
-            let definition = match self.symbols.spelling(definition) {
-                // A build replaces `dbg` by one of these.
-                "dbg_shown" | "dbg_hidden" => "dbg",
-                written => written,
-            };
+        if let Some(required) = pending.required_by {
             if error.at == at {
-                error.note(format!("`{definition}` needs `{name}`"))
+                methods::because_of_definition(error, self.required_by(required), name)
             } else {
                 error
             }
         } else if pending.places.is_some() && !names_member(pending) {
-            error.note(format!("this operator calls `{name}`"))
+            methods::because_of_operator(error, name)
         } else {
             error
+        }
+    }
+
+    /// The name of the definition as the program writes it.
+    fn required_by(&self, required: Requirement) -> &str {
+        match self.symbols.spelling(required.definition) {
+            // A build replaces `dbg` by one of these.
+            "dbg_shown" | "dbg_hidden" => "dbg",
+            written => written,
         }
     }
 
@@ -554,7 +721,9 @@ impl Checker<'_> {
             .then(|| self.symbols.spelling(only.name))
     }
 
-    pub(in crate::check) fn derivable(&self, member: Symbol, receiver: &Ty) -> Option<String> {
+    /// The member of `receiver`'s type that the compiler would derive, if the
+    /// package can declare it.
+    fn derivable(&self, member: Symbol, receiver: &Ty) -> Option<Derivable<'_>> {
         let View::Named(owner, _) = receiver.view() else {
             return None;
         };
@@ -562,48 +731,19 @@ impl Checker<'_> {
         if !self.package.contains(&data.module) {
             return None;
         }
-        let name = self.symbols.spelling(owner);
-        let variables: Vec<_> = data
-            .parameters
-            .iter()
-            .map(|parameter| self.symbols.text(*parameter))
-            .collect();
-        let ty = if variables.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{name}({})", variables.join(", "))
-        };
         let is = |derived: Option<Symbol>| derived == Some(member);
-        let (shape, bound): (String, fn(&str) -> String) = if is(self.prelude.equals) {
-            (format!("({ty}, {ty}) -> Bool"), |a| {
-                format!("Equatable({a})")
-            })
+        let member = if is(self.prelude.equals) {
+            Derived::Equals
         } else if is(self.prelude.compare) {
-            (format!("({ty}, {ty}) -> Order"), |a| {
-                format!("Ordered({a})")
-            })
+            Derived::Compare
         } else if is(self.prelude.inspect) {
-            (format!("{ty} -> Str"), |a| format!("Printable({a})"))
+            Derived::Inspect
         } else if is(self.prelude.hash_into) {
-            (format!("({ty}, h) -> h"), |a| {
-                format!("{a}.hash_into : ({a}, h) -> h")
-            })
+            Derived::HashInto
         } else {
             return None;
         };
-        let mut bounds: Vec<_> = variables.iter().map(|variable| bound(variable)).collect();
-        if is(self.prelude.hash_into) {
-            bounds.insert(0, "Hasher(h)".to_owned());
-        }
-        let bounds = if bounds.is_empty() {
-            String::new()
-        } else {
-            format!(" where {}", bounds.join(" & "))
-        };
-        let member = self.symbols.text(member);
-        Some(format!(
-            "derive it in the block of `{name}`: `{member} : {shape}{bounds}`"
-        ))
+        Some(Derivable { member, data })
     }
 
     pub(in crate::check) fn unordered(
@@ -619,30 +759,27 @@ impl Checker<'_> {
         }
         let record = show(receiver, &self.names);
         if let Some(data) = self.deriving(pending) {
-            let name = self.symbols.spelling(data.name);
-            let message = format!("the compiler cannot derive `compare` for `{name}`");
-            return Some(
-                PassError::at(pending.module, pending.span, message)
-                    .note(format!(
-                        "`{name}` contains `{record}`, and a record has no order"
-                    ))
-                    .help(self.write_compare(data)),
-            );
+            let message = self.uncompared(data, |uncompared| {
+                methods::compare_not_derivable(uncompared, &record)
+            });
+            return Some(message.at(pending.module, pending.span));
         }
-        let message = format!("`{record}` has no {} `compare`", member_noun(pending));
-        let error = PassError::at(pending.module, pending.span, message);
-        let error = self.explain_use(error, pending);
-        let error = error.note("a record has no order");
+        let error = methods::lacks(
+            &record,
+            member_kind(pending),
+            self.symbols.text(pending.name),
+        );
+        let error = self.explain_use(error.at(pending.module, pending.span), pending);
         let sorts = |Requirement { definition, .. }: Requirement| {
             self.symbols.spelling(definition) == "List.sort"
         };
-        Some(error.help(match (self.key(fields), pending.required_by) {
-            (Some(key), Some(requirement)) if sorts(requirement) => {
-                format!("sort by a key: `sort_on(|r| {key})`")
-            }
-            (Some(key), None) => format!("compare a key of each record, such as `{key}`"),
-            _ => "wrap the record in a type with a `compare` clause".to_owned(),
-        }))
+        let key = self.key(fields);
+        let order = match (&key, pending.required_by) {
+            (Some(key), Some(requirement)) if sorts(requirement) => RecordOrder::SortByKey(key),
+            (Some(key), None) => RecordOrder::CompareKeys(key),
+            _ => RecordOrder::Wrapper,
+        };
+        Some(methods::record_has_no_order(error, order))
     }
 
     /// The type whose derived member uses `pending`.
@@ -690,25 +827,29 @@ impl Checker<'_> {
         fields.iter().find_map(|field| match field.view() {
             View::Record(fields, None) => Some(ConstructorRecord {
                 constructor,
-                first: self.named(fields).first().copied(),
+                fields: self.named(fields),
             }),
             _ => None,
         })
     }
 
-    pub(in crate::check) fn write_compare(&self, data: &n::Data) -> String {
-        let name = self.symbols.spelling(data.name);
-        let example = self.wrapped_record(data).and_then(|record| {
-            let field = self.symbols.spelling(record.first?);
-            let constructor = self.symbols.spelling(record.constructor);
-            Some(format!(
-                ": `compare({constructor}(a), {constructor}(b)) -> a.{field}.compare(b.{field})`"
-            ))
-        });
-        format!(
-            "write a `compare` clause in the block of `{name}`{}",
-            example.unwrap_or_default()
-        )
+    /// Words an error about `data`, which needs a `compare` of its own.
+    fn uncompared<T>(&self, data: &n::Data, written: impl FnOnce(Uncompared<'_>) -> T) -> T {
+        let record = self
+            .wrapped_record(data)
+            .filter(|record| !record.fields.is_empty());
+        let fields = record.as_ref().map_or(&[][..], |record| &record.fields);
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|field| self.symbols.spelling(*field))
+            .collect();
+        written(Uncompared {
+            owner: self.symbols.spelling(data.name),
+            record: record.map(|record| ComparedRecord {
+                constructor: self.symbols.spelling(record.constructor),
+                fields: &fields,
+            }),
+        })
     }
 
     /// A type only consumed by comparison or display can default to `[]`: no
@@ -728,38 +869,30 @@ impl Checker<'_> {
 
     pub(in crate::check) fn undecided(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
-        let message = format!("the compiler cannot infer which `{member}` this calls");
         let mut origin = pending;
         while let Some(index) = origin.parent_requirement {
             origin = &self.work.pending_methods[index];
         }
-        let note = if std::ptr::eq(origin, pending) {
-            "nothing decides the type of the value it is called on".to_owned()
+        let error = if std::ptr::eq(origin, pending) {
+            methods::undecided(member, Unknown::Receiver)
         } else {
-            let receiver = show(self.env.infer.resolve(origin.receiver), &self.names);
-            let owner = self.symbols.text(origin.name);
-            format!(
-                "`{owner}` on {} needs the `{member}` of an unknown type, `_`",
-                with_article(&receiver)
-            )
+            let part = Unknown::Part {
+                receiver: &show(self.env.infer.resolve(origin.receiver), &self.names),
+                member: self.symbols.text(origin.name),
+            };
+            methods::undecided(member, part)
         };
-        PassError::at(pending.module, pending.span, message)
-            .note(note)
-            .help("give the value a type in a signature")
+        error.at(pending.module, pending.span)
     }
 
-    /// A member name for the numeral at `pending`, such as `two` for `2`.
-    fn numeral_word(&self, pending: &PendingMethod) -> &'static str {
-        const WORDS: [&str; 11] = [
-            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-        ];
-        self.work
+    /// The value of the numeral at `pending`, if it is small.
+    fn numeral_value(&self, pending: &PendingMethod) -> Option<usize> {
+        let numeral = self
+            .work
             .pending_numerals
             .iter()
-            .find(|numeral| numeral.module == pending.module && numeral.span == pending.span)
-            .and_then(|numeral| usize::try_from(&numeral.magnitude).ok())
-            .and_then(|magnitude| WORDS.get(magnitude).copied())
-            .unwrap_or("value")
+            .find(|numeral| numeral.module == pending.module && numeral.span == pending.span)?;
+        usize::try_from(&numeral.magnitude).ok()
     }
 
     pub(in crate::check) fn unbounded(&self, pending: &PendingMethod) -> PassError {
@@ -777,68 +910,25 @@ impl Checker<'_> {
         {
             return self.type_member_called(pending, variable, TypeMemberKind::Value);
         }
-        let message = variable.map_or_else(
-            || {
-                format!(
-                    "this type variable has no {} `{member}`",
-                    member_noun(pending)
-                )
-            },
-            |variable| {
-                format!(
-                    "type variable `{variable}` has no {} `{member}`",
-                    member_noun(pending)
-                )
-            },
-        );
-        if let Some(error) = variable.and_then(|variable| {
-            let error = PassError::at(pending.module, pending.span, &message);
-            self.meant_as_type(error, variable)
-        }) {
+        let error = methods::variable_lacks(variable, member_kind(pending), member)
+            .at(pending.module, pending.span);
+        if let Some(error) =
+            variable.and_then(|variable| self.meant_as_type(error.clone(), variable))
+        {
             return error;
         }
-        // A numeral implicitly requires a member, so the diagnostic names both
-        // the numeral and its complete bound.
+        // The caller chooses the type of a numeral here, whatever the
+        // signature's `where` says.
         if let (Some(operation), None) = (pending.numeral, pending.required_by) {
-            let named = variable.unwrap_or("a");
-            let what = match operation {
-                NumeralOperation::Natural => "a numeral",
-                NumeralOperation::Decimal => "a decimal",
-                NumeralOperation::Negation => {
-                    let message = variable.map_or_else(
-                        || "this type variable cannot be a negative numeral".to_owned(),
-                        |variable| {
-                            format!("type variable `{variable}` cannot be a negative numeral")
-                        },
-                    );
-                    let bound = format!("{named}.neg : {named} -> {named}");
-                    return PassError::at(pending.module, pending.span, message)
-                        .label(format!("negating this numeral needs `{named}.{member}`"))
-                        .help(add_bound(&bound));
+            let error = match operation {
+                NumeralOperation::Natural => {
+                    numerals::integer_on_variable(variable, self.numeral_value(pending))
                 }
+                NumeralOperation::Decimal => numerals::decimal_on_variable(variable),
+                NumeralOperation::Negation => numerals::negative_on_variable(variable),
             };
-            let message = variable.map_or_else(
-                || format!("this type variable cannot be {what}"),
-                |variable| format!("type variable `{variable}` cannot be {what}"),
-            );
-            // A numeral is only ever a built-in number, whatever the
-            // signature's `where` says, so the honest way to a value of the
-            // variable's type is one the caller supplies.
-            let (note, example) = if operation == NumeralOperation::Decimal {
-                ("a decimal can only be `F32` or `F64`", "half")
-            } else {
-                (
-                    "a numeral can only be `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`",
-                    self.numeral_word(pending),
-                )
-            };
-            return PassError::at(pending.module, pending.span, message)
-                .note(note)
-                .help(format!(
-                    "take the value as a parameter, or require a member such as `{named}.{example} : {named}`"
-                ));
+            return error.at(pending.module, pending.span);
         }
-        let error = PassError::at(pending.module, pending.span, message);
         // A signature bounds methods, never fields, so a bare read of a
         // bounded variable is a missing `()` or a record the signature
         // should write.
@@ -850,34 +940,29 @@ impl Checker<'_> {
                     && matches!(bound.ty.view(), View::Function([_], _))
             });
             return if bounded {
-                error.complete("call the method", "()")
+                methods::call_getter(error)
             } else {
-                let field = self.symbols.text(pending.name);
-                error.note("a signature cannot bound a field").help(format!(
-                    "write a record with the field: `{{{field}: _, *}}`"
-                ))
+                methods::write_record(error, variable, member)
             };
         }
-        let written = variable.and_then(|variable| self.written_bound(pending, variable));
-        let help = written.map_or_else(
-            || format!("add a bound for `{member}` to the signature's `where`"),
-            |bound| add_bound(&bound),
-        );
         let error = self.explain_use(error, pending);
         let through = pending.required_by.and_then(|required| required.through);
-        error.help(match (through, variable) {
-            (Some(alias), Some(variable)) => {
-                add_bound(&format!("{}({variable})", self.symbols.spelling(alias)))
+        if let Some(variable) = variable {
+            if let Some(alias) = through {
+                let alias = self.symbols.spelling(alias);
+                return methods::needs_bound(error, MissingBound::Alias { alias, variable });
             }
             // A derived `hash_into` feeds the hasher itself, in code nobody wrote.
-            (None, Some(variable))
-                if self.prelude.write_u64 == Some(pending.name)
-                    && self.deriving(pending).is_some() =>
-            {
-                add_bound(&format!("Hasher({variable})"))
+            if self.prelude.write_u64 == Some(pending.name) && self.deriving(pending).is_some() {
+                let alias = "Hasher";
+                return methods::needs_bound(error, MissingBound::Alias { alias, variable });
             }
-            _ => help,
-        })
+        }
+        let written = variable.and_then(|variable| self.written_bound(pending, variable));
+        let bound = written
+            .as_deref()
+            .map_or(MissingBound::Member(member), MissingBound::Written);
+        methods::needs_bound(error, bound)
     }
 
     pub(in crate::check) fn written_bound(
@@ -1095,7 +1180,6 @@ impl Checker<'_> {
         // Prelude symbols decide which operations exist independently of their
         // diagnostic names.
         let is = |member: Option<Symbol>| member == Some(pending.name);
-        let spelled = self.symbols.text(pending.name);
         let hashing = is(self.prelude.hash_into)
             && matches!(receiver.view(), View::Tuple(_) | View::Record(..))
             && pending.arguments.len() == 1;
@@ -1114,15 +1198,7 @@ impl Checker<'_> {
             if pass != Pass::Final && matches!(tail.view(), View::Var(_)) {
                 return Ok(None);
             }
-            return Err(PassError::at(
-                pending.module,
-                pending.span,
-                format!(
-                    "`{}` has no method `{spelled}`",
-                    show(receiver, &self.names)
-                ),
-            )
-            .note("the caller chooses the fields that `*` stands for"));
+            return Err(self.lacks_component(pending, receiver, Rest::Fields));
         }
         // Close row tails only after inference has finished filling them.
         if let View::Variants(_, Some(tail)) = receiver.view() {
@@ -1130,15 +1206,7 @@ impl Checker<'_> {
                 View::Var(_) if pass != Pass::Final => return Ok(None),
                 View::Var(_) => {}
                 _ => {
-                    return Err(PassError::at(
-                        pending.module,
-                        pending.span,
-                        format!(
-                            "`{}` has no method `{spelled}`",
-                            show(receiver, &self.names)
-                        ),
-                    )
-                    .note("the caller chooses the tags that `*` stands for"));
+                    return Err(self.lacks_component(pending, receiver, Rest::Tags));
                 }
             }
         }
@@ -1181,6 +1249,15 @@ impl Checker<'_> {
             self.work.checked.methods.insert(site, pending.name);
         }
         Ok(Some(true))
+    }
+
+    /// A structural member needs one from every part of `receiver`, and the
+    /// parts that `rest` stands for are not known.
+    fn lacks_component(&self, pending: &PendingMethod, receiver: Ty, rest: Rest) -> PassError {
+        let shown = show(receiver, &self.names);
+        let name = self.symbols.text(pending.name);
+        let error = methods::lacks(&shown, MemberKind::Method, name);
+        types::caller_chooses(error.at(pending.module, pending.span), rest)
     }
 
     /// The methods `pending` may call, of which a bare read has none.
@@ -1350,17 +1427,12 @@ impl Checker<'_> {
         let error = self.sealed_fields(data, at, FieldUse::Read(pending.name));
         let error = self.explain_use(error, pending);
         if written == at && self.has_getter(pending, pending.receiver) {
-            return Some(error.complete("call the method", "()"));
+            return Some(methods::call_getter(error));
         }
         let error = if written == at {
             error
         } else {
-            let field = self.symbols.text(pending.name);
-            error.also(
-                written.module,
-                written.span,
-                format!("this reads `{field}`"),
-            )
+            records::read_here(error, written, self.symbols.text(pending.name))
         };
         Some(self.unseal(error, data))
     }
@@ -1408,25 +1480,30 @@ impl Checker<'_> {
         };
         if places.same_operands {
             let name = self.symbols.text(pending.name);
-            return PassError::at(
-                module,
-                pending.span,
-                "both operands of this operator must have the same type",
-            )
-            .note(format!("`{name}` takes two different types"))
-            .help(format!("call `{name}` as a method"));
+            let error = operators::operands_differ(name).at(module, pending.span);
+            // `compare` returns an `Order`, and the operator a `Bool`.
+            if name == "compare" {
+                return error;
+            }
+            let call = operators::called_as_method(name, places.receiver, argument);
+            return error.rewritten(call);
         }
         let actual = pending.arguments[at - 1];
         let error = self.mismatch(module, argument, &actual, &parameter, &reason);
-        let Some(member) = places.member else {
+        let Some(_) = places.member else {
             let receiver = TypedSpan {
                 span: places.receiver,
                 ty: pending.receiver,
             };
-            return self.explain(error, module, Cause::Equal(receiver), Some(parameter));
+            return self.explain(
+                error,
+                module,
+                Cause::Equal(Alike::Operands, receiver),
+                Some(parameter),
+            );
         };
         let passed = PassedArguments {
-            callee: Callee::method(member, target),
+            callee: Callee::method(pending.name, target),
             spans: &places.arguments,
             types: &pending.arguments,
             parameters,
@@ -1478,36 +1555,23 @@ impl Checker<'_> {
         owner: &str,
         kind: TypeMemberKind,
     ) -> PassError {
-        let member = self.symbols.text(pending.name);
-        let (noun, help, use_) = match kind {
-            TypeMemberKind::Value => (
-                "value",
-                format!("write it without a receiver: `{owner}.{member}`"),
-                format!("this reads `{member}` from {}", with_article(owner)),
-            ),
-            TypeMemberKind::Function => (
-                "function",
-                format!("call it on the type: `{owner}.{member}(…)`"),
-                format!("this calls `{member}` on {}", with_article(owner)),
-            ),
-        };
-        let message = format!("`{owner}.{member}` is a {noun}, not a method");
+        let name = self.symbols.text(pending.name);
+        let member = methods::TypeMember { owner, name, kind };
         let at = ModuleSite {
             module: pending.module,
             span: pending.span,
         };
-        let error = PassError::at(at.module, at.span, message);
+        let error = methods::no_method(member).at(at.module, at.span);
         let Some(Requirement { definition, .. }) = pending.required_by else {
             return if names_member(pending) {
-                error.help(help)
+                methods::name_through_type(error, member)
             } else {
-                error.note(format!("this operator calls `{member}`"))
+                methods::because_of_operator(error, name)
             };
         };
-        let definition = self.symbols.spelling(definition);
-        let error = error.note(format!("`{definition}` needs `{member}` to be a method"));
+        let error = methods::needs_method(error, self.symbols.spelling(definition), name);
         match pending.origin {
-            Some(origin) if origin != at => error.also(origin.module, origin.span, use_),
+            Some(origin) if origin != at => methods::used_as_method(error, origin, member),
             _ => error,
         }
     }
@@ -1520,23 +1584,23 @@ impl Checker<'_> {
         parameter: Ty,
         reason: &Mismatch,
     ) -> PassError {
-        let (which, actual) = if at == 0 {
-            ("the receiver".to_owned(), pending.receiver)
+        let (given, actual) = if at == 0 {
+            (Given::Receiver, pending.receiver)
         } else {
-            (format!("argument {at}"), pending.arguments[at - 1])
+            (Given::Argument(at), pending.arguments[at - 1])
         };
         let error = self.mismatch(pending.module, pending.span, &actual, &parameter, reason);
         if let Mismatch::NotAmong { row, .. } = reason
             && names_member(pending)
         {
             return if matches!(row.view(), View::Record(_, Some(_))) {
-                error.note("the caller chooses the fields that `*` stands for")
+                types::caller_chooses(error, Rest::Fields)
             } else {
                 error
             };
         }
         let name = self.symbols.text(pending.name);
-        let error = error.note(format!("this is {which} of `{name}`"));
+        let error = methods::because_of_given(error, given, name);
         self.explain_use(error, pending)
     }
 
@@ -1561,14 +1625,9 @@ impl Checker<'_> {
         }
         let TypePair { expected, found } =
             show_pair(result, self.env.infer.resolve(returned), &self.names);
-        PassError::at(
-            at.module,
-            at.span,
-            format!(
-                "`{}` returns `{found}`, but this call needs `{expected}`",
-                self.symbols.text(pending.name)
-            ),
-        )
+        let error = methods::returns_other_type(self.symbols.text(pending.name), &found, &expected)
+            .at(at.module, at.span);
+        self.convert(error, returned, result)
     }
 
     pub(in crate::check) fn miscounted_method(
@@ -1580,48 +1639,55 @@ impl Checker<'_> {
     ) -> PassError {
         let module = pending.module;
         let name = self.symbols.text(pending.name);
-        let message = format!(
-            "`{name}` takes {}, but {} given",
-            counted(parameter_count, "argument"),
-            given(pending.arguments.len())
-        );
+        let given = pending.arguments.len();
+        let error = calls::miscounted(Called::Named(name), parameter_count, given);
+        let missing_after = |error, list, arguments: &[Span]| {
+            let given: Vec<String> = arguments
+                .iter()
+                .map(|&argument| self.quoted(module, argument))
+                .collect();
+            let missing = MissingArguments {
+                called: Called::Named(name),
+                list,
+                callee: Some(name),
+                given: &given,
+                types: missing,
+            };
+            calls::missing_arguments(error, missing)
+        };
         let written = pending
             .places
             .as_ref()
             .and_then(|places| Some((places, places.member?)));
         let Some((places, member)) = written else {
-            let error = PassError::at(module, pending.span, message);
-            if missing.is_empty() {
-                return error.help(if extra.len() == 1 {
-                    "remove the extra argument"
-                } else {
-                    "remove the extra arguments"
-                });
-            }
-            let supplied = SuppliedArguments {
-                name: Some(name),
-                argument_count: pending.arguments.len(),
+            let error = error.at(module, pending.span);
+            return if missing.is_empty() {
+                calls::remove_extra_arguments(error, extra.len())
+            } else {
+                missing_after(error, None, &[])
             };
-            return missing_arguments(error, module, None, supplied, missing);
         };
-        let error = PassError::at(module, member, message);
+        let error = error.at(module, member);
         if missing.is_empty() {
             let extra: Vec<_> = places.arguments[parameter_count..]
                 .iter()
-                .copied()
-                .zip(extra.iter().cloned())
+                .zip(extra)
+                .map(|(&span, ty)| ExtraArgument {
+                    at: ModuleSite { module, span },
+                    ty: ty.clone(),
+                })
                 .collect();
-            return extra_arguments(error, module, &extra);
+            return calls::extra_arguments(error, &extra);
         }
-        let parenthesized = crate::ast::Span {
+        let parenthesized = Span {
             start: member.end,
             end: pending.span.end,
         };
-        let supplied = SuppliedArguments {
-            name: Some(name),
-            argument_count: pending.arguments.len(),
+        let list = ModuleSite {
+            module,
+            span: parenthesized,
         };
-        missing_arguments(error, module, Some(parenthesized), supplied, missing)
+        missing_after(error, Some(list), &places.arguments)
     }
 
     pub(in crate::check) fn apply_method(
@@ -1666,15 +1732,11 @@ impl Checker<'_> {
     }
 }
 
-fn add_bound(bound: &str) -> String {
-    format!("add a bound to the signature's `where`: `{bound}`")
-}
-
-fn member_noun(pending: &PendingMethod) -> &'static str {
+fn member_kind(pending: &PendingMethod) -> MemberKind {
     match pending.reach {
-        Reach::Bare => "field",
-        Reach::Type if names_member(pending) => "member",
-        Reach::Called | Reach::Type => "method",
+        Reach::Bare => MemberKind::Field,
+        Reach::Type if names_member(pending) => MemberKind::Member,
+        Reach::Called | Reach::Type => MemberKind::Method,
     }
 }
 

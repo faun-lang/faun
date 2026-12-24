@@ -4,8 +4,10 @@ use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
+use faun_diagnostics::{Diagnostic, commands};
 use faun_driver::Report;
-use faun_frontend::{Diagnostic, Failure, WithWarnings};
+use faun_frontend::highlight::highlight;
+use faun_frontend::{Failure, WithWarnings};
 
 use crate::args::{Color, OnWarnings, Reports};
 use crate::output::{print_line, report_line};
@@ -16,7 +18,7 @@ pub(crate) fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
         None => diagnostic,
     };
     if colors_stderr(color) {
-        report_line(diagnostic.colored());
+        report_line(diagnostic.colored(highlight));
     } else {
         report_line(diagnostic);
     }
@@ -87,8 +89,7 @@ pub(crate) fn report_warnings<T>(
         report_line("");
     }
     if denied {
-        return Err(Diagnostic::new("the package has warnings")
-            .note("`--deny-warnings` makes a warning a failure"));
+        return Err(commands::denied_warnings());
     }
     Ok(output)
 }

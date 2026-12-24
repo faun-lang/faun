@@ -5,9 +5,9 @@ error: `Str` has no method `add`
   |            ^^^^^^^^^^
   |
   = note: this operator calls `add`
-  = help: join them with `concat`: `"${n}".concat("${1}")`
+  = help: write one string: `"${n}1"`
 
-error: mismatched types
+error: `other` returns the wrong type
   --> a_use_of_a_broken_unsigned_definition_is_not_checked.fn:11:13
    |
 10 | other : Nat -> Str

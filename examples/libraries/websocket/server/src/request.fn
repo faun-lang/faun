@@ -21,10 +21,10 @@ expect read_request("GET /a HTTP/1.1\r\nHost: x\r\n".to_utf8(), 99) == Error(Inc
 expect read_request("GET /a HTTP/1.1\r\nHost: x\r\n".to_utf8(), 9) == Error(TooLong)
 expect ["POST / HTTP/1.1\r\n\r\n", "GET / HTTP/1.0\r\n\r\n", "\r\n\r\n", "GET / HTTP/1.1\r\nHost\r\n\r\n", "GET / HTTP/1.1\r\n x: y\r\n\r\n"].all(|text| read_request(text.to_utf8(), 99) == Error(Malformed))
 
-head_size : (List(U8), Nat) -> Result(Nat, [NotFound])
+head_size : (List(U8), Nat) -> Result(Nat, [Missing])
 head_size(['\r', '\n', '\r', '\n', *_], at) -> Ok(at)
 head_size([_, *rest], at) -> head_size(rest, at + 1)
-head_size([], _) -> Error(NotFound)
+head_size([], _) -> Error(Missing)
 
 # A name with a space in it could be read as another header by a proxy.
 read_header : Str -> Result((Str, Str), [Malformed])

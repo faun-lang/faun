@@ -10,6 +10,7 @@ name = "parse"
 harness = false
 
 [dependencies]
+faun-diagnostics.workspace = true
 num-bigint = { workspace = true, features = ["serde"] }
 serde.workspace = true
 

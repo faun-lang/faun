@@ -3,3 +3,5 @@ error: `_` is a pattern, not a value
   |
 1 | double(n) -> n * _
   |                  ^
+  |
+  = help: name the value where it is bound, and write that name here

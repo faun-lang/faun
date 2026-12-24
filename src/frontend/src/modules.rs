@@ -1,7 +1,7 @@
 //! [`load_program`] loads modules from the importing package's root.
 //!
 //! Modules remain separate so their source spans stay local.
-//! The compiler exposes the target's host at the virtual path `std.host`.
+//! The compiler exposes the target's host at the virtual path `faun.host`.
 //! Only a package's root module may declare its dependencies.
 
 #![allow(
@@ -10,7 +10,6 @@
     reason = "functions here predate the 40-line limit and are still to split"
 )]
 
-mod errors;
 mod graph;
 mod similar;
 
@@ -24,23 +23,14 @@ use super::ast::{
     HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
-use super::packages::{self, DependencySpec, PackageError, PackageUrl, Packages};
+use super::packages::{self, DependencySpec, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
-use errors::{LoadError, ModuleFileError, NotExportedCause, OtherName};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ModuleId(u32);
-
-impl ModuleId {
-    #[cfg(test)]
-    pub(crate) const FIRST: Self = Self(0);
-
-    #[must_use]
-    pub(crate) fn index(self) -> usize {
-        usize::try_from(self.0).expect("u32 fits usize")
-    }
-}
+pub use faun_diagnostics::ModuleId;
+use faun_diagnostics::modules::{
+    LoadError, ModuleFileError, Namespace, NotExportedCause, OtherName, cannot_read, not_a_file,
+};
+use faun_diagnostics::packages::PackageError;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeBinding {
@@ -133,23 +123,6 @@ pub(crate) struct Clash {
     pub name: Symbol,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Namespace {
-    Type,
-    Value,
-    Module,
-}
-
-impl Namespace {
-    const fn noun(self) -> &'static str {
-        match self {
-            Self::Type => "type",
-            Self::Value => "value",
-            Self::Module => "module",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LoadedModule {
     pub id: ModuleId,
@@ -163,10 +136,10 @@ pub struct LoadedModule {
 }
 
 /// A module that another can certainly import from: one it already does,
-/// `std`, or `std.host`.
+/// `faun`, or `faun.host`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImportSource {
-    /// As an import writes it: `std.combinatorics`.
+    /// As an import writes it: `faun.combinatorics`.
     pub path: String,
     pub module: ModuleId,
 }
@@ -186,7 +159,7 @@ pub struct LoadedProgram {
     /// This includes the entry and its path imports within the package.
     pub package: Vec<ModuleId>,
     pub prelude: ModuleId,
-    /// The target's host is mounted at `std.host`.
+    /// The target's host is mounted at `faun.host`.
     pub host: ModuleId,
     /// Compilation trusts the host's package alone to declare what the target
     /// provides.
@@ -242,7 +215,7 @@ impl Modules<'_> {
     }
 }
 
-/// Each module sees the prelude, and `host` is mounted at `std.host`.
+/// Each module sees the prelude, and `host` is mounted at `faun.host`.
 ///
 /// # Errors
 /// Reports file, syntax, or import and declaration errors.
@@ -381,7 +354,7 @@ pub(crate) struct LoadedSources<'a> {
 }
 
 impl Loader {
-    /// Load the standard package from its root, `std.fn`. What every
+    /// Load the standard package from its root, `faun.fn`. What every
     /// module sees without an import is what its `prelude.fn` exports.
     pub(crate) fn standard(root_path: &Path, packages: &Packages) -> Result<Self, Diagnostic> {
         let mut loader = Self {
@@ -517,6 +490,7 @@ impl Loader {
             }
             (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
+                let mut named = HashMap::default();
                 for dependency in header_fields(header, &syntax.tree, text)? {
                     let name = dependency.name.text(text.text()).to_owned();
                     let written = decoded(&syntax.tree[dependency.path], text);
@@ -543,9 +517,11 @@ impl Loader {
                                 })
                             })?
                     };
-                    if root.dependencies.insert(name.clone(), module).is_some() {
-                        return Err(reject(LoadError::RepeatedDependency { name }));
+                    if let Some(&first) = named.get(&name) {
+                        return Err(reject(LoadError::RepeatedDependency { name, first }));
                     }
+                    named.insert(name.clone(), dependency.name.0);
+                    root.dependencies.insert(name, module);
                 }
                 Ok(root)
             }
@@ -569,10 +545,10 @@ impl Loader {
     /// Whether `path` names a module of another package. Those of a package
     /// not loaded yet, past its root, are not known.
     fn can_import_package(&self, root: &Root, path: &[String]) -> bool {
-        if path[0] == "std"
+        if path[0] == "faun"
             && let Some(standard) = &self.standard
         {
-            return path == ["std", "host"] && self.host.is_some()
+            return path == ["faun", "host"] && self.host.is_some()
                 || self.exported_module(standard.module, path).is_ok();
         }
         path.len() == 1 && root.dependencies.contains_key(&path[0])
@@ -594,7 +570,7 @@ impl Loader {
             return LoadError::PrivateModule { package, module };
         }
         let exported = &self.pending[outer.index()].public.modules;
-        let host = (package == "std").then_some("host");
+        let host = (package == "faun").then_some("host");
         let names = exported.keys().map(|&name| self.symbols.text(name));
         let similar = closest(&module, names.chain(host)).map(str::to_owned);
         LoadError::MissingModule {
@@ -604,12 +580,12 @@ impl Loader {
         }
     }
 
-    /// Standard paths use `std/` regardless of installation location.
+    /// Standard paths use `faun/` regardless of installation location.
     fn shown(&self, path: &Path) -> PathBuf {
         if let Some(root) = &self.standard_root
             && let Ok(relative) = path.strip_prefix(root)
         {
-            return Path::new("std").join(relative);
+            return Path::new("faun").join(relative);
         }
         path.to_path_buf()
     }
@@ -622,12 +598,12 @@ impl Loader {
                 .with_extension("")
                 .to_string_lossy()
                 .replace(['/', '\\', '-'], "_");
-            if name == "std" {
+            if name == "faun" {
                 "root".clone_into(&mut name);
             }
-            return format!("Mstd_{name}");
+            return format!("Mfaun_{name}");
         }
-        format!("M{}", id.0)
+        format!("M{}", id.index())
     }
 }
 
@@ -656,17 +632,17 @@ pub(crate) fn header_fields<'a>(
     file: &Source,
 ) -> Result<Vec<&'a Dependency>, Diagnostic> {
     let text = file.text();
-    let mut seen = Vec::new();
+    let mut seen = HashMap::default();
     let mut dependencies = Vec::new();
     for field in &tree[header.fields] {
         let name = field.name.text(text);
         let reject = |error: LoadError| error.at(file, field.span);
-        if seen.contains(&name) {
+        if let Some(first) = seen.insert(name, field.name.0) {
             return Err(reject(LoadError::RepeatedHeaderField {
                 field: name.to_owned(),
+                first,
             }));
         }
-        seen.push(name);
         match (name, &field.value) {
             ("faun", HeaderValue::Text(written)) => {
                 let written = decoded(&tree[*written], file);
@@ -698,14 +674,20 @@ pub(crate) fn header_fields<'a>(
                 }
             }
             ("uses", HeaderValue::Packages(packages)) => {
+                for dependency in &tree[*packages] {
+                    if dependency.name.text(text) == "faun" {
+                        return Err(LoadError::DependencyNamedAsLibrary.at(file, dependency.name.0));
+                    }
+                }
                 dependencies.extend(&tree[*packages]);
             }
             ("faun", HeaderValue::Packages(_)) => {
                 return Err(reject(LoadError::VersionAsPackages));
             }
-            ("uses", HeaderValue::Text(_)) => {
+            ("uses", HeaderValue::Text(written)) => {
                 return Err(reject(LoadError::PackagesAsText {
                     field: name.to_owned(),
+                    written: decoded(&tree[*written], file),
                 }));
             }
             _ => {
@@ -757,17 +739,9 @@ fn read_source(path: &Path, built_in: Option<&str>) -> Result<String, Diagnostic
     }
     // Reading a device or a pipe may block indefinitely.
     if !path.is_file() {
-        return Err(unreadable(path, &"not a file"));
+        return Err(not_a_file(path));
     }
-    fs::read_to_string(path).map_err(|error| unreadable(path, &error))
-}
-
-fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> Diagnostic {
-    LoadError::Unreadable {
-        path: path.to_path_buf(),
-        reason: reason.to_string(),
-    }
-    .unplaced()
+    fs::read_to_string(path).map_err(|error| cannot_read(path, error))
 }
 
 fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError> {
@@ -775,6 +749,25 @@ fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError
         .iter()
         .fold(root.to_path_buf(), |path, part| path.join(part));
     module_base(root, &joined)
+}
+
+/// Whether a file of `package` beside its root is the module `name`, and
+/// `importer` is another module of the package.
+pub(crate) fn is_module_of(
+    package: &[ModuleId],
+    modules: &[LoadedModule],
+    importer: ModuleId,
+    name: &str,
+) -> bool {
+    // A package's root is the first of its modules to load.
+    let Some(root) = package.first() else {
+        return false;
+    };
+    let directory = modules[root.index()].path.parent();
+    package.contains(&importer)
+        && directory
+            .and_then(|directory| module_path(directory, &[name.to_owned()]).ok())
+            .is_some_and(|path| path != modules[importer.index()].path)
 }
 
 /// The scheme of `written` where it is a URL, as `https` of
@@ -903,13 +896,18 @@ fn reject_repeated(
         let spelling = name.text(file.text());
         if let Some(first) = seen.insert(spelling, name) {
             let name_text = spelling.to_owned();
+            let first = first.0;
             let error = match written {
-                Written::Signature(_) => LoadError::RepeatedSignature { name: name_text },
-                Written::Value(_) => LoadError::RepeatedValue { name: name_text },
+                Written::Signature(_) => LoadError::RepeatedSignature {
+                    name: name_text,
+                    first,
+                },
+                Written::Value(_) => LoadError::RepeatedValue {
+                    name: name_text,
+                    first,
+                },
             };
-            return Err(error
-                .at(file, name.0)
-                .secondary(file, first.0, "first written here"));
+            return Err(error.at(file, name.0));
         }
     }
     Ok(())
@@ -962,9 +960,9 @@ fn declare_data(
                     return Err(LoadError::RepeatedConstructor {
                         owner: data.name.text(source).to_owned(),
                         constructor: word.to_owned(),
+                        first: first.name.0,
                     }
-                    .at(file, constructor.name.0)
-                    .secondary(file, first.name.0, "first declared here"));
+                    .at(file, constructor.name.0));
                 }
                 claim(&mut own.constructors, spelling, canonical);
             }
@@ -1050,9 +1048,9 @@ fn repeated_type(module: &Module, name: Name, file: &Source) -> Diagnostic {
     let first = declared_type(module, text, file.text()).unwrap_or(name);
     LoadError::RepeatedType {
         name: text.to_owned(),
+        first: first.0,
     }
     .at(file, name.0)
-    .secondary(file, first.0, "first declared here")
 }
 
 fn declared_type(module: &Module, name: &str, source: &str) -> Option<Name> {
@@ -1194,21 +1192,23 @@ pub(crate) fn name_clash(
             path,
             ..
         }) => {
-            let last = syntax.tree[*path].last()?;
-            (last.text(source) == name).then_some(last.0)
+            let path = &syntax.tree[*path];
+            let last = path.last()?;
+            (last.text(source) == name).then(|| (last.0, dotted(path, source)))
         }
         _ => None,
     });
-    if let Some(module) = imported_module {
+    if let Some((module, path)) = imported_module {
         let name = name.to_owned();
         let Some(declared) = declared else {
-            return LoadError::ModuleInPrelude { name }.at(file, module);
+            return LoadError::ModuleInPrelude { name, path }.at(file, module);
         };
-        let binding = format!("this import binds `{name}`");
-        let other = OtherName::Declaration;
-        return LoadError::NameOfModule { name, other }
-            .at(file, declared)
-            .secondary(file, module, binding);
+        return LoadError::NameOfModule {
+            name,
+            other: OtherName::Declaration,
+            import: module,
+        }
+        .at(file, declared);
     }
     let imported = syntax.items.iter().find_map(|item| match item {
         Item::Import(ImportDecl {
@@ -1245,10 +1245,10 @@ pub(crate) fn name_clash(
     LoadError::ImportedAndDeclared {
         namespace,
         name,
+        import: imported,
         renamed,
     }
     .at(file, declared)
-    .secondary(file, imported, "imported here")
 }
 
 fn import_cycle(modules: &[PathBuf]) -> Diagnostic {
@@ -1313,15 +1313,17 @@ fn module_name_clash(
                 } else {
                     OtherName::ImportedName
                 },
+                import: module.span,
             };
-            return Some(error.at(file, other.span).secondary(
-                file,
-                module.span,
-                format!("this import binds `{text}`"),
-            ));
+            return Some(error.at(file, other.span));
         }
     }
     None
+}
+
+fn dotted(path: &[Name], source: &str) -> String {
+    let parts: Vec<_> = path.iter().map(|part| part.text(source)).collect();
+    parts.join(".")
 }
 
 fn expose_import(
@@ -1338,13 +1340,7 @@ fn expose_import(
     let source = file.text();
     let import = item.declaration();
     let tree = &item.syntax.tree;
-    let module_path = || {
-        tree[import.path]
-            .iter()
-            .map(|part| part.text(source))
-            .collect::<Vec<_>>()
-            .join(".")
-    };
+    let module_path = || dotted(&tree[import.path], source);
     let exposures = match import.imported {
         Imported::Names(exposures) => exposures,
         Imported::Module => {
@@ -1353,6 +1349,7 @@ fn expose_import(
             if scope.values.contains_key(&name) {
                 return Err(LoadError::ModuleInPrelude {
                     name: last.text(source).to_owned(),
+                    path: module_path(),
                 }
                 .at(file, last.0));
             }
@@ -1368,9 +1365,12 @@ fn expose_import(
             let local = exposure.local;
             let name = local.text(source).to_owned();
             match item.earlier(local, source) {
-                Some(earlier) => LoadError::ImportedTwice { namespace, name }
-                    .at(file, local.0)
-                    .secondary(file, earlier.0, "first imported here"),
+                Some(earlier) => LoadError::ImportedTwice {
+                    namespace,
+                    name,
+                    first: earlier.0,
+                }
+                .at(file, local.0),
                 None => LoadError::ImportedInPrelude { namespace, name }.at(file, local.0),
             }
         };
@@ -1535,7 +1535,7 @@ mod tests {
         /// package so it does not claim the fixture's namespaces.
         fn empty_prelude(&self) -> PathBuf {
             self.write("prelude/prelude.fn", "export {}\n");
-            self.write("prelude/std.fn", "package {}\nexport {}\n")
+            self.write("prelude/faun.fn", "package {}\nexport {}\n")
         }
 
         /// A host exporting `Host`, beside the fixture's own package.
@@ -1677,7 +1677,7 @@ mod tests {
         let host = fixture.write("target/host.fn", "export {Host}\nHost : {argc: Nat}\n");
         let entry = fixture.write(
             "main.fn",
-            "import std.host {Host}\nid : Host -> Host\nid(h) -> h\n",
+            "import faun.host {Host}\nid : Host -> Host\nid(h) -> h\n",
         );
         let loaded = load_program(&entry, crate::standard_path(), &host).unwrap();
         let canonical = host.canonicalize().unwrap();
@@ -1685,10 +1685,10 @@ mod tests {
 
         let circular = fixture.write(
             "target/circular.fn",
-            "import std.host {Host}\nexport {Host}\n",
+            "import faun.host {Host}\nexport {Host}\n",
         );
         let error = load_program(&entry, crate::standard_path(), &circular).unwrap_err();
-        assert!(error.message.contains("cannot import `std.host`"));
+        assert!(error.message.contains("cannot import `faun.host`"));
     }
 
     #[test]
@@ -1697,7 +1697,7 @@ mod tests {
         fixture.write("nat.fn", "export {Nat.*}\nNat : [Zero, Succ(Nat)]\n");
         fixture.write("prelude.fn", "import nat {Nat.*}\nexport {Nat.*}\n");
         let root = fixture.write(
-            "std.fn",
+            "faun.fn",
             "package {}\nimport prelude {Nat.*}\nexport {Nat.*}\n",
         );
         let entry = fixture.write("main.fn", "id(x) -> x\n");
@@ -1707,7 +1707,7 @@ mod tests {
             .iter()
             .find(|module| module.path.ends_with("nat.fn"))
             .unwrap();
-        assert_eq!(loaded.symbols.text(nat.namespace), "Mstd_nat");
+        assert_eq!(loaded.symbols.text(nat.namespace), "Mfaun_nat");
     }
 
     #[test]

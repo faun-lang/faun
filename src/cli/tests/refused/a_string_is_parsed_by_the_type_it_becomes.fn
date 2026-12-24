@@ -1,0 +1,16 @@
+a : Str -> Nat
+a(text) -> text.to_nat().ok_or(0)
+
+b : Str -> Int
+b(text) -> text.parse().ok_or(0)
+
+c : List(U8) -> Str
+c(bytes) -> bytes.to_str()
+
+# A number is not parsed.
+d : Nat -> Int
+d(n) -> n.parse()
+
+# Nothing says what to parse.
+e : Str -> Nat
+e(text) -> text.to_money()

@@ -4,4 +4,4 @@ error: this `*` needs a list after it
 1 | longer(x) -> [*, x]
   |               ^
   |
-  = help: write the list to copy: `[x, *list]`
+  = help: write the list to copy: `[*list, x]`

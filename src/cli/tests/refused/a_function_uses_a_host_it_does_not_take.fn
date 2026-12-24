@@ -1,0 +1,9 @@
+report!(text) -> host.println!(text)
+
+shout!(text) -> println!(text)
+
+main!(host) -> (
+  report!("hi")
+  shout!("hi")
+  host.exit!(0)
+)

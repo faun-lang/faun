@@ -1,5 +1,5 @@
 error: `{age: _}` has no field `extra`
- --> an_update_adds_no_field.fn:1:35
+ --> an_update_adds_no_field.fn:1:36
   |
 1 | main!(host) -> host.exit!(U8.wrap({extra: 1, *{age: 3}}.age))
-  |                                   ^^^^^^^^^^^^^^^^^^^^^
+  |                                    ^^^^^

@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 ranked : List({id: Nat, score: Nat}) -> List({id: Nat, score: Nat})
 ranked(items) -> items.sort()

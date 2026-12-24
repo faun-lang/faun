@@ -7,7 +7,7 @@ package {
   },
 }
 
-import std.host {Ip}
+import faun.host {Ip}
 import http {Request, Response, serve_with!, ServerSettings, text, with_header}
 
 main!(host) -> (

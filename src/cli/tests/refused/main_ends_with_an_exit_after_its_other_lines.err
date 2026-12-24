@@ -1,0 +1,11 @@
+error: `main!` ends without an exit
+ --> main_ends_with_an_exit_after_its_other_lines.fn:3:3
+  |
+3 |   host.println!("two")
+  |   ^^^^^^^^^^^^^^^^^^^^ nothing runs after this
+  |
+  = help: end the program with its exit status, `0` for success:
+          main!(host) -> (
+            …
+            host.exit!(0)
+          )

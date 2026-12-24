@@ -1,7 +1,7 @@
 # The host API
 
 What a program may ask of the machine, why each contract has its shape, and
-what comes next. [`std/targets`](../../std/targets) has what is built.
+what comes next. [`library/targets`](../../library/targets) has what is built.
 
 ## Choosing a contract
 
@@ -21,7 +21,8 @@ And in every contract:
 - **Every call returns.** The program owns its loop. No platform callback
   enters Faun.
 - **Each operation has its own small row of errors.** `?` joins them.
-  `Other(Nat)` keeps the platform's code for a log.
+  Reuse [error tags](../STYLE.md#error-tags) for the same cause across
+  targets. `Other(Nat)` preserves an unclassified platform code.
 - **Capabilities are used by their methods,** so a test can pass a fake.
 - **A capability that grants more than its name says so first,** as `Programs`
   and `Sound` do.
@@ -83,8 +84,10 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 **Files**
 
-- A name is relative to where the program starts and cannot leave it, by
-  `..`, a leading `/` or a link. macOS must be version 15.4 or later. Nothing
+- A name is relative to where the program starts. A zero byte returns
+  `Error(Malformed)` before the system sees the name. A path that leaves the
+  working directory returns `Error(Escapes)`. On sim65 the check covers
+  absolute paths and `..` components only. macOS must be version 15.4 or later. Nothing
   stops an older one from running a program, and it follows a link that leaves.
 - Nothing a program opens takes the number of a standard stream that was closed
   when it started, so what it prints cannot end up in a file or a connection.

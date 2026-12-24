@@ -1,0 +1,16 @@
+import faun.host {Files, IoError}
+
+moved! : Files => Result(Nat, IoError)
+moved!(files) -> (
+  file = files.open!("a.txt")?
+  kept = file
+  bytes = file.read_some!(4)
+  kept.close!()?
+  _ = bytes?
+  Ok(0)
+)
+
+main!(host) -> (
+  _ = moved!(host.files)
+  host.exit!(0)
+)

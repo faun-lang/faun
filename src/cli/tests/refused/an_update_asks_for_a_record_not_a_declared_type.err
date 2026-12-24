@@ -1,13 +1,10 @@
-error: mismatched types
+error: the argument of `bumped` has the wrong type
  --> an_update_asks_for_a_record_not_a_declared_type.fn:9:42
   |
 7 | bumped(r) -> {x: r.x + 1, *r}
   | ----------------------------- function defined here
 ...
 9 | main!(host) -> host.exit!(U8.wrap(bumped(Point.of(1, 2)).x))
-  |                                   ------ ^^^^^^^^^^^^^^ expected one type, found another
-  |                                   |
-  |                                   this function needs another type
+  |                                          ^^^^^^^^^^^^^^ expected `{x: _, *}`, found `Point`
   |
-  = note: expected `{x: _, *}`
-             found `Point`
+  = note: a `Point` contains a record, but it is a type of its own

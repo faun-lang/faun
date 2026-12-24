@@ -9,7 +9,7 @@ fn counted_loops_write_their_own_lists() {
     let package = Package::new(
         "counted-room",
         r#"
-        import std {Succ}
+        import faun {Succ}
 
         after : (Nat, U8, List(U8)) -> List(U8)
         after(0, _, built) -> built

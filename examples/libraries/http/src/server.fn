@@ -2,7 +2,7 @@
 
 import datetime {to_rfc9110}
 import poller {Poller, Source.*, Event.*, Next.*}
-import std.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchError, Instant}
+import faun.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchError, Instant}
 import header {header}
 import limits {Limits, default_limits}
 import method {Method.*}

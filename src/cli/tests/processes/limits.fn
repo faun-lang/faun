@@ -1,6 +1,6 @@
 # Programs that write much, read little, or do not end by themselves.
 
-import std.host {Host, Finished, RunError, RunLimits, shell}
+import faun.host {Host, Finished, RunError, RunLimits, shell}
 
 main!(host) -> (
   much = List.repeat('x', 5000000)

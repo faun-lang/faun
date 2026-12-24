@@ -2,7 +2,7 @@
 
 [![Website](https://img.shields.io/badge/website-faun--lang.org-2f6f5e)](https://faun-lang.org)
 [![Language reference](https://img.shields.io/badge/docs-language_reference-35577d)](docs/README.md)
-[![Standard library](https://img.shields.io/badge/docs-standard_library-35577d)](https://faun-lang.org/std/)
+[![Standard library](https://img.shields.io/badge/docs-standard_library-35577d)](https://faun-lang.org/library/)
 [![Examples](https://img.shields.io/badge/examples-everyday_programs-7a4f2f)](https://faun-lang.org/examples/)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-vs_C,_Rust,_Go-7a4f2f)](https://faun-lang.github.io/benchmarks/)
 [![Check](https://github.com/faun-lang/faun/actions/workflows/check.yml/badge.svg)](https://github.com/faun-lang/faun/actions/workflows/check.yml)
@@ -78,7 +78,7 @@ It's harder than in C to tell how memory is laid out, or whether something was o
 - Error types that are inferred and combined for you
 - Pure functions by default, with effects in a function's type
 - Integers of any size, stored in a machine word when they fit
-- Numbers, lists and strings written in Faun, in the [standard library](https://faun-lang.org/std/)
+- Numbers, lists and strings written in Faun, in the [standard library](https://faun-lang.org/library/)
 - Compile times under 200 ms for every benchmark
 - Small binaries. On Linux they are static, and hello world is 288 bytes.
 - Its own code generator, without LLVM

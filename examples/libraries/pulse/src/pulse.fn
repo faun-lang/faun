@@ -3,7 +3,7 @@
 
 package {}
 
-import std.host {Sound, LocalSocket, Watcher, WatchError}
+import faun.host {Sound, LocalSocket, Watcher, WatchError}
 import wire {Packet, split, packet, command, control, uint, boolean, bytes, properties, word}
 
 export {PulseStream, Frame, SoundFormat, SoundEvent, OpenError, PlayError}
@@ -23,7 +23,7 @@ SoundEvent = [Needs(Nat), Underrun, Finished, Disconnected]
 
 # A failure to open a stream: no server, one the program may not reach or that is not
 # listening, one that closed the connection, or the server's own reason.
-OpenError = [NotFound, Denied, Refused, Disconnected, Other(Nat)]
+OpenError = [Missing, Malformed, Denied, Refused, NoSpace, Disconnected, Other(Nat)]
 
 # Why a stream did not take frames: they are more than it has room for, or it is
 # finished or disconnected.
@@ -35,12 +35,9 @@ PulseStream : [PulseStream(LocalSocket, State)].(
   # Opens a stream whose name a volume control shows. Its first `Needs` comes once
   # the server has a device to play it on.
   open! : (Sound, Str, SoundFormat) => Result(PulseStream, OpenError)
-  open!(sound, name, format) -> sound.connect!() is (
-    Ok(socket) then opened!(socket, flushed!(socket, greeting(name, format)))
-    Error(NotFound) then Error(NotFound)
-    Error(Denied) then Error(Denied)
-    Error(Refused) then Error(Refused)
-    Error(Other(code)) then Error(Other(code))
+  open!(sound, name, format) -> (
+    socket = sound.connect!()?
+    opened!(socket, flushed!(socket, greeting(name, format)))
   )
 
   # Has the watcher report under the key when the stream may have events. Watch a stream

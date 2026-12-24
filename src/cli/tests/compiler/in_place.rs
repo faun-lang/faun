@@ -52,7 +52,7 @@ fn self_join_grows_in_place() {
     let package = Package::new(
         "in-place-run",
         r#"
-        import std {Succ}
+        import faun {Succ}
 
         grow : (List(U8), Nat, Nat) -> List(U8)
         grow(out, _, 0) -> out
@@ -93,7 +93,7 @@ fn word_run_join_keeps_claims() {
     let package = Package::new(
         "in-place-words",
         r#"
-        import std {Succ}
+        import faun {Succ}
 
         grow : (List(Str), Nat) -> List(Str)
         grow(out, 0) -> out
@@ -173,7 +173,7 @@ fn element_write_back_in_place() {
     let package = Package::new(
         "in-place-element",
         r#"
-        import std {Succ}
+        import faun {Succ}
 
         deal : (List(List(Nat)), Nat) -> List(List(Nat))
         deal(buckets, 0) -> buckets
@@ -258,7 +258,7 @@ fn rebuilt_front_in_place() {
     let package = Package::new(
         "in-place-front",
         r#"
-        import std {Succ}
+        import faun {Succ}
 
         turned : (List(Nat), Nat) -> List(Nat)
         turned(list, k) -> list.keep(k) is (

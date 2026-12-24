@@ -1,7 +1,7 @@
 error: `combinatorics` is already the name of an imported module
- --> an_imported_value_may_not_take_an_imported_module_s_name.fn:2:41
+ --> an_imported_value_may_not_take_an_imported_module_s_name.fn:2:42
   |
-1 | import std.combinatorics
-  |            ------------- this import binds `combinatorics`
-2 | import std.combinatorics {permutations: combinatorics}
-  |                                         ^^^^^^^^^^^^^ this import needs another name
+1 | import faun.combinatorics
+  |             ------------- this import binds `combinatorics`
+2 | import faun.combinatorics {permutations: combinatorics}
+  |                                          ^^^^^^^^^^^^^ this import needs another name

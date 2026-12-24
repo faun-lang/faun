@@ -3,11 +3,15 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::check::{TO_STR, TO_STR_NOTE};
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError, with_article};
+use crate::diagnostic::PassError;
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::signatures;
+
+/// A name a reader may expect for `inspect`, so a declaration of it is pointed
+/// there.
+const TO_STR: &str = "to_str";
 
 pub(super) fn check(
     program: &n::Program,
@@ -39,31 +43,16 @@ fn externals(
         .as_ref()
         .map_or_else(crate::ast::Span::default, |signature| signature.span);
     let name = symbols.spelling(function.name);
-    let error = PassError::at(function.module, span, format!("`{name}` needs a clause"));
-    if let Some((_, TO_STR)) = name.rsplit_once('.') {
-        return Err(error
-            .note(TO_STR_NOTE)
-            .help("rename it `inspect`, which the compiler derives"));
-    }
-    Err(error
-        .note("only the host can declare a definition without one")
-        .help(format!(
-            "write a clause: `{}`",
-            empty_clause(function, symbols)
-        )))
-}
-
-fn empty_clause(function: &n::Function, symbols: &Symbols) -> String {
-    let name = symbols.spelling(function.name);
-    let name = name.rsplit_once('.').map_or(name, |(_, member)| member);
-    let count = function
-        .signature
-        .as_ref()
-        .map_or(0, |signature| signature.parameters.len());
-    match count {
-        0 => format!("{name} = …"),
-        _ => format!("{name}({}) -> …", vec!["_"; count].join(", ")),
-    }
+    let error = match name.rsplit_once('.') {
+        Some((_, TO_STR)) => signatures::to_str_needs_clause(name),
+        qualified => {
+            let member = qualified.map_or(name, |(_, member)| member);
+            let signature = function.signature.as_ref();
+            let parameters = signature.map_or(0, |signature| signature.parameters.len());
+            signatures::needs_clause(name, member, parameters)
+        }
+    };
+    Err(error.at(function.module, span))
 }
 
 /// Reject recursive types such as `Nest(a) : [Flat(a), Deeper(Nest((a, a)))]`
@@ -101,16 +90,9 @@ fn check_regular_recursion(
                     .iter()
                     .map(|parameter| symbols.text(*parameter))
                     .collect();
-                return Err(PassError::at(
-                    declared.module,
-                    declared.span,
-                    format!("type `{name}` contains itself at a larger type"),
-                )
-                .note("each level would be a larger type, without end")
-                .help(format!(
-                    "write the inner type as it is declared: `{name}({})`",
-                    parameters.join(", ")
-                )));
+                return Err(
+                    signatures::growing_type(name, &parameters).at(declared.module, declared.span)
+                );
             }
         }
     }
@@ -154,16 +136,7 @@ fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result
         return Ok(());
     };
     let name = symbols.spelling(declared.name);
-    Err(PassError::at(
-        declared.module,
-        declared.span,
-        format!("type `{name}` has no values"),
-    )
-    .note(format!(
-        "{} would contain recursive values without end",
-        with_article(name)
-    ))
-    .help("add a constructor without recursive fields, such as `Empty`"))
+    Err(signatures::uninhabited_type(name).at(declared.module, declared.span))
 }
 
 /// Treat type variables, functions, and the empty row as inhabited for this

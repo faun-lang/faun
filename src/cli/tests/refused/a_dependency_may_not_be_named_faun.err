@@ -1,0 +1,8 @@
+error: a dependency cannot be named `faun`
+ --> a_dependency_may_not_be_named_faun.fn:1:17
+  |
+1 | package {uses: {faun: "../faun/src/faun"}}
+  |                 ^^^^
+  |
+  = note: `faun` is the standard library
+  = help: give this dependency another name

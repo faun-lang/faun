@@ -1,6 +1,6 @@
 # What passes between programs: each line says what one arrangement came to.
 
-import std.host {Host, OutputMode.*, Process, StartError, command, shell}
+import faun.host {Host, OutputMode.*, Process, StartError, command, shell}
 
 main!(host) -> (
   host.println!("pipeline: ${pipeline!(host)}")

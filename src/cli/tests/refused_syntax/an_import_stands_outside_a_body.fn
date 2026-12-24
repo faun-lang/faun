@@ -1,0 +1,4 @@
+double(n) -> (
+  import faun.combinatorics
+  n * 2
+)

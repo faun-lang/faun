@@ -1,7 +1,7 @@
-error: this guard cannot consume a resource
+error: a guard cannot close or return the `InputFile`
   --> a_file_taken_by_a_guard.fn:22:22
    |
 22 | asked!(file) if held(file).is_empty() then 0
-   |                      ^^^^ consumed here
+   |                      ^^^^ `held` closes or returns it
    |
-   = help: consume it in the clause's body
+   = help: call `held` in the clause's body

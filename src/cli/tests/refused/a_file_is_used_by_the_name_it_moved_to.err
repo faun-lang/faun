@@ -1,0 +1,9 @@
+error: this `InputFile` is already moved
+ --> a_file_is_used_by_the_name_it_moved_to.fn:7:11
+  |
+6 |   kept = file
+  |          ---- moved here
+7 |   bytes = file.read_some!(4)
+  |           ^^^^ used again here
+  |
+  = help: use the name or value it moved into

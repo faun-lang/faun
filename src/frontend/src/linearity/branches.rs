@@ -1,7 +1,7 @@
 use super::{
     Apart, BranchFlow, BranchState, Connective, ExprKind, JoinKind, Leaving, Origin, Outcome,
-    PartBinding, PassError, PathEnd, Pattern, Place, ResourceError, ScrutineeState, State, Type,
-    TypeKind, Walk, d, is_local, place, result_expr,
+    PartBinding, PathEnd, Pattern, Place, ResourceError, ScrutineeState, State, Type, TypeKind,
+    Walk, Went, d, is_local, place, result_expr,
 };
 
 impl Walk<'_, '_> {
@@ -150,7 +150,7 @@ impl Walk<'_, '_> {
                     });
                     self.slots[leaf].state = State::Gone(place(value));
                 }
-                self.destructured.insert(place(value));
+                self.went.insert(place(value), Went::Pattern);
                 let origins = self.slots[whole].origins.clone();
                 self.bind(pattern, *ty, &origins);
             } else if !patterns.iter().any(|p| self.facts.matched_carries(p, *ty)) {
@@ -370,7 +370,7 @@ impl Walk<'_, '_> {
                 (State::Empty, other) | (other, State::Empty) => other,
                 (State::Available, State::Gone(gone)) | (State::Gone(gone), State::Available) => {
                     let error = self.one_branch(expr, at, gone);
-                    self.errors.push(error);
+                    self.report(gone, error);
                     State::Gone(gone)
                 }
                 (State::Gone(gone), _) | (_, State::Gone(gone)) => State::Gone(gone),
@@ -385,18 +385,17 @@ impl Walk<'_, '_> {
 
     /// A resource held at `slot` consumed at `gone`, in one branch of the
     /// `if` at `expr` and not the other, or one arm and not another.
-    pub(super) fn one_branch(&self, expr: &d::Expr, slot: usize, gone: Place) -> PassError {
-        let kind = if matches!(expr.kind, ExprKind::Match(..)) {
-            JoinKind::Arms
-        } else {
-            JoinKind::Branches
+    pub(super) fn one_branch(&self, expr: &d::Expr, slot: usize, gone: Place) -> ResourceError {
+        let kind = match expr.kind {
+            ExprKind::Match(..) => JoinKind::Arms,
+            ExprKind::Connective(..) => JoinKind::Condition,
+            _ => JoinKind::Branches,
         };
-        let error = ResourceError::UnevenBranches {
+        ResourceError::UnevenBranches {
             resource: self.facts.called(self.resource_of(slot)),
             join: place(expr),
             kind,
             by: self.gone_by(gone),
-        };
-        error.at(gone)
+        }
     }
 }

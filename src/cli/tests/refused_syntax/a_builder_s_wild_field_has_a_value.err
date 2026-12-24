@@ -4,4 +4,4 @@ error: expected `:`, found `,`
 2 | dims(w) -> Result.map2.{_, width: Nat.from_str(w)}
   |                          ^
   |
-  = help: write the value of a builder's `_` field after `:`: `_: …`
+  = help: write a value after `_`, as any other field has: `_: …`

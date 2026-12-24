@@ -1,1 +1,1 @@
-import stdd.combinatorics {permutations}
+import fawn.combinatorics {permutations}

@@ -1,16 +1,18 @@
 use crate::diagnostic::ModuleSite;
 
 use super::{
-    Alternatives, BindingContext, BoundLambda, ClauseResolver, HashMap, HashSet, ModuleSyntax,
-    PassError, PatternAlternatives, PatternContext, ResolveError, Symbol, UnusedBinding, Warning,
-    WrittenBinding, equalities, error, h, names_bound, prepend_equalities, s,
+    Alone, Alternatives, BindingContext, BoundLambda, ClauseResolver, HashMap, HashSet,
+    HiddenPlace, ModuleSyntax, NameError, Nesting, PassError, PassedOver, PatternAlternatives,
+    PatternContext, Symbol, UnusedBinding, Warning, WrittenBinding, equalities, error, h,
+    names_bound, prepend_equalities, s,
 };
 
 impl ClauseResolver<'_> {
-    pub(super) fn hide(&mut self, before: &HashMap<Symbol, h::LocalId>) {
+    /// The names bound since `before` go out of scope with `place`.
+    pub(super) fn hide(&mut self, before: &HashMap<Symbol, h::LocalId>, place: HiddenPlace) {
         for (name, local) in &self.locals {
             if before.get(name) != Some(local) {
-                self.hidden.insert(*name);
+                self.hidden.insert(*name, place);
                 self.tested.push(*name);
             }
         }
@@ -110,9 +112,9 @@ impl ClauseResolver<'_> {
                 .map(|guard| self.condition(guard))
                 .transpose()?;
             let guard = prepend_equalities(compared, condition, self.sites);
-            self.nested += 1;
+            let outer = std::mem::replace(&mut self.nesting, Nesting::Branch);
             let body = self.expr(branch.result);
-            self.nested -= 1;
+            self.nesting = outer;
             let body = body?;
             Ok(h::Arm {
                 pattern,
@@ -121,7 +123,7 @@ impl ClauseResolver<'_> {
                 body,
             })
         });
-        self.hide(&before);
+        self.hide(&before, HiddenPlace::Arm);
         self.locals = before;
         resolved
     }
@@ -139,16 +141,16 @@ impl ClauseResolver<'_> {
         Err(error(
             self.module,
             span,
-            ResolveError::EqualityWithWhole {
+            NameError::EqualityWithWhole {
                 name: name.text(self.source).to_owned(),
                 value: value.to_owned(),
             },
         ))
     }
 
-    /// Assignment shadows the old local with a fresh one for the rest of the
-    /// block.
-    pub(super) fn assign(
+    /// A line that binds a name again shadows the old local with a fresh one
+    /// for the rest of the block.
+    pub(super) fn bind_again(
         &mut self,
         name: s::Name,
         spelling: Symbol,
@@ -157,7 +159,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 name.0,
-                ResolveError::ConditionalAssignment {
+                NameError::BoundAgainInCondition {
                     name: name.text(self.source).to_owned(),
                 },
             ));
@@ -172,10 +174,12 @@ impl ClauseResolver<'_> {
         }
         let local = self.fresh_local();
         self.locals.insert(spelling, local);
-        let kind = if self.nested > 0 {
-            UnusedBinding::AgainInBranch
-        } else {
-            UnusedBinding::Again
+        self.bound_at.insert(spelling, name.0);
+        let kind = match self.nesting {
+            Nesting::Clause => UnusedBinding::Again,
+            Nesting::Branch => UnusedBinding::AgainInBranch,
+            Nesting::Block => UnusedBinding::AgainInBlock,
+            Nesting::Lambda => UnusedBinding::AgainInLambda { list: None },
         };
         self.record_binding(WrittenBinding {
             local,
@@ -232,8 +236,8 @@ impl ClauseResolver<'_> {
         }
     }
 
-    pub(super) fn warn_of_unused(&mut self) {
-        for binding in &self.bound {
+    pub(super) fn warn_of_unused(&mut self, body: s::ExprId) {
+        for binding in std::mem::take(&mut self.bound) {
             if self.read.contains(&binding.local) {
                 continue;
             }
@@ -241,12 +245,70 @@ impl ClauseResolver<'_> {
                 module: self.module,
                 span: binding.span,
             };
-            let warning = Warning::UnusedBinding {
-                name: self.symbols.text(binding.name).to_owned(),
-                kind: binding.kind,
+            let name = self.symbols.text(binding.name).to_owned();
+            let kind = if self.is_in_braces(&name, body) {
+                UnusedBinding::InBraces
+            } else if let UnusedBinding::AgainInLambda { .. } = binding.kind {
+                UnusedBinding::AgainInLambda {
+                    list: self.list_around(binding.span, body),
+                }
+            } else {
+                binding.kind
             };
-            self.warnings.add(at, warning);
+            self.warnings.add(at, Warning::UnusedBinding { name, kind });
         }
+    }
+
+    /// Whether a string in `body` contains `{name}`, which is only text.
+    fn is_in_braces(&self, name: &str, body: s::ExprId) -> bool {
+        let written = format!("{{{name}}}");
+        let has_name = |expression: s::ExprId| {
+            let s::ExprKind::String(parts) = self.tree[expression].kind else {
+                return false;
+            };
+            self.tree[parts].iter().any(|part| match part {
+                s::StringPart::Text(span) => span.text(self.source).contains(&written),
+                s::StringPart::Splice(_) => false,
+            })
+        };
+        self.find(body, |expression| has_name(expression).then_some(()))
+            .is_some()
+    }
+
+    /// `xs` and `x` of `xs.each(|x| …)`, where that lambda is the innermost
+    /// one around `line`.
+    fn list_around(&self, line: s::Span, body: s::ExprId) -> Option<PassedOver> {
+        let tree = self.tree;
+        let mut innermost = None;
+        let mut elements = None;
+        self.find(body, |expression| {
+            match tree[expression].kind {
+                s::ExprKind::Method {
+                    receiver,
+                    arguments,
+                    ..
+                } => {
+                    let passed = tree[arguments]
+                        .iter()
+                        .map(|&argument| (argument, receiver))
+                        .find(|(argument, _)| tree[*argument].span.contains(line));
+                    elements = passed.or(elements);
+                }
+                s::ExprKind::Lambda(parameters, _) if tree[expression].span.contains(line) => {
+                    innermost = Some((expression, parameters));
+                }
+                _ => {}
+            }
+            None::<()>
+        });
+        let (lambda, parameters) = innermost?;
+        let (_, list) = elements.filter(|(argument, _)| *argument == lambda)?;
+        let [element] = tree[parameters] else {
+            return None;
+        };
+        let [list, element] = [tree[list].span, tree[element].span()]
+            .map(|written| written.text(self.source).to_owned());
+        Some(PassedOver { list, element })
     }
 
     pub(super) const fn fresh_local(&mut self) -> h::LocalId {
@@ -310,7 +372,7 @@ impl ClauseResolver<'_> {
             if first.get(name) == Some(local) && after_right.get(name) == Some(local) {
                 self.locals.insert(*name, *local);
             } else {
-                self.hidden.insert(*name);
+                self.hidden.insert(*name, HiddenPlace::Alternative);
                 self.tested.push(*name);
             }
         }
@@ -362,8 +424,19 @@ impl ClauseResolver<'_> {
             self.shadowing = Some(HashSet::default());
             self.binding_context = BindingContext::Binding;
             let pattern = match pattern {
-                Some(pattern) => self.binding_pattern(pattern),
-                None if tree.is_effect_call(value, self.source) => {
+                Some(pattern) => {
+                    self.within = Alone::Binding {
+                        pattern: pattern_span,
+                        value: tree[value].span,
+                        is_bare: matches!(tree[pattern], s::Pattern::Or { .. }),
+                    };
+                    self.binding_pattern(pattern)
+                }
+                // A discarded value may have any type here. It is reported
+                // once the types are right.
+                None if tree.is_effect_call(value, self.source)
+                    || !tree.may_stand_alone(value, self.source) =>
+                {
                     self.pattern_written(&s::Pattern::Wild(tree[value].span))
                 }
                 None => self.pattern_written(&s::Pattern::Record {
@@ -440,7 +513,7 @@ impl ClauseResolver<'_> {
                 let block = self.sites.expr(whole, h::ExprKind::Block(Box::new(body)));
                 Ok((condition, block, whole))
             });
-            self.hide(&before);
+            self.hide(&before, HiddenPlace::ElseLine);
             self.locals.clone_from(&before);
             let (condition, yes, whole) = yes?;
             let otherwise = self.expr(early_return)?;
@@ -449,7 +522,7 @@ impl ClauseResolver<'_> {
         } else {
             let returned =
                 condition.and_then(|condition| Ok((condition, self.expr(early_return)?)));
-            self.hide(&before);
+            self.hide(&before, HiddenPlace::IfLine);
             self.locals.clone_from(&before);
             let (condition, returned) = returned?;
             let body = self.lines(rest, Some(span))?;
@@ -477,9 +550,9 @@ impl ClauseResolver<'_> {
         let bound = std::mem::replace(&mut self.locals, saved.clone());
         self.mark_effects(&bound);
         self.locals.extend(bound);
-        self.nested += 1;
+        let outer = std::mem::replace(&mut self.nesting, Nesting::Lambda);
         let body = patterns.and_then(|patterns| Ok((patterns, self.expr(body)?)));
-        self.nested -= 1;
+        self.nesting = outer;
         self.locals = saved;
         let (patterns, body) = body?;
         Ok(h::ExprKind::Lambda(patterns, Box::new(body)))
@@ -520,7 +593,7 @@ impl ClauseResolver<'_> {
                     error(
                         self.module,
                         span,
-                        ResolveError::UnevenAlternatives {
+                        NameError::UnevenAlternatives {
                             name: name.to_owned(),
                         },
                     )
@@ -580,7 +653,7 @@ impl ClauseResolver<'_> {
         Some(error(
             self.module,
             span,
-            ResolveError::UngroupedAlternatives {
+            NameError::UngroupedAlternatives {
                 name: name.to_owned(),
                 bound: shown(inner),
                 alternatives,
@@ -626,7 +699,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 tree[head].span,
-                ResolveError::LambdaArity {
+                NameError::LambdaArity {
                     name: tree[head].span.text(self.source).to_owned(),
                     parameters: parameters.len(),
                     arguments: arguments.len(),
@@ -723,28 +796,14 @@ impl ClauseResolver<'_> {
             return Ok(());
         }
         let tree = self.tree;
-        let mut effectful = false;
-        let mut pending = vec![lambda];
-        while let Some(expression) = pending.pop() {
-            effectful |= match tree[expression].kind {
-                s::ExprKind::Name(name) | s::ExprKind::Method { name, .. } => {
-                    name.text(self.source).ends_with('!')
-                }
-                _ => false,
-            };
-            let _ = tree.try_for_each_child(expression, |child| {
-                pending.push(child);
-                Ok::<(), ()>(())
-            });
-        }
-        if !effectful {
+        if self.effect_in(lambda).is_none() {
             return Ok(());
         }
         let name = tree[pattern].span().text(self.source).to_owned();
         Err(error(
             self.module,
             tree[pattern].span(),
-            ResolveError::EffectfulBoundLambda { name },
+            NameError::EffectfulBoundLambda { name },
         ))
     }
 }

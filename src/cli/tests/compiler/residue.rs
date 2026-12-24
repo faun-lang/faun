@@ -124,7 +124,7 @@ fn pruning_leaves_no_unused_value() {
 }
 
 const SQUARES: &str = r#"
-    import std {Succ}
+    import faun {Succ}
 
     squares : Nat -> Nat
     squares(0) -> 0

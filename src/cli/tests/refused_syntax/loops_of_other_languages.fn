@@ -11,3 +11,5 @@ total(n) -> (
   sum
 )
 doubled(xs) -> [x * 2 for x in xs]
+large(xs) -> [x * 2 for x in xs if x > 2]
+counted(n) -> [i + 1 for i in range(n)]

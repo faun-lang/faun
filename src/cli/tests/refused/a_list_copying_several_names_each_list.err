@@ -4,4 +4,4 @@ error: this `*` needs a list after it
 1 | longest(x) -> [*x, 0, *]
   |                       ^
   |
-  = help: write the list to copy: `[x, *list]`
+  = help: write the list to copy: `[*x, 0, *list]`

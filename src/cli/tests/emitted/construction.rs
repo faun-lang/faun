@@ -1586,7 +1586,7 @@ fn returning_an_argument_still_runs_effects() {
     let package = support::Package::new(
         "effect-forward",
         r#"
-        import std.host {Host}
+        import faun.host {Host}
         count! : (Host, Nat, Str) => Str
         count!(_, 0, text) -> text
         count!(host, n, text) -> (
@@ -1677,7 +1677,7 @@ fn a_stopped_reader_must_not_resume_at_the_next_segment() {
 #[test]
 fn a_private_product_maps_without_building_the_coordinate_list() {
     let source = "
-        import std.combinatorics {product2}
+        import faun.combinatorics {product2}
 
         app(input) -> (
           n = input.stdin.size()
@@ -1703,7 +1703,7 @@ fn a_private_product_maps_without_building_the_coordinate_list() {
 #[test]
 fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
     let source = "
-        import std.combinatorics {product2}
+        import faun.combinatorics {product2}
 
         app(input) -> (
           n = input.stdin.size()
@@ -1731,7 +1731,7 @@ fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
 #[test]
 fn nested_products_map_without_a_list_and_respect_a_shared_result() {
     let source = "
-        import std.combinatorics {product3}
+        import faun.combinatorics {product3}
 
         app(input) -> (
           n = input.stdin.size()

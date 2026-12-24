@@ -3,3 +3,5 @@ error: `0..9` is a pattern, not a value
   |
 1 | digits = 0..9
   |          ^^^^
+  |
+  = help: test a value with it: `x is 0..9`, or list its numbers: `List.range(10)`

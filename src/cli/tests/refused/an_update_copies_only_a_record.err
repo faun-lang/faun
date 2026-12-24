@@ -1,4 +1,4 @@
-error: mismatched types
+error: the value after `*` is not a record
  --> an_update_copies_only_a_record.fn:2:17
   |
 2 | f(n) -> {x: 1, *n}

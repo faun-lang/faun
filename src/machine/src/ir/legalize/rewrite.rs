@@ -1303,11 +1303,7 @@ impl Pass<'_> {
     /// Walk one region, writing each instruction for the target, a claim
     /// taken or given up among them.
     pub(super) fn region(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
-        let old = self.source.region(region);
-        for (&old, &new) in self.source.values(old.params).iter().zip(params) {
-            self.mapped(old, new);
-        }
-        self.free_unused(b, region);
+        self.enter(b, region, params);
         let ops: Vec<_> = self.source.walk(region).collect();
         let mut deferred = BTreeSet::new();
         let mut fused = BTreeMap::new();
@@ -1340,9 +1336,18 @@ impl Pass<'_> {
                 self.mapped(old, new);
             }
         }
-        if let Some(terminator) = old.terminator {
+        if let Some(terminator) = self.source.region(region).terminator {
             self.exit(b, region, terminator);
         }
+    }
+
+    fn enter(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
+        let old = self.source.region(region);
+        b.keep_hanging(old);
+        for (&old, &new) in self.source.values(old.params).iter().zip(params) {
+            self.mapped(old, new);
+        }
+        self.free_unused(b, region);
     }
 
     fn write_run(

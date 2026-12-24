@@ -25,7 +25,7 @@ error: `Result(Int, [Malformed, *])` has no method `add`
   = note: this operator calls `add`
   = help: take the value out with `?`, or give a fallback for an `Error`: `Int.from_str(text).ok_or(…)`
 
-error: mismatched types
+error: `i` returns the wrong type
   --> a_result_is_no_number.fn:11:12
    |
 10 | i : Str -> Int

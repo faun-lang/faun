@@ -1,16 +1,19 @@
 use super::cause::entry;
-use super::precedence::Prefix;
 use super::render::differ;
 use super::{
-    Advised, Cause, Checker, Collection, Coverage, CoverageRow, ExpressionSite, FieldUse,
-    FunctionInputs, JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId,
-    ModuleSite, Notation, PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate,
-    Reach, Scheme, Sign, Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View,
-    binary_member, blessed, collect_pattern_locals, h, names_a_function, test_in, unary_member,
+    Cause, Checker, Coverage, CoverageRow, ExpressionSite, FieldUse, FunctionInputs,
+    JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
+    PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate, Reach, Scheme, Sign,
+    Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
+    collect_pattern_locals, h, names_a_function, show, unary_member,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
-use crate::diagnostic::{defect, with_article};
+use crate::diagnostic::defect;
+use faun_diagnostics::operators::Prefix;
+use faun_diagnostics::records::{self, WrapperCopy};
+use faun_diagnostics::returns;
+use faun_diagnostics::types::{Alike, Expectation};
 
 struct Update<'e> {
     copied: TypedSpan,
@@ -40,7 +43,9 @@ impl Checker<'_> {
         let mut decided_by = None;
         for expression in elements {
             let ty = self.expr(module, expression, locals)?;
-            let cause = decided_by.map_or(Cause::Within(span), Cause::Equal);
+            let cause = decided_by.map_or(Cause::Within(span), |decided_by| {
+                Cause::Equal(Alike::Elements, decided_by)
+            });
             if matches!(self.env.infer.resolve(ty).view(), View::Var(_)) {
                 unknown.push(expression);
             } else if decided_by.is_none() {
@@ -57,7 +62,11 @@ impl Checker<'_> {
         }
         if let Some(decided_by) = decided_by {
             for expression in unknown {
-                self.set_cause(module, expression, Cause::Equal(decided_by));
+                self.set_cause(
+                    module,
+                    expression,
+                    Cause::Equal(Alike::Elements, decided_by),
+                );
             }
         }
         let list = self.list_type(element);
@@ -66,7 +75,7 @@ impl Checker<'_> {
             let is_list = matches!(self.env.infer.resolve(actual).view(), View::Named(name, _) if name == self.prelude.list);
             let cause = decided_by
                 .filter(|_| is_list)
-                .map_or(Cause::Copied(Collection::List), Cause::Containing);
+                .map_or(Cause::Language(Expectation::CopiedList), Cause::Containing);
             let copied = TypedSpan {
                 span: rest.span,
                 ty: actual,
@@ -181,24 +190,23 @@ impl Checker<'_> {
         owner: Symbol,
         constructor: Symbol,
     ) -> PassError {
-        let (owner, constructor) = (
-            self.symbols.spelling(owner),
-            self.symbols.spelling(constructor),
-        );
-        let field = pending
-            .fields
-            .first()
-            .map_or("x", |(name, _)| self.symbols.text(*name));
-        let message = format!(
-            "this update copies {} without naming the type it builds",
-            with_article(owner)
-        );
-        PassError::at(pending.at.module, pending.base.span, message)
-            .label(format!("this is {}", with_article(owner)))
-            .note("braces alone build a record, and a wrapper is copied only inside its own constructor")
-            .help(format!(
-                "wrap the update in `{constructor}(…)`: `{constructor}({{{field}: …, *…}})`"
-            ))
+        let copy = WrapperCopy {
+            owner: self.symbols.spelling(owner),
+            constructor: self.symbols.spelling(constructor),
+            copied: ModuleSite {
+                module: pending.at.module,
+                span: pending.base.span,
+            },
+        };
+        let built = self
+            .env
+            .record_wrappers
+            .iter()
+            .find(|(_, wraps)| Some(**wraps) == pending.constructor);
+        match built {
+            Some((built, _)) => records::other_wrapper(copy, self.symbols.spelling(*built)),
+            None => records::unnamed_wrapper(copy, pending.at.span),
+        }
     }
 
     /// Point at the field whose value has another type, or at a copied value
@@ -215,7 +223,8 @@ impl Checker<'_> {
     ) -> PassError {
         let View::Record(had, _) = self.env.infer.resolve(copied.ty).view() else {
             let error = self.mismatch(module, copied.span, &copied.ty, &shape, reason);
-            return self.explain(error, module, Cause::Copied(Collection::Record), None);
+            let cause = Cause::Language(Expectation::CopiedRecord);
+            return self.explain(error, module, cause, None);
         };
         let View::Record(written, _) = self.env.infer.resolve(shape).view() else {
             unreachable!("an update writes a record")
@@ -229,10 +238,42 @@ impl Checker<'_> {
             })
             // The update inside a path has the span of the whole one.
             .find(|error| error.at != ModuleSite { module, span });
-        replaced.map_or_else(
-            || self.mismatch(module, span, &copied.ty, &shape, reason),
-            |error| self.explain(error, module, Cause::Containing(copied), None),
-        )
+        if let Some(error) = replaced {
+            return self.explain(error, module, Cause::Containing(copied), None);
+        }
+        if let Some((field, ty)) = self.field_without_fields(shape, copied.ty) {
+            let field = self.symbols.text(field);
+            let shown = show(ty, &self.names);
+            let error = match self.record_wrapper(ty) {
+                Some((_, wrapper)) => {
+                    records::path_through_wrapper(field, &shown, self.symbols.spelling(wrapper))
+                }
+                None => records::path_through(field, &shown),
+            };
+            return self.mark_word(error.at(module, span), field);
+        }
+        let error = self.mismatch(module, span, &copied.ty, &shape, reason);
+        self.mark_missing(error, reason)
+    }
+
+    /// The field that a path in an update goes through and that is no record
+    /// in the copied value, with its type.
+    fn field_without_fields(&self, written: Ty, had: Ty) -> Option<(Symbol, Ty)> {
+        let (View::Record(written, _), View::Record(had, _)) = (
+            self.env.infer.resolve(written).view(),
+            self.env.infer.resolve(had).view(),
+        ) else {
+            return None;
+        };
+        written.iter().find_map(|(name, inner)| {
+            let inner = self.env.infer.resolve(*inner);
+            let ty = self.env.infer.resolve(*entry(had, *name)?);
+            match (inner.view(), ty.view()) {
+                (View::Record(..), View::Record(..)) => self.field_without_fields(inner, ty),
+                (View::Record(_, Some(_)), View::Named(..)) => Some((*name, ty)),
+                _ => None,
+            }
+        })
     }
 
     /// Check an update against the record it copies, which is the record a
@@ -430,12 +471,7 @@ impl Checker<'_> {
             h::ExprKind::Return(value) => {
                 let branch_ty = self.expr(module, value, locals)?;
                 let Some(Some(join)) = self.work.return_joins.last().copied() else {
-                    return Err(PassError::at(
-                        module,
-                        expression.span,
-                        "this guard cannot return early",
-                    )
-                    .help("return in the clause's body"));
+                    return Err(returns::guard_returns().at(module, expression.span));
                 };
                 self.add_join_input(join, module, value, &branch_ty, JoinConstraint::Subsumed)?;
                 Ok(self.env.infer.fresh())
@@ -462,7 +498,8 @@ impl Checker<'_> {
                     if let Some(guard) = &arm.guard {
                         let condition_ty = self.expr(module, guard, locals)?;
                         let bool_ = self.bool_type();
-                        self.expect_type(module, guard, &condition_ty, &bool_, Cause::Guard)?;
+                        let cause = Cause::Language(Expectation::Guard);
+                        self.expect_type(module, guard, &condition_ty, &bool_, cause)?;
                     }
                     let branch_ty = self.expr(module, &arm.body, locals)?;
                     self.add_join_input(
@@ -491,7 +528,8 @@ impl Checker<'_> {
             h::ExprKind::If(condition, yes, no) => {
                 let condition_ty = self.expr(module, condition, locals)?;
                 let bool_ = self.bool_type();
-                self.expect_type(module, condition, &condition_ty, &bool_, Cause::IfCondition)?;
+                let cause = Cause::Language(Expectation::IfCondition);
+                self.expect_type(module, condition, &condition_ty, &bool_, cause)?;
                 let join_ty = self.env.infer.fresh();
                 let join = self.join(module, expression.span, JoinKind::Branches, join_ty);
                 for branch in [yes, no] {
@@ -650,13 +688,6 @@ impl Checker<'_> {
                 Ok(result)
             }
             h::ExprKind::Lambda(patterns, body) => {
-                // A lambda has no alternate clause to handle a failed test.
-                if let Some(test) = patterns.iter().find_map(test_in) {
-                    let message = format!("this lambda's parameter cannot test a {test}");
-                    return Err(PassError::at(module, expression.span, message)
-                        .note("a test can fail, and a lambda has no other clause")
-                        .help("name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`"));
-                }
                 let parameters: Vec<_> = patterns.iter().map(|_| self.env.infer.fresh()).collect();
                 let mut bound = Vec::new();
                 for (pattern, parameter) in patterns.iter().zip(&parameters) {
@@ -785,10 +816,14 @@ impl Checker<'_> {
                     value.kind,
                     h::ExprKind::Method(..) | h::ExprKind::Member(..) | h::ExprKind::Try(..)
                 ) {
+                    let written = match operator {
+                        crate::ast::UnaryOp::Negate => "-",
+                        crate::ast::UnaryOp::Not => "!",
+                    };
                     self.work
                         .prefixes
                         .entry(expression.site)
-                        .or_insert(Prefix::BeforePostfix(*operator));
+                        .or_insert(Prefix::BeforePostfix(written));
                 }
                 self.method(
                     module,

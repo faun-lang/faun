@@ -6,6 +6,8 @@
 use super::ty::{Ty, View};
 use super::unify::{Tag, entries, tags};
 use crate::{Symbol, Symbols};
+use faun_diagnostics::diagnostic::{DifferingPart, Types};
+use faun_diagnostics::types::Rest;
 use rustc_hash::FxHashMap as HashMap;
 
 /// Types up to this many characters are easier to read whole.
@@ -47,6 +49,12 @@ pub(super) struct TypePair {
     pub(super) found: String,
 }
 
+impl TypePair {
+    fn is_small(&self) -> bool {
+        is_small(&self.expected) && is_small(&self.found)
+    }
+}
+
 pub(super) fn show(ty: impl Into<Ty>, names: &TypeNames<'_>) -> String {
     Printer { names, rests: None }.whole(ty.into())
 }
@@ -62,12 +70,90 @@ pub(super) fn show_pair(
 ) -> TypePair {
     let (expected, found) = (expected.into(), found.into());
     let whole = numbered_if_alike(expected, found, names, |printer, ty, _| printer.whole(ty));
-    if (is_small(&whole.expected) && is_small(&whole.found)) || !differ(expected, found) {
+    if whole.is_small() || !differ(expected, found) {
         return whole;
     }
     numbered_if_alike(expected, found, names, |printer, ty, other| {
         printer.against(ty, Some(other))
     })
+}
+
+/// The two types, and where they differ if they are large.
+pub(super) fn show_mismatch(
+    expected: impl Into<Ty>,
+    found: impl Into<Ty>,
+    names: &TypeNames<'_>,
+) -> Types {
+    let (wanted, given) = (expected.into(), found.into());
+    let whole = numbered_if_alike(wanted, given, names, |printer, ty, _| printer.whole(ty));
+    let differing = (!whole.is_small())
+        .then(|| differing_part(wanted, given))
+        .flatten()
+        .and_then(|part| part.shown(names));
+    let TypePair { expected, found } = show_pair(wanted, given, names);
+    Types {
+        expected,
+        found,
+        differing,
+    }
+}
+
+/// The innermost field in which two types differ.
+struct DifferingField {
+    name: Symbol,
+    expected: Ty,
+    found: Ty,
+    is_whole_difference: bool,
+}
+
+impl DifferingField {
+    fn shown(&self, names: &TypeNames<'_>) -> Option<DifferingPart> {
+        let types = show_pair(self.expected, self.found, names);
+        let name = names.symbols.text(self.name);
+        (types.expected != types.found).then(|| DifferingPart {
+            expected: format!("{name}: {}", types.expected),
+            found: format!("{name}: {}", types.found),
+            is_whole_difference: self.is_whole_difference,
+        })
+    }
+}
+
+fn differing_part(expected: Ty, found: Ty) -> Option<DifferingField> {
+    if let (View::Record(xs, x), View::Record(ys, y)) = (expected.view(), found.view()) {
+        let (wanted, given) = (Row::new(entries(xs), x), Row::new(entries(ys), y));
+        let mut differing = xs.iter().filter_map(|&(name, expected)| {
+            let (_, found) = ys.iter().find(|(other, _)| *other == name)?;
+            differ(expected, *found).then_some((name, expected, *found))
+        });
+        let (name, expected, found) = differing.next()?;
+        let is_only = differing.next().is_none()
+            && !wanted.tail_differs(&given)
+            && xs.iter().all(|(name, _)| given.has(*name))
+            && ys.iter().all(|(name, _)| wanted.has(*name));
+        let mut part = differing_part(expected, found).unwrap_or(DifferingField {
+            name,
+            expected,
+            found,
+            is_whole_difference: true,
+        });
+        part.is_whole_difference &= is_only;
+        return Some(part);
+    }
+    let is_alike = match (expected.view(), found.view()) {
+        (View::Named(a, xs), View::Named(b, ys)) => a == b && xs.len() == ys.len(),
+        (View::Tuple(xs), View::Tuple(ys)) | (View::Function(xs, _), View::Function(ys, _)) => {
+            xs.len() == ys.len()
+        }
+        _ => false,
+    };
+    if !is_alike {
+        return None;
+    }
+    let pairs = expected.parts().into_iter().zip(found.parts());
+    let differing: Vec<_> = pairs.filter(|(x, y)| differ(*x, *y)).collect();
+    let mut part = differing.iter().find_map(|(x, y)| differing_part(*x, *y))?;
+    part.is_whole_difference &= differing.len() == 1;
+    Some(part)
 }
 
 /// When two types display alike, number their rigid tails to show the
@@ -95,15 +181,20 @@ fn numbered_if_alike(
     pair(Some(&rests))
 }
 
-pub(super) fn rests_tags(ty: impl Into<Ty>) -> bool {
-    fn first(ty: Ty) -> Option<bool> {
+/// What the first `*` that a signature writes in `ty` stands for.
+pub(super) fn rigid_rest(ty: Ty) -> Rest {
+    fn first(ty: Ty) -> Option<Rest> {
         match ty.view() {
-            View::Variants(_, Some(tail)) if matches!(tail.view(), View::Rigid(_)) => Some(true),
-            View::Record(_, Some(tail)) if matches!(tail.view(), View::Rigid(_)) => Some(false),
+            View::Variants(_, Some(tail)) if matches!(tail.view(), View::Rigid(_)) => {
+                Some(Rest::Tags)
+            }
+            View::Record(_, Some(tail)) if matches!(tail.view(), View::Rigid(_)) => {
+                Some(Rest::Fields)
+            }
             _ => ty.parts().into_iter().find_map(first),
         }
     }
-    first(ty.into()).unwrap_or(false)
+    first(ty).unwrap_or(Rest::Fields)
 }
 
 fn rigid_rests(ty: Ty, rests: &mut Vec<u32>) {
@@ -163,6 +254,10 @@ impl Row {
     fn lacks(&self, (name, fields): Tag) -> bool {
         self.find(name)
             .map_or_else(|| !self.is_unfinished(), |found| any_differ(found, fields))
+    }
+
+    fn has(&self, name: Symbol) -> bool {
+        self.is_unfinished() || self.find(name).is_some()
     }
 
     fn is_unfinished(&self) -> bool {

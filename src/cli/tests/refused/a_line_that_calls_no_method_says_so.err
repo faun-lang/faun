@@ -1,0 +1,7 @@
+error: `List(Nat)` has no method `push`
+ --> a_line_that_calls_no_method_says_so.fn:3:3
+  |
+3 |   xs.push(4)
+  |   ^^^^^^^^^^
+  |
+  = help: did you mean `append`?

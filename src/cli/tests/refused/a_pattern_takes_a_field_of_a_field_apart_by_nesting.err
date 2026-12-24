@@ -4,4 +4,4 @@ error: this pattern cannot name a field of a field
 2 | f({a.b: n, *}) -> n
   |    ^^^
   |
-  = help: write a pattern inside the pattern: `a: {b, *}`
+  = help: write a pattern inside the pattern: `a: {b: n, *}`

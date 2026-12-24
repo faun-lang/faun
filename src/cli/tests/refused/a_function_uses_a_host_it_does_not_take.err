@@ -1,0 +1,16 @@
+error: unknown name `host`
+ --> a_function_uses_a_host_it_does_not_take.fn:1:18
+  |
+1 | report!(text) -> host.println!(text)
+  |                  ^^^^
+  |
+  = note: only `main!` receives the host, so any other function needs it as a parameter
+  = help: add `host` to this function's parameters, and pass it in each call
+
+error: unknown name `println!`
+ --> a_function_uses_a_host_it_does_not_take.fn:3:17
+  |
+3 | shout!(text) -> println!(text)
+  |                 ^^^^^^^^
+  |
+  = help: add the parameter `host`, and call it on that: `host.println!(text)`

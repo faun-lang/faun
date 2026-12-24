@@ -15,9 +15,9 @@ use std::path::Path;
 use unicode_width::UnicodeWidthChar;
 
 use crate::Expectation;
-use crate::diagnostic::{Paint, WIDTH, cells, shown, visible};
+use crate::diagnostic::{Paint, WIDTH, cells, painted, shown, visible};
 use crate::expectations::UNIT;
-use crate::highlight::{Class, highlight};
+use crate::highlight::highlight;
 use crate::observe::{Mark, MarkKind};
 use difference::{Change, Difference, differences};
 
@@ -215,7 +215,7 @@ pub struct Colored<'a>(&'a Failure);
 
 impl fmt::Display for Colored<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.render(f, Paint::Ansi)
+        self.0.render(f, Paint::Ansi(highlight))
     }
 }
 
@@ -402,21 +402,12 @@ fn write_windows(
 
 /// `code` without its first characters, cut to `width`, in the colours it has
 /// as a whole.
-fn highlighted_from(code: &str, mut skipped: usize, width: usize, paint: Paint) -> String {
+fn highlighted_from(code: &str, skipped: usize, width: usize, paint: Paint) -> String {
     let rest: String = code.chars().skip(skipped).collect();
     let fitting = cut(&rest, width);
     let is_cut = fitting != rest;
-    let mut left = fitting.chars().count() - usize::from(is_cut);
-    let mut shown = String::new();
-    for (class, text) in highlight(code) {
-        let length = text.chars().count();
-        let text: String = text.chars().skip(skipped).take(left).collect();
-        skipped = skipped.saturating_sub(length);
-        left -= text.chars().count();
-        if !text.is_empty() {
-            shown.push_str(&painted(class, &text, paint));
-        }
-    }
+    let kept = fitting.chars().count() - usize::from(is_cut);
+    let mut shown = painted(code, skipped, kept, paint);
     if is_cut {
         shown.push('…');
     }
@@ -449,22 +440,5 @@ const PLACE: &str = "36";
 const DIM: &str = "90";
 
 fn highlighted(code: &str, paint: Paint) -> String {
-    highlight(code)
-        .into_iter()
-        .map(|(class, text)| painted(class, text, paint))
-        .collect()
-}
-
-fn painted(class: Option<Class>, text: &str, paint: Paint) -> String {
-    class.map_or_else(|| text.to_owned(), |class| paint.with(style(class), text))
-}
-
-const fn style(class: Class) -> &'static str {
-    match class {
-        Class::Keyword => "35",
-        Class::Type | Class::Effect => "34",
-        Class::Number => "33",
-        Class::String => "32",
-        Class::Comment => DIM,
-    }
+    painted(code, 0, usize::MAX, paint)
 }

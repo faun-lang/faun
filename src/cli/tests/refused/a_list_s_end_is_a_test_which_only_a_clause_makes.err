@@ -1,8 +1,8 @@
-error: this lambda's parameter cannot test a list's end
- --> a_list_s_end_is_a_test_which_only_a_clause_makes.fn:1:48
+error: a lambda's parameter cannot test a list's end
+ --> a_list_s_end_is_a_test_which_only_a_clause_makes.fn:1:49
   |
 1 | main!(host) -> host.exit!(U8.wrap([[1, 2]].map(|[*_, x]| x).size()))
-  |                                                ^^^^^^^^^^^
+  |                                                 ^^^^^^^
   |
   = note: a test can fail, and a lambda has no other clause
-  = help: name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`
+  = help: test the argument in the lambda's body: `|value| if value is [*_, x] then x else …`

@@ -1,0 +1,4 @@
+guarded(a, b, c) -> a || b && !c
+one(a, b) -> a xor b
+opposite(a) -> ~a
+neither(a, b) -> not a and not b

@@ -1,7 +1,9 @@
-error: this `InputFile` is already consumed
+error: this `InputFile` is already passed to `both!`
   --> a_file_closed_twice_in_one_call.fn:14:24
    |
 14 |   closed = both!(file, file)
    |                  ----  ^^^^ used again here
    |                  |
-   |                  consumed here
+   |                  `both!` closes or returns it
+   |
+   = note: a resource is closed or returned once

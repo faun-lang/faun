@@ -589,7 +589,7 @@ const FINDING: &str = "\
 nums = [3, 1, 2]
 count = 2
 
-find : (List(Nat), Nat) -> Result(Nat, [NotFound])
+find : (List(Nat), Nat) -> Result(Nat, [Missing])
 find(xs, wanted) -> xs.find(|x| x == wanted)
 
 ";
@@ -665,7 +665,7 @@ expect find(nums, 7).is_ok() & nums.size() > 5
        |    |        |       | ~~~~~~~~~~~~~~~
        |    |        False   | (not evaluated)
        |    [3, 1, 2]        False
-       Error(NotFound)",
+       Error(Missing)",
         "\
 expect !(count == 2 | nums.is_empty())
        | |     |    | ~~~~~~~~~~~~~~~
@@ -676,7 +676,7 @@ expect find(nums, 9) is Ok(n) & n > 3
        |    |        |        | ~~~~~
        |    |        False    | (not evaluated)
        |    [3, 1, 2]         False
-       Error(NotFound)",
+       Error(Missing)",
         "\
 expect find(nums, 3) is (
        |    |
@@ -941,11 +941,11 @@ fn standard_library_passes() {
 ))]
 #[test]
 fn checks_standard_library_source() {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
-        .env("FAUN_STD", &source)
+        .env("FAUN_LIBRARY", &source)
         .arg("test")
-        .arg(source.join("std.fn"))
+        .arg(source.join("faun.fn"))
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
@@ -996,12 +996,12 @@ fn a_dependency_s_exported_modules_are_imported_by_path() {
 }
 
 /// A standard module the prelude does not export is imported by its path
-/// under `std`.
+/// under `faun`.
 #[test]
-fn a_standard_module_is_imported_under_std() {
+fn a_standard_module_is_imported_under_faun() {
     let package = Package::new(
-        "std-import",
-        "import std.combinatorics {combinations2, permutations}
+        "library-import",
+        "import faun.combinatorics {combinations2, permutations}
 
          expect combinations2([1, 2, 3]).map(|(a, b)| a * b) == [2, 3, 6]
          expect permutations([1, 2], 2) == [[1, 2], [2, 1]]",

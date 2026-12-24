@@ -3,7 +3,7 @@
 # in map2-of-a-helper-list.
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 Fault = [Bad, Worse(Nat)]
 

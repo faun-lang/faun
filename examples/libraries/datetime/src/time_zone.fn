@@ -7,8 +7,8 @@
 # `Files` capability: a zone is otherwise built from bytes the caller
 # holds.
 
-import std {close_after!}
-import std.host {Files, InputFile, OpenError}
+import faun {close_after!}
+import faun.host {Files, InputFile, OpenError}
 import offset {Offset}
 import posix {PosixTz, LocalType, local_type_at, read_posix}
 import days {seconds_per_day}
@@ -37,7 +37,7 @@ AmbiguousOffset : [
 # Why a database has no zone of a name: the name is not one, no directory
 # holds a file of it, the file could not be opened or read, or its bytes
 # are not TZif.
-TzifError = [InvalidName, NotFound, Unreadable(OpenError), Unread, Malformed]
+TzifError = [InvalidName, Missing, Unreadable(OpenError), Unread, Malformed]
 
 # Where the system's zone files are looked for, in order: Jiff's list.
 system_directories : List(Str)
@@ -55,18 +55,18 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   # left off, since `Files` today rejects a name from the root: so the
   # system's database is found where a program runs from `/` and the
   # database's files are reached without a link out of it.
-  system! : Files => Result(TimeZoneDatabase, [NotFound])
+  system! : Files => Result(TimeZoneDatabase, [Missing])
   system!(files) -> (
     found = existing!(files, system_directories.flat_map(|dir| [dir, dir.drop_prefix("/")]), [])
-    found is [_, *_] else return Error(NotFound)
+    found is [_, *_] else return Error(Missing)
     Ok(Database(files, found))
   )
 
   # The database in `directory`, where it holds a `UTC` zone.
-  from_dir! : (Files, Str) => Result(TimeZoneDatabase, [NotFound])
+  from_dir! : (Files, Str) => Result(TimeZoneDatabase, [Missing])
   from_dir!(files, directory) -> (
     found = existing!(files, [directory], [])
-    found is [_, *_] else return Error(NotFound)
+    found is [_, *_] else return Error(Missing)
     Ok(Database(files, found))
   )
 
@@ -108,10 +108,10 @@ existing!(files, [dir, *rest], found) -> (
 
 # The bytes of `name` in the first of `dirs` that has it.
 first_reading! : (Files, List(Str), Str) => Result(List(U8), TzifError)
-first_reading!(_, [], _) -> Error(NotFound)
+first_reading!(_, [], _) -> Error(Missing)
 first_reading!(files, [dir, *rest], name) -> (
   read = contents!(files.open!("${dir}/${name}"))
-  if read is Error(Unreadable(NotFound) | Unreadable(Escapes) | Unreadable(NotADirectory)) return first_reading!(files, rest, name)
+  if read is Error(Unreadable(Missing) | Unreadable(Escapes) | Unreadable(NotADirectory)) return first_reading!(files, rest, name)
   read
 )
 

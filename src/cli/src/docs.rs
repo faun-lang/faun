@@ -18,9 +18,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+use faun_diagnostics::Diagnostic;
+use faun_diagnostics::commands::{cannot_create, cannot_write};
+use faun_diagnostics::warnings::undocumented;
 use faun_frontend::ast::Item;
 use faun_frontend::check::written_scheme;
-use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
 use faun_frontend::{CheckedProgram, ModuleId, Symbol};
 
@@ -74,13 +76,16 @@ pub(crate) fn write(
     };
     let mut pages = builder.module(program.entry, &package, "");
     // Only the standard library's own package contains the prelude, and only
-    // there is the target's host mounted, as `std.host`.
-    if program.package.contains(&program.prelude) {
+    // there is the target's host mounted, as `faun.host`.
+    let name = if program.package.contains(&program.prelude) {
         let host = builder.module(program.host, "host", "host/");
         pages[0].children.push(summary("host", &host[0]));
         pages.extend(host);
-    }
-    let site = html::Site::new(&package, &pages, home);
+        PackageName::STANDARD_LIBRARY
+    } else {
+        PackageName::of_root(&package)
+    };
+    let site = html::Site::new(name, &pages, home);
     for page in &pages {
         write_file(&directory.join(&page.path), site.render(page))?;
     }
@@ -89,6 +94,27 @@ pub(crate) fn write(
         write_file(&directory.join(path), contents)?;
     }
     Ok(builder.warnings.into_inner())
+}
+
+/// What the pages call the package.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PackageName<'a> {
+    pub title: &'a str,
+    pub in_sentence: &'a str,
+}
+
+impl<'a> PackageName<'a> {
+    const STANDARD_LIBRARY: Self = Self {
+        title: "Standard library",
+        in_sentence: "the standard library",
+    };
+
+    const fn of_root(module: &'a str) -> Self {
+        Self {
+            title: module,
+            in_sentence: module,
+        }
+    }
 }
 
 /// One HTML file: a module's or a type's.
@@ -216,9 +242,8 @@ impl Pages<'_> {
     /// `definition` with its link, warned of where it has no comment.
     fn placed(&self, id: ModuleId, prefix: &str, definition: Definition) -> Definition {
         if definition.comment.is_empty() {
-            let warning = Diagnostic::new(format!("`{prefix}{}` has no comment", definition.name))
-                .at(self.program.source(id), definition.name_span)
-                .help("write what it returns in a comment directly above it")
+            let warning = undocumented(&format!("{prefix}{}", definition.name))
+                .at_source(self.program.source(id), definition.name_span)
                 .into_warning();
             self.warnings.borrow_mut().push(warning);
         }
@@ -308,10 +333,7 @@ fn summary(name: &str, page: &Page) -> Child {
 
 fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), Diagnostic> {
     if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory).map_err(|error| {
-            Diagnostic::new(format!("cannot create `{}`: {error}", directory.display()))
-        })?;
+        fs::create_dir_all(directory).map_err(|error| cannot_create(directory, &error))?;
     }
-    fs::write(path, contents)
-        .map_err(|error| Diagnostic::new(format!("cannot write `{}`: {error}", path.display())))
+    fs::write(path, contents).map_err(|error| cannot_write(path, &error))
 }

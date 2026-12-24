@@ -5,4 +5,3 @@ error: value `first` needs itself
   |         ^^^^^^
   |
   = note: `first` needs `second`, which needs `first`
-  = help: give it a parameter, since a function can call itself

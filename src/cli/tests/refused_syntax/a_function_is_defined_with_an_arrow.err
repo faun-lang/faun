@@ -4,4 +4,4 @@ error: function `double(n)` needs `->`, not `=`
 1 | double(n) = n * 2
   | ^^^^^^^^^
   |
-  = help: write `double(n) -> …`
+  = help: write `double(n) -> n * 2`

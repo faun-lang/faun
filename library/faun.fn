@@ -1,0 +1,17 @@
+# The Faun standard library.
+#
+# The prelude makes common types available without an import. Import
+# `Reverse` from `faun` for descending sort keys, `close_after!` to use what must
+# be closed, or `faun.combinatorics` for permutations and combinations.
+
+package {}
+
+import prelude {Bool.*, Order.*, U8, U16, U32, U64, Duration, Timestamp, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet}
+import nat {Nat.*}
+import int {Int.*}
+import list {List.*}
+import resource {close_after!}
+import reverse {Reverse.*}
+import combinatorics
+
+export {Bool.*, Order.*, Nat.*, Int.*, U8, U16, U32, U64, Duration, Timestamp, List.*, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet, Reverse.*, close_after!, combinatorics}

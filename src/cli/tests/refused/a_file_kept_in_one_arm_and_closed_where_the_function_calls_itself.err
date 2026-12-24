@@ -1,7 +1,9 @@
-error: this `InputFile` is already consumed
+error: this `InputFile` is already passed to `ended!`
   --> a_file_kept_in_one_arm_and_closed_where_the_function_calls_itself.fn:16:9
    |
 15 |     ended!(file, left - 1)
-   |            ---- consumed here
+   |            ---- `ended!` closes or returns it
 16 |     _ = file.close!()
    |         ^^^^ used again here
+   |
+   = note: a resource is closed or returned once

@@ -4,5 +4,5 @@ error: value `limit!` cannot be an effect
 1 | limit! = 10
   | ^^^^^^
   |
-  = help: remove the `!`: `limit = …`
+  = help: remove the `!`: `limit = 10`
   = help: define an effect with parameters: `limit!(host) -> …`

@@ -392,13 +392,14 @@ mod tests {
     use super::*;
     use crate::packages::{Fetch, OpenFiles, PackageUrl, resolve_open};
     use crate::scratch::Scratch;
+    use faun_diagnostics::commands::not_downloaded;
     use std::path::PathBuf;
 
     struct Offline;
 
     impl Fetch for Offline {
-        fn fetch(&mut self, _: &PackageUrl) -> Result<PathBuf, Diagnostic> {
-            Err(Diagnostic::new("offline"))
+        fn fetch(&mut self, url: &PackageUrl) -> Result<PathBuf, Diagnostic> {
+            Err(not_downloaded(&url.written))
         }
     }
 

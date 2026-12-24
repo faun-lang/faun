@@ -35,4 +35,6 @@ warning: this test is always true
    |
 18 | either(result) -> if result is (Ok(n) | Error(n)) then n else 0
    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: match each alternative in an arm of its own: `result is ( … )`
 

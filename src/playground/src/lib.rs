@@ -3,9 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use faun_diagnostics::{Diagnostic, commands};
 use faun_driver::Ran;
+use faun_frontend::highlight::highlight;
 use faun_frontend::packages::{self, Fetch, OpenFiles, PackageUrl};
-use faun_frontend::{Diagnostic, Reporting, WithWarnings};
+use faun_frontend::{Reporting, WithWarnings};
 use faun_machine::targets::{SymbolTable, Target};
 use faun_wasm32::Wasm32Wasi;
 
@@ -33,14 +35,14 @@ pub trait Page {
 /// Shows the program's diagnostics, or builds and executes it.
 pub fn run(source: &str, page: &mut impl Page) {
     if let Err(error) = build_and_run(source, page) {
-        report_line(page, error.colored());
+        report_line(page, error.colored(highlight));
     }
 }
 
 /// Runs the program's expectations.
 pub fn test(source: &str, page: &mut impl Page) {
     if let Err(error) = run_expectations(source, page) {
-        report_line(page, error.colored());
+        report_line(page, error.colored(highlight));
     }
 }
 
@@ -72,7 +74,7 @@ fn run_expectations(source: &str, page: &mut impl Page) -> Result<(), Diagnostic
         report_line(page, format_args!("{}\n", failure.colored()));
     }
     if let Some(error) = report.unexplained {
-        report_line(page, format_args!("{}\n", error.colored()));
+        report_line(page, format_args!("{}\n", error.colored(highlight)));
     }
     report_line(page, report.summary?);
     Ok(())
@@ -115,7 +117,7 @@ fn uleb(bytes: &[u8], mut at: usize) -> (usize, usize) {
 
 fn report_warnings<T>(checked: WithWarnings<T>, page: &mut impl Page) -> T {
     for warning in checked.warnings {
-        report_line(page, format_args!("{}\n", warning.colored()));
+        report_line(page, format_args!("{}\n", warning.colored(highlight)));
     }
     checked.output
 }
@@ -134,10 +136,7 @@ struct NoNetwork;
 
 impl Fetch for NoNetwork {
     fn fetch(&mut self, url: &PackageUrl) -> Result<PathBuf, Diagnostic> {
-        Err(
-            Diagnostic::new(format!("cannot download `{}`", url.written))
-                .note("the playground has no network"),
-        )
+        Err(commands::no_network_in_playground(&url.written))
     }
 }
 

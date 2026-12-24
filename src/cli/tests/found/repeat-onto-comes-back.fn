@@ -5,7 +5,7 @@
 # come back but has a terminator". Seed 6522.
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 Fault = [Bad, Worse(Nat)]
 

@@ -52,6 +52,15 @@ impl Facts {
     }
 }
 
+fn purity(facts: &Facts, id: FnId) -> Option<String> {
+    let ending = if facts.returns(id) {
+        ""
+    } else {
+        ", not known to return"
+    };
+    facts.pure(id).then(|| format!("pure{ending}"))
+}
+
 impl Optimized {
     /// Print facts with the optimized definitions they describe.
     #[must_use]
@@ -64,10 +73,7 @@ impl Optimized {
     pub fn function_summary(&self, id: FnId) -> Vec<String> {
         let program = self.program();
         let facts = self.facts();
-        let mut lines = Vec::new();
-        if facts.pure(id) {
-            lines.push("pure".to_owned());
-        }
+        let mut lines: Vec<_> = purity(facts, id).into_iter().collect();
         if let Some(op) = program.operation_name(id, Some(facts)) {
             lines.push(format!("operation: {op}"));
         }

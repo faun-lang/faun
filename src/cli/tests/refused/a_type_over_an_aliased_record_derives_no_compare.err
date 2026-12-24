@@ -5,4 +5,4 @@ error: the compiler cannot derive `compare` for `Item`
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: `Item` contains `{id: Nat, score: Nat}`, and a record has no order
-  = help: write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> a.id.compare(b.id)`
+  = help: write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> (a.id, a.score).compare((b.id, b.score))`

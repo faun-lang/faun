@@ -1,11 +1,8 @@
-error: these `if` branches have incompatible types
+error: this branch's result is discarded
  --> an_if_line_does_not_throw_away_an_effect_s_result.fn:7:56
   |
 7 |   if bytes.is_empty() then host.println!("empty") else host.stdout.write!(bytes)
-  |                            ----------------------      ^^^^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
-  |                            |
-  |                            expected because of this
+  |                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^ unused
   |
-  = note: expected `{}`
-             found `Result({}, [BrokenPipe, NoSpace, Other(Nat), Stalled, *])`
-  = help: take the value out with `?`, or give a fallback for an `Error`: `host.stdout.write!(bytes).ok_or(…)`
+  = note: nothing reads the value of an `if` or an `is` on a line of its own
+  = help: bind it to `_`: `(_ = host.stdout.write!(bytes))`

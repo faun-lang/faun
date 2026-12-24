@@ -182,7 +182,7 @@ pub(super) const PRODUCTS: &str = "Pair : [P(Bool, Bool)]
 /// status proven to fit. The count is one more than what standard output
 /// took of an empty write: unknown to the compiler, and unlike the
 /// arguments it allocates nothing of its own.
-const NUMBER_PAIR: &str = "import std {Succ}
+const NUMBER_PAIR: &str = "import faun {Succ}
 
                            Pair : [P(Nat, Nat)]
 
@@ -225,7 +225,7 @@ fn bit_counts_program(bits: u16) -> String {
         .map(|at| format!("{word}.wrap(byte(bytes, {at})).shift_left({})", at * 8))
         .collect();
     format!(
-        "import std.host {{Host}}
+        "import faun.host {{Host}}
 
          byte : (List(U8), Nat) -> Nat
          byte(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
@@ -345,7 +345,7 @@ fn widened_counts_program(read: u16, counted: u16) -> String {
         .map(|at| format!("{narrow}.wrap(byte(bytes, {at})).shift_left({})", at * 8))
         .collect();
     format!(
-        "import std.host {{Host}}
+        "import faun.host {{Host}}
 
          byte : (List(U8), Nat) -> Nat
          byte(bytes, at) -> bytes.get(at).ok_or(0).to_nat()
@@ -394,7 +394,7 @@ fn counts_widened_words_at_wider_width() {
 /// A list built while the program runs is a buffer: counting builds one by
 /// pushing in place, reversing builds another, and the first element is
 /// read back from where the buffer holds it.
-const LIST: &str = "import std {Succ}
+const LIST: &str = "import faun {Succ}
 
                     small : Nat -> Nat
                     small(0) -> 0
@@ -436,7 +436,7 @@ fn reserves_buffers_for_runtime_lists() {
 
 /// A list's length is what its buffer says it holds: counting one reads
 /// that, and walks nothing.
-const LENGTH: &str = "import std {Succ}
+const LENGTH: &str = "import faun {Succ}
 
                       small : Nat -> Nat
                       small(0) -> 0
@@ -512,7 +512,7 @@ fn preserves_managed_aliases_across_wide_calls() {
 /// then `body`, after the definitions in `above`.
 fn sized(above: &str, body: &str) -> String {
     format!(
-        "import std.host {{Host}}\n\n{above}\nmain!(host) -> (\n  \
+        "import faun.host {{Host}}\n\n{above}\nmain!(host) -> (\n  \
          args = host.args!()\n  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n{body}\n  host.exit!(0)\n)\n"
     )
 }

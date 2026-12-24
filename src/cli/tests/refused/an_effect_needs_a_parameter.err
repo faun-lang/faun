@@ -4,4 +4,4 @@ error: effect `run!` needs a parameter
 1 | run!() -> 10
   | ^^^^
   |
-  = help: take the host: `run!(host) -> …`
+  = help: take the host: `run!(host) -> 10`

@@ -1,0 +1,5 @@
+quadruple(n) -> maths.double(maths.double(n))
+
+pairs(xs) -> combinatorics.combinations(xs, 2)
+
+triple(n) -> math.triple(n)

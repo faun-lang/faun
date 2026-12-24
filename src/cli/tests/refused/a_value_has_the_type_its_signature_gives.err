@@ -1,4 +1,4 @@
-error: mismatched types
+error: `x` has the wrong type
  --> a_value_has_the_type_its_signature_gives.fn:2:5
   |
 1 | x : Nat

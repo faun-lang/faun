@@ -1,4 +1,4 @@
-import std.host {Files}
+import faun.host {Files}
 
 main!(host) -> host.exit!(0)
 

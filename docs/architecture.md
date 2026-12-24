@@ -14,23 +14,24 @@ source ─ syntax ──── tokens and a tree, as written
          targets/* ─ registers, calls, instructions, the executable
 ```
 
-| Crate      | Owns                                                                              |
-| ---------- | --------------------------------------------------------------------------------- |
-| `syntax`   | the lexer, the parser and the [grammar](../src/syntax/README.md)                  |
-| `frontend` | names, types, coverage, resources, packages ([README](../src/frontend/README.md)) |
-| `barb`     | the core language and its optimizer ([README](../src/barb/README.md))             |
-| `machine`  | machine IR, [memory](memory.md), the runtime, and the `Target` trait              |
-| `regalloc` | a register allocator and selector a target may use                                |
-| `targets`  | [a crate per machine](targets.md): x86-64, AArch64, wasm32, Armv6-M, the 6502     |
-| `driver`   | runs the line, and holds the standard library, checked in advance                 |
-| `fetch`    | downloads the packages a program names by URL into the user's cache               |
-| `cli`      | the `faun` command, and the tests of whole programs                               |
-| `playground` | the compiler for [a web page](https://faun-lang.org/play/), as WebAssembly     |
-| `fuzz`     | random programs, run every way the compiler can ([README](../src/fuzz/README.md)) |
+| Crate         | Owns                                                                                           |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `diagnostics` | every sentence the compiler says, and how it is shown ([README](../src/diagnostics/README.md)) |
+| `syntax`      | the lexer, the parser and the [grammar](../src/syntax/README.md)                               |
+| `frontend`    | names, types, coverage, resources, packages ([README](../src/frontend/README.md))              |
+| `barb`        | the core language and its optimizer ([README](../src/barb/README.md))                          |
+| `machine`     | machine IR, [memory](memory.md), the runtime, and the `Target` trait                           |
+| `regalloc`    | a register allocator and selector a target may use                                             |
+| `targets`     | [a crate per machine](targets.md): x86-64, AArch64, wasm32, Armv6-M, the 6502                  |
+| `driver`      | runs the line, and holds the standard library, checked in advance                              |
+| `fetch`       | downloads the packages a program names by URL into the user's cache                            |
+| `cli`         | the `faun` command, and the tests of whole programs                                            |
+| `playground`  | the compiler for [a web page](https://faun-lang.org/play/), as WebAssembly                     |
+| `fuzz`        | random programs, run every way the compiler can ([README](../src/fuzz/README.md))              |
 
 | Folder     | Holds                                                                    |
 | ---------- | ------------------------------------------------------------------------ |
-| `std`      | the standard library, and each target's host under `std/targets`         |
+| `library`  | the standard library, and each target's host under `library/targets`     |
 | `examples` | programs, and libraries that are packages of their own                   |
 | `eval`     | the compiler measured against its own past ([method](../eval/README.md)) |
 | `docs`     | [the notes](README.md)                                                   |
@@ -40,7 +41,7 @@ Four ideas explain most of the design:
 - **Values, not places.** A program cannot name a layout, an address or an
   identity, so each tier below is free to choose one.
 - **Shape, not name.** Numbers, lists and strings are ordinary Faun in
-  `std`. The compiler recognizes what a definition computes from its code. A
+  `faun`. The compiler recognizes what a definition computes from its code. A
   miss costs speed, never meaning.
 - **The whole program.** Every type, callback and call is known, so generic
   code becomes direct calls and nothing unused is built.
@@ -121,7 +122,7 @@ Use one `--target` throughout, since it decides ranges and what survives.
 - **Why compile the whole program each time?** Specialization needs every
   call. The standard library alone is checked when the compiler is built and
   stored in it, which made an empty program's compile a fifth of the work.
-  `FAUN_STD` names a directory to read it from instead.
+  `FAUN_LIBRARY` names a directory to read it from instead.
 - **Why are floats recognized by a fingerprint?** No equation shows that
-  code rounds as IEEE 754 does. So Barb knows the exact code of std's float
-  routines ([floats](ranges.md#floats)).
+  code rounds as IEEE 754 does. So Barb knows the exact code of the library's
+  float routines ([floats](ranges.md#floats)).

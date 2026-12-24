@@ -1,7 +1,7 @@
 # A client that connects for one request.
 
 import poller {Poller, Source.*, Event.*, Next.*}
-import std.host {Host, Address, Ip.*, WatchedTcpStream, Instant}
+import faun.host {Host, Address, Ip.*, WatchedTcpStream, Instant}
 import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
 import limits {Limits, default_limits}
 import request {Request}

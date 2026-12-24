@@ -56,11 +56,10 @@ fn help_examples_work() {
         main!(host) -> host.exit!(0)",
     );
     let directory = package.entry().parent().unwrap().to_owned();
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.fn"),
-        directory.join("hello.fn"),
-    )
-    .unwrap();
+    let hello = include_str!("../../../../examples/hello.fn");
+    // An error shows a reader with no program this one.
+    assert_eq!(hello.trim_end(), faun_diagnostics::programs::FIRST_PROGRAM);
+    std::fs::write(directory.join("hello.fn"), hello).unwrap();
     let Ran { stdout: help, .. } = faun(&["--help"]);
     let (_, examples) = help.split_once("\nExamples:\n").expect("help has examples");
     let invocations = examples
@@ -132,22 +131,22 @@ fn missing_argument_shows_usage() {
     assert!(out.is_empty(), "{out}");
     assert_eq!(
         said,
-        "error: faun run needs a source file\n\n\
+        "error: `faun run` needs a source file\n\n\
          Usage: faun run [--color=WHEN] [--deny-warnings] [--target=TARGET] [--debug] PATH [ARGS]...\n\n\
          For more, try `faun run --help`\n"
     );
     for (args, needs) in [
-        (&["check"][..], "faun check needs a source file"),
-        (&["build", "--symbols"], "faun build needs a source file"),
-        (&["test"], "faun test needs a source file"),
+        (&["check"][..], "`faun check` needs a source file"),
+        (&["build", "--symbols"], "`faun build` needs a source file"),
+        (&["test"], "`faun test` needs a source file"),
         (
             &["emit"],
-            "faun emit needs a stage to print: barb, machine, claims, target or storage",
+            "`faun emit` needs a stage to print: barb, machine, claims, target or storage",
         ),
-        (&["emit", "barb"], "faun emit needs a source file"),
-        (&["census"], "faun census needs a source file"),
-        (&["docs"], "faun docs needs a package's root module"),
-        (&["fetch"], "faun fetch needs a package's root module"),
+        (&["emit", "barb"], "`faun emit` needs a source file"),
+        (&["census"], "`faun census` needs a source file"),
+        (&["docs"], "`faun docs` needs a package's root module"),
+        (&["fetch"], "`faun fetch` needs a package's root module"),
     ] {
         let Ran {
             status,

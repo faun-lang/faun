@@ -76,7 +76,7 @@ fn minimal_hello_prints_hello() {
 fn streams_return_success_or_error() {
     let package = support::Package::new(
         "streams",
-        "import std.host {Host, IoError}
+        "import faun.host {Host, IoError}
 
          main!(host) -> (
            read = host.stdin.read_text!()
@@ -268,7 +268,7 @@ fn effect_line_continues() {
 fn forwarded_failure_continues() {
     let package = support::Package::new(
         "passed-on",
-        "import std.host {WriteError}
+        "import faun.host {WriteError}
 
          main!(host) -> (
            _ = greet!(host)
@@ -344,7 +344,7 @@ fn runners_pass_arguments() {
 
     let second = support::Package::new(
         "run-result-args",
-        "second : {args: List(List(U8))} -> Result(Str, [OutOfBounds, InvalidUtf8])
+        "second : {args: List(List(U8))} -> Result(Str, [OutOfBounds, NotUtf8])
          second({args}) -> Str.from_utf8(args.get(1)?)
 
          main!(host) -> host.run!(second)",
@@ -438,6 +438,77 @@ fn endless_list_hangs_where_its_length_is_read() {
            host.exit!(0)
          )",
     ));
+}
+
+/// Definitions with a base case their arguments never reach, and an
+/// expression reading only a value or a size known in advance.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const MISSED_BASE_CASES: [[&str; 3]; 5] = [
+    [
+        "missed-number",
+        "walk(n, m) -> if n == 1000 then 7 else walk(n, m)",
+        "walk(n, 1)",
+    ],
+    [
+        "missed-size",
+        "walk(n) -> if n == 1000 then [] else walk(n)",
+        "walk(n).size()",
+    ],
+    [
+        "missed-empty",
+        "walk(n) -> if n == 1000 then [] else walk(n)",
+        "walk(n) == []",
+    ],
+    [
+        "missed-argument",
+        "walk(n, xs) -> if n == 1000 then xs else walk(n, xs)",
+        "walk(n, [n, 2]).size()",
+    ],
+    [
+        "missed-guard",
+        "walk(n, m) -> if n == 1000 then 7 else walk(n, m)
+
+         pick(a, b) -> if a < 10 then b + 1 else a * b + 3",
+        "pick(walk(n, 1), n) + pick(walk(n, 2), n + 1)",
+    ],
+];
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn recursion_missing_its_base_case_hangs() {
+    for [name, definitions, read] in MISSED_BASE_CASES {
+        let source = format!(
+            "{definitions}
+
+             main!(host) -> (
+               n = host.args!().size()
+               host.println!(\"before\")
+               host.println!(\"${{{read}}}\")
+               host.exit!(0)
+             )"
+        );
+        assert!(hangs(name, &source), "{name}");
+    }
+}
+
+#[test]
+fn drops_recursion_known_to_end_where_its_result_is_known() {
+    let package = support::Package::new(
+        "counted-down",
+        "import faun {Succ}
+
+         walk : (Nat, Nat) -> Nat
+         walk(0, _) -> 7
+         walk(Succ(n), m) -> walk(n, m + 1)
+
+         main!(host) -> (
+           host.println!(\"${walk(host.args!().size(), 1)}\")
+           host.exit!(0)
+         )",
+    );
+    let lowered = support::faun(&["emit", "machine"], &package.entry(), &[], b"");
+    assert_eq!(lowered.status, Some(0), "{}", lowered.stderr);
+    assert!(!lowered.stdout.contains("walk"), "{}", lowered.stdout);
 }
 
 /// The 6502 passes arguments past the fourth in a cell its caller creates,
@@ -616,7 +687,7 @@ fn run_on(target: &str, entry: &Path, input: &[u8]) -> Ran {
 fn reports_stack_overflow() {
     let package = support::Package::new(
         "deep",
-        "import std {Succ}
+        "import faun {Succ}
 
          again : Nat -> Nat
          again(0) -> 0
@@ -768,7 +839,7 @@ fn stdin_runner_passes_input() {
     );
     let named = support::Package::new(
         "run-result-input",
-        "named : {args: List(List(U8)), stdin: List(U8)} -> Result(Str, [OutOfBounds, InvalidUtf8])
+        "named : {args: List(List(U8)), stdin: List(U8)} -> Result(Str, [OutOfBounds, NotUtf8])
          named({args, stdin}) -> (
            name = Str.from_utf8(args.get(1)?)?
            text = Str.from_utf8(stdin).ok_or(\"\")
@@ -872,7 +943,7 @@ fn is_for_another_target(path: &Path) -> bool {
     } else {
         "x86_64-linux"
     };
-    let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std/targets");
+    let targets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library/targets");
     path.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem != own && targets.join(stem).is_dir())
@@ -1054,7 +1125,7 @@ fn rps_arena_matches_ori() {
 fn open_returns_error_kind() {
     let package = support::Package::new(
         "files",
-        "import std.host {CloseError, Files, InputFile, OutputFile, IoError, OutputMode.*}
+        "import faun.host {CloseError, Files, InputFile, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
            status = met!(host.files)
@@ -1071,7 +1142,7 @@ fn open_returns_error_kind() {
          )
 
          said! : (Result(InputFile, IoError), Result(OutputFile, IoError), Result(InputFile, IoError), Result(OutputFile, IoError)) => Nat
-         said!(Error(NotFound), Error(AlreadyExists), Error(Escapes), Ok(file)) -> (
+         said!(Error(Missing), Error(AlreadyExists), Error(Escapes), Ok(file)) -> (
            wrote = file.write!(\"!\".to_utf8())
            closed = file.close!()
            0
@@ -1104,7 +1175,7 @@ fn open_returns_error_kind() {
 fn entropy_draws_exact_count() {
     let package = support::Package::new(
         "entropy",
-        "import std.host {EntropyError}
+        "import faun.host {EntropyError}
 
          main!(host) -> (
            none = host.entropy.bytes!(0)
@@ -1139,7 +1210,7 @@ fn entropy_draws_exact_count() {
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
     assert!(
-        error.contains("`std.host` does not export `EntropyError`"),
+        error.contains("`faun.host` does not export `EntropyError`"),
         "{error}"
     );
 }
@@ -1185,7 +1256,7 @@ fn entropy_seeds_differ() {
 fn monotonic_clock_never_decreases() {
     let package = support::Package::new(
         "monotonic",
-        "import std.host {Host, MonotonicClock}
+        "import faun.host {Host, MonotonicClock}
 
          main!(host) -> (
            first = host.monotonic_clock.now!()
@@ -1215,7 +1286,7 @@ fn monotonic_clock_never_decreases() {
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
     assert!(
-        error.contains("`std.host` does not export `MonotonicClock`"),
+        error.contains("`faun.host` does not export `MonotonicClock`"),
         "{error}"
     );
 }
@@ -1225,7 +1296,7 @@ fn monotonic_clock_never_decreases() {
 fn wall_clock_returns_time() {
     let package = support::Package::new(
         "wall_clock",
-        "import std.host {Host, WallClock}
+        "import faun.host {Host, WallClock}
 
          main!(host) -> (
            now = host.wall_clock.now!()
@@ -1260,7 +1331,7 @@ fn wall_clock_returns_time() {
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
     assert!(
-        error.contains("`std.host` does not export `WallClock`"),
+        error.contains("`faun.host` does not export `WallClock`"),
         "{error}"
     );
 }
@@ -1270,7 +1341,7 @@ fn wall_clock_returns_time() {
 fn sleep_never_wakes_early() {
     let package = support::Package::new(
         "sleep",
-        "import std.host {Host, MonotonicClock}
+        "import faun.host {Host, MonotonicClock}
 
          main!(host) -> (
            clock = host.monotonic_clock
@@ -1311,7 +1382,7 @@ fn sleep_never_wakes_early() {
 fn effect_calls_callback_in_order() {
     let package = support::Package::new(
         "callbacks",
-        "import std.host {Stdout}
+        "import faun.host {Stdout}
 
          shout! : (Stdout, Str) => {}
          shout!(out, word) -> (
@@ -1476,7 +1547,7 @@ fn callback_is_passed_effect() {
 fn effect_lambda_writes_to_captured_file() {
     let package = support::Package::new(
         "effect-lambdas",
-        "import std.host {OutputMode.*}
+        "import faun.host {OutputMode.*}
 
          main!(host) -> (
            opened = host.files.open_output!(\"words.txt\", Overwrite)
@@ -1509,8 +1580,8 @@ fn effect_lambda_writes_to_captured_file() {
     assert_eq!(written, "onetwo");
 }
 
-const FILES_AT_PLACES: &str = "import std {close_after!}
-         import std.host {Files, IoError, EditMode.*, OutputMode.*}
+const FILES_AT_PLACES: &str = "import faun {close_after!}
+         import faun.host {Files, IoError, EditMode.*, OutputMode.*}
 
          main!(host) -> (
            edited = edited!(host.files)
@@ -1607,7 +1678,7 @@ fn short_pieces_are_written() {
 fn failed_read_returns_error() {
     let package = support::Package::new(
         "read-a-directory",
-        "import std.host {Files, InputFile, OpenError, ReadError, Chunk}
+        "import faun.host {Files, InputFile, OpenError, ReadError, Chunk}
 
          main!(host) -> (
            opened = host.files.open!(\".\")
@@ -1642,7 +1713,7 @@ fn failed_read_returns_error() {
 fn appends_are_linear() {
     let package = support::Package::new(
         "appends",
-        "import std {Succ}
+        "import faun {Succ}
 
          built : (Nat, List(Nat)) -> List(Nat)
          built(0, values) -> values
@@ -1664,7 +1735,7 @@ fn appends_are_linear() {
 fn first_answer_stops_search() {
     let package = support::Package::new(
         "first-of-all",
-        "import std {Succ}
+        "import faun {Succ}
 
          leaves : (Nat, Nat) -> List(Nat)
          leaves(0, k) -> [k]
@@ -1682,7 +1753,7 @@ fn first_answer_stops_search() {
 fn first_answer_stops_walk() {
     let package = support::Package::new(
         "walked-first",
-        "import std {Succ}
+        "import faun {Succ}
 
          leaves : (Nat, Nat) -> List(Nat)
          leaves(0, k) -> [k]
@@ -1701,7 +1772,7 @@ fn first_answer_stops_walk() {
              leaves(4, 2).map(|n| n % 1000).first() == Ok(32),
              leaves(4, 4).find(|n| n % 3 == 0) == Ok(66),
              leaves(4, 6).keep_if(|n| n > 200).first() == Error(Empty),
-             leaves(4, 7).find(|n| n > 200) == Error(NotFound),
+             leaves(4, 7).find(|n| n > 200) == Error(Missing),
              !leaves(4, 8).any(|n| n > 200),
            ]
            host.exit!(U8.wrap(deep.count(|held| held) * 10 + small.count(|held| held)))
@@ -1716,7 +1787,7 @@ fn first_answer_stops_walk() {
 fn joins_before_list_are_linear() {
     let package = support::Package::new(
         "joins-before",
-        "import std {Succ}
+        "import faun {Succ}
 
          built : (Nat, List(Nat)) -> List(Nat)
          built(0, values) -> values

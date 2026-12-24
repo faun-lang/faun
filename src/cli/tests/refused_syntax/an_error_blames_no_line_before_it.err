@@ -1,10 +1,10 @@
-error: this numeral needs digits after its `e`
+error: this number needs digits after its `e`
  --> an_error_blames_no_line_before_it.fn:1:68
   |
 1 | exponent(b) -> (c = b (d, e) = (c, c) d * e) expect exponent(1) == 1expect True
   |                                                                    ^^
   |
-  = help: write the exponent: `1e2`
+  = help: write the exponent: `1e…`
 
 error: expected an expression, found `=`
  --> an_error_blames_no_line_before_it.fn:2:50
@@ -18,10 +18,10 @@ error: unknown character `@`
 3 | character(b) -> (c = b (d, e) = (c, c) d * e) @
   |                                               ^
 
-error: expected a new line, found `(`
+error: this `(` cannot have a space before it
  --> an_error_blames_no_line_before_it.fn:4:22
   |
 4 | call(n) -> (c = half (n) c + = 1)
   |                      ^
   |
-  = help: write the `(` straight after the name: `half(…)`
+  = help: remove the space: `half(n)`

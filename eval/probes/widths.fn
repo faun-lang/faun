@@ -7,7 +7,7 @@
 
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 # What `a` and `b` answer to ==, <, > and monus each way round, as one
 # number.

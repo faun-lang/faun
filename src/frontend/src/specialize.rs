@@ -25,7 +25,7 @@ use crate::check::{
 };
 use crate::context::Context;
 use crate::declarations::Data;
-use crate::diagnostic::{Advised, Defect, LocateDefect, PassError, StepError, defect};
+use crate::diagnostic::{Defect, LocateDefect, PassError, StepError, defect};
 use crate::hir as h;
 use crate::narrow::{Narrowed, Narrowings};
 use crate::typed as t;

@@ -4,5 +4,5 @@ error: `Box.peek` needs a clause
 2 |   peek : Box -> Nat
   |   ^^^^^^^^^^^^^^^^^
   |
-  = note: only the host can declare a definition without one
+  = note: the compiler derives only `equals`, `compare`, `inspect` and `hash_into`
   = help: write a clause: `peek(_) -> …`

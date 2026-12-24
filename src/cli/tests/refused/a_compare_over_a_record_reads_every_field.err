@@ -1,0 +1,19 @@
+error: `Pair` has no method `compare`
+ --> a_compare_over_a_record_reads_every_field.fn:6:17
+  |
+6 | larger(a, b) -> a > b
+  |                 ^^^^^
+  |
+  = note: this operator calls `compare`
+  = note: `Pair` contains a record, which has no order
+  = help: write a `compare` clause in the block of `Pair`: `compare(Pair(a), Pair(b)) -> (a.aardvark, a.zebra).compare((b.aardvark, b.zebra))`
+
+error: `Only` has no method `compare`
+ --> a_compare_over_a_record_reads_every_field.fn:9:16
+  |
+9 | wider(a, b) -> a > b
+  |                ^^^^^
+  |
+  = note: this operator calls `compare`
+  = note: `Only` contains a record, which has no order
+  = help: write a `compare` clause in the block of `Only`: `compare(Only(a), Only(b)) -> a.size.compare(b.size)`

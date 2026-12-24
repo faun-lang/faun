@@ -9,8 +9,6 @@
 //!
 //! [`resolve`] gets unpacked bundles through [`Fetch`].
 
-mod errors;
-
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,12 +16,12 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::ast::{Item, Module};
-use crate::diagnostic::{Diagnostic, Location, Unplaced};
+use crate::diagnostic::{Diagnostic, Location, Message};
 use crate::modules::{decoded, header_fields, module_base};
 use crate::{ParseError, Source};
 
-pub(crate) use errors::PackageError;
-pub use errors::UrlError;
+use faun_diagnostics::modules::cannot_read;
+use faun_diagnostics::packages::{PackageError, UrlError};
 
 /// The Bitcoin alphabet excludes easily confused characters.
 const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -149,8 +147,10 @@ impl PackageUrl {
                 last: last.to_owned(),
             })?;
         let versions = versions(before);
-        if versions.len() > 1 {
-            return Err(UrlError::TwoVersions);
+        if let [first, second, ..] = versions.as_slice() {
+            return Err(UrlError::TwoVersions {
+                versions: [first.version.to_string(), second.version.to_string()],
+            });
         }
         let scheme = &written[..written.len() - rest.len()];
         let (version, package) = match versions.first() {
@@ -266,9 +266,7 @@ pub(crate) struct ParsedRoot {
 
 impl ParsedRoot {
     fn read(path: &Path) -> Result<Self, Diagnostic> {
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            Diagnostic::new(format!("cannot read `{}`: {error}", path.display()))
-        })?;
+        let text = std::fs::read_to_string(path).map_err(|error| cannot_read(path, error))?;
         Ok(Self::parse(path, text))
     }
 
@@ -364,7 +362,7 @@ pub fn resolve_open(
         };
         walk.package(
             entry,
-            &mut vec![root_name(entry)],
+            &mut vec![entry.display().to_string()],
             0,
             PackagePosition::Entry,
         )?;
@@ -385,7 +383,7 @@ pub fn resolve_open(
         }
         chosen = next;
     }
-    Err(Unplaced::from(PackageError::UnstableVersions).without_place())
+    Err(Message::from(PackageError::UnstableVersions).without_place())
 }
 
 /// Keep the root's requested version unless another mention requires a higher
@@ -408,7 +406,7 @@ fn choose(
                 chain: needing[..needing.len() - 1].to_vec(),
                 needed: highest.url.written.clone(),
             };
-            return Err(Unplaced::from(error)
+            return Err(Message::from(error)
                 .without_place()
                 .at_location(own.origin.location.clone()));
         }
@@ -429,10 +427,10 @@ fn highest(mentioned: &[Mention]) -> Result<&Mention, Diagnostic> {
         let version = highest.url.version.expect("a group's versions are written");
         let error = PackageError::TwoBundles {
             dependency: highest.dependency().to_owned(),
-            version,
+            version: version.to_string(),
             urls: [highest.url.written.clone(), other.url.written.clone()],
         };
-        return Err(Unplaced::from(error)
+        return Err(Message::from(error)
             .without_place()
             .at_location(highest.origin.location.clone()));
     }
@@ -515,7 +513,7 @@ impl Walk<'_> {
         {
             let SelectedModule { module, chosen } = if PackageUrl::is_url(&written) {
                 let origin = Origin {
-                    chain: [&chain[..], &[format!("`{name}`")]].concat(),
+                    chain: [&chain[..], std::slice::from_ref(&name)].concat(),
                     position,
                     location: at.clone(),
                 };
@@ -537,7 +535,7 @@ impl Walk<'_> {
                 shown,
             });
             if !shown {
-                chain.push(format!("`{name}`"));
+                chain.push(name);
                 self.package(&module, chain, depth + 1, PackagePosition::Dependency)
                     .map_err(|diagnostic| diagnostic.or_at_location(at))?;
                 chain.pop();
@@ -569,7 +567,7 @@ impl Walk<'_> {
         origin: Origin,
     ) -> Result<SelectedModule, Diagnostic> {
         let url = PackageUrl::parse(written).map_err(|error| {
-            Unplaced::from(PackageError::Url {
+            Message::from(PackageError::Url {
                 dependency: name.to_owned(),
                 error,
             })
@@ -600,10 +598,6 @@ impl Walk<'_> {
             .flatten();
         Ok(SelectedModule { module, chosen })
     }
-}
-
-fn root_name(entry: &Path) -> String {
-    format!("`{}`", entry.display())
 }
 
 #[derive(Debug)]
@@ -854,7 +848,9 @@ mod tests {
             ),
             (
                 format!("https://example.com/1.0.0/2.0.0/{hash}.tar.zst"),
-                UrlError::TwoVersions,
+                UrlError::TwoVersions {
+                    versions: ["1.0.0".to_owned(), "2.0.0".to_owned()],
+                },
             ),
             (
                 format!("https://example.com/{hash}.tar.zst?x=1"),
@@ -863,6 +859,10 @@ mod tests {
         ] {
             assert_eq!(url(&written).unwrap_err(), expected, "{written}");
         }
+    }
+
+    #[test]
+    fn a_version_has_three_parts() {
         assert!(versions("1.2.3.4").is_empty());
     }
 }

@@ -1,0 +1,7 @@
+error: `uses` needs packages, not a string
+ --> a_url_used_as_a_dependency_needs_a_name_of_its_own.fn:1:10
+  |
+1 | package {uses: "https://example.com/pcg.tar.zst"}
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: write each package's name and path: `uses: {…: "https://example.com/pcg.tar.zst"}`

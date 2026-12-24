@@ -10,11 +10,13 @@ error: this `]` has no opening `[`
 2 | list = 1]
   |         ^
 
-error: expected `)` or `,`, found `]`
+error: this `]` cannot close a `(`
  --> a_bracket_has_its_partner.fn:3:20
   |
 3 | pair(a, b) -> (a, b]
   |                    ^
+  |
+  = help: write `)`
 
 error: this `[` needs a closing `]`
  --> a_bracket_has_its_partner.fn:4:12

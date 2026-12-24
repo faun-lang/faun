@@ -1,29 +1,29 @@
-//! Words the error for a line whose value nothing reads.
+//! Finds what was meant by a line whose value nothing reads.
 
-use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Name, Run, Tree};
-use super::error::{Advised, LateCheck, SyntaxError};
-use super::foreign::{PRINT_A_LINE, PRINTERS};
+use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Tree};
+use super::error::{LateCheck, SyntaxError};
+use faun_diagnostics::syntax::blocks;
+use faun_diagnostics::syntax::fixes::{self, Fix};
 
-pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> SyntaxError {
-    let error = SyntaxError::late(
-        LateCheck::DiscardedValue,
-        tree[value].span,
-        "this expression's result is discarded",
-    )
-    .label("unused");
+pub(crate) struct Discard {
+    pub(crate) error: SyntaxError,
+    /// Whether the line is wrong whatever its names and types are, as
+    /// `name == value` and an effect that is not called are.
+    pub(crate) is_certain: bool,
+}
+
+pub(crate) fn discarded(tree: &Tree, value: ExprId, source: &str) -> Discard {
     let line = Discarded { tree, source };
     let meant = tree.bare(value);
-    if let Some(help) = line.meant(meant) {
-        return error.help(help);
+    let message = match (line.meant(meant), line.receiver_name(meant)) {
+        (Some(fix), _) => blocks::discarded_value(fix),
+        (None, Some(name)) => blocks::discarded_method(name, tree[meant].span.text(source)),
+        (None, None) => blocks::discarded_value(fixes::remove_or_bind()),
+    };
+    Discard {
+        error: SyntaxError::late(LateCheck::DiscardedValue, tree[value].span, message),
+        is_certain: line.is_certain(meant),
     }
-    if let Some((bound, method)) = line.method_of_a_name(meant) {
-        return error
-            .note(format!(
-                "the call returns a new value, and `{bound}` stays as it was"
-            ))
-            .help(format!("bind the result: `{bound} = {bound}.{method}(…)`"));
-    }
-    error.help("remove the line, or bind the value to a name")
 }
 
 struct Discarded<'a> {
@@ -33,70 +33,41 @@ struct Discarded<'a> {
 
 impl<'a> Discarded<'a> {
     /// What to write in place of a line that is most likely another mistake.
-    fn meant(&self, value: ExprId) -> Option<String> {
+    fn meant(&self, value: ExprId) -> Option<Fix> {
         let Expr { span, kind } = self.tree[value];
         match kind {
             ExprKind::Binary {
                 op: BinaryOp::Equal,
                 left,
                 ..
-            } if matches!(self.tree[left].kind, ExprKind::Name(_)) => Some(format!(
-                "bind the name with one `=`: `{} = …`",
-                self.tree[left].span.text(self.source)
-            )),
+            } if matches!(self.tree[left].kind, ExprKind::Name(_)) => Some(
+                fixes::bind_with_one_equals(self.tree[left].span.text(self.source)),
+            ),
             ExprKind::Name(name) | ExprKind::Member(_, name) if name.is_effect(self.source) => {
-                Some(format!("call the effect: `{}(…)`", span.text(self.source)))
+                Some(fixes::call_effect(span.text(self.source)))
             }
-            ExprKind::Call(called, arguments) => self.call(called, arguments),
-            ExprKind::Method {
-                receiver,
-                name,
-                arguments,
-            } => self.effect_method(receiver, name, arguments),
             _ => None,
         }
     }
 
-    /// The name and the method of `name.method(…)`.
-    fn method_of_a_name(&self, value: ExprId) -> Option<(&'a str, &'a str)> {
-        let ExprKind::Method { receiver, name, .. } = self.tree[value].kind else {
-            return None;
-        };
-        Some((self.name(receiver)?, name.text(self.source)))
-    }
-
-    fn call(&self, called: ExprId, arguments: Run<ExprId>) -> Option<String> {
-        let function = self.name(called)?;
-        if self.passes_host(arguments) {
-            return Some(format!("call an effect with its `!`: `{function}!(…)`"));
+    fn is_certain(&self, value: ExprId) -> bool {
+        match self.tree[value].kind {
+            ExprKind::Binary {
+                op: BinaryOp::Equal,
+                left,
+                ..
+            } => matches!(self.tree[left].kind, ExprKind::Name(_)),
+            ExprKind::Name(name) | ExprKind::Member(_, name) => name.is_effect(self.source),
+            _ => false,
         }
-        PRINTERS
-            .contains(&function)
-            .then(|| PRINT_A_LINE.to_owned())
     }
 
-    /// A method of the host, or one passed the host, is most likely an effect
-    /// whose `!` is missing.
-    fn effect_method(
-        &self,
-        receiver: ExprId,
-        name: Name,
-        arguments: Run<ExprId>,
-    ) -> Option<String> {
-        if self.name(receiver) != Some("host") && !self.passes_host(arguments) {
-            return None;
+    /// `name` in `name.method(…)`.
+    fn receiver_name(&self, value: ExprId) -> Option<&'a str> {
+        match self.tree[value].kind {
+            ExprKind::Method { receiver, .. } => self.name(receiver),
+            _ => None,
         }
-        Some(format!(
-            "call an effect with its `!`: `{}.{}!(…)`",
-            self.tree[receiver].span.text(self.source),
-            name.text(self.source)
-        ))
-    }
-
-    fn passes_host(&self, arguments: Run<ExprId>) -> bool {
-        self.tree[arguments]
-            .iter()
-            .any(|&argument| self.name(argument) == Some("host"))
     }
 
     fn name(&self, value: ExprId) -> Option<&'a str> {

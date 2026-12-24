@@ -7,7 +7,7 @@
 use crate::support::{MACHINES, Package, Ran, faun};
 
 const SOURCE: &str = r#"
-        import std {Succ}
+        import faun {Succ}
 
         Steps : [End, Step(Nat, Nat, Steps)]
 

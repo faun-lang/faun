@@ -2,8 +2,8 @@
 # what standard output took of an empty write, which a guard keeps below
 # 32. The constants fold; what depends on the count is evaluated as it runs.
 
-import std.host {Host}
-import std {Succ}
+import faun.host {Host}
+import faun {Succ}
 
 below : (Nat, Nat) -> Bool
 below(_, 0) -> False
