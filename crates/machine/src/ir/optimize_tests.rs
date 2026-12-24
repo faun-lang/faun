@@ -3380,3 +3380,27 @@ fn bounds_what_a_shift_down_leaves() {
         word
     );
 }
+
+/// Nothing is below zero, though what is compared is unknown.
+#[test]
+fn answers_what_is_below_zero() {
+    let (mut p, main) = Program::new("main");
+    let test = p.declare("test", &[Class::Word], &[Class::Word; 2]);
+    p.define(test, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let below = b.compare(Relation::Less, args[0], zero);
+        let above = b.compare(Relation::Less, zero, args[0]);
+        b.ret(&[below, above]);
+    });
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    let p = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let body = p.function(test).body().unwrap();
+    let compares = p
+        .walk(body)
+        .filter(|(op, _)| matches!(op, Op::Compare { .. }))
+        .count();
+    assert_eq!(compares, 1);
+}

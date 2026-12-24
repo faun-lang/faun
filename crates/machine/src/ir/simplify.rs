@@ -460,6 +460,16 @@ impl rewrite::Pass for Simplify<'_> {
                 rebuild.stands_for(results[0], b.constant(Class::Word, result));
                 true
             }
+            // Nothing is below zero.
+            Op::Compare {
+                relation: Relation::Less,
+                right,
+                ..
+            } if self.number(right) == Some(0) => {
+                self.folded[results[0].index()] = Some(0);
+                rebuild.stands_for(results[0], b.constant(Class::Word, 0));
+                true
+            }
             Op::Compare {
                 relation: Relation::Less,
                 left,
