@@ -9,6 +9,4 @@
 export {Hasher}
 
 # A type that accepts words and byte strings from a key’s `hash_into`.
-Hasher(h) = where
-  h.write_u64 : (h, U64) -> h &
-  h.write_bytes : (h, List(U8)) -> h
+Hasher(h) = where h.write_u64 : (h, U64) -> h & h.write_bytes : (h, List(U8)) -> h

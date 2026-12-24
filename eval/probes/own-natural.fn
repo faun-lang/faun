@@ -20,7 +20,9 @@ Count : [None, More(Count)].(
 )
 
 total : Nat -> Nat
-total(n) -> List.range(n).fold(0, |sum, i| sum + Count.add(Count.of_nat(i % 200), Count.of_nat(i % 7)).to_nat())
+total(n) -> List.range(n).fold(0, |sum, i|
+  sum + Count.add(Count.of_nat(i % 200), Count.of_nat(i % 7)).to_nat()
+)
 
 main!(host) -> (
   args = host.args!()

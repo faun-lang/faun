@@ -3,11 +3,7 @@
 # undirected edge. The components are the circles of friends, each reached
 # from its first member through friends of friends.
 
-package {
-  uses: {
-    graph: "../src/graph"
-  }
-}
+package {uses: {graph: "../src/graph"}}
 
 import graph {UnGraph, Unweighted, components}
 

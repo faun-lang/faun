@@ -2,11 +2,7 @@
 # were still warm when they came round again — every repeat within the last
 # four distinct numbers is a hit, anything older was evicted.
 
-package {
-  uses: {
-    lru: "../src/lru"
-  }
-}
+package {uses: {lru: "../src/lru"}}
 
 import lru {Lru}
 

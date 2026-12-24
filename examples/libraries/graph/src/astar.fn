@@ -16,11 +16,14 @@ Route(e) = {cost: e, path: List(Nat)}
 
 # A cheapest route from `source` to `goal`, `guess` saying how far a node
 # looks from the goal. The weights must not be negative.
-astar : (g, Nat, Nat, Nat -> e) -> Result(Route(e), [Unreachable]) where Walkable(g, e) & Weight(e)
+astar : (g, Nat, Nat, Nat -> e) -> Result(Route(e), [Unreachable])
+  where Walkable(g, e) & Weight(e)
 astar(graph, source, goal, guess) -> (
   if source >= graph.node_count() return Error(Unreachable)
   open = Heap.empty.push(guess(source), {node: source, from: source, cost: e.zero})
-  searched(graph, goal, guess, open, List.repeat(Error(Unreachable), graph.node_count()))
+  searched(
+    graph, goal, guess, open, List.repeat(Error(Unreachable), graph.node_count())
+  )
 )
 
 # Every node settled so far, as `Ok` of the node it was reached from, or
@@ -29,10 +32,12 @@ Reached = List(Result(Nat, [Unreachable]))
 
 # The search from `open`, cheapest-looking first: a node's first entry
 # settles it, and the goal's ends the search.
-searched : (g, Nat, Nat -> e, Heap(e, {node: Nat, from: Nat, cost: e}), Reached) -> Result(Route(e), [Unreachable]) where Walkable(g, e) & Weight(e)
+searched : (g, Nat, Nat -> e, Heap(e, {node: Nat, from: Nat, cost: e}), Reached) ->
+  Result(Route(e), [Unreachable]) where Walkable(g, e) & Weight(e)
 searched(graph, goal, guess, open, reached) -> (
   open.pop() is Ok({value: {node, from, cost}, rest, *}) else return Error(Unreachable)
-  if reached.get(node).ok_or(Ok(node)).is_ok() return searched(graph, goal, guess, rest, reached)
+  if reached.get(node).ok_or(Ok(node)).is_ok() return
+    searched(graph, goal, guess, rest, reached)
   reached = reached.set(node, Ok(from))
   if node == goal return Ok({cost, path: traced(reached, node, [])})
   onward = graph.edges_from(node).map(|edge| (

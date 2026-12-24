@@ -32,7 +32,8 @@ Leftist(k, v) : [Leaf, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
   merge : (Leftist(k, v), Leftist(k, v)) -> Leftist(k, v) where Ordered(k)
   merge(Leaf, heap) -> heap
   merge(heap, Leaf) -> heap
-  merge(Node(_, ka, va, left, right), b is Node(_, kb, _, _, _)) if ka <= kb then joined(ka, va, left, merge(right, b))
+  merge(Node(_, ka, va, left, right), b is Node(_, kb, _, _, _)) if ka <= kb then
+    joined(ka, va, left, merge(right, b))
   merge(a, Node(_, kb, vb, left, right)) -> joined(kb, vb, left, merge(a, right))
 
   # The heap holding `value` too, at `key`.
@@ -46,14 +47,16 @@ Leftist(k, v) : [Leaf, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
 
   # Returns the minimum entry and the remaining heap, or `Error(Empty)`.
   # The order of entries with equal keys is unspecified.
-  pop : Leftist(k, v) -> Result({key: k, value: v, rest: Leftist(k, v)}, [Empty]) where Ordered(k)
+  pop : Leftist(k, v) -> Result({key: k, value: v, rest: Leftist(k, v)}, [Empty])
+    where Ordered(k)
   pop(Leaf) -> Error(Empty)
   pop(Node(_, key, value, left, right)) -> Ok({key, value, rest: merge(left, right)})
 
   # The heap of `entries`, each `(key, value)`, built by merging pairs of
   # heaps, each round halving how many there are, so it takes linear time.
   of_list : List((k, v)) -> Leftist(k, v) where Ordered(k)
-  of_list(entries) -> merged_all(entries.map(|(key, value)| Node(1, key, value, Leaf, Leaf)))
+  of_list(entries) ->
+    merged_all(entries.map(|(key, value)| Node(1, key, value, Leaf, Leaf)))
 
   # The entries cheapest first: every pop, in turn.
   to_list : Leftist(k, v) -> List((k, v)) where Ordered(k)
@@ -90,31 +93,46 @@ drained(heap, found) -> (
 nothing : Leftist(Nat, Str)
 nothing = Leftist.empty
 
-expect nothing.pop().is_error() & nothing.peek() == Error(Empty) & nothing.is_empty() & nothing.size() == 0
+expect nothing.pop().is_error()
+  & nothing.peek() == Error(Empty)
+  & nothing.is_empty()
+  & nothing.size() == 0
 expect (
   heap = Leftist.of_list([(5, "e"), (1, "a"), (4, "d"), (2, "b"), (3, "c")])
-  heap.size() == 5 & heap.peek() == Ok((1, "a")) & heap.to_list().map(|(_, name)| name) == ["a", "b", "c", "d", "e"]
+  heap.size() == 5
+    & heap.peek() == Ok((1, "a"))
+    & heap.to_list().map(|(_, name)| name) == ["a", "b", "c", "d", "e"]
 )
 expect (
   keys = [9, 4, 7, 1, 8, 2, 6, 3, 5, 0, 4, 7]
-  Leftist.of_list(keys.map(|key| (key, {}))).to_list().map(|(key, _)| key) == keys.sort()
+  Leftist.of_list(keys.map(|key| (key, {}))).to_list().map(|(key, _)| key)
+    == keys.sort()
 )
 # Two heaps merge into one holding both, and each is still itself after.
 expect (
   odd = Leftist.of_list([(5, 5), (1, 1), (3, 3)])
   even = nothing.push(4, "four").push(2, "two")
   both = odd.merge(Leftist.of_list([(4, 4), (2, 2)]))
-  both.to_list().map(|(key, _)| key) == [1, 2, 3, 4, 5] & odd.size() == 3 & even.peek() == Ok((2, "two"))
+  both.to_list().map(|(key, _)| key) == [1, 2, 3, 4, 5]
+    & odd.size() == 3
+    & even.peek() == Ok((2, "two"))
 )
 # A version kept is a heap of its own: pushing onto a popped heap leaves
 # the heap it came from as it was.
 expect (
   heap = Leftist.of_list([(4, 4), (2, 2), (6, 6)])
-  heap.pop().map(|{key, rest, *}| (key, rest.push(1, 1).push(5, 5).to_list().map(|(k, _)| k), heap.size())) ==
-    Ok((2, [1, 4, 5, 6], 3))
+  heap
+    .pop()
+    .map(|{key, rest, *}|
+      (key, rest.push(1, 1).push(5, 5).to_list().map(|(k, _)| k), heap.size())
+    ) == Ok((2, [1, 4, 5, 6], 3))
 )
 # Every node's right spine is no longer than its left's, however it was built.
-expect List.range(40).fold(nothing, |heap, n| heap.push(n * 37 % 41, "")).to_list().size() == 40
+expect List.range(40)
+  .fold(nothing, |heap, n| heap.push(n * 37 % 41, ""))
+  .to_list()
+  .size()
+  == 40
 expect leftist(List.range(40).fold(nothing, |heap, n| heap.push(n * 37 % 41, "")))
 expect leftist(Leftist.of_list(List.range(33).map(|n| (n * 7 % 33, {}))))
 
@@ -122,8 +140,12 @@ expect leftist(Leftist.of_list(List.range(33).map(|n| (n * 7 % 33, {}))))
 # children.
 leftist : Leftist(Nat, v) -> Bool
 leftist(Leaf) -> True
-leftist(Node(r, key, _, left, right)) ->
-  rank(left) >= rank(right) & r == rank(right) + 1 & below(key, left) & below(key, right) & leftist(left) & leftist(right)
+leftist(Node(r, key, _, left, right)) -> rank(left) >= rank(right)
+  & r == rank(right) + 1
+  & below(key, left)
+  & below(key, right)
+  & leftist(left)
+  & leftist(right)
 
 below : (Nat, Leftist(Nat, v)) -> Bool
 below(_, Leaf) -> True

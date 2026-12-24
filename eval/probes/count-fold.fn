@@ -5,7 +5,8 @@
 package {}
 
 total : Nat -> Nat
-total(n) -> List.range(n).fold(0, |sum, i| if i % 3 == 0 | i % 5 == 0 then sum + i else sum)
+total(n) ->
+  List.range(n).fold(0, |sum, i| if i % 3 == 0 | i % 5 == 0 then sum + i else sum)
 
 main!(host) -> (
   args = host.args!()

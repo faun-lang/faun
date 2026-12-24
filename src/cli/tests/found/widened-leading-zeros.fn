@@ -1,5 +1,6 @@
 # A `U64` widened from a narrower word had its leading zeros counted in one
 # 32-bit word on wasm32.
+
 package {}
 
 main!(host) -> (

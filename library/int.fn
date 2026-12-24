@@ -25,7 +25,15 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.from_str("-0") == Ok(0)
   expect Int.from_str("+-1") == Error(Malformed)
 
-  expect [0, 1, -1, -9223372036854775808, -18446744073709551616, Int.of_nat(2.pow(200)), Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_str(n.inspect()) == Ok(n))
+  expect [
+    0,
+    1,
+    -1,
+    -9223372036854775808,
+    -18446744073709551616,
+    Int.of_nat(2.pow(200)),
+    Int.of_nat(2.pow(200)).neg(),
+  ].all(|n| Int.from_str(n.inspect()) == Ok(n))
   expect Int.from_str("--1") == Error(Malformed)
   expect Int.from_str("+42") == Ok(42)
   expect Int.from_str("-+1") == Error(Malformed)
@@ -49,7 +57,9 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.from_utf8([45, 43, 49]) == Error(Malformed)
   expect Int.from_utf8([45]) == Error(Malformed)
   expect Int.from_utf8([45, 255]) == Error(Malformed)
-  expect [0, 1, -1, -18446744073709551616, Int.of_nat(2.pow(200)).neg()].all(|n| Int.from_utf8(n.inspect().to_utf8()) == Ok(n))
+  expect [0, 1, -1, -18446744073709551616, Int.of_nat(2.pow(200)).neg()].all(|n|
+    Int.from_utf8(n.inspect().to_utf8()) == Ok(n)
+  )
 
   # Converts a natural to an integer, which always fits.
   #
@@ -144,7 +154,8 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   div(Pos(a), Pos(b)) -> Pos(a / b)
   div(Pos(a), NegSucc(b)) -> neg(of_nat(a / (b + 1)))
   div(NegSucc(a), Pos(b)) -> neg(of_nat(rounded_away((a + 1) / b, (a + 1) % b)))
-  div(NegSucc(a), NegSucc(b)) -> of_nat(rounded_away((a + 1) / (b + 1), (a + 1) % (b + 1)))
+  div(NegSucc(a), NegSucc(b)) ->
+    of_nat(rounded_away((a + 1) / (b + 1), (a + 1) % (b + 1)))
   expect -7 / 3 == -3
   expect 7 / -3 == -2
   expect -7 / 0 == 0
@@ -210,14 +221,15 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   #
   # The sign is 1 for negative integers and 0 otherwise.
   hash_into : (Int, h) -> h where Hasher(h)
-  hash_into(a, hasher) -> hasher.write_u64(U64.wrap(is_negative(a).to_nat())).write_u64(U64.wrap(abs(a)))
+  hash_into(a, hasher) ->
+    hasher.write_u64(U64.wrap(is_negative(a).to_nat())).write_u64(U64.wrap(abs(a)))
 
   # Returns the integer as decimal text, with a `-` before a negative one.
   #
   # A positive one has no sign, and zero is `"0"`.
   inspect : Int -> Str
   inspect(Pos(n)) -> n.inspect()
-  inspect(NegSucc(n)) -> "-".concat((n + 1).inspect())
+  inspect(NegSucc(n)) -> "-${n + 1}"
   expect (-12).inspect() == "-12"
   expect Int.of_nat(12).inspect() == "12"
 )

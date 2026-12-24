@@ -114,7 +114,9 @@ checked(name, limit) -> (
 )
 
 expect head_doubled([4, 5]) == 9 & head_doubled([]) == 0
-expect checked("_12", 20) == Ok(12) & checked("x", 20) == Error(Invalid) & checked("_30", 20) == Error(Invalid)
+expect checked("_12", 20) == Ok(12)
+  & checked("x", 20) == Error(Invalid)
+  & checked("_30", 20) == Error(Invalid)
 
 # A name both sides of an `|` bind is seen where either held.
 Shape : [Circle(Nat), Square(Nat), Dot]
@@ -153,7 +155,9 @@ feels(reading) -> reading is (
 )
 
 expect [Celsius(31), Celsius(20), Celsius(3)].map(feels) == ["hot", "warm", "cold"]
-expect feels(Kelvin(301)) == "hot" & feels(Kelvin(3)) == "unknown" & feels(Missing) == "unknown"
+expect feels(Kelvin(301)) == "hot"
+  & feels(Kelvin(3)) == "unknown"
+  & feels(Missing) == "unknown"
 
 # An arm may return early in place of `then`, as an `if` line does. A
 # condition's result always follows `then`, so an arm that returns early on a
@@ -192,7 +196,8 @@ completed([outcome, *outcomes]) -> (
   Ok(count + 1)
 )
 
-expect completed([Done, Skipped, Done]) == Ok(2) & completed([Done, Failed]) == Error(Failed)
+expect completed([Done, Skipped, Done]) == Ok(2)
+  & completed([Done, Failed]) == Error(Failed)
 
 # A binding naming a name in scope shadows it on the lines below, to the
 # end of its block. What a branch decides is the branch's value, bound
@@ -217,7 +222,9 @@ explained(r) -> (
   "some"
 )
 
-expect explained(Error(Bad("x"))) == "bad: x" & explained(Ok(0)) == "nothing" & explained(Ok(2)) == "some"
+expect explained(Error(Bad("x"))) == "bad: x"
+  & explained(Ok(0)) == "nothing"
+  & explained(Ok(2)) == "some"
 
 # What a `return` returns meets the signature as the body's last line does:
 # a closed row is rebuilt in the signature's wider one.
@@ -231,7 +238,9 @@ allowed(n, open) -> (
   Error(Refused)
 )
 
-expect allowed(0, True) == Error(Missing) & allowed(3, True) == Ok(3) & allowed(3, False) == Error(Refused)
+expect allowed(0, True) == Error(Missing)
+  & allowed(3, True) == Ok(3)
+  & allowed(3, False) == Error(Refused)
 
 # A branch of an `if` never returns early: the early return has its own
 # line, above the binding.
@@ -242,7 +251,9 @@ priced(stock, price) -> (
   Ok(price - discount)
 )
 
-expect priced(0, 10) == Error(SoldOut) & priced(200, 10) == Ok(5) & priced(3, 10) == Ok(10)
+expect priced(0, 10) == Error(SoldOut)
+  & priced(200, 10) == Ok(5)
+  & priced(3, 10) == Ok(10)
 
 # In a lambda, `return` leaves the lambda.
 expect [0, 3, 200].map(|stock| (

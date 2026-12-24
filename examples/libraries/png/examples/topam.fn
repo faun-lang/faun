@@ -3,11 +3,7 @@
 # which most image tools read, whatever colour the PNG file stores. A file rejected says why on standard error,
 # with status one.
 
-package {
-  uses: {
-    png: "../src/png"
-  }
-}
+package {uses: {png: "../src/png"}}
 
 import png {decode, Image}
 
@@ -24,7 +20,9 @@ main!(host) -> (
 # An image of red, green, blue and alpha as a PAM file: its header, then
 # its pixels as they are.
 pam : Image -> List(U8)
-pam(image) ->
-  "P7\nWIDTH ${image.width()}\nHEIGHT ${image.height()}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n".to_utf8().concat(image.pixels())
+pam(image) -> "P7\nWIDTH ${image.width()}\nHEIGHT ${image.height()}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n".to_utf8().concat(
+  image.pixels()
+)
 
-expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 4]).map(|image| pam(image).drop(65)) == Ok([1, 2, 3, 4])
+expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 4]).map(|image| pam(image).drop(65))
+  == Ok([1, 2, 3, 4])

@@ -21,7 +21,8 @@ export {run!}
 run! : (Host, w) => U8 where Window(w)
 run!(host, window) -> Poller.open!(host.watchers, host.monotonic_clock) is (
   Ok(poller) then poller.watch_window!(window, {}) is (
-    (watching, Ok((watched, _))) then listened!(host, watching.add!(StopRequest(host.stop_requests, {})), watched)
+    (watching, Ok((watched, _))) then
+      listened!(host, watching.add!(StopRequest(host.stop_requests, {})), watched)
     (watching, Error(_)) then (
       _ = watching.close!()
       1
@@ -34,9 +35,16 @@ run!(host, window) -> Poller.open!(host.watchers, host.monotonic_clock) is (
 )
 
 listened! : (Host, Poller({}), w) => U8 where Window(w)
-listened!(host, poller, window) -> host.listeners.open!({ip: Ip.loopback, port: 8080}) is (
+listened!(host, poller, window) -> host.listeners.open!({
+  ip: Ip.loopback, port: 8080
+}) is (
   Ok(bound) then poller.watch!(bound) is (
-    (watching, Ok(listener)) then looped!(host, watching.add!(Accept(listener, {})), window, {lit: 0, asked: Unasked, shown: Unasked})
+    (watching, Ok(listener)) then looped!(
+      host,
+      watching.add!(Accept(listener, {})),
+      window,
+      {lit: 0, asked: Unasked, shown: Unasked},
+    )
     (watching, Error(_)) then (
       ended!(watching, window)
       1
@@ -66,8 +74,19 @@ looped!(host, poller, window, room) -> poller.wait!() is (
       ended!(next, heard)
       0
     )
-    events.each!(|event| if event is KeyDown(key) then host.println!("key ${key}") else {})
-    refreshed!(host, next, heard, events.fold(room, |known, event| if event is Draw(width, height) then {asked: Picture(width, height, False), *known} else known))
+    events.each!(|event|
+      if event is KeyDown(key) then host.println!("key ${key}") else {}
+    )
+    refreshed!(
+      host,
+      next,
+      heard,
+      events.fold(room, |known, event|
+        if event is Draw(width, height) then
+          {asked: Picture(width, height, False), *known}
+        else known
+      ),
+    )
   )
   Fired(next, Accepted(listener, Ok(stream), _)) then (
     _ = stream.close!()
@@ -75,7 +94,8 @@ looped!(host, poller, window, room) -> poller.wait!() is (
     waiting = next.add!(Accept(listener, {})).add!(After(Duration.of_seconds(1), {}))
     refreshed!(host, waiting, window, {lit: room.lit + 1, *room})
   )
-  Fired(next, Accepted(listener, Error(_), _)) then looped!(host, next.add!(Accept(listener, {})), window, room)
+  Fired(next, Accepted(listener, Error(_), _)) then
+    looped!(host, next.add!(Accept(listener, {})), window, room)
   Fired(next, Elapsed(_, _)) then (
     host.println!("quiet")
     refreshed!(host, next, window, {lit: room.lit - 1, *room})
@@ -99,8 +119,13 @@ looped!(host, poller, window, room) -> poller.wait!() is (
 refreshed! : (Host, Poller({}), w, Room) => U8 where Window(w)
 refreshed!(host, poller, window, room) -> next_picture(room) is (
   Picture(width, height, is_lit) then (
-    (shown, _) = window.present!(paint(width, height, |_, _| if is_lit then {red: 255, green: 200, blue: 0} else {red: 20, green: 20, blue: 60}))
-    looped!(host, poller, shown, {asked: Unasked, shown: Picture(width, height, is_lit), *room})
+    (shown, _) = window.present!(paint(width, height, |_, _|
+      if is_lit then {red: 255, green: 200, blue: 0}
+      else {red: 20, green: 20, blue: 60}
+    ))
+    looped!(host, poller, shown, {
+      asked: Unasked, shown: Picture(width, height, is_lit), *room
+    })
   )
   Unasked then looped!(host, poller, window, room)
 )
@@ -112,8 +137,10 @@ next_picture({asked: Picture(width, height, _), shown, lit}) -> (
   if next == shown then Unasked else next
 )
 expect next_picture({lit: 1, asked: Unasked, shown: Unasked}) == Unasked
-expect next_picture({lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, False)}) == Picture(2, 2, True)
-expect next_picture({lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, True)}) == Unasked
+expect next_picture({lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, False)})
+  == Picture(2, 2, True)
+expect next_picture({lit: 1, asked: Picture(2, 2, False), shown: Picture(2, 2, True)})
+  == Unasked
 
 ended! : (Poller({}), w) => {} where Window(w)
 ended!(poller, window) -> (

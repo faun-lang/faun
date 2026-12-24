@@ -12,7 +12,24 @@ import faun {Succ}
 # generator from a seed.
 text : Nat -> List(U8)
 text(size) -> (
-  words = ["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "and", "runs", "far", "away", "from", "a", "big", "cat"].map(|word| word.to_utf8())
+  words = [
+    "the",
+    "quick",
+    "brown",
+    "fox",
+    "jumps",
+    "over",
+    "lazy",
+    "dog",
+    "and",
+    "runs",
+    "far",
+    "away",
+    "from",
+    "a",
+    "big",
+    "cat",
+  ].map(.to_utf8())
   words_until(words, size, 42, []).keep(size)
 )
 
@@ -27,16 +44,27 @@ words_until(words, size, seed, out) -> (
 # follow it; then each distance symbol's least distance, and its extra
 # bits. RFC 1951's tables.
 length_bases : List(Nat)
-length_bases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+length_bases = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99,
+  115, 131, 163, 195, 227, 258,
+]
 
 length_extras : List(Nat)
-length_extras = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+length_extras = [
+  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+]
 
 distance_bases : List(Nat)
-distance_bases = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+distance_bases = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025,
+  1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+]
 
 distance_extras : List(Nat)
-distance_extras = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+distance_extras = [
+  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12,
+  12, 13, 13,
+]
 
 # How many chain links a search follows, and how many hashes there are.
 chain_limit : Nat
@@ -53,11 +81,13 @@ Writer = {out: List(U8), bits: Nat, count: Nat}
 
 # `value`'s low `width` bits written after the rest.
 put : (Writer, Nat, Nat) -> Writer
-put({out, bits, count}, value, width) -> flush({out, bits: bits + value.shift_left(count), count: count + width})
+put({out, bits, count}, value, width) ->
+  flush({out, bits: bits + value.shift_left(count), count: count + width})
 
 # Every whole byte moved to `out`.
 flush : Writer -> Writer
-flush({out, bits, count}) if count >= 8 then flush({out: out.append(U8.wrap(bits % 256)), bits: bits / 256, count: count - 8})
+flush({out, bits, count}) if count >= 8 then
+  flush({out: out.append(U8.wrap(bits % 256)), bits: bits / 256, count: count - 8})
 flush(writer) -> writer
 
 # The low `length` bits of `code` in the other order: a Huffman code is
@@ -67,7 +97,8 @@ reversed(code, length) -> reversed_into(code, length, 0)
 
 reversed_into : (Nat, Nat, Nat) -> Nat
 reversed_into(_, 0, done) -> done
-reversed_into(code, Succ(left), done) -> reversed_into(code / 2, left, done * 2 + code % 2)
+reversed_into(code, Succ(left), done) ->
+  reversed_into(code / 2, left, done * 2 + code % 2)
 
 # A literal or length symbol under the fixed code.
 put_symbol : (Writer, Nat) -> Writer
@@ -80,7 +111,8 @@ put_symbol(writer, symbol)
 # The last symbol whose base is no more than `value`.
 symbol_of : (List(Nat), Nat, Nat) -> Nat
 symbol_of(bases, value, symbol)
-  if bases.get(symbol + 1).ok_or(value + 1) <= value then symbol_of(bases, value, symbol + 1)
+  if bases.get(symbol + 1).ok_or(value + 1) <= value then
+    symbol_of(bases, value, symbol + 1)
   else symbol
 
 # A match: its length's symbol and extra bits, then its distance's.
@@ -88,9 +120,17 @@ put_match : (Writer, Nat, Nat) -> Writer
 put_match(writer, length, distance) -> (
   l = symbol_of(length_bases, length, 0)
   d = symbol_of(distance_bases, distance, 0)
-  with_length = put(put_symbol(writer, 257 + l), length - length_bases.get(l).ok_or(0), length_extras.get(l).ok_or(0))
+  with_length = put(
+    put_symbol(writer, 257 + l),
+    length - length_bases.get(l).ok_or(0),
+    length_extras.get(l).ok_or(0),
+  )
   with_code = put(with_length, reversed(d, 5), 5)
-  put(with_code, distance - distance_bases.get(d).ok_or(0), distance_extras.get(d).ok_or(0))
+  put(
+    with_code,
+    distance - distance_bases.get(d).ok_or(0),
+    distance_extras.get(d).ok_or(0),
+  )
 )
 
 byte : (List(U8), Nat) -> Nat
@@ -98,7 +138,8 @@ byte(input, at) -> input.get(at).ok_or(0).to_nat()
 
 # The hash of the three bytes from `at`.
 hash : (List(U8), Nat) -> Nat
-hash(input, at) -> ((byte(input, at) * 64) ^ (byte(input, at + 1) * 8) ^ byte(input, at + 2)) % hashes
+hash(input, at) ->
+  ((byte(input, at) * 64) ^ (byte(input, at + 1) * 8) ^ byte(input, at + 2)) % hashes
 
 # The chains: for each hash, the latest position that had it, plus one,
 # and for each position, the one before it with the same hash, plus one.
@@ -122,7 +163,8 @@ insert_until(input, chains, at, end)
 # How many bytes from `a` and from `b` agree, up to `most`.
 matching : (List(U8), Nat, Nat, Nat, Nat) -> Nat
 matching(input, a, b, count, most)
-  if count < most & input.get(a + count) == input.get(b + count) then matching(input, a, b, count + 1, most)
+  if count < most & input.get(a + count) == input.get(b + count) then
+    matching(input, a, b, count + 1, most)
   else count
 
 # The longest match for `at` along its chain from `candidate`, as its
@@ -143,11 +185,18 @@ longest(input, prev, at, candidate, limit, (length, distance)) -> (
 compress_from : (List(U8), Chains, Nat, Writer) -> Writer
 compress_from(input, _, at, writer) if at >= input.size() then put_symbol(writer, 256)
 compress_from(input, chains, at, writer) -> (
-  candidate = if at + 3 <= input.size() then chains.head.get(hash(input, at)).ok_or(0) else 0
+  candidate =
+    if at + 3 <= input.size() then chains.head.get(hash(input, at)).ok_or(0) else 0
   (length, distance) = longest(input, chains.prev, at, candidate, chain_limit, (0, 0))
   inserted = insert(input, chains, at)
-  if length < 3 return compress_from(input, inserted, at + 1, put_symbol(writer, byte(input, at)))
-  compress_from(input, insert_until(input, inserted, at + 1, at + length), at + length, put_match(writer, length, distance))
+  if length < 3 return
+    compress_from(input, inserted, at + 1, put_symbol(writer, byte(input, at)))
+  compress_from(
+    input,
+    insert_until(input, inserted, at + 1, at + length),
+    at + length,
+    put_match(writer, length, distance),
+  )
 )
 
 # One final block under the fixed code, its last byte filled with zeros.
@@ -174,7 +223,8 @@ bits(input, at, Succ(count)) -> bit(input, at) + 2 * bits(input, at + 1, count)
 # significant, after `code`.
 code_bits : (List(U8), Nat, Nat, Nat) -> Nat
 code_bits(_, _, 0, code) -> code
-code_bits(input, at, Succ(count), code) -> code_bits(input, at + 1, count, code * 2 + bit(input, at))
+code_bits(input, at, Succ(count), code) ->
+  code_bits(input, at + 1, count, code * 2 + bit(input, at))
 
 # A literal or length symbol under the fixed code, and the bit after it:
 # its codes are seven, eight or nine bits long, and each length's codes
@@ -223,7 +273,8 @@ copy(out, from, length)
 # `left` bytes from `from` on appended, one at a time.
 repeat : (List(U8), Nat, Nat) -> List(U8)
 repeat(out, _, 0) -> out
-repeat(out, from, Succ(left)) -> repeat(out.append(out.get(from).ok_or(0)), from + 1, left)
+repeat(out, from, Succ(left)) ->
+  repeat(out.append(out.get(from).ok_or(0)), from + 1, left)
 
 # The bytes of a stream of fixed blocks.
 inflate : List(U8) -> Result(List(U8), InflateError)
@@ -242,7 +293,10 @@ blocks(input, at, out) -> (
 crc32 : List(U8) -> U32
 crc32(bytes) -> (
   table = List.range(256).map(|n| crc_entry(U32.wrap(n), 8))
-  !bytes.fold(0xffffffff, |register, byte| table.get((register ^ U32.of_u8(byte)).to_nat() & 0xff).ok_or(0) ^ register.shift_right(8))
+  !bytes.fold(0xffffffff, |register, byte|
+    table.get((register ^ U32.of_u8(byte)).to_nat() & 0xff).ok_or(0)
+    ^ register.shift_right(8)
+  )
 )
 
 crc_entry : (U32, Nat) -> U32
@@ -264,7 +318,8 @@ expect text(30) == "the and dog and and lazy big a".to_utf8()
 expect crc32("123456789".to_utf8()) == 0xcbf43926
 # Python's zlib.compress(b"a", wbits=-15), and "abcabcabcabc" with a match.
 expect compress("a".to_utf8()) == [0x4b, 0x04, 0x00]
-expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00]) == Ok("abcabcabcabc".to_utf8())
+expect inflate([0x4b, 0x4c, 0x4a, 0x4e, 0x84, 0x21, 0x00])
+  == Ok("abcabcabcabc".to_utf8())
 expect [0, 1, 2, 3, 50, 1000].all(|n| inflate(compress(text(n))) == Ok(text(n)))
 
 main!(host) -> (

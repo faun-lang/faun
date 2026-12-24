@@ -4,6 +4,7 @@
 # since `b` had taken the caller's rest. So was `.contains(Error(x))` on a
 # list of them. The callers here join their own tags, one holding a type
 # with no `equals`, so each row is widened.
+
 package {}
 
 Fault = [Bad, Worse(Nat)]
@@ -12,16 +13,16 @@ Level : Nat
 
 h1 : (Nat) -> Result(Nat, Fault)
 h1(k) -> (
-    b = if k == 3 then Error(Worse(k)) else Ok(k)
-    same = b == Ok(1)
-    if same then Ok(2) else b
-  )
+  b = if k == 3 then Error(Worse(k)) else Ok(k)
+  same = b == Ok(1)
+  if same then Ok(2) else b
+)
 
 h2 : (Nat) -> List(Result(Nat, Fault))
 h2(k) -> (
-    rs = [Ok(k), Error(Worse(k))]
-    if rs.contains(Error(Worse(3))) then [Error(Bad)] else rs
-  )
+  rs = [Ok(k), Error(Worse(k))]
+  if rs.contains(Error(Worse(3))) then [Error(Bad)] else rs
+)
 
 main!(host) -> (
   args = host.args!()

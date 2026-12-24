@@ -44,15 +44,17 @@ button { padding: 0; border: 0; background: none; color: inherit; font: inherit;
 
 header {
   position: sticky; top: 0; z-index: 1;
-  display: grid; grid-template-columns: 11rem minmax(0, 1fr) auto; align-items: center; gap: 0 2rem;
+  display: grid; grid-template-columns: fit-content(24rem) minmax(0, 1fr) auto; align-items: center; gap: 0 2rem;
   height: var(--bar-height);
   border-bottom: 1px solid var(--rule); background: var(--paper);
 }
-.site { display: flex; gap: 0.5rem; margin: 0; }
+/* The name stays on one line: as wide as the sidebar where it is short, and
+   cut off where it is very long. */
+.site { display: flex; gap: 0.5rem; min-width: 11rem; margin: 0; white-space: nowrap; }
 .site a { text-decoration: none; }
 .home { color: var(--muted); }
 .home::after { content: "/"; padding-left: 0.5rem; color: var(--muted); }
-.package { font-weight: 700; }
+.package { overflow: hidden; font-weight: 700; text-overflow: ellipsis; }
 .theme { order: 1; padding: 0.75rem; margin-right: -0.75rem; color: var(--muted); }
 .theme:hover { color: var(--ink); }
 /* The theme: an icon for the one in force, system, light or dark. */
@@ -179,7 +181,7 @@ details.source { max-width: 100%; }
     grid-template: var(--site-height) minmax(0, 1fr) / auto minmax(0, 1fr); gap: 0 1rem;
     height: calc(var(--site-height) + var(--bar-height));
   }
-  .site { grid-column: 1 / -1; grid-row: 1; }
+  .site { grid-column: 1 / -1; grid-row: 1; margin-right: 2.25rem; }
   .theme { grid-column: 2; grid-row: 1; order: 0; justify-self: end; }
   .menu { display: block; height: 2.75rem; color: var(--muted); }
   .menu:hover { color: var(--ink); }

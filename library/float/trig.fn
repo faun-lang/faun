@@ -28,44 +28,17 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
+import float.wide {Wide, add, sub, less, product}
+
 export {accurate, coarse, fine, reduce_large, Wave.*}
 
 Wave : [Sine, Cosine]
-
-# A 128-bit word as its high and low halves, for CORE-MATH's `u128`.
-# Arithmetic on it wraps, as C's does.
-Wide = (U64, U64)
-
-add : (Wide, Wide) -> Wide
-add((ah, al), (bh, bl)) -> (
-  low = al + bl
-  (ah + bh + (if low < al then 1 else 0), low)
-)
-
-sub : (Wide, Wide) -> Wide
-sub((ah, al), (bh, bl)) -> (ah - bh - (if al < bl then 1 else 0), al - bl)
-
-less : (Wide, Wide) -> Bool
-less((ah, al), (bh, bl)) -> (ah < bh) | ((ah == bh) & (al < bl))
 
 # The bits of `x` from `n` up, for `n < 128`.
 shift_down : (Wide, Nat) -> Wide
 shift_down((high, low), n)
   if n >= 64 then (0, high >> (n - 64))
   else (high >> n, (low >> n) | (high << (64 - n)))
-
-# The full product of two words.
-product : (U64, U64) -> Wide
-product(a, b) -> (
-  a0 = a & 0xffffffff
-  a1 = a >> 32
-  b0 = b & 0xffffffff
-  b1 = b >> 32
-  p01 = a0 * b1
-  p10 = a1 * b0
-  middle = ((a0 * b0) >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
-  (a1 * b1 + (p01 >> 32) + (p10 >> 32) + (middle >> 32), (middle << 32) | ((a0 * b0) & 0xffffffff))
-)
 
 # CORE-MATH's `mhUU`: the high half of a 128-bit product, without the
 # product of the low halves or the carries out of the cross terms.
@@ -140,9 +113,11 @@ accurate(wave, field, m, negative) -> (
   s1 = entry(sines, if i1 <= 32 then i1 else 64 - i1)
   c1 = entry(sines, if i1 <= 32 then 32 - i1 else i1 - 32)
   # `|sin z|` and `cos z` for `z = pi (i1/2^6 + i2/2^12)`.
-  sz = if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
+  sz =
+    if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
     else sub(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
-  cz = if first then sub(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
+  cz =
+    if first then sub(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
     else add(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
   sr = sine_poly(u, u2, u2h, u4)
   cr = cosine_poly(u2, u2h, u4)
@@ -150,7 +125,18 @@ accurate(wave, field, m, negative) -> (
   combine(wave, {field, m, negative, sz, cz, sr, cr, first, below, odd})
 )
 
-Parts = {field: Nat, m: U64, negative: Bool, sz: Wide, cz: Wide, sr: Wide, cr: Wide, first: Bool, below: Bool, odd: Bool}
+Parts = {
+  field: Nat,
+  m: U64,
+  negative: Bool,
+  sz: Wide,
+  cz: Wide,
+  sr: Wide,
+  cr: Wide,
+  first: Bool,
+  below: Bool,
+  odd: Bool,
+}
 
 # `sin x = sin z cos 2pi r + cos z sin 2pi r` and `cos x = cos z cos 2pi r
 # - sin z sin 2pi r`, each with its sign.
@@ -167,7 +153,8 @@ sine_sum(a, b, False, sign) -> to_pattern(sub(a, b), sign)
 
 cosine_sum : (Nat, U64, Wide, Wide, Bool, Bool) -> U64
 cosine_sum(field, m, c, s, True, sign) -> cosine_round(field, m, add(c, s), sign)
-cosine_sum(field, m, c, s, False, sign) if !less(s, c) then cosine_round(field, m, sub(s, c), !sign)
+cosine_sum(field, m, c, s, False, sign) if !less(s, c) then
+  cosine_round(field, m, sub(s, c), !sign)
 cosine_sum(field, m, c, s, False, sign) -> cosine_round(field, m, sub(c, s), sign)
 
 # The four arguments where the cosine is too close to halfway for the
@@ -175,7 +162,9 @@ cosine_sum(field, m, c, s, False, sign) -> cosine_round(field, m, sub(c, s), sig
 cosine_round : (Nat, U64, Wide, Bool) -> U64
 cosine_round(field, m, c is (_, low), sign)
   if low + 5 > 3 then to_pattern(c, sign)
-  else cosine_exception((U64.wrap(field) << 52) | (m & 0xfffffffffffff)).ok_or(to_pattern(c, sign))
+  else cosine_exception((U64.wrap(field) << 52) | (m & 0xfffffffffffff)).ok_or(
+    to_pattern(c, sign)
+  )
 
 cosine_exception : U64 -> Result(U64, [Ordinary])
 cosine_exception(0x3e88000000000009) -> Ok(0x3fefffffffffff70)
@@ -599,19 +588,23 @@ cosines = [
 # `-u^3` and `u^5` scaled by `2^128`, and of `-u^7` by `2^64`.
 sine_coefficients : List(U64)
 sine_coefficients = [
+  # fmt: off
   0xc90fdaa22168c234, 0xc4c6628b80dbed80,
   0x14abbce625be52be, 0xabb8e5506ca45b03,
   0x00a335e33bad570e, 0x044c54995bb97635,
   0x0000000000000000, 0x000265a5999d06c4,
+  # fmt: on
 ]
 
 # `cos(2pi/8 u)` for `u < 2^-11` to `2^-128`: the coefficients of `1`,
 # `-u^2`, `u^4` and `-u^6` scaled by `2^128`, and of `u^8` by `2^64`.
 cosine_coefficients : List(U64)
 cosine_coefficients = [
+  # fmt: off
   0xffffffffffffffff, 0xffffffffffffffff,
   0x4ef4f326f9177969, 0x2b71366cbcf0b096,
   0x040f07c206d6b0ec, 0xd4c9076e3db78fed,
   0x00155d3c7e3cbef9, 0xeec6962368fb7c41,
   0x0000000000000000, 0x00003c3e845b5510,
+  # fmt: on
 ]

@@ -6,7 +6,9 @@
 package {}
 
 listed : Nat -> Str
-listed(n) -> List.range(n).fold("", |text, i| if i == 0 then "${i % 1000}" else "${text},${i % 1000}")
+listed(n) -> List.range(n).fold("", |text, i|
+  if i == 0 then "${i % 1000}" else "${text},${i % 1000}"
+)
 
 digest : Str -> Nat
 digest(text) -> text.to_utf8().fold(0, |h, byte| (h * 31 + byte.to_nat()) % 1000003)

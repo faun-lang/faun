@@ -11,9 +11,8 @@ Unweighted = {}
 
 # What a search asks of a graph: how many nodes it has, and the edges
 # leaving each, in order.
-Walkable(g, e) = where
-  g.node_count : g -> Nat &
-  g.edges_from : (g, Nat) -> List(Edge(e))
+Walkable(g, e) =
+  where g.node_count : g -> Nat & g.edges_from : (g, Nat) -> List(Edge(e))
 
 targets : List(Edge(e)) -> List(Nat)
 targets(edges) -> edges.map(.target)

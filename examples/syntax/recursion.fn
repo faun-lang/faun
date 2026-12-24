@@ -22,11 +22,9 @@ expect counted([5, 6, 7], 0) == 3
 evens_until : (List(Nat), Nat) -> Nat
 evens_until(xs, stop) -> xs.fold(Summing(0), |state, x| state is (
   Stopped(total) then Stopped(total)
-  Summing(total) then (
-    if x == stop then Stopped(total)
+  Summing(total) if x == stop then Stopped(total)
     if x % 2 == 0 then Summing(total + x)
     else Summing(total)
-  )
 )) is (
   Stopped(total) then total
   Summing(total) then total
@@ -40,7 +38,8 @@ expect first_over([1, 5, 9], 4) == 5 & first_over([1], 4) == 0
 
 # A walk inside a walk: each pair's count, summed.
 pairs_below : List((Nat, Nat)) -> Nat
-pairs_below(pairs) -> pairs.map(|(low, high)| List.range(high).count(|n| n >= low)).sum()
+pairs_below(pairs) ->
+  pairs.map(|(low, high)| List.range(high).count(|n| n >= low)).sum()
 
 expect pairs_below([(1, 3), (0, 2)]) == 4
 
@@ -67,10 +66,12 @@ taken(graph, {ready: [node, *ready], degrees}, order) -> (
 released : (Kahn, Nat) -> Kahn
 released({ready, degrees}, target) -> (
   degrees = degrees.update(target, |degree| degree - 1)
-  if degrees.get(target).ok_or(0) > 0 then {ready, degrees} else {ready: [target, *ready], degrees}
+  if degrees.get(target).ok_or(0) > 0 then {ready, degrees}
+  else {ready: [target, *ready], degrees}
 )
 
-expect toposort([[1, 2], [2], []]) == Ok([0, 1, 2]) & toposort([[1], [0]]) == Error(Cycle)
+expect toposort([[1, 2], [2], []]) == Ok([0, 1, 2])
+  & toposort([[1], [0]]) == Error(Cycle)
 
 # A lambda's parameters are its own, so a fold may name its record's fields
 # as the names it folds into.
@@ -78,7 +79,9 @@ mean : List(Nat) -> Nat
 mean(xs) -> (
   total = 0
   count = 0
-  {total, count} = xs.fold({total, count}, |{total, count}, x| {total: total + x, count: count + 1})
+  {total, count} = xs.fold({total, count}, |{total, count}, x| {
+    total: total + x, count: count + 1
+  })
   if count == 0 then 0 else total / count
 )
 
@@ -86,7 +89,8 @@ expect mean([2, 4, 9]) == 5 & mean([]) == 0
 
 # A fold whose step may fail stops at the first failure.
 parsed_sum : List(Str) -> Result(Nat, [Malformed])
-parsed_sum(texts) -> texts.try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n))
+parsed_sum(texts) ->
+  texts.try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n))
 
 expect parsed_sum(["1", "2"]) == Ok(3) & parsed_sum(["1", "x"]) == Error(Malformed)
 
@@ -104,10 +108,12 @@ expect signs([-2, 0, 3, 4]) == (1, 2)
 # end of the block it is bound in: the branch's `n` is the branch's.
 shadowed : Nat -> (Nat, Nat)
 shadowed(n) -> (
-  inner = if n > 0 then (
-    n = n * 10
-    n + 1
-  ) else 0
+  inner =
+    if n > 0 then (
+      n = n * 10
+      n + 1
+    )
+    else 0
   (n, inner)
 )
 

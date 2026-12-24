@@ -64,7 +64,8 @@ Result(a, e) : [Ok(a), Error(e)].(
   map_error : (Result(a, e), e -> g) -> Result(a, g)
   map_error(Ok(value), _) -> Ok(value)
   map_error(Error(error), f) -> Error(f(error))
-  expect U8.from_str("256").map_error(|reason| InvalidByte(reason)) == Error(InvalidByte(TooBig))
+  expect U8.from_str("256").map_error(|reason| InvalidByte(reason))
+    == Error(InvalidByte(TooBig))
   expect U8.from_str("5").map_error(|reason| InvalidByte(reason)) == Ok(5)
 
   # Sets the reason for any error to the supplied value.
@@ -122,18 +123,15 @@ Result(a, e) : [Ok(a), Error(e)].(
   #
   # Each part is compared by its own type's `equals`. A tag row's equality is
   # structural.
-  equals : (Result(a, e), Result(a, e)) -> Bool where
-    Equatable(a) &
-    Equatable(e)
+  equals : (Result(a, e), Result(a, e)) -> Bool where Equatable(a) & Equatable(e)
 
   # Returns the result as text, written as the tag: `Ok(…)` or `Error(…)`.
   #
   # The value or error inside is written by its own type's `inspect`.
-  inspect : Result(a, e) -> Str where
-    Printable(a) &
-    Printable(e)
+  inspect : Result(a, e) -> Str where Printable(a) & Printable(e)
 )
 
 expect Ok(1).set_error(Missing) != Ok(2) & Ok(3).set_error(Missing) != Error(Missing)
 expect Nat.from_str("48") == Ok(48) & Nat.from_str("x") == Error(Malformed)
-expect Nat.from_str("48").inspect() == "Ok(48)" & Nat.from_str("x").inspect() == "Error(Malformed)"
+expect Nat.from_str("48").inspect() == "Ok(48)"
+  & Nat.from_str("x").inspect() == "Error(Malformed)"

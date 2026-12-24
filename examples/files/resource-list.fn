@@ -18,7 +18,8 @@ _split : List(OutputFile) -> (List(OutputFile), List(OutputFile))
 _split([]) -> ([], [])
 _split([file, *rest]) -> halves(_split(rest), file)
 
-halves : ((List(OutputFile), List(OutputFile)), OutputFile) -> (List(OutputFile), List(OutputFile))
+halves : ((List(OutputFile), List(OutputFile)), OutputFile) ->
+  (List(OutputFile), List(OutputFile))
 halves((left, right), file) -> (right, left.prepend(file))
 
 close_head! : List(OutputFile) => List(OutputFile)
@@ -42,9 +43,7 @@ main!(host) -> (
 
 first! : (Result(OutputFile, IoError), Files) => U8
 first!(Error(_), _) -> 1
-first!(Ok(a), files) -> (
-  second!(files.open_output!("b.tmp", Overwrite), a)
-)
+first!(Ok(a), files) -> (second!(files.open_output!("b.tmp", Overwrite), a))
 
 second! : (Result(OutputFile, IoError), OutputFile) => U8
 second!(Error(_), a) -> (

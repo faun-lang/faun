@@ -1,11 +1,7 @@
 # Numbers in, numerals out: each number on standard input written as a
 # Roman numeral, and each numeral read back, `?` where it is out of range.
 
-package {
-  uses: {
-    roman: "../src/roman"
-  }
-}
+package {uses: {roman: "../src/roman"}}
 
 import roman {RomanNumeral}
 

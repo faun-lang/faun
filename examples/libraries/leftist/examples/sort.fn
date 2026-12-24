@@ -2,11 +2,7 @@
 # popped cheapest first, returning how many came out, whether they came out
 # in order, and their sum.
 
-package {
-  uses: {
-    leftist: "../src/leftist"
-  }
-}
+package {uses: {leftist: "../src/leftist"}}
 
 import leftist {Leftist}
 
@@ -31,4 +27,6 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["sort", "50"].map(Str.to_utf8)}).map(|{count, sorted, *}| count == 50 & sorted) == Ok(True)
+expect app({args: ["sort", "50"].map(Str.to_utf8)}).map(|{count, sorted, *}|
+  count == 50 & sorted
+) == Ok(True)

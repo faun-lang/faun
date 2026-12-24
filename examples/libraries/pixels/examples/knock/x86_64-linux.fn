@@ -12,9 +12,7 @@ package {
 import knock {run!}
 import wayland {WaylandWindow}
 
-main!(host) -> (
-  WaylandWindow.open!(host.display, "Knock", 320, 240) is (
-    Ok(window) then host.exit!(run!(host, window))
-    Error(_) then host.exit!(1)
-  )
-)
+main!(host) -> (WaylandWindow.open!(host.display, "Knock", 320, 240) is (
+  Ok(window) then host.exit!(run!(host, window))
+  Error(_) then host.exit!(1)
+))

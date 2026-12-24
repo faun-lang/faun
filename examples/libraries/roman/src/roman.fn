@@ -13,9 +13,11 @@ export {RomanNumeral}
 # them, so writing a number takes the largest that fits, again and again.
 numerals : List((Nat, Str))
 numerals = [
+  # fmt: off
   (1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
   (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
   (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"),
+  # fmt: on
 ]
 
 RomanNumeral : Nat.(
@@ -36,9 +38,9 @@ RomanNumeral : Nat.(
   from_str(text) -> (
     n = read(ascii(text, U8.to_ascii_upper), numerals, 0)
     capitals = written(n, numerals)
-    if fits(n) & (text == capitals | text == ascii(capitals, U8.to_ascii_lower))
-      then Ok(RomanNumeral(n))
-      else Error(Malformed)
+    if fits(n) & (text == capitals | text == ascii(capitals, U8.to_ascii_lower)) then
+      Ok(RomanNumeral(n))
+    else Error(Malformed)
   )
 
   # The number it writes.
@@ -58,7 +60,7 @@ RomanNumeral : Nat.(
 )
 
 fits : Nat -> Bool
-fits(n) -> n >= 1 & n <= 3999
+fits(n) -> n is 1..3999
 
 # `text` with `change` made to each of its ASCII letters; a numeral is
 # all ASCII, and anything else is left as it was.

@@ -15,11 +15,8 @@ part1(input) -> parse(input).sum()
 # The first position, from one, at which the floor reaches -1. A walk that
 # never enters the basement returns 0, which no position is.
 part2 : Str -> Nat
-part2(input) -> parse(input)
-  .running_fold(0, Int.add)
-  .find_index(.equals(-1))
-  .map(.add(1))
-  .ok_or(0)
+part2(input) ->
+  parse(input).running_fold(0, Int.add).find_index(.equals(-1)).map(.add(1)).ok_or(0)
 
 app : {stdin: List(U8), *} -> Result({part1: Int, part2: Nat}, _)
 app(input) -> (

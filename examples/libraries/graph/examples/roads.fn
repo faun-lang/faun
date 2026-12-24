@@ -3,11 +3,7 @@
 # weighted by their length. Dijkstra's paths come back as nodes, and the
 # caller names them.
 
-package {
-  uses: {
-    graph: "../src/graph"
-  }
-}
+package {uses: {graph: "../src/graph"}}
 
 import graph {UnGraph, bfs, dfs, components, dijkstra}
 

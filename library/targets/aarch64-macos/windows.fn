@@ -3,10 +3,33 @@
 # it.
 
 import shared.types {WindowEvent.*, PresentError, WatchError}
-import system {class!, selector!, send_rect!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, clock!, Handle, Object.*}
+import system {
+  class!,
+  selector!,
+  send_rect!,
+  measure!,
+  copy_text!,
+  pool!,
+  drain!,
+  bitmap!,
+  draw!,
+  clock!,
+  Handle,
+  Object.*,
+}
 import calls {watch_window!, tick!}
 import network {Watcher.*}
-import appkit {name, message!, message_with!, created!, text!, address, window_mark, next_event!, taken_event!}
+import appkit {
+  name,
+  message!,
+  message_with!,
+  created!,
+  text!,
+  address,
+  window_mark,
+  next_event!,
+  taken_event!,
+}
 
 export {Windows.*, Window, WindowError}
 
@@ -69,7 +92,8 @@ Window : [Window(Parts)].(
   present! : (Window, List(U32)) => (Window, Result({}, PresentError))
   present!(Window(parts), pixels)
     if !parts.is_offered then (Window(parts), Error(NotReady))
-    if pixels.size() != parts.width * parts.height then (Window(parts), Error(WrongSize))
+    if pixels.size() != parts.width * parts.height then
+      (Window(parts), Error(WrongSize))
   present!(Window(parts), pixels) -> (
     image = draw!(parts.bitmap, pixels)
     # A layer fades between its contents unless the change disables it.
@@ -102,7 +126,8 @@ Window : [Window(Parts)].(
 # started where it is not due yet.
 offered! : (Parts, List(WindowEvent), Nat) => (Window, List(WindowEvent))
 offered!(parts, events, _) if parts.is_offered then (Window(parts), events)
-offered!(parts, events, now) if now >= parts.due then (Window({is_offered: True, *parts}), events.append(Draw(parts.width, parts.height)))
+offered!(parts, events, now) if now >= parts.due then
+  (Window({is_offered: True, *parts}), events.append(Draw(parts.width, parts.height)))
 offered!(parts, events, now) -> (
   parts.timer.start!(parts.due - now)
   (Window(parts), events)
@@ -127,15 +152,39 @@ Timer : [Unwatched, Watched(Handle, U64)].(
 # The objects a window is made of, the size of the bitmap it draws into, whether it
 # has asked for a picture, and when it next may, in nanoseconds.
 # The application and the view are AppKit's own, each by its address.
-Parts = {application: U64, view: U64, window: Object, layer: Object, mode: Object, closes: Object, bitmap: Object, width: Nat, height: Nat, timer: Timer, is_offered: Bool, due: Nat}
+Parts = {
+  application: U64,
+  view: U64,
+  window: Object,
+  layer: Object,
+  mode: Object,
+  closes: Object,
+  bitmap: Object,
+  width: Nat,
+  height: Nat,
+  timer: Timer,
+  is_offered: Bool,
+  due: Nat,
+}
 
 opening! : (U64, Str, Nat, Nat) => Result(Window, WindowError)
-opening!(application_class, _, _, _) if application_class == U64.zero then Error(Unavailable)
+opening!(application_class, _, _, _) if application_class == U64.zero then
+  Error(Unavailable)
 opening!(application_class, title, width, height) -> (
   application = message!(application_class, "sharedApplication")
   message_with!(application, "setActivationPolicy:", regular_policy)
   allocated = message!(class!(name("NSWindow")), "alloc")
-  window = Object(send_rect!(allocated, selector!(name("initWithContentRect:styleMask:backing:defer:")), float(0), float(0), float(width), float(height), resizable_style, buffered_backing, 0))
+  window = Object(send_rect!(
+    allocated,
+    selector!(name("initWithContentRect:styleMask:backing:defer:")),
+    float(0),
+    float(0),
+    float(width),
+    float(height),
+    resizable_style,
+    buffered_backing,
+    0,
+  ))
   message_with!(address(window), "setReleasedWhenClosed:", 0)
   message_with!(address(window), "setAcceptsMouseMovedEvents:", 1)
   mark = text!(window_mark)
@@ -162,7 +211,20 @@ opening!(application_class, title, width, height) -> (
   message_with!(address(window), "makeKeyAndOrderFront:", 0)
   message_with!(application, "activateIgnoringOtherApps:", 1)
   mode = text!("kCFRunLoopDefaultMode")
-  Ok(Window({application, window, view, layer, mode, closes, bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height, timer: Unwatched, is_offered: False, due: 0}))
+  Ok(Window({
+    application,
+    window,
+    view,
+    layer,
+    mode,
+    closes,
+    bitmap: bitmap!(U64.wrap(width), U64.wrap(height)),
+    width,
+    height,
+    timer: Unwatched,
+    is_offered: False,
+    due: 0,
+  }))
 )
 
 # The close button adds itself to `closes`, which `events!` counts: a
@@ -216,18 +278,26 @@ forwarded!(parts, event, _) -> (
 translated! : (Parts, U64, Nat) => List(WindowEvent)
 translated!(_, event, 10) -> (
   repeated = message!(event, "isARepeat").and(255) != U64.zero
-  pressed = if repeated then [] else key(message!(event, "keyCode").and(65535).to_nat()).map(KeyDown)
+  pressed =
+    if repeated then []
+    else key(message!(event, "keyCode").and(65535).to_nat()).map(KeyDown)
   pressed.concat(typed!(message!(event, "characters")))
 )
-translated!(_, event, 11) -> key(message!(event, "keyCode").and(65535).to_nat()).map(KeyUp)
-translated!(_, event, 12) -> modifier(message!(event, "keyCode").and(65535).to_nat(), message!(event, "modifierFlags"))
+translated!(_, event, 11) ->
+  key(message!(event, "keyCode").and(65535).to_nat()).map(KeyUp)
+translated!(_, event, 12) -> modifier(
+  message!(event, "keyCode").and(65535).to_nat(), message!(event, "modifierFlags")
+)
 translated!(parts, event, 1) -> [pointer!(parts, event), ButtonDown(0)]
 translated!(parts, event, 2) -> [pointer!(parts, event), ButtonUp(0)]
 translated!(parts, event, 3) -> [pointer!(parts, event), ButtonDown(1)]
 translated!(parts, event, 4) -> [pointer!(parts, event), ButtonUp(1)]
-translated!(parts, event, 25) -> [pointer!(parts, event), ButtonDown(message!(event, "buttonNumber").to_nat())]
-translated!(parts, event, 26) -> [pointer!(parts, event), ButtonUp(message!(event, "buttonNumber").to_nat())]
-translated!(parts, event, kind) if [5, 6, 7, 27].contains(kind) then [pointer!(parts, event)] else []
+translated!(parts, event, 25) ->
+  [pointer!(parts, event), ButtonDown(message!(event, "buttonNumber").to_nat())]
+translated!(parts, event, 26) ->
+  [pointer!(parts, event), ButtonUp(message!(event, "buttonNumber").to_nat())]
+translated!(parts, event, kind)
+  if [5, 6, 7, 27].contains(kind) then [pointer!(parts, event)] else []
 
 # Where the pointer is, from the top left of the picture. AppKit measures
 # from the bottom left.
@@ -249,7 +319,9 @@ typed!(characters) -> (
 )
 
 is_text : List(U8) -> Bool
-is_text(bytes) -> !bytes.is_empty() & bytes.all(|byte| byte >= 32 & byte != 127) & !is_private_use(bytes)
+is_text(bytes) -> !bytes.is_empty()
+  & bytes.all(|byte| byte >= 32 & byte != 127)
+  & !is_private_use(bytes)
 expect is_text("a".to_utf8())
 expect !is_text([127])
 expect !is_text([239, 156, 128])
@@ -263,7 +335,8 @@ is_private_use(_) -> False
 # A modifier pressed or released: AppKit says which key changed, and
 # which modifiers are now held.
 modifier : (Nat, U64) -> List(WindowEvent)
-modifier(code, flags) -> key(code).map(|usage| if is_held(code, flags) then KeyDown(usage) else KeyUp(usage))
+modifier(code, flags) ->
+  key(code).map(|usage| if is_held(code, flags) then KeyDown(usage) else KeyUp(usage))
 
 is_held : (Nat, U64) -> Bool
 is_held(code, flags) -> modifier_flag(code).and(flags) != U64.zero
@@ -290,6 +363,7 @@ expect key(200) == []
 
 usages : List((Nat, Nat))
 usages = [
+  # fmt: off
   (0, 4), (11, 5), (8, 6), (2, 7), (14, 8), (3, 9), (5, 10), (4, 11), (34, 12),
   (38, 13), (40, 14), (37, 15), (46, 16), (45, 17), (31, 18), (35, 19), (12, 20),
   (15, 21), (1, 22), (17, 23), (32, 24), (9, 25), (13, 26), (7, 27), (16, 28),
@@ -305,15 +379,23 @@ usages = [
   (124, 79), (123, 80), (125, 81), (126, 82),
   (59, 224), (56, 225), (58, 226), (55, 227), (62, 228), (60, 229), (61, 230),
   (54, 231),
+  # fmt: on
 ]
 
 # The parts with a bitmap of the size measured, made again where it
 # changed.
 resized! : (Parts, Nat, Nat) => Parts
-resized!(parts, width, height) if width == parts.width & height == parts.height then parts
+resized!(parts, width, height) if width == parts.width & height == parts.height then
+  parts
 resized!(parts, width, height) -> (
   parts.bitmap.release!()
-  {bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height, is_offered: False, *parts}
+  {
+    bitmap: bitmap!(U64.wrap(width), U64.wrap(height)),
+    width,
+    height,
+    is_offered: False,
+    *parts,
+  }
 )
 
 float : Nat -> U64

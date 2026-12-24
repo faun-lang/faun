@@ -468,7 +468,16 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
+    /// An error with this message and no location. Public for tools, whose
+    /// messages are their own: the compiler's are all worded in this crate.
+    ///
+    /// This, [`Self::secondary`], [`Self::note`] and [`Self::help`] follow
+    /// `docs/diagnostics.md`: lowercase first letter, no full stop.
+    ///
+    /// # Panics
+    /// Panics in a debug build if the message breaks a rule that is checked.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
             message: checked(message, MESSAGE),
@@ -549,8 +558,13 @@ impl Diagnostic {
         diagnostic
     }
 
+    /// Marks other code that explains the error, with what it is. Does nothing
+    /// before [`Self::at`] has given the error a place. Public for tools.
+    ///
+    /// # Panics
+    /// Panics as [`Self::new`] does.
     #[must_use]
-    pub(crate) fn secondary(self, source: &Source, span: Span, text: impl Into<String>) -> Self {
+    pub fn secondary(self, source: &Source, span: Span, text: impl Into<String>) -> Self {
         let location = Location::of(source, span);
         self.secondary_at(location, text)
     }
@@ -588,14 +602,22 @@ impl Diagnostic {
         self
     }
 
+    /// Adds a fact that makes the code wrong, as a statement. Public for tools.
+    ///
+    /// # Panics
+    /// Panics as [`Self::new`] does.
     #[must_use]
-    pub(crate) fn note(mut self, note: impl Into<String>) -> Self {
+    pub fn note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(checked(note, DETAIL));
         self
     }
 
+    /// Adds what to type instead, as an instruction. Public for tools.
+    ///
+    /// # Panics
+    /// Panics as [`Self::new`] does.
     #[must_use]
-    pub(crate) fn help(mut self, help: impl Into<String>) -> Self {
+    pub fn help(mut self, help: impl Into<String>) -> Self {
         self.help.push(checked(help, DETAIL));
         self
     }

@@ -16,9 +16,7 @@ main!(host) -> (
 
 # Each name that opens, written its own name and closed: how many were.
 batch! : (Files, List(Str)) => Nat
-batch!(files, names) -> (
-  writing!(opening!(files, names))
-)
+batch!(files, names) -> (writing!(opening!(files, names)))
 
 # Each of `names` that opens for writing, with its file.
 opening! : (Files, List(Str)) => List((Str, OutputFile))

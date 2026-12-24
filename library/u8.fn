@@ -370,8 +370,7 @@ u8_digits : (List(U8), U8) -> Result(U8, [Malformed, TooBig])
 u8_digits([], value) -> Ok(value)
 u8_digits([byte, *rest], value) -> (
   digit = byte - '0'
-  if digit < 10 then u8_digits(rest, value * 10 + digit)
-  else Error(Malformed)
+  if digit < 10 then u8_digits(rest, value * 10 + digit) else Error(Malformed)
 )
 
 # Each digit is taken while the value times ten plus it still fits. Past

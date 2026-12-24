@@ -21,7 +21,8 @@ Memo(k, v) : Map(k, v).(
   # adds the value to the table that computation returns. On a hit it does
   # not invoke `compute`; include everything that distinguishes results in
   # `key`, since neither the context nor the computation is part of it.
-  memoize : (Memo(k, v), k, c, (Memo(k, v), c) -> (v, Memo(k, v))) -> (v, Memo(k, v)) where Hashable(k)
+  memoize : (Memo(k, v), k, c, (Memo(k, v), c) -> (v, Memo(k, v))) -> (v, Memo(k, v))
+    where Hashable(k)
   memoize(memo, key, context, compute) -> (
     Memo(entries) = memo
     if entries.get(key) is Ok(known) then (known, memo) else (

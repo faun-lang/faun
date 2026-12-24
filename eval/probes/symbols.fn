@@ -13,7 +13,8 @@ Symbol = [Literal(U8), Match(Nat, Nat)]
 gather : (Nat, Nat, List(Symbol)) -> List(Symbol)
 gather(0, _, symbols) -> symbols
 gather(Succ(left), x, symbols)
-  if x % 3 == 0 then gather(left, (x * 5 + 1) % 65536, symbols.append(Match(x % 256 + 3, x % 32768 + 1)))
+  if x % 3 == 0 then
+    gather(left, (x * 5 + 1) % 65536, symbols.append(Match(x % 256 + 3, x % 32768 + 1)))
   else gather(left, (x * 5 + 1) % 65536, symbols.append(Literal(U8.wrap(x % 256))))
 
 weight : List(Symbol) -> Nat

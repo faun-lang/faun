@@ -7,7 +7,9 @@ package {}
 
 mixed : (List(U8), Nat, Nat, Nat) -> Nat
 mixed(cells, width, at, sum) ->
-  if cells.get(at) is Ok(cell) then mixed(cells, width, at + 1, (sum + at % width * 3 + at / width + cell.to_nat()) % 65521)
+  if cells.get(at) is Ok(cell) then mixed(
+    cells, width, at + 1, (sum + at % width * 3 + at / width + cell.to_nat()) % 65521
+  )
   else sum
 
 main!(host) -> (
