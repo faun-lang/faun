@@ -14,7 +14,7 @@ mod census;
 mod census {
     pub(crate) fn run(
         _: &crate::args::CensusCommand,
-        _: crate::Reports,
+        _: crate::OnWarnings,
     ) -> Result<(), faun_diagnostics::Diagnostic> {
         Err(faun_diagnostics::commands::no_census())
     }
@@ -30,7 +30,7 @@ mod targets;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use args::{Command, Invocation, Reports};
+use args::{Command, Invocation, OnWarnings};
 use diagnostics::{report_diagnostic, report_tests, report_warnings};
 use faun_diagnostics::Diagnostic;
 use faun_diagnostics::commands::mistyped_file;
@@ -55,42 +55,45 @@ fn main() -> ExitCode {
 }
 
 fn run_cli() -> ExitCode {
-    let Invocation { command, reports } = args::parse();
-    let result = run_command(command, reports);
+    let Invocation {
+        command,
+        on_warnings,
+    } = args::parse();
+    let result = run_command(command, on_warnings);
     result.unwrap_or_else(|diagnostic| {
-        report_diagnostic(diagnostic, reports.color);
+        report_diagnostic(diagnostic);
         ExitCode::FAILURE
     })
 }
 
-fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnostic> {
+fn run_command(command: Command, on_warnings: OnWarnings) -> Result<ExitCode, Diagnostic> {
     match command {
-        Command::Check { target, source } => check(&source, target, reports)?,
+        Command::Check { target, source } => check(&source, target, on_warnings)?,
         Command::Build {
             target,
             source,
             output,
             symbols,
-        } => build(&source, target, &output, symbols, reports)?,
-        Command::Census(options) => census::run(&options, reports)?,
+        } => build(&source, target, &output, symbols, on_warnings)?,
+        Command::Census(options) => census::run(&options, on_warnings)?,
         Command::Run {
             target,
             source,
             args,
-        } => return run(&source, target, &args, reports),
+        } => return run(&source, target, &args, on_warnings),
         Command::Test {
             target,
             source,
             only,
-        } => test(&source, only.as_ref(), target, reports)?,
+        } => test(&source, only.as_ref(), target, on_warnings)?,
         Command::ListPasses => emit::list_passes()?,
-        Command::Emit(command) => emit::emit(&command, reports.color)?,
+        Command::Emit(command) => emit::emit(&command)?,
         Command::Bundle {
             target,
             source,
             output,
         } => write_bundle(&source, &output, target)?,
-        Command::Docs(command) => write_docs(&command, reports)?,
+        Command::Docs(command) => write_docs(&command, on_warnings)?,
         Command::Fetch { source } => fetch(&source)?,
     }
     Ok(ExitCode::SUCCESS)
@@ -101,7 +104,7 @@ fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(),
     print_line(format_args!("wrote {}", written.display()))
 }
 
-fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagnostic> {
+fn write_docs(command: &args::DocsCommand, on_warnings: OnWarnings) -> Result<(), Diagnostic> {
     let args::DocsCommand {
         target,
         source,
@@ -113,16 +116,12 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
     let resolved = faun_frontend::resolve_package(source, &platform, resolve_packages(source)?)?;
     let checked = faun_frontend::check_resolved(resolved)?;
     let inferred = docs::inferred(&checked);
-    report_warnings(faun_frontend::lower_checked(checked, &platform)?, reports)?;
+    report_warnings(
+        faun_frontend::lower_checked(checked, &platform)?,
+        on_warnings,
+    )?;
     let program = faun_frontend::load_program(source, &platform, resolve_packages(source)?)?;
-    let root = source
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let sources = source_url.as_deref().map_or_else(
-        || docs::SourceLinks::derived(root),
-        |url| Some(docs::SourceLinks::given(root, url)),
-    );
+    let sources = source_links(source, source_url.as_deref());
     let warnings = docs::write(
         &program,
         &inferred,
@@ -135,7 +134,7 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
             output: (),
             warnings,
         },
-        reports,
+        on_warnings,
     )?;
     print_line(format_args!(
         "wrote {}",
@@ -143,18 +142,29 @@ fn write_docs(command: &args::DocsCommand, reports: Reports) -> Result<(), Diagn
     ))
 }
 
+fn source_links(source: &Path, url: Option<&str>) -> Option<docs::SourceLinks> {
+    let root = source
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    url.map_or_else(
+        || docs::SourceLinks::derived(root),
+        |url| Some(docs::SourceLinks::given(root, url)),
+    )
+}
+
 fn check_package(
     source: &Path,
     platform: &Platform,
-    reports: Reports,
+    on_warnings: OnWarnings,
 ) -> Result<Package, Diagnostic> {
     let packages = resolve_packages(source)?;
     let checked = faun_frontend::check_package_using(source, platform, packages)?;
-    report_warnings(checked, reports)
+    report_warnings(checked, on_warnings)
 }
 
-fn check(source: &Path, target: &dyn Target, reports: Reports) -> Result<(), Diagnostic> {
-    check_package(source, &faun_driver::platform(target), reports)?;
+fn check(source: &Path, target: &dyn Target, on_warnings: OnWarnings) -> Result<(), Diagnostic> {
+    check_package(source, &faun_driver::platform(target), on_warnings)?;
     print_line(format_args!("checked {}", source.display()))
 }
 
@@ -163,7 +173,7 @@ fn build(
     target: &dyn Target,
     output: &Path,
     symbols: SymbolTable,
-    reports: Reports,
+    on_warnings: OnWarnings,
 ) -> Result<(), Diagnostic> {
     runner::keep_sources(source, output)?;
     let platform = faun_driver::platform(target);
@@ -173,7 +183,7 @@ fn build(
         SymbolTable::Written => platform.with_source_locations(),
         SymbolTable::Omitted => platform,
     };
-    let package = check_package(source, &platform, reports)?;
+    let package = check_package(source, &platform, on_warnings)?;
     let Package::Application(barb) = package else {
         return print_line(format_args!(
             "checked {}, a library with no `main!` to build",
@@ -189,13 +199,13 @@ fn run(
     source: &Path,
     target: &dyn Target,
     args: &[std::ffi::OsString],
-    reports: Reports,
+    on_warnings: OnWarnings,
 ) -> Result<ExitCode, Diagnostic> {
     let runner = Runner::for_target(target)?;
     let platform = faun_driver::platform(target).with_debug();
     let packages = resolve_packages(source)?;
     let checked = faun_frontend::lower_to_barb_using(source, &platform, packages)?;
-    let barb = report_warnings(checked, reports)?;
+    let barb = report_warnings(checked, on_warnings)?;
     let image = faun_driver::compile_barb(barb, target, SymbolTable::Omitted)?;
     runner.run(source, &image, args)
 }
@@ -204,7 +214,7 @@ fn test(
     source: &Path,
     only: Option<&Selection>,
     target: &dyn Target,
-    reports: Reports,
+    on_warnings: OnWarnings,
 ) -> Result<(), Diagnostic> {
     let runner = Runner::for_target(target)?;
     let platform = faun_driver::platform(target).with_debug();
@@ -216,7 +226,7 @@ fn test(
         only,
         Reporting::Each,
     )?;
-    let tests = report_warnings(checked, reports)?;
+    let tests = report_warnings(checked, on_warnings)?;
     let report = faun_driver::test(tests, &platform, target, |image| {
         let output = runner.output(source, image)?;
         let failed = !output.status.success();
@@ -226,7 +236,7 @@ fn test(
             failed_with: failed.then(|| output.status.to_string()),
         })
     })?;
-    report_tests(report, reports.color)
+    report_tests(report)
 }
 
 fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {

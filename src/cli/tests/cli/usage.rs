@@ -132,7 +132,7 @@ fn missing_argument_shows_usage() {
     assert_eq!(
         said,
         "error: `faun run` needs a source file\n\n\
-         Usage: faun run [--color=WHEN] [--deny-warnings] [--target=TARGET] [--debug] PATH [ARGS]...\n\n\
+         Usage: faun run [--deny-warnings] [--target=TARGET] PATH [ARGS]...\n\n\
          For more, try `faun run --help`\n"
     );
     for (args, needs) in [

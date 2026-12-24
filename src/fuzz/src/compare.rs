@@ -108,7 +108,7 @@ impl Comparison {
         let patience = Duration::from_mins(2);
         let directory = subject.directory();
         let mut build = limited(compiler, BUILD_MEMORY);
-        build.args(["build", "--color=never", "--target", "wasm32-wasi", "-o"]);
+        build.args(["build", "--target", "wasm32-wasi", "-o"]);
         build.arg(directory.join(name)).arg(subject.source());
         let done = finished(&mut build, patience)?;
         let written = String::from_utf8_lossy(&done.stdout);

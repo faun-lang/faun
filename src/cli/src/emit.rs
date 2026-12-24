@@ -13,7 +13,7 @@ use faun_driver::memory;
 use faun_machine::ir::{Detail, Program, Rendering, Report};
 use faun_machine::targets::Target;
 
-use crate::args::{Color, EmitCommand, Stage};
+use crate::args::{EmitCommand, Stage};
 use crate::diagnostics::colors_stdout;
 use crate::output::{print, print_line};
 use crate::resolve_packages;
@@ -114,12 +114,12 @@ fn visit(
     Ok(())
 }
 
-pub(crate) fn emit(command: &EmitCommand, color: Color) -> Result<(), Diagnostic> {
+pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
     let stage = command.stage;
     let after = command.after.as_deref();
     let only = command.only.as_deref();
     if stage == Stage::Storage {
-        return emit_storage(command, color);
+        return emit_storage(command);
     }
     if command.facts && (stage != Stage::Barb || after.is_some_and(|pass| pass != "for-target")) {
         return Err(commands::facts_of_unfinished_barb(&command.source));
@@ -149,7 +149,7 @@ pub(crate) fn emit(command: &EmitCommand, color: Color) -> Result<(), Diagnostic
     print(text)
 }
 
-fn emit_storage(command: &EmitCommand, color: Color) -> Result<(), Diagnostic> {
+fn emit_storage(command: &EmitCommand) -> Result<(), Diagnostic> {
     if command.after.is_some() {
         return Err(commands::storage_of_one_pass());
     }
@@ -159,7 +159,7 @@ fn emit_storage(command: &EmitCommand, color: Color) -> Result<(), Diagnostic> {
     let packages = resolve_packages(&command.source)?;
     let memory = memory::of_package(&command.source, packages, command.target)?;
     let only = command.only.as_deref();
-    let listing = Listing::of(&memory, only, colors_stdout(color));
+    let listing = Listing::of(&memory, only, colors_stdout());
     print(listing.ok_or_else(|| unknown_storage(command))?)
 }
 

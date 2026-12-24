@@ -73,12 +73,6 @@ pub(crate) enum Command {
 #[derive(Clone, Debug)]
 pub(crate) struct Invocation {
     pub(crate) command: Command,
-    pub(crate) reports: Reports,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Reports {
-    pub(crate) color: Color,
     pub(crate) on_warnings: OnWarnings,
 }
 
@@ -86,14 +80,6 @@ pub(crate) struct Reports {
 pub(crate) enum OnWarnings {
     Continue,
     Fail,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Color {
-    /// Colours where standard error is a terminal, unless the environment says.
-    Auto,
-    Always,
-    Never,
 }
 
 /// A stage that `emit` prints.
@@ -118,7 +104,7 @@ pub(crate) fn parse() -> Invocation {
             let Err(error) = print_line(text) else {
                 std::process::exit(0)
             };
-            report_diagnostic(error, Color::Auto);
+            report_diagnostic(error);
             std::process::exit(1)
         }
         ParseOutcome::Misused(text) => {
@@ -282,7 +268,7 @@ fn given_file(first: &OsStr) -> Option<&Path> {
 fn check() -> impl Parser<Invocation> {
     let target = target();
     let source = positional::<PathBuf>("PATH").help("The source file to check");
-    with_reports(construct!(Command::Check { target, source }))
+    with_warnings(construct!(Command::Check { target, source }))
         .to_options()
         .descr("Check a program for errors without building it")
         .command("check")
@@ -307,7 +293,7 @@ fn build() -> impl Parser<Invocation> {
                 SymbolTable::Omitted
             }
         });
-    with_reports(construct!(Command::Build {
+    with_warnings(construct!(Command::Build {
         output,
         symbols,
         target,
@@ -324,7 +310,7 @@ fn run() -> impl Parser<Invocation> {
     let args = positional::<OsString>("ARGS")
         .help("The program's own arguments; write `--` before any that look like options")
         .many();
-    with_reports(construct!(Command::Run {
+    with_warnings(construct!(Command::Run {
         target,
         source,
         args
@@ -342,7 +328,7 @@ fn test() -> impl Parser<Invocation> {
         .argument::<PathBuf>("MODULE")
         .map(selection)
         .optional();
-    with_reports(construct!(Command::Test {
+    with_warnings(construct!(Command::Test {
         target,
         only,
         source
@@ -413,7 +399,7 @@ fn emit() -> impl Parser<Invocation> {
         source,
     })
     .map(Command::Emit);
-    with_color(construct!([print, list]))
+    without_warnings(construct!([print, list]))
         .to_options()
         .descr("Print a stage of a program's compilation")
         .command("emit")
@@ -428,7 +414,7 @@ fn bundle() -> impl Parser<Invocation> {
         .fallback(PathBuf::from("."))
         .debug_fallback();
     let source = positional::<PathBuf>("PATH").help("The root module of the package to bundle");
-    with_color(construct!(Command::Bundle {
+    without_warnings(construct!(Command::Bundle {
         target,
         output,
         source,
@@ -455,7 +441,7 @@ fn docs() -> impl Parser<Invocation> {
         .argument::<String>("URL")
         .optional();
     let source = positional::<PathBuf>("PATH").help("The root module of the package to document");
-    with_reports(
+    with_warnings(
         construct!(DocsCommand {
             target,
             output,
@@ -472,14 +458,13 @@ fn docs() -> impl Parser<Invocation> {
 
 fn fetch() -> impl Parser<Invocation> {
     let source = positional::<PathBuf>("PATH").help("The root module of the package");
-    with_color(construct!(Command::Fetch { source }))
+    without_warnings(construct!(Command::Fetch { source }))
         .to_options()
         .descr("Download a package's URL dependencies and print the tree of packages it uses")
         .command("fetch")
 }
 
-fn with_reports(command: impl Parser<Command>) -> impl Parser<Invocation> {
-    let color = color();
+fn with_warnings(command: impl Parser<Command>) -> impl Parser<Invocation> {
     let on_warnings = long("deny-warnings")
         .help("Fail if the package has warnings")
         .switch()
@@ -490,34 +475,18 @@ fn with_reports(command: impl Parser<Command>) -> impl Parser<Invocation> {
                 OnWarnings::Continue
             }
         });
-    let reports = construct!(Reports { color, on_warnings });
     // Options go before what a subcommand takes positionally.
-    construct!(Invocation { reports, command })
-}
-
-fn with_color(command: impl Parser<Command>) -> impl Parser<Invocation> {
-    let color = color();
-    // Options go before what a subcommand takes positionally.
-    construct!(color, command).map(|(color, command)| Invocation {
-        command,
-        reports: Reports {
-            color,
-            on_warnings: OnWarnings::Continue,
-        },
+    construct!(Invocation {
+        on_warnings,
+        command
     })
 }
 
-fn color() -> impl Parser<Color> {
-    long("color")
-        .help("When to colour diagnostics: auto, always or never")
-        .argument::<String>("WHEN")
-        .parse(|when| match when.as_str() {
-            "auto" => Ok(Color::Auto),
-            "always" => Ok(Color::Always),
-            "never" => Ok(Color::Never),
-            _ => Err(commands::unknown_choice(&["auto", "always", "never"])),
-        })
-        .fallback(Color::Auto)
+fn without_warnings(command: impl Parser<Command>) -> impl Parser<Invocation> {
+    command.map(|command| Invocation {
+        command,
+        on_warnings: OnWarnings::Continue,
+    })
 }
 
 fn target() -> impl Parser<&'static dyn Target> {
@@ -557,7 +526,7 @@ fn census() -> impl Parser<Invocation> {
         .argument::<PathBuf>("FILE")
         .optional();
     let args = positional::<OsString>("ARGS").many();
-    with_reports(
+    with_warnings(
         construct!(CensusCommand {
             code,
             output,
