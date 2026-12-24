@@ -80,6 +80,8 @@ fn test_writes_expectation_dbg() {
         written(&said),
         "[main.fn:4] n = 3\n[main.fn:15] square(3) = 9\n"
     );
+    let denied = faun(&["test", "--deny-warnings"], &package.entry(), &[], b"");
+    assert_eq!(denied.status, Some(1), "{}", denied.stderr);
 }
 
 #[test]
