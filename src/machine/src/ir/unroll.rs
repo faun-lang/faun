@@ -9,11 +9,13 @@
 //! A loop is written out where one test that decides whether it goes on
 //! reads only constants in every round, its rounds are at most
 //! [`MOST_ROUNDS`], and the rounds together hold at most [`MOST_WRITTEN`]
-//! instructions that writing them out does not fold away. One holding
-//! another loop is left as it is. What the rounds add to a list one after
-//! another still finds room once: see [`super::reserved`]. A list that more
-//! is then put in front of or built round is left to its loop, which finds
-//! the room for that too.
+//! instructions that writing them out does not fold away, or up to
+//! [`MOST_TURNED`] where the rounds hand on many values in other places: a
+//! cipher's round permutes its words, each a move the loop makes and rounds
+//! written out do not. One holding another loop is left as it is. What the
+//! rounds add to a list one after another still finds room once: see
+//! [`super::reserved`]. A list that more is then put in front of or built
+//! round is left to its loop, which finds the room for that too.
 //!
 //! `range(9).all(fits)` also leaves at the first index that does not fit,
 //! which only the running program finds. The rounds after such a test are
@@ -36,6 +38,9 @@ pub(super) const MOST_ROUNDS: usize = barb::ROUNDS_WRITTEN + 1;
 /// The most instructions the rounds of one loop may come to, without the
 /// constants and what is worked out from them.
 const MOST_WRITTEN: usize = 320;
+
+/// The most they may come to where values changing places pay for them.
+const MOST_TURNED: usize = 1280;
 
 /// Rounds that may leave early may never run, so they are written out only
 /// where, beside the count, one instruction folds away for this many that
@@ -187,6 +192,8 @@ impl Deciding {
 struct Counted<'a> {
     source: &'a Program,
     constants: &'a [Option<u64>],
+    /// What a round is passed.
+    params: &'a [ValueId],
     /// What this round has worked out as constants.
     round: HashMap<ValueId, u64>,
     /// What each deciding branch of this round does, in the order written.
@@ -197,6 +204,8 @@ struct Counted<'a> {
     written: usize,
     /// How many they work out from constants.
     folded: usize,
+    /// How many values they hand on in the place of another.
+    turned: usize,
     /// Whether a round leaves on what the program finds as it runs.
     early: bool,
     /// Whether some round leaves the loop and not the whole function.
@@ -208,11 +217,13 @@ impl<'a> Counted<'a> {
         Self {
             source,
             constants,
+            params: &[],
             round: HashMap::default(),
             taken: Vec::new(),
             passed: None,
             written: 0,
             folded: 0,
+            turned: 0,
             early: false,
             answers: false,
         }
@@ -236,6 +247,7 @@ impl<'a> Counted<'a> {
             return None;
         }
         let params = source.values(source.region(body).params);
+        self.params = params;
         self.passed = Some(self.known_of(initial));
         let mut rounds = Vec::new();
         while let Some(passed) = self.passed.take() {
@@ -244,6 +256,10 @@ impl<'a> Counted<'a> {
             }
             self.enter(params, &passed);
             self.walk(body, 0, None)?;
+            // A loop of more words than registers loads and stores each turned.
+            if self.written > MOST_WRITTEN && !self.pays(2 * self.turned) {
+                return None;
+            }
             rounds.push(std::mem::take(&mut self.taken));
         }
         if !self.answers && !source.values(results).is_empty() {
@@ -251,7 +267,12 @@ impl<'a> Counted<'a> {
         }
         // Every loop written out saves stepping and testing its count.
         let folded = self.folded.saturating_sub(2 * rounds.len());
-        (!self.early || folded * LEAST_FOLDED >= self.written).then_some(rounds)
+        (!self.early || self.pays(folded)).then_some(rounds)
+    }
+
+    /// Whether `saved` instructions pay for those written.
+    const fn pays(&self, saved: usize) -> bool {
+        saved * LEAST_FOLDED >= self.written
     }
 
     /// Start a round whose parameters are passed these constants.
@@ -321,7 +342,7 @@ impl<'a> Counted<'a> {
                 return self.decide(&branch, &rest);
             }
             self.count(*op, results);
-            if self.written > MOST_WRITTEN {
+            if self.written > MOST_TURNED {
                 return None;
             }
         }
@@ -368,6 +389,10 @@ impl<'a> Counted<'a> {
             Exit::Return | Exit::TailCall(_) => Some(()),
             Exit::Continue if self.passed.is_none() => {
                 self.passed = Some(self.known_of(terminator.values));
+                let passed = self.source.values(terminator.values).iter();
+                self.turned += (passed.zip(self.params))
+                    .filter(|&(value, param)| value != param && self.params.contains(value))
+                    .count();
                 Some(())
             }
             Exit::Continue => None,
