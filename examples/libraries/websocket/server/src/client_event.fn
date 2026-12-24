@@ -1,15 +1,21 @@
+import faun.host {TcpStream}
+import poller {Id}
 import websocket {Message}
 import request {Request}
 
 export {Client, ClientEvent.*}
 
 # A client, which equals no other of the same run.
-Client : {slot: Nat, serial: Nat}.(
-  new : (Nat, Nat) -> Client
-  new(slot, serial) -> Client({slot, serial})
+Client : [Client(Id(TcpStream))].(
+  # The client of a number, for a test.
+  new : Nat -> Client
+  new(number) -> Client(Id.new(number, 0))
 
-  slot : Client -> Nat
-  slot(client) -> client.slot
+  of_stream : Id(TcpStream) -> Client
+  of_stream(stream) -> Client(stream)
+
+  stream : Client -> Id(TcpStream)
+  stream(Client(stream)) -> stream
 
   equals : (Client, Client) -> Bool
   hash_into : (Client, h) -> h where Hasher(h)

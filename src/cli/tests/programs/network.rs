@@ -41,20 +41,18 @@ const REUSED_ID: &str = "import faun.host {TcpListener, TcpStream, Ip}
          )
 
          echoed! : (Poller({}), TcpStream) => Poller({})
-         echoed!(poller, stream) -> poller.watch!(stream) is (
-           (watching, Ok(watched)) then watching.add!(Receive(watched, [], 64, Duration.of_seconds(5), {})).wait!() is (
-             Fired(next, Received(received, bytes, _, _)) then (
-               _ = received.write_some!(bytes)
-               _ = received.close!()
-               next
-             )
-             Fired(next, event) then (
-               event.close!()
-               next
-             )
-             Empty(next) then next
+         echoed!(poller, connected) -> (
+           (watching, added) = poller.add_stream!(connected)
+           added is Ok(stream) else return watching
+           within = Duration.of_seconds(5)
+           receiving = watching.add!(Receive({stream, onto: [], most: 64, within}, {})).wait!()
+           sent = receiving is (
+             Fired(next, Received(_, bytes, _, _)) then
+               next.add!(Send({stream, pieces: [bytes], within}, {})).wait!()
+             other then other
            )
-           (watching, Error(_)) then watching
+           (Fired(next, _) | Empty(next)) = sent
+           next.close_socket!(stream)
          )";
 
 /// Waits for a connection and for standard input, and receives on no stream.
@@ -67,32 +65,18 @@ const CONNECTION_OR_INPUT: &str = "import faun.host {Host, Ip}
              _ = opened.close!()
              host.exit!(2)
            )
-           (first, listener) = poller.watch!(opened)
-           (second, input) = first.watch!(host.stdin)
-           accepting = listener is (
-             Ok(watched) then second.add!(Accept(watched, {}))
-             Error(_) then second
+           (watching, added) = poller.add_listener!(opened)
+           accepting = added is (
+             Ok(listener) then watching.add!(Accept(listener, {}))
+             Error(_) then watching
            )
-           waiting = input is (
-             Ok(watched) then accepting.add!(ReadInput(watched, [], 9, {}))
-             Error(_) then accepting
+           waiting = accepting.add!(ReadInput({input: host.stdin, onto: [], most: 9}, {}))
+           (last, said) = waiting.wait!() is (
+             Fired(next, InputRead(bytes, _, _)) then (next, \"${bytes}\")
+             Fired(next, _) then (next, \"another event\")
+             Empty(next) then (next, \"nothing\")
            )
-           said = waiting.wait!() is (
-             Fired(next, InputRead(ended, bytes, _, _)) then (
-               ended.close!()
-               _ = next.close!()
-               \"${bytes}\"
-             )
-             Fired(next, event) then (
-               event.close!()
-               _ = next.close!()
-               \"another event\"
-             )
-             Empty(next) then (
-               _ = next.close!()
-               \"nothing\"
-             )
-           )
+           _ = last.close!()
            host.println!(said)
            host.exit!(0)
          )";
@@ -244,11 +228,12 @@ fn poller_waits_for_each_source() {
          unused: nothing\n\
          refused: nobody Refused;\n\
          failing: timer Ok({})\n\
-         datagrams: Ok({}) [1, 2];none Error(TimedOut);\n\
-         ended: Ok({}) [1, 2, 3] Ok({});then [1, 2, 3] Error(End);later Ok({});\n\
+         datagrams: Ok({}) self Ok([1, 2]);none Error(TimedOut);\n\
+         ended: send Ok({});[1, 2, 3] Ok({});then [1, 2, 3] Error(End);later Ok({});\n\
          silent: receive [7] Error(TimedOut);\n\
-         cancelled: Error(Cancelled) Ok(1);again [7, 8] Ok({});\n\
+         cancelled: receive [7] Error(Cancelled);send Ok({});again [7, 8] Ok({});\n\
          both ways: [True, True]\n\
+         closed: second [7] Error(Busy);Error(Closed);late [7] Error(Closed);client [] Error(End);\n\
          input: input [104, 101, 121] Error(End)\n",
         "{}",
         ran.stderr

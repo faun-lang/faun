@@ -1,7 +1,7 @@
-# Wait on many connections, timers and windows at once. A poller owns each
-# socket it waits on, and its event returns the socket, so nothing else can
-# use one meanwhile. It is written over the host's `Watcher`, as any program
-# could.
+# Wait on many connections, timers and windows at once. A poller owns each socket
+# that it is given until the program closes it, and the program has an id for it, so
+# it can receive on a connection and send on it at once. It is written over the
+# host's `Watcher`, as any program could.
 
 package {}
 
@@ -9,29 +9,37 @@ import faun.host {
   Address,
   CloseError,
   ConnectError,
-  Connections,
-  Datagram,
   Instant,
   MonotonicClock,
+  Stdin,
   StopRequests,
+  TcpListener,
+  TcpStream,
+  UdpSocket,
   WatchError,
-  WatchedStdin,
-  WatchedStopRequests,
-  WatchedConnectingTcpStream,
-  WatchedTcpListener,
-  WatchedTcpStream,
-  WatchedUdpSocket,
   Watcher,
   Watchers,
+  WatchedStopRequests,
 }
+import events {Id, Source.*, Event.*}
 import polling {
-  Notice.*,
   Started.*,
   Polling,
   Cause,
   Step.*,
   polling,
+  input_slot,
+  stops_key,
+  forever,
+  reading,
+  writing,
+  next_slot,
   enrolled,
+  is_enrolled,
+  released,
+  is_open,
+  is_busy,
+  id_in,
   wait_on,
   wait_again,
   with_deadline,
@@ -44,106 +52,12 @@ import polling {
   wait_for_window,
   cancelled,
   is_waiting_for_stops,
-  stops_key,
   reported,
   next_step,
-  forever,
-  readable,
-  writable,
 }
-import stored {Stored, take, put!, close_all!}
+import sockets {Socket.*, put!, close_all!}
 
-export {Poller, Source.*, Event.*, Next.*, Started}
-
-# What a program has a poller wait for. The last field of each is the program's
-# own value, which its event returns. A duration is how long to wait before
-# giving up with `Error(TimedOut)`.
-Source(c) : [
-  # The listener's next connection.
-  Accept(WatchedTcpListener, c),
-  # A connection to an address.
-  Connect(Connections, Address, Duration, c),
-  # Some bytes, up to a number of them, read onto the end of a list.
-  Receive(WatchedTcpStream, List(U8), Nat, Duration, c),
-  # Room to send all of the pieces. It gives up once none could be sent for the
-  # duration.
-  Send(WatchedTcpStream, List(List(U8)), Duration, c),
-  # The socket's next datagram, of a number of bytes at most.
-  ReceiveDatagram(WatchedUdpSocket, Nat, Duration, c),
-  # Some of standard input, up to a number of bytes, read onto the end of a
-  # list.
-  ReadInput(WatchedStdin, List(U8), Nat, c),
-  # Only the duration.
-  After(Duration, c),
-  # The next request to stop the program, which does not stop it. Once no
-  # source waits for one, the next stops the program as usual.
-  StopRequest(StopRequests, c),
-]
-
-# What became of a source, with the socket it owned and the program's own value.
-# Every source has one event, though a watched window has one for each change.
-# A source that was cancelled returns `Error(Cancelled)`.
-Event(c) : [
-  Accepted(
-    WatchedTcpListener,
-    Result(WatchedTcpStream, [TooManyOpen, Cancelled, Other(Nat)]),
-    c,
-  ),
-  Connected(
-    Result(WatchedTcpStream, [
-      Refused, Unreachable, TimedOut, Denied, TooManyOpen, Cancelled, Other(Nat)
-    ]),
-    c,
-  ),
-  Received(
-    WatchedTcpStream,
-    List(U8),
-    Result({}, [End, Reset, TimedOut, Cancelled, Other(Nat)]),
-    c,
-  ),
-  Sent(
-    WatchedTcpStream,
-    Result({}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Other(Nat)]),
-    c,
-  ),
-  DatagramReceived(
-    WatchedUdpSocket, Result(Datagram, [TooLong, TimedOut, Cancelled, Other(Nat)]), c
-  ),
-  InputRead(
-    WatchedStdin, List(U8), Result({}, [End, IsADirectory, Cancelled, Other(Nat)]), c
-  ),
-  Elapsed(Result({}, [Cancelled]), c),
-  StopRequested(Result({}, [Cancelled, Other(Nat)]), c),
-  WindowChanged(Result({}, [Cancelled]), c),
-].(
-  # Closes the sockets the event returns.
-  close! : Event(c) => {}
-  close!(Accepted(listener, accepted, _)) -> (
-    _ = listener.close!()
-    accepted is (
-      Ok(stream) then closed!(stream)
-      Error(_) then {}
-    )
-  )
-  close!(Connected(Ok(stream), _)) -> closed!(stream)
-  close!(Received(stream, _, _, _)) -> closed!(stream)
-  close!(Sent(stream, _, _)) -> closed!(stream)
-  close!(DatagramReceived(socket, _, _)) -> (
-    _ = socket.close!()
-    {}
-  )
-  close!(InputRead(input, _, _, _)) -> input.close!()
-  close!(Connected(Error(_), _)) -> {}
-  close!(Elapsed(_, _)) -> {}
-  close!(StopRequested(_, _)) -> {}
-  close!(WindowChanged(_, _)) -> {}
-)
-
-closed! : WatchedTcpStream => {}
-closed!(stream) -> (
-  _ = stream.close!()
-  {}
-)
+export {Poller, Id, Source.*, Event.*, Next.*, Started}
 
 # An event, or that nothing is left to wait for.
 Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
@@ -152,10 +66,7 @@ Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 # loop takes one event at a time and adds what to wait for next.
 #
 # What is ready takes turns, so nothing is kept waiting by a busy socket.
-#
-# A socket is first registered with `watch!`, and then belongs to the poller
-# that registered it, even while the program has it.
-Poller(c) : [Poller(Tools, Stored(Operation(c)), Polling(c))].(
+Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
   # Opens a poller that waits for nothing.
   open! : (Watchers, MonotonicClock) => Result(Poller(c), WatchError)
   open!(watchers, monotonic) -> (
@@ -165,27 +76,77 @@ Poller(c) : [Poller(Tools, Stored(Operation(c)), Polling(c))].(
     )
   )
 
-  # Registers a listener, a socket or standard input with the poller, and
-  # returns it as one that never waits, for a source to wait on. It is closed
-  # on failure.
-  watch! : (Poller(c), s) => (Poller(c), Result(w, WatchError))
-    where s.id : s -> Nat & s.watch_with! : (s, Watcher, U64) => Result(w, WatchError)
-  watch!(Poller(tools, owned, state), socket) -> (
-    id = socket.id()
-    socket.watch_with!(tools.watcher, U64.wrap(id)) is (
-      Ok(watched) then (Poller(tools, owned, enrolled(state, id)), Ok(watched))
-      Error(error) then (Poller(tools, owned, state), Error(error))
-    )
+  # Gives the poller a listener, which is closed on failure.
+  add_listener! :
+    (Poller(c), TcpListener) => (Poller(c), Result(Id(TcpListener), WatchError))
+  add_listener!(Poller(tools, sockets, state), listener) -> (
+    watched = listener.watch_with!(tools.watcher, next_key(state)).map(Listener)
+    own!(Poller(tools, sockets, state), watched)
   )
 
-  # Returns another stream of the same connection, so that one source can send
-  # while another receives. The connection closes once both are closed.
-  duplicate! :
-    (Poller(c), WatchedTcpStream) => (Poller(c), Result(WatchedTcpStream, WatchError))
-  duplicate!(poller, stream) -> stream.duplicate!() is (
-    Ok(copy) then poller.watch!(copy)
-    Error(error) then (poller, Error(error))
+  # Gives the poller a connection, which is closed on failure.
+  add_stream! :
+    (Poller(c), TcpStream) => (Poller(c), Result(Id(TcpStream), WatchError))
+  add_stream!(Poller(tools, sockets, state), stream) -> (
+    watched = stream.watch_with!(tools.watcher, next_key(state)).map(Stream)
+    own!(Poller(tools, sockets, state), watched)
   )
+
+  # Gives the poller a socket for datagrams, which is closed on failure.
+  add_socket! :
+    (Poller(c), UdpSocket) => (Poller(c), Result(Id(UdpSocket), WatchError))
+  add_socket!(Poller(tools, sockets, state), socket) -> (
+    watched = socket.watch_with!(tools.watcher, next_key(state)).map(Datagrams)
+    own!(Poller(tools, sockets, state), watched)
+  )
+
+  # Closes a socket. What waits on it is forgotten and has no event. Closing one that
+  # is closed does nothing.
+  #
+  # If the peer of a connection sent what was not received, the system resets it, and
+  # the peer may lose the end of what was sent. To be sure of that, call
+  # `finish_writing!` and receive until `End` first.
+  close_socket! : (Poller(c), Id(s)) => Poller(c)
+  close_socket!(Poller(tools, sockets, state), id) ->
+    if is_open(state, id) then
+      Poller(tools, put!(sockets, id.slot(), Vacant), released(state, id.slot()))
+    else Poller(tools, sockets, state)
+
+  # Ends what the peer reads, so that nothing more can be sent. What the peer sends is
+  # still received. Call it once every `Send` is over. Where this fails, so has the
+  # connection, which its next event says.
+  finish_writing! : (Poller(c), Id(TcpStream)) => Poller(c)
+  finish_writing!(Poller(tools, sockets, state), id) ->
+    if !is_open(state, id) then Poller(tools, sockets, state)
+    else (
+      (socket, others) = sockets.replace(id.slot(), Vacant)
+      socket.finish_writing!()
+      Poller(tools, put!(others, id.slot(), socket), state)
+    )
+
+  # Returns the address of the peer. Fails once the peer has reset the connection.
+  peer_address! : (Poller(c), Id(TcpStream)) =>
+    (Poller(c), Result(Address, [Closed, Other(Nat)]))
+  peer_address!(Poller(tools, sockets, state), id) ->
+    if !is_open(state, id) then (Poller(tools, sockets, state), Error(Closed))
+    else (
+      (socket, others) = sockets.replace(id.slot(), Vacant)
+      address = socket.peer_address!()
+      (Poller(tools, put!(others, id.slot(), socket), state), address)
+    )
+
+  # Sends the bytes to the address as one datagram, or returns `Error(WouldWait)`
+  # where there is no room.
+  send_datagram! : (Poller(c), Id(UdpSocket), Address, List(U8)) => (
+    Poller(c), Result({}, [WouldWait, TooLong, Unreachable, Denied, Closed, Other(Nat)])
+  )
+  send_datagram!(Poller(tools, sockets, state), id, address, bytes) ->
+    if !is_open(state, id) then (Poller(tools, sockets, state), Error(Closed))
+    else (
+      (socket, others) = sockets.replace(id.slot(), Vacant)
+      sent = socket.send!(address, bytes)
+      (Poller(tools, put!(others, id.slot(), socket), state), sent)
+    )
 
   # Waits for a source as well.
   add! : (Poller(c), Source(c)) => Poller(c)
@@ -196,53 +157,68 @@ Poller(c) : [Poller(Tools, Stored(Operation(c)), Polling(c))].(
 
   # Waits for a source as `add!` does, and returns what `cancel` takes.
   start! : (Poller(c), Source(c)) => (Poller(c), Started)
-  start!(poller, Accept(listener, payload)) ->
-    own!(poller, Accepting(listener, payload), forever)
-  start!(poller, Receive(stream, bytes, count, within, payload)) -> (
+  start!(poller, Accept(listener, value)) ->
+    begin(poller, reading(listener.slot()), Accepting(listener, value), forever)
+  start!(poller, Receive({stream, onto, most, within}, value)) -> (
     deadline = deadline!(poller, within)
-    own!(poller, Receiving(stream, bytes, count, payload), deadline)
+    operation = Receiving(stream, onto, most, value)
+    begin(poller, reading(stream.slot()), operation, deadline)
   )
-  start!(poller, Send(stream, pieces, within, payload)) -> (
+  start!(poller, Send({stream, pieces, within}, value)) -> (
     deadline = deadline!(poller, within)
-    own!(poller, Sending(stream, pieces, within, payload), deadline)
+    operation = Sending(stream, pieces, within, value)
+    begin(poller, writing(stream.slot()), operation, deadline)
   )
-  start!(poller, ReceiveDatagram(socket, longest, within, payload)) -> (
+  start!(poller, ReceiveDatagram({socket, longest, within}, value)) -> (
     deadline = deadline!(poller, within)
-    own!(poller, ReceivingDatagram(socket, longest, payload), deadline)
+    operation = ReceivingDatagram(socket, longest, value)
+    begin(poller, reading(socket.slot()), operation, deadline)
   )
-  start!(poller, ReadInput(input, bytes, count, payload)) ->
-    own!(poller, ReadingInput(input, bytes, count, payload), forever)
-  start!(poller, Connect(connections, address, within, payload)) ->
-    connections.start!(address) is (
-      Error(error) then (unconnected(poller, error, payload), Over)
-      Ok(starting) then (
-        (watching, watched) = poller.watch!(starting)
-        watched is (
-          Ok(stream) then (
-            deadline = deadline!(watching, within)
-            own!(watching, Connecting(stream, payload), deadline)
-          )
-          Error(Other(code)) then (unconnected(watching, Other(code), payload), Over)
-        )
+  start!(poller, ReadInput({input, onto, most}, value)) ->
+    with_input!(poller, input) is (
+      (watching, Ok(_)) then
+        begin(watching, reading(input_slot), ReadingInput(onto, most, value), forever)
+      (watching, Error(Other(code))) then
+        (telling(watching, InputRead(onto, Error(Other(code)), value)), Over)
+    )
+  start!(
+    Poller(tools, sockets, state), Connect({connections, address, within}, value)
+  ) -> (
+    watched = connections.start!(address) is (
+      Error(error) then Error(error)
+      Ok(starting) then starting.watch_with!(tools.watcher, next_key(state)) is (
+        Ok(watched) then Ok(Unconnected(watched))
+        Error(Other(code)) then Error(Other(code))
       )
     )
-  start!(Poller(tools, owned, state), After(within, payload)) -> (
-    (waiting, started) = wait_for_time(state, elapsed!(tools, within), payload)
-    (Poller(tools, owned, waiting), started)
+    own!(Poller(tools, sockets, state), watched) is (
+      (owning, Ok(id)) then (
+        deadline = deadline!(owning, within)
+        begin(owning, writing(id.slot()), Connecting(id, value), deadline)
+      )
+      (left, Error(error)) then
+        (telling(left, Connected(connect_failure(error), value)), Over)
+    )
+  )
+  start!(Poller(tools, sockets, state), After(within, value)) -> (
+    (waiting, started) = wait_for_time(state, elapsed!(tools, within), value)
+    (Poller(tools, sockets, waiting), started)
   )
   start!(
-    Poller({watcher, monotonic, opened, stops}, owned, state),
-    StopRequest(requests, payload),
+    Poller({watcher, monotonic, opened, stops}, sockets, state),
+    StopRequest(requests, value),
   ) -> (
     (heard, result) = stops.heard!(watcher, requests)
     tools = {watcher, monotonic, opened, stops: heard}
     result is (
       Ok(_) then (
-        (waiting, started) = wait_for_stop(state, payload)
-        (Poller(tools, owned, waiting), started)
+        (waiting, started) = wait_for_stop(state, value)
+        (Poller(tools, sockets, waiting), started)
       )
       Error(Other(code)) then (
-        Poller(tools, owned, notified(state, StopDone(Error(Other(code)), payload))),
+        Poller(
+          tools, sockets, notified(state, StopRequested(Error(Other(code)), value))
+        ),
         Over,
       )
     )
@@ -254,7 +230,7 @@ Poller(c) : [Poller(Tools, Stored(Operation(c)), Polling(c))].(
   watch_window! : (Poller(c), w, c) => (Poller(c), Result((w, Started), WatchError))
     where w.watch_with! : (w, Watcher, U64) => (Result(w, WatchError), Watcher)
   watch_window!(
-    Poller({watcher, monotonic, opened, stops}, owned, state), window, payload
+    Poller({watcher, monotonic, opened, stops}, sockets, state), window, value
   ) -> (
     key = stops_key + 1 + state.counter
     (result, watching) = window.watch_with!(watcher, U64.wrap(key))
@@ -262,70 +238,88 @@ Poller(c) : [Poller(Tools, Stored(Operation(c)), Polling(c))].(
     counted = {counter: state.counter + 1, *state}
     result is (
       Ok(watched) then (
-        (waiting, started) = wait_for_window(counted, key, payload)
-        (Poller(tools, owned, waiting), Ok((watched, started)))
+        (waiting, started) = wait_for_window(counted, key, value)
+        (Poller(tools, sockets, waiting), Ok((watched, started)))
       )
-      Error(error) then (Poller(tools, owned, counted), Error(error))
+      Error(error) then (Poller(tools, sockets, counted), Error(error))
     )
   )
 
   # Stops waiting for what was started, unless it is over. Its event is then
-  # next, with `Error(Cancelled)` and what it owned.
+  # next, with `Error(Cancelled)`.
   cancel : (Poller(c), Started) -> Poller(c)
-  cancel(Poller(tools, owned, state), started) ->
-    Poller(tools, owned, cancelled(state, started))
+  cancel(Poller(tools, sockets, state), started) ->
+    Poller(tools, sockets, cancelled(state, started))
 
   # Waits for the next event.
   wait! : Poller(c) => Next(c)
-  wait!(Poller(tools, owned, state)) -> next_step(state) is (
-    Perform(next, id) then (
-      (operation, rest) = take(owned, id)
-      operation is (
-        Ok(ready) then performed!(Poller(tools, rest, next), id, ready)
-        Error(_) then Poller(tools, rest, finished(next, id)).wait!()
-      )
-    )
-    GiveUp(next, id, cause) then (
-      (operation, rest) = take(owned, id)
-      operation is (
-        Ok(unfinished) then given_up!(Poller(tools, rest, next), unfinished, cause)
-        Error(_) then Poller(tools, rest, next).wait!()
-      )
-    )
-    Notify(next, notice) then told!(Poller(tools, owned, next), notice)
+  wait!(Poller(tools, sockets, state)) -> next_step(state) is (
+    Perform(next, side, operation) then
+      performed!(Poller(tools, sockets, next), side, operation)
+    GiveUp(next, operation, cause) then
+      given_up!(Poller(tools, sockets, next), operation, cause)
+    Notify(next, event) then told!(Poller(tools, sockets, next), event)
     Wait(next, until) then (
       changes = tools.watcher.wait_until!(tools.opened.shift(Duration.of_nanoseconds(
         Int.of_nat(until.to_nat())
       )))
       now = elapsed!(tools, Duration.zero)
-      Poller(tools, owned, reported(next, changes, now)).wait!()
+      Poller(tools, sockets, reported(next, changes, now)).wait!()
     )
-    Finish(next) then Empty(Poller(tools, owned, next))
+    Finish(next) then Empty(Poller(tools, sockets, next))
   )
 
   # Closes the poller and every socket it owns.
   close! : Poller(c) => Result({}, CloseError)
-  close!(Poller({watcher, stops, *}, owned, _)) -> (
-    close_all!(owned)
+  close!(Poller({watcher, stops, *}, sockets, _)) -> (
+    close_all!(sockets)
     stops.close!()
     watcher.close!()
   )
 )
 
-# Owns the operation's socket until the operation is over.
-own! : (Poller(c), Operation(c), U64) => (Poller(c), Started)
-own!(Poller(tools, owned, state), operation, deadline) -> (
-  id = operation.id()
-  (waiting, started) = wait_on(state, id, operation.needed(), deadline)
-  (Poller(tools, put!(owned, id, operation), waiting), started)
+# The key a watcher reports the next socket under, which is its slot.
+next_key : Polling(o, c) -> U64
+next_key(state) -> U64.wrap(next_slot(state))
+
+# Has the poller own a socket that its watcher reports under `next_key`.
+own! : (Poller(c), Result(Socket, e)) => (Poller(c), Result(Id(s), e))
+own!(poller, Error(error)) -> (poller, Error(error))
+own!(Poller(tools, sockets, state), Ok(socket)) -> (
+  slot = next_slot(state)
+  owning = enrolled(state, slot)
+  (Poller(tools, put!(sockets, slot, socket), owning), Ok(id_in(owning, slot)))
 )
+
+# Has the watcher report standard input, unless it does already.
+with_input! : (Poller(c), Stdin) => (Poller(c), Result({}, WatchError))
+with_input!(Poller(tools, sockets, state), input) ->
+  if is_enrolled(state, input_slot) then (Poller(tools, sockets, state), Ok({}))
+  else input.watch_with!(tools.watcher, U64.wrap(input_slot)) is (
+    Ok(watched) then (
+      owning = put!(sockets, input_slot, Input(watched))
+      (Poller(tools, owning, enrolled(state, input_slot)), Ok({}))
+    )
+    Error(error) then (Poller(tools, sockets, state), Error(error))
+  )
+
+# Starts an operation on one side of a slot, or says at once why it cannot.
+begin : (Poller(c), Nat, Operation(c), U64) -> (Poller(c), Started)
+begin(Poller(tools, sockets, state), side, operation, deadline) -> (
+  if !operation.is_possible(state) return
+    (Poller(tools, sockets, notified(state, operation.ended(Closed))), Over)
+  if is_busy(state, side) return
+    (Poller(tools, sockets, notified(state, operation.ended(Busy))), Over)
+  (waiting, started) = wait_on(state, side, operation, deadline)
+  (Poller(tools, sockets, waiting), started)
+)
+
+telling : (Poller(c), Event(c)) -> Poller(c)
+telling(Poller(tools, sockets, state), event) ->
+  Poller(tools, sockets, notified(state, event))
 
 deadline! : (Poller(c), Duration) => U64
 deadline!(Poller(tools, _, _), within) -> elapsed!(tools, within)
-
-unconnected : (Poller(c), ConnectError, c) -> Poller(c)
-unconnected(Poller(tools, owned, state), error, payload) ->
-  Poller(tools, owned, notified(state, Unconnected(error, payload)))
 
 # What a poller calls the system with, and when it opened.
 Tools = {watcher: Watcher, monotonic: MonotonicClock, opened: Instant, stops: Stops}
@@ -353,134 +347,177 @@ Stops : [Unwatched, Watched(WatchedStopRequests)].(
   close!(Watched(stops)) -> stops.close!()
 )
 
-# What a poller does with a socket it owns once the socket is ready, and the
-# program's own value for it.
+# What a poller does with a socket once it is ready, and the program's own value.
 Operation(c) : [
-  Accepting(WatchedTcpListener, c),
-  Connecting(WatchedConnectingTcpStream, c),
-  Receiving(WatchedTcpStream, List(U8), Nat, c),
-  Sending(WatchedTcpStream, List(List(U8)), Duration, c),
-  ReceivingDatagram(WatchedUdpSocket, Nat, c),
-  ReadingInput(WatchedStdin, List(U8), Nat, c),
+  Accepting(Id(TcpListener), c),
+  Connecting(Id(TcpStream), c),
+  Receiving(Id(TcpStream), List(U8), Nat, c),
+  Sending(Id(TcpStream), List(List(U8)), Duration, c),
+  ReceivingDatagram(Id(UdpSocket), Nat, c),
+  ReadingInput(List(U8), Nat, c),
 ].(
-  # The way the socket must be ready.
-  needed : Operation(c) -> Nat
-  needed(Connecting(_, _)) -> writable
-  needed(Sending(_, _, _, _)) -> writable
-  needed(_) -> readable
+  # Whether the program has not closed the socket.
+  is_possible : (Operation(c), Polling(Operation(c), c)) -> Bool
+  is_possible(Accepting(listener, _), state) -> is_open(state, listener)
+  is_possible(Connecting(stream, _), state) -> is_open(state, stream)
+  is_possible(Receiving(stream, _, _, _), state) -> is_open(state, stream)
+  is_possible(Sending(stream, _, _, _), state) -> is_open(state, stream)
+  is_possible(ReceivingDatagram(socket, _, _), state) -> is_open(state, socket)
+  is_possible(ReadingInput(_, _, _), _) -> True
 
-  id : Operation(c) -> Nat
-  id(Accepting(listener, _)) -> listener.id()
-  id(Connecting(stream, _)) -> stream.id()
-  id(Receiving(stream, _, _, _)) -> stream.id()
-  id(Sending(stream, _, _, _)) -> stream.id()
-  id(ReceivingDatagram(socket, _, _)) -> socket.id()
-  id(ReadingInput(input, _, _, _)) -> input.id()
-
-  close! : Operation(c) => {}
-  close!(Accepting(listener, _)) -> (
-    _ = listener.close!()
-    {}
-  )
-  close!(Connecting(stream, _)) -> (
-    _ = stream.close!()
-    {}
-  )
-  close!(Receiving(stream, _, _, _)) -> closed!(stream)
-  close!(Sending(stream, _, _, _)) -> closed!(stream)
-  close!(ReceivingDatagram(socket, _, _)) -> (
-    _ = socket.close!()
-    {}
-  )
-  close!(ReadingInput(input, _, _, _)) -> input.close!()
+  # The event of an operation that ends before the system says anything of it.
+  ended : (Operation(c), Cause) -> Event(c)
+  ended(Accepting(listener, value), cause) -> Accepted(listener, cause is (
+    Closed then Error(Closed)
+    Busy then Error(Busy)
+    TimedOut | Cancelled then Error(Cancelled)
+  ), value)
+  ended(Connecting(_, value), cause) -> Connected(cause is (
+    TimedOut then Error(TimedOut)
+    Cancelled | Closed | Busy then Error(Cancelled)
+  ), value)
+  ended(Receiving(stream, bytes, _, value), cause) -> Received(stream, bytes, cause is (
+    TimedOut then Error(TimedOut)
+    Cancelled then Error(Cancelled)
+    Closed then Error(Closed)
+    Busy then Error(Busy)
+  ), value)
+  ended(Sending(stream, _, _, value), cause) -> Sent(stream, cause is (
+    TimedOut then Error(TimedOut)
+    Cancelled then Error(Cancelled)
+    Closed then Error(Closed)
+    Busy then Error(Busy)
+  ), value)
+  ended(ReceivingDatagram(socket, _, value), cause) ->
+    DatagramReceived(socket, cause is (
+      TimedOut then Error(TimedOut)
+      Cancelled then Error(Cancelled)
+      Closed then Error(Closed)
+      Busy then Error(Busy)
+    ), value)
+  ended(ReadingInput(bytes, _, value), cause) -> InputRead(bytes, cause is (
+    Busy then Error(Busy)
+    TimedOut | Cancelled | Closed then Error(Cancelled)
+  ), value)
 )
 
-# Performs an operation whose socket is ready.
+# Performs an operation whose side is ready.
 performed! : (Poller(c), Nat, Operation(c)) => Next(c)
-performed!(poller, id, Accepting(listener, payload)) -> listener.accept!() is (
-  Ok(stream) then (
-    (watching, result) = poller.watch!(stream)
-    Fired(over(watching, id), Accepted(listener, accepted(result), payload))
+performed!(Poller(tools, sockets, state), side, Accepting(listener, value)) -> (
+  (socket, others) = sockets.replace(listener.slot(), Vacant)
+  accepted = socket.accept!(tools.watcher, next_key(state))
+  poller = Poller(tools, put!(others, listener.slot(), socket), state)
+  accepted is (
+    Ok(stream) then (
+      (owning, id) = own!(poller, Ok(stream))
+      Fired(over(owning, side), Accepted(listener, id, value))
+    )
+    Error(WouldWait) then waited!(poller, side, Accepting(listener, value))
+    Error(TooManyOpen) then
+      Fired(pausing!(poller, side), Accepted(listener, Error(TooManyOpen), value))
+    Error(Other(code)) then
+      Fired(pausing!(poller, side), Accepted(listener, Error(Other(code)), value))
   )
-  Error(WouldWait) then waited!(poller, id, Accepting(listener, payload), readable)
-  Error(TooManyOpen) then
-    Fired(pausing!(poller, id), Accepted(listener, Error(TooManyOpen), payload))
-  Error(Other(code)) then
-    Fired(pausing!(poller, id), Accepted(listener, Error(Other(code)), payload))
 )
-performed!(poller, id, Connecting(starting, payload)) -> starting.finish!() is (
-  Ready(stream) then Fired(over(poller, id), Connected(Ok(stream), payload))
-  Failed(error) then Fired(over(poller, id), Connected(connect_failure(error), payload))
-  WouldWait(pending) then waited!(poller, id, Connecting(pending, payload), writable)
+performed!(Poller(tools, sockets, state), side, Connecting(id, value)) -> (
+  slot = id.slot()
+  (socket, others) = sockets.replace(slot, Vacant)
+  socket.finish!() is (
+    Ready(stream) then Fired(
+      over(Poller(tools, put!(others, slot, stream), state), side),
+      Connected(Ok(id), value),
+    )
+    WouldWait(pending) then waited!(
+      Poller(tools, put!(others, slot, pending), state), side, Connecting(id, value)
+    )
+    Failed(error) then Fired(
+      Poller(tools, others, released(finished(state, side), slot)),
+      Connected(connect_failure(error), value),
+    )
+  )
 )
-performed!(poller, id, Receiving(stream, bytes, count, payload)) -> (
+performed!(
+  Poller(tools, sockets, state), side, Receiving(stream, bytes, count, value)
+) -> (
   requested = count.max(1).min(largest_read)
-  (read, result) = stream.read_onto!(bytes, requested)
+  (socket, others) = sockets.replace(stream.slot(), Vacant)
+  (read, result) = socket.read_onto!(bytes, requested)
+  poller = Poller(tools, put!(others, stream.slot(), socket), state)
   result is (
-    Ok(0) then Fired(over(poller, id), Received(stream, read, Error(End), payload))
+    Ok(0) then Fired(over(poller, side), Received(stream, read, Error(End), value))
     Ok(size) then Fired(
-      if size < requested then drained(poller, id) else over(poller, id),
-      Received(stream, read, Ok({}), payload),
+      if size < requested then drained(poller, side) else over(poller, side),
+      Received(stream, read, Ok({}), value),
     )
     # Reading made room, which a client that says nothing would keep for long.
-    Error(WouldWait) if read.is_empty() then
-      waited!(poller, id, Receiving(stream, [], count, payload), readable)
-    Error(WouldWait) then
-      waited!(poller, id, Receiving(stream, read, count, payload), readable)
+    Error(WouldWait) then waited!(
+      poller,
+      side,
+      Receiving(stream, if read.is_empty() then [] else read, count, value),
+    )
     Error(Reset) then
-      Fired(over(poller, id), Received(stream, read, Error(Reset), payload))
+      Fired(over(poller, side), Received(stream, read, Error(Reset), value))
     Error(TimedOut) then
-      Fired(over(poller, id), Received(stream, read, Error(TimedOut), payload))
+      Fired(over(poller, side), Received(stream, read, Error(TimedOut), value))
     Error(Other(code)) then
-      Fired(over(poller, id), Received(stream, read, Error(Other(code)), payload))
+      Fired(over(poller, side), Received(stream, read, Error(Other(code)), value))
   )
 )
-performed!(poller, id, Sending(stream, pieces, within, payload)) -> (
+performed!(
+  Poller(tools, sockets, state), side, Sending(stream, pieces, within, value)
+) -> (
   left = unsent(pieces, 0)
-  if left.is_empty() return Fired(over(poller, id), Sent(stream, Ok({}), payload))
-  stream.write_some_pieces!(left) is (
-    Ok(0) then Fired(over(poller, id), Sent(stream, Error(Stalled), payload))
+  if left.is_empty() return
+    Fired(over(Poller(tools, sockets, state), side), Sent(stream, Ok({}), value))
+  (socket, others) = sockets.replace(stream.slot(), Vacant)
+  written = socket.write_some_pieces!(left)
+  poller = Poller(tools, put!(others, stream.slot(), socket), state)
+  written is (
+    Ok(0) then Fired(over(poller, side), Sent(stream, Error(Stalled), value))
     Ok(count) then (
       rest = unsent(left, count)
-      if rest.is_empty() return Fired(over(poller, id), Sent(stream, Ok({}), payload))
+      if rest.is_empty() return Fired(over(poller, side), Sent(stream, Ok({}), value))
       deadline = deadline!(poller, within)
-      waited!(
-        renewed(poller, id, deadline), id, Sending(stream, rest, within, payload), 0
-      )
+      further(poller, side, Sending(stream, rest, within, value), deadline).wait!()
     )
-    Error(WouldWait) then
-      waited!(poller, id, Sending(stream, left, within, payload), writable)
-    Error(Reset) then Fired(over(poller, id), Sent(stream, Error(Reset), payload))
+    Error(WouldWait) then waited!(poller, side, Sending(stream, left, within, value))
+    Error(Reset) then Fired(over(poller, side), Sent(stream, Error(Reset), value))
     Error(BrokenPipe) then
-      Fired(over(poller, id), Sent(stream, Error(BrokenPipe), payload))
-    Error(TimedOut) then Fired(over(poller, id), Sent(stream, Error(TimedOut), payload))
-    Error(Stalled) then Fired(over(poller, id), Sent(stream, Error(Stalled), payload))
+      Fired(over(poller, side), Sent(stream, Error(BrokenPipe), value))
+    Error(TimedOut) then Fired(over(poller, side), Sent(stream, Error(TimedOut), value))
+    Error(Stalled) then Fired(over(poller, side), Sent(stream, Error(Stalled), value))
     Error(Other(code)) then
-      Fired(over(poller, id), Sent(stream, Error(Other(code)), payload))
+      Fired(over(poller, side), Sent(stream, Error(Other(code)), value))
   )
 )
-performed!(poller, id, ReceivingDatagram(socket, longest, payload)) ->
-  socket.receive!(longest) is (
+performed!(
+  Poller(tools, sockets, state), side, ReceivingDatagram(id, longest, value)
+) -> (
+  (socket, others) = sockets.replace(id.slot(), Vacant)
+  received = socket.receive!(longest)
+  poller = Poller(tools, put!(others, id.slot(), socket), state)
+  received is (
     Ok(datagram) then
-      Fired(over(poller, id), DatagramReceived(socket, Ok(datagram), payload))
-    Error(WouldWait) then
-      waited!(poller, id, ReceivingDatagram(socket, longest, payload), readable)
+      Fired(over(poller, side), DatagramReceived(id, Ok(datagram), value))
+    Error(WouldWait) then waited!(poller, side, ReceivingDatagram(id, longest, value))
     Error(TooLong) then
-      Fired(over(poller, id), DatagramReceived(socket, Error(TooLong), payload))
+      Fired(over(poller, side), DatagramReceived(id, Error(TooLong), value))
     Error(Other(code)) then
-      Fired(over(poller, id), DatagramReceived(socket, Error(Other(code)), payload))
+      Fired(over(poller, side), DatagramReceived(id, Error(Other(code)), value))
   )
-performed!(poller, id, ReadingInput(input, bytes, count, payload)) -> (
-  (read, result) = input.read_onto!(bytes, count.max(1).min(largest_read))
+)
+performed!(Poller(tools, sockets, state), side, ReadingInput(bytes, count, value)) -> (
+  (socket, others) = sockets.replace(input_slot, Vacant)
+  (read, result) = socket.read_input!(bytes, count.max(1).min(largest_read))
+  poller = Poller(tools, put!(others, input_slot, socket), state)
   result is (
-    Ok(0) then Fired(over(poller, id), InputRead(input, read, Error(End), payload))
-    Ok(_) then Fired(over(poller, id), InputRead(input, read, Ok({}), payload))
-    Error(WouldWait) then
-      waited!(poller, id, ReadingInput(input, read, count, payload), readable)
+    Ok(0) then Fired(over(poller, side), InputRead(read, Error(End), value))
+    Ok(_) then Fired(over(poller, side), InputRead(read, Ok({}), value))
+    Error(WouldWait) then waited!(poller, side, ReadingInput(read, count, value))
     Error(IsADirectory) then
-      Fired(over(poller, id), InputRead(input, read, Error(IsADirectory), payload))
+      Fired(over(poller, side), InputRead(read, Error(IsADirectory), value))
     Error(Other(code)) then
-      Fired(over(poller, id), InputRead(input, read, Error(Other(code)), payload))
+      Fired(over(poller, side), InputRead(read, Error(Other(code)), value))
   )
 )
 
@@ -489,26 +526,27 @@ largest_read : Nat
 largest_read = 65536
 
 over : (Poller(c), Nat) -> Poller(c)
-over(Poller(tools, owned, state), id) -> Poller(tools, owned, finished(state, id))
+over(Poller(tools, sockets, state), side) ->
+  Poller(tools, sockets, finished(state, side))
 
 drained : (Poller(c), Nat) -> Poller(c)
-drained(Poller(tools, owned, state), id) ->
-  Poller(tools, owned, read_dry(finished(state, id), id))
+drained(Poller(tools, sockets, state), side) ->
+  Poller(tools, sockets, read_dry(state, side))
 
-# Owns a socket again, whose operation is not over.
-waited! : (Poller(c), Nat, Operation(c), Nat) => Next(c)
-waited!(Poller(tools, owned, state), id, operation, spent) -> (
-  Poller(tools, put!(owned, id, operation), wait_again(state, id, spent)).wait!()
-)
+# Waits for what an operation could not do yet.
+waited! : (Poller(c), Nat, Operation(c)) => Next(c)
+waited!(Poller(tools, sockets, state), side, operation) ->
+  Poller(tools, sockets, wait_again(state, side, operation)).wait!()
 
-renewed : (Poller(c), Nat, U64) -> Poller(c)
-renewed(Poller(tools, owned, state), id, deadline) ->
-  Poller(tools, owned, with_deadline(state, id, deadline))
+# Has an operation that got further go on in its next turn.
+further : (Poller(c), Nat, Operation(c), U64) -> Poller(c)
+further(Poller(tools, sockets, state), side, operation, deadline) ->
+  Poller(tools, sockets, with_deadline(state, side, operation, deadline))
 
 # Leaves a listener that failed alone for a while.
 pausing! : (Poller(c), Nat) => Poller(c)
-pausing!(Poller(tools, owned, state), id) ->
-  Poller(tools, owned, paused(finished(state, id), id, elapsed!(tools, retry_after)))
+pausing!(Poller(tools, sockets, state), side) ->
+  Poller(tools, sockets, paused(state, side, elapsed!(tools, retry_after)))
 
 retry_after : Duration
 retry_after = Duration.of_milliseconds(100)
@@ -526,62 +564,26 @@ expect unsent([[1, 2], [], [3]], 1) == [[2], [], [3]]
 expect unsent([[1, 2], [], [3]], 2) == [[3]]
 expect unsent([[1, 2], []], 2) == []
 
-accepted : Result(WatchedTcpStream, WatchError) ->
-  Result(WatchedTcpStream, [TooManyOpen, Cancelled, Other(Nat)])
-accepted(Ok(stream)) -> Ok(stream)
-accepted(Error(error)) -> Error(error)?
-
-connect_failure : ConnectError -> Result(WatchedTcpStream, [
+connect_failure : ConnectError -> Result(Id(TcpStream), [
   Refused, Unreachable, TimedOut, Denied, TooManyOpen, Cancelled, Other(Nat)
 ])
 connect_failure(error) -> Error(error)?
 
-# Returns a socket whose operation was cancelled or took too long.
+# Tells the program of an operation that was cancelled or took too long. A connection
+# that was not made is closed.
 given_up! : (Poller(c), Operation(c), Cause) => Next(c)
-given_up!(poller, Accepting(listener, payload), _) ->
-  Fired(poller, Accepted(listener, Error(Cancelled), payload))
-given_up!(poller, Connecting(stream, payload), cause) -> (
-  _ = stream.close!()
-  Fired(poller, Connected(cause is (
-    TimedOut then Error(TimedOut)
-    Cancelled then Error(Cancelled)
-  ), payload))
-)
-given_up!(poller, Receiving(stream, bytes, _, payload), cause) ->
-  Fired(poller, Received(stream, bytes, cause is (
-    TimedOut then Error(TimedOut)
-    Cancelled then Error(Cancelled)
-  ), payload))
-given_up!(poller, Sending(stream, _, _, payload), cause) ->
-  Fired(poller, Sent(stream, cause is (
-    TimedOut then Error(TimedOut)
-    Cancelled then Error(Cancelled)
-  ), payload))
-given_up!(poller, ReceivingDatagram(socket, _, payload), cause) ->
-  Fired(poller, DatagramReceived(socket, cause is (
-    TimedOut then Error(TimedOut)
-    Cancelled then Error(Cancelled)
-  ), payload))
-given_up!(poller, ReadingInput(input, bytes, _, payload), _) ->
-  Fired(poller, InputRead(input, bytes, Error(Cancelled), payload))
+given_up!(poller, Connecting(id, value), cause) ->
+  Fired(poller.close_socket!(id), Connecting(id, value).ended(cause))
+given_up!(poller, operation, cause) -> Fired(poller, operation.ended(cause))
 
-# Returns an event that has no socket. Once the last wait for a request to stop
-# is over, the next request stops the program.
-told! : (Poller(c), Notice(c)) => Next(c)
-told!(poller, Unconnected(error, payload)) ->
-  Fired(poller, Connected(connect_failure(error), payload))
-told!(poller, TimerDone(result, payload)) -> Fired(poller, Elapsed(result, payload))
-told!(poller, WindowDone(result, payload)) ->
-  Fired(poller, WindowChanged(result, payload))
-told!(Poller(tools, owned, state), StopDone(result, payload))
-  if is_waiting_for_stops(state) then
-    Fired(Poller(tools, owned, state), StopRequested(result, payload))
+# Tells the program an event. Once the last wait for a request to stop is over, the
+# next request stops the program.
+told! : (Poller(c), Event(c)) => Next(c)
 told!(
-  Poller({watcher, monotonic, opened, stops}, owned, state), StopDone(result, payload)
-) -> (
+  Poller({watcher, monotonic, opened, stops}, sockets, state),
+  event is StopRequested(_, _),
+) if !is_waiting_for_stops(state) then (
   stops.close!()
-  Fired(
-    Poller({watcher, monotonic, opened, stops: Unwatched}, owned, state),
-    StopRequested(result, payload),
-  )
+  Fired(Poller({watcher, monotonic, opened, stops: Unwatched}, sockets, state), event)
 )
+told!(poller, event) -> Fired(poller, event)

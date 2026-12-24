@@ -9,9 +9,9 @@ package {
   },
 }
 
-import faun.host {Address, Host, Instant, Ip.*, WatchedUdpSocket}
+import faun.host {Address, Host, Instant, Ip.*, UdpSocket}
 import dns {Kind.*, Lookup, Name, Record, Step.*, addresses, longest_response}
-import poller {Event.*, Next.*, Poller, Source.*}
+import poller {Event.*, Id, Next.*, Poller, Source.*}
 
 # How long to wait for each server.
 patience : Duration
@@ -56,43 +56,40 @@ found!(host, name, servers) -> (
     _ = poller.close!()
     Error(NoSocket)
   )
-  (watching, watched) = poller.watch!(socket)
-  watched is Ok(waiting) else return (
+  (watching, added) = poller.add_socket!(socket)
+  added is Ok(id) else return (
     _ = watching.close!()
     Error(NoSocket)
   )
-  ask!(host, watching, waiting, lookup)
+  ask!(host, watching, id, lookup)
 )
 
 # Sends the query and waits for the response. A query that cannot be sent has
 # none.
-ask! : (Host, Poller({}), WatchedUdpSocket, Lookup) => Result(List(Record), Failure)
+ask! : (Host, Poller({}), Id(UdpSocket), Lookup) => Result(List(Record), Failure)
 ask!(host, poller, socket, lookup) -> (
   (server, query) = lookup.query()
   deadline = host.monotonic_clock.now!().shift(patience)
-  socket.send!(server, query) is (
-    Ok(_) then waited!(host, poller, socket, lookup, deadline)
-    Error(_) then step!(host, poller, socket, lookup.give_up(), deadline)
+  poller.send_datagram!(socket, server, query) is (
+    (sent, Ok(_)) then waited!(host, sent, socket, lookup, deadline)
+    (unsent, Error(_)) then step!(host, unsent, socket, lookup.give_up(), deadline)
   )
 )
 
 waited! :
-  (Host, Poller({}), WatchedUdpSocket, Lookup, Instant) => Result(List(Record), Failure)
+  (Host, Poller({}), Id(UdpSocket), Lookup, Instant) => Result(List(Record), Failure)
 waited!(host, poller, socket, lookup, deadline) -> (
   left = deadline.since(host.monotonic_clock.now!())
-  poller.add!(ReceiveDatagram(socket, longest_response, left, {})).wait!() is (
-    Fired(next, DatagramReceived(again, Ok({from, bytes}), _)) then
-      step!(host, next, again, lookup.receive(from, bytes), deadline)
-    Fired(next, DatagramReceived(again, Error(TooLong), _)) then
-      step!(host, next, again, Waiting(lookup), deadline)
-    Fired(next, DatagramReceived(again, Error(_), _)) then
-      step!(host, next, again, lookup.give_up(), deadline)
-    Fired(next, other) then (
-      other.close!()
-      _ = next.close!()
-      Error(NoSocket)
-    )
-    Empty(next) then (
+  poller.add!(ReceiveDatagram(
+    {socket, longest: longest_response, within: left}, {}
+  )).wait!() is (
+    Fired(next, DatagramReceived(_, Ok({from, bytes}), _)) then
+      step!(host, next, socket, lookup.receive(from, bytes), deadline)
+    Fired(next, DatagramReceived(_, Error(TooLong), _)) then
+      step!(host, next, socket, Waiting(lookup), deadline)
+    Fired(next, DatagramReceived(_, Error(_), _)) then
+      step!(host, next, socket, lookup.give_up(), deadline)
+    (Fired(next, _) | Empty(next)) then (
       _ = next.close!()
       Error(NoSocket)
     )
@@ -100,12 +97,11 @@ waited!(host, poller, socket, lookup, deadline) -> (
 )
 
 step! :
-  (Host, Poller({}), WatchedUdpSocket, Step, Instant) => Result(List(Record), Failure)
+  (Host, Poller({}), Id(UdpSocket), Step, Instant) => Result(List(Record), Failure)
 step!(host, poller, socket, Waiting(lookup), deadline) ->
   waited!(host, poller, socket, lookup, deadline)
 step!(host, poller, socket, Asked(lookup), _) -> ask!(host, poller, socket, lookup)
-step!(_, poller, socket, Done(result), _) -> (
-  _ = socket.close!()
+step!(_, poller, _, Done(result), _) -> (
   _ = poller.close!()
   result is (
     Ok(records) then Ok(records)

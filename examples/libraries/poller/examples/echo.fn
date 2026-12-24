@@ -8,40 +8,33 @@ package {
   },
 }
 
-import faun.host {Host, Ip, TcpListener, BindError, WatchError}
-import poller {Poller, Source.*, Event.*, Next.*}
+import faun.host {Host, Address, Ip, TcpStream}
+import poller {Poller, Id, Source.*, Event.*, Next.*}
 
 main!(host) -> (
   port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
-  bound = host.listeners.open!({ip: Ip.loopback, port})
-  status = started!(host, bound, Poller.open!(host.watchers, host.monotonic_clock))
-  host.exit!(status)
+  Poller.open!(host.watchers, host.monotonic_clock) is Ok(poller)
+    else return host.exit!(1)
+  host.exit!(listen!(host, poller, {ip: Ip.loopback, port}))
 )
 
-started! : (Host, Result(TcpListener, BindError), Result(Poller({}), WatchError)) => U8
-started!(host, Ok(bound), Ok(poller)) -> poller.watch!(bound) is (
-  (watching, Ok(listener)) then (
-    serve!(
-      watching
-        .add!(Accept(listener, {}))
-        .add!(StopRequest(host.stop_requests, {}))
-        .wait!()
-    )
-  )
-  (watching, Error(_)) then (
-    _ = watching.close!()
-    1
+listen! : (Host, Poller({}), Address) => U8
+listen!(host, poller, address) -> (
+  host.listeners.open!(address) is Ok(bound) else return fail!(poller)
+  (watching, added) = poller.add_listener!(bound)
+  added is Ok(listener) else return fail!(watching)
+  serve!(
+    watching.add!(Accept(listener, {}))
+      .add!(StopRequest(host.stop_requests, {}))
+      .wait!(),
   )
 )
-started!(_, Ok(listener), Error(_)) -> (
-  _ = listener.close!()
-  1
-)
-started!(_, Error(_), Ok(poller)) -> (
+
+fail! : Poller({}) => U8
+fail!(poller) -> (
   _ = poller.close!()
   1
 )
-started!(_, Error(_), Error(_)) -> 1
 
 # A client may be silent for this long.
 idle : Duration
@@ -51,20 +44,22 @@ serve! : Next({}) => U8
 serve!(Fired(poller, Accepted(listener, accepted, _))) -> (
   accepting = poller.add!(Accept(listener, {}))
   receiving = accepted is (
-    Ok(stream) then accepting.add!(Receive(stream, [], 4096, idle, {}))
+    Ok(stream) then receive!(accepting, stream)
     Error(_) then accepting
   )
   serve!(receiving.wait!())
 )
 serve!(Fired(poller, Received(stream, bytes, Ok(_), _))) ->
-  serve!(poller.add!(Send(stream, [bytes], idle, {})).wait!())
+  serve!(poller.add!(Send({stream, pieces: [bytes], within: idle}, {})).wait!())
 serve!(Fired(poller, Sent(stream, Ok(_), _))) ->
-  serve!(poller.add!(Receive(stream, [], 4096, idle, {})).wait!())
-serve!(Fired(poller, StopRequested(_, _)) | Empty(poller)) -> (
+  serve!(receive!(poller, stream).wait!())
+serve!(Fired(poller, Received(stream, _, Error(_), _) | Sent(stream, Error(_), _))) ->
+  serve!(poller.close_socket!(stream).wait!())
+serve!(Fired(poller, _) | Empty(poller)) -> (
   _ = poller.close!()
   0
 )
-serve!(Fired(poller, over)) -> (
-  over.close!()
-  serve!(poller.wait!())
-)
+
+receive! : (Poller({}), Id(TcpStream)) => Poller({})
+receive!(poller, stream) ->
+  poller.add!(Receive({stream, onto: [], most: 4096, within: idle}, {}))
