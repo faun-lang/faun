@@ -86,8 +86,7 @@ alternatives(bytes) -> (
 
 sequence : (List(U8), Regex) -> Result((Regex, List(U8)), [Malformed])
 sequence([], built) -> Ok((built, []))
-sequence(bytes is ['|', *_], built) -> Ok((built, bytes))
-sequence(bytes is [')', *_], built) -> Ok((built, bytes))
+sequence(bytes is ['|' | ')', *], built) -> Ok((built, bytes))
 sequence(bytes, built) -> (
   (one, rest) = atom(bytes)?
   (repeated, after) = stars(one, rest)

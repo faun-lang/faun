@@ -82,7 +82,7 @@ Window : [Window(Parts)].(
     message!(address(parts.closes), "removeAllObjects")
     drain!(pool)
     sized = resized!(parts, whole(float_at(measured, 2)), whole(float_at(measured, 3)))
-    events = if closes == U64.zero then heard else heard.append(CloseRequested)
+    events = if closes == 0 then heard else heard.append(CloseRequested)
     offered!(sized, events, clock!(monotonic).to_nat())
   )
 
@@ -168,8 +168,7 @@ Parts = {
 }
 
 opening! : (U64, Str, Nat, Nat) => Result(Window, WindowError)
-opening!(application_class, _, _, _) if application_class == U64.zero then
-  Error(Unavailable)
+opening!(0, _, _, _) -> Error(Unavailable)
 opening!(application_class, title, width, height) -> (
   application = message!(application_class, "sharedApplication")
   message_with!(application, "setActivationPolicy:", regular_policy)
@@ -258,7 +257,7 @@ expect next_frame(16666667) == 33333334
 pumped! : (Parts, List(WindowEvent)) => List(WindowEvent)
 pumped!(parts, events) -> (
   next = next_event!(address(parts.mode))
-  if next == U64.zero return events
+  if next == 0 return events
   if message!(next, "window") != address(parts.window) return events
   event = taken_event!(address(parts.mode))
   kind = message!(event, "type").to_nat()
@@ -277,7 +276,7 @@ forwarded!(parts, event, _) -> (
 
 translated! : (Parts, U64, Nat) => List(WindowEvent)
 translated!(_, event, 10) -> (
-  repeated = message!(event, "isARepeat").and(255) != U64.zero
+  repeated = message!(event, "isARepeat").and(255) != 0
   pressed =
     if repeated then []
     else key(message!(event, "keyCode").and(65535).to_nat()).map(KeyDown)
@@ -297,7 +296,7 @@ translated!(parts, event, 25) ->
 translated!(parts, event, 26) ->
   [pointer!(parts, event), ButtonUp(message!(event, "buttonNumber").to_nat())]
 translated!(parts, event, kind)
-  if [5, 6, 7, 27].contains(kind) then [pointer!(parts, event)] else []
+  if kind is (5 | 6 | 7 | 27) then [pointer!(parts, event)] else []
 
 # Where the pointer is, from the top left of the picture. AppKit measures
 # from the bottom left.
@@ -312,7 +311,7 @@ pointer!(parts, event) -> (
 # The text a key typed. The keys that move and edit type characters of
 # the private use area, and control characters, which are not text.
 typed! : U64 => List(WindowEvent)
-typed!(characters) if characters == U64.zero then []
+typed!(0) -> []
 typed!(characters) -> (
   (bytes, _) = copy_text!(message!(characters, "UTF8String"), [], 64)
   if is_text(bytes) then Str.from_utf8(bytes).map(|text| [Text(text)]).ok_or([]) else []
@@ -339,19 +338,15 @@ modifier(code, flags) ->
   key(code).map(|usage| if is_held(code, flags) then KeyDown(usage) else KeyUp(usage))
 
 is_held : (Nat, U64) -> Bool
-is_held(code, flags) -> modifier_flag(code).and(flags) != U64.zero
+is_held(code, flags) -> modifier_flag(code).and(flags) != 0
 
 modifier_flag : Nat -> U64
-modifier_flag(56) -> 131072
-modifier_flag(60) -> 131072
-modifier_flag(59) -> 262144
-modifier_flag(62) -> 262144
-modifier_flag(58) -> 524288
-modifier_flag(61) -> 524288
-modifier_flag(55) -> 1048576
-modifier_flag(54) -> 1048576
+modifier_flag(56 | 60) -> 131072
+modifier_flag(59 | 62) -> 262144
+modifier_flag(58 | 61) -> 524288
+modifier_flag(55 | 54) -> 1048576
 modifier_flag(57) -> 65536
-modifier_flag(_) -> U64.zero
+modifier_flag(_) -> 0
 
 # The USB HID usage of a key macOS numbers by its place, or none for a
 # key this table leaves out.
@@ -413,6 +408,6 @@ whole : F64 -> Nat
 whole(value) -> Nat.from_int(integer(value)).ok_or(0)
 
 integer : F64 -> Int
-integer(value) -> value.floor().integer_part().ok_or(Int.zero)
+integer(value) -> value.floor().integer_part().ok_or(0)
 expect integer(2.5) == 2
 expect whole(-1.0) == 0

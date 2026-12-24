@@ -84,7 +84,7 @@ read_in_line!(bytes) -> (
 # start of a line ends it.
 typed! : (List(U8), Nat, List(U8), Result(Nat, Nat)) => (List(U8), Nat)
 typed!(bytes, count, _, Error(_)) -> Stream(0).read!(bytes, count)
-typed!(bytes, _, [26, 0, *_], _) -> (bytes, 0)
+typed!(bytes, _, [26, 0, *], _) -> (bytes, 0)
 typed!(bytes, _, units, _) -> (
   text = utf8_lossy(units)
   (bytes.concat(text), text.size())
@@ -165,11 +165,9 @@ Access : [Reading, Writing(OutputMode), Editing(EditMode)]
 # What opening does with a file that is there, or is not: open it, make it,
 # either, or empty or make it.
 flags : Access -> Nat
-flags(Reading) -> 1
-flags(Editing(Existing)) -> 1
+flags(Reading | Editing(Existing)) -> 1
 flags(Writing(CreateNew)) -> 2
-flags(Writing(Append)) -> 3
-flags(Editing(ExistingOrNew)) -> 3
+flags(Writing(Append) | Editing(ExistingOrNew)) -> 3
 flags(Writing(Overwrite)) -> 5
 
 # What may be done with what a mode opens: to read it, to write it, to write

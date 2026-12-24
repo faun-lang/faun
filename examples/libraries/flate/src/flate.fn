@@ -402,11 +402,10 @@ codes(input, total, literals, distances, bit, out) -> (
   if symbol < 256 return
     codes(input, total, literals, distances, at, out.append(U8.wrap(symbol)))
   if symbol == 256 return Ok((out, at))
-  length_table.get(symbol - 257) is Ok(length_entry) else return Error(BadCode)
+  length_entry = length_table.get(symbol - 257).set_error(BadCode)?
   (length, after_length) = extra(input, total, length_entry, at)?
   (distance_symbol, at2) = decode(input, total, distances, after_length)?
-  distance_table.get(distance_symbol) is Ok(distance_entry)
-    else return Error(BadDistance)
+  distance_entry = distance_table.get(distance_symbol).set_error(BadDistance)?
   (distance, after) = extra(input, total, distance_entry, at2)?
   if distance > out.size() return Error(BadDistance)
   codes(

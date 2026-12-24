@@ -24,7 +24,7 @@ main!(host) -> (
 )
 
 opened! : (Host, List(Str)) => Result(TimeZoneDatabase, [Missing])
-opened!(host, [dir, *_]) -> TimeZoneDatabase.from_dir!(host.files, dir)
+opened!(host, [dir, *]) -> TimeZoneDatabase.from_dir!(host.files, dir)
 opened!(host, []) -> TimeZoneDatabase.system!(host.files)
 
 shown! : (Host, Result(TimeZoneDatabase, [Missing]), Timestamp, List(Str)) => U8

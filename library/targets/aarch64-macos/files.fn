@@ -252,7 +252,7 @@ write_from!(handle, offset, bytes) -> (
 # A byte offset as the system reads it. No file has one past 64 bits, and the system
 # rejects the last of those.
 system_offset : Nat -> U64
-system_offset(offset) -> U64.from_nat(offset).ok_or(U64.wrap(18446744073709551615))
+system_offset(offset) -> U64.from_nat(offset).ok_or(18446744073709551615)
 
 closing! : Handle => Result({}, CloseError)
 closing!(handle) -> outcome(handle.close!()).map(|_| {}).map_error(close_error)

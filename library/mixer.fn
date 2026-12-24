@@ -19,7 +19,7 @@ Mixer : {state: U64, point: U64, high_point: U64}.(
   # (docs/language/collections.md#hashing).
   write_u64(Mixer({state, point, high_point}), word) -> (
     low = word & 0xfffffffffffffff
-    high = word.shift_right(60)
+    high = word >> 60
     Mixer({
       state: multiply_add(state, point, low + high * high_point), point, high_point
     })
@@ -27,8 +27,7 @@ Mixer : {state: U64, point: U64, high_point: U64}.(
 
   expect mixer_finish(mixer_seeded(0).write_u64(1).write_u64(2))
     != mixer_finish(mixer_seeded(0).write_u64(2).write_u64(1))
-  expect mixer_finish(mixer_seeded(0))
-    != mixer_finish(mixer_seeded(0).write_u64(0))
+  expect mixer_finish(mixer_seeded(0)) != mixer_finish(mixer_seeded(0).write_u64(0))
 
   # Returns the hasher with the byte string fed to it: its length, then its
   # bytes.
@@ -77,7 +76,7 @@ write_words(mixer, rest) ->
 # result is only below 2^63 + 2^61 + 2^60 + 2^38, which fits.
 multiply_add : (U64, U64, U64) -> U64
 multiply_add(a, b, c) -> (
-  quotient = (a.shift_right(32) * b).shift_right(29)
+  quotient = (a.shift_right(32) * b) >> 29
   a * b - quotient * 0x1fffffffffffffff + c
 )
 expect (
@@ -101,7 +100,7 @@ expect (
 mixer_seeded : U64 -> Mixer
 mixer_seeded(seed) -> (
   secrets = scrambled(seed)
-  Mixer({state: 1, point: secrets & 0x7fffffff, high_point: secrets.shift_right(31)})
+  Mixer({state: 1, point: secrets & 0x7fffffff, high_point: secrets >> 31})
 )
 expect mixer_finish(mixer_seeded(0).write_u64(0))
   != mixer_finish(mixer_seeded(1).write_u64(0))
