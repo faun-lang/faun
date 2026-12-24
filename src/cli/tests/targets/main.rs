@@ -8,6 +8,7 @@ mod long_literals;
 mod loops_6502;
 mod mkr1010;
 mod sums_by_value;
+mod tag_keys;
 mod wide_arithmetic;
 mod wide_sums;
 mod wide_words;

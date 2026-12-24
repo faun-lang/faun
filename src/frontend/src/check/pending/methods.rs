@@ -1278,8 +1278,13 @@ impl Checker<'_> {
         // Prelude symbols decide which operations exist independently of their
         // diagnostic names.
         let is = |member: Option<Symbol>| member == Some(pending.name);
+        // A tag row feeds its hasher a word for the tag's name.
+        let fed_word = match receiver.view() {
+            View::Variants(..) => self.prelude.write_u64.zip(self.prelude.u64_()),
+            _ => None,
+        };
         let hashing = is(self.prelude.hash_into)
-            && matches!(receiver.view(), View::Tuple(_) | View::Record(..))
+            && (fed_word.is_some() || !matches!(receiver.view(), View::Variants(..)))
             && pending.arguments.len() == 1;
         let return_ty = if is(self.prelude.equals) {
             Ty::named(self.prelude.bool_, Vec::new())
@@ -1328,6 +1333,11 @@ impl Checker<'_> {
                 vec![*component]
             };
             let required = required_part(pending, *component, pending.name, arguments, return_ty);
+            self.work.pending_methods.push(required);
+        }
+        if let Some((write_u64, u64_)) = fed_word.filter(|_| hashing) {
+            let word = vec![Ty::named(u64_, Vec::new())];
+            let required = required_part(pending, return_ty, write_u64, word, return_ty);
             self.work.pending_methods.push(required);
         }
         if let Some(site) = pending.site {
@@ -1846,8 +1856,8 @@ fn member_kind(pending: &PendingMethod) -> MemberKind {
     }
 }
 
-/// The `member` that a structural `pending` needs from a part of its
-/// receiver.
+/// The `member` that a structural `pending` needs from a part of its receiver
+/// or from its hasher.
 const fn required_part(
     pending: &PendingMethod,
     owner: Ty,

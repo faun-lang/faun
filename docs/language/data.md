@@ -93,11 +93,15 @@ position around.
 | ----------- | -------------- | ----- | ---------- | -------------------------------------------- |
 | `equals`    | yes            | yes   | yes        | when it [asks](functions.md#derived-members) |
 | `inspect`   | yes            | yes   | yes        | when it asks                                 |
-| `hash_into` | yes            | yes   | no         | when it asks                                 |
+| `hash_into` | yes            | yes   | yes        | when it asks                                 |
 | `compare`   | no             | yes   | no         | when it asks, unless it wraps a record       |
 
 A record has no order, because nothing says which field comes first. It is
 written and hashed in the order of its fields' names.
+
+A tag is hashed by its name and then by its values. The place of a tag in its
+row has no part in this, since a `Map([A], Nat)` can be returned as a
+`Map([A, B], Nat)`, which converts the keys and keeps the index.
 
 ## Why?
 

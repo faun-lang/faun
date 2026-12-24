@@ -4,7 +4,8 @@
 # digest out. Any type with these two methods is a hasher: the standard
 # map's own (mixer.fn), and any a library writes for containers of its own,
 # which every `hash_into` then feeds alike. A record's or a tuple's own
-# `hash_into` feeds its members in order.
+# `hash_into` feeds its members in order, and a tag's a word for its name
+# before them.
 
 export {Hasher}
 
