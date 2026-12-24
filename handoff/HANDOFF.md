@@ -59,7 +59,12 @@ The user asked for this order: time what has been done so far, find out which ch
 | claude/wip-batch, in its parts | names (no change), maps and 6502, read rule, calls, second loops set, exact patterns | each area's note |
 
 4. **Time the branches that only time can judge:** wip-rows (richards, blake3, camera-pipe), and in wip-loops the choice without a branch (edit-distance, cd, dijkstra) and the carried quotient (bilateral-grid).
-5. **Sort every change into three groups:** helps in time; helps only in counts or size; helps nothing. A change in the last two that added much code is a candidate for removal: the branch is some 2,000 lines above where it began, and the user likes lines removed.
+5. **Weigh run time against compile time, change by change.** The user does not want the compiler to get much slower. For each group of changes, and for each single commit that costs compile time, give in one row: time run (mean, best, worst program), time to compile (the same; wall time from a cold start, and instructions), peak memory of the compiler, image size, lines added. Then recommend keep, make cheaper, or take out:
+   - Little or no gain in time: take it out if it costs compile time or much code.
+   - A gain in a few programs, paid for by all: look for the cost first. It is often one analysis run too often, or code written out for every type.
+   - Compile time as a whole has a head start to protect: by instructions the landed work compiles in 0.728x of what 290ea64 took. Say what each candidate would take back from that.
+   Known cases: the faster maps (baskets +12.7% to compile, mean +1.0%; datalog 1.40x to 1.22x C in one rough timing), rows (camera-pipe 1.64x to compile, richards -17% time), calls' branch commit (lz77 +1.4%, json +1.0% to compile, lz77 -16% instructions), the recursion change (red-black tree +10% to compile, fibonacci -25%).
+   The branch is also some 2,000 lines above where it began, and the user likes lines removed.
 6. **Show the user the table and a plan, and wait for their word before starting agents.**
 
 ## Later: agents and timing on one machine
