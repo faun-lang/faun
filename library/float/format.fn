@@ -176,11 +176,11 @@ mul_unpacked(fmt, NaN, _) -> nan_bits(fmt)
 mul_unpacked(fmt, _, NaN) -> nan_bits(fmt)
 mul_unpacked(fmt, Inf(_), Finite(_, 0, _)) -> nan_bits(fmt)
 mul_unpacked(fmt, Finite(_, 0, _), Inf(_)) -> nan_bits(fmt)
-mul_unpacked(fmt, Inf(s), Inf(t)) -> inf_bits(fmt, s.xor(t))
-mul_unpacked(fmt, Inf(s), Finite(t, _, _)) -> inf_bits(fmt, s.xor(t))
-mul_unpacked(fmt, Finite(s, _, _), Inf(t)) -> inf_bits(fmt, s.xor(t))
+mul_unpacked(fmt, Inf(s), Inf(t)) -> inf_bits(fmt, s ^ t)
+mul_unpacked(fmt, Inf(s), Finite(t, _, _)) -> inf_bits(fmt, s ^ t)
+mul_unpacked(fmt, Finite(s, _, _), Inf(t)) -> inf_bits(fmt, s ^ t)
 mul_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) ->
-  round_pack(fmt, s.xor(t), ma * mb, ea + eb + fmt.scale - fmt.offset * 2)
+  round_pack(fmt, s ^ t, ma * mb, ea + eb + fmt.scale - fmt.offset * 2)
 
 # `x * y + z` on patterns of finite nonzero `x`, `y` and `z`, as a pattern:
 # the exact result rounded once, as musl's `fma` computes it on words. Each
@@ -307,10 +307,10 @@ div_unpacked : (Format, Unpacked, Unpacked) -> Nat
 div_unpacked(fmt, NaN, _) -> nan_bits(fmt)
 div_unpacked(fmt, _, NaN) -> nan_bits(fmt)
 div_unpacked(fmt, Inf(_), Inf(_)) -> nan_bits(fmt)
-div_unpacked(fmt, Inf(s), Finite(t, _, _)) -> inf_bits(fmt, s.xor(t))
-div_unpacked(fmt, Finite(s, _, _), Inf(t)) -> pack(fmt, s.xor(t), 0, 0)
+div_unpacked(fmt, Inf(s), Finite(t, _, _)) -> inf_bits(fmt, s ^ t)
+div_unpacked(fmt, Finite(s, _, _), Inf(t)) -> pack(fmt, s ^ t, 0, 0)
 div_unpacked(fmt, Finite(_, 0, _), Finite(_, 0, _)) -> nan_bits(fmt)
-div_unpacked(fmt, Finite(s, _, _), Finite(t, 0, _)) -> inf_bits(fmt, s.xor(t))
+div_unpacked(fmt, Finite(s, _, _), Finite(t, 0, _)) -> inf_bits(fmt, s ^ t)
 div_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) -> (
   # The dividend is scaled up to the working width, so a divisor of the
   # precision leaves a quotient with three bits to spare, and
@@ -322,7 +322,7 @@ div_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) -> (
   quotient = scaled / mb
   round_pack(
     fmt,
-    s.xor(t),
+    s ^ t,
     with_remainder(quotient, scaled % mb),
     (ea + fmt.scale - lift - 1) - eb,
   )
@@ -538,7 +538,7 @@ integer({hidden, field_max, sign, *}, bits, magnitude)
   else Ok(signed_int(bits / sign == 1, magnitude))
 
 signed_int : (Bool, Nat) -> Int
-signed_int(True, n) -> Int.of_nat(n).neg()
+signed_int(True, n) -> -Int.of_nat(n)
 signed_int(False, n) -> Int.of_nat(n)
 
 text : (Format, Unpacked) -> List(U8)
@@ -797,9 +797,7 @@ parse_long_digits(bytes, negative, n, mark, _) ->
   parse_scale(bytes, negative, n, mark - bytes.size())
 
 parse_scale : (List(U8), Bool, Nat, Nat) -> Result(Spelled, [Malformed])
-parse_scale(['e', *rest], negative, n, after) ->
-  parse_exponent(rest, negative, n, after)
-parse_scale(['E', *rest], negative, n, after) ->
+parse_scale(['e' | 'E', *rest], negative, n, after) ->
   parse_exponent(rest, negative, n, after)
 parse_scale([], negative, n, after) -> Ok(raised(negative, n, after, 0))
 parse_scale(_, _, _, _) -> Error(Malformed)

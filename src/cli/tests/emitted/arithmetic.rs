@@ -1491,3 +1491,42 @@ fn a_position_inside_a_grid_fits_a_word() {
         assert_eq!(multiplied > 0, wide, "{stride}");
     }
 }
+
+/// Each number near the largest a natural holds without memory, in 32 bits and
+/// in 64, against constants on both sides of it.
+#[test]
+fn naturals_compare_with_large_constants_without_building_them() {
+    let source = r#"
+        bit : Bool -> Str
+        bit(True) -> "1"
+        bit(False) -> "0"
+
+        compared : Nat -> Str
+        compared(v) -> [
+            "${bit(v < 2147483647)}${bit(2147483647 < v)}${bit(v <= 2147483647)}${bit(v == 2147483647)}",
+            "${bit(v < 2147483648)}${bit(2147483648 < v)}${bit(v <= 2147483648)}${bit(v == 2147483648)}",
+            "${bit(v < 9223372036854775807)}${bit(9223372036854775807 < v)}${bit(v <= 9223372036854775807)}${bit(v == 9223372036854775807)}",
+            "${bit(v < 9223372036854775808)}${bit(9223372036854775808 < v)}${bit(v <= 9223372036854775808)}${bit(v == 9223372036854775808)}",
+            "${bit(v < 18446744073709551615)}${bit(18446744073709551615 < v)}${bit(v <= 18446744073709551615)}${bit(v == 18446744073709551615)}",
+            "${bit(v < 18446744073709551616)}${bit(18446744073709551616 < v)}${bit(v <= 18446744073709551616)}${bit(v == 18446744073709551616)}",
+        ].fold("", |text, piece| text.concat(piece))
+
+        main!(host) -> (
+          n = host.args!().size()
+          near = [1, 2147483648, 9223372036854775808, 18446744073709551616]
+          near.each!(|base| List.range(3).each!(|k|
+            host.println!(compared(base + n * k - 1))
+          ))
+          host.exit!(0)
+        )
+    "#;
+    let program = Emitted::of(Stage::Target, source);
+    assert_eq!(program.calls("nat.from_word"), 0);
+    let expected = "101010101010101010101010 101010101010101010101010 101010101010101010101010 001110101010101010101010 010000111010101010101010 010001001010101010101010 010001000011101010101010 010001000100001110101010 010001000100010010101010 010001000100010000111010 010001000100010001000011 010001000100010001000100";
+    let package = support::Package::new("large", source);
+    for target in support::MACHINES {
+        let ran = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let lines: Vec<_> = ran.stdout.split_whitespace().collect();
+        assert_eq!(lines.join(" "), expected, "{target}: {}", ran.stderr);
+    }
+}

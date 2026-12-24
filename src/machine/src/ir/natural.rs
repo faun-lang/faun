@@ -662,27 +662,60 @@ impl Library {
         a: ValueId,
         c: ValueId,
     ) -> ValueId {
-        let helper = self.require(Helper::Compare);
-        let ordered = |b: &mut Builder<'_>| {
-            let order = b.call_one(helper, &[a, c]);
-            let expected_order = b.constant(W, u64::from(relation == Relation::Equal));
-            b.compare(Relation::Equal, order, expected_order)
-        };
         if self.small_paths == SmallPaths::Call {
-            return ordered(b);
+            return self.ordered(b, relation, a, c);
         }
         let objects = either_object(b, a, c);
         b.if_(
             objects,
             &[W],
             |b| {
-                let result = ordered(b);
+                let result = self.ordered(b, relation, a, c);
                 b.yield_(&[result]);
             },
             |b| {
                 let x = b.convert(W, a);
                 let y = b.convert(W, c);
                 let result = b.compare(relation, x, y);
+                b.yield_(&[result]);
+            },
+        )[0]
+    }
+
+    /// `relation` of `a` and `c`, by a call.
+    fn ordered(&self, b: &mut Builder<'_>, relation: Relation, a: ValueId, c: ValueId) -> ValueId {
+        let order = b.call_one(self.require(Helper::Compare), &[a, c]);
+        let expected_order = b.constant(W, u64::from(relation == Relation::Equal));
+        b.compare(Relation::Equal, order, expected_order)
+    }
+
+    /// `relation` of `a` and `c`, of which the one at `object` is known to be
+    /// an object. An immediate is less than it, so only two objects are read.
+    pub(super) fn compare_with_object(
+        &self,
+        b: &mut Builder<'_>,
+        relation: Relation,
+        a: ValueId,
+        c: ValueId,
+        object: Side,
+    ) -> ValueId {
+        if self.small_paths == SmallPaths::Call {
+            return self.ordered(b, relation, a, c);
+        }
+        let (other, below) = match object {
+            Side::Left => (c, false),
+            Side::Right => (a, relation == Relation::Less),
+        };
+        let small = is_small(b, other);
+        b.if_(
+            small,
+            &[W],
+            |b| {
+                let answer = b.constant(W, u64::from(below));
+                b.yield_(&[answer]);
+            },
+            |b| {
+                let result = self.ordered(b, relation, a, c);
                 b.yield_(&[result]);
             },
         )[0]
@@ -838,6 +871,13 @@ pub(super) enum Immediate {
     Left,
     Right,
     Both,
+}
+
+/// Which operand of a comparison is known to be an object.
+#[derive(Clone, Copy)]
+pub(super) enum Side {
+    Left,
+    Right,
 }
 
 const A: Class = Class::Address;

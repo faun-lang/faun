@@ -26,7 +26,23 @@ fn report_file(target: &str, source: &Path, flags: &[&str]) -> String {
 
 /// What is printed without `--facts`: the tags of each definition.
 fn tags(name: &str, flags: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+    tags_from(
+        Command::new(env!("CARGO_BIN_EXE_faun")).env_remove("FORCE_COLOR"),
+        name,
+        flags,
+    )
+}
+
+fn painted_tags(name: &str) -> String {
+    tags_from(
+        Command::new(env!("CARGO_BIN_EXE_faun")).env("FORCE_COLOR", "1"),
+        name,
+        &[],
+    )
+}
+
+fn tags_from(command: &mut Command, name: &str, flags: &[&str]) -> String {
+    let output = command
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report"))
         .args(["emit", "storage"])
         .args(flags)
@@ -67,13 +83,13 @@ fn tags_a_library_function_apart_from_its_callers() {
 
 #[test]
 fn colours_costs_apart_from_good_news() {
-    let painted = tags("reuse", &["--color=always"]);
+    let painted = painted_tags("reuse");
     assert!(painted.contains("\x1b[33mallocates\x1b[0m"), "{painted}");
     assert!(
         painted.contains("\x1b[32mno allocation\x1b[0m"),
         "{painted}"
     );
-    let shown = tags("tags", &["--color=always"]);
+    let shown = painted_tags("tags");
     assert!(shown.contains("\x1b[2mno code\x1b[0m"), "{shown}");
     assert!(!tags("reuse", &[]).contains('\x1b'));
 }

@@ -185,7 +185,7 @@ colours!([colour, *rest], at) -> (
   colours!(rest, at + 1)
 )
 
-# What `dbg(value)` is in a build asked for with `--debug`: `value`. A
+# What `dbg(value)` is in `faun run` and `faun test`: `value`. A
 # console has nowhere to write it.
 dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
 dbg_shown(_, value, _) -> value

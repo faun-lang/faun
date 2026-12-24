@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 
-use crate::{Reports, Runner, report_warnings, resolve_packages};
+use crate::{OnWarnings, Runner, report_warnings, resolve_packages};
 use faun_diagnostics::{Diagnostic, commands};
 use faun_machine::ir::census::{self, ACQUIRE, ARENA, END, EXTEND, MAPPED, RELEASE};
 use faun_machine::targets::Target;
@@ -13,7 +13,7 @@ use serde::Serialize;
 
 pub(crate) fn run(
     options: &crate::args::CensusCommand,
-    reports: Reports,
+    on_warnings: OnWarnings,
 ) -> Result<(), Diagnostic> {
     let source = &options.source;
     let target = &faun_x86_64::X86_64_LINUX;
@@ -23,7 +23,7 @@ pub(crate) fn run(
     let runner = Runner::for_target(target)?;
     let platform = faun_driver::platform(target);
     let checked = faun_frontend::lower_to_barb_using(source, &platform, resolve_packages(source)?)?;
-    let optimized = faun_driver::optimize(report_warnings(checked, reports)?, target);
+    let optimized = faun_driver::optimize(report_warnings(checked, on_warnings)?, target);
     let machine = faun_driver::lower_to_machine_ir(&optimized, target)?;
     let (read, write) = rustix::pipe::pipe().map_err(commands::cannot_count)?;
     rustix::io::fcntl_setfd(&read, rustix::io::FdFlags::CLOEXEC).map_err(commands::cannot_count)?;

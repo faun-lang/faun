@@ -60,8 +60,8 @@ in, and returns the program with its facts.
 
 ## The schedule
 
-One fixed list of passes, run once, with no switches: `faun emit
---list-passes`. They shape the program, remove list work, fold what is known
+One fixed list of passes, run once, with no switches: `faun emit barb f.fn
+--after help`. They shape the program, remove list work, fold what is known
 and tidy up. [Ranges](../../docs/ranges.md) are read at the end.
 
 What a program gains:

@@ -79,14 +79,14 @@ affects.
 ## Seeing what the compiler did
 
 ```sh
-faun emit --list-passes                 # the passes of each stage, in order
+faun emit barb f.fn --after help        # the passes of a stage, in order
 faun emit barb f.fn --only main!        # barb, machine, claims or target
 faun emit barb f.fn --facts             # with ranges and other facts
 faun emit storage f.fn                  # what each definition does with memory
 faun emit storage f.fn --facts          # layouts and machine contracts
 diff <(faun emit barb f.fn --after A) <(faun emit barb f.fn --after B)
 faun build --symbols -o f f.fn          # names and frames for `perf`
-faun census f.fn -- ARGS                # heap blocks, as JSON; --code counts instructions
+faun census f.fn ARGS                   # heap blocks, as JSON; --code counts instructions
 ```
 
 Use one `--target` throughout, since it decides ranges and what survives.

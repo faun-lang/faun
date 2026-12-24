@@ -46,19 +46,6 @@ TemplateError : [
   message(UnclosedHtmlTag) -> "template ends inside an HTML tag or quoted attribute"
 
   equals : (TemplateError, TemplateError) -> Bool
-  equals(InvalidTemplateName, InvalidTemplateName) -> True
-  equals(EmptyInterpolation, EmptyInterpolation) -> True
-  equals(EmptyBlockExpression, EmptyBlockExpression) -> True
-  equals(MalformedListHeader, MalformedListHeader) -> True
-  equals(UnclosedInterpolation, UnclosedInterpolation) -> True
-  equals(UnclosedRawInterpolation, UnclosedRawInterpolation) -> True
-  equals(UnclosedConditional, UnclosedConditional) -> True
-  equals(UnclosedList, UnclosedList) -> True
-  equals(UnexpectedBlockTag, UnexpectedBlockTag) -> True
-  equals(UnsafeInterpolationContext, UnsafeInterpolationContext) -> True
-  equals(UnsafeBlockContext, UnsafeBlockContext) -> True
-  equals(UnclosedHtmlTag, UnclosedHtmlTag) -> True
-  equals(_, _) -> False
 
   inspect : TemplateError -> Str
 )
@@ -71,14 +58,6 @@ TemplateNode : [
   TemplateList(List(U8), List(U8), List(TemplateNode)),
 ].(
   equals : (TemplateNode, TemplateNode) -> Bool
-  equals(TemplateText(a0), TemplateText(b0)) -> a0 == b0
-  equals(TemplateInterpolation(a0), TemplateInterpolation(b0)) -> a0 == b0
-  equals(TemplateRawInterpolation(a0), TemplateRawInterpolation(b0)) -> a0 == b0
-  equals(TemplateConditional(a0, a1, a2), TemplateConditional(b0, b1, b2)) ->
-    a0 == b0 & a1 == b1 & a2 == b2
-  equals(TemplateList(a0, a1, a2), TemplateList(b0, b1, b2)) ->
-    a0 == b0 & a1 == b1 & a2 == b2
-  equals(_, _) -> False
 )
 
 # The consumed text is wrapped as `Str`, leaving exactly one `List(U8)` field:
@@ -201,14 +180,14 @@ template_block_raw : TemplateRead -> Result(List(TemplateNode), TemplateError)
 template_block_raw(TemplateNotFound) -> Error(UnclosedRawInterpolation)
 template_block_raw(TemplateFound(expression, after)) -> (
   trimmed = template_nonempty_trimmed(expression.to_utf8())?
-  Ok(template_parse(after)?.prepend(TemplateRawInterpolation(trimmed)))
+  template_parse(after).map(.prepend(TemplateRawInterpolation(trimmed)))
 )
 
 template_block_interp : TemplateRead -> Result(List(TemplateNode), TemplateError)
 template_block_interp(TemplateNotFound) -> Error(UnclosedInterpolation)
 template_block_interp(TemplateFound(expression, after)) -> (
   trimmed = template_nonempty_trimmed(expression.to_utf8())?
-  Ok(template_parse(after)?.prepend(TemplateInterpolation(trimmed)))
+  template_parse(after).map(.prepend(TemplateInterpolation(trimmed)))
 )
 
 # `{% if … %}`: read the condition, require it non-empty, read to `{% endif %}`,
@@ -256,7 +235,7 @@ template_for_end :
 template_for_end(TemplateNotFound, _, _) -> Error(UnclosedList)
 template_for_end(TemplateFound(body, after), item, expression) -> (
   body_nodes = template_parse_inline(body.to_utf8())?
-  Ok(template_parse(after)?.prepend(TemplateList(item, expression, body_nodes)))
+  template_parse(after).map(.prepend(TemplateList(item, expression, body_nodes)))
 )
 
 template_parse_inline : List(U8) -> Result(List(TemplateNode), TemplateError)
@@ -276,14 +255,14 @@ template_inline_raw : TemplateRead -> Result(List(TemplateNode), TemplateError)
 template_inline_raw(TemplateNotFound) -> Error(UnclosedRawInterpolation)
 template_inline_raw(TemplateFound(expression, after)) -> (
   trimmed = template_nonempty_trimmed(expression.to_utf8())?
-  Ok(template_parse_inline(after)?.prepend(TemplateRawInterpolation(trimmed)))
+  template_parse_inline(after).map(.prepend(TemplateRawInterpolation(trimmed)))
 )
 
 template_inline_interp : TemplateRead -> Result(List(TemplateNode), TemplateError)
 template_inline_interp(TemplateNotFound) -> Error(UnclosedInterpolation)
 template_inline_interp(TemplateFound(expression, after)) -> (
   trimmed = template_nonempty_trimmed(expression.to_utf8())?
-  Ok(template_parse_inline(after)?.prepend(TemplateInterpolation(trimmed)))
+  template_parse_inline(after).map(.prepend(TemplateInterpolation(trimmed)))
 )
 
 # The body up to `{% else %}` and the rest; absent an else, the whole body is
@@ -328,7 +307,7 @@ template_starts_with : (List(U8), List(U8)) -> Bool
 template_starts_with(_, []) -> True
 template_starts_with([], _) -> False
 template_starts_with([found, *found_rest], [wanted, *wanted_rest])
-  if found.equals(wanted) then template_starts_with(found_rest, wanted_rest)
+  if found == wanted then template_starts_with(found_rest, wanted_rest)
 template_starts_with(_, _) -> False
 
 template_prepend_text : (U8, List(TemplateNode)) -> List(TemplateNode)
@@ -348,13 +327,10 @@ template_trim(bytes) ->
   template_trim_left(template_trim_left(bytes).reverse()).reverse()
 
 template_trim_left : List(U8) -> List(U8)
-template_trim_left([byte, *rest]) if template_horizontal_space(byte) then
-  template_trim_left(rest)
-template_trim_left(bytes) -> bytes
+template_trim_left(bytes) -> bytes.drop_while(template_horizontal_space)
 
 template_horizontal_space : U8 -> Bool
-template_horizontal_space(byte) ->
-  byte.equals(' ') | byte.equals('\t') | byte.equals('\n') | byte.equals(0x0d)
+template_horizontal_space(byte) -> byte is (' ' | '\t' | '\n' | 0x0d)
 
 # The identifier check is structural; reserved words are dispatched in the
 # helper's head.
@@ -363,11 +339,7 @@ template_valid_name(name) ->
   template_valid_identifier(name.to_utf8()) & template_not_keyword(name)
 
 template_not_keyword : Str -> Bool
-template_not_keyword("if") -> False
-template_not_keyword("import") -> False
-template_not_keyword("export") -> False
-template_not_keyword("where") -> False
-template_not_keyword("expect") -> False
+template_not_keyword("if" | "import" | "export" | "where" | "expect") -> False
 template_not_keyword(_) -> True
 
 template_valid_identifier : List(U8) -> Bool
@@ -376,13 +348,11 @@ template_valid_identifier([first, *rest]) ->
   template_identifier_start(first) & template_identifier_rest(rest)
 
 template_identifier_start : U8 -> Bool
-template_identifier_start(byte) -> byte.is_ascii_letter() | byte.equals('_')
+template_identifier_start(byte) -> byte.is_ascii_letter() | byte == '_'
 
 template_identifier_rest : List(U8) -> Bool
-template_identifier_rest([]) -> True
-template_identifier_rest([byte, *rest]) ->
-  (template_identifier_start(byte) | byte.is_ascii_digit())
-  & template_identifier_rest(rest)
+template_identifier_rest(bytes) ->
+  bytes.all(|byte| template_identifier_start(byte) | byte.is_ascii_digit())
 
 template_module : (Str, List(TemplateNode)) -> Str
 template_module(name, nodes) -> (

@@ -113,7 +113,7 @@ fn runner_command(target: &dyn Target) -> Result<&'static [&'static str], Diagno
 /// The package's name as a file name: its folder's where the entry is
 /// `main.fn`, the entry's stem otherwise. A process list and the kernel's log
 /// show a running program by this name.
-fn image_name(source: &Path) -> String {
+pub(crate) fn image_name(source: &Path) -> String {
     let stem = source.file_stem().unwrap_or_default();
     let folder = (source.file_name() == Some("main.fn".as_ref()))
         .then(|| fs::canonicalize(source).ok())
@@ -157,9 +157,13 @@ pub(crate) fn write(
     image: &[u8],
     output: &Path,
 ) -> Result<PathBuf, Diagnostic> {
-    target
-        .write(image, output)
-        .map_err(|error| commands::cannot_write(output, &error))
+    target.write(image, output).map_err(|error| {
+        if error.kind() == io::ErrorKind::IsADirectory {
+            let inside = output.join(output.file_name().unwrap_or_default());
+            return commands::output_is_folder(output, &inside);
+        }
+        commands::cannot_write(output, &error)
+    })
 }
 
 #[cfg(test)]

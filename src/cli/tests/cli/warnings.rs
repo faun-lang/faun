@@ -52,8 +52,14 @@ fn denied_warnings_fail() {
 
 #[test]
 fn warning_is_yellow() {
-    let ran = faun("warned-color", &["check", "--color=always"]);
-    assert!(ran.stderr.starts_with("\x1b[1;33mwarning\x1b[0m"));
+    let package = Package::new("warned-color", WARNED);
+    let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("check")
+        .arg(package.entry())
+        .env("FORCE_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(output.stderr.starts_with(b"\x1b[1;33mwarning\x1b[0m"));
 }
 
 /// A module that is no program by itself fails with an error instead, and is

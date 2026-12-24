@@ -302,7 +302,7 @@ ansi_color_code(ColorStandard(name), offset) ->
   offset.add(ansi_color_name_code(name)).inspect()
 ansi_color_code(ColorBright(name), offset) ->
   offset.add(60).add(ansi_color_name_code(name)).inspect()
-ansi_color_code(ColorIndexed(index), offset) -> "${offset.add(8)};5;${index.to_nat()}"
+ansi_color_code(ColorIndexed(index), offset) -> "${offset + 8};5;${index.to_nat()}"
 ansi_color_code(ColorRgb(red, green, blue), offset) ->
   ansi_rgb_code(red, green, blue, offset)
 ansi_color_code(ColorHex(value), offset) -> (

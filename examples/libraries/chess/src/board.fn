@@ -65,7 +65,7 @@ Board : Sets.(
   # What stands on `square`.
   piece_at : (Board, Square) -> Result(Piece, [Empty])
   piece_at(board, square) -> (
-    if !board.occupied().contains(square) return Error(Empty)
+    board.occupied().contains(square) else return Error(Empty)
     color = if board.by_color(White).contains(square) then White else Black
     role = [Pawn, Knight, Bishop, Rook, Queen, King]
       .find(|role| board.by_role(role).contains(square))

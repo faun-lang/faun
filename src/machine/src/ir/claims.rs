@@ -677,7 +677,12 @@ fn numbers(source: &Program, word_bits: u16) -> Vec<bool> {
     let mut laid_out = vec![false; source.values_count()];
     for (id, _) in source.regions.iter_enumerated() {
         for (op, results) in source.walk(id) {
-            if matches!(op, Op::NaturalConstant(_)) {
+            let constant = match *op {
+                Op::NaturalConstant(_) => true,
+                Op::Convert { value } => source.constant_value(value).is_some(),
+                _ => false,
+            };
+            if constant {
                 for &value in results {
                     laid_out[value.index()] = true;
                 }

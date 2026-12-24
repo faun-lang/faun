@@ -294,7 +294,7 @@ escaped(bytes, at, query, out, _) -> unescaped(bytes, at + 1, query, out.append(
 
 hex : Result(U8, [OutOfBounds]) -> Result(Nat, [Bad])
 hex(Ok(byte))
-  if byte is 48..57 then Ok(byte.to_nat() - 48)
+  if byte.is_ascii_digit() then Ok(byte.to_nat() - 48)
   if byte is 97..102 then Ok(byte.to_nat() - 87)
   if byte is 65..70 then Ok(byte.to_nat() - 55)
 hex(_) -> Error(Bad)

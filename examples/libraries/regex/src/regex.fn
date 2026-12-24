@@ -43,7 +43,7 @@ Node : [
   # member, so a choice's members sort into one order.
   compare : (Node, Node) -> Order
   compare(Class(a), Class(b)) -> a.compare(b)
-  compare(Concat(a, b), Concat(c, d)) -> a.compare(c).or(b.compare(d))
+  compare(Concat(a, b), Concat(c, d)) -> a.compare(c) | b.compare(d)
   compare(Or(a), Or(b)) -> listed(a, b)
   compare(And(a), And(b)) -> listed(a, b)
   compare(Not(a), Not(b)) -> a.compare(b)
@@ -58,7 +58,7 @@ listed : (List(Node), List(Node)) -> Order
 listed([], []) -> Eq
 listed([], _) -> Lt
 listed(_, []) -> Gt
-listed([a, *rest], [b, *others]) -> a.compare(b).or(listed(rest, others))
+listed([a, *rest], [b, *others]) -> a.compare(b) | listed(rest, others)
 
 rank : Node -> Nat
 rank(Bottom) -> 0
@@ -195,9 +195,8 @@ Regex : {
       text_search(regex),
       bytes,
       ([], 0),
-      |(pieces, from), {start, end}| (
-        pieces.append(Str.from_utf8(bytes.slice(from, start - from)).ok_or("")), end
-      ),
+      |(pieces, from), {start, end}|
+        (pieces.append(Str.from_utf8(bytes.slice(from, start - from)).ok_or("")), end),
     )
     pieces.append(Str.from_utf8(bytes.drop(from)).ok_or(""))
   )
@@ -435,7 +434,7 @@ first(regex, bytes) -> (
     [],
     regex.starts_anchored,
   )
-  starts.last() is Ok(earliest) else return Error(Missing)
+  earliest = starts.last().set_error(Missing)?
   at = position(earliest, bytes)
   (_, end) = longest(
     regex.forward, regex.alphabet, bytes, at, start(regex.forward), none(bytes)
@@ -489,7 +488,7 @@ collected : (
 ) -> (Dfa, s)
 collected(dfa, _, _, _, _, 0, _, _, state, _) -> (dfa, state)
 collected(dfa, alphabet, entry, bytes, starts, index, from, ended, state, f) -> (
-  at = position(starts.get(index - 1).ok_or(U64.zero), bytes)
+  at = position(starts.get(index - 1).ok_or(0), bytes)
   if at < from return
     collected(dfa, alphabet, entry, bytes, starts, index - 1, from, ended, state, f)
   (dfa, end) = longest(dfa, alphabet, bytes, at, entry, none(bytes))
@@ -552,7 +551,7 @@ matches_in :
   (List(U32), U32, List(U8), List(U64), Nat, Nat, Nat, s, (s, Match) -> s) -> s
 matches_in(_, _, _, _, 0, _, _, state, _) -> state
 matches_in(table, entry, bytes, starts, index, from, ended, state, f) -> (
-  at = position(starts.get(index - 1).ok_or(U64.zero), bytes)
+  at = position(starts.get(index - 1).ok_or(0), bytes)
   if at < from return
     matches_in(table, entry, bytes, starts, index - 1, from, ended, state, f)
   end = longest_in(table, bytes, at, entry, none(bytes))
@@ -773,10 +772,10 @@ deduped([]) -> []
 # -- Byte sets ---------------------------------------------------------
 
 nothing : Bytes
-nothing = (U64.zero, U64.zero, U64.zero, U64.zero)
+nothing = (0, 0, 0, 0)
 
 every : Bytes
-every = (!U64.zero, !U64.zero, !U64.zero, !U64.zero)
+every = (!0, !0, !0, !0)
 
 # The bytes from `low` to `high`, both included.
 span : (U8, U8) -> Bytes
@@ -806,7 +805,7 @@ holds((a, b, c, d), byte) -> (
     2 then c
     _ then d
   )
-  (word.shift_right(byte.to_nat() % 64) & U64.wrap(1)) != U64.zero
+  (word.shift_right(byte.to_nat() % 64) & 1) != 0
 )
 
 union : (Bytes, Bytes) -> Bytes
@@ -890,13 +889,13 @@ complemented(bytes, at) -> (
 repeated : (List(U8), Nat, Node, Bool) -> Parsed
 repeated(bytes, at, node, once) -> (
   bytes.get(at) is Ok(byte) else return Ok((node, at))
-  if !(byte is ('*' | '+' | '?' | '{')) return Ok((node, at))
+  byte is ('*' | '+' | '?' | '{') else return Ok((node, at))
   if once return Error({at, problem: RepeatedRepeat})
   if byte == '*' return repeated(bytes, at + 1, star(node), True)
   if byte == '+' return repeated(bytes, at + 1, concat(node, star(node)), True)
   if byte == '?' return repeated(bytes, at + 1, or([node, Epsilon]), True)
   (low, after) = number(bytes, at + 1, Error({}))
-  low is Ok(least) else return Error({at, problem: BadRepeat})
+  least = low.set_error({at, problem: BadRepeat})?
   bytes.get(after) is (
     Ok('}') then repeated(bytes, after + 1, times(node, least, Ok(least)), True)
     Ok(',') then (
@@ -913,7 +912,7 @@ repeated(bytes, at, node, once) -> (
 number : (List(U8), Nat, Result(Nat, {})) -> (Result(Nat, {}), Nat)
 number(bytes, at, read) -> (
   bytes.get(at) is Ok(digit) else return (read, at)
-  if !digit.is_ascii_digit() return (read, at)
+  digit.is_ascii_digit() else return (read, at)
   value = read.ok_or(0) * 10 + (digit - '0').to_nat()
   if value > 1000 return (Error({}), at)
   number(bytes, at + 1, Ok(value))
@@ -929,10 +928,9 @@ times(node, low, high) -> concat(node, times(node, low - 1, high.map(|most| most
 # One thing to match: a group, a class, `.`, an escape, or a character.
 atom : (List(U8), Nat) -> Parsed
 atom(bytes, at) -> (
-  bytes.get(at) is Ok(byte) else return Error({at, problem: Unbalanced})
-  if byte == '(' return group(
-    bytes, if bytes.slice(at, 3) == "(?:".to_utf8() then at + 3 else at + 1, at
-  )
+  byte = bytes.get(at).set_error({at, problem: Unbalanced})?
+  if byte == '(' return
+    group(bytes, if bytes.slice(at, 3) == "(?:".to_utf8() then at + 3 else at + 1, at)
   if byte == '[' return bracket(bytes, at)
   if byte == '.' return Ok((dot, at + 1))
   if byte == '\\' return escape(bytes, at)
@@ -974,7 +972,7 @@ escape(bytes, at) -> (
 # The class an escape at `at`, its backslash before it, stands for.
 escaped_spec : (List(U8), Nat) -> Result((Spec, Nat), {at: Nat, problem: Problem})
 escaped_spec(bytes, at) -> (
-  bytes.get(at) is Ok(byte) else return Error({at, problem: BadEscape})
+  byte = bytes.get(at).set_error({at, problem: BadEscape})?
   byte is (
     'd' then held(digits, at)
     'w' then held(word, at)
@@ -992,7 +990,7 @@ escaped_spec(bytes, at) -> (
       digits = bytes.slice(at + 1, 2)
       value = digits.try_fold(0, |value, digit| hex(digit).map(|d| value * 16 + d))
       if digits.size() != 2 return Error({at, problem: BadEscape})
-      value is Ok(code) else return Error({at, problem: BadEscape})
+      code = value.set_error({at, problem: BadEscape})?
       if code >= 0x80 return Error({at, problem: Unsupported})
       Ok(({ascii: single(U8.wrap(code)), others: False, listed: []}, at + 3))
     )
@@ -1085,7 +1083,7 @@ bracket(bytes, at) -> (
 members :
   (List(U8), Nat, Nat, Spec, Nat) -> Result((Spec, Nat), {at: Nat, problem: Problem})
 members(bytes, at, first, spec, opened) -> (
-  bytes.get(at) is Ok(byte) else return Error({at: opened, problem: UnclosedClass})
+  byte = bytes.get(at).set_error({at: opened, problem: UnclosedClass})?
   if byte == ']' & at > first return Ok((spec, at + 1))
   (low, after) = member(bytes, at)?
   if bytes.get(after) == Ok('-')
@@ -1108,9 +1106,7 @@ member(bytes, at) -> (
   if byte == '\\' return escaped_spec(bytes, at + 1)
   length = width_of(byte)
   if length == 1 return Ok(({ascii: single(byte), others: False, listed: []}, at + 1))
-  Ok((
-    {ascii: nothing, others: False, listed: [bytes.slice(at, length)]}, at + length
-  ))
+  Ok(({ascii: nothing, others: False, listed: [bytes.slice(at, length)]}, at + length))
 )
 
 # The range between two members, each a single ASCII byte; a range of

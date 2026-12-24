@@ -473,7 +473,7 @@ impl Oracle {
 
     fn build(&self, directory: &Path, machine: Machine) -> Result<PathBuf, Observation> {
         let mut command = limited(&self.faun, BUILD_MEMORY);
-        command.args(["build", "--color=never", "--target", machine.name(), "-o"]);
+        command.args(["build", "--target", machine.name(), "-o"]);
         command.arg(directory.join(machine.name()));
         command.arg(directory.join("main.fn"));
         let Some(done) = finished(&mut command, self.patience) else {

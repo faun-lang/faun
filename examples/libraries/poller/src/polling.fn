@@ -121,7 +121,7 @@ polling = {
   retries: [],
   stops: [],
   windows: [],
-  now: U64.zero,
+  now: 0,
   counter: 0,
 }
 
@@ -167,8 +167,7 @@ placed(state, id, entry) -> {
 
 # The way an operation waits for.
 needed : Operation(c) -> Nat
-needed(Connecting(_)) -> writable
-needed(Sending(_, _)) -> writable
+needed(Connecting(_) | Sending(_, _)) -> writable
 needed(_) -> readable
 
 # A socket just registered is taken as ready until trying says otherwise.
@@ -403,7 +402,7 @@ take_turn(state is {ready: {turn, at, coming, budget}, *}, first_timer)
   )
   if budget > 0 & !coming.is_empty() then
     take_turn({ready: {turn: coming, at: 0, coming: [], budget}, *state}, first_timer)
-  if at < turn.size() | !coming.is_empty() then Ask(state, U64.zero)
+  if at < turn.size() | !coming.is_empty() then Ask(state, 0)
   if state.busy == 0
     & state.timers.is_empty()
     & state.stops.is_empty()

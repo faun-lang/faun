@@ -43,6 +43,15 @@ fn bare_faun_prints_help() {
     assert_eq!(said, out);
     assert!(said.starts_with("The Faun compiler\n\nUsage: faun COMMAND ...\n"));
     assert!(said.contains("\n    check  "), "{said}");
+    assert!(!said.contains("\n    census  "), "{said}");
+}
+
+#[test]
+fn help_is_a_command_too() {
+    assert_eq!(faun(&["help"]).stdout, faun(&["--help"]).stdout);
+    let Ran { status, stdout, .. } = faun(&["help", "run"]);
+    assert_eq!(status, Some(0));
+    assert_eq!(stdout, faun(&["run", "--help"]).stdout);
 }
 
 #[test]
@@ -71,7 +80,7 @@ fn help_examples_work() {
                 .0
         })
         .collect::<Vec<_>>();
-    assert_eq!(invocations.len(), 5, "{examples}");
+    assert_eq!(invocations.len(), 6, "{examples}");
     for invocation in invocations {
         let args = invocation.strip_prefix("faun ").unwrap();
         let args = args.split(' ').collect::<Vec<_>>();
@@ -121,42 +130,55 @@ fn suggests_nearest_command() {
 }
 
 #[test]
-fn missing_argument_shows_usage() {
+fn missing_stage_shows_usage() {
     let Ran {
         status,
         stdout: out,
         stderr: said,
-    } = faun(&["run"]);
+    } = faun(&["emit"]);
     assert_eq!(status, Some(2));
     assert!(out.is_empty(), "{out}");
     assert_eq!(
         said,
-        "error: `faun run` needs a source file\n\n\
-         Usage: faun run [--color=WHEN] [--deny-warnings] [--target=TARGET] [--debug] PATH [ARGS]...\n\n\
-         For more, try `faun run --help`\n"
+        "error: `faun emit` needs a stage to print: barb, machine, claims, target or storage\n\n\
+         Usage: faun emit [--facts] [--after=PASS] [--target=TARGET] [--only=NAME] STAGE [PATH]\n\n\
+         For more, try `faun emit --help`\n"
     );
-    for (args, needs) in [
-        (&["check"][..], "`faun check` needs a source file"),
-        (&["build", "--symbols"], "`faun build` needs a source file"),
-        (&["test"], "`faun test` needs a source file"),
-        (
-            &["emit"],
-            "`faun emit` needs a stage to print: barb, machine, claims, target or storage",
-        ),
-        (&["emit", "barb"], "`faun emit` needs a source file"),
-        (&["census"], "`faun census` needs a source file"),
-        (&["docs"], "`faun docs` needs a package's root module"),
-        (&["fetch"], "`faun fetch` needs a package's root module"),
+}
+
+#[test]
+fn source_defaults_to_the_folders_main() {
+    let package = Package::new(
+        "default-source",
+        r"main!(host) -> (
+          host.println!(host.args!().size().inspect())
+          host.exit!(0)
+        )",
+    );
+    let root = package.root();
+    let folder = root.to_str().unwrap();
+    for (args, printed) in [
+        (&["run"][..], "1\n"),
+        (&["run", "."], "1\n"),
+        (&["run", folder, "a"], "2\n"),
+        (&["run", "--", "--a", "b"], "3\n"),
+        (&["check"], "checked main.fn\n"),
     ] {
         let Ran {
             status,
-            stderr: said,
-            ..
-        } = faun(args);
+            stdout,
+            stderr,
+        } = faun_in(root, args);
+        assert_eq!((status, stdout.as_str()), (Some(0), printed), "{stderr}");
+    }
+
+    let empty = Package::empty("no-source");
+    for args in [&["run"][..], &["test"], &["emit", "barb"], &["docs"]] {
+        let Ran { status, stderr, .. } = faun_in(empty.root(), args);
         assert_eq!(status, Some(2), "{args:?}");
-        assert!(
-            said.starts_with(&format!("error: {needs}\n\nUsage: faun ")),
-            "{said}"
+        assert_eq!(
+            stderr,
+            "error: this folder has no `main.fn`, so a source file is needed\n"
         );
     }
 }
@@ -235,7 +257,8 @@ fn closed_output_ends_quietly() {
         command.args(args).stderr(Stdio::piped());
         command
     };
-    for args in [&["--help"][..], &["emit", "--list-passes"]] {
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hello.fn");
+    for args in [&["--help"][..], &["emit", "barb", example]] {
         let mut child = command(args).stdout(closed_pipe()).spawn().unwrap();
         assert!(child.wait().unwrap().success(), "{args:?}");
         let said = std::io::read_to_string(child.stderr.unwrap()).unwrap();
@@ -276,6 +299,33 @@ fn source_without_its_suffix_names_the_file() {
     );
     let Ran { stderr, .. } = faun_in(package.root(), &["check", "other"]);
     assert!(!stderr.contains("help"), "{stderr}");
+}
+
+#[test]
+fn output_is_named_after_the_program() {
+    let package = Package::empty("named-output");
+    let root = package.root();
+    let program = "main!(host) -> host.exit!(0)\n";
+    package.write("hello.fn", program);
+    package.write("game/main.fn", program);
+    for (directory, args, written) in [
+        (root.to_owned(), &["build", "hello.fn"][..], "hello"),
+        (
+            root.to_owned(),
+            &["build", "--target", "wasm32-wasi", "game"],
+            "game.wasm",
+        ),
+        (root.join("game"), &["build"], "game"),
+    ] {
+        let Ran { stdout, stderr, .. } = faun_in(&directory, args);
+        assert!(stdout.starts_with(&format!("wrote {written}")), "{stderr}");
+    }
+    let Ran { status, stderr, .. } = faun_in(root, &["build", "--target", "x86_64-linux", "game"]);
+    assert_eq!(status, Some(1));
+    assert_eq!(
+        stderr,
+        "error: output `game` is a folder\n  = help: write to another path: `-o game/game`\n"
+    );
 }
 
 #[test]

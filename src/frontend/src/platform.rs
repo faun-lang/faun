@@ -16,16 +16,6 @@ pub enum DebugMode {
     Enabled,
 }
 
-impl From<bool> for DebugMode {
-    fn from(enabled: bool) -> Self {
-        if enabled {
-            Self::Enabled
-        } else {
-            Self::Disabled
-        }
-    }
-}
-
 impl Platform {
     /// The target's package is `targets/<name>` beside the standard one.
     #[must_use]
@@ -38,10 +28,10 @@ impl Platform {
         }
     }
 
-    /// With debugging enabled, `dbg` writes to standard error.
+    /// `dbg` writes to standard error, as in `faun run` and `faun test`.
     #[must_use]
-    pub const fn with_debug(mut self, debug: DebugMode) -> Self {
-        self.debug = debug;
+    pub const fn with_debug(mut self) -> Self {
+        self.debug = DebugMode::Enabled;
         self
     }
 

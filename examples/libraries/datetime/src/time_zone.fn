@@ -71,7 +71,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
     found = existing!(
       files, system_directories.flat_map(|dir| [dir, dir.drop_prefix("/")]), []
     )
-    found is [_, *_] else return Error(Missing)
+    found is [_, *] else return Error(Missing)
     Ok(Database(files, found))
   )
 
@@ -79,7 +79,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   from_dir! : (Files, Str) => Result(TimeZoneDatabase, [Missing])
   from_dir!(files, directory) -> (
     found = existing!(files, [directory], [])
-    found is [_, *_] else return Error(Missing)
+    found is [_, *] else return Error(Missing)
     Ok(Database(files, found))
   )
 
@@ -249,7 +249,7 @@ zone_type_at({initial, transitions, rule}, at) -> (
   (passed, later, rule) is (
     ([], _, _) then initial
     (_, [], Rule(tz)) then local_type_at(tz, at)
-    ([{kind, *}, *_], _, _) then kind
+    ([{kind, *}, *], _, _) then kind
   )
 )
 
@@ -267,7 +267,7 @@ transition_after(Posix(_, tz), at) -> rule_change_after(tz, at)
 transition_after(Zone(_, tzif), at) -> (
   (_, later) = split_at_moment(tzif.transitions, at, [])
   (later, tzif.rule) is (
-    ([next, *_], _) then Ok(next.at)
+    ([next, *], _) then Ok(next.at)
     ([], Rule(tz)) then rule_change_after(tz, at)
     ([], NoRule) then Error(None)
   )
@@ -383,10 +383,10 @@ local_type(_, _) -> Error(Malformed)
 # The POSIX TZ string between two newlines after the data, or no rule
 # where it is empty.
 footer : List(U8) -> Result([NoRule, Rule(PosixTz)], [Malformed])
-footer(['\n', '\n', *_]) -> Ok(NoRule)
+footer(['\n', '\n', *]) -> Ok(NoRule)
 footer(['\n', *rest]) -> (
   (tz, after) = read_posix(rest)?
-  after is ['\n', *_] else return Error(Malformed)
+  after is ['\n', *] else return Error(Malformed)
   Ok(Rule(tz))
 )
 footer(_) -> Error(Malformed)
@@ -397,7 +397,7 @@ big_endian(bytes) -> bytes.fold(0, |value, byte| value * 256 + byte.to_nat())
 # A two's complement number of as many bytes as there are.
 signed : List(U8) -> Int
 signed([]) -> Int.zero
-signed(bytes is [top, *_]) -> (
+signed(bytes is [top, *]) -> (
   value = Int.of_nat(big_endian(bytes))
   (top < 128).select(value, value - Int.of_nat(256.pow(bytes.size())))
 )

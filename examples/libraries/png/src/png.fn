@@ -232,7 +232,7 @@ decode(file) -> (
   parts = chunks(file, after, {
     palette: [], transparency: [], data: [], seen_data: False
   })?
-  if !parts.seen_data return Error(MissingData)
+  parts.seen_data else return Error(MissingData)
   format = format_of(info, parts.palette, parts.transparency)?
   data = zlib_decompress(parts.data).map_error(BadImageData)?
   passes = layout(info)
@@ -268,7 +268,7 @@ read_header(file) -> (
   color_type = color_type_of(byte(file, at + 9))?
   interlace = byte(file, at + 12)
   if width == 0 | height == 0 | width > widest | height > widest return Error(BadHeader)
-  if !allowed_depth(color_type, depth) return Error(BadHeader)
+  allowed_depth(color_type, depth) else return Error(BadHeader)
   # Compression, filtering and interlacing each have one or two methods.
   if byte(file, at + 10) != 0 | byte(file, at + 11) != 0 | interlace > 1 return
     Error(BadHeader)
@@ -369,9 +369,9 @@ format_of(info, palette, transparency) -> (
   )
   # tRNS gives an image without alpha an alpha channel.
   color = info.color_type is (
-    Grey if key == [] then Grey else GreyAlpha
-    Rgb if key == [] then Rgb else Rgba
-    Indexed if transparency == [] then Rgb else Rgba
+    Grey if key.is_empty() then Grey else GreyAlpha
+    Rgb if key.is_empty() then Rgb else Rgba
+    Indexed if transparency.is_empty() then Rgb else Rgba
     GreyAlpha then GreyAlpha
     Rgba then Rgba
   )
@@ -380,8 +380,7 @@ format_of(info, palette, transparency) -> (
 
 # The samples a pixel of a colour type has.
 samples : ColorType -> Nat
-samples(Grey) -> 1
-samples(Indexed) -> 1
+samples(Grey | Indexed) -> 1
 samples(GreyAlpha) -> 2
 samples(Rgb) -> 3
 samples(Rgba) -> 4
@@ -467,15 +466,13 @@ unfilter_row(row, raw, stride, back, False, _) ->
 
 # Each byte plus `a`.
 sub : (List(U8), List(U8), Nat) -> List(U8)
-sub([], raw, _) -> raw
-sub([x, *rest], raw, back) ->
-  sub(rest, raw.append(x + raw.get(raw.size() - back).ok_or(0)), back)
+sub(row, raw, back) ->
+  row.fold(raw, |out, x| out.append(x + out.get(out.size() - back).ok_or(0)))
 
 # Each byte plus half of `a`, on a first row.
 average_first : (List(U8), List(U8), Nat) -> List(U8)
-average_first([], raw, _) -> raw
-average_first([x, *rest], raw, back) ->
-  average_first(rest, raw.append(x + (raw.get(raw.size() - back).ok_or(0) >> 1)), back)
+average_first(row, raw, back) ->
+  row.fold(raw, |out, x| out.append(x + (out.get(out.size() - back).ok_or(0) >> 1)))
 
 # Each byte plus the mean of `a` and `b`, rounded down; `column` counts to
 # `back`, before which there is no `a`.

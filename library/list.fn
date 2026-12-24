@@ -47,7 +47,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # Returns whether the list has no elements.
   is_empty : List(a) -> Bool
   is_empty([]) -> True
-  is_empty([_, *_]) -> False
+  is_empty([_, *]) -> False
   expect [].is_empty() & ![0].is_empty()
 
   # Returns the first element, or `Error(Empty)` when the list is empty.
@@ -55,7 +55,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # See also `last` and `get`.
   first : List(a) -> Result(a, [Empty])
   first([]) -> Error(Empty)
-  first([head, *_]) -> Ok(head)
+  first([head, *]) -> Ok(head)
   expect [7, 8].first() == Ok(7)
   expect [].first() == Error(Empty)
 
@@ -66,7 +66,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # See also `first`.
   last : List(a) -> Result(a, [Empty])
   last([]) -> Error(Empty)
-  last([*_, only]) -> Ok(only)
+  last([*, only]) -> Ok(only)
   expect [7, 8].last() == Ok(8)
   expect [7].last() == Ok(7)
   expect [].last() == Error(Empty)
@@ -279,7 +279,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # An empty list gives `False`. See also `all`, `find` and `contains`.
   any : (List(a), a -> Bool) -> Bool
   any([], _) -> False
-  any([head, *tail], test) -> if test(head) then True else any(tail, test)
+  any([head, *tail], test) -> test(head) | any(tail, test)
   expect [1, 5, 9].any(|n| n > 8)
   expect ![].any(|n| n > 8)
 
@@ -399,7 +399,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # element can be a resource such as an open file.
   update : (List(a), Nat, a -> a) -> List(a)
   update(values, index, change) -> drop(values, index) is (
-    [found, *_] then set(values, index, change(found))
+    [found, *] then set(values, index, change(found))
     [] then values
   )
   expect [1, 2, 3].update(0, |n| n * 10) == [10, 2, 3]
@@ -412,8 +412,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   # are equal. See also `replace`.
   swap : (List(a), Nat, Nat) -> List(a)
   swap(values, i, j) -> drop(values, i) is (
-    [found, *_] then drop(values, j) is (
-      [other, *_] then set(values, i, other).set(j, found)
+    [found, *] then drop(values, j) is (
+      [other, *] then set(values, i, other).set(j, found)
       [] then values
     )
     [] then values
@@ -783,7 +783,7 @@ blocks_from(values, size, complete) ->
 
 front : List(a) -> Result(a, [OutOfBounds])
 front([]) -> Error(OutOfBounds)
-front([head, *_]) -> Ok(head)
+front([head, *]) -> Ok(head)
 
 try_map_into : (List(a), a -> Result(b, e), List(b)) -> Result(List(b), e)
 try_map_into([], _, built) -> Ok(reverse_into(built, []))

@@ -5,7 +5,8 @@
 //!
 //! A case is one test, measuring what 100 more steps of a small program
 //! cost through `StepCost`. Every callee calls itself outside tail position,
-//! so it is not inlined, and each test checks that it was called. A test
+//! to a depth the compiler does not know, so it is not inlined, and each test
+//! checks that it was called. A test
 //! named `gap_` checks a behaviour the compiler lacks, through `assert_gap`.
 
 use crate::support::emitted::{Emitted, Pattern, Stage, bounded};
@@ -74,7 +75,7 @@ fn record_from_a_call_is_stored_once_in_its_slot() {
         "{ENTRY}
         entries : (List(Entry), Nat) -> List(Entry)
         entries(items, 0) -> items
-        entries(items, left) -> entries(items.append(parse(U32.wrap(left), 1)), left - 1)
+        entries(items, left) -> entries(items.append(parse(U32.wrap(left), 1 + left / 4096)), left - 1)
         "
     ));
     assert_eq!(cost.printed(), "5830 4352 8327");
@@ -88,7 +89,7 @@ fn record_from_three_calls_deep_is_stored_once_in_its_slot() {
     let cost = StepCost::of(&format!(
         "{ENTRY}
         checked : (U32, Nat) -> Entry
-        checked(at, 0) -> parse(at, 1)
+        checked(at, 0) -> parse(at, 1 + U32.to_nat(at) / 4194304)
         checked(at, depth) -> (
           low = checked(at + 1, depth - 1)
           high = checked(at + 2, depth - 1)
@@ -96,7 +97,7 @@ fn record_from_three_calls_deep_is_stored_once_in_its_slot() {
         )
 
         read : (U32, Nat) -> Entry
-        read(at, 0) -> checked(at, 1)
+        read(at, 0) -> checked(at, 1 + U32.to_nat(at) / 4194304)
         read(at, depth) -> (
           low = read(at * 2, depth - 1)
           high = read(at * 2 + 1, depth - 1)
@@ -105,7 +106,7 @@ fn record_from_three_calls_deep_is_stored_once_in_its_slot() {
 
         entries : (List(Entry), Nat) -> List(Entry)
         entries(items, 0) -> items
-        entries(items, left) -> entries(items.append(read(U32.wrap(left), 1)), left - 1)
+        entries(items, left) -> entries(items.append(read(U32.wrap(left), 1 + left / 4096)), left - 1)
         "
     ));
     assert_eq!(cost.printed(), "23412 17532 33480");

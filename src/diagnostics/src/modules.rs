@@ -379,7 +379,7 @@ impl From<LoadError> for Message {
             E::Dependency(error) => Self::from(error),
             E::UnfetchedDependency { name } => {
                 Self::new(format!("dependency `{name}` is not downloaded"))
-                    .help("run `faun fetch` to download it")
+                    .help("run `faun check` to download it")
             }
             E::DependencyModule {
                 name,

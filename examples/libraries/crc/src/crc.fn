@@ -113,9 +113,8 @@ crc_bytes(register, [a, b, c, d, e, f, g, h, *rest]) -> (
 crc_bytes(register, bytes) -> crc_tail(register, bytes)
 
 crc_tail : (U32, List(U8)) -> U32
-crc_tail(register, []) -> register
-crc_tail(register, [byte, *rest]) ->
-  crc_tail(lookup(0, register ^ U32.of_u8(byte)) ^ (register >> 8), rest)
+crc_tail(register, bytes) ->
+  bytes.fold(register, |crc, byte| lookup(0, crc ^ U32.of_u8(byte)) ^ (crc >> 8))
 
 # The entry of table `slice` for the low byte of `index`.
 lookup : (Nat, U32) -> U32
@@ -127,15 +126,11 @@ lookup(slice, index) -> crc_table.get(slice * 256 + (index.to_nat() & 0xff)).ok_
 crc_table : List(U32)
 crc_table = (
   first = List.range(256).map(|n| crc_entry(U32.wrap(n), 8))
-  crc_slices(first, first, 7)
-)
-
-crc_slices : (List(U32), List(U32), Nat) -> List(U32)
-crc_slices(_, tables, 0) -> tables
-crc_slices(first, tables, left) -> (
-  last = tables.drop(tables.size() - 256)
-  next = last.map(|entry| first.get(entry.to_nat() & 0xff).ok_or(0) ^ (entry >> 8))
-  crc_slices(first, tables.concat(next), left - 1)
+  7.times(first, |tables| (
+    last = tables.drop(tables.size() - 256)
+    next = last.map(|entry| first.get(entry.to_nat() & 0xff).ok_or(0) ^ (entry >> 8))
+    tables.concat(next)
+  ))
 )
 
 crc_entry : (U32, Nat) -> U32

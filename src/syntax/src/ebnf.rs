@@ -837,6 +837,10 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::OneMemberTuple, "f : (Nat,)\n"),
     (LateCheck::DiscardedValue, "f(x) -> (\n  x + 1\n  x\n)\n"),
     (LateCheck::UngroupedAlternative, "f(x) -> x is A | B\n"),
+    (
+        LateCheck::UngroupedAlternative,
+        "f(x) -> x.map(|A | B(_)| 1)\n",
+    ),
     (LateCheck::SkippedStep, "f(x) -> x | g(x)?\n"),
     (LateCheck::SkippedStep, "f!(x) -> x | g!(x)\n"),
     (LateCheck::SkippedStep, "f!(x) if g!(x) then 1\n"),

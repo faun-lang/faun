@@ -75,7 +75,7 @@ looped!(watcher, window, state, earlier, step, color) -> (
   watcher.wait!()
   (heard, events) = window.events!()
   frame = events.fold(earlier, noted)
-  if !events.any(is_due) return looped!(watcher, heard, state, frame, step, color)
+  events.any(is_due) else return looped!(watcher, heard, state, frame, step, color)
   step(state, frame) is (
     Stop then (
       heard.close!()

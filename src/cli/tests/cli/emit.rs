@@ -87,17 +87,11 @@ fn writes_constants_where_they_are_read() {
 
 #[test]
 fn every_listed_pass_can_be_printed() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["emit", "--list-passes"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let listing = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(listing.lines().count(), 4);
-    for line in listing.lines() {
-        let (stage, names) = line.split_once(": ").unwrap();
+    for stage in ["barb", "machine", "claims", "target"] {
+        let listing = emitted(&[stage, "--after", "unknown"]).stderr;
+        let (_, names) = listing.split_once("choose from `").unwrap();
         let mut last = String::new();
-        for name in names.split_whitespace() {
+        for name in names.trim_end().trim_end_matches('`').split("`, `") {
             last = printed(&[stage, "--after", name]);
             assert!(!last.is_empty(), "{stage} {name}");
         }
