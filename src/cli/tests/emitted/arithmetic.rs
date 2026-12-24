@@ -1104,15 +1104,18 @@ fn signed_sums(second: &str) -> String {
     )
 }
 
+/// The bits that no natural below 2^60 has: one test of them stands before
+/// a sum in signed words.
+const NOT_SMALL: Pattern = Pattern::Uses(7 << 61 | 1);
+
 #[test]
 fn signed_addition_needs_both_mixed_sign_equations() {
     let source = signed_sums(".get(2).try_map(Int.from_utf8).ok_or(0)");
-    let guard = Pattern::Uses(1 << 63 | 1);
     let emitted = Emitted::of(Stage::Target, &source);
-    assert_eq!(emitted.function("plus").count(guard), 1);
+    assert_eq!(emitted.function("plus").count(NOT_SMALL), 1);
     let different = source.replace("gap(b, Succ(a))", "gap(a, Succ(b))");
     let emitted = Emitted::of(Stage::Target, &different);
-    assert_eq!(emitted.function("plus").count(guard), 0);
+    assert_eq!(emitted.function("plus").count(NOT_SMALL), 0);
     check_signed_sums(&source);
 }
 
@@ -1122,8 +1125,7 @@ fn signed_addition_needs_both_mixed_sign_equations() {
 fn signed_addition_keeps_its_word_path_between_families() {
     let source = signed_sums(".fold(0, |sum, word| Int.of_nat(word.size()) - sum * 3)");
     let emitted = Emitted::of(Stage::Target, &source);
-    let guard = Pattern::Uses(1 << 63 | 1);
-    assert_eq!(emitted.function("plus").count(guard), 1);
+    assert_eq!(emitted.function("plus").count(NOT_SMALL), 1);
 }
 
 fn check_signed_sums(source: &str) {
