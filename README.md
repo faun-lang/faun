@@ -100,7 +100,7 @@ cargo install --locked --path src/cli
 
 ```sh
 faun run examples/hello.fn      # build and run
-faun build examples/hello.fn    # build a binary
+faun build examples/hello.fn    # build the binary ./hello
 faun test examples/squares.fn   # run the expectations
 ```
 

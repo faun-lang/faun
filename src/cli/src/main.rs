@@ -74,7 +74,7 @@ fn run_command(command: Command, on_warnings: OnWarnings) -> Result<ExitCode, Di
             source,
             output,
             symbols,
-        } => build(&source, target, &output, symbols, on_warnings)?,
+        } => build(&source, target, output, symbols, on_warnings)?,
         Command::Census(options) => census::run(&options, on_warnings)?,
         Command::Run {
             target,
@@ -169,11 +169,12 @@ fn check(source: &Path, target: &dyn Target, on_warnings: OnWarnings) -> Result<
 fn build(
     source: &Path,
     target: &dyn Target,
-    output: &Path,
+    output: Option<PathBuf>,
     symbols: SymbolTable,
     on_warnings: OnWarnings,
 ) -> Result<(), Diagnostic> {
-    runner::keep_sources(source, output)?;
+    let output = output.unwrap_or_else(|| PathBuf::from(runner::image_name(source)));
+    runner::keep_sources(source, &output)?;
     let platform = faun_driver::platform(target);
     // The debug information a target writes with symbols says where source
     // defines each function.
@@ -189,7 +190,7 @@ fn build(
         ));
     };
     let image = faun_driver::compile_barb(*barb, target, symbols)?;
-    let written = runner::write(target, &image, output)?;
+    let written = runner::write(target, &image, &output)?;
     print_line(format_args!("wrote {}", written.display()))
 }
 

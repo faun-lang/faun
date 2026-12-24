@@ -42,7 +42,7 @@ pub(crate) enum Command {
     Build {
         target: &'static dyn Target,
         source: PathBuf,
-        output: PathBuf,
+        output: Option<PathBuf>,
         symbols: SymbolTable,
     },
     Census(CensusCommand),
@@ -213,7 +213,7 @@ const EXAMPLES: [Example; 6] = [
         what: "Compile hello.fn and run it",
     },
     Example {
-        invocation: "faun build -o hello hello.fn",
+        invocation: "faun build hello.fn",
         what: "Compile hello.fn into ./hello",
     },
     Example {
@@ -296,10 +296,9 @@ fn build() -> impl Parser<Invocation> {
     let source = source("The source file to compile");
     let output = short('o')
         .long("output")
-        .help("Where to write artifacts")
+        .help("Where to write the program; by default a file here, named after the source file, or after its folder for a `main.fn`")
         .argument::<PathBuf>("PATH")
-        .fallback(PathBuf::from("a.out"))
-        .debug_fallback();
+        .optional();
     let symbols = long("symbols")
         .help("Name each function in the image with its source line and chain their frames, for a profiler or a debugger")
         .switch()

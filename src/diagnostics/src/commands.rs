@@ -105,6 +105,13 @@ pub fn output_is_source(output: &Path, free: Option<&Path>) -> Diagnostic {
     }
 }
 
+/// `free` is a path in that folder.
+#[must_use]
+pub fn output_is_folder(output: &Path, free: &Path) -> Diagnostic {
+    Diagnostic::new(format!("output `{}` is a folder", output.display()))
+        .help(format!("write to another path: `-o {}`", free.display()))
+}
+
 #[must_use]
 pub fn cannot_run(program: &Path, error: &io::Error) -> Diagnostic {
     Diagnostic::new(format!("cannot run `{}`: {error}", program.display()))

@@ -13,7 +13,5 @@ __pycache__/
 # What `just fuzz` found, unless `--findings` says where.
 fuzz-findings/
 
-# Default binary output from CLI tests.
-/src/cli/a.out.bin
 # What `faun docs` writes unless `-o` says where.
 /site/

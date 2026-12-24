@@ -302,6 +302,33 @@ fn source_without_its_suffix_names_the_file() {
 }
 
 #[test]
+fn output_is_named_after_the_program() {
+    let package = Package::empty("named-output");
+    let root = package.root();
+    let program = "main!(host) -> host.exit!(0)\n";
+    package.write("hello.fn", program);
+    package.write("game/main.fn", program);
+    for (directory, args, written) in [
+        (root.to_owned(), &["build", "hello.fn"][..], "hello"),
+        (
+            root.to_owned(),
+            &["build", "--target", "wasm32-wasi", "game"],
+            "game.wasm",
+        ),
+        (root.join("game"), &["build"], "game"),
+    ] {
+        let Ran { stdout, stderr, .. } = faun_in(&directory, args);
+        assert!(stdout.starts_with(&format!("wrote {written}")), "{stderr}");
+    }
+    let Ran { status, stderr, .. } = faun_in(root, &["build", "--target", "x86_64-linux", "game"]);
+    assert_eq!(status, Some(1));
+    assert_eq!(
+        stderr,
+        "error: output `game` is a folder\n  = help: write to another path: `-o game/game`\n"
+    );
+}
+
+#[test]
 fn output_takes_a_targets_suffix_once() {
     let package = Package::new("target-suffix", "main!(host) -> host.exit!(0)");
     for (output, written) in [
