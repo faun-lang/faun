@@ -8,7 +8,14 @@ use crate::support::{MACHINES, Package, Ran, faun};
 /// `count` flags and bytes, some struck out, read back. The naturals are
 /// written with one too large for a word, in place and in a copy made
 /// while the first list is still read.
+/// `led` repeats onto a list that may or may not have an element.
 const REPEATED: &str = r#"
+import faun {Succ}
+
+led : (U8, Nat, List(U8)) -> List(U8)
+led(_, 0, rest) -> rest
+led(byte, Succ(count), rest) -> led(byte, count, [byte, *rest])
+
 main!(host) -> (
   args = host.args!()
   count = Nat.from_utf8(args.get(1).ok_or([])).ok_or(0)
@@ -18,8 +25,10 @@ main!(host) -> (
   naturals = List.repeat(0, count + 3).set(count, 1 << 70)
   copied = naturals.set(count + 2, 1 << 71)
   total = |list| list.fold(0, |sum, natural| sum + natural)
+  mixed = led(U8.wrap(7), count, if count % 2 == 0 then [U8.wrap(1)] else [])
   host.println!("${flags.count(|flag| flag)} ${bytes.fold(0, |sum, byte| sum + byte.to_nat())} ${words.fold(0, |sum, word| sum + word.to_nat())} ${words.size()}")
   host.println!("${total(naturals)} ${total(copied)} ${naturals.size()}")
+  host.println!("${mixed.fold(0, |sum, byte| sum * 2 % 251 + byte.to_nat())} ${mixed.size()}")
   host.exit!(0)
 )
 "#;
@@ -28,14 +37,21 @@ main!(host) -> (
 fn repeats_alike_on_every_target() {
     let package = Package::new("repeated", REPEATED);
     for count in [0u64, 1, 2, 300] {
+        let led = (0..count).fold(0, |sum, _| sum * 2 % 251 + 7);
+        let mixed = if count % 2 == 0 {
+            led * 2 % 251 + 1
+        } else {
+            led
+        };
         let expected = format!(
-            "{} {} {count} {}\n{} {} {}",
+            "{} {} {count} {}\n{} {} {}\n{mixed} {}",
             count.saturating_sub(u64::from(count > 1)),
             7 * (count + 1),
             count + 2,
             1u128 << 70,
             3u128 << 70,
-            count + 3
+            count + 3,
+            count + (count + 1) % 2
         );
         for target in MACHINES {
             let Ran {
@@ -77,7 +93,10 @@ fn fills_repeated_zero_words() {
         )
         "#,
     );
-    assert!(emitted.count(Pattern::BufferRepeat) > 0);
+    let main = emitted.function("main!");
+    assert!(main.count(Pattern::BufferRepeat) > 0);
+    // The list repeated onto is known to be empty, so there is no loop.
+    assert_eq!(main.count_in_loops(Pattern::BufferRepeat), 0);
 }
 
 /// A word that is not zero has bytes a single fill cannot write.
