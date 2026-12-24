@@ -1,0 +1,17 @@
+package {}
+
+import faun {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  s149 = D0(List.repeat(0, n).fold_right({a: U32.wrap(0), b: 0, c: "abcdefghijklmnopqrstuvwxyz abcd", d: "abcdefghijklmnoé"}, |x144, a143| (
+    {a: a145, b: a146, c: a147, d: a148} = a143
+    {a: U32.wrap(0), b: 0, c: "abcdefghijklmnopq".concat(a147), d: "abcdefghijklmnopq".concat(a148)}
+  )), A0)
+  p1 = s149
+  host.println!("${p1}")
+  host.exit!(0)
+)

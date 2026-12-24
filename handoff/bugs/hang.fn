@@ -1,0 +1,14 @@
+package {}
+
+import faun {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  v181 = List.repeat(List.repeat(0, 0), 0).map(|x182| A0).fold(List.repeat(79228162514264337593543950335, n).sum().pow(List.range(n).size() % 4), |a183, x184| 0)
+  p1 = v181
+  host.println!("${p1}")
+  host.exit!(0)
+)

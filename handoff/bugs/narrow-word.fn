@@ -1,0 +1,41 @@
+package {}
+
+import faun {Succ}
+
+Fault = [Bad, Worse(Nat)]
+
+h4 : (Nat) -> List(Nat)
+h4(p32) -> (
+    b38 = p32
+    List.repeat(p32, b38)
+  )
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  v92 = n
+  v107 = (n is (
+    1 then {a: 0, b: List.repeat(Ok(U64.wrap(0)), n)}.b
+    m109 then List.repeat(Ok(U64.wrap(0)), 0).append(Ok(U64.wrap(0)))
+  ))
+  v110 = (
+    b115 = List.range(n)
+    b125 = b115.map2(b115.prepend(v92), |x126, x127| Int.of_nat(0)).fold_right(List.repeat(Ok(U32.wrap(0)), n), |x129, a128| a128.keep(b115.sum()))
+    (b125 is (
+      [] then (0, U64.wrap(0))
+      [e130, *t131] then (0, U64.wrap(1))
+    ))
+  )
+  p3 = v110
+  host.println!("${p3}")
+  v138 = [8589934591, n]
+  p5 = v138
+  host.println!("${p5}")
+  v139 = (v107 is (
+    [] then v138
+    [e140, *t141] then h4(U64.wrap(1).count_ones())
+  )).sum()
+  p7 = v139
+  host.println!("${p7}")
+  host.exit!(0)
+)

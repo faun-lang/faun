@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# heavy COMMAND... : run a build, test, count or fuzz run. At most four go at
+# once, each with at most 13 GB, and none while a timing run holds the gate.
+S=$(dirname "$(readlink -f "$0")")
+if [ -n "${IN_HEAVY:-}" ]; then exec "$@"; fi
+exec 8>"$S/gate/door" 9>"$S/gate/room"
+flock 8; flock -s 9; flock -u 8; exec 8>&-
+while :; do
+  for slot in 1 2 3 4; do
+    exec 7>"$S/gate/slot$slot"
+    if flock -n 7; then
+      IN_HEAVY=1 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8} systemd-run --user --scope -q -p MemoryMax=13G -p MemorySwapMax=0 -- "$@" 7>&- 9>&-
+      exit $?
+    fi
+    exec 7>&-
+  done
+  sleep 1
+done

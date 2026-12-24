@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# quietly COMMAND... : let no new heavy job start, wait for those running to end, run the command alone.
+S=$(dirname "$(readlink -f "$0")")
+exec 8>"$S/gate/door" 9>"$S/gate/room"
+flock 8; flock 9
+"$@" 8>&- 9>&-
