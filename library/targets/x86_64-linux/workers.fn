@@ -17,8 +17,9 @@ import threads {
   open_event!,
   close_event!,
   signal!,
-  wait!,
+  wait_in_turn!,
 }
+import tasks {may_go_on!, forget_number!}
 import network {Watcher.*}
 
 export {
@@ -252,8 +253,9 @@ drain!(channel, left) -> take!(channel) is (
 # The end of a channel that sends. Call `close!` when finished.
 Sender(a) : [Sender(End)].(
   # Sends the value, after waiting for room. Returns `Error(Closed(value))` where
-  # the receiver is closed.
-  send! : (Sender(a), a) => Result({}, [Closed(a)])
+  # the receiver is closed, and `Error(Unsent(value))` where the task was told to
+  # stop.
+  send! : (Sender(a), a) => Result({}, [Closed(a), Unsent(a)])
   send!(Sender(end), value) -> sending!(where_is(end), packed(value))
 
   # Has the watcher report under the key when there may be room, and returns the
@@ -269,16 +271,22 @@ Sender(a) : [Sender(End)].(
   # Closes the sender. The receiver first receives what was sent. Where the
   # receiver was closed before, returns the values it did not receive.
   close! : Sender(a) => List(a)
-  close!(Sender(end)) -> give_up!(end, message_awaited, message_event)
+  close!(Sender(end)) -> (
+    forget_number!(load!(where_is(end) + room_event).to_nat())
+    give_up!(end, message_awaited, message_event)
+  )
 )
 
-sending! : (U64, List(U8)) => Result({}, [Closed(a)])
-sending!(channel, message) -> try_send!(channel, message) is (
-  Sent then Ok({})
-  Gone then Error(Closed(unpacked(message)))
-  Full then (
-    wait!(channel + room_event)
-    sending!(channel, message)
+sending! : (U64, List(U8)) => Result({}, [Closed(a), Unsent(a)])
+sending!(channel, message) -> (
+  if may_go_on!({}).is_error() return Error(Unsent(unpacked(message)))
+  try_send!(channel, message) is (
+    Sent then Ok({})
+    Gone then Error(Closed(unpacked(message)))
+    Full then (
+      _ = wait_in_turn!(channel + room_event)
+      sending!(channel, message)
+    )
   )
 )
 
@@ -304,8 +312,9 @@ WatchedSender(a) : [WatchedSender(End)].(
 # The end of a channel that receives. Call `close!` when finished.
 Receiver(a) : [Receiver(End)].(
   # Waits for a value and returns it, or `Error(Ended)` where the sender is
-  # closed and every value was received.
-  receive! : Receiver(a) => Result(a, [Ended])
+  # closed and every value was received. Returns `Error(Stopped)` where the task
+  # was told to stop.
+  receive! : Receiver(a) => Result(a, [Ended, Stopped])
   receive!(Receiver(end)) -> receiving!(where_is(end))
 
   # Has the watcher report under the key when there may be a value, and returns
@@ -321,16 +330,22 @@ Receiver(a) : [Receiver(End)].(
   # Closes the receiver, so that sending fails. Where the sender was closed
   # before, returns the values not received.
   close! : Receiver(a) => List(a)
-  close!(Receiver(end)) -> give_up!(end, room_awaited, room_event)
+  close!(Receiver(end)) -> (
+    forget_number!(load!(where_is(end) + message_event).to_nat())
+    give_up!(end, room_awaited, room_event)
+  )
 )
 
-receiving! : U64 => Result(a, [Ended])
-receiving!(channel) -> try_receive!(channel) is (
-  Took(message) then Ok(unpacked(message))
-  Gone then Error(Ended)
-  Empty then (
-    wait!(channel + message_event)
-    receiving!(channel)
+receiving! : U64 => Result(a, [Ended, Stopped])
+receiving!(channel) -> (
+  may_go_on!({})?
+  try_receive!(channel) is (
+    Took(message) then Ok(unpacked(message))
+    Gone then Error(Ended)
+    Empty then (
+      wait_in_turn!(channel + message_event)?
+      receiving!(channel)
+    )
   )
 )
 

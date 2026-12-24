@@ -43,6 +43,9 @@ export {
   tasks_are_used!,
   may_go_on!,
   wait_ready!,
+  wait_for_number!,
+  forget_number!,
+  task_is_running!,
   wait_for_input!,
   wait_for_stop!,
   # The system calls that wait, which a test answers in the system's place.
@@ -739,11 +742,22 @@ wait_for_stop!(_) -> if task_is_running!({}) then (
 # operation that does not wait: what was ready before and was not tried is not told again.
 wait_ready! : (Handle, Nat) => Result({}, [Stopped])
 wait_ready!(handle, way) ->
-  if task_is_running!({}) then wait_for!(Ready(number(handle), way))
+  if task_is_running!({}) then wait_for_number!(number(handle), way)
   else (
     handle.wait_ready!(way, 4294967295)
     Ok({})
   )
+
+# The same in a task, for what is known only by its number. Call `forget_number!` before
+# something else may have the number.
+wait_for_number! : (Nat, Nat) => Result({}, [Stopped])
+wait_for_number!(number, way) -> wait_for!(Ready(number, way))
+
+forget_number! : Nat => {}
+forget_number!(number) -> if task_is_running!({}) then (
+  task_pause!(Close(number))
+  {}
+) else {}
 
 # The same for standard input, once it was found to have nothing to read.
 wait_for_input! : {} => Result({}, [Stopped])
@@ -811,10 +825,8 @@ close_now!(handle) -> performed!(CloseCall(number(handle))) is (
   Error(_) then (
     known = number(handle)
     result = handle.close!()
-    if task_is_running!({}) then (
-      task_pause!(Close(known))
-      result
-    ) else result
+    forget_number!(known)
+    result
   )
 )
 
