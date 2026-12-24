@@ -215,6 +215,12 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   max(a, b) -> (a <= b).select(b, a)
   expect (-2).max(1) == 1
 
+  # Returns how far apart two integers are, in either order, as a natural.
+  distance : (Int, Int) -> Nat
+  distance(a, b) -> (a - b).abs()
+  expect (-2).distance(3) == 5 & 3.distance(-2) == 5
+  expect (-5).distance(-2) == 3
+
   # Returns the hasher after writing the integer's sign and its magnitude.
   #
   # The sign is 1 for negative integers and 0 otherwise. The magnitude is

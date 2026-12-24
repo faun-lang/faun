@@ -267,7 +267,7 @@ expect address_at(sockaddr({ip: V6(0x20010db800000000, 1), port: 443}), IsV6)
 
 big_endian : (List(U8), Nat, Nat) -> Nat
 big_endian(bytes, at, count) ->
-  bytes.drop(at).keep(count).fold(0, |number, byte| number * 256 + byte.to_nat())
+  bytes.slice(at, count).fold(0, |number, byte| number * 256 + byte.to_nat())
 
 # Bytes received whole, and where they came from.
 Datagram = {from: Address, bytes: List(U8)}

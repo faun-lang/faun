@@ -201,7 +201,7 @@ Board : Sets.(
     cells = List.range(64).map(|n| board.piece_at(Square.at(n)))
     List.range(8)
       .reverse()
-      .map(|rank| written(cells.drop(rank * 8).keep(8), 0, []))
+      .map(|rank| written(cells.slice(rank * 8, 8), 0, []))
       .join("/")
   )
   expect Board.empty.put(E1, Piece(White, King)).put(E8, Piece(Black, King)).to_fen()

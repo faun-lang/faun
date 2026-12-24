@@ -196,7 +196,7 @@ Regex : {
       bytes,
       ([], 0),
       |(pieces, from), {start, end}| (
-        pieces.append(Str.from_utf8(bytes.drop(from).keep(start - from)).ok_or("")), end
+        pieces.append(Str.from_utf8(bytes.slice(from, start - from)).ok_or("")), end
       ),
     )
     pieces.append(Str.from_utf8(bytes.drop(from)).ok_or(""))
@@ -244,7 +244,7 @@ Regex : {
 replaced : (Search, List(U8), List(U8)) -> List(U8)
 replaced(regex, bytes, with) -> (
   (out, from) = folded(regex, bytes, ([], 0), |(out, from), {start, end}|
-    (out.concat(bytes.drop(from).keep(start - from)).concat(with), end)
+    (out.concat(bytes.slice(from, start - from)).concat(with), end)
   )
   out.concat(bytes.drop(from))
 )
@@ -298,7 +298,7 @@ search(forward, skip, starts_anchored, ends_anchored) -> (
 # from a `Str` starts and ends between scalars, so its text is UTF-8.
 found : (List(U8), Match) -> Found
 found(bytes, {start, end}) ->
-  {start, end, text: Str.from_utf8(bytes.drop(start).keep(end - start)).ok_or("")}
+  {start, end, text: Str.from_utf8(bytes.slice(start, end - start)).ok_or("")}
 
 # -- With the pattern written where it is used --------------------------
 #
@@ -931,7 +931,7 @@ atom : (List(U8), Nat) -> Parsed
 atom(bytes, at) -> (
   bytes.get(at) is Ok(byte) else return Error({at, problem: Unbalanced})
   if byte == '(' return group(
-    bytes, if bytes.drop(at).keep(3) == "(?:".to_utf8() then at + 3 else at + 1, at
+    bytes, if bytes.slice(at, 3) == "(?:".to_utf8() then at + 3 else at + 1, at
   )
   if byte == '[' return bracket(bytes, at)
   if byte == '.' return Ok((dot, at + 1))
@@ -939,7 +939,7 @@ atom(bytes, at) -> (
   if byte is ('*' | '+' | '?' | '{') return Error({at, problem: NothingToRepeat})
   if byte == '^' | byte == '$' return Error({at, problem: Unsupported})
   length = width_of(byte)
-  scalar = bytes.drop(at).keep(length)
+  scalar = bytes.slice(at, length)
   Ok((literal(scalar), at + length))
 )
 
@@ -989,7 +989,7 @@ escaped_spec(bytes, at) -> (
     'v' then held(single(0x0b), at)
     '0' then held(single(0), at)
     'x' then (
-      digits = bytes.drop(at + 1).keep(2)
+      digits = bytes.slice(at + 1, 2)
       value = digits.try_fold(0, |value, digit| hex(digit).map(|d| value * 16 + d))
       if digits.size() != 2 return Error({at, problem: BadEscape})
       value is Ok(code) else return Error({at, problem: BadEscape})
@@ -1109,7 +1109,7 @@ member(bytes, at) -> (
   length = width_of(byte)
   if length == 1 return Ok(({ascii: single(byte), others: False, listed: []}, at + 1))
   Ok((
-    {ascii: nothing, others: False, listed: [bytes.drop(at).keep(length)]}, at + length
+    {ascii: nothing, others: False, listed: [bytes.slice(at, length)]}, at + length
   ))
 )
 

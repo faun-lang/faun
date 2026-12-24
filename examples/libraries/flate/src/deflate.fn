@@ -493,7 +493,7 @@ stored(written, input, start, end, last) -> (
   (a, b) = U16.wrap(size).to_le_bytes()
   (c, d) = (!U16.wrap(size)).to_le_bytes()
   block_written = {
-    out: out.concat([a, b, c, d]).concat(input.drop(start).keep(size)),
+    out: out.concat([a, b, c, d]).concat(input.slice(start, size)),
     bits: 0,
     count: 0,
   }

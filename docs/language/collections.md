@@ -78,7 +78,8 @@ expect byte.set_error(BadInput) == Error(BadInput)
 
 ### Keeping and dropping elements
 
-`keep` and `drop` work from the start of the list. Add `_if` to test every
+`keep` and `drop` work from the start of the list, and `slice(start, count)`
+from an index. Add `_if` to test every
 element, or `_while` to stop at the first failed test. The last `1` here
 shows the difference.
 
@@ -86,6 +87,7 @@ shows the difference.
 xs = [1, 2, 5, 1]
 expect xs.keep(2) == [1, 2]
 expect xs.drop(2) == [5, 1]
+expect xs.slice(1, 2) == [2, 5]
 expect xs.keep_if(|n| n < 3) == [1, 2, 1]
 expect xs.drop_if(|n| n < 3) == [5]
 expect xs.keep_while(|n| n < 3) == [1, 2]

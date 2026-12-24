@@ -403,7 +403,7 @@ float(number) -> F64.round_of_nat(number).to_bits()
 
 # The float at a place in the bytes a rectangle is measured into.
 float_at : (List(U8), Nat) -> F64
-float_at(bytes, at) -> F64.of_bits(U64.wrap(little_endian(bytes.drop(at * 8).keep(8))))
+float_at(bytes, at) -> F64.of_bits(U64.wrap(little_endian(bytes.slice(at * 8, 8))))
 
 little_endian : List(U8) -> Nat
 little_endian(bytes) -> bytes.fold_right(0, |byte, total| total * 256 + byte.to_nat())

@@ -103,7 +103,7 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
   pixel(Image(image), x, y) -> (
     if x >= image.width | y >= image.height return Error(OutOfBounds)
     per = channels(image.color)
-    Ok(image.pixels.drop((y * image.width + x) * per).keep(per))
+    Ok(image.pixels.slice((y * image.width + x) * per, per))
   )
   expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map(.pixel(1, 0))
     == Ok(Ok([4, 5, 6]))
@@ -307,8 +307,8 @@ read_chunk(file, at) -> (
   start = at + 8
   next = start + length + 4
   if next > file.size() return Error(Truncated)
-  kind = Str.from_ascii(file.drop(at + 4).keep(4)).ok_or("")
-  checked = Crc32.empty.update(file.drop(at + 4).keep(length + 4)).value()
+  kind = Str.from_ascii(file.slice(at + 4, 4)).ok_or("")
+  checked = Crc32.empty.update(file.slice(at + 4, length + 4)).value()
   if checked != read_word(file, start + length)? return Error(ChecksumMismatch)
   Ok({kind, start, length, next})
 )
@@ -320,7 +320,7 @@ Parts = {palette: List(U8), transparency: List(U8), data: List(U8), seen_data: B
 chunks : (List(U8), Nat, Parts) -> Result(Parts, PngError)
 chunks(file, at, parts) -> (
   chunk = read_chunk(file, at)?
-  body = file.drop(chunk.start).keep(chunk.length)
+  body = file.slice(chunk.start, chunk.length)
   next = chunk.next
   chunk.kind is (
     "IEND" then Ok(parts)
@@ -433,7 +433,7 @@ unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
     filter = byte(data, start)
     if filter > 4 then Error(BadFilter)
     else Ok(unfilter_row(
-      data.drop(start + 1).keep(stride), so_far, stride, back, y == 0, filter
+      data.slice(start + 1, stride), so_far, stride, back, y == 0, filter
     ))
   ))?
   unfilter_passes(data, rest, bits, at + pass.rows * (stride + 1), done)
@@ -503,17 +503,14 @@ paeth_row([x, *rest], raw, above, back, column) -> (
 paeth : (U8, U8, U8) -> U8
 paeth(a, b, c) -> (
   (x, y, z) = (a.to_nat(), b.to_nat(), c.to_nat())
-  pa = distance(y, z)
-  pb = distance(x, z)
-  pc = distance(x + y, z * 2)
+  pa = y.distance(z)
+  pb = x.distance(z)
+  pc = (x + y).distance(z * 2)
   if pa <= pb & pa <= pc then a
   if pb <= pc then b
   else c
 )
 expect paeth(10, 20, 15) == 15 & paeth(10, 20, 5) == 20 & paeth(10, 20, 30) == 10
-
-distance : (Nat, Nat) -> Nat
-distance(x, y) -> if x > y then x - y else y - x
 
 # A straight image's pixels, row by row. Its rows hold no filter bytes
 # by now, so an image of 8-bit samples that tRNS adds nothing to is its

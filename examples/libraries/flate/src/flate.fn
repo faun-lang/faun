@@ -208,7 +208,7 @@ stored(input, total, bit, out) -> (
   if length + complement != 65535 return Error(BadStoredLength)
   start = at + 4
   if (start + length) * 8 > total return Error(Truncated)
-  Ok((out.concat(input.drop(start).keep(length)), (start + length) * 8))
+  Ok((out.concat(input.slice(start, length)), (start + length) * 8))
 )
 
 # A Huffman code read through a table indexed by its next bits, least
@@ -427,7 +427,7 @@ extra(input, total, (base, count), bit) -> (
 # that overlaps what it writes repeats it, a byte at a time.
 copy : (List(U8), Nat, Nat) -> List(U8)
 copy(out, from, length)
-  if from + length <= out.size() then out.concat(out.drop(from).keep(length))
+  if from + length <= out.size() then out.concat(out.slice(from, length))
   else repeat(out, from, length)
 
 # `left` bytes from `from` on appended, one at a time.

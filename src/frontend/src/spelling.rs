@@ -96,6 +96,8 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "foldr" => &["fold_right"],
         "take" => &["keep"],
         "skip" => &["drop"],
+        "sublist" | "subarray" => &["slice"],
+        "abs_diff" => &["distance"],
         "take_while" => &["keep_while"],
         "skip_while" => &["drop_while"],
         "bind" | "and_then" | "then" => &["try_map", "flat_map"],
