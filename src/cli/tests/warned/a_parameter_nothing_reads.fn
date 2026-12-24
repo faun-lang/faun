@@ -1,0 +1,63 @@
+import faun.host {Host}
+
+Point : {x: Nat, y: Nat}.(
+  shifted : (Point, Nat) -> Point
+  shifted(point, by) -> point
+)
+
+keep : (Str, List(a), Nat) -> List(a)
+keep(name, _, 0) -> []
+keep(name, xs, n) -> xs.keep(n)
+
+width : {x: Nat, y: Nat} -> Nat
+width({x, y}) -> x
+
+first : ((Nat, Nat)) -> Nat
+first((a, b)) -> a
+
+known : Result(Nat, Nat) -> Bool
+known(Ok(n) | Error(n)) -> True
+
+middle : List(Nat) -> List(Nat)
+middle(all is [_, *rest]) -> rest
+middle(_) -> []
+
+greeting : Str -> Str
+greeting(name) -> "Hello {name}!"
+
+size : (Nat, Nat) -> Str
+size(n, limit)
+  if n > 9 then "large"
+  else "small"
+
+quit! : (Host, Nat) => []
+quit!(host, code) -> host.exit!(0)
+
+# Each of these is read, or says that it is not.
+between : (Nat, Nat, Nat) -> Str
+between(n, low, high)
+  if n < low then "below"
+  if n > high then "above"
+  else "between"
+
+same : (Nat, Nat) -> Bool
+same(n, ==n) -> True
+same(_, _) -> False
+
+shown : Str -> Str
+shown(name) -> "Hello ${name}!"
+
+kept : (Nat, Nat) -> Nat
+kept(_unit, n) -> n
+
+keys : List((Nat, Nat)) -> List(Nat)
+keys(pairs) -> pairs.map(|(key, value)| key)
+
+is_small : Result(Nat, Str) -> Bool
+is_small(result) -> result is (Ok(n) then True Error(_) then False)
+
+expect Point({x: 1, y: 2}).shifted(3).x == 1
+expect keep("", [1, 2], 1) == [1] & width({x: 1, y: 2}) == 1 & first((1, 2)) == 1
+expect known(Ok(1)) & middle([1, 2]) == [2] & greeting("Ada") != shown("Ada")
+expect size(1, 2) == between(1, 2, 3) | same(1, 1) | kept(1, 2) == 2
+expect keys([(1, 2)]) == [1] & is_small(Ok(1))

@@ -1,0 +1,78 @@
+import faun.host {Host}
+
+width : Nat -> Nat
+width(n) if n > 9 then 2 else 2
+
+shown : (Bool, Nat) -> Str
+shown(wide, n) -> (
+  text = if wide then "${n} " else "${n} "
+  if wide return text.concat("!")
+  if text == "" return "none"
+  "none"
+)
+
+kind : Result(Nat, Str) -> Str
+kind(result) -> result is (
+  Ok(n)
+    if n > 3 then "many"
+    if n > 3 then "few"
+    else "one"
+  Error(text) if text == "" then "error" else "error"
+)
+
+grade : Nat -> Str
+grade(n)
+  if n > 90 | n < 3 then "a"
+  if n > 80 then "b"
+  if n < 3 & n != 2 then "c"
+  if n > 80 then "d"
+  else "e"
+
+size : (Nat, Nat) -> Nat
+size(a, b) -> (
+  if a == b return 0
+  c = b + 1
+  if c == 3 then 1 else (if a == b then 2 else 3)
+)
+
+doubled : (Bool, List(Nat)) -> List(Nat)
+doubled(is_first, xs) ->
+  if is_first then xs.map(|x| x * 2) else xs.map(|y| y * 2)
+
+# Each of these differs, or has an effect.
+picked : (Bool, Nat, Nat) -> Nat
+picked(is_first, a, _) if is_first then a
+picked(is_first, a, b) if is_first then b else a
+
+nested : (Bool, Nat) -> Nat
+nested(wide, n) -> (
+  half = (
+    if wide return n
+    n
+  )
+  half + 1
+)
+
+found : (List(Nat), List(Nat)) -> Nat
+found(xs, ys)
+  if xs.first() is Ok(x) & x > 3 then x
+  if ys.first() is Ok(y) & y > 3 then y
+  else 0
+
+wrapped : (Bool, Nat) -> Str
+wrapped(is_byte, n) ->
+  if is_byte then U8.wrap(n).inspect() else U16.wrap(n).inspect()
+
+again : (Nat, Nat) -> Nat
+again(a, b) -> (
+  if a > b return 1
+  a = b + a
+  if a > b then 2 else 3
+)
+
+save! : Host => Nat
+save!(host) -> (
+  if host.stdout.write!([1]) is Ok(_) return 0
+  if host.stdout.write!([1]) is Ok(_) return 1
+  if host.stdout.write!([2]) is Ok(_) then 2 else 2
+)

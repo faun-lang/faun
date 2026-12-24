@@ -1,0 +1,81 @@
+warning: this binding of `by` is unused
+ --> a_parameter_nothing_reads.fn:5:18
+  |
+5 |   shifted(point, by) -> point
+  |                  ^^
+  |
+  = help: name it `_by`
+
+warning: this binding of `name` is unused
+ --> a_parameter_nothing_reads.fn:9:6
+  |
+9 | keep(name, _, 0) -> []
+  |      ^^^^
+  |
+  = help: name it `_name`
+
+warning: this binding of `name` is unused
+  --> a_parameter_nothing_reads.fn:10:6
+   |
+10 | keep(name, xs, n) -> xs.keep(n)
+   |      ^^^^
+   |
+   = help: name it `_name`
+
+warning: this binding of `y` is unused
+  --> a_parameter_nothing_reads.fn:13:11
+   |
+13 | width({x, y}) -> x
+   |           ^
+   |
+   = help: write `y: _`, or leave the field out with `*`
+
+warning: this binding of `b` is unused
+  --> a_parameter_nothing_reads.fn:16:11
+   |
+16 | first((a, b)) -> a
+   |           ^
+   |
+   = help: name it `_b`
+
+warning: this binding of `n` is unused
+  --> a_parameter_nothing_reads.fn:19:10
+   |
+19 | known(Ok(n) | Error(n)) -> True
+   |          ^
+   |
+   = help: name it `_n` in each alternative
+
+warning: this binding of `all` is unused
+  --> a_parameter_nothing_reads.fn:22:8
+   |
+22 | middle(all is [_, *rest]) -> rest
+   |        ^^^
+   |
+   = help: name it `_all`
+
+warning: this binding of `name` is unused
+  --> a_parameter_nothing_reads.fn:26:10
+   |
+26 | greeting(name) -> "Hello {name}!"
+   |          ^^^^
+   |
+   = note: `{name}` in a string is only text
+   = help: insert the value into the string: `${name}`
+
+warning: this binding of `limit` is unused
+  --> a_parameter_nothing_reads.fn:29:9
+   |
+29 | size(n, limit)
+   |         ^^^^^
+   |
+   = help: name it `_limit`
+
+warning: this binding of `code` is unused
+  --> a_parameter_nothing_reads.fn:34:13
+   |
+34 | quit!(host, code) -> host.exit!(0)
+   |             ^^^^
+   |
+   = help: name it `_code`
+

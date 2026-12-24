@@ -198,14 +198,14 @@ template_if_open(TemplateFound(condition, after_open)) ->
   template_if_expr(template_trim(condition.to_utf8()), after_open)
 
 template_if_expr : (List(U8), List(U8)) -> Result(List(TemplateNode), TemplateError)
-template_if_expr([], after_open) -> Error(EmptyBlockExpression)
+template_if_expr([], _) -> Error(EmptyBlockExpression)
 template_if_expr([first, *condition_rest], after_open) -> template_if_end(
   template_read_until(after_open, "{% endif %}".to_utf8(), []),
   condition_rest.prepend(first),
 )
 
 template_if_end : (TemplateRead, List(U8)) -> Result(List(TemplateNode), TemplateError)
-template_if_end(TemplateNotFound, condition) -> Error(UnclosedConditional)
+template_if_end(TemplateNotFound, _) -> Error(UnclosedConditional)
 template_if_end(TemplateFound(body, after), condition) -> (
   TemplateIfBody(true_bytes, false_bytes) = template_if_body(body.to_utf8())
   true_nodes = template_parse_inline(true_bytes)?
@@ -224,7 +224,7 @@ template_for_open(TemplateFound(header, after_open)) ->
 
 template_for_header :
   (TemplateListHeader, List(U8)) -> Result(List(TemplateNode), TemplateError)
-template_for_header(TemplateListHeaderInvalid, after_open) -> Error(MalformedListHeader)
+template_for_header(TemplateListHeaderInvalid, _) -> Error(MalformedListHeader)
 template_for_header(TemplateListHeaderFound(item, expression), after_open) ->
   template_for_end(
     template_read_until(after_open, "{% endfor %}".to_utf8(), []), item, expression
@@ -232,7 +232,7 @@ template_for_header(TemplateListHeaderFound(item, expression), after_open) ->
 
 template_for_end :
   (TemplateRead, List(U8), List(U8)) -> Result(List(TemplateNode), TemplateError)
-template_for_end(TemplateNotFound, item, expression) -> Error(UnclosedList)
+template_for_end(TemplateNotFound, _, _) -> Error(UnclosedList)
 template_for_end(TemplateFound(body, after), item, expression) -> (
   body_nodes = template_parse_inline(body.to_utf8())?
   template_parse(after).map(.prepend(TemplateList(item, expression, body_nodes)))
@@ -273,7 +273,7 @@ template_if_body(bytes) ->
 
 template_if_body_split : (TemplateRead, List(U8)) -> TemplateIfBody
 template_if_body_split(TemplateNotFound, bytes) -> TemplateIfBody(bytes, [])
-template_if_body_split(TemplateFound(true_bytes, false_bytes), bytes) ->
+template_if_body_split(TemplateFound(true_bytes, false_bytes), _) ->
   TemplateIfBody(true_bytes.to_utf8(), false_bytes)
 
 # `item in expression`, both sides non-empty after trimming.
