@@ -257,6 +257,12 @@ no longer computes those.
   is on a loaded number. edit-distance ran 2.7% fewer instructions, but cd
   5.9% more and dijkstra 4.9% more, since both arms then run. It needs a
   measure of how often such branches are mispredicted.
+  A distance between two loaded numbers is chosen all the same: it does not
+  say which was the greater, so nothing follows from it.
+- **Subtracting down to zero without a branch on x86-64,** by a conditional
+  move from a zero in memory. The misses only moved to the next test of the
+  same sign: bilateral-grid went from 10.1 to 9.0 million, and varint,
+  records and scene stayed as they were.
 - **Carrying the quotient of a carried quotient,** for `i / a % b` where `i`
   counts. The carries cost more instructions than the division they save,
   1.7% on bilateral-grid. It needs timing, as a division is many cycles.
