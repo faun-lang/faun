@@ -23,17 +23,20 @@ import faun {close_after!}
 import faun.host {Host, TcpStream, Shared}
 import room {Room}
 import page {serve_page!}
+import goodbye {close_after_writing!}
 
 export {serve_web!}
 
 serve_web! : (Host, Shared(Room), TcpStream) => {}
 serve_web!(host, room, client) -> (
-  _ = converse!(host, room, client, ServerConnection.with_limits(default_limits))
-  _ = client.close!()
-  {}
+  connection = ServerConnection.with_limits(default_limits)
+  last = converse!(host, room, client, connection).ok_or([])
+  close_after_writing!(host, client, last)
 )
 
-converse! : (Host, Shared(Room), TcpStream, ServerConnection) => Result({}, _)
+# Returns what is still to be written once the conversation is over.
+converse! :
+  (Host, Shared(Room), TcpStream, ServerConnection) => Result(List(List(U8)), _)
 converse!(host, room, client, connection) -> (
   (connection, request) = host.monotonic_clock.within!(Duration.of_seconds(30), |_|
     read_request!(client, connection, [], request_to(Get, "/"))
@@ -53,7 +56,7 @@ converse!(host, room, client, connection) -> (
   host.monotonic_clock.finish_within!(Duration.of_seconds(5), |_|
     client.write_pieces!(pieces)
   )?
-  if connection.is_over() then Ok({}) else converse!(host, room, client, connection)
+  if connection.is_over() then Ok([]) else converse!(host, room, client, connection)
 )
 
 # Reads a whole request, or why it is not one.
@@ -84,14 +87,14 @@ gathered(request, events) ->
   ))
 
 converse_live! :
-  (Host, Shared(Room), TcpStream, ServerConnection, List(Header)) => Result({}, _)
+  (Host, Shared(Room), TcpStream, ServerConnection, List(Header)) =>
+    Result(List(List(U8)), _)
 converse_live!(host, room, client, connection, accepted) -> (
   {pieces, unread} = connection.switch_protocols(accepted)?
   host.monotonic_clock.within!(Duration.of_seconds(5), |_|
     client.write_pieces!(pieces)
   )?
-  serve_page!(host, room, client, unread)
-  Ok({})
+  Ok(serve_page!(host, room, client, unread))
 )
 
 respond! : (Host, Shared(Room), Request) => Response

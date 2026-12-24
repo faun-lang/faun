@@ -3,6 +3,7 @@
 import faun.host {Host, TcpStream, Shared, first!}
 import room {Room, Event}
 import names {name_of}
+import goodbye {close_after_writing!}
 
 export {serve_terminal!, relay_typed!, print_events!, name!, text_of}
 
@@ -17,11 +18,7 @@ serve_terminal!(host, room, client) -> (
     |_| tell!(host, room, client, seen),
   )
   room.change!(|room| (room.add(Left(name)), {}))
-  _ = host.monotonic_clock.finish_within!(Duration.of_seconds(1), |_|
-    client.write!("Goodbye!\n".to_utf8())
-  )
-  _ = client.close!()
-  {}
+  close_after_writing!(host, client, ["Goodbye!\n".to_utf8()])
 )
 
 name! : Host => Str

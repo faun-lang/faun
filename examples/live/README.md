@@ -24,6 +24,7 @@ Ctrl-C while it draws.
 | Random names                          | `names.fn`   | `entropy`, and a pure function of its bytes     |
 | A log that is synced to the disk      | `journal.fn` | a thread, and a channel to it                   |
 | A request to itself, every 2 seconds  | `pulse.fn`   | `sleep!`, and an HTTP client over a connection  |
+| Closing without losing the last words | `goodbye.fn` | `finish_within!`                                |
 | What everyone shares                  | `room.fn`    | an ordinary value in `with_shared!`             |
 | A channel between tasks               | `queue.fn`   | a shared list, in 20 lines                      |
 

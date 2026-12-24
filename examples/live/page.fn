@@ -18,8 +18,9 @@ export {serve_page!}
 # What the page looks at, with a number that grows with each look.
 Look = {number: Nat, view: View}
 
-# Serves the page until it leaves, falls behind or the server stops, and says goodbye.
-serve_page! : (Host, Shared(Room), TcpStream, List(U8)) => {}
+# Serves the page until it leaves, falls behind or the server stops. Returns what to say
+# goodbye with.
+serve_page! : (Host, Shared(Room), TcpStream, List(U8)) => List(List(U8))
 serve_page!(host, room, client, unread) -> (
   name = name!(host)
   seen = room.change!(|room| (room.add(Joined(name)), room.start()))
@@ -39,10 +40,7 @@ serve_page!(host, room, client, unread) -> (
   )
   room.change!(|room| (room.add(Left(name)), {}))
   (_, goodbye) = opened.close(CloseCode.going_away, "", Unmasked)
-  _ = host.monotonic_clock.finish_within!(Duration.of_seconds(1), |_|
-    client.write_pieces!(goodbye)
-  )
-  {}
+  goodbye
 )
 
 Out = Queue(List(List(U8)))
