@@ -9,9 +9,7 @@
 [![Check](https://github.com/faun-lang/faun/actions/workflows/check.yml/badge.svg)](https://github.com/faun-lang/faun/actions/workflows/check.yml)
 [![License: 0BSD](https://img.shields.io/badge/license-0BSD-555)](LICENSE)
 
-Faun is a small, functional, statically typed language that compiles to native code. Values are immutable, and a function that does input or output has a name ending in `!`. This repository has the compiler and the standard library.
-
-Faun explores whether a sufficiently simple language can make a sufficiently smart compiler practical. It aims to outperform C++ and Rust in speed and memory usage, with less code to write and fewer concepts to learn.
+Faun is a small functional language that runs about as fast as C and Rust. It has no lifetimes, pointers, `async` or tracing garbage collector. Libraries can't use your files or the network unless you pass them access. Programs compile to a single small binary.
 
 ```ruby
 Tree : [Leaf, Node(Tree, Tree)].(
@@ -41,51 +39,87 @@ main!(host) -> (  # host exposes effects of target
 )
 ```
 
-At depth 24, a tree of 33,554,431 nodes:
+With a depth of 100, this prints `2535301200456458802993406410751 nodes` in about a millisecond. The compiler merges building the tree with counting it, and counts the two equal halves once.
 
-| Language | Time    | Memory |
-| -------- | ------- | ------ |
-| C        | 296 ms  | 539 MB |
-| C++      | 356 ms  | 541 MB |
-| Rust     | 446 ms  | 539 MB |
-| Faun     | 0.06 ms | 57 kB  |
+See more [examples](https://faun-lang.org/examples/).
 
-Faun never builds the tree. The compiler fuses building with counting, and counts the two equal subtrees once, so the program takes 24 steps. In the [json](https://faun-lang.github.io/benchmarks/programs/json/) benchmark, which parses a document and totals what it holds, Faun takes 299 ms, C++ 566 ms, Rust 708 ms and C 711 ms.
+## Performance
 
-There are more [examples](https://faun-lang.org/examples/), and [benchmarks](https://faun-lang.github.io/benchmarks/) against other languages.
+Geometric means over 80 [benchmarks](https://faun-lang.github.io/benchmarks/), relative to C. Lower is better.
 
-## Why Faun
+|               | C   | Faun | C++  | Rust | Zig  | Go   |
+| ------------- | --- | ---- | ---- | ---- | ---- | ---- |
+| Run time      | 1   | 1.03 | 1.07 | 1.00 | 0.99 | 1.46 |
+| Lines of code | 1   | 0.63 | 0.82 | 0.92 | 1.00 | 1.04 |
+| Compile time  | 1   | 0.58 | 24   | 2.3  | 27   | 0.78 |
+| Binary size   | 1   | 1.3  | 8    | 25   | 16   | 98   |
 
-A lot of C++ and Rust is about where values live: who owns them, what is borrowed, which parameter to write the result into. In Faun you return a value or pass a parameter, and the compiler works out the rest. Values are immutable, and updated in place when nothing else is using them.
+The benchmarks are small, single-threaded programs that use only the standard library, measured on a Ryzen 9 9950X. Results vary by program: [json](https://faun-lang.github.io/benchmarks/programs/json/) takes 299 ms in Faun and 711 ms in C, while a few others are 2 to 5 times slower than C or use much more memory. Every benchmark compiles in under 200 ms.
 
-High-level code stays fast. `costs.map(|c| c * 2).keep_if(|c| c > 10).sum()` compiles to one loop and builds no lists.
+## How it's this fast
 
-A library can only use the effects you pass to it. Give it `stdout` and it can print, but it can't read your files or open a connection.
+A lot of C++ and Rust is about where values live: who owns them, what is borrowed, which parameter to write the result into. In Faun you return a value or pass a parameter, and the compiler decides the rest. It can do that because of a few rules in the language:
 
-Faun is a good fit for command-line tools and the scripts you'd write in Python, when you want a single fast binary. Simple web servers and numerical code work too.
+| In Faun                                                | So the compiler can                                                                                                 |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| Values are immutable, and there are no pointers        | copy, share or rebuild a value freely, and update it in place when its reference count is one                       |
+| Data can't contain cycles                              | free everything by reference counting, then remove most of the counting                                             |
+| A function without a `!` has no side effects           | merge calls, move them or skip them. `costs.map(\|c\| c * 2).keep_if(\|c\| c > 10).sum()` compiles to a single loop |
+| Functions can be passed but not stored                 | compile a copy for each callback, so every call has a known target and can be inlined                               |
+| Integers have no fixed size, and layout isn't promised | find the range of each number across the whole program, and use a plain machine word wherever it fits               |
 
-## Why not Faun
+The compiler is about 220,000 lines of Rust and generates machine code itself, without LLVM.
 
-It's young. Design began in April 2026, and the language still changes.
+## Libraries only get the access you give them
 
-There is no multithreading, C interop or GPU support yet, and the networking libraries are basic.
+In most languages, any package you install can read your files and send them over the network. In Faun, all input and output goes through the `host` value that is passed to `main!`. A library can't use it unless you pass it on. This `left_pad` tries to read your `.env`:
 
-It's harder than in C to tell how memory is laid out, or whether something was optimized. When the compiler misses an optimization, you'll need a profiler to find out. If you want intrinsics or exact control over data layout, use C, Rust or Zig.
+```ruby ignore
+left_pad : (Str, Nat) -> Str
+left_pad(text, width) -> (
+  secrets = host.files.open!(".env")
+  text.pad_start(width)
+)
+```
+
+```text
+error: unknown name `host`
+  |
+3 |   secrets = host.files.open!(".env")
+  |             ^^^^
+  = note: only `main!` receives the host, so any other function needs it as a parameter
+```
+
+You can also pass on just a part of the host. A library that is passed `stdout` can print, but it can't read files or open a connection.
 
 ## Features
 
-- Full type inference, generics and structural polymorphism
+- Full type inference, with optional signatures
 - Records, tuples and tags (ADTs) with exhaustive pattern matching
-- Error types that are inferred and combined for you
-- Pure functions by default, with effects in a function's type
-- Integers of any size, stored in a machine word when they fit
-- Numbers, lists and strings written in Faun, in the [standard library](https://faun-lang.org/library/)
-- Compile times under 200 ms for every benchmark
-- Small binaries. On Linux they are static, and hello world is under 250 bytes.
-- Its own code generator, without LLVM
-- Builds for x86-64 Linux and Windows, Arm macOS and WebAssembly from any machine, and as experiments for the 6502, the NES and an Arduino
+- Errors are values, passed up with `?`. The compiler infers which ones a function can return.
+- Forgetting to close a file is a compile error
+- Only 10 keywords
+- `Nat` and `Int` never overflow. They can be any size, and are stored in a machine word when they fit.
+- Tests are `expect` lines next to the code, and `faun docs` shows them as examples
+- Numbers, lists and strings are implemented in Faun, in the [standard library](https://faun-lang.org/library/)
+- Static binaries on Linux. Hello world is 236 bytes, and a web server is under 200 kB.
+- Cross-compiles to x86-64 Linux and Windows, Arm macOS and WebAssembly with `--target`. The 6502, NES and Arduino targets are experimental.
 
-Faun has no loops, null, exceptions, macros, traits, inheritance, global state or tracing garbage collector. [What Faun leaves out](docs/README.md#what-faun-leaves-out) says what to write instead.
+## Anti-features
+
+- No pointers, references or lifetime annotations
+- No manual memory management or tracing garbage collector
+- No observable mutation or object identity
+- No global state
+- No null, exceptions or panics
+- No implicit conversions
+- No loops. Use recursion, or methods such as `map` and `fold`.
+- No closures, dynamic dispatch or vtables
+- No inheritance, traits, typeclasses or subtyping
+- No macros or runtime reflection
+- No implicit access to files, the network or the clock
+- No undefined behavior
+- No LLVM, and no libc on Linux
 
 ## Install
 
@@ -105,9 +139,26 @@ faun build examples/hello.fn    # build a binary
 faun test examples/squares.fn   # run the expectations
 ```
 
-Programs need AVX2 by default. For an older x86-64 processor, build with `--level x86-64-v1`.
+Next, read the [tutorial](https://faun-lang.org/tutorial/).
 
-Next, read the [tutorial](https://faun-lang.org/tutorial/). The [specification](https://faun-lang.org/spec/) states the rules, and [the notes](docs/README.md) give the reasons for them.
+## What works today
+
+Faun works well for command-line tools and for scripts you'd otherwise write in Python. You can also write simple web servers and numerical code.
+
+Design began in April 2026, and the language still changes. There is no multithreading, C interop or GPU support yet. Programs can't read environment variables or start other programs, and the networking libraries are basic.
+
+## Why not Faun
+
+Faun gives you less control than C, Rust or Zig, on purpose. It has strong opinions about allocation, effects and concurrency, and there is no `unsafe`.
+
+- You can't control memory layout or use intrinsics.
+- You can't store a function in a data structure.
+- Data can't contain cycles. Graphs have to use indices.
+- Programs can only open files under the directory they run in.
+
+Some programs that are easy to write in those languages need a different design in Faun.
+
+Faun aims to be competitive with them, but it doesn't try to be the fastest.
 
 ## Working on Faun
 
@@ -118,9 +169,3 @@ With [just](https://just.systems) installed, `just check` runs the lints. `just 
 - `sim65`, from [cc65](https://cc65.github.io)
 - `gzip`
 - `python3` with the package `unicorn`
-
-## Roadmap
-
-- Environment variables, name lookup and starting other programs
-- A debugger
-- A better graphics API
