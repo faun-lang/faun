@@ -449,3 +449,93 @@ fn poller_watches_reused_ids() {
         assert_eq!(echoed, word.as_bytes());
     }
 }
+
+/// Opens a WebSocket, checking the accept key that RFC 6455 gives for its own.
+fn open_websocket(port: u16) -> TcpStream {
+    let mut client = connect(port);
+    client
+        .write_all(
+            b"GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .unwrap();
+    let mut response = Vec::new();
+    while !response.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        client.read_exact(&mut byte).unwrap();
+        response.push(byte[0]);
+    }
+    let response = String::from_utf8(response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 101 "), "{response}");
+    assert!(
+        response.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        "{response}"
+    );
+    client
+}
+
+/// A final frame of at most 125 bytes, masked with zeros.
+fn masked_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let size = u8::try_from(payload.len()).unwrap();
+    [&[0x80 | opcode, 0x80 | size, 0, 0, 0, 0], payload].concat()
+}
+
+fn assert_receives(client: &mut TcpStream, opcode: u8, payload: &[u8]) {
+    let mut frame = vec![0; 2 + payload.len()];
+    client.read_exact(&mut frame).unwrap();
+    let size = u8::try_from(payload.len()).unwrap();
+    assert_eq!(frame, [&[0x80 | opcode, size], payload].concat());
+}
+
+const TEXT: u8 = 1;
+const CLOSE: u8 = 8;
+
+/// A frame sent byte by byte is echoed, then a bad one fails the connection
+/// with its code, 1002.
+#[test]
+fn websocket_echo_reads_any_split_and_closes_on_a_bad_frame() {
+    let built = support::BuiltExamples::new("websocket", &["echo"]);
+    let port = find_free_port();
+    let _server = Server::start(
+        &built.0.join("echo"),
+        &[port.to_string()],
+        &std::env::temp_dir(),
+        port,
+    );
+    let mut client = open_websocket(port);
+    client.set_nodelay(true).unwrap();
+    for byte in masked_frame(TEXT, b"hello") {
+        client.write_all(&[byte]).unwrap();
+    }
+    assert_receives(&mut client, TEXT, b"hello");
+    client.write_all(&[0x81, 0x01, b'x']).unwrap();
+    assert_receives(&mut client, CLOSE, &1002_u16.to_be_bytes());
+    let mut rest = Vec::new();
+    client.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, []);
+}
+
+/// What one client sends goes to the others, and each is told as the server
+/// stops.
+#[test]
+fn websocket_chat_sends_to_the_other_clients() {
+    let built = support::BuiltExamples::new("websocket", &["chat"]);
+    let port = find_free_port();
+    let mut server = Server::start(
+        &built.0.join("chat"),
+        &[port.to_string()],
+        &std::env::temp_dir(),
+        port,
+    );
+    let mut first = open_websocket(port);
+    let mut second = open_websocket(port);
+    assert_receives(&mut first, TEXT, b"guest 2 is here");
+    second.write_all(&masked_frame(TEXT, b"hi")).unwrap();
+    assert_receives(&mut first, TEXT, b"guest 2: hi");
+    server.interrupt();
+    for client in [&mut first, &mut second] {
+        assert_receives(client, CLOSE, &1001_u16.to_be_bytes());
+        client.write_all(&masked_frame(CLOSE, b"")).unwrap();
+    }
+    assert_eq!(server.0.wait().unwrap().code(), Some(0));
+}

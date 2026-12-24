@@ -13,14 +13,14 @@ in its source are its examples and tests.
   elements, and sorts), [strings](strings/README.md) (searching)
 - **Formats:** [crc](crc/README.md), [datetime](datetime/README.md),
   [flate](flate/README.md) (DEFLATE), [gzip](gzip/README.md),
-  [png](png/README.md), [roman](roman/README.md)
+  [png](png/README.md), [roman](roman/README.md), [sha1](sha1/README.md)
 - **Text:** [html](html/README.md), [parser](parser/README.md),
   [regex](regex/README.md), [template](template/README.md)
 - **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
   lines), [dns](dns/README.md) (looking up names), [http](http/README.md) (a
   server and a client), [poller](poller/README.md) (waiting for several things
-  at once),
-  [proptest](proptest/README.md)
+  at once), [proptest](proptest/README.md),
+  [websocket](websocket/README.md)
 - **Games:** [chess](chess/README.md)
 - **Windows and sound:** [pixels](pixels/README.md) (a pure program in any
   window), [pulse](pulse/README.md) (sound on Linux),

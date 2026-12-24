@@ -1,0 +1,18 @@
+# Print standard input's SHA-1, as `sha1sum` does.
+#
+#     printf abc | faun run basic.fn
+
+package {
+  uses: {
+    sha1: "../src/sha1",
+  },
+}
+
+import sha1 {sha1}
+
+main!(host) -> host.run_stdin!(digest)
+
+digest : {stdin: List(U8), *} -> Str
+digest({stdin, *}) -> Str.hex(sha1(stdin))
+
+expect digest({stdin: "abc".to_utf8()}) == "a9993e364706816aba3e25717850c26c9cd0d89d"
