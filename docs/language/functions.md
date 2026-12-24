@@ -162,7 +162,9 @@ remember differently have no order and need parentheses:
 
 - `^` beside `&` or `|`;
 - a shift beside arithmetic, `&`, `|`, `^` or a shift: `(hi << 8) | lo`;
-- a comparison of a comparison, `a == b == c`.
+- a comparison of a comparison, `a == b == c`;
+- an `is`, its arms included, before a tighter operator or another `is`:
+  `(size is (Small then 1 Large then 2)) + 1`.
 
 `x == 3 & y == 5` needs none, and a mask does: `(b & mask) == mask`. Without
 them it is a type error that says so. Rust's order would free masks and

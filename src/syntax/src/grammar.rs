@@ -1704,21 +1704,21 @@ impl Parser<'_> {
         self.tokens[at.min(self.tokens.len() - 1)]
     }
 
-    /// The pattern after `is` is one operand.
+    /// The pattern after `is` is one operand, and so are its arms.
     ///
-    /// Another `is` or a tighter operator after it is rejected rather than
-    /// read as a test of a `Bool`.
+    /// Another `is` or a tighter operator after either is rejected rather
+    /// than read as one of the result.
     fn is(&mut self, value: ExprId) -> Parsed<ExprId> {
         self.bump();
         let written = self.operand()?;
-        let next = self.current;
         let start = self.tree[value].span;
         if let ExprKind::Arms(arms) = self.tree[written].kind {
             let span = start.through(self.tree[written].span);
+            self.ends_test(span, ["x is (…)", "y"])?;
             return Ok(self.add(span, ExprKind::Match(value, arms)));
         }
+        let next = self.current;
         let pattern = lines::pattern(&mut self.tree, written, self.source)?;
-        let span = start.through(self.tree[pattern].span());
         if next.kind == Kind::KwIs {
             return Err(SyntaxError::late(
                 LateCheck::Unordered,
@@ -1726,18 +1726,29 @@ impl Parser<'_> {
                 conditions::test_of_test(),
             ));
         }
-        if infix(next.kind).is_some_and(|infix| infix.level > IS) {
-            let operand = self.unexpected().operand_after(self.at);
-            return Err(SyntaxError::late(
-                LateCheck::Unordered,
-                next.span(),
-                conditions::test_needs_parentheses(
-                    next.text(self.source),
-                    self.short(span).zip(operand).map(<[&str; 2]>::from),
-                ),
-            ));
-        }
+        let span = start.through(self.tree[pattern].span());
+        self.ends_test(span, ["x is pattern", "y"])?;
         Ok(self.add(span, ExprKind::Is(value, pattern)))
+    }
+
+    /// Rejects `is` or a tighter operator after the test at `span`. A test too
+    /// long to repeat is shown as the first of `placeholders`.
+    fn ends_test(&self, span: Span, placeholders: [&str; 2]) -> Parsed<()> {
+        let next = self.current;
+        let is_tighter = infix(next.kind).is_some_and(|infix| infix.level > IS);
+        if next.kind != Kind::KwIs && !is_tighter {
+            return Ok(());
+        }
+        let operand = self.unexpected().operand_after(self.at);
+        let sides = self.short(span).zip(operand).map(<[&str; 2]>::from);
+        Err(SyntaxError::late(
+            LateCheck::Unordered,
+            next.span(),
+            conditions::test_needs_parentheses(
+                next.text(self.source),
+                sides.unwrap_or(placeholders),
+            ),
+        ))
     }
 
     fn operand(&mut self) -> Parsed<ExprId> {

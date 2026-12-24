@@ -102,8 +102,9 @@ field-types       = NAME ":" type [ "," [ field-types ] ]
    refused after parsing unless parentheses group them: `^` beside `&` or
    `|`, `(a ^ b) & c`; a shift beside arithmetic, `&`, `|`, `^` or a shift,
    `(x << 3) | y`, where a comparison does not stand between; a comparison
-   compared, `a == b == c`; and an `is` tested again or compared. `is`
-   tests the value on its left against the pattern its operand spells. *)
+   compared, `a == b == c`; and an `is`, with arms or without, before
+   another `is` or a tighter operator, `(x is (A then 1 _ then 2)) + 1`.
+   `is` tests the value on its left against the pattern its operand spells. *)
 (* An `if` takes everything after its `else`, so it begins an expression
    and is no operand: `1 + (if c then a else b)`. *)
 expr              = guards otherwise

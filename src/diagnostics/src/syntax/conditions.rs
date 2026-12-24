@@ -211,15 +211,14 @@ pub fn test_of_test() -> Message {
         .help("join two tests with `&`: `a is P & b is Q`")
 }
 
-/// An operator that binds tighter than the `is` before it, with the test and
-/// the operand on each side of it.
+/// An operator that binds no looser than the `is` before it, with the test
+/// and the operand on each side of it.
 #[must_use]
-pub fn test_needs_parentheses(operator: &str, sides: Option<[&str; 2]>) -> Message {
-    let [test, operand] = sides.unwrap_or(["x is pattern", "y"]);
+pub fn test_needs_parentheses(operator: &str, [test, operand]: [&str; 2]) -> Message {
     Message::new(format!(
-        "this `{operator}` needs parentheses around the test before it"
+        "this `{operator}` needs parentheses around the `is` before it"
     ))
-    .help(format!("group the test: `({test}) {operator} {operand}`"))
+    .help(format!("group the `is`: `({test}) {operator} {operand}`"))
 }
 
 /// A test as written, `value is pattern`.

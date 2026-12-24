@@ -800,6 +800,18 @@ const LATE: &[(LateCheck, &str)] = &[
     ),
     (LateCheck::Unordered, "f(x) -> x is A is B\n"),
     (LateCheck::Unordered, "f(x) -> x is A == y\n"),
+    (
+        LateCheck::Unordered,
+        "f(x) -> x is (A then 1 _ then 2) + 1\n",
+    ),
+    (
+        LateCheck::Unordered,
+        "f(x) -> x is (A then 1 _ then 2) == y\n",
+    ),
+    (
+        LateCheck::Unordered,
+        "f(x) -> x is (A then B _ then C) is B\n",
+    ),
     (LateCheck::Unordered, "f(x, y) -> x == y == True\n"),
     (LateCheck::Unordered, "f(x, y, z) -> x < y <= z\n"),
     (LateCheck::Unordered, "f(a, b, c) -> a ^ b & c\n"),
