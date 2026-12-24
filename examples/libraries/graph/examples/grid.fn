@@ -78,5 +78,5 @@ manhattan : (Nat, Nat) -> Nat
 manhattan(a, b) -> (
   (ax, ay) = (a % 4, a / 4)
   (bx, by) = (b % 4, b / 4)
-  (ax - bx) + (bx - ax) + (ay - by) + (by - ay)
+  ax.distance(bx) + ay.distance(by)
 )

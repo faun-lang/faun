@@ -503,17 +503,14 @@ paeth_row([x, *rest], raw, above, back, column) -> (
 paeth : (U8, U8, U8) -> U8
 paeth(a, b, c) -> (
   (x, y, z) = (a.to_nat(), b.to_nat(), c.to_nat())
-  pa = distance(y, z)
-  pb = distance(x, z)
-  pc = distance(x + y, z * 2)
+  pa = y.distance(z)
+  pb = x.distance(z)
+  pc = (x + y).distance(z * 2)
   if pa <= pb & pa <= pc then a
   if pb <= pc then b
   else c
 )
 expect paeth(10, 20, 15) == 15 & paeth(10, 20, 5) == 20 & paeth(10, 20, 30) == 10
-
-distance : (Nat, Nat) -> Nat
-distance(x, y) -> if x > y then x - y else y - x
 
 # A straight image's pixels, row by row. Its rows hold no filter bytes
 # by now, so an image of 8-bit samples that tRNS adds nothing to is its

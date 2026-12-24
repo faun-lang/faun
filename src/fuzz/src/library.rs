@@ -500,6 +500,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("({0} ^ {1})", arithmetic),
     entry("{0}.min({1})", arithmetic),
     entry("{0}.max({1})", arithmetic),
+    entry("{0}.distance({1})", arithmetic),
     entry("{0}.gcd({1})", natural),
     entry("{0}.shift_left({1})", natural_shift),
     entry("{0}.shift_right({1})", natural_shift),
