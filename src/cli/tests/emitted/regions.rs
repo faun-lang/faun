@@ -268,7 +268,7 @@ const PARSER: &str = "
 
     more : (Expr, List(U8)) -> Parsed
     more(left, ['+', *rest]) -> factor(rest) is (
-      Ok((right, rest)) then more(Add(left, right), rest)
+      Ok((right, after)) then more(Add(left, right), after)
       Error(_) then Error(Stopped)
     )
     more(left, rest) -> Ok((left, rest))
@@ -279,7 +279,7 @@ const PARSER: &str = "
       Ok((Negate(inner), rest))
     )
     factor(['(', *rest]) -> sum(rest)? is (
-      (inner, [')', *rest]) then Ok((Group(inner), rest))
+      (inner, [')', *after]) then Ok((Group(inner), after))
       _ then Error(Stopped)
     )
     factor([digit, *rest]) if digit.is_ascii_digit() then Ok((Number(U32.of_u8(digit - '0')), rest))

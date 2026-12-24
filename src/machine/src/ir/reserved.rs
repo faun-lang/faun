@@ -424,8 +424,9 @@ impl<'a> Flat<'a> {
 /// The loop of `body` as a counted one, and the buffer its write answers.
 ///
 /// The body asks last whether the count is zero. Where it is, the loop is
-/// left; where it is not, one element is written to the list, which nothing
-/// else in the loop reads, and the loop continues with one fewer to come.
+/// left; where it is not, one element is written to the list, and the loop
+/// continues with one fewer to come. The element may be worked out from
+/// those already there. Nothing else in the loop reads the list.
 fn counted(source: &Program, body: RegionId, c: &Countdown) -> Option<(Counted, ValueId)> {
     let params = source.values(source.region(body).params);
     let Countdown { count, done, step } = *c;
@@ -438,19 +439,21 @@ fn counted(source: &Program, body: RegionId, c: &Countdown) -> Option<(Counted, 
     let step = Flat::of(source, step)?;
     let (counted, written) = written(source, &step, params, count)?;
     let list = params[counted.sequence];
-    // Include reads in branches computing the element. Only the write
-    // may use the old buffer, and its result goes straight to Continue.
-    let mut reads = source
-        .walk_within(body)
-        .flat_map(|(op, _)| source.operands(op))
-        .filter(|&v| v == list || v == written);
-    let read_once = reads.next() == Some(list) && reads.next().is_none();
+    // Include reads in branches computing the element. After the write
+    // nothing may use the old buffer, and its result goes straight to
+    // Continue.
+    let of_list = |op: &Op| source.operands(op).any(|v| v == list || v == written);
+    let mut uses = source.walk_within(body).filter(|(op, _)| of_list(op));
+    let only_elements_read = uses
+        .find(|(op, _)| !matches!(op, Op::BufferField { .. }))
+        .is_some_and(|(_, results)| results.first() == Some(&written))
+        && uses.next().is_none();
     let at = counted.sequence;
     let carried = next[at] == written
         && step.wrote(next[at + 1]) == step.wrote(written)
         && step.steps(next[at + 2], Binary::Add, params[at + 2])
         && step.steps(next[count], Binary::Sub, params[count]);
-    (read_once && carried).then_some((counted, written))
+    (only_elements_read && carried).then_some((counted, written))
 }
 
 /// A loop asking last whether its parameter `count` is zero.

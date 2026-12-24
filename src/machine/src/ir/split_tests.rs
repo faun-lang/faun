@@ -573,7 +573,7 @@ fn small_arms(
     widest: u16,
     quick: bool,
 ) -> (Program, Vec<super::RegionId>) {
-    let split = super::split_owned(p.clone(), 32, widest, quick);
+    let split = super::split_owned(p.clone(), 32, widest, quick, None);
     let body = split.function(test).body().unwrap();
     let arms = split
         .walk(body)
@@ -1029,4 +1029,42 @@ fn reads_byte_of_natural_without_its_words() {
         assert_eq!(shifts(&split) > 0, whole_too);
         assert_eq!(run(&split, test, &case, 32), run(&p, test, &case, 64));
     }
+}
+
+/// A product that takes more products of words than the target writes out
+/// comes from one routine, however many there are. Two 32-bit numbers take
+/// four, and a target without a limit writes out every product.
+#[test]
+fn multiplies_in_one_routine_beyond_what_is_written_out() {
+    let (wide, half) = (Class::fixed(64), Class::fixed(32));
+    let powers = |products: usize| {
+        program(&[half, half], &[wide], |b, args| {
+            let [x, y] = [args[0], args[1]].map(|v| b.convert(wide, v));
+            let first = b.binary(Binary::Mul, x, y);
+            let last = (1..products).fold(first, |power, _| b.binary(Binary::Mul, power, first));
+            vec![last]
+        })
+    };
+    let routines_and_calls = |products: usize, written: Option<usize>| {
+        let (p, test) = powers(products);
+        let split = super::split_owned(p.clone(), 16, 16, false, written);
+        super::validate(&split).unwrap();
+        for x in numbers(32, 5) {
+            let args = [x.clone(), BigUint::from(0x9e37_79b9u32) ^ &x];
+            let given = split_args(&args, &[half, half], 16);
+            let answered = joined(&run(&split, test, &given, 16), &[wide], 16);
+            assert_eq!(answered, run(&p, test, &args, 64), "{args:?}");
+        }
+        let body = split.function(test).body().unwrap();
+        let calls = split
+            .walk_within(body)
+            .filter(|(op, _)| matches!(op, Op::Call { .. }))
+            .count();
+        (split.functions().len() - p.functions().len(), calls)
+    };
+    assert_eq!(routines_and_calls(1, Some(4)), (0, 0));
+    assert_eq!(routines_and_calls(2, Some(4)), (1, 1));
+    assert_eq!(routines_and_calls(3, Some(4)), (1, 2));
+    assert_eq!(routines_and_calls(4, Some(4)), (1, 3));
+    assert_eq!(routines_and_calls(4, None), (0, 0));
 }

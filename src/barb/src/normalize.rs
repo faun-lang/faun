@@ -263,7 +263,6 @@ fn rewrite(
     only: Option<&[FnId]>,
 ) {
     let (mut rewrite, order) = Rewrite::new(program, inlining, rules, limits, only);
-    let mut remaining = limits.work;
     // Keep function roots unchanged until inlining ends so the original costs
     // and depth limits still apply.
     let mut bodies = vec![];
@@ -277,11 +276,7 @@ fn rewrite(
         if let Some(inlining) = &mut rewrite.inlining {
             inlining.begin_function();
         }
-        let allowance = remaining.min(limits.work_per_function);
-        rewrite.budget = Budget::new(FoldLimits {
-            work: allowance,
-            ..limits
-        });
+        rewrite.budget.begin_definition();
         let count = rewrite.program.params(id).len();
         rewrite.written.clear();
         rewrite.calls.clear();
@@ -291,7 +286,6 @@ fn rewrite(
             rewrite.sole_readers.sort_unstable();
         }
         let body = rewrite.body(body, &mut Locals::themselves(count), count);
-        remaining -= allowance - rewrite.budget.remaining;
         if rewrite.inlining.is_some() {
             bodies.push(FunctionBody::new(id, body));
         } else {
@@ -1273,21 +1267,19 @@ impl Rewrite<'_> {
         evaluate: impl FnOnce(&Evaluator, Vec<OwnedConstant>, &mut Budget) -> Evaluation,
     ) -> Evaluated {
         let given = self.budget.remaining;
-        let budget = &mut self.budget;
         let evaluator = Evaluator {
             program: self.program,
             operations: &self.recognised.operations,
         };
         let mut given_bytes = 0;
-        let evaluation = known
-            .into_iter()
-            .map(|value| self.program.constant(value).to_owned(budget))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(CannotFold::from)
-            .and_then(|values| {
-                given_bytes = values.iter().map(OwnedConstant::encoded_len).sum();
-                evaluate(&evaluator, values, budget)
-            });
+        let evaluation = self.budget.evaluate(|budget| {
+            let values = known
+                .into_iter()
+                .map(|value| evaluator.program.constant(value).to_owned(budget))
+                .collect::<Result<Vec<_>, _>>()?;
+            given_bytes = values.iter().map(OwnedConstant::encoded_len).sum();
+            evaluate(&evaluator, values, budget)
+        });
         match evaluation {
             Ok(value)
                 if outgrows(
@@ -1336,20 +1328,21 @@ impl Rewrite<'_> {
             .zip(read)
             .map(|(atom, read)| self.known(atom).filter(|_| read))
             .collect();
-        let budget = &mut self.budget;
-        let mut env = Vec::with_capacity(known.len());
-        for value in known {
-            let value = match value {
-                Some(value) => Ok(self.program.constant(value).to_owned(budget).ok()?),
-                None => Err(CannotFold::DynamicInput),
-            };
-            env.push(value);
-        }
         let evaluator = Evaluator {
             program: self.program,
             operations: &self.recognised.operations,
         };
-        let value = evaluator.expr(id, &mut env, budget).ok()?;
+        let value = self.budget.evaluate(|budget| {
+            let mut env = Vec::with_capacity(known.len());
+            for value in known {
+                env.push(match value {
+                    Some(value) => Ok(evaluator.program.constant(value).to_owned(budget)?),
+                    None => Err(CannotFold::DynamicInput),
+                });
+            }
+            evaluator.expr(id, &mut env, budget)
+        });
+        let value = value.ok()?;
         let value = self.program.intern_owned(&value);
         Some(Done(self.push(Expr::Static(value), scope)))
     }

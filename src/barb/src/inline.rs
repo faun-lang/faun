@@ -460,11 +460,7 @@ fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Gua
     }
     let graph = super::calls::graph(p);
     let recursive = super::calls::recursive_in(&graph);
-    let mut sites = vec![0usize; p.functions().len()];
-    for callee in graph.iter().flatten() {
-        sites[callee.index()] += 1;
-    }
-    guards.retain(|id, _| sites[id.index()] > 1 && !recursive[id.index()]);
+    guards.retain(|id, _| !recursive[id.index()]);
     if guards.is_empty() {
         return None;
     }

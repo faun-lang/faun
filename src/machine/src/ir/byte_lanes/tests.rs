@@ -318,13 +318,11 @@ fn count_flags(count: u64, step: u64) -> Program {
             let pos = b.binary(Binary::Add, base, args[0]);
             let ptr = b.convert(Class::Address, pos);
             let flag = b.load_as(Width::Byte, ptr, Offset::Bytes(2), Class::fixed(1));
-            let zero = b.constant(W, 0);
-            let clear = b.compare(Relation::Equal, flag, zero);
-            let clear = b.convert(Class::fixed(1), clear);
-            let amount = b.constant(W, step);
-            let added = b.binary(Binary::Add, args[1], amount);
-            let total = b.select(clear, args[1], added);
             let one = b.constant(W, 1);
+            let mut total = args[1];
+            for _ in 0..step {
+                total = b.binary(Binary::Add, total, flag);
+            }
             let next = b.binary(Binary::Add, args[0], one);
             let done = b.compare(Relation::Equal, next, end);
             b.if_(
@@ -1072,7 +1070,11 @@ fn float_fold(count: u64, kind: Folded) -> Program {
                 Folded::Ramp { .. } | Folded::Skips => {
                     // The round's number is read twice.
                     let square = float(b, Mul, round, round);
-                    let under = float(b, Add, square, round);
+                    let mut under = float(b, Add, square, round);
+                    for _ in 0..2 {
+                        let one = b.constant(number, 1.0f64.to_bits());
+                        under = float(b, Add, under, one);
+                    }
                     float(b, Div, read, under)
                 }
             };
@@ -1117,7 +1119,13 @@ fn folds_terms_worked_out_in_lanes_in_their_order() {
             let p = float_fold(count, kind);
             let expected = run(&p);
             let wide = widen(p, Batch::Sixteen);
-            assert_eq!(wide.byte_chunks().len(), 1);
+            let [chunk] = wide.byte_chunks() else {
+                panic!("one batch");
+            };
+            // The round a batch starts at, and one for every equal constant.
+            let filled = chunk.steps.iter();
+            let filled = filled.filter(|step| matches!(step, Step::Broadcast(_)));
+            assert_eq!(filled.count(), if kind == Folded::Steady { 1 } else { 2 });
             assert_eq!(
                 run(&wide).returned(),
                 expected.returned(),

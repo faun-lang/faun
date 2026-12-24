@@ -179,6 +179,7 @@ impl Target for X86_64 {
             constant_division_bits: WORD_BITS,
             software_division: false,
             joined_reads: WORD_BITS,
+            written_products: None,
         }
     }
 

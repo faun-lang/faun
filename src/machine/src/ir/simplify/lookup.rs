@@ -64,14 +64,14 @@ impl Wrote<'_> {
         let last = (1u16 << bits) - 1;
         let mut table = 0;
         for slot in 0..last {
-            let entry = self.number(self.just_yields(arms[0], false)?)?;
+            let entry = self.number(self.definitions.just_yields(arms[0], false)?)?;
             table |= wrap(class, entry) << (slot * stride);
             if slot + 1 == last {
-                let entry = self.number(self.just_yields(arms[1], false)?)?;
+                let entry = self.number(self.definitions.just_yields(arms[1], false)?)?;
                 table |= wrap(class, entry) << (last * stride);
                 break;
             }
-            let nested = self.just_yields(arms[1], true)?;
+            let nested = self.definitions.just_yields(arms[1], true)?;
             let Op::If {
                 condition,
                 then_region,

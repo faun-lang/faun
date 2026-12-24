@@ -176,6 +176,95 @@ no longer computes those.
   list, and that nothing keeps it. Its first version missed the width and wrote
   past the buffer. Keeping the last large block released, in the allocator,
   gains the same with no proof and for every shape of loop.
+- **Turning a map's digest by the size of its index,** so that its high bits
+  name the place under the same mask. The turn varies, and took 7% more
+  instructions over the programs that hash most. The high half times the
+  number of places, shifted down by 32, gives the same place for less.
+- **Mixing every word of a key fully before the next.** 6% more instructions
+  over the same programs than turning the product by half a word, which already
+  spreads every pattern of keys tried.
+- **Copying a new key of a map out of the input it is a slice of.** It should
+  have let the input go, but word-frequency reads its input whole and
+  access-log had little to let go: no less memory, and no time gained.
+- **A read onto a list the program passes, as an operation of the hosts.** The
+  compiler already reads onto the list that the bytes are joined to, so it only
+  added 1% to 2.5% instructions.
+- **Room to spare for a list that starts with a few elements.** Once a list
+  grew by as much as is copied, conjugate-gradient grew 2.4 times as many
+  lists. That was one more element than fits, not the start: 0.3% fewer
+  instructions there, and 0.6% more in access-log.
+- **Nine lists of free blocks past the exact sizes, each for twice the size of
+  the last.** They took concordance from 1.54x C to between 1.08x and 1.20x,
+  but save-load from 1.38x to 1.58x, since its blocks no longer came in the
+  order of their addresses, and conjugate-gradient's peak from 277 to 323 MB.
+- **Carrying a fold through any loop that returns its list in a field,** as
+  one over lines read is. It took at most 3 MB off a program, and particles ran
+  17% more instructions: a fold of floats over a finished list computes several
+  elements at once.
+- **Building a table's rows while its lines are read.** csv-stats held 636 MB
+  instead of 641 MB, since the rows are what is large. In group-by the lines
+  would save 24 of 767 MB.
+- **Smaller list headers, counted and not built.** A header is 24 bytes, or 48
+  where the elements are heap values. At 8 and 16, by the lists alive at the
+  peak of each program on 24 December 2026, this comes off the live heap:
+
+  | program | lists | saved | of the peak |
+  | --- | --- | --- | --- |
+  | csv-stats | 2,001,115 | 61 MB | 9% |
+  | records | 1,997,960 | 30 MB | 6% |
+  | deltablue | 1,000,006 | 15 MB | 5% |
+  | graph | 999,659 | 15 MB | 10% |
+  | conjugate-gradient | 499,854 | 7.6 MB | 4% |
+  | scene | 283,636 | 8.7 MB | 12% |
+  | error-handling | 249,735 | 3.8 MB | 15% |
+  | concordance | 144,609 | 2.9 MB | 12% |
+
+  No other program saves 3 MB. The step from 48 to 24 alone is worth 46 MB in
+  csv-stats and 6.5 MB in scene. The branch buffer-derived-capacity built it
+  once: code for each family of buffers replaces the variant, the block's size
+  gives the capacity, and one word holds the live slots.
+- **One source for each record of texts, not built.** It is the largest gain
+  known for two programs. Pieces cut from one line could be stored as one
+  buffer and a 4-byte start and length each. A row of csv-stats would take
+  about 88 bytes instead of 240, up to 290 of 647 MB, and a purchase of
+  group-by 32 instead of 56, up to 40% of 695 MB in lists. It needs a proof
+  that every piece in a record is cut from the same buffer, on each path that
+  makes such a record, and a start and length that fit 4 bytes. One source for
+  a whole list does not do: a reader's lines lie in chunks of 64 KB.
+- **Writing a round that can only be the last without a loop.** Where a
+  definition calls itself only with a constructor whose arm never calls
+  back, that arm can be a definition of its own and the loop goes. It
+  matched as meant in richards, which ran 1.6% more instructions, and
+  moved nothing else.
+- **Storing lists that a branching recursion passes around as chains,** where
+  a definition that calls itself twice on a path takes and returns two or
+  more. A chain is one word to pass and a buffer three, and towers ran 36%
+  fewer instructions. Only two more of 371 programs changed, and one of them,
+  first-search, ran 2.8 times as many. A tree walked onto two lists, the
+  ordinary case, ran 7% more in 19% more memory: a link is a block of its own
+  where a buffer adds one word. It took 325 lines. Passing the list in fewer
+  words would help all of them.
+- **Passing lists in fewer than three words.** Not built. Estimates over the
+  81 benchmarks, from a script's classification of `faun emit machine`: of
+  262 list parameters 125 already pass two words, since their start is always
+  0; 84 are only read, or read and returned, and could be a pointer and a
+  length; 53 are written or stored. That form would take away 0.07 words per
+  100 instructions, and 1.7 in parser-combinators, the most. A pointer and a
+  length for lists with one owner that are never taken apart from the front
+  takes none away: those pass two words already. The length cannot be read
+  back from the buffer, which lists of different lengths share.
+- **Choosing without a branch what a later branch tests,** where the branch
+  is on a loaded number. edit-distance ran 2.7% fewer instructions, but cd
+  5.9% more and dijkstra 4.9% more, since both arms then run. It needs a
+  measure of how often such branches are mispredicted.
+- **Carrying the quotient of a carried quotient,** for `i / a % b` where `i`
+  counts. The carries cost more instructions than the division they save,
+  1.7% on bilateral-grid. It needs timing, as a division is many cycles.
+- **Calling a guarded definition only for its large arm,** the small arm
+  written at the call. No benchmark's instructions changed.
+- **Proving that arms agree by a table of every value of the bits they
+  test.** The bits it then combined cost more than the branches did:
+  jacobi-2d went from 1.3 times C's instructions to 13.6 times.
 
 ## The 6502
 

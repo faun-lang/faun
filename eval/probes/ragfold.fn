@@ -20,7 +20,7 @@ weight : List(Nat) -> Nat
 weight(row) -> row.fold(row.size(), |sum, value| (sum * 7 + value) % 65521)
 
 mixed : (List(List(Nat)), Nat) -> Nat
-mixed(rows, sum) -> rows.fold(sum, |sum, row| (sum * 31 + weight(row)) % 65521)
+mixed(rows, sum) -> rows.fold(sum, |hash, row| (hash * 31 + weight(row)) % 65521)
 
 main!(host) -> (
   args = host.args!()

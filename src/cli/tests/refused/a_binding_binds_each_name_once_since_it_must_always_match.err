@@ -1,9 +1,10 @@
-error: this pattern names `a` twice
+error: `a` is already bound
  --> a_binding_binds_each_name_once_since_it_must_always_match.fn:5:7
   |
 5 |   (a, a) = (n, n)
-  |    -  ^ named again here
+  |    -  ^ bound again here
   |    |
-  |    first named here
+  |    bound here
   |
-  = help: give each part its own name
+  = note: `a = f(a)` gives `a` its next value, in its own block
+  = help: give this value another name

@@ -7,9 +7,9 @@ package {}
 
 pixels : (Nat, Nat) -> List(U8)
 pixels(width, height) -> List.range(height).fold([], |out, y|
-  List.range(width).fold(out, |out, x| (
+  List.range(width).fold(out, |row, x| (
     level = U8.wrap(x + y)
-    out.append(level).append(level).append(level).append(255)
+    row.append(level).append(level).append(level).append(255)
   ))
 )
 

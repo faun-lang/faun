@@ -398,6 +398,7 @@ fn resolve_after(
         discarded: discarded_lines(&loaded.modules),
         package: loaded.package,
         target: loaded.target,
+        library: loaded.library,
         prelude,
         host: Some(host),
         warnings,

@@ -1,4 +1,4 @@
 Box : {n: Nat}
 
 bump : (Box, List(Nat)) -> Box
-bump(box, xs) -> xs.fold(box, |box, x| {n: box.n + x, *box})
+bump(old, xs) -> xs.fold(old, |box, x| {n: box.n + x, *box})

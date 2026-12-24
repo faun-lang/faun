@@ -17,7 +17,7 @@ around(rows, y, x) -> cell(rows, y, x + 1)
 
 total : (List(List(Nat)), Nat) -> Nat
 total(rows, n) -> List.range(n).fold(0, |sum, y|
-  List.range(n).fold(sum, |sum, x| sum + around(rows, y, x) * (x % 3 + 1))
+  List.range(n).fold(sum, |row, x| row + around(rows, y, x) * (x % 3 + 1))
 )
 
 main!(host) -> (

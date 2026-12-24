@@ -1,10 +1,15 @@
 //! A reader matching a few exact lengths needs only those prefixes.
+//! The producer is written once for each length up to the longest, so a
+//! small one can serve longer patterns than a large one.
 //! Once the last length is exceeded, keep running the producer but
 //! discard its elements. This preserves even effectful producers. Readers
 //! of as many elements share one producer.
 use super::{Change, Origin, Walk, scoped};
 use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, copy, walk};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+
+/// The largest that a producer may be over all the times it is written.
+const WRITTEN: usize = 2304;
 
 fn at(i: usize) -> Atom {
     Atom(Local::at(i))
@@ -33,17 +38,14 @@ pub(super) fn fuse(
     rewritten: &mut HashSet<FnId>,
 ) -> bool {
     let list = p.params(builder.id)[builder.accumulator];
-    // Bound specialization even when a large walk has a small reader.
-    if p.function(builder.id).result != list
-        || p.entry() == builder.id
-        || p.code_size(p.function(builder.id).body().unwrap()) > 384
-        || !safe(p, builder)
-    {
+    if p.function(builder.id).result != list || p.entry() == builder.id || !safe(p, builder) {
         return false;
     }
+    let size = p.code_size(p.function(builder.id).body().unwrap());
+    let most = WRITTEN / size.max(1);
     let mut workers = Workers::default();
     for &caller in callers {
-        while let Some(reader) = Reader::next(p, caller, builder) {
+        while let Some(reader) = Reader::next(p, caller, builder, most) {
             reader.install(p, caller, builder, &mut workers);
             rewritten.insert(caller);
         }
@@ -83,8 +85,8 @@ fn safe(p: &Program, builder: &Walk) -> bool {
             .count()
 }
 impl Reader {
-    /// The first in `caller`.
-    fn next(p: &Program, caller: FnId, builder: &Walk) -> Option<Self> {
+    /// The first in `caller` that tells at most `most` lengths apart.
+    fn next(p: &Program, caller: FnId, builder: &Walk, most: usize) -> Option<Self> {
         let body = p.function(caller).body()?;
         let mut found = None;
         scoped::visit(
@@ -96,7 +98,7 @@ impl Reader {
                     && let Expr::Match(on, arms) = p.expr(test)
                     && let Origin::Binding(source) = origins[on.0.index()]
                 {
-                    found = Self::find(p, builder, origins, source, test, arms)
+                    found = Self::find(p, builder, origins, source, test, arms, most)
                         .filter(|reader| reader.single(p, caller, body));
                 }
             },
@@ -111,6 +113,7 @@ impl Reader {
         source: ExprId,
         test: ExprId,
         arms: crate::Range,
+        most: usize,
     ) -> Option<Self> {
         let shape = crate::sequence::sequence(p, p.function(builder.id).result)?;
         if shape.recursive != 1 {
@@ -132,21 +135,27 @@ impl Reader {
         {
             return None;
         }
-        Self::cases(p, s.len(), shape, leaves, test, source, arms)
+        Some(Self {
+            base: s.len(),
+            branches: Self::branches(p, s.len(), shape, arms, most)?,
+            leaves,
+            test,
+            source,
+        })
     }
 
-    fn cases(
+    /// What is done for no element, for one and so on, and last for more,
+    /// where that is at most `most` cases.
+    fn branches(
         p: &Program,
         base: usize,
         shape: super::SequenceConstructors,
-        leaves: Vec<ExprId>,
-        test: ExprId,
-        source: ExprId,
         mut arms: crate::Range,
-    ) -> Option<Self> {
+        most: usize,
+    ) -> Option<Vec<Body>> {
         let mut branches = vec![];
-
-        for n in 0..=4 {
+        while branches.len() + 2 <= most {
+            let n = branches.len();
             let [nil, cons] = walk::split_arms(p, arms, shape.empty, shape.push)?;
             branches.push(nil.body);
             let rest = base + 2 * n + 1;
@@ -156,13 +165,7 @@ impl Reader {
                     return None;
                 }
                 branches.push(cons.body);
-                return Some(Self {
-                    base,
-                    branches,
-                    leaves,
-                    test,
-                    source,
-                });
+                return Some(branches);
             }
             let top = walk::top_match(p, cons.body)?;
             if reads != 1 || top.subject != rest {
@@ -172,6 +175,7 @@ impl Reader {
         }
         None
     }
+
     fn single(&self, p: &Program, id: FnId, b: Body) -> bool {
         let mut reads = 0;
         let mut valid = true;

@@ -129,23 +129,17 @@ fn constants(program: &mut Program, entry: FnId, reached: &[bool]) -> Vec<FnId> 
 /// Work out each of `candidates` that can be within the folding budget,
 /// callees first, making its body the value; the rest, in the same order.
 fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
-    let limits = FoldLimits::default();
-    let mut remaining = limits.work;
+    let mut budget = Budget::new(FoldLimits::default());
     let mut left = Vec::new();
     for id in candidates {
         let operations = program.recognised().operations.clone();
         let body = program.function(id).body().expect("a constant has a body");
-        let allowance = remaining.min(limits.work_per_function);
-        let mut budget = Budget::new(FoldLimits {
-            work: allowance,
-            ..limits
-        });
+        budget.begin_definition();
         let evaluator = Evaluator {
             program,
             operations: &operations,
         };
         let result = evaluator.body(body, Vec::new(), &mut budget);
-        remaining -= allowance - budget.remaining;
         match result {
             Ok(constant) => {
                 let value = program.intern_owned(&constant);

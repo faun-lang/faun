@@ -478,9 +478,9 @@ bad(words) -> (
     }
 
     #[test]
-    fn a_shadowed_local_is_another() {
-        let surveyed = Surveyor::of("f(x) -> (\n  y = x + 1\n  x = y\n  x\n)\n");
-        let [first, read, second, last] = surveyed.uses("x")[..] else {
+    fn a_name_s_next_value_is_another_local() {
+        let surveyed = Surveyor::of("f(x) -> (\n  x = x + 1\n  x\n)\n");
+        let [first, second, read, last] = surveyed.uses("x")[..] else {
             panic!("four uses: {:?}", surveyed.uses("x"));
         };
         assert_eq!(first, read);

@@ -208,6 +208,7 @@ const CLEANUP: &[Pass] = &[
     ("cleanup", super::cleanup::cleanup),
     ("inline-loops", super::normalize::inline_loops),
     ("reread", super::normalize::reread),
+    ("carried", super::fuse::carried::carry),
     ("filled", super::filled::filled),
     ("leaves", super::leaves::leaves),
     ("reclean", super::cleanup::cleanup),

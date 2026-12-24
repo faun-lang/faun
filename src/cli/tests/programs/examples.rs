@@ -1485,8 +1485,7 @@ fn constant_division_and_equality() {
          bytes = ['a', 'b', 'c', 'b']
 
          main!(host) -> (
-           args = host.args!()
-           count = args.size() * 300
+           count = host.args!().size() * 300
            small = List.range(count).all(|n| whole(n % 300))
            large = List.range(count).all(|n| whole(n * 1000003))
            same = List.range(count).count(|n| bytes.get(n % 5) == Ok('b'))

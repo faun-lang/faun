@@ -1,0 +1,11 @@
+error: `total` is already bound
+ --> a_lambda_s_body_cannot_bind_a_name_in_scope_again.fn:5:5
+  |
+3 |   total = 0
+  |   ----- bound here
+...
+5 |     total = total + x
+  |     ^^^^^ the `total` outside this lambda would not change
+  |
+  = note: `total = f(total)` gives `total` its next value, in its own block
+  = help: carry a value from call to call with a fold: `xs.fold(0, |sum, x| sum + x)`

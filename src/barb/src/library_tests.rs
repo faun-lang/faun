@@ -732,3 +732,77 @@ fn remembers_a_declined_call() {
     assert_eq!(folded[..10], [false; 10]);
     assert!(folded[10], "the pass kept work for the last");
 }
+
+/// How many calls are left in each of some definitions once folded. Each reads
+/// the last element of a list of 250, after as many earlier ones as `earlier`
+/// says for it. `limits` is given what reading the last takes.
+fn reads_left(earlier: &[usize], limits: impl Fn(u64) -> FoldLimits) -> Vec<usize> {
+    let mut lists = Lists::new();
+    let long = lists.counted(250);
+    let last = [long.clone(), lists.natural(249)];
+    let (_, whole) = spent(&lists, lists.nth, &last, FoldLimits::default()).unwrap();
+    let positions: Vec<_> = (200..250).map(|at| lists.natural(at)).collect();
+    let program = &mut lists.program;
+    let [nil, cons] = [0, 1].map(|at| program.ctor_at(lists.list, at));
+    let long = program.intern_owned(&long);
+    let positions: Vec<_> = positions
+        .iter()
+        .map(|at| program.intern_owned(at))
+        .collect();
+    let mut definitions = Vec::new();
+    for &count in earlier {
+        let reads = program.declare("reads", &[], lists.list);
+        program.define(reads, |b, _| {
+            let read: Vec<_> = positions[..count]
+                .iter()
+                .chain(positions.last())
+                .map(|&at| {
+                    let args = [b.known(long), b.known(at)];
+                    b.call(lists.nth, &args)
+                })
+                .collect();
+            let end = b.con(nil, &[]);
+            read.into_iter()
+                .rfold(end, |rest, element| b.con(cons, &[element, rest]))
+        });
+        definitions.push(reads);
+    }
+    normalize::fold_with_limits(program, limits(whole));
+    definitions
+        .into_iter()
+        .map(|reads| {
+            let body = program.function(reads).body().unwrap();
+            walk::within(program, body)
+                .filter(|&expr| matches!(program.expr(expr), Expr::Call(..)))
+                .count()
+        })
+        .collect()
+}
+
+/// What gives a value takes nothing from its definition: ten reads that each
+/// take most of its allowance all fold, and so does one after them. The
+/// definitions after it have as much to fold with.
+#[test]
+fn charges_a_definition_only_for_what_is_declined() {
+    let within = |whole| FoldLimits {
+        work_per_function: whole + whole / 4,
+        ..FoldLimits::default()
+    };
+    assert_eq!(reads_left(&[10, 0, 1], within), [0, 0, 0]);
+}
+
+/// The pass still pays for every value, so what may be spent has an end.
+#[test]
+fn charges_the_pass_for_every_value() {
+    let within = |whole| FoldLimits {
+        work: 3 * whole,
+        work_per_function: whole + whole / 4,
+        ..FoldLimits::default()
+    };
+    let left = reads_left(&[10, 0], within);
+    assert!(
+        (5..11).contains(&left[0]),
+        "{left:?} left of eleven and one"
+    );
+    assert_eq!(left[1], 1, "the pass has nothing left for the second");
+}

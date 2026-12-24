@@ -1,0 +1,10 @@
+matches : (Result(Nat, [Gone]), Nat) -> Bool
+matches(r, limit) -> r is Ok(limit)
+
+above : (Result(Nat, [Gone]), Nat) -> Nat
+above(r, limit) -> (
+  r is Ok(limit) else return 0
+  limit + 1
+)
+
+main!(host) -> host.exit!(if matches(Ok(1), 2) then 0 else U8.wrap(above(Ok(1), 2)))

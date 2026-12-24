@@ -144,11 +144,9 @@ fn preserves_effect_order_in_recursive_walks() {
 fn reads_optional_greeting_argument() {
     let program = read(
         "main!(host) -> (
-           args = host.args!()
-           name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
+           name = Str.from_utf8(host.args!().get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
            host.println!(\"Hello, ${name}!\")
-           args = host.args!()
-           host.exit!(U8.wrap(args.size()))
+           host.exit!(U8.wrap(host.args!().size()))
          )",
     )
     .expect("a program reading its arguments");
@@ -206,10 +204,8 @@ fn reads_wall_clock_epoch_seconds() {
 fn keeps_argument_strings_distinct_from_number_lists() {
     let program = read(
         "main!(host) -> (
-           args = host.args!()
-           name = Str.from_utf8(args.get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
-           args = host.args!()
-           sizes = [name.size(), args.size()]
+           name = Str.from_utf8(host.args!().get(1).ok_or(\"world\".to_utf8())).ok_or(\"world\")
+           sizes = [name.size(), host.args!().size()]
            host.println!(\"Hello, ${name}!\")
            host.exit!(U8.wrap((sizes.size() + sizes.sum()) % 8))
          )",

@@ -19,8 +19,8 @@ fold_every_line!(input, state, step) -> (
     {bytes: [], ended: False},
     0,
     state,
-    |state, line| Ok(step(state, line)),
-    |state| Ok(state),
+    |so_far, line| Ok(step(so_far, line)),
+    |last| Ok(last),
   )
 )
 
@@ -90,23 +90,21 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(
   bytes, ended, searched
 ) is (
   Ok((line, rest)) then Str.from_utf8(line) is (
-    Ok(text) then (
-      state = step!(state, text)?
-      walk!(input, {bytes: rest, ended}, 0, state, step!, settle!)
-    )
+    Ok(text) then
+      walk!(input, {bytes: rest, ended}, 0, step!(state, text)?, step!, settle!)
     Error(NotUtf8) then (
       _ = settle!(state)?
       Error(NotUtf8)
     )
   )
   Error(_) then (
-    state = settle!(state)?
-    if ended then Ok(state) else input.read_some!(65536) is (
+    settled = settle!(state)?
+    if ended then Ok(settled) else input.read_some!(65536) is (
       Ok(Data(read)) then walk!(
-        input, {bytes: bytes.concat(read), ended}, bytes.size(), state, step!, settle!
+        input, {bytes: bytes.concat(read), ended}, bytes.size(), settled, step!, settle!
       )
       Ok(End) then
-        walk!(input, {bytes, ended: True}, bytes.size(), state, step!, settle!)
+        walk!(input, {bytes, ended: True}, bytes.size(), settled, step!, settle!)
       Error(error) then Error(Reading(error))
     )
   )

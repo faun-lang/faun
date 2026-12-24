@@ -164,6 +164,8 @@ pub struct LoadedProgram {
     /// Compilation trusts the host's package alone to declare what the target
     /// provides.
     pub target: Vec<ModuleId>,
+    /// The modules of the standard package and of those the host is made of.
+    pub library: Vec<ModuleId>,
 }
 
 impl LoadedProgram {
@@ -474,6 +476,11 @@ impl Loader {
     ) -> LoadedProgram {
         let package = self.modules_beside(entry);
         let target = self.modules_beside(host);
+        // The packages of the library are the first loaded.
+        let first = self.packages_of[entry.index()];
+        let modules = self.pending.iter().zip(&self.packages_of);
+        let library = modules.filter(|&(_, &of)| of < first);
+        let library = library.map(|(module, _)| module.id).collect();
         LoadedProgram {
             sources: self.sources,
             symbols: self.symbols,
@@ -483,6 +490,7 @@ impl Loader {
             prelude,
             host,
             target,
+            library,
         }
     }
 

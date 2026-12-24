@@ -253,6 +253,134 @@ fn asks_a_chain_of_counts_as_its_last() {
     assert_eq!(returns(&held), BigUint::from(8u8));
 }
 
+/// How a loop asks two questions of its count before it goes on.
+#[derive(Clone, Copy)]
+enum Questions {
+    /// It goes on where both hold.
+    Both,
+    /// It goes on where either holds.
+    Either,
+}
+
+/// A count from 0 that goes on while the `questions` hold of its being below
+/// 9 and below `most`, which one branch asks and another tests the answer of.
+fn counted_while(questions: Questions, most: u64) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let most = opaque(b, most);
+        let first = b.loop_(&[zero], &[Class::Word], |b, state| {
+            let nine = b.constant(Class::Word, 9);
+            let below = b.compare(Relation::Less, state[0], nine);
+            let ask = |b: &mut super::Builder| {
+                let below = b.compare(Relation::Less, state[0], most);
+                arms_answering(b, below, [1, 0]);
+            };
+            let answer = |number| {
+                move |b: &mut super::Builder| {
+                    let held = b.constant(BIT, number);
+                    b.yield_(&[held]);
+                }
+            };
+            let goes_on = match questions {
+                Questions::Both => b.if_(below, &[BIT], ask, answer(0)),
+                Questions::Either => b.if_(below, &[BIT], answer(1), ask),
+            }[0];
+            go_on_where(b, goes_on, state[0]);
+        });
+        b.ret(&first);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// End a round by counting on from `count` where the tag `goes_on` is 1, and
+/// by leaving with `count` where it is 0.
+fn go_on_where(b: &mut super::Builder, goes_on: ValueId, count: ValueId) {
+    let zero = b.constant(BIT, 0);
+    let ended = b.compare(Relation::Equal, goes_on, zero);
+    let found = b.if_(
+        ended,
+        &[Class::Word],
+        |b| b.yield_(&[count]),
+        |b| {
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, count, one);
+            b.continue_(&[next]);
+        },
+    );
+    b.break_(&found);
+}
+
+/// End an arm with a branch on `condition` that answers `answers`.
+fn arms_answering(b: &mut super::Builder, condition: ValueId, answers: [u64; 2]) {
+    let [then, otherwise] = answers;
+    let answer = b.if_(
+        condition,
+        &[BIT],
+        |b| {
+            let held = b.constant(BIT, then);
+            b.yield_(&[held]);
+        },
+        |b| {
+            let held = b.constant(BIT, otherwise);
+            b.yield_(&[held]);
+        },
+    );
+    b.yield_(&answer);
+}
+
+#[test]
+fn leaves_a_loop_where_the_first_of_several_tests_fails() {
+    for most in [4, 20] {
+        let p = counted_while(Questions::Both, most);
+        let threaded = super::thread::thread(&p).expect("a branch each arm decides");
+        validate(&threaded).unwrap();
+        assert_eq!(count(&threaded, is_if), 2, "a branch for each question");
+        assert_eq!(returns(&threaded), BigUint::from(most.min(9)));
+    }
+}
+
+/// Both ends of a range are one test, and two branches that leave are not
+/// joined into it again.
+#[test]
+fn asks_a_loop_once_whether_its_count_is_in_a_range() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let start = opaque(b, 3);
+        let first = b.loop_(&[start], &[Class::Word], |b, state| {
+            let two = b.constant(Class::Word, 2);
+            let below = b.compare(Relation::Less, state[0], two);
+            let within = b.if_(
+                below,
+                &[BIT],
+                |b| {
+                    let out = b.constant(BIT, 0);
+                    b.yield_(&[out]);
+                },
+                |b| {
+                    let nine = b.constant(Class::Word, 9);
+                    let above = b.compare(Relation::Less, nine, state[0]);
+                    arms_answering(b, above, [0, 1]);
+                },
+            )[0];
+            go_on_where(b, within, state[0]);
+        });
+        b.ret(&first);
+    });
+    validate(&p).unwrap();
+    assert!(super::thread::thread(&p).is_none());
+    assert_eq!(returns(&settled(&p)), BigUint::from(10u8));
+}
+
+/// The round that goes on would be written for each question that holds.
+#[test]
+fn keeps_what_is_asked_where_two_answers_go_on() {
+    let p = counted_while(Questions::Either, 4);
+    assert!(super::thread::thread(&p).is_none());
+    assert_eq!(returns(&settled(&p)), BigUint::from(9u8));
+}
+
 /// Another user of the tag still needs it after the branch rewrite.
 #[test]
 fn keeps_comparison_tag_with_other_uses() {
@@ -2333,6 +2461,168 @@ fn branches_on_the_new_interval_in_one_pass() {
             assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
         }
     }
+}
+
+/// What an arm of a branch on one bit answers of another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answers {
+    Bit,
+    Opposite,
+    Traced,
+    Zero,
+}
+
+/// A branch on the bit `x`, whose `[set, clear]` arms answer the bit `y`.
+fn of_two_bits(x: u64, y: u64, answers: [Answers; 2]) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let note = p.external("note", &[], Returns::Values(&[]));
+    p.define(main, |b, _| {
+        let [x, y] = [x, y].map(|bit| {
+            let bit = opaque(b, bit);
+            b.convert(BIT, bit)
+        });
+        let [no, yes] = [0, 1].map(|bit| b.constant(BIT, bit));
+        let set = b.compare(Relation::Equal, x, yes);
+        let arm = |b: &mut super::Builder, answer| {
+            let answer = match answers[answer] {
+                Answers::Bit => y,
+                Answers::Zero => no,
+                Answers::Opposite | Answers::Traced => {
+                    if answers[answer] == Answers::Traced {
+                        b.call(note, &[]);
+                    }
+                    let is_set = b.compare(Relation::Equal, y, yes);
+                    b.if_(is_set, &[BIT], |b| b.yield_(&[no]), |b| b.yield_(&[yes]))[0]
+                }
+            };
+            b.yield_(&[answer]);
+        };
+        let answer = b.if_(set, &[BIT], |b| arm(b, 0), |b| arm(b, 1))[0];
+        let answer = b.convert(Class::Word, answer);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+#[test]
+fn compares_two_bits_without_asking_either() {
+    use Answers::{Bit, Opposite, Traced, Zero};
+    for (answers, branches) in [
+        ([Opposite, Bit], false),
+        ([Bit, Opposite], false),
+        ([Traced, Bit], true),
+        ([Zero, Bit], true),
+        ([Opposite, Opposite], true),
+    ] {
+        for (x, y) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let p = of_two_bits(x, y, answers);
+            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = super::prune::prune(held);
+            assert_eq!(count(&held, is_if) > 0, branches, "{answers:?}");
+            if !answers.contains(&Traced) {
+                let answer = match answers[usize::from(x == 0)] {
+                    Bit => y,
+                    Zero => 0,
+                    Opposite | Traced => 1 - y,
+                };
+                assert_eq!(returns(&held), BigUint::from(answer), "{answers:?} {x} {y}");
+            }
+        }
+    }
+}
+
+/// What the arms of a branch on a bit do to a total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counts {
+    Set,
+    Clear,
+    Pairs,
+    Traced,
+    Another,
+}
+
+/// The total a branch on `bit` leaves of 5.
+fn counting(bit: u64, counts: Counts) -> Program {
+    let (mut p, main) = test_support::program("main");
+    let note = p.external("note", &[], Returns::Values(&[]));
+    p.define(main, |b, _| {
+        let bit = opaque(b, bit);
+        let bit = b.convert(BIT, bit);
+        let [total, other] = [5, 9].map(|number| opaque(b, number));
+        let asked = b.constant(BIT, u64::from(counts != Counts::Clear));
+        let test = b.compare(Relation::Equal, bit, asked);
+        let after = b.if_(
+            test,
+            &[Class::Word],
+            |b| {
+                if counts == Counts::Traced {
+                    b.call(note, &[]);
+                }
+                let by = b.constant(Class::Word, if counts == Counts::Pairs { 2 } else { 1 });
+                let more = b.binary(Binary::Add, total, by);
+                b.yield_(&[more]);
+            },
+            |b| {
+                b.yield_(&[if counts == Counts::Another {
+                    other
+                } else {
+                    total
+                }])
+            },
+        );
+        b.ret(&after);
+    });
+    p
+}
+
+#[test]
+fn adds_a_bit_that_a_branch_counts() {
+    use Counts::{Another, Clear, Pairs, Set, Traced};
+    for counts in [Set, Clear, Pairs, Traced, Another] {
+        for bit in [0, 1] {
+            let p = counting(bit, counts);
+            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = super::prune::prune(held);
+            assert_eq!(count(&held, is_if) > 0, counts != Set, "{counts:?}");
+            if counts != Traced {
+                assert_eq!(returns(&held), returns(&p), "{counts:?} {bit}");
+            }
+        }
+    }
+}
+
+/// The arms may go on with the loop around them, as a fold's do.
+#[test]
+fn adds_a_bit_that_a_loop_counts() {
+    let (mut p, main) = test_support::program("main");
+    let flags = p.global(&[1, 0, 1, 1, 0]);
+    p.define(main, |b, _| {
+        let [zero, one, end] = [0, 1, 5].map(|number| b.constant(Class::Word, number));
+        let flags = b.address_of(flags);
+        let flags = b.convert(Class::Word, flags);
+        let total = b.loop_(&[zero, zero], &[Class::Word], |b, args| {
+            let done = b.compare(Relation::Equal, args[0], end);
+            b.if_(done, &[], |b| b.break_(&args[1..]), |b| b.yield_(&[]));
+            let at = b.binary(Binary::Add, flags, args[0]);
+            let at = b.convert(Class::Address, at);
+            let flag = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), BIT);
+            let next = b.binary(Binary::Add, args[0], one);
+            let clear = b.compare(Relation::Equal, flag, zero);
+            b.if_(
+                clear,
+                &[],
+                |b| b.continue_(&[next, args[1]]),
+                |b| {
+                    let more = b.binary(Binary::Add, args[1], one);
+                    b.continue_(&[next, more]);
+                },
+            );
+        });
+        b.ret(&total);
+    });
+    let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    assert_eq!(count(&held, is_if), 1);
+    assert_eq!(returns(&held), 3_u8.into());
 }
 
 fn choice(index: u64, width: u16, traced: bool) -> Program {

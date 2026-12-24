@@ -16,10 +16,6 @@
 //! are wrapped as they go or at the end, so it makes no difference that a
 //! total passes through numbers the answer never did. What bounds the
 //! answer more closely than its width is not assumed of the total.
-//!
-//! A step handing on a cell it read out of another is left as it was: a
-//! call borrows such a cell from its caller, and a loop would have to count
-//! a claim to each.
 
 use std::cell::Cell;
 
@@ -128,12 +124,9 @@ impl Plan {
             Tail::Branch => arms(source, region)
                 .into_iter()
                 .all(|arm| self.read(source, uses, arm, found)),
-            Tail::Step { call, .. } => {
-                self.keeps_cells(source, region, call)
-                    && operations(source, region, call)
-                        .into_iter()
-                        .all(|operation| *found.get_or_insert(operation) == operation)
-            }
+            Tail::Step { call, .. } => operations(source, region, call)
+                .into_iter()
+                .all(|operation| *found.get_or_insert(operation) == operation),
             Tail::Base => true,
         }
     }
@@ -216,16 +209,6 @@ impl Plan {
             (Class::Bounded(_), Some(bits)) => class.width().is_some_and(|kept| kept >= bits),
             _ => false,
         }
-    }
-
-    /// Whether a step hands each cell on as the function was passed it.
-    fn keeps_cells(&self, source: &Program, region: RegionId, call: usize) -> bool {
-        let Op::Call { args, .. } = source.ops(region)[call] else {
-            unreachable!("a step is a call");
-        };
-        let params = source.region(self.looped.unwrap_or(self.body)).params;
-        let mut passed = source.values(args).iter().zip(source.values(params));
-        passed.all(|(&arg, &param)| !source.class(param).is_cell() || arg == param)
     }
 }
 

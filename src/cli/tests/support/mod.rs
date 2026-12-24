@@ -673,12 +673,7 @@ impl Executable {
         self.evaluate(streams, 100_000_000).unwrap().status
     }
 
-    fn measure(&self, input: &[u8], errno: Option<u64>) -> (Exited, Spent) {
-        let mut streams = Streams {
-            input: input.iter().copied().collect(),
-            errno,
-            ..Streams::default()
-        };
+    fn measure(&self, mut streams: Streams) -> (Exited, Spent) {
         let spent = self
             .evaluate(&mut streams, 100_000_000)
             .unwrap_or_else(|error| panic!("{error:?}"));
@@ -690,15 +685,24 @@ impl Executable {
     }
 
     pub(crate) fn run(&self, input: &[u8]) -> Exited {
-        self.measure(input, None).0
+        self.measure(Streams::reading(input)).0
     }
 
     pub(crate) fn failing_writes(&self, input: &[u8], errno: u64) -> Exited {
-        self.measure(input, Some(errno)).0
+        let mut streams = Streams::reading(input);
+        streams.errno = Some(errno);
+        self.measure(streams).0
+    }
+
+    /// The read after all of `input` fails, where it would return the end.
+    pub(crate) fn failing_reads(&self, input: &[u8], errno: u64) -> Exited {
+        let mut streams = Streams::reading(input);
+        streams.read_errno = Some(errno);
+        self.measure(streams).0
     }
 
     pub(crate) fn count_fuel(&self, input: &[u8]) -> Counted {
-        let (Exited { status, written }, spent) = self.measure(input, None);
+        let (Exited { status, written }, spent) = self.measure(Streams::reading(input));
         Counted {
             status,
             written,
@@ -707,7 +711,7 @@ impl Executable {
     }
 
     pub(crate) fn count_calls(&self, input: &[u8]) -> Called {
-        let (Exited { status, written }, spent) = self.measure(input, None);
+        let (Exited { status, written }, spent) = self.measure(Streams::reading(input));
         Called {
             status,
             written,
@@ -758,6 +762,7 @@ struct Streams {
     input: std::collections::VecDeque<u8>,
     output: Vec<u8>,
     errno: Option<u64>,
+    read_errno: Option<u64>,
     files: Directory,
     /// Each descriptor past the standard three, in order.
     open: Vec<Option<OpenFile>>,
@@ -780,6 +785,13 @@ const O_TRUNC: u64 = 0o1000;
 const O_APPEND: u64 = 0o2000;
 
 impl Streams {
+    fn reading(input: &[u8]) -> Self {
+        Self {
+            input: input.iter().copied().collect(),
+            ..Self::default()
+        }
+    }
+
     fn fuel_per_record(&self, fuel: u64) -> Vec<u64> {
         let mut left = fuel;
         self.records
@@ -826,6 +838,11 @@ impl Streams {
 
     fn read_from(&mut self, fd: u64, requested: usize) -> Result<Vec<u8>, u64> {
         if fd == 0 {
+            if self.input.is_empty()
+                && let Some(errno) = self.read_errno
+            {
+                return Err(errno);
+            }
             return Ok((0..requested)
                 .map_while(|_| self.input.pop_front())
                 .collect());

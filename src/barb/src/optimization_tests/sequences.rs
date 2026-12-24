@@ -2465,26 +2465,49 @@ fn reversals_are_eliminated_independently_for_each_empty_seed() {
     }
 }
 
-/// The second element of a list of two, in a list, and otherwise none.
-fn second_of_two(b: &mut Builder<'_>, w: &Walks, list: Atom) -> Atom {
+/// The last element of a list of exactly `count`, in a list, and otherwise
+/// none.
+fn last_of(b: &mut Builder<'_>, w: &Walks, list: Atom, count: usize) -> Atom {
     b.match_(list, w.list, |b, c, one| {
         if c == w.nil {
             return b.con(w.nil, &[]);
         }
-        b.match_(one[1], w.list, |b, c, two| {
+        if count > 1 {
+            return last_of(b, w, one[1], count - 1);
+        }
+        b.match_(one[1], w.list, |b, c, _| {
+            let empty = b.con(w.nil, &[]);
             if c == w.nil {
-                return b.con(w.nil, &[]);
+                b.con(w.cons, &[one[0], empty])
+            } else {
+                empty
             }
-            b.match_(two[1], w.list, |b, c, _| {
-                let empty = b.con(w.nil, &[]);
-                if c == w.nil {
-                    b.con(w.cons, &[two[0], empty])
-                } else {
-                    empty
-                }
-            })
         })
     })
+}
+
+/// The walk is written once for each length, which 400 are too many for.
+#[test]
+fn a_reader_of_one_exact_length_gets_only_those_elements_unless_there_are_many() {
+    for (count, left) in [(2, 0), (7, 0), (400, 1)] {
+        let (mut p, w) = walks();
+        let entry = p.declare("start", &[w.list], w.list);
+        p.define(entry, |b, x| {
+            let empty = b.con(w.nil, &[]);
+            let built = b.call(w.bump, &[x[0], empty]);
+            last_of(b, &w, built, count)
+        });
+        p.set_entry(entry);
+        let original = p.clone();
+        crate::reversed::unreversed(&mut p);
+        validate(&p).unwrap();
+        assert_eq!(super::calls_to(&p, entry, w.bump), left, "{count}");
+        for length in [0, 1, 2, 3, 6, 7, 8] {
+            let input = vec![w.list_of(&p, &(0..length).collect::<Vec<_>>())];
+            let expected = run(&original, entry, input.clone(), &mut vec![]);
+            assert_eq!(run(&p, entry, input, &mut vec![]), expected);
+        }
+    }
 }
 
 /// Two readers of one walk, of two elements and of one. The second returns
@@ -2497,7 +2520,7 @@ fn each_reader_of_a_few_exact_lengths_gets_only_those_elements() {
         p.define(entry, |b, x| {
             let empty = b.con(w.nil, &[]);
             let pair = b.call(w.bump, &[x[0], empty]);
-            let first = second_of_two(b, &w, pair);
+            let first = last_of(b, &w, pair, 2);
             let empty = b.con(w.nil, &[]);
             let single = b.call(w.bump, &[x[1], empty]);
             b.match_(single, w.list, |b, c, one| {

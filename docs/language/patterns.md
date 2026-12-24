@@ -95,11 +95,26 @@ cannot hide inside an expression.
 
 ## Binding again
 
-`=` binds a name to the end of its block, at any type, whether or not it was
-bound before. The earlier binding is shadowed, not changed, and is back after
-the block. So a step is `order = order.append(node)`, and a binding inside a
-branch is gone after it: write `x = if c then a else x`. A binding nothing
-reads is a warning, which also catches a misspelled one.
+`x = f(x)` gives a name its next value, in its own block. Anything else needs
+a new name. So a name stands for one thing, which moves on a step at a time,
+and the earlier value is then out of reach:
+
+```ruby ignore
+order = order.append(node)      # the next value of `order`
+(seed, n) = random(seed)        # `seed` steps on, `n` is new
+count = users.size()            # an error if `count` is bound: not a step
+r is Ok(n) & m is Ok(==n)       # `==n` compares with the `n` before it
+```
+
+- **A step reads the earlier value,** on the right of `=`. The type may change.
+- **A name's own block** is the one whose line binds it. A parameter's is its
+  body, and what a test binds belongs to the block where it holds. A block
+  inside cannot change what is outside it, so bind what it answers:
+  `total = if c then total + x else total`.
+- **A pattern or a parameter never binds a name in scope.** Scopes side by
+  side may share one: two arms, two lambdas or two clauses.
+- **A binding nothing reads is a warning,** which also catches a misspelled
+  one.
 
 ## Coverage
 
@@ -123,6 +138,16 @@ missed. A clause that can never run is an error too.
   and `P = expr` cannot.
 - **Why does `==name` compare, and not a repeated name?** A repeated name
   compared at first, and was easy to miss among many parameters.
+- **Why is `x = f(x)` not mutation?** It makes a new value. A lambda or a
+  record that holds the earlier one keeps it, and nothing outside the block
+  sees the step.
+- **Why not forbid binding again altogether?** It was tried twice. Each step
+  then needs a name, and every earlier value stays in reach under its own,
+  where using it by mistake nearly always compiles.
+- **Why refuse the rest?** `count = users.size()` gives one name two meanings,
+  `r is Ok(limit)` looks like a comparison with the `limit` in scope, and a
+  step inside a lambda looks like a running total and is lost. One line and
+  its block say whether it may bind a name, never what comes after.
 - **Why `->` before a body, and not `=`?** `=` was tried on the whole
   library. The two halves of a line blended, and a function's head looked
   like a binding.

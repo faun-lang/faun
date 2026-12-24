@@ -97,7 +97,7 @@ pub(crate) enum Extra {
     FloatOfWhole,
     VexBits(Bitwise),
     ScaledAdd,
-    ByteMap(usize),
+    ByteMap(Lanes),
     RotateImmediate,
     FloatBinary,
     /// BMI2's `mulx`: the high word of the product of `rdx` and any
@@ -106,6 +106,18 @@ pub(crate) enum Extra {
     /// BMI2's `shlx` and `shrx`: a shift that reads its number and its count
     /// from any registers and writes any register.
     ShiftAnywhere(ShiftDirection),
+}
+
+/// A batch of lanes worked out at once, and what registers it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lanes {
+    /// Which of the program's chunks it is.
+    chunk: usize,
+    /// The vector registers its steps write.
+    written: RegSet,
+    /// Which operands are floats to fill lanes with, a bit for each, so may
+    /// be in a vector register.
+    floats: u16,
 }
 
 pub(crate) type Opcode = selection::Opcode<Extra>;
@@ -141,24 +153,37 @@ impl Machine for X86 {
         {
             return false;
         }
-        let inputs = |step: &Step| match *step {
-            Step::Expand(v, _) | Step::Load(v) | Step::Broadcast(v) => Some(v),
-            _ => None,
-        };
-        let args: Vec<_> = [chunk.index, chunk.dest]
-            .into_iter()
-            .chain(chunk.steps.iter().filter_map(inputs))
-            .collect();
+        let mut args = vec![chunk.index, chunk.dest];
+        let mut floats = 0;
+        for step in &chunk.steps {
+            match *step {
+                Step::Expand(v, _) | Step::Load(v) => args.push(v),
+                Step::Broadcast(v) => {
+                    if chunk.format.is_some() && args.len() < 16 {
+                        floats |= 1 << args.len();
+                    }
+                    args.push(v);
+                }
+                _ => {}
+            }
+        }
         // Expand the batch as one instruction so 128- and 256-bit temporaries
         // cannot be spilled into word slots. Fall back to scalar operations
         // where there are too few registers.
         let crowded = chunk.format.is_some() && args.len() > VECTORS.len() + 2;
-        if crowded || lanes::registers(chunk).is_none() {
+        let registers = lanes::registers(chunk).filter(|_| !crowded);
+        let Some(mut written) = registers else {
             return false;
-        }
+        };
+        written.push(lanes::ZERO);
+        let lanes = Lanes {
+            chunk: id,
+            written: RegSet::of(&written),
+            floats,
+        };
         s.emit(
             block,
-            Opcode::Target(Extra::ByteMap(id)),
+            Opcode::Target(Extra::ByteMap(lanes)),
             None,
             &args,
             Immediate::None,
@@ -267,7 +292,7 @@ impl Described for Opcode {
         match self {
             Self::Divide => RegSet::of(&[Reg::Rdx]),
             Self::Modulo | Self::MultiplyHigh => RegSet::of(&[Reg::Rax]),
-            Self::Target(Extra::ByteMap(_)) => XMMS,
+            Self::Target(Extra::ByteMap(lanes)) => lanes.written,
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
             Self::Call | Self::Target(Extra::Raw(Raw::Call)) => RegSet::of(&CALL_CLOBBERS),
@@ -290,7 +315,7 @@ impl Described for Opcode {
             // `rbp` holds where the stack was while the last operands are
             // written to it.
             Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&[Reg::Rbp]),
-            Self::Target(Extra::ByteMap(_)) => XMMS,
+            Self::Target(Extra::ByteMap(lanes)) => lanes.written,
             Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             Self::Block => {
                 let words = [Reg::R8, Reg::R9, Reg::R10, Reg::R11];
@@ -484,6 +509,7 @@ impl Placed for Inst {
             {
                 SCALARS
             }
+            Opcode::Target(Extra::ByteMap(lanes)) if lanes.floats >> use_at & 1 == 1 => SCALARS,
             Opcode::LoadIncoming
             | Opcode::LoadOutgoing
             | Opcode::StoreIncoming
@@ -631,7 +657,7 @@ pub(crate) enum FramePointers {
 mod tests {
     use super::*;
     use barb::index::Range;
-    use faun_machine::ir::{Binary, Class, FunctionId, Offset, Width, validate};
+    use faun_machine::ir::{Binary, Class, FunctionId, Offset, Relation, Width, validate};
     use faun_regalloc::selection::{Callee, vreg};
 
     #[test]
@@ -1000,7 +1026,7 @@ mod tests {
             let bound = b.constant(Class::Word, 100);
             let address = b.address_of(data);
             let result = b.loop_(&[zero, zero], &[Class::Word; 2], |b, args| {
-                let again = b.compare(faun_machine::ir::Relation::Less, args[0], bound);
+                let again = b.compare(Relation::Less, args[0], bound);
                 let sum = b.if_(
                     again,
                     &[Class::Word],
@@ -1078,7 +1104,7 @@ mod tests {
             let base = b.convert(Class::Word, buffer);
             b.loop_(&[zero], &[], |b, state| {
                 let at = state[0];
-                let done = b.compare(faun_machine::ir::Relation::Equal, at, end);
+                let done = b.compare(Relation::Equal, at, end);
                 b.exit_if(done, |b| b.break_(&[]));
                 let one = b.constant(Class::Word, 1);
                 for (mask, displacement) in [(1, 0), (2, 0), (3, 0), (4, 127), (5, 0)] {
@@ -1169,6 +1195,72 @@ mod tests {
             );
         });
         program
+    }
+
+    /// 0 where `left` is less than `right`, 1 where they are equal, else 2.
+    fn way(b: &mut faun_machine::ir::Builder, left: ValueId, right: ValueId) -> ValueId {
+        let answer = |b: &mut faun_machine::ir::Builder, way| {
+            let way = b.constant(Class::Word, way);
+            b.yield_(&[way]);
+        };
+        let less = b.compare(Relation::Less, left, right);
+        b.if_(
+            less,
+            &[Class::Word],
+            |b| answer(b, 0),
+            |b| {
+                let same = b.compare(Relation::Equal, left, right);
+                let ways = b.if_(same, &[Class::Word], |b| answer(b, 1), |b| answer(b, 2));
+                b.yield_(&ways);
+            },
+        )[0]
+    }
+
+    /// Which way two numbers compare, tested for one and then for another.
+    /// With `kept`, the way is also returned.
+    fn three_ways(kept: bool) -> Program {
+        let (mut program, main) = Program::new("main");
+        let data = program.intern(&[1, 2]);
+        program.define(main, |b, _| {
+            let address = b.address_of(data);
+            let [left, right] = [0, 1].map(|at| b.load(Width::Byte, address, Offset::Bytes(at)));
+            let way = way(b, left, right);
+            let returns = |b: &mut faun_machine::ir::Builder, number| {
+                let number = b.constant(Class::Word, number);
+                let number = if kept {
+                    b.binary(Binary::Add, number, way)
+                } else {
+                    number
+                };
+                b.ret(&[number]);
+            };
+            let zero = b.constant(Class::Word, 0);
+            let is_less = b.compare(Relation::Equal, way, zero);
+            b.if_(
+                is_less,
+                &[],
+                |b| returns(b, 70),
+                |b| {
+                    let one = b.constant(Class::Word, 1);
+                    let is_same = b.compare(Relation::Equal, way, one);
+                    b.if_(is_same, &[], |b| returns(b, 80), |b| returns(b, 90));
+                },
+            );
+        });
+        program
+    }
+
+    #[test]
+    fn a_way_tested_again_beyond_the_first_test_is_tested_once() {
+        for kept in [false, true] {
+            let program = three_ways(kept);
+            validate(&program).unwrap();
+            let selected = select_plain(&program).unwrap();
+            let branches = (selected.blocks.iter())
+                .filter(|block| matches!(block.terminator, Terminator::Branch { .. }))
+                .count();
+            assert_eq!(branches, if kept { 4 } else { 2 });
+        }
     }
 
     #[test]
@@ -1320,7 +1412,7 @@ mod tests {
                         limit
                     };
                     let next = b.binary(Binary::Add, state[0], rest);
-                    let more = b.compare(faun_machine::ir::Relation::Less, next, limit);
+                    let more = b.compare(Relation::Less, next, limit);
                     b.if_(more, &[], |b| b.continue_(&[next]), |b| b.break_(&[next]));
                 })[0];
                 let nine = b.constant(Class::Word, 9);

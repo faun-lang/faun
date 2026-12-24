@@ -1,7 +1,7 @@
 use super::suggestions::{NamedCall, unknown_type};
 use super::uses::Meaning;
 use super::{
-    Alone, ClauseResolver, HashMap, HiddenPlace, MemberUse, NameError, Nesting, Outside, PassError,
+    Alone, ClauseResolver, HashMap, HiddenPlace, MemberUse, NameError, Outside, PassError,
     QualifiedWord, Symbol, UnimportedMember, capitalised, error, h, literal, reject_repeated_field,
     s, similar,
 };
@@ -261,28 +261,21 @@ impl ClauseResolver<'_> {
                 body,
             )?,
             // A section's dot supplies the lambda parameter used as its first
-            // receiver.
-            s::ExprKind::Section(body) => {
-                let start = usize::try_from(expression.span.start).expect("u32 fits usize");
-                let dot = s::Name(s::Span::new(start, start + 1));
-                self.lambda(
-                    |resolver| Ok(vec![resolver.pattern_written(&s::Pattern::Bind(dot))?]),
-                    body,
-                )?
-            }
-            // Restore the outer scope after resolving the block, including any
-            // rebindings.
-            s::ExprKind::Block(lines) => {
-                let saved = self.locals.clone();
-                let outer = self.nesting;
-                if outer == Nesting::Clause {
-                    self.nesting = Nesting::Block;
-                }
-                let body = self.lines(&tree[lines], None);
-                self.nesting = outer;
-                self.locals = saved;
-                h::ExprKind::Block(Box::new(body?))
-            }
+            // receiver. Nobody names it, so a section in a section binds it anew.
+            s::ExprKind::Section(body) => self.lambda(
+                |resolver| {
+                    let start = usize::try_from(expression.span.start).expect("u32 fits usize");
+                    let dot = resolver.symbols.intern(".");
+                    let local = resolver.fresh_local();
+                    resolver.locals.insert(dot, local);
+                    resolver
+                        .scope
+                        .record(|recorder| recorder.bind(local, s::Span::new(start, start + 1)));
+                    Ok(vec![h::Pattern::Bind(local)])
+                },
+                body,
+            )?,
+            s::ExprKind::Block(lines) => h::ExprKind::Block(Box::new(self.block(&tree[lines])?)),
             s::ExprKind::Paren(_) => unreachable!("a value in parentheses is read as the value"),
             s::ExprKind::Call(head, arguments) => {
                 let named_call = |name| NamedCall::of(tree, expression, name, arguments);
@@ -391,12 +384,10 @@ impl ClauseResolver<'_> {
             s::ExprKind::If { condition, yes, no } => {
                 let before = self.locals.clone();
                 let condition = self.condition(condition);
-                let outer = std::mem::replace(&mut self.nesting, Nesting::Branch);
-                let yes = condition.and_then(|condition| Ok((condition, self.expr(yes)?)));
+                let yes = condition.and_then(|condition| Ok((condition, self.body(yes, &before)?)));
                 self.hide(&before, HiddenPlace::If);
                 self.locals.clone_from(&before);
                 let no = yes.and_then(|yes| Ok((yes, self.expr(no)?)));
-                self.nesting = outer;
                 self.locals.clone_from(&before);
                 let ((condition, yes), no) = no?;
                 h::ExprKind::If(Box::new(condition), Box::new(yes), Box::new(no))
@@ -448,11 +439,7 @@ impl ClauseResolver<'_> {
                 right,
             } => {
                 let left = self.expr(left)?;
-                let conditional = matches!(operator, s::BinaryOp::Or);
-                self.conditional += u32::from(conditional);
-                let right = self.expr(right);
-                self.conditional -= u32::from(conditional);
-                h::ExprKind::Binary(operator, Box::new(left), Box::new(right?))
+                h::ExprKind::Binary(operator, Box::new(left), Box::new(self.expr(right)?))
             }
         };
         let site = self.sites.fresh();

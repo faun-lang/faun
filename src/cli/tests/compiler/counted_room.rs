@@ -52,6 +52,47 @@ fn counted_loops_write_their_own_lists() {
     }
 }
 
+/// Each element is worked out from one the loop wrote itself, or from the
+/// list it was handed, which something else still holds.
+#[test]
+fn counted_loops_read_what_they_write() {
+    let package = Package::new(
+        "counted-room-read",
+        r#"
+        import std {Succ}
+
+        copy : (Nat, Nat, List(U8)) -> List(U8)
+        copy(0, _, out) -> out
+        copy(Succ(left), back, out) -> copy(left, back, out.append(out.get(out.size() - back).ok_or(0) + 1))
+
+        show : List(U8) -> Str
+        show(list) -> list.map(|each| each.inspect()).join(",")
+
+        main!(host) -> (
+          args = host.args!()
+          n = args.size()
+          base = copy(n + 1, 0, [])
+          far = copy(n + 4, 2, [*base, 7])
+          near = copy(n + 2, 1, base)
+          host.println!("${show(base)} ${show(far)} ${show(near)}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (status, stdout.trim()),
+            (Some(0), "1,1 1,1,7,2,8,3,9,4 1,1,2,3,4"),
+            "{target}: {stderr}"
+        );
+    }
+}
+
 /// What the program prints given `calls` bytes of input, and the fuel it
 /// burned.
 fn joined(package: &Package, calls: usize) -> (String, u64) {

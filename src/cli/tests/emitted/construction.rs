@@ -15,10 +15,8 @@ use faun_machine::ir::Class;
 
 const INTERPOLATION: &str = r#"
     main!(host) -> (
-      args = host.args!()
-      a = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
-      args = host.args!()
-      b = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
+      a = Str.from_utf8(host.args!().get(1).ok_or([])).ok_or("")
+      b = Str.from_utf8(host.args!().get(2).ok_or([])).ok_or("")
       host.println!("[${a} and ${b}]")
       host.exit!(0)
     )
@@ -611,10 +609,8 @@ fn short_chain_keeps_a_join_routine_already_needed_elsewhere() {
         Stage::Claims,
         r#"
         main!(host) -> (
-          args = host.args!()
-          a = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
-          args = host.args!()
-          b = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
+          a = Str.from_utf8(host.args!().get(1).ok_or([])).ok_or("")
+          b = Str.from_utf8(host.args!().get(2).ok_or([])).ok_or("")
           host.print!(a.concat(b))
           host.print!("[${a} and ${b}]")
           host.exit!(0)
@@ -631,10 +627,8 @@ fn short_chain_keeps_a_join_routine_already_needed_elsewhere() {
 fn short_chain_is_written_by_a_routine_a_long_one_needs() {
     let source = r#"
         main!(host) -> (
-          args = host.args!()
-          a = Str.from_utf8(args.get(1).ok_or([])).ok_or("")
-          args = host.args!()
-          b = Str.from_utf8(args.get(2).ok_or([])).ok_or("")
+          a = Str.from_utf8(host.args!().get(1).ok_or([])).ok_or("")
+          b = Str.from_utf8(host.args!().get(2).ok_or([])).ok_or("")
           host.print!(a.concat(b))
           host.print!("[${a} and ${b}]")
           host.print!("<${a}, ${b}, ${a}, ${b} and ${a}>")
@@ -1189,8 +1183,8 @@ fn tagged_result_destructured_at_once_is_not_built() {
         walk : (List(U8), List(U8), Nat, Nat) -> Nat
         walk(_, _, 0, sum) -> sum
         walk(perm, count, left, sum) ->
-          if following(perm, count, 0) is Ok((perm, count, r))
-          then walk(perm, count, left - 1, sum + r + perm.get(r).ok_or(0).to_nat())
+          if following(perm, count, 0) is Ok((raised, lowered, r))
+          then walk(raised, lowered, left - 1, sum + r + raised.get(r).ok_or(0).to_nat())
           else sum
 
         app : {stdin: List(U8), *} -> Str

@@ -68,16 +68,16 @@ word(text) -> if text is ("get" | "fetch") then 1 else 0
 last : List(Nat) -> Nat
 last(xs) -> if xs is [*_, x] & x is 1..9 then x else 0
 
-# A name in a pattern always binds: one in scope is bound again where the
-# test holds, as `=` would bind it, and `==name` compares instead. Where the
-# ways meet it may be one type or another, so long as nothing reads it there.
+# A name in a pattern always binds, so it is one not yet in scope: `==name`
+# compares with one that is. An `else` that leaves lets the lines below read
+# what the pattern bound.
 inner : Result(Nat, [Gone]) -> Nat
-inner(step) -> if step is Ok(step) then step else 0
+inner(step) -> if step is Ok(n) then n else 0
 
 limited : (Result(Nat, [Gone]), Nat) -> Nat
 limited(r, limit) -> (
-  r is Ok(limit) else return limit
-  limit + 1
+  r is Ok(n) else return limit
+  n + 1
 )
 
 capped : (Result(Nat, [Gone]), Nat) -> Bool
@@ -199,9 +199,7 @@ completed([outcome, *outcomes]) -> (
 expect completed([Done, Skipped, Done]) == Ok(2)
   & completed([Done, Failed]) == Error(Failed)
 
-# A binding naming a name in scope shadows it on the lines below, to the
-# end of its block. What a branch decides is the branch's value, bound
-# where the branch is.
+# What a branch decides is the branch's value, bound where the branch is.
 tally : (List(Nat), Bool) -> (Nat, Nat)
 tally(xs, strict) -> (
   count = xs.size()

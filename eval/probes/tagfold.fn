@@ -36,7 +36,7 @@ weight(Message({from, text})) ->
   from + text.size() + text.to_utf8().first().ok_or(0).to_nat()
 
 mixed : (List(Event), Nat) -> Nat
-mixed(events, sum) -> events.fold(sum, |sum, event| (sum * 31 + weight(event)) % 65521)
+mixed(events, sum) -> events.fold(sum, |hash, event| (hash * 31 + weight(event)) % 65521)
 
 main!(host) -> (
   args = host.args!()

@@ -35,6 +35,8 @@ enum Walk {
     CountingDown,
     /// Until the count is what the walk is told.
     CountingTo,
+    /// While the count is less than what the walk is told.
+    CountingBelow,
     /// Until none of three are left.
     ThreeRounds,
     /// The same, adding to a list in each round.
@@ -111,40 +113,42 @@ fn added(b: &mut Builder, index: ValueId, length: ValueId) -> ValueId {
 
 fn round(b: &mut Builder, state: &[ValueId], outside: Outside, asked: Index, walk: Walk) {
     let [at, left, length, sum] = [state[0], state[1], state[2], state[3]];
+    let leave = |b: &mut Builder| b.break_(&[sum]);
+    let go_on = |b: &mut Builder| {
+        if walk == Walk::Nesting {
+            b.loop_(&[], &[], |b, _| b.break_(&[]));
+        }
+        if walk == Walk::Appending {
+            let words = b.shape(&[Class::Word]);
+            let none = b.constant(Class::Word, 0);
+            let list = b.buffer_empty(outside.list, words);
+            b.buffer_append(BufferSlice::new(list, none, none), words, &[sum]);
+        }
+        let index = index(b, asked, outside.from, at);
+        let added = added(b, index, length);
+        let sum = b.binary(Binary::Add, sum, added);
+        let one = b.constant(COUNT, 1);
+        let at = b.binary_at(COUNT, Binary::Add, at, one);
+        let left = b.binary_at(COUNT, Binary::Sub, left, one);
+        let length = if walk == Walk::Shortening {
+            b.binary_at(COUNT, Binary::Monus, length, one)
+        } else {
+            length
+        };
+        b.continue_(&[at, left, length, sum]);
+    };
+    if walk == Walk::CountingBelow {
+        let below = b.compare(Relation::Less, at, outside.rounds);
+        b.if_(below, &[], go_on, leave);
+        return;
+    }
     let done = if walk == Walk::CountingTo {
         b.compare(Relation::Equal, at, outside.rounds)
     } else {
         let zero = b.constant(COUNT, 0);
         b.compare(Relation::Equal, left, zero)
     };
-    b.if_(
-        done,
-        &[],
-        |b| b.break_(&[sum]),
-        |b| {
-            if walk == Walk::Nesting {
-                b.loop_(&[], &[], |b, _| b.break_(&[]));
-            }
-            if walk == Walk::Appending {
-                let words = b.shape(&[Class::Word]);
-                let none = b.constant(Class::Word, 0);
-                let list = b.buffer_empty(outside.list, words);
-                b.buffer_append(BufferSlice::new(list, none, none), words, &[sum]);
-            }
-            let index = index(b, asked, outside.from, at);
-            let added = added(b, index, length);
-            let sum = b.binary(Binary::Add, sum, added);
-            let one = b.constant(COUNT, 1);
-            let at = b.binary_at(COUNT, Binary::Add, at, one);
-            let left = b.binary_at(COUNT, Binary::Sub, left, one);
-            let length = if walk == Walk::Shortening {
-                b.binary_at(COUNT, Binary::Monus, length, one)
-            } else {
-                length
-            };
-            b.continue_(&[at, left, length, sum]);
-        },
-    );
+    b.if_(done, &[], leave, go_on);
 }
 
 /// The sums of walks that start so far, go so many rounds and are within
@@ -225,7 +229,9 @@ fn asks_once(asked: Index, walk: Walk, of: &[[u64; 3]]) {
     validate(&once).unwrap();
     let mut asked = asked_in_loops(&once);
     asked.sort_unstable();
-    assert_eq!(asked, [0, 1]);
+    // A walk that goes on while its count is less asks that of each round.
+    let own = usize::from(walk == Walk::CountingBelow);
+    assert_eq!(asked, [own, own + 1]);
     assert_eq!(returned(&once, once.entry()), returned(&p, p.entry()));
 }
 
@@ -238,6 +244,8 @@ fn asks_of_the_last_index_once() {
     asks_once(Index::Sum, Walk::CountingDown, &[[40, 0, 15], [15, 1, 15]]);
     asks_once(Index::Sum, Walk::CountingTo, &sums);
     asks_once(Index::Sum, Walk::CountingTo, &[[40, 0, 15], [0, 11, 0]]);
+    asks_once(Index::Sum, Walk::CountingBelow, &sums);
+    asks_once(Index::Sum, Walk::CountingBelow, &[[40, 0, 15], [0, 11, 0]]);
 }
 
 /// The index of round `n` from the first, 0, is `16n + 16`, `32n + 16`,

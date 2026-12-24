@@ -207,7 +207,7 @@ impl Lowering<'_> {
                 fields.extend(self.formed_leaves(b, &formed, carried)?);
             }
         }
-        if let Storage::Tagged(run) = self.carries[owner.index()] {
+        if let Storage::Tagged(run) | Storage::Signed(run) = self.carries[owner.index()] {
             return leaves(self.known_tagged(b, ctor, run, fields));
         }
         match self.carried(owner, self.facts.expression_bounds(expr)) {
@@ -768,7 +768,7 @@ impl Lowering<'_> {
         let barb::ConstantView::Constructor(ctor) = value.view() else {
             unreachable!("a product constant is a constructor");
         };
-        if let Storage::Tagged(run) = storage {
+        if let Storage::Tagged(run) | Storage::Signed(run) = storage {
             let mut fields = Vec::new();
             self.static_fields(b, ctor, &mut fields);
             let lowered = self.tagged(b, ctor.constructor(), run, &fields);
@@ -872,7 +872,7 @@ impl Lowering<'_> {
         let barb::ConstantView::Constructor(ctor) = value.view() else {
             unreachable!("a product constant is a constructor");
         };
-        if let Storage::Tagged(run) = storage {
+        if let Storage::Tagged(run) | Storage::Signed(run) = storage {
             let mut fields = Vec::new();
             self.known_fields(b, ctor, &mut fields)?;
             out.extend(self.known_tagged(b, ctor.constructor(), run, fields));
@@ -888,6 +888,9 @@ impl Lowering<'_> {
         run: barb::Range,
         fields: Vec<KnownLeaf>,
     ) -> Vec<KnownLeaf> {
+        if self.is_signed(ctor) {
+            return vec![self.known_signed(ctor, &fields)];
+        }
         let mut out = Vec::new();
         {
             let classes = &self.leaves[run.range()];

@@ -41,10 +41,8 @@ fn records_of_numbers_are_not_counted() {
         merged(depth, body) -> center(merged(depth - 1, {x: body.y, *body}), merged(depth - 1, {y: body.x + 1, *body}))
 
         main!(host) -> (
-          args = host.args!()
-          n = U32.wrap(args.size())
-          args = host.args!()
-          body = merged(args.size() + 3, {x: n, y: n * 3, vx: n + 1, vy: n + 2})
+          n = U32.wrap(host.args!().size())
+          body = merged(host.args!().size() + 3, {x: n, y: n * 3, vx: n + 1, vy: n + 2})
           host.exit!(U8.wrap(body.x + body.y + body.vx + body.vy))
         )
         ",

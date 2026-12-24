@@ -77,14 +77,12 @@ fn arguments_arrive_whole() {
     let package = Package::new(
         "macos-arguments",
         r#"main!(host) -> (
-          args = host.args!()
-          lines = args.drop(1).map(|bytes| (
+          lines = host.args!().drop(1).map(|bytes| (
             argument = Str.from_utf8(bytes).ok_or("")
             "[${argument}]"
           ))
           host.print_lines!(lines)
-          args = host.args!()
-          host.exit!(U8.wrap(199 + args.size()))
+          host.exit!(U8.wrap(199 + host.args!().size()))
         )"#,
     );
     let args = [
