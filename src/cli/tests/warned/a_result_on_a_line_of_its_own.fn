@@ -21,3 +21,15 @@ main!(host) -> (
   report!(host, [])
   host.exit!(0)
 )
+
+# A field that takes a name's value is no line.
+both(a, b) -> (
+  first = Ok(a)
+  Result.map2.{first, second: Ok(b)}
+)
+
+failing = {last: {result: Ok(1), at: 2}}
+failed(result) -> {last.result: result, *failing}
+
+expect both(1, 2) == Ok({first: 1, second: 2})
+expect failed(Error(Missing)).last.at == 2
