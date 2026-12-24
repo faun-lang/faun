@@ -344,11 +344,11 @@ type Named = (&'static str, Backend, Vec<u8>);
 /// and each other way to compute it.
 fn fused_images(source: &Path) -> (Vec<u8>, Vec<Named>) {
     let recognized = build_for(source, baseline(), Floats::Recognized);
-    let fused = [0xC4, 0xE2, 0xF9, 0xB9];
-    assert!(
-        recognized.windows(4).any(|bytes| bytes == fused),
-        "no vfmadd231sd"
-    );
+    // The bits left out name the registers.
+    let is_fused = |code: &[u8]| {
+        code[0] == 0xC4 && [code[1] & 0x1F, code[2] & 0x87, code[3]] == [2, 0x81, 0xB9]
+    };
+    assert!(recognized.windows(4).any(is_fused), "no vfmadd231sd");
     let software = without_fma(&recognized);
     assert!(software != recognized, "the start records no FMA3");
     let walked = build_for(source, baseline(), Floats::Walked);
