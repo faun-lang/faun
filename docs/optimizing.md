@@ -250,6 +250,17 @@ every seed:
 | Folded 128-bit product              | 4%                     | 4%                    | 26%                    |
 | SipHash-1-3                         | 82%                    | 23%                   | 77%                    |
 
+- **The last word needs no multiplication.** The table was measured when each
+  word was added before the multiplication. Adding it after gives a polynomial
+  of one degree less, and a key of one word is only added to the secret point.
+  That took 9% of the instructions off `k-nucleotide` and 7% off `lru`, with
+  as few places examined for numbers that count up.
+- **An index filled to half, not three quarters,** ran 14% cheaper on `lru`,
+  counting a branch miss as 60 instructions, and 8% on `reconcile`. But peak
+  memory rose 57% on `datalog`, 59% on `reconcile` and 98% on `lru`.
+- **Choosing between a key's first two places without a branch** halved the
+  branch misses of `k-nucleotide`, but added 11% to its instructions and 12%
+  to those of `lru`.
 - **A folded product has a weak difference even with a secret multiplier.**
   Over every state and odd multiplier of 8 to 12 bits, a word and its
   complement collided with probability near 2^(-0.43 bits), which would be
