@@ -12,12 +12,15 @@ and needs a target with sockets.
 - **A poller owns each socket it waits on,** and its event returns the socket, so
   nothing else can use one meanwhile. A window it only watches: its event says that
   the window may have events, and the program reads them. Closing a poller closes
-  what it still owns.
+  what it still owns. Anything else a target can watch belongs with windows, unless
+  its bytes should take turns with the sockets'.
 - **A read fills a list the program passes and gets back,** so one buffer serves a
-  connection for its life.
-- **Sockets take turns.** Each ready one does one operation and then goes behind the
-  others, and the system is asked regularly what else is ready. A client that never
-  stops sending delays nobody.
+  connection for its life. A connection that has sent nothing has none.
+- **Everything takes turns.** Each ready socket does one operation and then goes
+  behind the others, as do timers and sources that failed to start, and the system
+  is asked regularly what else is ready. Neither a client that never stops sending
+  nor a connection that fails at once delays anything else. Only a cancelled source
+  comes first.
 - **`Send` ends once every byte is sent,** however few the system takes at a time, and
   `Receive` once there are any.
 - **A listener with no descriptors left for a connection tries again shortly,** rather

@@ -95,9 +95,18 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - Whether an operation waits is in the socket's type. A `TcpStream` waits.
   `watch_with!` consumes it and returns a `WatchedTcpStream`, whose operations return
   `Error(WouldWait)` instead. So blocking code has no `WouldWait` to handle, and
-  code with many sockets cannot block on one.
+  code with many sockets cannot block on one. A watched listener accepts streams
+  that already do not wait.
+- A connection still being made has a type of its own, `ConnectingTcpStream`, whose
+  `finish!` returns the stream, the attempt again, or why it failed. The system says
+  why only once, so a stream that never connected must not be one that can be read.
 - `duplicate!` returns another stream of the same connection, so that one part of a
   program can send while another receives.
+- `receive!` takes the longest datagram wanted, and returns `Error(TooLong)` for a
+  longer one. Every system would cut it off without saying so.
+- A listener at `::` also accepts IPv4 clients, whose addresses are then
+  `::ffff:a.b.c.d`. An address has no zone, so a link-local one that needs an
+  interface cannot be reached.
 - `read_onto!` reads onto the end of a list it is passed and returns it, so one
   buffer serves a whole connection. `write_some_pieces!` sends a head and a body
   without joining them.
@@ -107,11 +116,22 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - The host has only a watcher. Each thing is registered by its own `watch_with!`, under
   a key the program picks, and the watcher returns the keys of what changed.
 - It reports each change once, which costs one registration for a socket's life. In
-  return a program must use what changed until it returns `Error(WouldWait)`.
+  return a program must use what changed until an operation returns
+  `Error(WouldWait)`, or reads or writes less than was asked of it. `epoll` and
+  `kqueue` work so. Where a system does not, as Windows, the socket's operation asks
+  to be told again as it returns either, at the cost of a system call.
+- `is_ended` and `is_urgent` say when a short read is no sign that nothing is left:
+  the end is, or a read stopped at urgent data. A program then reads until
+  `Error(WouldWait)`.
 - The [poller](../../examples/libraries/poller/README.md) is a library that does so.
   It owns the sockets, performs the operations in turn and returns each finished one
   as an event. So a program cannot touch a socket while an operation is under way,
   and a busy socket does not keep the others waiting.
+- The poller owns what it performs operations on: sockets and standard input. For
+  anything else, such as a window, it only passes on that something changed, and the
+  program keeps the thing and calls it. So a target adds a new kind of thing to wait
+  for with a `watch_with!` alone, and one whose bytes should take turns with the
+  sockets' becomes a source.
 - The value kept with an operation says what to do next. That is what `async`
   generates and Faun writes down. Protocol libraries are pure steps, and
   runners such as [http](../../examples/libraries/http/README.md) hide the
@@ -188,8 +208,14 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - **Environment:** a snapshot with a pure lookup, and nothing to set.
 - **Files:** atomic replacement as a library over `rename`, and directories on
   every target with files. No working directory, absolute paths, `mmap` or locks.
-- **Networking:** resolving names is a capability of its own. TLS and HTTP are
-  libraries.
+- **Networking:** resolving names is a capability of its own, `Names`.
+  `names.addresses!(name, within)` returns a list of addresses, in the order to try
+  them, or `NoSuchName`, `TimedOut`, `Unavailable` or `Other`. It finds what other
+  programs on the machine find, so macOS asks the system's resolver. Linux has none
+  outside a C library, so there it reads `/etc/hosts` and `/etc/resolv.conf` and
+  asks those servers with the [dns](../../examples/libraries/dns/README.md) library's
+  code. It waits, so a program with a poller calls it before, or uses the library.
+  TLS and HTTP are libraries.
 - **Processes:** a complete description and no `fork`. Nothing is inherited
   unless it says so. One call runs a child and collects its output, since
   reading two pipes in turn deadlocks.
