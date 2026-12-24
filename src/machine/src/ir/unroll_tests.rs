@@ -176,6 +176,56 @@ fn counts_the_rounds_every_caller_asks_for() {
     assert!(unroll(&asking([5, 6])).is_none());
 }
 
+/// Five rounds, each tripling one of twelve words and adding its index
+/// `sums` times. The words go on in the places after their own where
+/// `turned`.
+fn turning(sums: usize, turned: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    let asked = p.declare("asked", &[], &[Class::Word; 12]);
+    p.define(asked, |b, _| {
+        let words: Vec<_> = (0..12).map(|at| b.constant(Class::Word, at * at)).collect();
+        b.ret(&words);
+    });
+    p.define(main, |b, _| {
+        let [zero, rounds] = [0, 5].map(|value| b.constant(Class::Word, value));
+        let mut start = vec![zero];
+        start.extend(b.call(asked, &[]));
+        let answer = b.loop_(&start, &[Class::Word], |b, state| {
+            let (index, words) = (state[0], &state[1..]);
+            let done = b.compare(Relation::Equal, index, rounds);
+            b.exit_if(done, |b| b.break_(&words[..1]));
+            let three = b.constant(Class::Word, 3);
+            let first = (0..sums).fold(words[0], |sum, _| {
+                let tripled = b.binary(Binary::Mul, sum, three);
+                b.binary(Binary::Add, tripled, index)
+            });
+            let one = b.constant(Class::Word, 1);
+            let mut next = vec![b.binary(Binary::Add, index, one), first];
+            next.extend(&words[1..]);
+            if turned {
+                next[1..].rotate_left(1);
+            }
+            b.continue_(&next);
+        });
+        b.ret(&answer);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+#[test]
+fn writes_out_longer_rounds_that_turn_their_words() {
+    let p = turning(40, true);
+    let written = unroll(&p).expect("the words pay for the rounds");
+    validate(&written).unwrap();
+    assert_eq!(count(&written, is_loop), 0);
+    assert_eq!(returned(&written, written.entry()), returned(&p, p.entry()));
+    // Sixteen instructions are the most a word changing places pays for.
+    for (sums, turned) in [(40, false), (100, true)] {
+        assert!(unroll(&turning(sums, turned)).is_none());
+    }
+}
+
 #[test]
 fn keeps_a_loop_holding_another() {
     let written = unroll(&summing(5, Sum::Nested)).expect("the inner loop, of one round");
