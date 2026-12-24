@@ -1,7 +1,7 @@
 error: this update copies a `Box` without naming the type it builds
  --> a_lambda_parameter_known_later_to_be_a_wrapper_is_not_updated.fn:4:56
   |
-4 | bump(box, xs) -> xs.fold(box, |box, x| {n: box.n + x, *box})
+4 | bump(old, xs) -> xs.fold(old, |box, x| {n: box.n + x, *box})
   |                                                        ^^^ this is a `Box`
   |
   = note: braces alone build a record, and a wrapper is copied only inside its own constructor

@@ -1,0 +1,32 @@
+error: `n` is already bound
+ --> an_arm_cannot_bind_a_name_again.fn:3:6
+  |
+2 | seen(r, n) -> r is (
+  |         - bound here
+3 |   Ok(n) then n
+  |      ^ bound again here
+  |
+  = note: `n = f(n)` gives `n` its next value, in its own block
+  = help: write `==n` to compare the two, or give this value another name
+
+error: `n` is already bound
+ --> an_arm_cannot_bind_a_name_again.fn:8:26
+  |
+8 | either(r, n) -> r is (Ok(n) | Error(n) then n)
+  |           -              ^ bound again here
+  |           |
+  |           bound here
+  |
+  = note: `n = f(n)` gives `n` its next value, in its own block
+  = help: give this value another name
+
+error: `n` is already bound
+ --> an_arm_cannot_bind_a_name_again.fn:8:37
+  |
+8 | either(r, n) -> r is (Ok(n) | Error(n) then n)
+  |           -                         ^ bound again here
+  |           |
+  |           bound here
+  |
+  = note: `n = f(n)` gives `n` its next value, in its own block
+  = help: give this value another name

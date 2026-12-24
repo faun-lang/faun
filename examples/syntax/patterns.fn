@@ -202,6 +202,24 @@ doubled_head(xs) -> xs is [a, ==a, *_]
 
 expect pair_of(3, [3, 3, 1]) & !pair_of(3, [3, 1]) & doubled_head([2, 2]) & !doubled_head([2, 1])
 
+# `=` may give a name its next value from the earlier one, in the block the
+# name belongs to and at any type, and the earlier value is out of reach.
+stepped : (Nat, Result(Nat, [Gone])) -> Str
+stepped(n, r) -> (
+  n = n + 1
+  r is Ok(least) else return "gone"
+  (least, n) = (least + n, n * 10)
+  shown = List.range(3).map(|x| (
+    x = x + least
+    x * n
+  ))
+  n = List.range(2).fold(0, |sum, x| sum + x + n)
+  n = n.inspect()
+  "${n} ${shown}"
+)
+
+expect stepped(1, Ok(3)) == "41 [100, 120, 140]" & stepped(1, Error(Gone)) == "gone"
+
 # A list destructured from its end is covered as one taken from its front:
 # a stack grows and shrinks at its end, so a walk pops it there.
 Step : [Enter(Nat), Leave(Nat)]

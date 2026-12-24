@@ -1335,19 +1335,19 @@ fn resolve_branch(
         warnings,
         callers,
         locals: HashMap::default(),
+        bound_at: HashMap::default(),
+        block: BlockNumber(0),
+        blocks: 1,
+        lambda: BlockNumber(0),
         next_local: 0,
         alternative: None,
-        shadowing: None,
         compared: Some(Vec::new()),
         alternatives: PatternAlternatives::Outside,
-        pattern_context: PatternContext::Ordinary,
         hidden: HashSet::default(),
         tested: Vec::new(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
-        conditional: 0,
-        binding_context: BindingContext::Outside,
-        nested: 0,
+        line: None,
         bound: Vec::new(),
         read: HashSet::default(),
         lambdas: HashMap::default(),
@@ -1477,16 +1477,25 @@ enum PatternAlternatives {
     Inside,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PatternContext {
-    Ordinary,
-    Match,
+/// A block of lines, numbered in the order they are opened, so that a block
+/// has a greater number than those it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BlockNumber(u32);
+
+#[derive(Clone, Copy)]
+struct BoundAt {
+    span: s::Span,
+    /// The block whose lines may give the name its next value. A parameter's
+    /// is the body.
+    block: BlockNumber,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BindingContext {
-    Outside,
-    Binding,
+/// The line whose pattern is being resolved, once its value is.
+struct Line {
+    /// The locals its value reads.
+    read: HashSet<h::LocalId>,
+    /// The first local that its pattern may bind.
+    first: h::LocalId,
 }
 
 struct Alternatives {
@@ -1510,15 +1519,14 @@ struct ClauseResolver<'a> {
     warnings: &'a mut Warnings,
     callers: &'a mut Callers,
     locals: HashMap<Symbol, h::LocalId>,
+    bound_at: HashMap<h::LocalId, BoundAt>,
+    block: BlockNumber,
+    blocks: u32,
+    /// The block of the innermost lambda's body.
+    lambda: BlockNumber,
     next_local: u32,
     /// Later pattern alternatives reuse the first alternative's local IDs.
     alternative: Option<HashMap<Symbol, h::LocalId>>,
-    /// A pattern may shadow a local from its outer scope but cannot bind it
-    /// twice in the same binding.
-    shadowing: Option<HashSet<Symbol>>,
-    /// A match test may bind a name again in a condition, where an assignment
-    /// is rejected.
-    pattern_context: PatternContext,
     hidden: HashSet<Symbol>,
     tested: Vec<Symbol>,
     /// A test in one argument cannot introduce a local into another argument.
@@ -1527,11 +1535,7 @@ struct ClauseResolver<'a> {
     named_call: Option<NamedCall>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
-    /// Assignments are rejected inside conditions and the short-circuit
-    /// operands of `&` and `|`.
-    conditional: u32,
-    binding_context: BindingContext,
-    nested: u32,
+    line: Option<Line>,
     /// The names that lines bind, with `=`.
     bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,
@@ -1548,7 +1552,7 @@ mod bindings;
 mod builders;
 mod certain_expectation;
 mod errors;
-use errors::{Comparison, HiddenPlace, MemberKind, NameKind, Outside, OwnerKind, ResolveError};
+use errors::{Again, HiddenPlace, MemberKind, NameKind, Outside, OwnerKind, ResolveError};
 mod expressions;
 mod patterns;
 mod scope;
