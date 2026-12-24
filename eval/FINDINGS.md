@@ -181,6 +181,39 @@ no longer computes those.
 - **One routine called from many sites is smaller than the same code at
   each site**, which is what let binary-trees fit.
 
+## Hashing
+
+What each mixer adds to the instructions, or on wasm32 the fuel, of the
+multiplication modulo 2^64 that `Map` used before, which has collisions under
+every seed:
+
+| Mixer                               | `k-nucleotide`, x86-64 | 5,000 strings, x86-64 | `tally-update`, wasm32 |
+| ----------------------------------- | ---------------------- | --------------------- | ---------------------- |
+| Polynomial modulo 2^61 - 1 (chosen) | 36%                    | 9%                    | 24%                    |
+| Folded 128-bit product              | 4%                     | 4%                    | 26%                    |
+| SipHash-1-3                         | 82%                    | 23%                   | 77%                    |
+
+- **A folded product has a weak difference even with a secret multiplier.**
+  Over every state and odd multiplier of 8 to 12 bits, a word and its
+  complement collided with probability near 2^(-0.43 bits), which would be
+  2^-27 at 64 bits. A public multiplier cancels more often still. That is why
+  the polynomial is used, though the fold costs far less on x86-64.
+- **A 61-bit point costs more than its proof is worth on wasm32.** It takes a
+  whole 128-bit product, which wasm32 has no instruction for, and added 52% to
+  `tally-update`. On x86-64 it added 39% to `k-nucleotide`, little more than
+  the 31-bit point's 36%.
+- **What a key's `hash_into` inlines counts too.** Writing a large natural as
+  a list of words put more copies of the mixer into every caller. A lookup and
+  an update of one key then no longer shared a digest, and `tally-lookup` ran
+  37% more fuel than with a call for the rare case.
+- **A mixer has to be judged on numbers that count up, and on many seeds.**
+  The polynomial alone averaged up to 900 places examined for each insertion,
+  under about 1% of seeds. One multiplication after it looked fine on 1,000
+  seeds and still reached 600 places on one in 50,000. Two multiplications
+  stayed below 4 places on all of 300,000.
+- **Constant evaluation pays for each hash.** A closed map of naturals is
+  built once up to 248 keys, where it was up to 267.
+
 ## Compiling
 
 - **Decide once, not per loop or per site.** Working out which loops

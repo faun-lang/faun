@@ -29,7 +29,7 @@ pub(super) fn program(
     (p, test)
 }
 
-fn run(p: &Program, test: FunctionId, args: &[BigUint], word_bits: u16) -> Vec<BigUint> {
+pub(super) fn run(p: &Program, test: FunctionId, args: &[BigUint], word_bits: u16) -> Vec<BigUint> {
     let evaluation = evaluate::evaluate(
         p,
         test,

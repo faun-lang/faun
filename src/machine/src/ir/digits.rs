@@ -69,7 +69,7 @@ pub(super) fn sub_borrow(
 /// The two words of `x * y`, low then high: the product at the word, which
 /// is its low word, and the high word a target multiplying two words into
 /// two answers in the same instruction. A target without one has it written
-/// as the products of halves: see [`high_of_halves`].
+/// as the products of halves: see [`mul_halves`].
 pub(super) fn mul_wide(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> WideProduct {
     // The high word first: written as halves, it evaluates the low word on
     // the way, which the product after it then is.
@@ -110,4 +110,30 @@ pub(super) fn mul_halves(
         low: lo,
         high: b.binary(Binary::Add, hi, low_carry),
     }
+}
+
+/// The high half of the 128-bit product of two numbers of at most 64 bits,
+/// for a target whose word is narrower. No sum passes 64 bits: a product of
+/// halves leaves room for two more.
+pub(super) fn high_of_halves(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> ValueId {
+    let whole = Class::fixed(64);
+    let half = Class::fixed(32);
+    let upper = |b: &mut Builder<'_>, value| {
+        let shifted = b.shift(whole, Direction::Down, value, 32);
+        b.fit_word(half, shifted)
+    };
+    let [x0, y0] = [x, y].map(|value| b.convert(half, value));
+    let [x1, y1] = [x, y].map(|value| upper(b, value));
+    let low = b.binary_at(whole, Binary::Mul, x0, y0);
+    let carried = upper(b, low);
+    let across = b.binary_at(whole, Binary::Mul, x1, y0);
+    let across = b.binary_at(whole, Binary::Add, across, carried);
+    let partial = b.convert(half, across);
+    let back = b.binary_at(whole, Binary::Mul, x0, y1);
+    let back = b.binary_at(whole, Binary::Add, back, partial);
+    let high = b.binary_at(whole, Binary::Mul, x1, y1);
+    [across, back].into_iter().fold(high, |high, middle| {
+        let carried = upper(b, middle);
+        b.binary_at(whole, Binary::Add, high, carried)
+    })
 }

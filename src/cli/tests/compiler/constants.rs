@@ -198,7 +198,7 @@ const CLOSED: &str = r"
     keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
 
     lookup : U8 -> Nat
-    lookup(byte) -> keys(256).get(byte.to_nat() * 16).ok_or(0)
+    lookup(byte) -> keys(192).get(byte.to_nat() * 16).ok_or(0)
 
     sum : (List(U8), Nat) -> Nat
     sum([], total) -> total
@@ -211,7 +211,7 @@ const CLOSED: &str = r"
 ";
 
 fn closed_sum(bytes: &[u8]) -> u64 {
-    let keys: std::collections::HashMap<u64, u64> = (0..256u64)
+    let keys: std::collections::HashMap<u64, u64> = (0..192u64)
         .map(|code| (code * 2_654_435_761 % 4096, code))
         .collect();
     bytes
@@ -259,10 +259,10 @@ fn merges_identical_closed_calls() {
         keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
 
         found : U8 -> Bool
-        found(byte) -> keys(256).contains(byte.to_nat() * 16)
+        found(byte) -> keys(192).contains(byte.to_nat() * 16)
 
         code : U8 -> Nat
-        code(byte) -> keys(256).get(byte.to_nat() * 16).ok_or(0)
+        code(byte) -> keys(192).get(byte.to_nat() * 16).ok_or(0)
 
         sum : (List(U8), Nat) -> Nat
         sum([], total) -> total
@@ -305,7 +305,7 @@ fn computes_closed_argument_once() {
 
         sum : (List(U8), Nat) -> Nat
         sum([], total) -> total
-        sum([byte, *rest], total) -> sum(rest, total + code(256, byte))
+        sum([byte, *rest], total) -> sum(rest, total + code(192, byte))
 
         app : {stdin: List(U8), *} -> Str
         app(input) -> sum(input.stdin, 0).inspect()

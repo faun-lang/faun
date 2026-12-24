@@ -24,7 +24,7 @@ Slot(k, v) : [Filled(k, v), Removed].(
 # Equal keys must hash alike. Insertion order determines
 # the order of `to_list` and `fold` but does not affect equality. See also
 # `SortedMap` for entries in key order.
-Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
+Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The empty map.
   #
   # The same as `with_seed(0)`.
@@ -70,7 +70,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The seed affects neither insertion order nor equality. When the keys come
   # from untrusted input, use a seed from the host's `Entropy`.
   with_seed : U64 -> Map(k, v)
-  with_seed(seed) -> Map({seed, slots: [], index: List.repeat(0, 16), size: 0})
+  with_seed(seed) ->
+    Map({hasher: mixer_seeded(seed), slots: [], index: List.repeat(0, 16), size: 0})
   expect Map.with_seed(7).is_empty()
   expect Map.with_seed(7).insert("a", 1) == Map.of_list([("a", 1)])
 
@@ -92,7 +93,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   #
   # See also `contains`.
   get : (Map(k, v), k) -> Result(v, [Missing]) where Hashable(k)
-  get(Map({seed, slots, index, *}), key) -> slot_of(seed, index, slots, key) is (
+  get(Map({hasher, slots, index, *}), key) -> slot_of(hasher, index, slots, key) is (
     Found(_, position) then value_at(slots, position)
     Vacant(_) then Error(Missing)
   )
@@ -103,8 +104,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   #
   # See also `get`.
   contains : (Map(k, v), k) -> Bool where Hashable(k)
-  contains(Map({seed, slots, index, *}), key) ->
-    slot_of(seed, index, slots, key) is Found(_, _)
+  contains(Map({hasher, slots, index, *}), key) ->
+    slot_of(hasher, index, slots, key) is Found(_, _)
   expect Map.of_list([("a", 1)]).contains("a")
   expect !Map.of_list([("a", 1)]).contains("b")
 
@@ -113,13 +114,13 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # An equal key replaces both the stored key and its value in the same
   # position. A new key goes at the end. See also `update` and `update_or`.
   insert : (Map(k, v), k, v) -> Map(k, v) where Hashable(k)
-  insert(Map({seed, slots, index, size}), key, value) -> (
-    digest = digest_of(seed, key)
+  insert(Map({hasher, slots, index, size}), key, value) -> (
+    digest = digest_of(hasher, key)
     probed(index, slots, digest, key) is (
       Found(_, position) then
-        Map({seed, slots: slots.set(position, Filled(key, value)), index, size})
+        Map({hasher, slots: slots.set(position, Filled(key, value)), index, size})
       Vacant(place) then
-        added(Map({seed, slots, index, size}), place, digest, key, value)
+        added(Map({hasher, slots, index, size}), place, digest, key, value)
     )
   )
   expect Map.empty.insert("a", 1).insert("b", 2).insert("a", 3).to_list()
@@ -132,9 +133,9 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # missing key.
   update : (Map(k, v), k, v -> v) -> Map(k, v) where Hashable(k)
   update(map, key, change) -> (
-    Map({seed, slots, index, size}) = map
-    slot_of(seed, index, slots, key) is Found(_, position) else return map
-    Map({seed, slots: edited(slots, position, key, change), index, size})
+    Map({hasher, slots, index, size}) = map
+    slot_of(hasher, index, slots, key) is Found(_, position) else return map
+    Map({hasher, slots: edited(slots, position, key, change), index, size})
   )
   expect Map.of_list([("a", 1)]).update("a", |n| n + 1).update("b", |n| n + 1).to_list()
     == [("a", 2)]
@@ -150,13 +151,13 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   #
   # A missing key goes at the end. See also `update`.
   update_or : (Map(k, v), k, v, v -> v) -> Map(k, v) where Hashable(k)
-  update_or(Map({seed, slots, index, size}), key, missing, change) -> (
-    digest = digest_of(seed, key)
+  update_or(Map({hasher, slots, index, size}), key, missing, change) -> (
+    digest = digest_of(hasher, key)
     probed(index, slots, digest, key) is (
       Found(_, position) then
-        Map({seed, slots: edited(slots, position, key, change), index, size})
+        Map({hasher, slots: edited(slots, position, key, change), index, size})
       Vacant(place) then
-        added(Map({seed, slots, index, size}), place, digest, key, change(missing))
+        added(Map({hasher, slots, index, size}), place, digest, key, change(missing))
     )
   )
   expect Map.of_list([("a", 2)]).update_or("a", 10, |n| n + 1).get("a") == Ok(3)
@@ -179,12 +180,12 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # Inserting a removed key again puts it at the end.
   remove : (Map(k, v), k) -> Map(k, v) where Hashable(k)
   remove(map, key) -> (
-    Map({seed, slots, index, size}) = map
-    slot_of(seed, index, slots, key) is Found(place, position) else return map
+    Map({hasher, slots, index, size}) = map
+    slot_of(hasher, index, slots, key) is Found(place, position) else return map
     mask = index_mask(index.size())
     at = U64.wrap(place)
-    shifted = closed(seed, index, slots, mask, at, (at + 1) & mask)
-    Map({seed, slots: slots.set(position, Removed), index: shifted, size: size - 1})
+    shifted = closed(hasher, index, slots, mask, at, (at + 1) & mask)
+    Map({hasher, slots: slots.set(position, Removed), index: shifted, size: size - 1})
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
@@ -200,16 +201,16 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # Keys coming and going leave the index the size of what is held.
   # Two batches keep each fold within the constant evaluator’s work budget.
   expect (
-    keys = List.range(50)
+    keys = List.range(25)
     churn = |map, n| map.insert(n, n).remove(n)
     first = keys.fold(Map.empty, churn)
-    room(first) == 16 & room(keys.fold(first, |map, n| churn(map, n + 50))) == 16
+    room(first) == 16 & room(keys.fold(first, |map, n| churn(map, n + 25))) == 16
   )
 
   # Applies a function to every value, keeping the keys and their order.
   map_values : (Map(k, v), v -> w) -> Map(k, w)
-  map_values(Map({seed, slots, index, size}), change) ->
-    Map({seed, slots: slots.map(|slot| value_changed(slot, change)), index, size})
+  map_values(Map({hasher, slots, index, size}), change) ->
+    Map({hasher, slots: slots.map(|slot| value_changed(slot, change)), index, size})
   expect Map.of_list([("a", 1), ("b", 2)]).map_values(|n| n * 10).to_list()
     == [("a", 10), ("b", 20)]
   expect Map.of_list([("a", 1)]).map_values(|n| n.inspect()).get("a") == Ok("1")
@@ -258,9 +259,9 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.counted([0].drop(1)).inspect() == "Map.of_list([])"
 )
 
-# The digest of `key`, fed into the map's starting state.
-digest_of : (U64, k) -> U64 where k.hash_into : (k, Mixer) -> Mixer
-digest_of(seed, key) -> mixer_finish(key.hash_into(mixer_seeded(seed)))
+# The digest of `key`, fed into the map's starting hasher.
+digest_of : (Mixer, k) -> U64 where k.hash_into : (k, Mixer) -> Mixer
+digest_of(hasher, key) -> mixer_finish(key.hash_into(hasher))
 
 # The index starts at sixteen places and only doubles. A slot's position
 # plus one fits in the low bits even on the insertion that triggers growth.
@@ -269,8 +270,8 @@ index_mask : Nat -> U64
 index_mask(room) -> U64.wrap(room - 1)
 
 # Where a lookup of `key` stops.
-slot_of : (U64, List(U64), List(Slot(k, v)), k) -> Probe where Hashable(k)
-slot_of(seed, index, slots, key) -> probed(index, slots, digest_of(seed, key), key)
+slot_of : (Mixer, List(U64), List(Slot(k, v)), k) -> Probe where Hashable(k)
+slot_of(hasher, index, slots, key) -> probed(index, slots, digest_of(hasher, key), key)
 
 probed : (List(U64), List(Slot(k, v)), U64, k) -> Probe where Equatable(k)
 probed(index, slots, digest, key) -> (
@@ -306,36 +307,39 @@ expect (
 # The index with the place at `hole` freed, and each place from `at` to the
 # next free one that a walk from its slot's own place would not reach past
 # the gap moved back into it.
-closed : (U64, List(U64), List(Slot(k, v)), U64, U64, U64) -> List(U64)
+closed : (Mixer, List(U64), List(Slot(k, v)), U64, U64, U64) -> List(U64)
   where k.hash_into : (k, Mixer) -> Mixer
-closed(seed, index, slots, mask, hole, at) -> (
+closed(hasher, index, slots, mask, hole, at) -> (
   entry = index.get(at.to_nat()).ok_or(0)
   if entry == 0 return index.set(hole.to_nat(), 0)
   home = slots.get(((entry & mask) - 1).to_nat()) is (
-    Ok(Filled(key, _)) then digest_of(seed, key) & mask
+    Ok(Filled(key, _)) then digest_of(hasher, key) & mask
     _ then at
   )
   if ((at - home) & mask) < ((at - hole) & mask) return
-    closed(seed, index, slots, mask, hole, (at + 1) & mask)
-  closed(seed, index.set(hole.to_nat(), entry), slots, mask, at, (at + 1) & mask)
+    closed(hasher, index, slots, mask, hole, (at + 1) & mask)
+  closed(hasher, index.set(hole.to_nat(), entry), slots, mask, at, (at + 1) & mask)
 )
 
-# Whichever key leaves a run of places, every other key is still found. In
-# eight places, 0, 8 and 16 share a place, and 1 and 9 the one after them.
+# Whichever key leaves a run of places, every other key is still found. Of
+# eight places, three keys share the last and two the first, so the run wraps.
 expect (
-  keys = [0, 8, 16, 1, 9]
+  hasher = mixer_seeded(0)
+  at_place = |place| List.range(64).keep_if(|n| (digest_of(hasher, n) & 7) == place)
+  keys = at_place(7).keep(3).concat(at_place(0).keep(2))
   slots = keys.map(|n| Filled(n, n))
-  index = indexed(slots, 0, List.repeat(0, 8), 8, 0)
-  List.range(5).all(|gone| (
-    shifted = slot_of(0, index, slots, keys.get(gone).ok_or(0)) is (
+  index = indexed(slots, 0, List.repeat(0, 8), 8, hasher)
+  keys.size() == 5 & List.range(5).all(|gone| (
+    shifted = slot_of(hasher, index, slots, keys.get(gone).ok_or(0)) is (
       Found(place, _) then
-        closed(0, index, slots, 7, U64.wrap(place), U64.wrap(place + 1) & 7)
+        closed(hasher, index, slots, 7, U64.wrap(place), U64.wrap(place + 1) & 7)
       Vacant(_) then []
     )
     left = slots.set(gone, Removed)
-    List.range(5).all(|n|
-      (slot_of(0, shifted, left, keys.get(n).ok_or(0)) is Found(_, _)) == (n != gone)
-    )
+    List.range(5).all(|n| (
+      found = slot_of(hasher, shifted, left, keys.get(n).ok_or(0)) is Found(_, _)
+      found == (n != gone)
+    ))
   ))
 )
 
@@ -385,10 +389,10 @@ filled(Removed) -> []
 # The map with a slot for `key`, which it does not hold, at the end, named
 # at `place`, with the index grown once three quarters of it name slots.
 added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
-added(Map({seed, slots, index, size}), place, digest, key, value) -> (
+added(Map({hasher, slots, index, size}), place, digest, key, value) -> (
   entry = (digest & !index_mask(index.size())) | U64.wrap(slots.size() + 1)
   resized(Map({
-    seed,
+    hasher,
     slots: slots.append(Filled(key, value)),
     index: index.set(place, entry),
     size: size + 1,
@@ -406,11 +410,14 @@ added(Map({seed, slots, index, size}), place, digest, key, value) -> (
 # filled again before it is rebuilt. Where none was removed the slots stay
 # as they are, and the index is built by walking them, counting positions.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
-resized(Map({seed, slots, index, size})) if index.size() * 3 < slots.size() * 4 then (
+resized(Map({hasher, slots, index, size})) if index.size() * 3 < slots.size() * 4 then (
   live = if slots.size() == size then slots else slots.keep_if(is_filled)
   room = if size * 2 < index.size() then index.size() else index.size() * 2
   Map({
-    seed, slots: live, index: indexed(live, 0, List.repeat(0, room), room, seed), size
+    hasher,
+    slots: live,
+    index: indexed(live, 0, List.repeat(0, room), room, hasher),
+    size,
   })
 )
 resized(map) -> map
@@ -420,14 +427,14 @@ is_filled(Filled(_, _)) -> True
 is_filled(Removed) -> False
 
 # Each filled slot from `position` on placed in `index`, of `room` places.
-indexed : (List(Slot(k, v)), Nat, List(U64), Nat, U64) -> List(U64)
+indexed : (List(Slot(k, v)), Nat, List(U64), Nat, Mixer) -> List(U64)
   where k.hash_into : (k, Mixer) -> Mixer
 indexed([], _, index, _, _) -> index
-indexed([Filled(key, _), *rest], position, index, room, seed) -> indexed(
-  rest, position + 1, placed(index, room, digest_of(seed, key), position), room, seed
+indexed([Filled(key, _), *rest], position, index, room, hasher) -> indexed(
+  rest, position + 1, placed(index, room, digest_of(hasher, key), position), room, hasher
 )
-indexed([Removed, *rest], position, index, room, seed) ->
-  indexed(rest, position + 1, index, room, seed)
+indexed([Removed, *rest], position, index, room, hasher) ->
+  indexed(rest, position + 1, index, room, hasher)
 
 # `index`, of `room` places, naming the slot at `position` at the first
 # free place from the one `digest` names.

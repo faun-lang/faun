@@ -120,17 +120,47 @@ The container builds itself from a list: `Map.of_list(entries)`,
 decides the order and what a key must have, so these are not methods of
 `List`.
 
-`Map.empty` uses a fixed hash seed. When keys come from untrusted input,
-start with `Map.with_seed(seed)` using a seed from the host's `Entropy`.
-Both maps start empty.
+`Map.empty` uses a fixed hash seed, and so do `Map.of_list`, `Map.grouped`,
+`Map.counted`, `Set.empty` and `Set.of_list`. Anyone can find keys that collide
+there. When keys come from untrusted input, start with `Map.with_seed(seed)` or
+`Set.with_seed(seed)`, using a seed from the host's `Entropy`, and keep it
+secret. What is made from a seeded set by `union`, `intersection` or
+`difference` keeps the first set's seed.
 
 **A key hashes itself into a hasher it cannot read:** `hash_into : (T, h) ->
 h where Hasher(h)`. So a key states its parts and never depends on how they
-are mixed.
+are mixed. The words a standard type writes may change between versions, so a
+`Hasher` of your own should not store digests or compare them across versions.
 
 **A type has one `equals`, one `hash_into` and one `compare`,** so every
 container agrees on its keys. To compare another way, wrap the key: the
 standard `Reverse`, or a type of your own.
+
+### Hashing
+
+The mixer reads a key's words as the coefficients of a polynomial modulo the
+prime 2^61 - 1 and evaluates it at a secret point. A word is a number, or
+eight bytes of a string, and a string or list adds one for its size. A word's
+top four bits do not fit below the prime with the rest, so a second secret
+multiplies them. The two secrets are the 64 bits of the seed, scrambled.
+
+- **What a secret seed guarantees.** Two different keys of up to `n` words,
+  chosen without knowing the seed, have the same digest under at most `n` in
+  2^31 seeds, since two different polynomials agree at few points. Among a
+  million keys of 16 words that is about 4,000 pairs on average, too few to
+  slow a map down.
+- **What it does not.** An attacker who can time lookups closely enough to see
+  which keys collide may learn about the seed. And no seed helps a key whose
+  own `hash_into` leaves out a part that its `equals` compares.
+- **Why scramble the digest?** The polynomial maps evenly spaced keys to
+  evenly spaced values. Used as they were, the numbers from 0 up crowded into
+  neighbouring places of the index under about 1% of seeds. The last step is
+  one to one, so it adds no collisions.
+- **Why not SipHash, or a folded 128-bit product?** Both were measured
+  ([findings](../../eval/FINDINGS.md#hashing)). SipHash-1-3 also withstands an
+  attacker who sees digests, which a `Map` never shows, but adds two to three
+  times the cost. The fold costs less than the polynomial on x86-64 but has no
+  such proof.
 
 ## Open questions
 

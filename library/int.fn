@@ -216,13 +216,12 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   max(a, b) -> (a <= b).select(b, a)
   expect (-2).max(1) == 1
 
-  # Returns the hasher after writing the integer's sign and the low 64 bits of
-  # its magnitude.
+  # Returns the hasher after writing the integer's sign and its magnitude.
   #
-  # The sign is 1 for negative integers and 0 otherwise.
+  # The sign is 1 for negative integers and 0 otherwise. The magnitude is
+  # written as `Nat.hash_into` writes it.
   hash_into : (Int, h) -> h where Hasher(h)
-  hash_into(a, hasher) ->
-    hasher.write_u64(U64.wrap(is_negative(a).to_nat())).write_u64(U64.wrap(abs(a)))
+  hash_into(a, hasher) -> abs(a).hash_into(is_negative(a).hash_into(hasher))
 
   # Returns the integer as decimal text, with a `-` before a negative one.
   #
