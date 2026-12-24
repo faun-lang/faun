@@ -449,3 +449,110 @@ fn poller_watches_reused_ids() {
         assert_eq!(echoed, word.as_bytes());
     }
 }
+
+#[test]
+fn ctrl_c_stops_site() {
+    let build_program = support::BuiltExamples::new("http", &["site"]);
+    let port = find_free_port();
+    let directory = support::library("http").join("examples/site");
+    let child = Command::new(build_program.0.join("site"))
+        .arg(port.to_string())
+        .current_dir(&directory)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the site listens"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut kept = connect(port);
+    for _ in 0..2 {
+        kept.write_all(b"GET /hello/ada HTTP/1.1\r\nHost: test\r\n\r\n")
+            .unwrap();
+        assert_eq!(read_response(&mut kept).status, "HTTP/1.1 200 OK");
+    }
+    let interrupted = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    let mut nothing = [0; 8];
+    assert_eq!(
+        kept.read(&mut nothing).unwrap(),
+        0,
+        "its connection is closed"
+    );
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("stopped after 2 requests"), "{said}");
+}
+
+/// Opens a WebSocket, checking the accept key that RFC 6455 gives for its own.
+fn open_websocket(port: u16) -> TcpStream {
+    let mut client = connect(port);
+    client
+        .write_all(
+            b"GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        )
+        .unwrap();
+    let mut response = Vec::new();
+    while !response.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        client.read_exact(&mut byte).unwrap();
+        response.push(byte[0]);
+    }
+    let response = String::from_utf8(response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 101 "), "{response}");
+    assert!(
+        response.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        "{response}"
+    );
+    client
+}
+
+/// A final frame of at most 125 bytes, masked with zeros.
+fn masked_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let size = u8::try_from(payload.len()).unwrap();
+    [&[0x80 | opcode, 0x80 | size, 0, 0, 0, 0], payload].concat()
+}
+
+fn assert_receives(client: &mut TcpStream, opcode: u8, payload: &[u8]) {
+    let mut frame = vec![0; 2 + payload.len()];
+    client.read_exact(&mut frame).unwrap();
+    let size = u8::try_from(payload.len()).unwrap();
+    assert_eq!(frame, [&[0x80 | opcode, size], payload].concat());
+}
+
+const TEXT: u8 = 1;
+const CLOSE: u8 = 8;
+
+/// A frame sent byte by byte is echoed, then a bad one fails the connection
+/// with its code, 1002.
+#[test]
+fn websocket_echo_reads_any_split_and_closes_on_a_bad_frame() {
+    let built = support::BuiltExamples::new("websocket", &["echo"]);
+    let port = find_free_port();
+    let _server = Server::start(
+        &built.0.join("echo"),
+        &[port.to_string()],
+        &std::env::temp_dir(),
+        port,
+    );
+    let mut client = open_websocket(port);
+    client.set_nodelay(true).unwrap();
+    for byte in masked_frame(TEXT, b"hello") {
+        client.write_all(&[byte]).unwrap();
+    }
+    assert_receives(&mut client, TEXT, b"hello");
+    client.write_all(&[0x81, 0x01, b'x']).unwrap();
+    assert_receives(&mut client, CLOSE, &1002_u16.to_be_bytes());
+    let mut rest = Vec::new();
+    client.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, []);
+}
