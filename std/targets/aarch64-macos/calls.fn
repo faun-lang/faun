@@ -1,11 +1,11 @@
 # What Darwin's answers mean, and what is made of the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, sockaddr: linux_sockaddr, address_at}
+import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr: linux_sockaddr, address_at}
 import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, clock!, wait!}
 import appkit {Waker}
 
-export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, watch_window!, tick!, is_waiting, accepts_again, open_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
 
 input : Stream
 input = Stream(0)
@@ -131,7 +131,7 @@ kept!(Ok(socket)) -> (
   Ok(socket)
 )
 
-# Let a socket take an address whose last connections are still winding down.
+# Lets a socket take an address whose last connections are still ending.
 reuse! : Handle => Nat
 reuse!(socket) -> option!(socket, 65535, 4, [1, 0, 0, 0])
 
@@ -155,12 +155,12 @@ connect!(socket, address) -> outcome(socket.connect!(sockaddr(address))) is (
   Error(code) then Error(code)
 )
 
-# Send what is written at once, rather than wait to join it to what is
+# Sends what is written at once, rather than wait to join it to what is
 # written next (`TCP_NODELAY`). A connection has this from its listener.
 send_at_once! : Handle => Nat
 send_at_once!(socket) -> option!(socket, 6, 1, [1, 0, 0, 0])
 
-# Make a socket's operations never wait, or wait again.
+# Makes a socket's operations never wait, or wait again.
 never_wait! : Handle => {}
 never_wait!(socket) -> (
   control!(socket, 4, 4)
@@ -173,26 +173,26 @@ wait_again!(socket) -> (
   {}
 )
 
-# Another descriptor of what `handle` holds, closed in any program this one
+# Another descriptor for what `handle` is one of, closed in any program this one
 # starts.
 duplicate! : Handle => Result(Handle, Nat)
 duplicate!(handle) -> opened(control!(handle, 67, 0))
 
-# The next connection, whose operations wait. Darwin gives it its listener's
-# flags, which Linux does not.
-accept! : Handle => Result(Handle, Nat)
-accept!(socket) -> (
-  accepted = kept!(opened(accept_from!(socket, 0, 0, 0)))?
-  wait_again!(accepted)
-  Ok(accepted)
-)
+# The next connection. Darwin gives it its listener's flags, so its operations
+# wait where the listener's do.
+accept_blocking! : Handle => Result(Handle, Nat)
+accept_blocking!(socket) -> kept!(opened(accept_from!(socket, 0, 0, 0)))
+
+# The same, of a listener whose operations never wait.
+accept_nonblocking! : Handle => Result(Handle, Nat)
+accept_nonblocking!(socket) -> accept_blocking!(socket)
 
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
 is_waiting(code) -> code == 35
 
-# Whether accepting says only to ask again: a signal came first, or a
-# connection was given up before it was taken.
+# Whether to accept again: a signal came first, or a client left before it was
+# accepted.
 accepts_again : Nat -> Bool
 accepts_again(code) -> code == 4 | code == 53
 
@@ -232,6 +232,14 @@ send_error(54) -> Reset
 send_error(60) -> TimedOut
 send_error(code) -> Other(code)
 
+send_datagram_error : Nat -> SendDatagramError
+send_datagram_error(1) -> Denied
+send_datagram_error(13) -> Denied
+send_datagram_error(40) -> TooLong
+send_datagram_error(51) -> Unreachable
+send_datagram_error(65) -> Unreachable
+send_datagram_error(code) -> Other(code)
+
 # Darwin's `kqueue`, waited for alone, or with AppKit once a window is watched,
 # with the keys of the windows it has watched.
 Queue : [Alone(Handle), BesideWindows(Handle, Waker, List(U64))].(
@@ -263,7 +271,7 @@ watch_window!(BesideWindows(kqueue, waker, keys), key) -> (
   (BesideWindows(kqueue, waker, if copy.is_ok() then keys.append(key) else keys), copy)
 )
 
-# Have `watcher` report each change to a descriptor under `key`.
+# Has `watcher` report each change to a descriptor under `key`.
 register! : (Queue, Handle, U64) => Result({}, Nat)
 register!(watcher, handle, key) -> add!(watcher, kevent(number(handle), reading, key).concat(kevent(number(handle), writing, key)))
 
@@ -286,7 +294,7 @@ changes!(BesideWindows(kqueue, waker, keys), nanoseconds) -> (
 )
 
 window_change : U64 -> Change
-window_change(key) -> {key, is_readable: True, is_writable: False, is_ended: False}
+window_change(key) -> {key, is_readable: True, is_writable: False, is_ended: False, is_urgent: False}
 
 kqueue_changes! : (Handle, Nat) => List(Change)
 kqueue_changes!(kqueue, nanoseconds) -> (
@@ -300,8 +308,8 @@ changes_from(events, at, found)
   if at + 32 > events.size() then found
   else changes_from(events, at + 32, found.append(change(number_at(events, at + 8, 2), number_at(events, at + 10, 2), U64.wrap(number_at(events, at + 24, 4) + (number_at(events, at + 28, 4) << 32)))))
 expect changes_from(kevent(5, reading, 5).concat(kevent(6, writing, 6 << 40)), 0, []) == [
-  {key: 5, is_readable: True, is_writable: False, is_ended: False},
-  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False},
+  {key: 5, is_readable: True, is_writable: False, is_ended: False, is_urgent: False},
+  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False, is_urgent: False},
 ]
 expect changes_from(kevent(2, signal, 9), 0, []) == [window_change(9)]
 expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
@@ -311,10 +319,10 @@ expect changes_from(timer_kevent(9, 5), 0, []) == [window_change(9)]
 change : (Nat, Nat, U64) -> Change
 change(filter, flags, key) -> (
   is_over = (flags & 32768) != 0
-  {key, is_readable: filter != writing, is_writable: filter == writing, is_ended: is_over & filter == reading}
+  {key, is_readable: filter != writing, is_writable: filter == writing, is_ended: is_over & filter == reading, is_urgent: False}
 )
-expect change(reading, 32768 + 33, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True}
-expect change(writing, 32768 + 33, 5) == {key: 5, is_readable: False, is_writable: True, is_ended: False}
+expect change(reading, 32768 + 33, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
+expect change(writing, 32768 + 33, 5) == {key: 5, is_readable: False, is_writable: True, is_ended: False, is_urgent: False}
 
 # The little-endian number of `count` bytes at `at`, four at most.
 number_at : (List(U8), Nat, Nat) -> Nat
@@ -359,7 +367,7 @@ timer_kevent(key, nanoseconds) -> (
 )
 expect timer_kevent(1, 5).size() == 32
 
-# Have `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the program. A
+# Has `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the program. A
 # kqueue hears of a signal that is ignored, and by no descriptor.
 watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (

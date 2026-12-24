@@ -1,10 +1,10 @@
 # What Linux's answers mean, and what is made of the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, sockaddr, address_at}
+import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, SendDatagramError, sockaddr, address_at}
 import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!}
 
-export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept_blocking!, accept_nonblocking!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, send_datagram_error}
 
 input : Stream
 input = Stream(0)
@@ -133,16 +133,16 @@ connect!(socket, address) -> outcome(socket.connect!(sockaddr(address))) is (
   Error(code) then Error(code)
 )
 
-# Let a socket take an address whose last connections are still winding down.
+# Lets a socket take an address whose last connections are still ending.
 reuse! : Handle => Nat
 reuse!(socket) -> option!(socket, 1, 2, [1, 0, 0, 0])
 
-# Send what is written at once, rather than wait to join it to what is
+# Sends what is written at once, rather than wait to join it to what is
 # written next (`TCP_NODELAY`). A connection has this from its listener.
 send_at_once! : Handle => Nat
 send_at_once!(socket) -> option!(socket, 6, 1, [1, 0, 0, 0])
 
-# Make a socket's operations never wait, or wait again.
+# Makes a socket's operations never wait, or wait again.
 never_wait! : Handle => {}
 never_wait!(socket) -> (
   control!(socket, 4, 2048)
@@ -155,23 +155,25 @@ wait_again!(socket) -> (
   {}
 )
 
-# Another descriptor of what `handle` holds, closed in any program this one
+# Another descriptor for what `handle` is one of, closed in any program this one
 # starts.
 duplicate! : Handle => Result(Handle, Nat)
 duplicate!(handle) -> opened(control!(handle, 1030, 0))
 
 # The next connection, closed in any program this one starts.
-accept! : Handle => Result(Handle, Nat)
-accept!(socket) -> (
-  opened(accept_from!(socket, 0, 0, 524288))
-)
+accept_blocking! : Handle => Result(Handle, Nat)
+accept_blocking!(socket) -> opened(accept_from!(socket, 0, 0, 524288))
+
+# The same, whose operations never wait.
+accept_nonblocking! : Handle => Result(Handle, Nat)
+accept_nonblocking!(socket) -> opened(accept_from!(socket, 0, 0, 526336))
 
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
 is_waiting(code) -> code == 11
 
-# Whether accepting says only to ask again: a signal came first, or a
-# connection was given up before it was taken.
+# Whether to accept again: a signal came first, or a client left before it was
+# accepted.
 accepts_again : Nat -> Bool
 accepts_again(code) -> code == 4 | code == 103
 
@@ -210,24 +212,30 @@ send_error(104) -> Reset
 send_error(110) -> TimedOut
 send_error(code) -> Other(code)
 
+send_datagram_error : Nat -> SendDatagramError
+send_datagram_error(1) -> Denied
+send_datagram_error(13) -> Denied
+send_datagram_error(90) -> TooLong
+send_datagram_error(101) -> Unreachable
+send_datagram_error(113) -> Unreachable
+send_datagram_error(code) -> Other(code)
+
 # Linux's `epoll`.
 Queue = Handle
 
 # One closed in any program this one starts.
 open_watcher! : {} => Result(Queue, Nat)
-open_watcher!(_) -> (
-  opened(poller!(524288))
-)
+open_watcher!(_) -> opened(poller!(524288))
 
-# `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
+# `EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
 either_way : Nat
-either_way = 2147491845
+either_way = 2147491847
 
 # `EPOLLIN | EPOLLET`.
 to_read : Nat
 to_read = 2147483649
 
-# Have `watcher` report each change to a descriptor under `key`.
+# Has `watcher` report each change to a descriptor under `key`.
 register! : (Queue, Handle, U64) => Result({}, Nat)
 register!(watcher, handle, key) -> registered!(watcher, number(handle), epoll_event(either_way, key))
 
@@ -267,15 +275,15 @@ changes_from(events, at, found)
   if at + 12 > events.size() then found
   else changes_from(events, at + 12, found.append(change(word_at(events, at), U64.wrap(word_at(events, at + 4) + (word_at(events, at + 8) << 32)))))
 expect changes_from(epoll_event(1, 5).concat(epoll_event(4, 6 << 40)), 0, []) == [
-  {key: 5, is_readable: True, is_writable: False, is_ended: False},
-  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False},
+  {key: 5, is_readable: True, is_writable: False, is_ended: False, is_urgent: False},
+  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False, is_urgent: False},
 ]
 
 # Something to read, or the peer finished, or an error; and room, or an error.
 change : (Nat, U64) -> Change
-change(bits, key) -> {key, is_readable: (bits & 8217) != 0, is_writable: (bits & 28) != 0, is_ended: (bits & 8216) != 0}
-expect change(8193, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True}
-expect change(8, 5) == {key: 5, is_readable: True, is_writable: True, is_ended: True}
+change(bits, key) -> {key, is_readable: (bits & 8217) != 0, is_writable: (bits & 28) != 0, is_ended: (bits & 8216) != 0, is_urgent: (bits & 2) != 0}
+expect change(8193, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
+expect change(8, 5) == {key: 5, is_readable: True, is_writable: True, is_ended: True, is_urgent: False}
 
 # The little-endian word of four bytes at `at`.
 word_at : (List(U8), Nat) -> Nat
@@ -286,7 +294,7 @@ word_at(bytes, at) -> [3, 2, 1, 0].fold(U32.zero, |word, k| (word << 8) | U32.wr
 epoll_event : (Nat, U64) -> List(U8)
 epoll_event(events, key) -> [0, 8, 16, 24].map(|at| U8.wrap(events >> at)).concat([0, 8, 16, 24, 32, 40, 48, 56].map(|at| U8.wrap(key >> at)))
 
-# Have `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the
+# Has `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the
 # program, by a descriptor they are read from.
 watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (
@@ -320,6 +328,6 @@ WatchedStopRequests : [WatchedStopRequests(Handle)].(
   )
 )
 
-# `SIGINT` and `SIGTERM`, as Linux's signal set holds them: bits 1 and 14.
+# `SIGINT` and `SIGTERM`, as Linux's signal set has them: bits 1 and 14.
 stop_signals : List(U8)
 stop_signals = [2, 64, 0, 0, 0, 0, 0, 0]
