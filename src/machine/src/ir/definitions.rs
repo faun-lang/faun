@@ -77,13 +77,13 @@ impl<'a> Definitions<'a> {
             })
     }
 
-    /// Which result of its defining instruction this value is. The builder
-    /// mints all results of an instruction consecutively.
+    /// Which result of its defining instruction this value is. Pruning leaves
+    /// gaps between their numbers, so it is found by its place among them.
     pub(super) fn result(&self, value: ValueId) -> Option<(Op, usize)> {
         let id = self.writers[value.index()]?;
-        let results = self.source.results[id.index()];
-        let first = self.source.values(results)[0];
-        Some((self.source.ops[id.index()], value.index() - first.index()))
+        let mut results = self.source.values(self.source.results[id.index()]).iter();
+        let at = results.position(|&result| result == value)?;
+        Some((self.source.ops[id.index()], at))
     }
 }
 

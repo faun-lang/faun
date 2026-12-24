@@ -639,6 +639,37 @@ fn runs_optimization_stages_independently() {
     }
 }
 
+/// Pruning leaves gaps between the numbers of the results it keeps.
+#[test]
+fn finds_a_result_by_its_place_after_pruning() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let one = b.constant(Class::Word, 1);
+        let zero = unknown(b, Class::Word, 0);
+        let condition = b.compare(Relation::Equal, zero, one);
+        let arm = |values: [u64; 3]| {
+            move |b: &mut super::Builder| {
+                let values = values.map(|value| b.constant(Class::Word, value));
+                b.yield_(&values);
+            }
+        };
+        let results = b.if_(condition, &[Class::Word; 3], arm([1, 2, 3]), arm([4, 5, 6]));
+        let sum = b.binary(Binary::Add, results[0], results[2]);
+        b.ret(&[sum]);
+    });
+    let pruned = super::prune::prune(p);
+    let definitions = pruned.definitions();
+    let body = pruned.function(main).body().expect("a body");
+    let (_, results) = pruned
+        .walk_within(body)
+        .find(|(op, results)| is_if(op) && results.len() == 2)
+        .expect("the branch keeps two results");
+    let places: Vec<_> = (results.iter())
+        .map(|&value| definitions.result(value).expect("written").1)
+        .collect();
+    assert_eq!(places, [0, 1]);
+}
+
 #[test]
 fn combines_consecutive_constant_offsets() {
     let held = settled(&stepped(WIDE, &[1, 1, 1, 1]));
