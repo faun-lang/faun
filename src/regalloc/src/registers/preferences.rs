@@ -167,17 +167,27 @@ pub(super) fn find_hazards<R: Register>(
 
 /// The registers each value is to be in.
 pub(super) struct Banks {
-    /// Where it is kept. Where uses disagree, keep the defining bank and
-    /// transfer at the uses.
+    /// Where it is kept: the bank it is defined in, and there what its first
+    /// use takes. A later use taking another bank gets a transfer.
     pub(super) homes: Vec<RegSet>,
     /// Those every instruction reading it takes.
     pub(super) uses: Vec<RegSet>,
+}
+
+/// `set`, and of that only what is in `by` if anything is.
+const fn narrowed(set: RegSet, by: RegSet) -> RegSet {
+    match set.0 & by.0 {
+        0 => set,
+        both => RegSet(both),
+    }
 }
 
 pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
     let file = RegSet::of(&code.registers);
     let mut homes = vec![file; code.values];
     let mut uses = vec![file; code.values];
+    // What the first use takes, and of that what each later one takes too.
+    let mut agreed = vec![file; code.values];
     let mut ties = Vec::new();
     for (&value, spec) in code.block_params.iter().zip(&code.block_param_specs) {
         homes[value.index()].0 &= spec.allowed.0;
@@ -189,6 +199,7 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
         }
         for (&input, spec) in code.operands[inst.operands.range()].iter().zip(specs) {
             uses[input.index()].0 &= spec.allowed.0;
+            agreed[input.index()] = narrowed(spec.allowed, agreed[input.index()]);
             if spec.constraint == Constraint::Tied(0) {
                 ties.push(Link {
                     input,
@@ -203,12 +214,11 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
         } = block.terminator
         {
             uses[condition.index()].0 &= allowed.0;
+            agreed[condition.index()].0 &= allowed.0;
         }
     }
-    for (home, used) in homes.iter_mut().zip(&uses) {
-        if home.0 & used.0 != 0 {
-            home.0 &= used.0;
-        }
+    for (home, agreed) in homes.iter_mut().zip(agreed) {
+        *home = narrowed(*home, agreed);
     }
     narrow_ties(code, &mut ties, &mut homes);
     Banks { homes, uses }

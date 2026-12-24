@@ -509,6 +509,44 @@ fn an_argument_takes_its_parameter_bank() {
     ));
 }
 
+/// The place of a value made in `made` that `reads` read in turn.
+fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Location<Reg>> {
+    let mut code = code(1);
+    let made = [spec(made, Constraint::Any)];
+    inst(&mut code, Some(0), &[], &made, RegSet::EMPTY);
+    for &bank in reads {
+        let read = [spec(bank, Constraint::Any)];
+        inst(&mut code, None, &[0], &read, RegSet::EMPTY);
+    }
+    halt(&mut code);
+    let Recorded {
+        liveness: live,
+        states,
+        ..
+    } = allocate_recording(&code).unwrap();
+    states.location(&live, live.blocks[0].instructions[0].late, VReg::at(0))
+}
+
+/// A float compared as a number, and as bits only where that does not tell,
+/// would otherwise cross over at every comparison.
+#[test]
+fn a_value_is_made_in_the_bank_its_first_read_takes() {
+    let both = RegSet(GP.0 | FP.0);
+    for (made, reads, kept) in [
+        (both, &[FP, GP][..], FP),
+        (both, &[GP, FP], GP),
+        (both, &[both, FP, GP, GP], FP),
+        (GP, &[FP, GP], GP),
+        (FP, &[GP, FP], FP),
+    ] {
+        let place = made_and_read(made, reads);
+        assert!(
+            matches!(place, Some(Location::Register(reg)) if kept.contains(reg)),
+            "{made:?} {reads:?}: {place:?}"
+        );
+    }
+}
+
 /// The loop needs both general registers, and the floating-point registers
 /// give no room for what it creates. A value not in memory from the head is
 /// moved out of the way and brought back each time the loop repeats.
