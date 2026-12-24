@@ -303,9 +303,6 @@ impl Pass<'_> {
             self.cell_form.set(CellForm::in_function(&self.plan, id));
             let entry = id == self.source.entry();
             output.define(id, |b, params| {
-                if signed_pair(self.source, id) {
-                    signed_sum(b, params);
-                }
                 if entry {
                     self.shapes.statics.relocate(b);
                 }
@@ -2516,7 +2513,7 @@ impl Pass<'_> {
                 b.float(float, &operands)
             }
             Op::Count { count, value } => b.count(count, v(value)),
-            Op::Truncate { format, value } => b.truncate(format, v(value)),
+            Op::Truncate { format, value } => b.truncate_at(classes()[0], format, v(value)),
             Op::Block { block, operands } => {
                 let operands: Vec<_> = self
                     .source
@@ -2619,44 +2616,4 @@ impl Pass<'_> {
         };
         vec![one]
     }
-}
-
-// Parameter and result pruning may have changed the calling convention.
-fn signed_pair(p: &Program, id: FunctionId) -> bool {
-    let f = p.function(id);
-    let [tag, magnitude] = [Class::fixed(1), Class::Natural];
-    f.contract.numeric == crate::ir::contract::NumericRole::SignedAdd
-        && p.word().bits() == 64
-        && p.signature(f.params) == [tag, magnitude, tag, magnitude]
-        && p.signature(f.returns.classes()) == [tag, magnitude]
-}
-
-// The low bit marks heap naturals. Clear top bits leave one extra
-// signed bit for the sum. A negative successor is the bitwise complement
-// of its payload. Only immediates reach the return, so no claim is owed.
-fn signed_sum(b: &mut Builder, params: &[ValueId]) {
-    use crate::ir::Direction::{Down, Up};
-    let word = Class::Word;
-    let [left, right] = [params[1], params[3]].map(|v| b.convert(word, v));
-    let either = b.binary(Binary::Or, left, right);
-    let guard = b.constant(word, (1u64 << 63) | 1);
-    let tags = b.binary(Binary::And, either, guard);
-    let zero = b.constant(word, 0);
-    let small = b.compare(Relation::Equal, tags, zero);
-    b.exit_if(small, |b| {
-        let [x, y] = [(params[0], left), (params[2], right)].map(|(sign, v)| {
-            let bit = b.convert(word, sign);
-            let mask = b.binary(Binary::Sub, zero, bit);
-            let value = b.shift(word, Down, v, 1);
-            b.binary(Binary::Xor, mask, value)
-        });
-        let sum = b.binary(Binary::Add, x, y);
-        let sign = b.shift(word, Down, sum, 63);
-        let mask = b.binary(Binary::Sub, zero, sign);
-        let magnitude = b.binary(Binary::Xor, mask, sum);
-        let tagged = b.shift(word, Up, magnitude, 1);
-        let tag = b.convert(Class::fixed(1), sign);
-        let value = b.convert(Class::Address, tagged);
-        b.ret(&[tag, value]);
-    });
 }

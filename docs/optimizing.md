@@ -114,6 +114,14 @@ before trying again.
   often such branches are mispredicted. A distance between two loaded numbers
   is chosen all the same: it does not say which was the greater, so nothing
   follows from it.
+- **Keeping the branch where what it chooses is part of an address.**
+  camera-pipe ran 0.7% fewer instructions but took 2.8% longer.
+- **Keeping the branch that asks whether a value is in the block it was in,**
+  as a branch predictor foresees it. Only richards changed, and not its time.
+- **Negating a small integer in one signed word,** as sums of integers are
+  worked out. The test that both ways need costs as much as the one branch a
+  negation has. Only a run of branches that asks three signs or orders, or two
+  after rounding a float, is done in words.
 - **Subtracting down to zero without a branch on x86-64,** by a conditional
   move from a zero in memory. The misses moved to the next test of the same
   sign.

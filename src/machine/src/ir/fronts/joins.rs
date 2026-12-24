@@ -265,7 +265,7 @@ impl Joins {
         if !source.walk(region).any(|(op, results)| match op {
             Op::BufferExtend { .. } => true,
             Op::BufferPush { .. } => uses[results[0].index()] > 1,
-            Op::Call { function, .. } => source.function(*function).contract.prepends_decimal(),
+            Op::Call { function, .. } => source.function(*function).contract.prepends_decimal,
             _ => false,
         }) {
             return;
@@ -591,7 +591,7 @@ impl<'a> Scan<'a> {
 
     fn note_call(&mut self, op: Op, results: &[ValueId], short: &mut HashMap<ValueId, Short>) {
         if let Op::Call { function, args, .. } = op
-            && self.source.function(function).contract.prepends_decimal()
+            && self.source.function(function).contract.prepends_decimal
             && let Some(written) = self.decimal_call(function, args, results)
         {
             if let Some(piece) = self.short(&written, args, function) {
@@ -912,11 +912,11 @@ fn effect_here(source: &Program, op: Op) -> bool {
 /// formatter cannot drop an obligation to release a large natural.
 pub(super) fn decimal_appends(source: &Program) -> HashMap<ValueId, ValueId> {
     let mut found = HashMap::default();
-    let formats = |op: &Op| matches!(*op, Op::Call {function, ..} if source.function(function).contract.prepends_decimal());
+    let formats = |op: &Op| matches!(*op, Op::Call {function, ..} if source.function(function).contract.prepends_decimal);
     if !source
         .functions()
         .iter()
-        .any(|f| f.contract.prepends_decimal())
+        .any(|f| f.contract.prepends_decimal)
     {
         return found;
     }

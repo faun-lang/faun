@@ -1782,8 +1782,11 @@ impl FunctionWalk<'_> {
                 continue;
             }
             if matches!(mode, MatchImplications::Track) {
+                let earlier = implications.len();
                 self.gather(&mut implications, found, result_shape, &outer, level);
-                if let Some((_, said)) = implications.last_mut() {
+                // An arm whose result cannot occur adds nothing, and what its
+                // tail equals says nothing of the arms before it.
+                if let Some((_, said)) = implications[earlier..].last_mut() {
                     said.extend(self.collect_implications(&arm.body.tail, level));
                 }
             }

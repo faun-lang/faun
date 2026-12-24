@@ -1074,6 +1074,63 @@ impl Simplify<'_> {
         true
     }
 
+    /// Several values with none of the same bits are one value without them:
+    /// the values joined.
+    pub(super) fn clear_together(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        [left, right]: [ValueId; 2],
+        result: ValueId,
+    ) -> bool {
+        let tested = self.clear_bits(left).zip(self.clear_bits(right));
+        let Some(((mut words, mask), (more, other))) = tested else {
+            return false;
+        };
+        words.extend(more);
+        let is_word = |&value: &ValueId| rebuild.source().class(value) == Class::Word;
+        if mask != other || !words.iter().all(is_word) {
+            return false;
+        }
+        let words = words.into_iter().map(|word| rebuild.value(word));
+        let any = words.reduce(|any, word| b.binary(Binary::Or, any, word));
+        let mask = b.constant(Class::Word, mask);
+        let any = b.binary(Binary::And, any.expect("a word on each side"), mask);
+        let none = b.constant(Class::Word, 0);
+        rebuild.stands_for(result, b.compare(Relation::Equal, any, none));
+        true
+    }
+
+    /// The values of which `test` asks that they have none of some bits, and
+    /// those bits.
+    fn clear_bits(&self, test: ValueId) -> Option<(Vec<ValueId>, u64)> {
+        match self.wrote.op(test)? {
+            Op::Binary {
+                op: Binary::And,
+                left,
+                right,
+            } => {
+                let (mut words, mask) = self.clear_bits(left)?;
+                let (more, other) = self.clear_bits(right)?;
+                words.extend(more);
+                (mask == other).then_some((words, mask))
+            }
+            Op::Compare {
+                relation: Relation::Equal,
+                left,
+                right,
+            } if self.number(right) == Some(0) => match self.wrote.op(left)? {
+                Op::Binary {
+                    op: Binary::And,
+                    left,
+                    right,
+                } => Some((vec![left], self.number(right)?)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A remainder by a power of two can be a width change.
     /// On targets without division, this avoids a loop over the dividend bits.
     /// Natural divisors up to 2^64 are supported.

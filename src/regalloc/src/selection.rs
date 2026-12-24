@@ -3,6 +3,7 @@
 //! through [`Machine`].
 
 mod addresses;
+mod arguments;
 mod constants;
 mod float_bits;
 mod in_turn;
@@ -148,6 +149,15 @@ impl Immediate {
             }
         )
     }
+
+    /// How many operands of the call it is of travel in vector registers.
+    #[must_use]
+    pub const fn float_arguments(self) -> usize {
+        match self {
+            Self::Function(callee) => callee.floats,
+            _ => 0,
+        }
+    }
 }
 
 /// A function a call enters.
@@ -155,6 +165,8 @@ impl Immediate {
 pub struct Callee {
     pub function: FunctionId,
     pub lends: Lends,
+    /// How many of its operands, the first ones, travel in vector registers.
+    pub floats: usize,
     /// The words of its caller's outgoing area it may write: its stack
     /// arguments and the room any function it becomes takes, then its
     /// stack results.
@@ -178,6 +190,7 @@ impl Callee {
         Self {
             function,
             lends: Lends::Nothing,
+            floats: 0,
             area: 0,
         }
     }
