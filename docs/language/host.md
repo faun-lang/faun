@@ -151,13 +151,15 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - Whether an operation waits is in the socket's type. A `TcpStream` waits.
   `watch_with!` consumes it and returns a `WatchedTcpStream`, whose operations return
   `Error(WouldWait)` instead. So blocking code has no `WouldWait` to handle, and
-  code with many sockets cannot block on one. A watched listener accepts streams
-  that already do not wait.
+  code with many sockets cannot block on one.
 - A connection still being made has a type of its own, `ConnectingTcpStream`, whose
   `finish!` returns the stream, the attempt again, or why it failed. The system says
   why only once, so a stream that never connected must not be one that can be read.
-- `duplicate!` returns another stream of the same connection, so that one part of a
-  program can send while another receives.
+- There are no other states. A watched listener's `accept!` and `start!` take the
+  watcher and a key, so no stream that never waits is without a watcher, where a
+  program could only wait for it in a loop.
+- These types are for a program that uses the watcher itself. One that uses the
+  poller opens a `TcpStream` or a `TcpListener` and then has only its id.
 - `receive!` takes the longest datagram wanted, and returns `Error(TooLong)` for a
   longer one. Every system would cut it off without saying so.
 - A listener at `::` also accepts IPv4 clients, whose addresses are then
@@ -181,8 +183,11 @@ The NES has a picture and a controller, and the board has pins and a timer.
   `Error(WouldWait)`.
 - The [poller](../../examples/libraries/poller/README.md) is a library that does so.
   It owns the sockets, performs the operations in turn and returns each finished one
-  as an event. So a program cannot touch a socket while an operation is under way,
-  and a busy socket does not keep the others waiting.
+  as an event, so a busy socket does not keep the others waiting.
+- The program names a socket by its id, a plain value it can copy and use as a key. So
+  it can receive on a connection and send on it at once, and a server stores no
+  socket. In return the checker no longer sees that each is closed: an id whose
+  socket is closed is an error when used, and closing the poller closes the rest.
 - The poller owns what it performs operations on: sockets and standard input. For
   anything else, such as a window, it only passes on that something changed, and the
   program keeps the thing and calls it. So a target adds a new kind of thing to wait

@@ -2,18 +2,32 @@
 
 Wait on many connections, datagrams, timers and windows at once.
 
-A program adds a source, such as `Receive` on a stream, with a value of its own. The
-poller returns an event with that value once the source is done. It
-is ordinary Faun over the host's `Watcher`, with no access a program does not have,
-and needs a target with sockets.
+```ruby ignore
+(poller, added) = poller.add_stream!(stream)
+stream = added?
+poller.add!(Receive({stream, onto: [], most: 4096, within: idle}, value))
+```
+
+A program gives the poller a socket and has an id for it. It adds a source, such as
+`Receive`, with a value of its own, and the poller returns an event with that value
+once the source is done. It is ordinary Faun over the host's `Watcher`, with no
+access a program does not have, and needs a target with sockets.
 
 ## Decisions
 
-- **A poller owns each socket it waits on,** and its event returns the socket, so
-  nothing else can use one meanwhile. A window it only watches: its event says that
-  the window may have events, and the program reads them. Closing a poller closes
-  what it still owns. Anything else a target can watch belongs with windows, unless
-  its bytes should take turns with the sockets'.
+- **A poller owns a socket until the program closes it.** An `Id(TcpStream)` is a plain
+  value to copy, compare and use as a key, and says what it is of, so a listener
+  cannot be received on. A window it only watches: its event says that the window may
+  have events, and the program reads them. Closing a poller closes what it still
+  owns. Anything else a target can watch belongs with windows, unless its bytes should
+  take turns with the sockets'.
+- **One source receives on a connection while another sends.** A second of the same
+  kind fails with `Error(Busy)`, since the bytes of two would mix.
+- **Closing a socket forgets what waits on it,** with no event, so a program can drop
+  what it knows of a client at once. A source on one that is closed fails with
+  `Error(Closed)`: an id counts the sockets its slot had before, so it never names the
+  next. The checker cannot see a socket that a program forgets to close, which stays
+  open until the poller closes.
 - **A read fills a list the program passes and gets back,** so one buffer serves a
   connection for its life. A connection that has sent nothing has none.
 - **Everything takes turns.** Each ready socket does one operation and then goes
