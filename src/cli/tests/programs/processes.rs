@@ -101,7 +101,7 @@ files: Ok(Exited(0)) True Ok({}) Ok(Ok("first\nsecond\n")) Ok(Exited(0)) True Ok
 killed: Ok({}) Ok(Killed(9)) Ok({})
 stopped: Ok({}) Ok(Killed(15))
 closed: Ok({}) True
-watched: Error(WouldWait) [{is_ended: False, is_readable: True, is_writable: False, key: 7}] Ok(Exited(4))
+watched: Error(WouldWait) [{is_ended: False, is_readable: True, is_urgent: False, is_writable: False, key: 7}] Ok(Exited(4))
 unread: Ok(Killed(13)) True Ok({})
 unstarted: Ok([]) NotFound
 "#
