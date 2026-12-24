@@ -28,18 +28,42 @@ pub(super) fn has_effect(expression: &t::Expr, clause: &t::Clause, symbols: &Sym
     found
 }
 
+/// What a local is that neither side binds.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Free {
+    /// Both sides are in one clause, where it is one value.
+    #[default]
+    Same,
+    /// The sides are in clauses of their own, which number their locals alike.
+    None,
+}
+
 #[derive(Default)]
-struct Comparison {
+pub(super) struct Comparison {
     /// The locals bound at the same place of each side. A clause binds a
     /// local once, so none goes out of scope.
     bound: Vec<(LocalId, LocalId)>,
+    free: Free,
 }
 
 impl Comparison {
+    /// Compares the code after patterns that are written once.
+    pub(super) fn of_branches(left: &[t::Pattern], right: &[t::Pattern], free: Free) -> Self {
+        let mut comparison = Self {
+            free,
+            ..Self::default()
+        };
+        let is_same = comparison.all_patterns(left, right);
+        debug_assert!(is_same, "branches have the same patterns");
+        comparison
+    }
+
     fn locals(&self, left: LocalId, right: LocalId) -> bool {
         let mut bound = self.bound.iter();
         let paired = bound.find(|(one, other)| *one == left || *other == right);
-        paired.map_or(left == right, |pair| *pair == (left, right))
+        paired.map_or(self.free == Free::Same && left == right, |pair| {
+            *pair == (left, right)
+        })
     }
 
     fn all(&mut self, left: &[t::Expr], right: &[t::Expr]) -> bool {
@@ -65,7 +89,7 @@ impl Comparison {
         clippy::too_many_lines,
         reason = "one arm per expression form, so a new form must say when it is the same"
     )]
-    fn exprs(&mut self, left: &t::Expr, right: &t::Expr) -> bool {
+    pub(super) fn exprs(&mut self, left: &t::Expr, right: &t::Expr) -> bool {
         use t::ExprKind as Kind;
         match (&unwrapped(left).kind, &unwrapped(right).kind) {
             (Kind::Local(left), Kind::Local(right)) => self.locals(*left, *right),
@@ -131,7 +155,7 @@ impl Comparison {
         }
     }
 
-    fn bodies(&mut self, left: &t::Body, right: &t::Body) -> bool {
+    pub(super) fn bodies(&mut self, left: &t::Body, right: &t::Body) -> bool {
         left.bindings.len() == right.bindings.len()
             && left
                 .bindings

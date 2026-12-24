@@ -2,7 +2,8 @@
 //! warning.
 
 use crate::ERRORS_SHOWN;
-use crate::diagnostic::{Advised, Diagnostic, Message};
+use crate::Span;
+use crate::diagnostic::{Advised, Diagnostic, Message, ModuleSite, PassError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Warning {
@@ -45,6 +46,14 @@ pub enum Warning {
         method: &'static str,
         /// The test for the NaN, `x.is_nan()`, that this one may be meant as.
         nan: Option<String>,
+    },
+    /// Both branches of an `if` are the same code.
+    SameBranches,
+    /// A line returns early what the lines after it return.
+    SameEarlyReturn,
+    /// A test is made again where it is known to be false.
+    FailedTest {
+        first: Span,
     },
     /// An expectation's two sides are written alike.
     SelfComparison,
@@ -146,6 +155,21 @@ pub struct PassedOver {
     pub element: String,
 }
 
+impl Warning {
+    #[must_use]
+    pub fn at(self, ModuleSite { module, span }: ModuleSite) -> PassError {
+        let other = match self {
+            Self::FailedTest { first } => Some((first, "first tested here")),
+            _ => None,
+        };
+        let warning = Message::from(self).at(module, span);
+        match other {
+            Some((other, label)) => warning.also(module, other, label),
+            None => warning,
+        }
+    }
+}
+
 impl From<Warning> for Message {
     #[expect(clippy::too_many_lines, reason = "one arm for each warning")]
     fn from(warning: Warning) -> Self {
@@ -198,6 +222,14 @@ impl From<Warning> for Message {
                 method,
                 nan,
             } => compared_with_itself(result, method, nan),
+            Warning::SameBranches => Self::new("both branches of this `if` are the same")
+                .help("write the code once, without the `if`"),
+            Warning::SameEarlyReturn => {
+                Self::new("this line returns what the lines after it return").help("remove it")
+            }
+            Warning::FailedTest { .. } => {
+                Self::new("this test is always false here").label("tested again here")
+            }
             Warning::SelfComparison => Self::new("this expectation compares a value with itself")
                 .help("compare it with the value it should be, or call `equals` to test that"),
             Warning::CertainExpectation => Self::new("this expectation is always true")

@@ -7,7 +7,7 @@ use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::warnings::{Warning, last_shown};
 use rustc_hash::FxHashSet as HashSet;
 
-use crate::diagnostic::{Diagnostic, Message, ModuleSite};
+use crate::diagnostic::{Diagnostic, ModuleSite};
 use crate::{ModuleId, Source, Symbol};
 
 /// A type whose method inference chose for an unknown receiver, because
@@ -92,10 +92,7 @@ impl Warnings {
             .into_iter()
             .take(ERRORS_SHOWN)
             .map(|PlacedWarning { at, warning, .. }| {
-                Message::from(warning)
-                    .at(at.module, at.span)
-                    .into_diagnostic(&source)
-                    .into_warning()
+                warning.at(at).into_diagnostic(&source).into_warning()
             })
             .collect();
         if count > ERRORS_SHOWN
