@@ -69,4 +69,10 @@ The user asked for this order: time what has been done so far, find out which ch
 - Between windows agents use counts, simulated cache misses, and images.
 
 ## State when we stopped
-(written last)
+The user chose to move before everything was tested, so the new session tests first.
+
+- **claude/magical-fermi-my52ah (aa25a1067)** is what landed. Its only known failure is faun-mos6502 `passes_standard_library_expectations`, fixed in wip-batch.
+- **claude/wip-batch (5644d0955)**, 32 commits on it. Parts tested alone: maps and 6502 (all 3,423 tests and clippy); names (3,419 of 3,423: the 6502 failure, and three from one word in a test, since fixed). Not tested: the read rule, calls' five, loops' eight and exact patterns in their final form, and all of it together. Clippy finds four small style errors: barb optimization_tests.rs:1542, machine optimize_tests.rs:2529, x86-64 encode.rs:1554 and machine.rs:796; the crates that depend on those were not linted. Recorded image sizes will probably need correcting: calls.md says how to tell a harmless change. Count primes first: an earlier form of a loops commit ran it at 1.5x with green tests.
+- **claude/wip-merge-main** is main merged with ours, and with wip-batch if merge.md says so. It is meant to become the working branch.
+- **Order for the new session:** (1) finish and test wip-merge-main, with clippy; (2) move the working branch to it, by fast-forward; (3) measure, as above; for the step table use the older commits as they are; (4) report to the user, and wait.
+- `<<` between plain numbers that loses bits: the plan is to make it an error under the numeral rule. The user was told and had not objected. `/ 0` stays defined.
