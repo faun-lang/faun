@@ -12,15 +12,16 @@
 Faun is a small functional language that runs about as fast as C and Rust. It has no lifetimes, pointers, `async` or tracing garbage collector. Libraries can't use your files or the network unless you pass them access. Programs compile to a single small binary.
 
 ```ruby
+# A type with two variants, and its methods.
 Tree : [Leaf, Node(Tree, Tree)].(
-  # Derive structural equality.
+  # No body, so the compiler derives it for `==`.
   equals : (Tree, Tree) -> Bool
 
-  # Build a perfect binary tree of the given depth.
-  new : Nat -> Tree  # optional type signature
-  new(0) -> Leaf
+  # Build a full tree of the given depth.
+  new : Nat -> Tree  # signatures are optional
+  new(0) -> Leaf     # clauses match in order
   new(depth) -> Node(new(depth - 1), new(depth - 1))
-  expect Tree.new(1) == Node(Leaf, Leaf)  # doctest
+  expect Tree.new(1) == Node(Leaf, Leaf)  # a test
 
   # Count all nodes, including leaves.
   size(Leaf) -> 1
@@ -28,7 +29,10 @@ Tree : [Leaf, Node(Tree, Tree)].(
   expect Tree.new(3).size() == 15
 )
 
-main!(host) -> (  # host exposes effects of target
+# `!` marks a function with side effects.
+# `host` is the program's access to the outside.
+main!(host) -> (
+  # The first argument as a number, or else 10.
   depth = host.args!().get(1)
     .try_map(Nat.from_utf8)
     .ok_or(10)
