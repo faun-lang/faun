@@ -1,0 +1,74 @@
+# Bencode, the format of BitTorrent's files and messages.
+#
+# Numbers must be canonical: `i03e`, `i-0e` and `03:abc` are rejected. A
+# dictionary's keys may be in any order, and the last of a repeated key wins.
+
+export {Bencode.*}
+
+Bencode : [
+  Int(Int),
+  Bytes(List(U8)),
+  List(List(Bencode)),
+  Dict(Map(List(U8), Bencode)),
+].(
+  # Parses one bencoded value, or returns `Error(Malformed)` unless the bytes
+  # contain exactly that.
+  from_bytes : List(U8) -> Result(Bencode, [Malformed])
+  from_bytes(bytes) -> (
+    (value, rest) = parse(bytes)?
+    if rest is [] then Ok(value) else Error(Malformed)
+  )
+  expect parsed("li-42e4:spame") == Ok(List([Int(-42), Bytes("spam".to_utf8())]))
+  expect parsed("d1:ai1ee") == Ok(Dict(Map.of_list([(['a'], Int(1))])))
+  expect parsed("5:spam") == Error(Malformed)
+
+  equals : (Bencode, Bencode) -> Bool
+)
+
+# A value and the bytes after it.
+Parsed(a) = Result((a, List(U8)), [Malformed])
+
+parse : List(U8) -> Parsed(Bencode)
+parse(['i', *bytes]) -> number(bytes, 'e').map(|(n, rest)| (Int(n), rest))
+parse(['l', *bytes]) -> sequence(bytes, []).map(|(values, rest)| (List(values), rest))
+parse(['d', *bytes]) -> (
+  (values, rest) = sequence(bytes, [])?
+  Ok((Dict(entries(values, Map.empty)?), rest))
+)
+parse(bytes) -> (
+  (n, rest) = number(bytes, ':')?
+  size = Nat.from_int(n).set_error(Malformed)?
+  if size > rest.size() return Error(Malformed)
+  (text, after) = rest.split_at(size)
+  Ok((Bytes(text), after))
+)
+
+number : (List(U8), U8) -> Parsed(Int)
+number(bytes, end) -> (
+  size = bytes.find_index(|byte| byte == end).set_error(Malformed)?
+  (digits, rest) = bytes.split_at(size)
+  n = Int.from_utf8(digits)?
+  if n.inspect().to_utf8() == digits then Ok((n, rest.drop(1))) else Error(Malformed)
+)
+
+sequence : (List(U8), List(Bencode)) -> Parsed(List(Bencode))
+sequence(['e', *rest], values) -> Ok((values, rest))
+sequence(bytes, values) -> (
+  (value, rest) = parse(bytes)?
+  sequence(rest, values.append(value))
+)
+
+entries :
+  (List(Bencode), Map(List(U8), Bencode)) -> Result(Map(List(U8), Bencode), [Malformed])
+entries([], found) -> Ok(found)
+entries([Bytes(key), value, *rest], found) -> entries(rest, found.insert(key, value))
+entries(_, _) -> Error(Malformed)
+
+parsed : Str -> Result(Bencode, [Malformed])
+parsed(text) -> Bencode.from_bytes(text.to_utf8())
+
+expect ["0:", "le", "de", "i0e", "ll1:aee"].all(|text| parsed(text).is_ok())
+expect [
+  "", "i", "ie", "i03e", "i-0e", "i+1e", "03:abc", "-1:a", "+1:a", "l", "i1ei2e"
+].all(|text| parsed(text) == Error(Malformed))
+expect ["di1ei2ee", "d1:ae", "d1:ai1e"].all(|text| parsed(text) == Error(Malformed))
