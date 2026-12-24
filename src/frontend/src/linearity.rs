@@ -16,6 +16,8 @@
 //! A successful pattern can move resources into bindings. A failed match
 //! restores the scrutinee and can rule out resources held only by the tested
 //! case.
+//!
+//! What tasks that run at once may each use is in [`sharing`].
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
@@ -40,6 +42,7 @@ fn consumes(name: &str) -> bool {
 
 mod closing;
 mod shapes;
+mod sharing;
 
 /// Check resource use across the program.
 ///
@@ -70,7 +73,7 @@ pub(crate) fn check(
             return Err(facts.worded(first, at, package));
         }
     }
-    Ok(())
+    facts.reject_shared_by_tasks(package)
 }
 
 /// Join each round's information with the previous contracts. The finite
@@ -160,6 +163,7 @@ struct Facts<'a> {
     declared: &'a crate::typed::Program,
     symbols: &'a Symbols,
     result: Symbol,
+    ok: Symbol,
     opaque: &'a HashSet<Symbol>,
     resources: HashSet<Symbol>,
     functions: HashMap<&'a FunctionKey, usize>,
@@ -195,6 +199,7 @@ impl<'a> Facts<'a> {
             declared,
             symbols,
             result: prelude.result,
+            ok: prelude.result_ok,
             opaque,
             resources: resources(declared, symbols),
             functions: program

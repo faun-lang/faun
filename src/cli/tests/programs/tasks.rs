@@ -234,55 +234,194 @@ fn masked(text: &str) -> Vec<u8> {
     frame
 }
 
-/// Runs a program that waits for what the text says, with a listener.
-fn waits_for(name: &str, tasks: &str) -> (Option<i32>, String) {
+/// Checks a program that has two connections, `pair.one` and `pair.two`, a list of two
+/// more, both ends of a channel and a listener, and does with them what the text says.
+fn check(name: &str, body: &str) -> support::Ran {
     let source = format!(
-        "import faun.host {{Host, Ip, TcpListener, both!}}
+        "import faun.host {{Ip, TcpListener, TcpStream, all!, both!, each_at_once!}}
+
+        Two = {{one: TcpStream, two: TcpStream}}
 
         main!(host) -> (
-          host.listeners.open!({{ip: Ip.loopback, port: 0}}) is Ok(listener)
-            else return host.exit!(1)
-          _ = {tasks}
+          address = {{ip: Ip.loopback, port: 0}}
+          second = Duration.of_seconds(1)
+          host.listeners.open!(address) is Ok(listener) else return host.exit!(1)
+          host.connections.open!(address, second) is Ok(one)
+            else return host.exit!(listener.close!().map(|_| 1).ok_or(1))
+          host.connections.open!(address, second) is Ok(two) else return (
+            _ = listener.close!()
+            _ = one.close!()
+            host.exit!(1)
+          )
+          host.workers.channel!() is Ok((sender, receiver)) else return (
+            _ = listener.close!()
+            _ = one.close!()
+            _ = two.close!()
+            host.exit!(1)
+          )
+          _ = sender.send!(1)
+          _ = receiver.receive!()
+          streams = accept_two!(listener)
+          pair = {{one, two}}
+          _ = {body}
+          close!(streams)
           _ = listener.close!()
+          _ = pair.one.close!()
+          _ = pair.two.close!()
+          sender.close!()
+          receiver.close!()
           host.exit!(0)
         )
 
-        accept_one! : TcpListener => Result({{}}, _)
-        accept_one!(listener) -> (
-          stream = listener.accept!()?
-          _ = stream.close!()
-          Ok({{}})
+        accept_two! : TcpListener => List(TcpStream)
+        accept_two!(listener) -> (listener.accept!(), listener.accept!()) is (
+          (Ok(one), Ok(two)) then [one, two]
+          (Ok(one), Error(_)) | (Error(_), Ok(one)) then [one]
+          (Error(_), Error(_)) then []
         )
 
-        ignore! : Host => Result({{}}, _)
+        read! : TcpStream => Result({{}}, _)
+        read!(stream) -> stream.read_some!(1).map(|_| {{}})
+
+        write! : TcpStream => Result({{}}, _)
+        write!(stream) -> stream.write!([1])
+
+        read_both! : (TcpStream, TcpStream) => Result(({{}}, {{}}), _)
+        read_both!(one, two) -> both!(|_| read!(one), |_| read!(two))
+
+        read_some_of! : (Nat, TcpStream, TcpStream) => Result(({{}}, {{}}), _)
+        read_some_of!(0, one, two) -> read_both!(one, two)
+        read_some_of!(n, one, two) -> read_some_of!(n - 1, two, one)
+
+        twice! : ({{}} => Result({{}}, e)) => Result(({{}}, {{}}), e)
+        twice!(run!) -> both!(run!, run!)
+
+        read_fields! : Two => Result(({{}}, {{}}), _)
+        read_fields!(pair) -> both!(|_| read!(pair.one), |_| read!(pair.two))
+
+        read_first! : Two => Result({{}}, _)
+        read_first!(pair) -> read!(pair.one)
+
+        read_every! : List(TcpStream) => Result(List({{}}), _)
+        read_every!(streams) -> all!(streams, read!)
+
+        close! : List(TcpStream) => {{}}
+        close!([]) -> {{}}
+        close!([stream, *rest]) -> (
+          _ = stream.close!()
+          close!(rest)
+        )
+        "
+    );
+    let package = Package::new(name, &source);
+    support::faun(&["check"], &package.entry(), &[], b"")
+}
+
+/// The system wakes one task when something comes, so the other would never go on.
+#[test]
+fn tasks_at_once_cannot_wait_for_one_resource() {
+    for (at, (body, resource)) in [
+        (
+            "both!(|_| read!(pair.one), |_| read!(pair.one))",
+            "one `TcpStream`",
+        ),
+        (
+            "both!(|_| write!(pair.one), |_| write!(pair.one))",
+            "one `TcpStream`",
+        ),
+        ("read_both!(pair.one, pair.one)", "one `TcpStream`"),
+        ("read_some_of!(3, pair.two, pair.two)", "one `TcpStream`"),
+        (
+            "both!(|_| read!(pair.one), |_| read_first!(pair))",
+            "one `TcpStream`",
+        ),
+        ("twice!(|_| read!(pair.one))", "one `TcpStream`"),
+        ("all!([1, 2], |_| read!(pair.one))", "one `TcpStream`"),
+        (
+            "both!(|_| read!(pair.one), |_| both!(|_| read!(pair.two), |_| read!(pair.one)))",
+            "one `TcpStream`",
+        ),
+        (
+            "each_at_once!(9, |_| listener.accept!(), |stream| (
+              _ = read!(pair.one)
+              _ = stream.close!()
+              {}
+            ))",
+            "one `TcpStream`",
+        ),
+        (
+            "both!(|_| receiver.receive!(), |_| receiver.receive!())",
+            "one `Receiver`",
+        ),
+        (
+            "both!(|_| sender.send!(2), |_| sender.send!(3))",
+            "one `Sender`",
+        ),
+        (
+            "both!(|_| host.stdin.read_some!(1), |_| host.stdin.read_some!(1))",
+            "standard input",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ran = check(&format!("tasks-share-{at}"), body);
+        assert_eq!(ran.status, Some(1), "{body}");
+        let said = format!("error: tasks that run at once wait for {resource}\n");
+        assert!(ran.stderr.contains(&said), "{body}\n{}", ran.stderr);
+    }
+}
+
+#[test]
+fn tasks_at_once_may_wait_for_different_things() {
+    for (at, body) in [
+        "both!(|_| read!(pair.one), |_| write!(pair.one))",
+        "both!(|_| read!(pair.one), |_| read!(pair.two))",
+        "read_both!(pair.one, pair.two)",
+        "read_some_of!(3, pair.one, pair.two)",
+        "twice!(|_| host.monotonic_clock.sleep!(second))",
+        "both!(|_| receiver.receive!(), |_| sender.send!(2).set_error(Stopped))",
+        "each_at_once!(9, |_| listener.accept!(), |stream| (
+          _ = both!(|_| read!(stream), |_| write!(stream))
+          _ = stream.close!()
+          {}
+        ))",
+        // One after the other.
+        "(
+          _ = both!(|_| read!(pair.one), |_| read!(pair.two))
+          _ = both!(|_| read!(pair.two), |_| read!(pair.one))
+          read!(pair.one)
+        )",
+        // Each its own part of one value.
+        "read_fields!(pair)",
+        "read_every!(streams)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ran = check(&format!("tasks-apart-{at}"), body);
+        assert_eq!(ran.status, Some(0), "{body}\n{}", ran.stderr);
+    }
+}
+
+/// Without a word it would look like a program that hangs.
+#[test]
+fn task_that_ignores_its_stop_ends_the_program() {
+    let source = "import faun.host {Host, both!}
+
+        main!(host) -> (
+          _ = both!(|_| Error(Over), |_| ignore!(host))
+          host.exit!(0)
+        )
+
+        ignore! : Host => Result({}, _)
         ignore!(host) -> (
           _ = host.monotonic_clock.sleep!(Duration.of_milliseconds(1))
           ignore!(host)
-        )"
-    );
-    let package = Package::new(name, &source);
+        )";
+    let package = Package::new("task-ignores-stop", source);
     let ran = support::faun(&["run"], &package.entry(), &[], b"");
-    (ran.status, ran.stderr)
-}
-
-/// The checker does not see either mistake, and without a word each looks like a
-/// program that hangs.
-#[test]
-fn mistake_ends_program_with_its_reason() {
-    let (status, stderr) = waits_for(
-        "tasks-share",
-        "both!(|_| accept_one!(listener), |_| accept_one!(listener))",
-    );
-    assert_eq!(status, Some(247), "{stderr}");
-    assert!(
-        stderr.ends_with("two tasks wait for one resource\n"),
-        "{stderr}"
-    );
-    let (status, stderr) = waits_for(
-        "task-ignores-stop",
-        "both!(|_| Error(Over), |_| ignore!(host))",
-    );
-    assert_eq!(status, Some(253), "{stderr}");
+    assert_eq!(ran.status, Some(253), "{}", ran.stderr);
     let reason = "a task goes on though it was told to stop\n";
-    assert!(stderr.ends_with(reason), "{stderr}");
+    assert!(ran.stderr.ends_with(reason), "{}", ran.stderr);
 }

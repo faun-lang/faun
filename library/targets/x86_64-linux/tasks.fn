@@ -43,6 +43,8 @@ export {
   clock_now!,
   tasks_are_used!,
   may_go_on!,
+  task_reads!,
+  task_writes!,
   wait_ready!,
   wait_for_number!,
   forget_number!,
@@ -93,11 +95,25 @@ task_unpack!(any) -> task_unpack!(any)
 unpacked! : (Any, {} => a) => a
 unpacked!(any, _) -> task_unpack!(any)
 
+# Says that a task waits here until it can read from a resource, or from standard input
+# where what is passed is none, or until it can write to one. The compiler rejects a
+# program where tasks that run at once may wait for the same.
+task_reads! : a => {}
+task_reads!(_) -> {}
+
+task_writes! : a => {}
+task_writes!(_) -> {}
+
+# Starts a task. A function that calls it more than once runs those tasks at once.
 task_start! : (s, s => (Bool, Any)) => Step
 task_start!(value, work!) -> (
   (ends, result) = work!(value)
   Done(ends, result)
 )
+
+# Starts one of any number of tasks that run at once, each with its own value.
+task_start_each! : (s, s => (Bool, Any)) => Step
+task_start_each!(value, work!) -> task_start!(value, work!)
 
 task_resume! : (Task, Answer) => Step
 task_resume!(task, answer) -> (
@@ -358,7 +374,7 @@ crewing!(limit, next!, run!, crew) -> crew.asking is (
   Calling(Ended(_, found)) then unpacked!(found, next!) is (
     Ok(item) then (
       (crew, at) = with_room(crew)
-      step = task_start!(item, |item| (
+      step = task_start_each!(item, |item| (
         run!(item)
         (False, task_pack!({}))
       ))

@@ -18,7 +18,7 @@ import faun.host {
   Ip,
   TcpListener,
   Shared,
-  all!,
+  both!,
   first!,
   each_at_once!,
   with_shared!,
@@ -63,17 +63,28 @@ live! : (Host, Shared(Room), TcpListener, TcpListener, U16) => {}
 live!(host, room, pages, terminals, port) -> (
   _ = first!(
     |_| host.stop_requests.wait!(),
-    |_| all!([Pages, Terminals, Keyboard, Screen, Pulse], |part| part is (
-      Pages then Error(each_at_once!(1000, |_| pages.accept!(), |client|
-        serve_web!(host, room, client)
-      ))
-      Terminals then Error(each_at_once!(1000, |_| terminals.accept!(), |client|
-        serve_terminal!(host, room, client)
-      ))
-      Keyboard then relay_typed!(host, room)
-      Screen then print_events!(host, room, 0)
-      Pulse then watch_pulse!(host, room, port)
-    )).map(|_| {}),
+    |_| both!(
+      |_| serve!(host, room, pages, terminals),
+      |_| attend!(host, room, port),
+    ).map(|_| {}),
   )
   {}
 )
+
+# Everyone who connects.
+serve! : (Host, Shared(Room), TcpListener, TcpListener) => Result({}, _)
+serve!(host, room, pages, terminals) -> both!(
+  |_| Error(each_at_once!(1000, |_| pages.accept!(), |client|
+    serve_web!(host, room, client)
+  )),
+  |_| Error(each_at_once!(1000, |_| terminals.accept!(), |client|
+    serve_terminal!(host, room, client)
+  )),
+).map(|_| {})
+
+# What the server does itself, in the terminal where it was started and over HTTP.
+attend! : (Host, Shared(Room), U16) => Result({}, _)
+attend!(host, room, port) -> both!(
+  |_| relay_typed!(host, room),
+  |_| both!(|_| print_events!(host, room, 0), |_| watch_pulse!(host, room, port)),
+).map(|_| {})

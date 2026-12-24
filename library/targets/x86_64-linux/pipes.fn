@@ -5,7 +5,9 @@ import shared.types {Chunk, CloseError, LinesError, WatchError}
 import shared.streams {filled, write_everything!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
 import network {Watcher.*}
-import tasks {tasks_are_used!, may_go_on!, wait_ready!, close_now!}
+import tasks {
+  tasks_are_used!, may_go_on!, task_reads!, task_writes!, wait_ready!, close_now!
+}
 import calls {
   Handle,
   outcome,
@@ -212,16 +214,16 @@ closing!(handle) -> outcome(close_now!(handle)).map(|_| {}).map_error(close_erro
 
 read_in_turn! :
   (Handle, List(U8), Nat) => (List(U8), Result(Nat, [Stopped, Other(Nat)]))
-read_in_turn!(handle, bytes, count) -> until_ready!(handle, 1) is (
-  Error(_) then (bytes, Error(Stopped))
-  Ok(_) then (
-    (read, answer) = handle.read!(bytes, count.min(longest_read))
-    (read, outcome(answer).map_error(Other))
-  )
+read_in_turn!(handle, bytes, count) -> (
+  task_reads!(handle)
+  if until_ready!(handle, 1).is_error() return (bytes, Error(Stopped))
+  (read, answer) = handle.read!(bytes, count.min(longest_read))
+  (read, outcome(answer).map_error(Other))
 )
 
 write_in_turn! : (Handle, List(U8)) => Result(Nat, PipeWriteError)
 write_in_turn!(handle, bytes) -> (
+  task_writes!(handle)
   until_ready!(handle, 4)?
   # A pipe that is ready takes this much without waiting (`PIPE_BUF`).
   outcome(handle.write!(bytes.keep(4096))).map_error(write_error)

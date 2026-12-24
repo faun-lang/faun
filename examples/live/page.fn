@@ -6,7 +6,7 @@
 
 import websocket {CloseCode, Connection, Message.*, Event.*, Unmasked.*}
 import faun.host {
-  Host, TcpStream, Shared, Instant, first!, all!, each_at_once!, with_shared!
+  Host, TcpStream, Shared, Instant, both!, all!, first!, each_at_once!, with_shared!
 }
 import room {Room, Event: RoomEvent}
 import lines {name!}
@@ -29,12 +29,14 @@ serve_page!(host, room, client, unread) -> (
     with_shared!({number: 0, view: home}, |look|
       first!(
         |_| hear!({room, out, look, name}, client, opened, unread),
-        |_| all!([Write, Events, State, Fractal], |part| part is (
-          Write then write_each!(host, client, out)
-          Events then tell_events!(room, out, seen)
-          State then tell_state!(host, room, out, host.monotonic_clock.now!())
-          Fractal then draw_each!(host, room, out, look, 0)
-        )).map(|_| {}),
+        |_| both!(
+          |_| write_each!(host, client, out),
+          |_| all!([Events, State, Fractal], |part| part is (
+            Events then tell_events!(room, out, seen)
+            State then tell_state!(host, room, out, host.monotonic_clock.now!())
+            Fractal then draw_each!(host, room, out, look, 0)
+          )),
+        ).map(|_| {}),
       )
     )
   )

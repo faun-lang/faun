@@ -61,10 +61,11 @@ list, and needs [20 lines](../examples/live/queue.fn).
   other task sees it half made. Between two changes others may have made theirs.
 - **Each wait is a turn.** What waits lets the others go on also where it need not wait,
   and whoever has waited longest is next.
-- **A resource has one user.** One task may read a connection and another write to it, and
-  only the call that has it closes it. The checker rejects a task that closes it. It does
-  not yet reject two that both read: that ends the program, with a message. `Shared` is
-  for any number of tasks.
+- **At most one task reads a resource, and at most one writes to it.** The checker rejects
+  a program where two that run at once may, and one where a task closes what it was lent.
+  `Shared` is for any number of tasks. `all!` and `each_at_once!` run the same function
+  for each item, and the checker does not know how the items differ. So what only one of
+  the tasks reads goes in `both!`.
 - **A job reads and returns values.** They are copied to the other thread and back.
   Nothing is shared between threads, so no count is atomic.
 

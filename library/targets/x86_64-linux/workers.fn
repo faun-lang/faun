@@ -19,7 +19,7 @@ import threads {
   signal!,
   wait_in_turn!,
 }
-import tasks {may_go_on!, forget_number!}
+import tasks {may_go_on!, task_reads!, task_writes!, forget_number!}
 import network {Watcher.*}
 
 export {
@@ -256,7 +256,10 @@ Sender(a) : [Sender(End)].(
   # the receiver is closed, and `Error(Unsent(value))` where the task was told to
   # stop.
   send! : (Sender(a), a) => Result({}, [Closed(a), Unsent(a)])
-  send!(Sender(end), value) -> sending!(where_is(end), packed(value))
+  send!(Sender(end), value) -> (
+    task_writes!(end)
+    sending!(where_is(end), packed(value))
+  )
 
   # Has the watcher report under the key when there may be room, and returns the
   # sender that never waits. Returns the sender as it was on failure.
@@ -315,7 +318,10 @@ Receiver(a) : [Receiver(End)].(
   # closed and every value was received. Returns `Error(Stopped)` where the task
   # was told to stop.
   receive! : Receiver(a) => Result(a, [Ended, Stopped])
-  receive!(Receiver(end)) -> receiving!(where_is(end))
+  receive!(Receiver(end)) -> (
+    task_reads!(end)
+    receiving!(where_is(end))
+  )
 
   # Has the watcher report under the key when there may be a value, and returns
   # the receiver that never waits. Returns the receiver as it was on failure.

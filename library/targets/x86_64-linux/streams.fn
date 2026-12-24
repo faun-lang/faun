@@ -7,7 +7,12 @@ import system {exit!}
 import calls {Stream, input, output, errors, longest_read, longest_append, outcome, sized, is_waiting, would_wait, read_error, write_error, register_input!}
 import network {Watcher.*}
 import tasks {
-  tasks_are_used!, may_go_on!, wait_for_input!, input_is_ready!, read_input_now!
+  tasks_are_used!,
+  may_go_on!,
+  task_reads!,
+  wait_for_input!,
+  input_is_ready!,
+  read_input_now!,
 }
 
 export {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown, room, without_writing, read_count}
@@ -93,6 +98,7 @@ Stdin : [Stdin].(
 # so it is asked first rather than never waited for.
 read_in_turn! : Nat => Result(Chunk, ReadError)
 read_in_turn!(count) -> (
+  task_reads!({})
   may_go_on!({})?
   if !input_is_ready!({}) then (
     wait_for_input!({})?

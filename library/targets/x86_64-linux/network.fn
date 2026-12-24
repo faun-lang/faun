@@ -10,6 +10,8 @@ import shared.streams {filled, write_everything!, write_every_piece!}
 import tasks {
   tasks_are_used!,
   may_go_on!,
+  task_reads!,
+  task_writes!,
   wait_ready!,
   sleep_for!,
   within!,
@@ -112,6 +114,7 @@ closing!(handle) -> outcome(close_now!(handle)).map(|_| {}).map_error(close_erro
 
 receive! : (Handle, Nat) => Result(Chunk, ReceiveError)
 receive!(socket, count) -> (
+  task_reads!(socket)
   may_go_on!({})?
   (bytes, result) = read_now!(socket, count.min(longest_read))
   outcome(result) is (
@@ -125,6 +128,7 @@ receive!(socket, count) -> (
 
 send! : (Handle, List(U8)) => Result(Nat, SendError)
 send!(socket, bytes) -> (
+  task_writes!(socket)
   may_go_on!({})?
   outcome(write_now!(socket, bytes)) is (
     Error(code) if is_waiting(code) then (
@@ -137,6 +141,7 @@ send!(socket, bytes) -> (
 
 send_pieces! : (Handle, List(List(U8))) => Result(Nat, SendError)
 send_pieces!(socket, pieces) -> (
+  task_writes!(socket)
   may_go_on!({})?
   outcome(write_pieces_now!(socket, pieces)) is (
     Error(code) if is_waiting(code) then (
@@ -151,6 +156,7 @@ send_pieces!(socket, pieces) -> (
 # room again.
 accept_in_turn! : Handle => Result(TcpStream, AcceptError)
 accept_in_turn!(socket) -> (
+  task_reads!(socket)
   may_go_on!({})?
   accept_now!(socket) is (
     Ok(stream) then Ok(TcpStream(stream))

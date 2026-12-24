@@ -15,7 +15,7 @@ Ctrl-C while it draws.
 
 | What                                  | Where        | With                                            |
 | ------------------------------------- | ------------ | ----------------------------------------------- |
-| All that goes on, until Ctrl-C        | `live.fn`    | `first!`, `all!`, `each_at_once!`               |
+| All that goes on, until Ctrl-C        | `live.fn`    | `first!`, `both!`, `each_at_once!`              |
 | HTTP, and files from the disk         | `web.fn`     | one conversation per connection, `within!`      |
 | A WebSocket                           | `page.fn`    | five loops for each page, one of which writes   |
 | Tiles on every processor              | `page.fn`    | `cores.run!` in `each_at_once!`                 |

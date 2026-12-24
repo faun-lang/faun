@@ -6,7 +6,7 @@ import shared.types {CloseError, WatchError}
 import environment {Environment.*}
 import files {InputFile.*, OutputFile.*}
 import network {Watcher.*}
-import tasks {tasks_are_used!, may_go_on!, wait_ready!}
+import tasks {tasks_are_used!, may_go_on!, task_reads!, wait_ready!}
 import pipes {InputPipe.*, OutputPipe.*, new_pipe!}
 import system {clock!, open_null!, probe!, start_program!, wait_for_any!}
 import calls {Handle, number, outcome, opened!, longest_read, is_waiting, is_passing, never_wait!, register!, open_ends!}
@@ -363,6 +363,7 @@ keep_ended = 16777216
 
 wait_until_ended! : Handle => Result({}, [Stopped, Other(Nat)])
 wait_until_ended!(process) -> (
+  task_reads!(process)
   may_go_on!({})?
   info = ended!(process, keep_ended + exited + never_waiting)?
   if word_at(info, 16) != 0 then Ok({}) else (
