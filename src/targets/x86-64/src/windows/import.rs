@@ -5,8 +5,10 @@ pub(crate) enum Import {
     CloseHandle,
     CreateFileW,
     ExitProcess,
+    FreeEnvironmentStringsW,
     GetCommandLineW,
     GetConsoleOutputCP,
+    GetEnvironmentStringsW,
     GetFileSizeEx,
     GetLastError,
     GetStdHandle,
@@ -27,13 +29,15 @@ pub(crate) enum Import {
 }
 
 impl Import {
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 25] = [
         Self::AddVectoredExceptionHandler,
         Self::CloseHandle,
         Self::CreateFileW,
         Self::ExitProcess,
+        Self::FreeEnvironmentStringsW,
         Self::GetCommandLineW,
         Self::GetConsoleOutputCP,
+        Self::GetEnvironmentStringsW,
         Self::GetFileSizeEx,
         Self::GetLastError,
         Self::GetStdHandle,

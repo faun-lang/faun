@@ -66,6 +66,8 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("grow", grow),
     ("argument_count!", argument_count),
     ("argument_byte!", argument_byte),
+    ("has_environment_entry!", has_environment_entry),
+    ("environment_byte!", environment_byte),
     ("socket!", checked::<97>),
     ("accept_from!", checked::<30>),
     ("control!", checked::<92>),
@@ -327,8 +329,8 @@ impl<'s, 'a> Builder<'s, 'a> {
         )
     }
 
-    /// The address of the words where the start keeps the argument count
-    /// and vector.
+    /// The address of the words where the start keeps the argument count,
+    /// the arguments' addresses and the environment's.
     fn arguments(&mut self) -> VReg {
         self.emit(Opcode::Target(Extra::Arguments), &[], Immediate::None)
     }
@@ -410,6 +412,21 @@ fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     let array = builder.load(Width::Word, kept, 8);
     let argument = builder.load_indexed(Width::Word, array, args[0], 3);
     builder.load_indexed(Width::Byte, argument, args[1], 0)
+}
+
+/// Whether the environment has an entry at the operand's place, as its
+/// address, or the zero after the last entry's.
+fn has_environment_entry(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let kept = builder.arguments();
+    let entries = builder.load(Width::Word, kept, 16);
+    builder.load_indexed(Width::Word, entries, args[0], 3)
+}
+
+/// The byte at the second operand's place in the environment's entry at the
+/// first's.
+fn environment_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let entry = has_environment_entry(builder, args);
+    builder.load_indexed(Width::Byte, entry, args[1], 0)
 }
 
 // Clocks, waiting and random bytes.

@@ -147,6 +147,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("exit!", exit),
     ("argument_count!", argument_count),
     ("argument_byte!", argument_byte),
+    ("has_environment_entry!", has_environment_entry),
     ("environment_byte!", environment_byte),
     (
         faun_machine::platform::FMA_AVAILABLE,
@@ -219,6 +220,18 @@ fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     let array = builder.add(count, eight);
     let argument = builder.load_indexed(Width::Word, array, args[0], 3);
     builder.load_indexed(Width::Byte, argument, args[1], 0)
+}
+
+/// Whether the environment has an entry at the operand's place, as its
+/// address or zero. The entries' addresses follow the arguments' and the zero
+/// that ends them, and a zero ends the entries too.
+fn has_environment_entry(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let addresses = arguments(builder);
+    let count = builder.load(Width::Word, addresses, 0);
+    let two = builder.word(2);
+    let before = builder.add(count, two);
+    let at = builder.add(before, args[0]);
+    builder.load_indexed(Width::Word, addresses, at, 3)
 }
 
 /// The byte at the second operand's place in the environment's entry at

@@ -13,10 +13,11 @@ import streams {Stdin.*, Stdout.*, Stderr.*, dbg_shown}
 import files {Files.*, InputFile, OutputFile, EditFile}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
+import environment {Environment, read_environment!}
 import clocks {WallClock.*, MonotonicClock.*}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
+export {Host.*, Environment, Reader, Line, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -54,6 +55,11 @@ Host : {
   args!(_) -> (
     arguments!(argument_count!({}), argument_byte!)
   )
+
+  # Returns the environment variables the program was started with. They often
+  # hold secrets, so pass a library only those it needs.
+  environment! : Host => Environment
+  environment!(_) -> read_environment!({})
 
   # Writes the text to standard output. Exits with status 1 on failure.
   #

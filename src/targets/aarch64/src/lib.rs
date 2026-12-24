@@ -85,8 +85,9 @@ impl Target for Aarch64Macos {
     fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
         let mut selected =
             select::select(program).expect("accepted machine IR has an aarch64 selection");
-        // dyld passes the arguments' count and address in registers, so the
-        // start keeps them in two words of globals for the program to read.
+        // dyld passes the arguments' count and address and the environment's
+        // address in registers, so the start keeps them in three words of
+        // globals for the program to read.
         // dyld writes the address of each imported function to a word of
         // globals, which the program calls through.
         let imports = selected.imports();
@@ -94,7 +95,7 @@ impl Target for Aarch64Macos {
         let program = if selected.reads_arguments() || !imports.is_empty() {
             let mut with_slots = program.clone();
             if selected.reads_arguments() {
-                selected.arguments = Some(with_slots.global(&[0; 16]));
+                selected.arguments = Some(with_slots.global(&[0; 24]));
             }
             if !imports.is_empty() {
                 let table = vec![0; imports.functions.len() * 8];

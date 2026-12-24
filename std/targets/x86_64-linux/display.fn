@@ -48,7 +48,7 @@ variable!(prefix, index) -> (
 entry! : (Nat, Nat, List(U8)) => List(U8)
 entry!(_, place, found) if place >= 131072 then found
 entry!(index, place, found) -> (
-  byte = environment_byte!(U32.wrap(index), U32.wrap(place))
+  byte = environment_byte!(index, place)
   if byte == 0 then found else entry!(index, place + 1, found.append(byte))
 )
 

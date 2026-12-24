@@ -29,7 +29,7 @@ And in every contract:
 | Contract                            | Linux | macOS | Windows | WASI | sim65 |
 | ----------------------------------- | ----- | ----- | ------- | ---- | ----- |
 | arguments, streams, printing, files | yes   | yes   | yes     | yes  | yes   |
-| clocks, entropy                     | yes   | yes   | yes     | yes  |       |
+| clocks, entropy, the environment    | yes   | yes   | yes     | yes  |       |
 | TCP, UDP, the watcher, stopping     | yes   | yes   |         |      |       |
 | directories                         | yes   |       |         |      |       |
 | windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
@@ -75,6 +75,17 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - `sleep_until!` takes a deadline, so a loop does not drift.
 - `Entropy` returns bytes. Draw every secret from it. For anything
   repeatable, seed a generator once and stay pure.
+
+**The environment**
+
+- `host.environment!()` returns the variables the program was started with, as a
+  value. Nothing sets a variable. `insert` returns another environment, to start a
+  program with.
+- It often holds secrets, so a library sees it only when it is passed it, and
+  `keep` returns one with only the variables named. It has no `inspect`, so printing
+  a record that contains it is an error.
+- Names are looked up as text, and values are bytes, since a path on Linux need not
+  be UTF-8. On Windows, names that differ only in case are the same.
 
 **Sockets**
 
@@ -147,7 +158,6 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 ## Decided for what comes next
 
-- **Environment:** a snapshot with a pure lookup, and nothing to set.
 - **Files:** atomic replacement as a library over `rename`, and directories on
   every target with files. No working directory, absolute paths, `mmap` or locks.
 - **Networking:** resolving names is a capability of its own. TLS and HTTP are
@@ -163,8 +173,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 
-The order: environment and files, then resolving names, then processes, and then
-what needs C symbols.
+The order: files, then resolving names, then processes, and then what needs C
+symbols.
 
 ## Open questions
 
