@@ -2,6 +2,7 @@
 # out. Every target checks this, so a host whose method drifts from the
 # others' fails here, rather than in a program that ran on the others.
 
+import std {close_after!}
 import std.host {Host, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Reader, Line, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
 
 host_exit! : (Host, U8) => []
@@ -64,16 +65,16 @@ reader_to_parts(reader) -> reader.to_parts()
 stdin_read_all! : Stdin => Result(List(U8), ReadError)
 stdin_read_all!(input) -> input.read_all!()
 
-stdin_read_text! : Stdin => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+stdin_read_text! : Stdin => Result(Str, [IsADirectory, Other(Nat), NotUtf8])
 stdin_read_text!(input) -> input.read_text!()
 
-stdin_read_lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+stdin_read_lines! : Stdin => Result(List(Str), [IsADirectory, Other(Nat), NotUtf8])
 stdin_read_lines!(input) -> input.read_lines!()
 
-stdin_fold_lines! : (Stdin, Nat) => Result(Nat, [IsADirectory, Other(Nat), InvalidUtf8])
+stdin_fold_lines! : (Stdin, Nat) => Result(Nat, [IsADirectory, Other(Nat), NotUtf8])
 stdin_fold_lines!(input, count) -> input.fold_lines!(count, |n, line| n + line.size())
 
-stdin_each_line! : (Stdin, Stdout) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
+stdin_each_line! : (Stdin, Stdout) => Result({}, [IsADirectory, Other(Nat), NotUtf8])
 stdin_each_line!(input, output) -> input.each_line!(|line| (
   _ = output.write!(line.to_utf8())
   {}
@@ -139,16 +140,16 @@ output_close!(file) -> file.close!()
 input_read_all! : InputFile => Result(List(U8), ReadError)
 input_read_all!(file) -> file.read_all!()
 
-input_read_text! : InputFile => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+input_read_text! : InputFile => Result(Str, [IsADirectory, Other(Nat), NotUtf8])
 input_read_text!(file) -> file.read_text!()
 
-input_read_lines! : InputFile => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+input_read_lines! : InputFile => Result(List(Str), [IsADirectory, Other(Nat), NotUtf8])
 input_read_lines!(file) -> file.read_lines!()
 
-input_fold_lines! : (InputFile, Nat) => Result(Nat, [IsADirectory, Other(Nat), InvalidUtf8])
+input_fold_lines! : (InputFile, Nat) => Result(Nat, [IsADirectory, Other(Nat), NotUtf8])
 input_fold_lines!(file, count) -> file.fold_lines!(count, |n, line| n + line.size())
 
-input_each_line! : (InputFile, Stdout) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
+input_each_line! : (InputFile, Stdout) => Result({}, [IsADirectory, Other(Nat), NotUtf8])
 input_each_line!(file, output) -> file.each_line!(|line| (
   _ = output.write!(line.to_utf8())
   {}
@@ -166,7 +167,7 @@ output_write!(file, bytes) -> file.write!(bytes)
 output_modes : List(OutputMode)
 output_modes = [Overwrite, Append, CreateNew]
 
-io_error : IoError -> Str
-io_error(_) -> "an error"
+read_file! : (Files, Str) => Result(Str, IoError)
+read_file!(files, path) -> close_after!(files.open!(path)?, |file| file.read_text!())
 
 main!(host) -> host.exit!(0)

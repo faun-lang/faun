@@ -10,26 +10,28 @@ import system {Handle.*, socket!, environment_byte!, memory_file!}
 export {Display.*, DisplaySocket.*, SharedMemory.*, DisplayError}
 
 # A failure to connect to the compositor or share memory with it.
-DisplayError = [NotFound, Denied, Refused, Other(Nat)]
+DisplayError = [Missing, Malformed, Denied, Refused, NoSpace, Other(Nat)]
 
 # The capability to connect to the Wayland compositor and share memory
 # with it.
 Display : [Display].(
   # Connects to the compositor named by `WAYLAND_DISPLAY`, defaulting to
-  # `wayland-0`. Resolves relative paths under `XDG_RUNTIME_DIR`.
+  # `wayland-0`. Resolves relative paths under `XDG_RUNTIME_DIR`. Returns
+  # `Error(Missing)` if the directory or socket is missing and
+  # `Error(Malformed)` if the socket path exceeds 107 bytes.
   connect! : Display => Result(DisplaySocket, DisplayError)
   connect!(_) -> (
     runtime = variable!("XDG_RUNTIME_DIR=".to_utf8(), 0)
     name = variable!("WAYLAND_DISPLAY=".to_utf8(), 0).ok_or("wayland-0".to_utf8())
-    socket_path(runtime, name) is Ok(path) else return Error(NotFound)
-    if path.size() > 107 return Error(Other(36))
+    path = socket_path(runtime, name)?
     attached!(opened(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
   )
 
   # Creates a zero-filled block of the given size in bytes that the program
-  # can share with the compositor.
+  # can share with the compositor. Returns `Error(NoSpace)` if the size
+  # exceeds the limit of 2^40 bytes.
   share! : (Display, Nat) => Result(SharedMemory, DisplayError)
-  share!(_, size) if size > largest_memory then Error(Other(27))
+  share!(_, size) if size > largest_memory then Error(NoSpace)
   share!(_, size) -> sized!(opened(memory_file!("faun".to_utf8().append(0))), size)
 )
 
@@ -52,13 +54,16 @@ entry!(index, place, found) -> (
   if byte == 0 then found else entry!(index, place + 1, found.append(byte))
 )
 
-socket_path : (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missing])
-socket_path(_, name) if name.first() == Ok(47) then Ok(name)
-socket_path(Ok(directory), name) -> Ok(directory.append(47).concat(name))
-socket_path(Error(_), _) -> Error(Missing)
+socket_path : (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missing, Malformed])
+socket_path(directory, name) -> (
+  path = if name.first() == Ok(47) then name else directory?.append(47).concat(name)
+  if path.size() > 107 then Error(Malformed) else Ok(path)
+)
 expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8()) == Ok("/run/user/1000/wayland-0".to_utf8())
 expect socket_path(Error(Missing), "/tmp/w".to_utf8()) == Ok("/tmp/w".to_utf8())
 expect socket_path(Error(Missing), "wayland-0".to_utf8()) == Error(Missing)
+expect socket_path(Ok([]), List.repeat(97, 106)).is_ok()
+expect socket_path(Ok([]), List.repeat(97, 107)) == Error(Malformed)
 
 attached! : (Result(Handle, Nat), List(U8)) => Result(DisplaySocket, DisplayError)
 attached!(Error(code), _) -> Error(display_error(code))
@@ -84,7 +89,7 @@ sized!(Ok(file), size) -> outcome(file.resize!(within(size))) is (
 )
 
 display_error : Nat -> DisplayError
-display_error(2) -> NotFound
+display_error(2) -> Missing
 display_error(13) -> Denied
 display_error(111) -> Refused
 display_error(code) -> Other(code)

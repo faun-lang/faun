@@ -117,7 +117,7 @@ index_of(bytes, byte, from, end)
   else index_of(bytes, byte, from + 1, end)
 
 # The text of the bytes from `from` to `to`.
-text_between : (List(U8), Nat, Nat) -> Result(Str, [InvalidUtf8])
+text_between : (List(U8), Nat, Nat) -> Result(Str, [NotUtf8])
 text_between(bytes, from, to) -> Str.from_utf8(bytes.drop(from).keep(to - from))
 
 # The request line, `METHOD TARGET HTTP/1.x`, ending at `line`, then the
@@ -130,7 +130,7 @@ request_line(bytes, at, line) -> (
   started(bytes, at, line, second < line, parts)
 )
 
-started : (List(U8), Nat, Nat, Bool, (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]))) -> Parsed
+started : (List(U8), Nat, Nat, Bool, (Result(Str, [NotUtf8]), Result(Str, [NotUtf8]), Result(Str, [NotUtf8]))) -> Parsed
 started(bytes, at, line, True, (Ok(method), Ok(target), Ok(version))) if version.starts_with("HTTP/1.") & !method.is_empty() then (
   (path, segments, query) = located(target)
   headed(bytes, at, line + 2, {method: method_named(method), target, path, segments, query, version, headers: [], body: []})
@@ -161,7 +161,7 @@ header_at(bytes, from, colon, end) -> (
   pair(Str.from_utf8(lowered(bytes.drop(from).keep(colon - from))), text_between(bytes, first, last))
 )
 
-pair : (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8])) -> Result((Str, Str), [BadHeader])
+pair : (Result(Str, [NotUtf8]), Result(Str, [NotUtf8])) -> Result((Str, Str), [BadHeader])
 pair(Ok(name), Ok(value)) -> Ok((name, value))
 pair(_, _) -> Error(BadHeader)
 
@@ -247,12 +247,12 @@ sized(rest, request, Ok(length), _)
 
 # The value of the first header named `name`, in lowercase.
 header : (Request, Str) -> Result(Str, [Missing])
-header(request, name) -> request.headers.find(|(key, _)| key == name).map(|(_, value)| value).set_error(Missing)
+header(request, name) -> request.headers.find(|(key, _)| key == name).map(|(_, value)| value)
 
 # The value of the query's parameter `name`, the first where it is given
 # more than once.
 param : (Request, Str) -> Result(Str, [Missing])
-param(request, name) -> request.query.find(|(key, _)| key == name).map(|(_, value)| value).set_error(Missing)
+param(request, name) -> request.query.find(|(key, _)| key == name).map(|(_, value)| value)
 
 # The fields of a form sent as `application/x-www-form-urlencoded`, read
 # from the body as a query's pairs are; none where the body is not UTF-8.

@@ -52,7 +52,7 @@ expect find(nums, 7).is_ok() & nums.size() > 5
        |    |        |       | ~~~~~~~~~~~~~~~
        |    |        False   | (not evaluated)
        |    [3, 1, 2]        False
-       Error(NotFound)
+       Error(Missing)
 ```
 
 Being pure, a false `expect` is evaluated a second time to find these, so

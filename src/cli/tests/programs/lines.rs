@@ -117,7 +117,7 @@ fn a_line_that_is_not_text_stops_after_those_before_it() {
         "map-lines-invalid",
         r#"main!(host) -> (
           done = host.stdin.map_lines!(host.stdout, |line| "${line}!")
-          host.exit!(if done == Error(InvalidUtf8) then 0 else 1)
+          host.exit!(if done == Error(NotUtf8) then 0 else 1)
         )"#,
     );
     let Exited { status, written } = run_file(&package.entry(), b"a\nb\n\xff\nc\n");

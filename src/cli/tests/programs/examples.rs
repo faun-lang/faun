@@ -344,7 +344,7 @@ fn runners_pass_arguments() {
 
     let second = support::Package::new(
         "run-result-args",
-        "second : {args: List(List(U8))} -> Result(Str, [OutOfBounds, InvalidUtf8])
+        "second : {args: List(List(U8))} -> Result(Str, [OutOfBounds, NotUtf8])
          second({args}) -> Str.from_utf8(args.get(1)?)
 
          main!(host) -> host.run!(second)",
@@ -768,7 +768,7 @@ fn stdin_runner_passes_input() {
     );
     let named = support::Package::new(
         "run-result-input",
-        "named : {args: List(List(U8)), stdin: List(U8)} -> Result(Str, [OutOfBounds, InvalidUtf8])
+        "named : {args: List(List(U8)), stdin: List(U8)} -> Result(Str, [OutOfBounds, NotUtf8])
          named({args, stdin}) -> (
            name = Str.from_utf8(args.get(1)?)?
            text = Str.from_utf8(stdin).ok_or(\"\")
@@ -1071,7 +1071,7 @@ fn open_returns_error_kind() {
          )
 
          said! : (Result(InputFile, IoError), Result(OutputFile, IoError), Result(InputFile, IoError), Result(OutputFile, IoError)) => Nat
-         said!(Error(NotFound), Error(AlreadyExists), Error(Escapes), Ok(file)) -> (
+         said!(Error(Missing), Error(AlreadyExists), Error(Escapes), Ok(file)) -> (
            wrote = file.write!(\"!\".to_utf8())
            closed = file.close!()
            0
@@ -1701,7 +1701,7 @@ fn first_answer_stops_walk() {
              leaves(4, 2).map(|n| n % 1000).first() == Ok(32),
              leaves(4, 4).find(|n| n % 3 == 0) == Ok(66),
              leaves(4, 6).keep_if(|n| n > 200).first() == Error(Empty),
-             leaves(4, 7).find(|n| n > 200) == Error(NotFound),
+             leaves(4, 7).find(|n| n > 200) == Error(Missing),
              !leaves(4, 8).any(|n| n > 200),
            ]
            host.exit!(U8.wrap(deep.count(|held| held) * 10 + small.count(|held| held)))

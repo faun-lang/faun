@@ -51,11 +51,11 @@ fn stdin_runner_passes_non_utf8_arguments() {
             target,
             r"main!(host) -> host.run_stdin!(app)
 
-            app : {args: List(List(U8)), stdin: List(U8)} -> Result(Str, [InvalidUtf8])
+            app : {args: List(List(U8)), stdin: List(U8)} -> Result(Str, [NotUtf8])
             app({args, stdin: _}) -> Str.from_utf8(args.get(1).ok_or([]))",
         );
         assert_eq!(ran.status.code(), Some(0), "{target}");
-        assert_eq!(ran.stdout, b"Error(InvalidUtf8)\n", "{target}");
+        assert_eq!(ran.stdout, b"Error(NotUtf8)\n", "{target}");
         assert!(ran.stderr.is_empty(), "{target}: {ran:?}");
     }
 }

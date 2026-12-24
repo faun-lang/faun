@@ -21,7 +21,8 @@ And in every contract:
 - **Every call returns.** The program owns its loop. No platform callback
   enters Faun.
 - **Each operation has its own small row of errors.** `?` joins them.
-  `Other(Nat)` keeps the platform's code for a log.
+  Reuse [error tags](../STYLE.md#error-tags) for the same cause across
+  targets. `Other(Nat)` preserves an unclassified platform code.
 - **Capabilities are used by their methods,** so a test can pass a fake.
 
 ## What is built
@@ -58,8 +59,10 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 **Files**
 
-- A name is relative to where the program starts and cannot leave it, by
-  `..`, a leading `/` or a link.
+- A name is relative to where the program starts. A zero byte returns
+  `Error(Malformed)` before the system sees the name. A path that leaves the
+  working directory returns `Error(Escapes)`. On sim65 the check covers
+  absolute paths and `..` components only.
 - What a file is opened for is its type: `open!` returns an `InputFile`,
   `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
   method that opening it that way would refuse.

@@ -14,7 +14,8 @@ Directories : [Directories].(
   # separate path components.
   #
   # Returns `Error(Escapes)` for absolute paths or paths that escape through
-  # `..` or a link, and `Error(NotADirectory)` for a file.
+  # `..` or a link, `Error(NotADirectory)` for a file and `Error(Malformed)`
+  # for a zero byte.
   open! : (Directories, Str) => Result(Directory, OpenError)
   open!(_, name) -> (
     path = path(name)?
@@ -26,7 +27,7 @@ Directories : [Directories].(
 Directory : [Directory(Handle)].(
   # Lists all entries except `.` and `..` in system order. Each call lists
   # the whole directory. A link has kind `Link`. An invalid UTF-8 name
-  # returns `Error(InvalidUtf8)`.
+  # returns `Error(NotUtf8)`.
   entries! : Directory => Result(List(Entry), ListError)
   entries!(Directory(handle)) -> (
     _ = outcome(handle.seek!(0, 0)).map_error(directory_error)?
@@ -148,7 +149,7 @@ entries_in!(directory, bytes, at, found)
 
 # The kind `code` says, or, where it says none, what the system says of
 # `name` in the directory.
-kind_of! : (Handle, Str, Nat) => Result(Kind, [NotFound, Denied, Other(Nat)])
+kind_of! : (Handle, Str, Nat) => Result(Kind, [Missing, Denied, Other(Nat)])
 kind_of!(directory, name, 0) -> (
   info = inspected!(directory, name.to_utf8().append(0))?
   Ok(info.kind)
@@ -162,7 +163,7 @@ Record = {name: Str, code: Nat, next: Nat}
 # The entry at `at` of what `getdents64` filled: Linux's `struct
 # linux_dirent64`, an inode and an offset of eight bytes each, its length in
 # two, its `d_type` in one, then its name, ended by a zero byte.
-record : (List(U8), Nat) -> Result(Record, [InvalidUtf8])
+record : (List(U8), Nat) -> Result(Record, [NotUtf8])
 record(bytes, at) -> (
   length = byte_at(bytes, at + 16) + 256 * byte_at(bytes, at + 17)
   next = if length < 20 then bytes.size() else at + length
@@ -173,7 +174,7 @@ record(bytes, at) -> (
 expect record(dirent("a.fire", 8), 0) == Ok({name: "a.fire", code: 8, next: 32})
 expect record(dirent("b", 4).concat(dirent("..", 0)), 24) == Ok({name: "..", code: 0, next: 48})
 expect record(dirent("x", 10).concat([0, 0]), 0).map(|found| found.next) == Ok(24)
-expect record(dirent_bytes([102, 255], 8), 0) == Error(InvalidUtf8)
+expect record(dirent_bytes([102, 255], 8), 0) == Error(NotUtf8)
 expect record([1, 2, 3], 0).map(|found| found.next) == Ok(3)
 
 # A `struct linux_dirent64` of `name`, padded to eight bytes as Linux pads it.
@@ -201,7 +202,7 @@ listed_kind(10) -> Link
 listed_kind(_) -> Special
 
 # What the system says of `path` in the directory, without following a link.
-inspected! : (Handle, List(U8)) => Result(Info, [NotFound, Denied, Other(Nat)])
+inspected! : (Handle, List(U8)) => Result(Info, [Missing, Denied, Other(Nat)])
 inspected!(directory, path) -> (
   (stat, answer) = directory.status!(path, not_following, stat_bytes)
   _ = outcome(answer).map_error(directory_error)?

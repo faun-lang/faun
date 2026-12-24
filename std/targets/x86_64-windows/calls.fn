@@ -124,8 +124,7 @@ longest_append = 2147479552
 is_passing : Nat -> Bool
 is_passing(_) -> False
 
-# A name as a path Windows opens, in UTF-16. One Windows cannot give a file,
-# such as `CON` or `a:b`, is rejected as `Other(51)`.
+# A relative path in UTF-16.
 path : Str -> Result(List(U8), OpenError)
 path(name) -> (
   path = located(name)?
@@ -158,9 +157,9 @@ rights(_) -> 0x12019f
 # of Windows opens it. A file another program holds to itself is `Denied`.
 open_error : Nat -> OpenError
 open_error(34) -> Denied
-open_error(52) -> NotFound
+open_error(52) -> Missing
 open_error(53) -> AlreadyExists
-open_error(58) -> NotFound
+open_error(58) -> Missing
 open_error(67) -> Denied
 open_error(86) -> Denied
 open_error(127) -> NoSpace

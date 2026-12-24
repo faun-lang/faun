@@ -90,7 +90,7 @@ file, a use after closing, and a `?` that would leave one open.
 
   first_line! : (Files, Str) => Result(Str, IoError)
   first_line!(files, path) -> close_after!(files.open!(path)?, |file| (
-    lines = file.read_lines!().set_error(Malformed)?
+    lines = file.read_lines!()?
     lines.first().set_error(Malformed)
   ))
   ```

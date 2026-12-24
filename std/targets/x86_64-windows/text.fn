@@ -141,22 +141,21 @@ expect shown("end\\") == "end\\"
 
 # Paths.
 
-# Why a name is no path: it reaches above where the program runs, it is that
-# directory itself, or Windows cannot give a file that name, as the error it
-# would return says.
-PathError = [Escapes, IsADirectory, Other(Nat)]
+PathError = [Escapes, IsADirectory, Malformed]
 
 # The path Windows opens for `name`, relative to where the program runs, or
 # why it opens none.
 located : Str -> Result(List(U8), PathError)
-located(name) if is_rooted(name.to_utf8()) then Error(Escapes)
+located(name)
+  if name.to_utf8().contains(0) then Error(Malformed)
+  if is_rooted(name.to_utf8()) then Error(Escapes)
 located(name) -> (
   parts = descended(name.split("/"), [])?
   if parts.is_empty() return Error(IsADirectory)
-  if !parts.all(is_valid) return Error(Other(51))
+  if !parts.all(is_valid) return Error(Malformed)
   path = utf16(parts.join("\\").to_utf8())
   # Windows holds a path's length in sixteen bits.
-  if path.size() > 65534 return Error(Other(262))
+  if path.size() > 65534 return Error(Malformed)
   Ok(path)
 )
 expect located("a.txt") == Ok([97, 0, 46, 0, 116, 0, 120, 0, 116, 0])
@@ -166,7 +165,8 @@ expect located("/a") == Error(Escapes)
 expect located("\\a") == Error(Escapes)
 expect located("C:/a") == Error(Escapes)
 expect located(".") == Error(IsADirectory)
-expect located("a/nul.txt") == Error(Other(51))
+expect located("a/nul.txt") == Error(Malformed)
+expect located("bad\0name/../file") == Error(Malformed)
 
 # Whether a name starts from a root: of the system, of a server or of a drive.
 is_rooted : List(U8) -> Bool

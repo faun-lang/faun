@@ -38,7 +38,7 @@ longest_append = 2147479552
 # A name as WASI reads it, to its length. The runner may read a zero byte as
 # ending it, so none may be in it.
 path : Str -> Result(List(U8), OpenError)
-path(name) -> if name.to_utf8().contains(0) then Error(Other(28)) else Ok(name.to_utf8())
+path(name) -> if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8())
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.
@@ -72,7 +72,7 @@ open_error(2) -> Denied
 open_error(19) -> NoSpace
 open_error(20) -> AlreadyExists
 open_error(31) -> IsADirectory
-open_error(44) -> NotFound
+open_error(44) -> Missing
 open_error(51) -> NoSpace
 open_error(54) -> NotADirectory
 open_error(58) -> Unsupported

@@ -12,10 +12,9 @@ export {Files.*, InputFile, OutputFile}
 
 # The capability to open files under the working directory.
 #
-# A name uses `/` to separate path components. An absolute path or a path that
-# escapes the working directory through `..` or a link returns
-# `Error(Escapes)`. Windows rejects all links. On macOS 15 the error may be
-# `Error(Denied)`.
+# Separate path components with `/`. A zero byte or a name longer than
+# 1023 bytes returns `Error(Malformed)`. Absolute paths and `..` components
+# return `Error(Escapes)`. The simulator follows links without checking them.
 Files : [Files].(
   # Opens a file to read.
   open! : (Files, Str) => Result(InputFile, OpenError)
@@ -52,34 +51,34 @@ InputFile : [InputFile(Handle)].(
   read_all! : InputFile => Result(List(U8), ReadError)
   read_all!(InputFile(handle)) -> read_everything!(handle, room(handle.size!()), longest_read, read_count)
 
-  # Reads the remaining bytes as text, or returns `Error(InvalidUtf8)` for
+  # Reads the remaining bytes as text, or returns `Error(NotUtf8)` for
   # invalid UTF-8.
-  read_text! : InputFile => Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_text! : InputFile => Result(Str, [IsADirectory, Other(Nat), NotUtf8])
   read_text!(file) -> read_everything_as_text!(file)
 
   # Reads the remaining text as lines without their endings, as `Str.lines`
-  # does. Returns `Error(InvalidUtf8)` for invalid UTF-8.
-  read_lines! : InputFile => Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  # does. Returns `Error(NotUtf8)` for invalid UTF-8.
+  read_lines! : InputFile => Result(List(Str), [IsADirectory, Other(Nat), NotUtf8])
   read_lines!(file) -> read_every_line!(file)
 
   # Applies the step to the state and each line in order, returning the
   # final state. An empty stream gives the initial state.
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
-  # or returns `Error(InvalidUtf8)` for a line with invalid UTF-8.
-  fold_lines! : (InputFile, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), InvalidUtf8])
+  # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
+  fold_lines! : (InputFile, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), NotUtf8])
   fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))
 
   # Calls an effectful function on each line in order, without its line
   # ending. Stops at the first read error or invalid UTF-8 line. Earlier
   # effects remain visible.
-  each_line! : (InputFile, Str => {}) => Result({}, [IsADirectory, Other(Nat), InvalidUtf8])
+  each_line! : (InputFile, Str => {}) => Result({}, [IsADirectory, Other(Nat), NotUtf8])
   each_line!(file, step!) -> without_writing(run_every_line!(file, step!))
 
   # Transforms each line without its ending and writes the result followed
   # by a newline. Writes pending lines before reading more input.
   #
-  # Returns `Error(InvalidUtf8)` for invalid text, `Error(Reading(error))` for a
+  # Returns `Error(NotUtf8)` for invalid text, `Error(Reading(error))` for a
   # read failure or `Error(Writing(error))` for a write failure.
   map_lines! : (InputFile, w, Str -> Str) => Result({}, LinesError(ReadError, f)) where
     w.write! : (w, List(U8)) => Result({}, f)

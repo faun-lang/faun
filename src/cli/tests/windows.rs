@@ -262,16 +262,16 @@ fn files_open_by_mode_and_name() {
         ("new", "a.txt", "AlreadyExists"),
         ("new", wide, "Ok({})"),
         ("get", wide, "Ok(\"ab\")"),
-        ("edit", "none", "NotFound"),
-        ("get", "no/file", "NotFound"),
+        ("edit", "none", "Missing"),
+        ("get", "no/file", "Missing"),
         ("overwrite", "sub", "IsADirectory"),
         ("get", "../a.txt", "Escapes"),
         ("get", "sub/../../a.txt", "Escapes"),
         ("get", "/a.txt", "Escapes"),
         ("get", "C:/a.txt", "Escapes"),
-        ("new", "con", "Other(51)"),
-        ("new", "sub/nul.txt", "Other(51)"),
-        ("new", "dot.", "Other(51)"),
+        ("new", "con", "Malformed"),
+        ("new", "sub/nul.txt", "Malformed"),
+        ("new", "dot.", "Malformed"),
     ];
     let steps = cases.map(|(act, name, _)| (act, name));
     let said = act(&package, &steps);

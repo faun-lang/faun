@@ -116,7 +116,7 @@ legend(model) -> regions
   ))
   .join("\n")
 
-colour_of : (Model((Region, Colour)), Region) -> Result(Colour, [NotFound])
+colour_of : (Model((Region, Colour)), Region) -> Result(Colour, [Missing])
 colour_of(model, region) -> colours.find(|colour| model.contains(Yes((region, colour))))
 
 australia : Formula((Region, Colour))

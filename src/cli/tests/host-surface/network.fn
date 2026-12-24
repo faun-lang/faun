@@ -70,10 +70,10 @@ stream_write_some_pieces!(stream, pieces) -> stream.write_some_pieces!(pieces)
 stream_write_pieces! : (TcpStream, List(List(U8))) => Result({}, SendError)
 stream_write_pieces!(stream, pieces) -> stream.write_pieces!(pieces)
 
-stream_fold_lines! : (TcpStream, Nat) => Result(Nat, [Reset, TimedOut, Other(Nat), InvalidUtf8])
+stream_fold_lines! : (TcpStream, Nat) => Result(Nat, [Reset, TimedOut, Other(Nat), NotUtf8])
 stream_fold_lines!(stream, count) -> stream.fold_lines!(count, |n, line| n + line.size())
 
-stream_each_line! : (TcpStream, Stdout) => Result({}, [Reset, TimedOut, Other(Nat), InvalidUtf8])
+stream_each_line! : (TcpStream, Stdout) => Result({}, [Reset, TimedOut, Other(Nat), NotUtf8])
 stream_each_line!(stream, output) -> stream.each_line!(|line| (
   _ = output.write!(line.to_utf8())
   {}
