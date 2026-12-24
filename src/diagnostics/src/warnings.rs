@@ -6,7 +6,7 @@ use crate::diagnostic::{Advised, Diagnostic, Message};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Nothing reads a name that a line binds.
+    /// Nothing reads a name that a line or a parameter binds.
     UnusedBinding {
         name: String,
         kind: UnusedBinding,
@@ -72,6 +72,9 @@ pub enum UnusedBinding {
     Part,
     /// The name is also the field's, as in `{x, *} = point`.
     Field,
+    /// Each alternative of the pattern binds the name, as `Ok(x) | Error(x)`
+    /// does.
+    InAlternatives,
     Again,
     /// The branch that binds the name again ends, and the new value with it.
     AgainInBranch,
@@ -163,6 +166,9 @@ fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
         UnusedBinding::Field => warning.help(format!(
             "write `{name}: _`, or leave the field out with `*`"
         )),
+        UnusedBinding::InAlternatives => {
+            warning.help(format!("name it `_{name}` in each alternative"))
+        }
         UnusedBinding::Again => warning.label("bound again here").help(format!(
             "read `{name}` after this line, or remove the binding"
         )),

@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::ast as s;
-use super::diagnostic::{Diagnostic, PassError};
+use super::diagnostic::{Diagnostic, ModuleSite, PassError};
 use super::examples::{Example, examples};
 use super::hir as h;
 use super::literal;
@@ -1272,7 +1272,8 @@ fn named_whole(tree: &s::Tree, pattern: s::PatternId) -> Option<s::Span> {
         .err()
 }
 
-/// Each branch of a clause becomes a clause of its own.
+/// Each branch of a clause becomes a clause of its own. A parameter is unused
+/// where no branch reads it.
 fn resolve_clause(
     module: ModuleId,
     clause: &s::Clause,
@@ -1283,22 +1284,58 @@ fn resolve_clause(
     mut ids: ResolutionIds<'_>,
 ) -> Result<Vec<h::Clause>, PassErrors> {
     let mut errors = PassErrors::default();
-    let clauses = syntax
-        .tree
-        .branches(clause.results)
-        .filter_map(|branch| {
-            errors.collect(resolve_branch(
-                module,
-                ClauseBranch { clause, branch },
-                name,
-                syntax,
-                names,
-                methods,
-                ids.reborrow(),
-            ))
+    let mut unused: Option<Vec<WrittenBinding>> = None;
+    let mut clauses = Vec::new();
+    for branch in syntax.tree.branches(clause.results) {
+        let resolved = resolve_branch(
+            module,
+            ClauseBranch { clause, branch },
+            name,
+            syntax,
+            names,
+            methods,
+            ids.reborrow(),
+        );
+        let Some(ResolvedBranch { clause, unread }) = errors.collect(resolved) else {
+            continue;
+        };
+        clauses.push(clause);
+        unused = Some(match unused {
+            Some(earlier) => unread_in_both(earlier, &unread),
+            None => unread,
+        });
+    }
+    errors.finish()?;
+    for WrittenBinding {
+        span, name, kind, ..
+    } in unused.unwrap_or_default()
+    {
+        let name = ids.symbols.text(name).to_owned();
+        let warning = Warning::UnusedBinding { name, kind };
+        ids.warnings.add(ModuleSite { module, span }, warning);
+    }
+    Ok(clauses)
+}
+
+struct ResolvedBranch {
+    clause: h::Clause,
+    /// The parameters that this branch does not read.
+    unread: Vec<WrittenBinding>,
+}
+
+fn unread_in_both(earlier: Vec<WrittenBinding>, later: &[WrittenBinding]) -> Vec<WrittenBinding> {
+    let both = earlier.into_iter().filter_map(|parameter| {
+        let again = later.iter().find(|later| later.span == parameter.span)?;
+        Some(if again.kind == UnusedBinding::InBraces {
+            WrittenBinding {
+                kind: UnusedBinding::InBraces,
+                ..parameter
+            }
+        } else {
+            parameter
         })
-        .collect();
-    errors.finish().map(|()| clauses)
+    });
+    both.collect()
 }
 
 #[derive(Clone, Copy)]
@@ -1325,7 +1362,7 @@ fn resolve_branch(
         warnings,
         callers,
     }: ResolutionIds<'_>,
-) -> Result<h::Clause, PassErrors> {
+) -> Result<ResolvedBranch, PassErrors> {
     let type_variables = signed::signature_variables(
         &modules[module.index()].syntax.items,
         tree,
@@ -1393,12 +1430,15 @@ impl ClauseResolver<'_> {
         &mut self,
         ClauseBranch { clause, branch }: ClauseBranch<'_>,
         name: Symbol,
-    ) -> Result<h::Clause, PassErrors> {
+    ) -> Result<ResolvedBranch, PassErrors> {
         let tree = self.tree;
+        self.binding_context = BindingContext::Parameter;
         let patterns = tree[clause.patterns]
             .iter()
             .map(|&pattern| self.pattern(pattern))
             .collect::<Result<_, _>>()?;
+        self.binding_context = BindingContext::Outside;
+        let parameters = std::mem::take(&mut self.bound);
         let compared = self.compared.take().unwrap_or_default();
         self.mark_effects(&self.locals.clone());
         // Bindings from a clause guard are visible in its body.
@@ -1411,10 +1451,11 @@ impl ClauseResolver<'_> {
         // An unknown name may be a misspelled read of a local.
         std::mem::take(&mut self.errors).finish()?;
         self.warn_of_unused(branch.result);
+        let unread = self.unread_parameters(parameters, branch.result);
         let effects = std::mem::take(&mut self.effects);
         let site = self.sites.fresh();
         self.scope.record(|recorder| recorder.end_clause(site));
-        Ok(h::Clause {
+        let clause = h::Clause {
             site,
             span: clause.name.0.through(body.result.span),
             name,
@@ -1427,7 +1468,8 @@ impl ClauseResolver<'_> {
             body,
             locals: self.next_local,
             effects,
-        })
+        };
+        Ok(ResolvedBranch { clause, unread })
     }
 }
 
@@ -1506,6 +1548,7 @@ enum PatternContext {
 enum BindingContext {
     Outside,
     Binding,
+    Parameter,
 }
 
 /// What a name goes out of scope with, where a line binds it again.
@@ -1569,7 +1612,7 @@ struct ClauseResolver<'a> {
     within: Alone,
     /// Where each name was bound last.
     bound_at: HashMap<Symbol, s::Span>,
-    /// The names that lines bind, with `=`.
+    /// The names that the parameters bind, then those that lines bind, with `=`.
     bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,
     /// Lambdas bound to names, written in place of each use.

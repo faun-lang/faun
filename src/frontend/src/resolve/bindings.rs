@@ -190,15 +190,22 @@ impl ClauseResolver<'_> {
         h::Pattern::Bind(local)
     }
 
-    /// A parameter or a name in a test documents a shape, so only the names of
-    /// a line's `=` are recorded. A leading `_` marks a name as unused.
+    /// A name in a test or a lambda's parameter documents a shape, so only the
+    /// names of a line's `=` and of a clause's parameters are recorded. A
+    /// leading `_` marks a name as unused.
     pub(super) fn record_binding(&mut self, binding: WrittenBinding) {
         self.scope
             .record(|recorder| recorder.bind(binding.local, binding.span));
-        if self.binding_context == BindingContext::Binding
-            && !self.symbols.text(binding.name).starts_with('_')
+        if self.binding_context == BindingContext::Outside
+            || self.symbols.text(binding.name).starts_with('_')
         {
-            self.bound.push(binding);
+            return;
+        }
+        let first = (self.alternative.as_ref())
+            .and_then(|_| self.bound.iter_mut().find(|it| it.local == binding.local));
+        match first {
+            Some(first) => first.kind = UnusedBinding::InAlternatives,
+            None => self.bound.push(binding),
         }
     }
 
@@ -257,6 +264,23 @@ impl ClauseResolver<'_> {
             };
             self.warnings.add(at, Warning::UnusedBinding { name, kind });
         }
+    }
+
+    /// The clause's parameters that neither its guard nor its body reads.
+    pub(super) fn unread_parameters(
+        &self,
+        parameters: Vec<WrittenBinding>,
+        body: s::ExprId,
+    ) -> Vec<WrittenBinding> {
+        let mut unread = parameters;
+        unread.retain_mut(|parameter| {
+            let is_unread = !self.read.contains(&parameter.local);
+            if is_unread && self.is_in_braces(self.symbols.text(parameter.name), body) {
+                parameter.kind = UnusedBinding::InBraces;
+            }
+            is_unread
+        });
+        unread
     }
 
     /// Whether a string in `body` contains `{name}`, which is only text.
