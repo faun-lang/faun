@@ -68,7 +68,6 @@ export {
   send_at_once!,
   never_wait!,
   wait_again!,
-  duplicate!,
   sockaddr,
   address_in,
   accept_blocking!,

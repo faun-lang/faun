@@ -101,10 +101,6 @@ Stdin : [Stdin].(
     where w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(input, output, step) -> flat_map_every_line!(input, output, step)
 
-  # Returns the stream's number, which no open socket has.
-  id : Stdin -> Nat
-  id(_) -> 0
-
   # Has the watcher report under the key when there may be something to read,
   # and returns the stream that never waits.
   watch_with! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
@@ -142,10 +138,6 @@ WatchedStdin : [WatchedStdin].(
       (read, ready(outcome(result)))
     )
   )
-
-  # Returns the stream's number, which no open socket has.
-  id : WatchedStdin -> Nat
-  id(_) -> 0
 
   # Finishes with the stream, which stays open.
   close! : WatchedStdin => {}
