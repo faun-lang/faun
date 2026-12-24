@@ -20,6 +20,13 @@
 //! type that is packed, so that tasks of different results have one type; and
 //! `task_encode!`, which writes a paused task as a list of numbers for a test to compare.
 
+#![expect(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::similar_names,
+    reason = "a prototype, to be split before it is more"
+)]
+
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
@@ -428,13 +435,13 @@ impl Pass {
                 .collect();
             let id = after.id;
             program.define_type(id, &declared);
-            let skip = u32::from(ends);
+            let skip = usize::from(ends);
             let ctors: Vec<CtorId> = (0..u32::try_from(declared.len()).expect("few"))
                 .map(|tag| program.ctor_at(id, tag))
                 .collect();
             let after = self.after.get_mut(&class).expect("declared");
             after.end = ends.then(|| ctors[0]);
-            for (key, ctor) in after.sites.iter().zip(ctors.iter().skip(skip as usize)) {
+            for (key, ctor) in after.sites.iter().zip(ctors.iter().skip(skip)) {
                 self.sites.get_mut(key).expect("a site").ctor = Some(*ctor);
             }
         }
@@ -537,7 +544,7 @@ impl Pass {
                 let site = &self.sites[&(function, slot)];
                 let mut kept: Vec<Atom> = site.live.iter().map(|&at| locals[at]).collect();
                 kept.push(next);
-                let kept = program.terms.store_atoms(kept.into_iter());
+                let kept = program.terms.store_atoms(kept.iter().copied());
                 let frame = copy::push(
                     program,
                     scope,
@@ -569,8 +576,7 @@ impl Pass {
             {
                 return copy::push(program, scope, Expr::Match(value, Range::EMPTY));
             }
-            let mut call = [next, value].to_vec();
-            let args = program.terms.store_atoms(call.drain(..));
+            let args = program.terms.store_atoms([next, value].into_iter());
             let give = self.next(node).give;
             return copy::push(program, scope, Expr::Call(give, args));
         }
@@ -582,7 +588,7 @@ impl Pass {
                     .map(|atom| locals[atom.0.index()])
                     .collect();
                 if callee == self.names.pause {
-                    let next = program.terms.store_atoms([next].into_iter());
+                    let next = program.terms.store_atoms(std::iter::once(next));
                     let task = copy::push(program, scope, Expr::Con(self.names.task, next));
                     // The rest is what the placeholder needs to be an effect.
                     args.truncate(program.fields(self.names.paused).len() - 1);
@@ -591,15 +597,15 @@ impl Pass {
                     return copy::push(program, scope, Expr::Con(self.names.paused, args));
                 }
                 let returned = program.function(callee).result;
-                let next = if type_shape(program, returned) != TypeShape::Uninhabited {
-                    next
-                } else {
+                let next = if type_shape(program, returned) == TypeShape::Uninhabited {
                     let end = self
                         .next(callee.index())
                         .end
                         .expect("a call that never returns");
                     let none = program.terms.store_atoms(Vec::<Atom>::new().into_iter());
                     copy::push(program, scope, Expr::Con(end, none))
+                } else {
+                    next
                 };
                 args.push(next);
                 let args = program.terms.store_atoms(args.into_iter());
@@ -686,7 +692,7 @@ fn answer(program: &mut Program, name: &str, truth: bool) -> bool {
     let asked: Vec<(ExprId, FnId)> = program
         .functions()
         .iter()
-        .filter_map(|function| function.body())
+        .filter_map(super::model::Function::body)
         .flat_map(|body| super::walk::within(program, body))
         .filter_map(|id| match program.expr(id) {
             Expr::Call(callee, _) if questions.contains(&callee) => Some((id, callee)),
@@ -744,7 +750,9 @@ fn define_any(program: &mut Program) {
         |ty: TypeId| u32::try_from(kept.iter().position(|&k| k == ty).expect("kept")).expect("few");
     for id in packs {
         let ctor = program.ctor_at(any, at(program.params(id)[0]));
-        let args = program.terms.store_atoms([Atom(Local::at(0))].into_iter());
+        let args = program
+            .terms
+            .store_atoms(std::iter::once(Atom(Local::at(0))));
         let tail = program.terms.push(Expr::Con(ctor, args));
         let body = program.terms.store_body(&[], tail);
         program.replace_body(id, body);
@@ -757,7 +765,9 @@ fn define_any(program: &mut Program) {
                 Expr::Atom(Atom(Local::at(1)))
             } else {
                 // Never reached: what was packed is unpacked as what it was.
-                let args = program.terms.store_atoms([Atom(Local::at(0))].into_iter());
+                let args = program
+                    .terms
+                    .store_atoms(std::iter::once(Atom(Local::at(0))));
                 Expr::Call(id, args)
             };
             let tail = program.terms.push(expr);
