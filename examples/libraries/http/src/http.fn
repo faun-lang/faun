@@ -1,5 +1,5 @@
-# HTTP/1.1: requests and responses, the server's side of a connection as a value,
-# and a server.
+# HTTP/1.1: requests and responses, each side of a connection as a value, a
+# server and a client.
 
 package {
   uses: {
@@ -8,6 +8,8 @@ package {
   },
 }
 
+import client {fetch!, fetch_with!, ClientSettings, default_client_settings, FetchError}
+import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
 import header {Header, header}
 import limits {Limits, default_limits}
 import method {Method.*}
@@ -21,6 +23,11 @@ export {
   serve_with!,
   ServerSettings,
   default_server_settings,
+  fetch!,
+  fetch_with!,
+  ClientSettings,
+  default_client_settings,
+  FetchError,
   Request,
   Method.*,
   request_to,
@@ -42,4 +49,7 @@ export {
   RequestEvent,
   RequestFailure,
   rejection,
+  ClientConnection,
+  ResponseEvent,
+  ResponseFailure,
 }

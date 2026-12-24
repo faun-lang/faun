@@ -1,19 +1,20 @@
 # HTTP
 
-HTTP/1.1 as values, and a server that runs them over the
+HTTP/1.1 as values, and a server and a client that run them over the
 [poller](../poller/README.md).
 
 The API and its `expect` examples are in [`src/`](src).
 
 ## Decisions
 
-- **A connection is a value.** `ServerConnection` takes the bytes that arrived,
-  however they were split, and returns what those complete. It returns the bytes to
-  send and does no input or output, so every rule here is tested without a network, with each input split
+- **Each side of a connection is a value.** `ServerConnection` and
+  `ClientConnection` take the bytes that arrived, however they were split, and
+  return what those complete. They return the bytes to send and do no input or
+  output, so every rule here is tested without a network, with each input split
   at every place.
 - **Bodies arrive in pieces.** A program that writes its own loop can store an
-  upload as it comes, or send a response before its size is known. `serve!`
-  gathers whole bodies.
+  upload as it comes, or send a response before its size is known. `serve!` and
+  `fetch!` gather whole bodies.
 - **A server's connection reads one request at a time.** What a client sends
   ahead waits until the response is made, so responses are in order, one client
   cannot queue up work, and the bytes after a request are still untouched when
@@ -37,11 +38,12 @@ The API and its `expect` examples are in [`src/`](src).
 A request that offers an upgrade is answered with `switch_protocols`, passed the
 headers that the other library returns. It returns the bytes to send and those that
 came after the request, and the program passes the stream's bytes to the other
-library from then on.
+library from then on. On the client, `Switched` says the same.
 
 ## Limits
 
-- There is no TLS.
+- There is no TLS, and a client connects to an address, since the host does not
+  look up names yet.
 - A header's value that is not UTF-8 is read as ISO-8859-1.
 - One thread: a slow route delays every connection.
 - Linux and macOS only, as the poller is.
