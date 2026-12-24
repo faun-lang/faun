@@ -8,7 +8,7 @@ export {watch_pulse!}
 
 watch_pulse! : (Host, Shared(Room), U16) => Result({}, _)
 watch_pulse!(host, room, port) -> (
-  host.monotonic_clock.sleep!(Duration.of_seconds(2))
+  host.monotonic_clock.sleep!(Duration.of_seconds(2))?
   started = host.monotonic_clock.now!()
   status = host.monotonic_clock.within!(Duration.of_seconds(1), |_|
     ask!(host, {ip: Ip.loopback, port}, request_to(Get, "/health"))

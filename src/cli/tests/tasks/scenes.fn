@@ -28,12 +28,8 @@ main!(host) -> (
 )
 
 pause! : (Host, Nat) => Result({}, _)
-pause!(host, milliseconds) -> (
-  clock = host.monotonic_clock
-  clock.sleep_until!(
-    clock.now!().shift(Duration.of_milliseconds(milliseconds.to_int()))
-  )
-)
+pause!(host, milliseconds) ->
+  host.monotonic_clock.sleep!(Duration.of_milliseconds(milliseconds.to_int()))
 
 after! : (Host, Nat, a) => Result(a, _)
 after!(host, milliseconds, value) -> (
@@ -268,14 +264,8 @@ on_thread!(host) -> (
   clock = host.monotonic_clock
   host.workers.start!(5, |n| (
     both!(
-      |_| (
-        clock.sleep!(Duration.of_milliseconds(n))
-        Ok(n)
-      ),
-      |_| (
-        clock.sleep!(Duration.of_milliseconds(1))
-        Ok("other")
-      ),
+      |_| clock.sleep!(Duration.of_milliseconds(n)).map(|_| n),
+      |_| clock.sleep!(Duration.of_milliseconds(1)).map(|_| "other"),
     )
   )) is (
     Ok(worker) then "${worker.join!()}"

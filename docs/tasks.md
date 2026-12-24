@@ -65,9 +65,6 @@ list, and needs [20 lines](../examples/live/queue.fn).
 - **A stop is an error.** A task that is told to stop gets `Error(Stopped)` from what it
   waits for, and from each wait after that. It runs its own code to the end, closes what
   it has, and returns. Nothing is dropped from outside.
-- **A plain `sleep!` does not say that it was stopped.** It returns early, and the next
-  wait that can fail says so. Use `sleep_until!` in a loop that waits for nothing else,
-  and before what must not happen early: `clock.sleep_until!(deadline)?`.
 - **A change is one step.** `change!` takes a pure function, which cannot wait, so no
   other task sees it half made. Between two changes others may have made theirs.
 - **Turns go round.** A task goes on where it need not wait, at most 16 times in a row.

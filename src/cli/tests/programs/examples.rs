@@ -1392,13 +1392,13 @@ fn sleep_never_wakes_early() {
          main!(host) -> (
            clock = host.monotonic_clock
            start = clock.now!()
-           clock.sleep!(Duration.of_milliseconds(20))
+           slept = clock.sleep!(Duration.of_milliseconds(20))
            after = clock.now!()
            deadline = after.shift(Duration.of_milliseconds(10))
            until = clock.sleep_until!(deadline)
            done = clock.now!()
            past = clock.sleep_until!(start)
-           clock.sleep!(Duration.of_seconds(-1))
+           negative = clock.sleep!(Duration.of_seconds(-1))
            long_enough = after.since(start) >= Duration.of_milliseconds(20)
            on_time = done >= deadline
            host.exit!((long_enough & on_time).select(0, 1))

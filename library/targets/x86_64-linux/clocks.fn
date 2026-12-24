@@ -32,7 +32,7 @@ WallClock : [WallClock].(
 # main!(host) -> (
 #   clock = host.monotonic_clock
 #   start = clock.now!()
-#   clock.sleep!(Duration.of_milliseconds(250))
+#   _ = clock.sleep!(Duration.of_milliseconds(250))
 #   slept = clock.now!().since(start)
 #   host.println!("Slept for ${slept.to_text()}")
 #   host.exit!(0)
@@ -57,14 +57,8 @@ MonotonicClock : [MonotonicClock].(
 
   # Waits at least the given duration. Returns immediately for zero or a
   # negative duration.
-  #
-  # Returns early where the task is told to stop, which the next wait that can fail says.
-  # A loop with no other wait never hears of it, so have that call `sleep_until!`.
-  sleep! : (MonotonicClock, Duration) => {}
-  sleep!(clock, duration) -> (
-    _ = clock.sleep_until!(clock.now!().shift(duration))
-    {}
-  )
+  sleep! : (MonotonicClock, Duration) => Result({}, [Stopped])
+  sleep!(clock, duration) -> clock.sleep_until!(clock.now!().shift(duration))
 
   # Stops what is inside once the time is up, and returns `Error(TimedOut)` then.
   within! : (MonotonicClock, Duration, {} => Result(a, _)) => Result(a, _)

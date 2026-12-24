@@ -77,7 +77,7 @@ watch!(_, _, 0, _) -> Ok({})
 watch!(host, said, left, judged) -> (
   is_up = judged(check!(host, {ip: Ip.loopback, port: 9090}))?
   say!(said, if is_up then "up" else "down")
-  host.monotonic_clock.sleep!(Duration.of_seconds(5))
+  host.monotonic_clock.sleep!(Duration.of_seconds(5))?
   watch!(host, said, left - 1, judged)
 )
 
@@ -113,14 +113,14 @@ counted!(host, add!) -> (
 add_late! : (Host, Shared(Nat)) => Result({}, [Stopped])
 add_late!(host, count) -> (
   known = count.read!(|value| value)
-  host.monotonic_clock.sleep!(second)
+  host.monotonic_clock.sleep!(second)?
   count.change!(|_| (known + 1, {}))
   Ok({})
 )
 
 add_at_once! : (Host, Shared(Nat)) => Result({}, [Stopped])
 add_at_once!(host, count) -> (
-  host.monotonic_clock.sleep!(second)
+  host.monotonic_clock.sleep!(second)?
   count.change!(|value| (value + 1, {}))
   Ok({})
 )
