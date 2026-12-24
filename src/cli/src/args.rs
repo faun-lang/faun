@@ -125,7 +125,8 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
     if given.is_empty() {
         return ParseOutcome::Misused(help(&parser, &["--help"]));
     }
-    match parser.run_inner(Args::from(given).set_name("faun")) {
+    let asked = help_asked(given);
+    match parser.run_inner(Args::from(asked.as_deref().unwrap_or(given)).set_name("faun")) {
         Ok(invocation) => ParseOutcome::Command(invocation),
         Err(ParseFailure::Stdout(doc, full)) => {
             let text = doc.monochrome(full);
@@ -148,24 +149,31 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
     }
 }
 
-fn parser() -> OptionParser<Invocation> {
-    choice([
-        check().boxed(),
-        build().boxed(),
-        run().boxed(),
-        census().boxed(),
-        test().boxed(),
-        emit().boxed(),
-        bundle().boxed(),
-        docs().boxed(),
-    ])
-    .to_options()
-    .descr("The Faun compiler")
-    .version(env!("CARGO_PKG_VERSION"))
-    .footer(examples())
+/// `faun help run` as `faun run --help`.
+fn help_asked(given: &[OsString]) -> Option<Vec<OsString>> {
+    let (first, about) = given.split_first()?;
+    (first == "help").then(|| [about, &["--help".into()]].concat())
 }
 
-const EXAMPLES: [Example; 5] = [
+fn parser() -> OptionParser<Invocation> {
+    let everyday = choice([
+        run().boxed(),
+        build().boxed(),
+        test().boxed(),
+        check().boxed(),
+    ])
+    .group_help("Work on a program:");
+    let publishing = choice([docs().boxed(), bundle().boxed()]).group_help("Publish a package:");
+    // For work on the compiler, which `docs/architecture.md` describes.
+    let internal = choice([emit().boxed(), census().boxed()]).hide();
+    construct!([everyday, publishing, internal])
+        .to_options()
+        .descr("The Faun compiler")
+        .version(env!("CARGO_PKG_VERSION"))
+        .footer(examples())
+}
+
+const EXAMPLES: [Example; 6] = [
     Example {
         invocation: "faun run hello.fn",
         what: "Compile hello.fn and run it",
@@ -185,6 +193,10 @@ const EXAMPLES: [Example; 5] = [
     Example {
         invocation: "faun build --target wasm32-wasi hello.fn",
         what: "Compile hello.fn for WebAssembly",
+    },
+    Example {
+        invocation: "faun emit storage hello.fn",
+        what: "Show where hello.fn uses memory",
     },
 ];
 

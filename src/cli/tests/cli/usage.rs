@@ -43,6 +43,15 @@ fn bare_faun_prints_help() {
     assert_eq!(said, out);
     assert!(said.starts_with("The Faun compiler\n\nUsage: faun COMMAND ...\n"));
     assert!(said.contains("\n    check  "), "{said}");
+    assert!(!said.contains("\n    census  "), "{said}");
+}
+
+#[test]
+fn help_is_a_command_too() {
+    assert_eq!(faun(&["help"]).stdout, faun(&["--help"]).stdout);
+    let Ran { status, stdout, .. } = faun(&["help", "run"]);
+    assert_eq!(status, Some(0));
+    assert_eq!(stdout, faun(&["run", "--help"]).stdout);
 }
 
 #[test]
@@ -71,7 +80,7 @@ fn help_examples_work() {
                 .0
         })
         .collect::<Vec<_>>();
-    assert_eq!(invocations.len(), 5, "{examples}");
+    assert_eq!(invocations.len(), 6, "{examples}");
     for invocation in invocations {
         let args = invocation.strip_prefix("faun ").unwrap();
         let args = args.split(' ').collect::<Vec<_>>();
