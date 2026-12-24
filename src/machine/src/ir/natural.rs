@@ -746,10 +746,25 @@ impl Library {
                 b.compare(relation, x, y)
             }
             Immediate::Right | Immediate::Both => {
+                let limit = b.converted_from(c).and_then(|c| b.constant_value(c));
+                if let Some(limit) = limit.filter(|limit| limit.is_power_of_two()) {
+                    return self.fits_below(b, a, limit);
+                }
                 let (x, y) = (self.rotated(b, a), unwrapped(b, c));
                 b.compare(relation, x, y)
             }
         }
+    }
+
+    /// Whether `value` is less than the immediate whose bits are `limit`, a
+    /// power of two: it has none of the bits from that one up, and no tag.
+    fn fits_below(&self, b: &mut Builder<'_>, value: ValueId, limit: u64) -> ValueId {
+        let word = self.half | (self.half - 1);
+        let rest = number(b, !(limit - 2) & word);
+        let encoded = b.convert(W, value);
+        let rest = b.binary(Binary::And, encoded, rest);
+        let none = number(b, 0);
+        eq(b, rest, none)
     }
 
     /// The bits of two encoded numbers together. One known to be an immediate
