@@ -1583,6 +1583,49 @@ fn check_guarded_calls(second: Second, remaining: usize) {
 }
 
 #[test]
+fn calls_only_for_the_large_arm_of_an_undecided_guard() {
+    for (small, tests) in [(1, 1), (12, 0)] {
+        let lib = super::fixture::Library::new();
+        let nat = lib.nat;
+        let mut p = lib.program;
+        let eight = p.intern_number(nat, 8).unwrap();
+        let choose = p.declare("choose", &[nat], nat);
+        p.define(choose, |b, args| {
+            let limit = b.known(eight);
+            let test = b.call(lib.less_than, &[args[0], limit]);
+            b.match_(test, lib.bool_, |b, ctor, _| {
+                if ctor == lib.true_ {
+                    (0..small).fold(args[0], |sum, _| b.call(lib.add, &[sum, limit]))
+                } else {
+                    let half = b.call(lib.div, &[args[0], limit]);
+                    let test = b.call(lib.less_than, &[half, limit]);
+                    b.match_(test, lib.bool_, |_, ctor, _| {
+                        if ctor == lib.true_ { half } else { limit }
+                    })
+                }
+            })
+        });
+        let entry = p.declare("doubled", &[nat], nat);
+        p.define(entry, |b, args| {
+            let chosen = b.call(choose, args);
+            b.call(lib.add, &[chosen, chosen])
+        });
+        p.set_entry(entry);
+        validate(&p).unwrap();
+        let original = p.clone();
+        super::inline::bounded(&mut p, &super::Assumed::default());
+        validate(&p).unwrap();
+        assert_eq!(calls_to(&p, entry, choose), 1, "{}", p.render());
+        assert_eq!(calls_to(&p, entry, lib.less_than), tests, "{}", p.render());
+        for n in [0, 7, 8, 9, 100] {
+            let args = vec![super::tests::nat(&p, nat, n)];
+            let expected = run(&original, entry, args.clone(), &mut vec![]);
+            assert_eq!(run(&p, entry, args, &mut vec![]), expected);
+        }
+    }
+}
+
+#[test]
 fn leaves_recursive_guards_for_loop_lowering() {
     let lib = super::fixture::Library::new();
     let nat = lib.nat;
