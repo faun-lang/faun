@@ -166,11 +166,18 @@ fn number(w: &Lists, n: u64) -> Value {
     (0..n).fold(Value(w.zero, vec![]), |n, _| Value(w.succ, vec![n]))
 }
 
+/// Validate what is reached. What nothing calls any more holds lists still.
+fn validate_reached(p: &Program) {
+    let mut p = p.clone();
+    crate::sweep::sweep(&mut p);
+    validate(&p).unwrap();
+}
+
 /// The program after [`rows`], checked to answer as it did.
 fn held(mut p: Program, w: &Lists, entry: FnId) -> Program {
     let before = p.clone();
     rows(&mut p);
-    validate(&p).unwrap();
+    validate_reached(&p);
     for n in 0..3 {
         for rounds in 0..5 {
             let args = || vec![number(w, n), number(w, rounds)];
@@ -248,7 +255,7 @@ fn a_list_that_is_never_made_is_still_waited_for() {
     });
     p.set_entry(entry);
     rows(&mut p);
-    validate(&p).unwrap();
+    validate_reached(&p);
     for callee in [forever, hold, w.total] {
         assert!(calls(&p, entry, callee), "{}", p.render());
     }
@@ -328,68 +335,4 @@ fn a_loop_that_swaps_two_numbers_is_not_written_out_for_ever() {
     });
     let p = held(p, &w, entry);
     assert!(calls(&p, entry, swap), "{}", p.render());
-}
-
-#[test]
-fn a_walk_that_calls_itself_twice_stays_a_call() {
-    let (mut p, w) = lists();
-    let twice = p.declare("twice", &[w.list, w.nat], w.nat);
-    p.define(twice, |b, args| {
-        b.match_(args[0], w.list, |b, ctor, fields| {
-            if ctor == w.nil {
-                return args[1];
-            }
-            let sum = b.call(w.add, &[args[1], fields[0]]);
-            let sum = b.call(twice, &[fields[1], sum]);
-            b.call(twice, &[fields[1], sum])
-        })
-    });
-    let entry = with_row(&mut p, &w, |b, row, n| b.call(twice, &[row, n]));
-    let p = held(p, &w, entry);
-    assert!(calls(&p, entry, twice), "{}", p.render());
-}
-
-#[test]
-fn a_walk_whose_rounds_run_loops_stays_a_loop() {
-    // `each(row, others, sum)` adds up a row, and at each element also
-    // `others` where `inner` says so.
-    for inner in [false, true] {
-        let (mut p, w, entry) = with_record(3, |b, w, list, n| b.call(w.total, &[list, n]));
-        let up_to = p.declare("up_to", &[w.nat, w.list], w.list);
-        p.define(up_to, |b, args| {
-            b.match_(args[0], w.nat, |b, ctor, less| {
-                if ctor == w.zero {
-                    return args[1];
-                }
-                let longer = b.con(w.cons, &[less[0], args[1]]);
-                b.call(up_to, &[less[0], longer])
-            })
-        });
-        let each = p.declare("each", &[w.list, w.list, w.nat], w.nat);
-        p.define(each, |b, args| {
-            b.match_(args[0], w.list, |b, ctor, fields| {
-                if ctor == w.nil {
-                    return args[2];
-                }
-                let sum = b.call(w.add, &[args[2], fields[0]]);
-                let sum = if inner {
-                    b.call(w.total, &[args[1], sum])
-                } else {
-                    sum
-                };
-                b.call(each, &[fields[1], args[1], sum])
-            })
-        });
-        let outer = p.declare("outer", &[w.nat, w.nat], w.nat);
-        p.define(outer, |b, args| {
-            let row = counted(b, &w, args[0], 3);
-            let empty = b.con(w.nil, &[]);
-            let others = b.call(up_to, &[args[1], empty]);
-            let sum = b.call(entry, &[args[0], args[1]]);
-            b.call(each, &[row, others, sum])
-        });
-        p.set_entry(outer);
-        let p = held(p, &w, outer);
-        assert_eq!(calls(&p, outer, each), inner, "{}", p.render());
-    }
 }

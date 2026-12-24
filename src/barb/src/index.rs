@@ -106,12 +106,6 @@ impl<I: Id, T> Pool<I, T> {
         self.entries.clear();
     }
 
-    /// Discard the entries past the first `len`, whose IDs name nothing until
-    /// more are pushed.
-    pub fn truncate(&mut self, len: usize) {
-        self.entries.truncate(len);
-    }
-
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {

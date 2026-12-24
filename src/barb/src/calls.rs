@@ -97,18 +97,6 @@ impl Graph {
         recursive
     }
 
-    /// Which definitions run a loop, their own or one they call, but for the
-    /// operations that are `recognised`.
-    pub(super) fn looping(&self, recognised: &Recognised) -> Vec<bool> {
-        let mut looping = self.recursive();
-        for &id in self.rounds.iter().flatten() {
-            let calls = &self.calls[id.index()];
-            looping[id.index()] = !recognised.is_recognised(id)
-                && (looping[id.index()] || calls.iter().any(|&callee| looping[callee.index()]));
-        }
-        looping
-    }
-
     /// Which definitions are pure: what they return is all they do, so a call
     /// may be shared, made later on only the paths that read its result, or left
     /// out where nothing does. A definition is pure where it is a recognized
@@ -121,15 +109,12 @@ impl Graph {
     /// needed, as no pass over Barb replaces a read of a result by what is
     /// known of it. A definition named with `!` that reaches a recursion is not
     /// pure, though it reaches no routine, since a program may call one to stop
-    /// there. Nor is one that returns a row and is not known to end: what
-    /// reads only the length of a list reads nothing of a row, and would no
-    /// longer wait for the loop that makes it.
+    /// there. Nor is one that reaches a recursion and may return a row, or a
+    /// record holding one: what reads only the length of a list reads nothing
+    /// of a row, and would no longer wait for the loop that makes it.
     pub(super) fn pure(&self, program: &Program, recognised: &Recognised) -> Vec<bool> {
         let calls = &self.calls;
         let returns = std::cell::OnceCell::new();
-        let rows = super::rows::holding(program);
-        let row_returns = std::cell::OnceCell::new();
-        let less = |id| passes_less(program, id);
         let may_stop = |id: FnId| {
             let function = program.function(id);
             // Fusion joins with `+` the names of definitions it found pure. A
@@ -137,14 +122,10 @@ impl Graph {
             let name = program.name(function.name).split('+').next();
             let name = name.unwrap_or_default();
             let stops = name.contains('!') && !name.starts_with("lambda in ");
-            let has_body = function.body().is_some();
-            has_body
-                && stops
+            let holds_row = program.holds_rows && program.ctors(function.result).len() == 1;
+            function.body().is_some()
+                && (stops || holds_row)
                 && !returns.get_or_init(|| self.returns(recognised, |_| false))[id.index()]
-                || has_body
-                    && !rows.is_empty()
-                    && rows.contains(&function.result)
-                    && !row_returns.get_or_init(|| self.returns(recognised, less))[id.index()]
         };
         let mut pure = vec![false; calls.len()];
         let mut within = vec![false; calls.len()];
@@ -191,53 +172,6 @@ impl Graph {
         }
         returns
     }
-}
-
-/// Whether some parameter of `id` is passed a part of what it was at every
-/// call `id` makes of itself, so that it ends.
-fn passes_less(program: &Program, id: FnId) -> bool {
-    let arity = program.params(id).len();
-    let mut less = vec![true; arity];
-    let mut locals = (0..arity).map(|at| Some((at, false))).collect();
-    if let Some(body) = program.function(id).body() {
-        keep_less(program, id, body, &mut locals, &mut less);
-    }
-    less.contains(&true)
-}
-
-/// Clear in `less` each parameter that a call of `id` in `body` passes
-/// anything but a part of it. `locals` says which parameter each local is,
-/// or with `true` is a part of.
-fn keep_less(
-    program: &Program,
-    id: FnId,
-    body: Body,
-    locals: &mut Vec<Option<(usize, bool)>>,
-    less: &mut [bool],
-) {
-    let outer = locals.len();
-    let bindings = program.bindings(body.bindings).iter().copied();
-    for expr in bindings.chain([body.tail]) {
-        match program.expr(expr) {
-            Expr::Call(callee, args) if callee == id => {
-                for (at, arg) in program.atoms(args).iter().enumerate() {
-                    less[at] &= locals[arg.0.index()] == Some((at, true));
-                }
-            }
-            Expr::Match(on, arms) => {
-                let part = locals[on.0.index()].map(|(at, _)| (at, true));
-                let level = locals.len();
-                for arm in program.arms(arms) {
-                    locals.resize(level + program.fields(arm.ctor).len(), part);
-                    keep_less(program, id, arm.body, locals, less);
-                    locals.truncate(level);
-                }
-            }
-            _ => {}
-        }
-        locals.push(None);
-    }
-    locals.truncate(outer);
 }
 
 fn is_pure_routine(program: &Program, id: FnId) -> bool {

@@ -26,15 +26,6 @@ pub(super) struct TermArena {
     places: Derived<Places>,
 }
 
-/// How much an arena held: see [`TermArena::rewind`].
-#[derive(Clone, Copy)]
-pub(super) struct TermMark {
-    exprs: usize,
-    atoms: usize,
-    bindings: usize,
-    arms: usize,
-}
-
 impl TermArena {
     /// An empty arena for the program whose places are `places`.
     pub(super) fn of(places: Places) -> Self {
@@ -46,24 +37,6 @@ impl TermArena {
 
     pub(super) const fn places(&self) -> &Places {
         &self.places.0
-    }
-
-    pub(super) const fn mark(&self) -> TermMark {
-        TermMark {
-            exprs: self.exprs.len(),
-            atoms: self.atoms.len(),
-            bindings: self.bindings.len(),
-            arms: self.arms.len(),
-        }
-    }
-
-    /// Drop every term written since `mark`, which nothing may still name.
-    pub(super) fn rewind(&mut self, mark: TermMark) {
-        self.exprs.truncate(mark.exprs);
-        self.atoms.truncate(mark.atoms);
-        self.bindings.truncate(mark.bindings);
-        self.arms.truncate(mark.arms);
-        self.placed.0.truncate(mark.exprs);
     }
 
     /// Write what follows in place of what source wrote at `place`, within

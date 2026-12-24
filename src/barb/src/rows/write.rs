@@ -1,25 +1,26 @@
 //! Writing definitions out with rows in place of short lists.
 
-use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ops::Bound;
+use std::rc::Rc;
 
 use super::super::budget::{Budget, FoldLimits};
-use super::super::calls::Graph;
 use super::super::constant::OwnedConstant;
 use super::super::copy::{self, Scope};
 use super::super::evaluate::Evaluator;
 use super::super::facts::Recognised;
 use super::super::program::FunctionBody;
-use super::super::{Arm, Atom, Body, ConstId, ConstantView, Local, Operation, SequenceOperation};
+use super::super::{
+    Arm, Atom, Body, ConstId, ConstantView, Expr, Local, Range, SequenceOperation, constructor,
+};
 use super::{
-    CtorId, Expr, ExprId, FnId, HashMap, HashSet, Held, LONGEST, List, Lists, Program, Rc,
-    RowTypes, Slot, Slots, TypeId,
+    CtorId, ExprId, FnId, HashMap, HashSet, Held, LONGEST, List, Lists, Program, Slot, Slots,
+    TypeId, TypeShape, type_shape,
 };
 
-/// The longest row an element of is found by comparing its position with
-/// each. A longer one is kept as a list.
-const COMPARED: usize = 4;
+/// The longest row an element of is found by counting its position down. A
+/// longer one is kept as a list.
+const COUNTED: usize = 4;
 
 /// The most expressions walks are written out to in one definition.
 const WRITTEN: usize = 4096;
@@ -90,30 +91,28 @@ struct From {
 }
 
 /// What is known of an argument that a walk may count its rounds by.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Measure {
     Unknown,
     Number(usize),
     Length(usize),
+    /// The rest of a list that is being read.
+    Rest,
 }
 
-/// Which definitions run loops.
-struct Loops {
-    graph: Rc<Graph>,
-    /// Those that call themselves.
-    recursive: Vec<bool>,
-    /// Those and every one that calls them.
-    looping: Vec<bool>,
-    pure: OnceCell<Vec<bool>>,
-}
+/// What a look at a definition alone says of a value, and whether it is a
+/// list with an element that only running the program finds.
+type Seen = (Measure, bool);
+
+const UNSEEN: Seen = (Measure::Unknown, false);
 
 pub(super) struct Writer<'a> {
     program: &'a mut Program,
     lists: Lists,
     recognised: Recognised,
-    loops: Loops,
     slots: Slots,
-    rows: RowTypes,
+    /// The constructor of each row, by the list it stands for and its length.
+    rows: HashMap<(CtorId, usize), CtorId>,
     /// The slots a constant of each type written so far reaches.
     reached: HashMap<TypeId, Rc<[Slot]>>,
     called: HashSet<FnId>,
@@ -122,60 +121,54 @@ pub(super) struct Writer<'a> {
     read: HashMap<FnId, HashSet<Slot>>,
     /// The definitions that hold rows.
     holding: HashSet<FnId>,
-    /// Those that hold none, but as written leave out what they called or
-    /// stored. Left as they were, they would give lists to where rows are.
-    folding: HashSet<FnId>,
-    /// The definition being written, what it read, whether it holds rows or
-    /// leaves something out, and how much of it is walks written out.
+    /// The definition being written, what it read, whether it holds rows,
+    /// and how much of it is walks written out.
     current: FnId,
     reading: HashSet<Slot>,
     changed: bool,
-    folded: bool,
     written: usize,
+    /// What each local of the body being read comes to, and where that is
+    /// written.
+    locals: Vec<Value>,
+    scope: Scope,
     /// The definitions being written where they are called, and what is known
     /// of what each is passed.
     entered: Vec<(FnId, Vec<Measure>)>,
     /// Set where the walk being written out is better left a loop: it is not
-    /// seen to end, comes to too much, or runs a loop itself.
+    /// seen to end, or comes to too much.
     given_up: bool,
 }
 
 impl<'a> Writer<'a> {
-    pub(super) fn new(program: &'a mut Program, lists: Lists) -> Self {
-        let recognised = program.recognised().clone();
-        let graph = program.graph();
-        let loops = Loops {
-            recursive: graph.recursive(),
-            looping: graph.looping(&recognised),
-            pure: OnceCell::new(),
-            graph,
-        };
+    pub(super) fn new(program: &'a mut Program) -> Self {
         let entry = program.entry();
         Self {
+            recognised: program.recognised().clone(),
+            lists: Lists::of(program),
             program,
-            lists,
-            recognised,
-            loops,
             slots: Slots::default(),
-            rows: RowTypes::default(),
+            rows: HashMap::default(),
             reached: HashMap::default(),
             called: HashSet::from_iter([entry]),
             stale: BTreeSet::from([entry]),
             read: HashMap::default(),
             holding: HashSet::default(),
-            folding: HashSet::default(),
             current: entry,
             reading: HashSet::default(),
             changed: false,
-            folded: false,
             written: 0,
+            locals: Vec::new(),
+            scope: Scope::at(0),
             entered: Vec::new(),
             given_up: false,
         }
     }
 
-    /// Hold short lists as rows, and return the definitions that do.
-    pub(super) fn run(mut self) -> Vec<FnId> {
+    /// Hold short lists as rows.
+    pub(super) fn run(mut self) {
+        if !self.may_hold() {
+            return;
+        }
         loop {
             // In turns, as one definition may change what several others read.
             let mut last = Bound::Unbounded;
@@ -188,12 +181,10 @@ impl<'a> Writer<'a> {
             }
             // What nothing was ever stored in is read only where a call never
             // returns, and what follows is kept as it is.
-            let read = self.read.values().flatten().copied();
-            let empty: HashSet<Slot> = read
-                .filter(|&slot| {
-                    self.slots.get(slot) == Held::Nothing && !matches!(slot, Slot::Walk(_))
-                })
-                .collect();
+            let mut empty: HashSet<Slot> = self.read.values().flatten().copied().collect();
+            empty.retain(|&slot| {
+                self.slots.get(slot) == Held::Nothing && !matches!(slot, Slot::Walk(_))
+            });
             if empty.is_empty() {
                 break;
             }
@@ -202,34 +193,128 @@ impl<'a> Writer<'a> {
             }
             self.reread(&empty);
         }
-        self.finish()
+        if !self.holding.is_empty() {
+            self.finish();
+        }
     }
 
-    /// Write a definition for what that says of the slots, and drop it.
+    /// Whether a look at each definition alone finds a slot given lists of one
+    /// length, or a walk to write out. Most programs have neither.
+    fn may_hold(&mut self) -> bool {
+        while let Some(id) = self.stale.pop_first() {
+            if let Some(body) = self.program.function(id).body() {
+                self.current = id;
+                let mut locals = vec![UNSEEN; self.program.params(id).len()];
+                let result = self.look(body, &mut locals);
+                self.seen(self.result(id), result);
+            }
+        }
+        let entry = self.program.entry();
+        self.called.clear();
+        self.reach(entry);
+        let mut held = self.slots.held.values();
+        self.changed || held.any(|held| matches!(held, Held::Row(_)))
+    }
+
+    /// What `body` is seen to come to without following a call.
+    fn look(&mut self, body: Body, locals: &mut Vec<Seen>) -> Seen {
+        let outer = locals.len();
+        let mut last = UNSEEN;
+        for at in body.bindings.range().map(Some).chain([None]) {
+            let expr = at.map_or(body.tail, |at| self.program.terms.binding(at));
+            last = match self.program.expr(expr) {
+                Expr::Atom(atom) => locals[atom.0.index()],
+                Expr::Static(known) => (self.measure(&Value::Known(known)), false),
+                Expr::Con(ctor, fields) => self.look_at_con(ctor, fields, locals),
+                Expr::Call(callee, args) => self.look_at_call(callee, args, locals),
+                Expr::Match(_, arms) => self.look_at_match(arms, locals),
+            };
+            locals.push(last);
+        }
+        locals.truncate(outer);
+        last
+    }
+
+    fn look_at_con(&mut self, ctor: CtorId, fields: Range, locals: &[Seen]) -> Seen {
+        for at in 0..fields.range().len() {
+            let field = locals[self.program.atoms(fields)[at].0.index()];
+            self.seen(self.lists.field(self.program, ctor, at), field);
+        }
+        let of = self.lists.get(self.program.ctor(ctor).owner);
+        of.map_or(UNSEEN, |of| match self.program.atoms(fields) {
+            [] => (Measure::Length(0), false),
+            fields => match locals[fields[of.recursive].0.index()].0 {
+                Measure::Length(len) if len < LONGEST => (Measure::Length(len + 1), true),
+                _ => UNSEEN,
+            },
+        })
+    }
+
+    fn look_at_call(&mut self, callee: FnId, args: Range, locals: &[Seen]) -> Seen {
+        self.reach(callee);
+        let seen = |at: usize| locals[self.program.atoms(args)[at].0.index()];
+        let arity = args.range().len();
+        if self
+            .lists
+            .get(self.program.function(callee).result)
+            .is_some()
+            || (0..arity).any(|at| seen(at).1)
+        {
+            let known: Vec<Measure> = (0..arity).map(|at| seen(at).0).collect();
+            self.changed |= self.is_worth_writing(callee, &known);
+        }
+        for at in 0..arity {
+            let arg = locals[self.program.atoms(args)[at].0.index()];
+            self.seen(self.param(callee, at), arg);
+        }
+        UNSEEN
+    }
+
+    fn look_at_match(&mut self, arms: Range, locals: &mut Vec<Seen>) -> Seen {
+        let mut value = None;
+        for at in arms.range() {
+            let Arm { ctor, body } = self.program.terms.arm(at);
+            let level = locals.len();
+            locals.resize(level + self.program.fields(ctor).len(), UNSEEN);
+            if let Some(of) = self.lists.get(self.program.ctor(ctor).owner)
+                && of.cons == ctor
+            {
+                locals[level + of.recursive] = (Measure::Rest, false);
+            }
+            let found = self.look(body, locals);
+            locals.truncate(level);
+            let alike = value.is_none_or(|value| value == found);
+            value = Some(if alike { found } else { UNSEEN });
+        }
+        value.unwrap_or(UNSEEN)
+    }
+
+    fn seen(&mut self, slot: Option<Slot>, (value, _): Seen) {
+        let held = match value {
+            Measure::Length(len @ 1..) => Held::Row(len),
+            // It is not as long as what the definition was passed before.
+            Measure::Rest if !matches!(slot, Some(Slot::Param(id, _)) if id == self.current) => {
+                return;
+            }
+            Measure::Length(_) | Measure::Rest => Held::List,
+            _ => return,
+        };
+        if let Some(slot) = slot {
+            self.slots.give(slot, held);
+        }
+    }
+
+    /// Write a definition for what that says of the slots.
     fn learn(&mut self, id: FnId) {
         let Some(body) = self.program.function(id).body() else {
             return;
         };
-        let graph = Rc::clone(&self.loops.graph);
-        let calls = &graph.calls[id.index()];
-        let recognised = |&id: &FnId| self.recognised.is_recognised(id);
-        let keeps_lists = recognised(&id) && calls.iter().all(recognised);
-        if keeps_lists || !self.lists.involve(self.program, id) {
-            for &callee in calls {
-                self.reach(callee);
-            }
-            return;
-        }
         self.slots.undo.clear();
-        let mark = self.program.terms.mark();
         self.definition(id, body);
-        self.program.terms.rewind(mark);
-        self.holding.remove(&id);
-        self.folding.remove(&id);
         if self.changed {
             self.holding.insert(id);
-        } else if self.folded {
-            self.folding.insert(id);
+        } else {
+            self.holding.remove(&id);
         }
         self.read.insert(id, std::mem::take(&mut self.reading));
         let changed: HashSet<Slot> = self.slots.undo.iter().map(|&(slot, _)| slot).collect();
@@ -251,136 +336,115 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Write every definition that holds rows, and give each slot of one
-    /// its type.
-    fn finish(mut self) -> Vec<FnId> {
-        if self.holding.is_empty() {
-            return Vec::new();
-        }
-        self.holding.extend(self.folding.drain());
-        let mut changed: Vec<FnId> = self.holding.iter().copied().collect();
-        changed.sort_unstable();
+    /// Write every definition that may store or read a row, and give each slot
+    /// of one its type. What nothing calls any more is left as it was, though
+    /// it holds lists where rows are now.
+    fn finish(mut self) {
+        let mut ids: Vec<FnId> = self.called.iter().copied().collect();
+        ids.sort_unstable();
         self.slots.undo.clear();
         let mut bodies = Vec::new();
-        for id in self.program.function_ids() {
-            let Some(body) = self.program.function(id).body() else {
-                continue;
-            };
-            let body = if self.holding.contains(&id) {
-                self.definition(id, body)
-            } else if !self.called.contains(&id) && self.lists.involve(self.program, id) {
-                // Nothing calls it any more, and it would hold lists where
-                // rows are now. A sweep drops it.
-                let args = (0..self.program.params(id).len()).map(|at| Atom(Local::at(at)));
-                let args = self.program.terms.store_atoms(args);
-                let again = self.program.terms.push(Expr::Call(id, args));
-                self.program.terms.store_body(&[], again)
-            } else {
-                continue;
-            };
-            bodies.push(FunctionBody::new(id, body));
+        for id in ids {
+            if let Some(body) = self.program.function(id).body() {
+                bodies.push(FunctionBody::new(id, self.definition(id, body)));
+            }
         }
         debug_assert!(self.slots.undo.is_empty(), "no slot was settled");
-        debug_assert!(self.keeps_what_is_called(), "a call of what is dropped");
         self.program.replace_bodies(bodies);
+        self.program.holds_rows = true;
         self.retype();
-        changed
-    }
-
-    /// Whether what each definition left as it was calls is kept too.
-    fn keeps_what_is_called(&self) -> bool {
-        let calls = |id: &FnId| self.loops.graph.calls[id.index()].iter();
-        let mut kept = self.called.difference(&self.holding);
-        kept.all(|id| calls(id).all(|callee| self.called.contains(callee)))
     }
 
     fn retype(&mut self) {
-        for id in self.program.function_ids() {
-            let (was, mut params) = (self.program.function(id).result, Vec::new());
-            for at in 0..self.program.params(id).len() {
-                let (slot, ty) = (self.param(id, at), self.program.params(id)[at]);
-                params.push(self.held_type(slot, ty));
-            }
-            let result = self.held_type(self.result(id), was);
-            if result != was || params != self.program.params(id) {
-                self.program.retype_function(id, &params, result);
+        let mut rows = Vec::new();
+        for (&slot, &held) in &self.slots.held {
+            if let Held::Row(len) = held {
+                rows.push((slot, len));
             }
         }
-        let slots: Vec<Slot> = self.slots.held.keys().copied().collect();
-        for slot in slots {
-            if let Slot::Field(ctor, at) = slot {
-                let ty = self.program.fields(ctor)[at];
-                let retyped = self.held_type(Some(slot), ty);
-                if retyped != ty {
-                    self.program.retype_field(ctor, at, retyped);
+        rows.sort_unstable();
+        for (slot, len) in rows {
+            let ty = match slot {
+                Slot::Param(id, at) => self.program.params(id)[at],
+                Slot::Result(id) => self.program.function(id).result,
+                Slot::Field(ctor, at) => self.program.fields(ctor)[at],
+                Slot::Walk(_) => continue,
+            };
+            let of = self.lists.get(ty).expect("a slot holding lists");
+            let row = self.row_ctor(of, len);
+            let row = self.program.ctor(row).owner;
+            match slot {
+                Slot::Param(id, at) => {
+                    let mut params = self.program.params(id).to_vec();
+                    params[at] = row;
+                    let result = self.program.function(id).result;
+                    self.program.retype_function(id, &params, result);
                 }
-            }
-        }
-        // A row's fields are what its list's elements are.
-        for ((list, len), row) in std::mem::take(&mut self.rows.rows) {
-            let of = self.lists.get(list).expect("a row of a list");
-            let element = self.program.fields(of.cons)[of.at()];
-            for at in 0..len {
-                if self.program.fields(row)[at] != element {
-                    self.program.retype_field(row, at, element);
+                Slot::Result(id) => {
+                    let params = self.program.params(id).to_vec();
+                    self.program.retype_function(id, &params, row);
                 }
+                Slot::Field(ctor, at) => self.program.retype_field(ctor, at, row),
+                Slot::Walk(_) => {}
             }
         }
     }
 
-    /// The type of what `slot`, declared to hold `ty`, holds.
-    fn held_type(&mut self, slot: Option<Slot>, ty: TypeId) -> TypeId {
-        let held = slot.map_or(Held::List, |slot| self.slots.get(slot));
-        match (held, self.lists.get(ty)) {
-            (Held::Row(len), Some(of)) => {
-                let row = self.rows.ctor(self.program, of, len);
-                self.program.ctor(row).owner
-            }
-            _ => ty,
-        }
+    fn row_ctor(&mut self, of: List, len: usize) -> CtorId {
+        *self.rows.entry((of.cons, len)).or_insert_with(|| {
+            let name = self
+                .program
+                .name(self.program.type_(self.program.ctor(of.cons).owner).name);
+            let element = self.program.fields(of.cons)[1 - of.recursive];
+            let row = self.program.declare_inline_type(&format!("{name}#{len}"));
+            let fields = vec![element; len];
+            self.program
+                .define_type(row, &[constructor("Row", &fields)]);
+            self.program.ctor_at(row, 0)
+        })
     }
 
-    /// The slot of `id`'s parameter `at`, where it may hold a row. What is
-    /// recognised of a list keeps its body, so an element it is passed is
-    /// held as the list's elements are.
-    fn param(&self, id: FnId, at: usize) -> Option<Slot> {
-        let params = self.program.params(id);
-        let ty = params[at];
+    /// `slot` of `id`, which is of type `ty`, where it may hold a row. What
+    /// is recognised of a list keeps its body, and so takes lists.
+    fn slot(&self, id: FnId, ty: TypeId, slot: Slot) -> Option<Slot> {
         self.lists.get(ty)?;
-        if self.recognised.is_recognised(id) {
-            let mut lists = params.iter().filter_map(|&list| self.lists.get(list));
-            return lists.find(|of| of.element == ty).map(|of| of.slot());
-        }
-        self.is_own(id).then_some(Slot::Param(id, at))
+        let own = self.program.function(id).body().is_some() && id != self.program.entry();
+        (own && !self.recognised.is_recognised(id)).then_some(slot)
+    }
+
+    fn param(&self, id: FnId, at: usize) -> Option<Slot> {
+        self.slot(id, self.program.params(id)[at], Slot::Param(id, at))
     }
 
     fn result(&self, id: FnId) -> Option<Slot> {
-        self.lists.get(self.program.function(id).result)?;
-        let own = self.is_own(id) && !self.recognised.is_recognised(id);
-        own.then_some(Slot::Result(id))
-    }
-
-    /// Whether every call of `id` is one the program makes.
-    fn is_own(&self, id: FnId) -> bool {
-        self.program.function(id).body().is_some() && id != self.program.entry()
+        self.slot(id, self.program.function(id).result, Slot::Result(id))
     }
 
     fn definition(&mut self, id: FnId, body: Body) -> Body {
         self.current = id;
         self.reading.clear();
         self.changed = false;
-        self.folded = false;
         self.written = 0;
         let arity = self.program.params(id).len();
-        let mut locals = Vec::with_capacity(arity);
         for at in 0..arity {
             let (slot, ty) = (self.param(id, at), self.program.params(id)[at]);
-            locals.push(self.read_slot(slot, ty, Atom(Local::at(at))));
+            let value = self.read_slot(slot, ty, Atom(Local::at(at)));
+            self.locals.push(value);
         }
-        let mut scope = Scope::at(arity);
-        let value = self.body(body, &mut locals, &mut scope);
-        let result = self.store(self.result(id), &value, &mut scope);
+        let (scope, result) = self.within(arity, |writer| {
+            let value = writer.body(body);
+            writer.store(writer.result(id), &value)
+        });
+        self.locals.clear();
         copy::close(self.program, scope, result)
+    }
+
+    /// Have `write` write into a scope of its own, whose first binding takes
+    /// `level`.
+    fn within<T>(&mut self, level: usize, write: impl FnOnce(&mut Self) -> T) -> (Scope, T) {
+        let outer = std::mem::replace(&mut self.scope, Scope::at(level));
+        let value = write(self);
+        (std::mem::replace(&mut self.scope, outer), value)
     }
 
     fn held(&mut self, slot: Slot) -> Held {
@@ -395,27 +459,27 @@ impl<'a> Writer<'a> {
             Some((slot, Held::Row(len))) => {
                 self.changed = true;
                 let of = self.lists.get(ty).expect("a slot holding lists");
-                Value::Row(Rc::new(held_row(of, local, len, vec![slot])))
+                held_row(of, local, len, vec![slot])
             }
             _ => Value::Atom(local),
         }
     }
 
     /// Write `value` for `slot`, as the row or list the slot holds.
-    fn store(&mut self, slot: Option<Slot>, value: &Value, scope: &mut Scope) -> Atom {
+    fn store(&mut self, slot: Option<Slot>, value: &Value) -> Atom {
         let Some(slot) = slot else {
-            return self.write(value, scope);
+            return self.write(value);
         };
         let row = self.row(value);
         let given = match (&row, value) {
             (_, Value::Nothing) => Held::Nothing,
-            (Some(row), _) if fits(row) => Held::Row(row.elements.len()),
+            (Some(row), _) if row.fits() => Held::Row(row.elements.len()),
             _ => Held::List,
         };
         self.reading.insert(slot);
         match (self.slots.give(slot, given), row) {
-            (Held::Row(_), Some(row)) => self.write_row(&row, scope),
-            _ => self.write(value, scope),
+            (Held::Row(_), Some(row)) => self.write_row(&row),
+            _ => self.write(value),
         }
     }
 
@@ -425,12 +489,9 @@ impl<'a> Writer<'a> {
             Value::Row(row) => Some(row.clone()),
             &Value::Known(known) => {
                 let of = self.lists.get(self.program.constant(known).owner())?;
-                let elements = self.elements(known, of.longest)?;
-                let row = built_row(of, elements, Vec::new());
-                Some(Rc::new(Row {
-                    known: Some(known),
-                    ..row
-                }))
+                let mut row = Row::built(of, self.elements(known, LONGEST)?, Vec::new());
+                row.known = Some(known);
+                Some(Rc::new(row))
             }
             _ => None,
         }
@@ -446,22 +507,25 @@ impl<'a> Writer<'a> {
         }
         let elements = spine.elements();
         let elements: Vec<OwnedConstant> = elements.iter().map(|fields| owned(fields[0])).collect();
-        let known = |element| Value::Known(self.program.intern_owned(element));
-        Some(elements.iter().map(known).collect())
+        Some(elements.iter().map(|element| self.known(element)).collect())
     }
 
-    fn body(&mut self, body: Body, locals: &mut Vec<Value>, scope: &mut Scope) -> Value {
-        let outer = locals.len();
+    fn known(&mut self, constant: &OwnedConstant) -> Value {
+        Value::Known(self.program.intern_owned(constant))
+    }
+
+    fn body(&mut self, body: Body) -> Value {
+        let outer = self.locals.len();
         for binding in self.program.bindings(body.bindings).to_vec() {
-            let value = self.expr(binding, locals, scope);
-            locals.push(value);
+            let value = self.expr(binding);
+            self.locals.push(value);
         }
-        let value = self.expr(body.tail, locals, scope);
-        locals.truncate(outer);
+        let value = self.expr(body.tail);
+        self.locals.truncate(outer);
         value
     }
 
-    fn expr(&mut self, id: ExprId, locals: &mut Vec<Value>, scope: &mut Scope) -> Value {
+    fn expr(&mut self, id: ExprId) -> Value {
         self.given_up |= !self.entered.is_empty() && self.written > WRITTEN;
         if self.given_up {
             return Value::Nothing;
@@ -469,75 +533,65 @@ impl<'a> Writer<'a> {
         let place = self.program.terms.place(id);
         let outer = self.program.terms.write_at(place);
         let value = match self.program.expr(id) {
-            Expr::Atom(atom) => locals[atom.0.index()].clone(),
+            Expr::Atom(atom) => self.locals[atom.0.index()].clone(),
             Expr::Static(known) => Value::Known(known),
-            Expr::Con(ctor, fields) => {
-                let fields = self.values(fields, locals);
-                self.construct(ctor, fields, scope)
-            }
-            Expr::Call(callee, args) => {
-                let args = self.values(args, locals);
-                self.call(id, callee, &args, scope)
-            }
-            Expr::Match(on, arms) => {
-                let on = locals[on.0.index()].clone();
-                self.match_(&on, arms, locals, scope)
-            }
+            Expr::Con(ctor, fields) => self.construct(ctor, self.values(fields)),
+            Expr::Call(callee, args) => self.call(id, callee, &self.values(args)),
+            Expr::Match(on, arms) => self.match_(&self.locals[on.0.index()].clone(), arms),
         };
         self.program.terms.resume(outer);
         value
     }
 
-    fn values(&self, atoms: crate::Range, locals: &[Value]) -> Vec<Value> {
+    fn values(&self, atoms: Range) -> Vec<Value> {
         let atoms = self.program.atoms(atoms).iter();
-        atoms.map(|atom| locals[atom.0.index()].clone()).collect()
+        atoms
+            .map(|atom| self.locals[atom.0.index()].clone())
+            .collect()
     }
 
-    fn push(&mut self, scope: &mut Scope, expr: Expr) -> Atom {
-        if !self.entered.is_empty() {
-            self.written += 1;
-        }
-        copy::push(self.program, scope, expr)
+    fn push(&mut self, expr: Expr) -> Atom {
+        self.written += usize::from(!self.entered.is_empty());
+        copy::push(self.program, &mut self.scope, expr)
     }
 
-    fn push_call(&mut self, scope: &mut Scope, id: FnId, args: &[Atom]) -> Atom {
+    fn push_call(&mut self, id: FnId, args: &[Atom]) -> Atom {
         self.reach(id);
         let args = self.program.terms.store_atoms(args.iter().copied());
-        self.push(scope, Expr::Call(id, args))
+        self.push(Expr::Call(id, args))
     }
 
-    fn push_con(&mut self, scope: &mut Scope, ctor: CtorId, fields: &[Atom]) -> Atom {
+    fn push_con(&mut self, ctor: CtorId, fields: &[Atom]) -> Atom {
         let fields = self.program.terms.store_atoms(fields.iter().copied());
-        self.push(scope, Expr::Con(ctor, fields))
+        self.push(Expr::Con(ctor, fields))
     }
 
-    fn construct(&mut self, ctor: CtorId, fields: Vec<Value>, scope: &mut Scope) -> Value {
+    fn construct(&mut self, ctor: CtorId, fields: Vec<Value>) -> Value {
         if let Some(of) = self.lists.get(self.program.ctor(ctor).owner) {
             if of.nil == ctor {
-                return Value::Row(Rc::new(built_row(of, Vec::new(), Vec::new())));
+                return Value::Row(Rc::new(Row::built(of, Vec::new(), Vec::new())));
             }
             if matches!(fields[of.recursive], Value::Nothing) {
                 return Value::Nothing;
             }
             if let Some(rest) = self.row(&fields[of.recursive])
-                && rest.elements.len() < of.longest
+                && rest.elements.len() < LONGEST
             {
-                let mut elements = vec![fields[of.at()].clone()];
+                let mut elements = vec![fields[1 - of.recursive].clone()];
                 elements.extend_from_slice(&rest.elements);
-                return Value::Row(Rc::new(built_row(of, elements, rest.sources.clone())));
+                return Value::Row(Rc::new(Row::built(of, elements, rest.sources.clone())));
             }
             // One too long to be a row is written an element at a time.
-            return Value::Atom(self.write_con(ctor, &fields, scope));
+            return Value::Atom(self.write_con(ctor, &fields));
         }
         if !fields.is_empty()
-            && let Some(known) = self.folded(&fields, |evaluator, fields, budget| {
-                OwnedConstant::build(evaluator.program.type_info(), ctor, &fields, budget).ok()
-            })
+            && let Some(fields) = self.constants(&fields)
+            && let (types, budget) = (self.program.type_info(), &mut Budget::new(LIMITS))
+            && let Ok(known) = OwnedConstant::build(types, ctor, &fields, budget)
         {
-            return known;
+            return self.known(&known);
         }
-        let written =
-            (!fields.iter().any(holds_rows)).then(|| self.write_con(ctor, &fields, scope));
+        let written = (!fields.iter().any(holds_rows)).then(|| self.write_con(ctor, &fields));
         Value::Built(Rc::new(Built {
             ctor,
             fields,
@@ -545,70 +599,60 @@ impl<'a> Writer<'a> {
         }))
     }
 
-    /// What `evaluate` makes of `values`, where all are constants.
-    fn folded(
-        &mut self,
-        values: &[Value],
-        evaluate: impl FnOnce(&Evaluator<'_>, Vec<OwnedConstant>, &mut Budget) -> Option<OwnedConstant>,
-    ) -> Option<Value> {
+    /// `values`, where all are constants.
+    fn constants(&self, values: &[Value]) -> Option<Vec<OwnedConstant>> {
         let known = values.iter().map(|value| match value {
             &Value::Known(known) => Some(owned(self.program.constant(known))),
             _ => None,
         });
-        let known: Vec<OwnedConstant> = known.collect::<Option<_>>()?;
-        let evaluator = Evaluator {
-            program: self.program,
-            operations: &self.recognised.operations,
-        };
-        let value = evaluate(&evaluator, known, &mut Budget::new(LIMITS))?;
-        Some(Value::Known(self.program.intern_owned(&value)))
+        known.collect()
     }
 
-    fn write_con(&mut self, ctor: CtorId, fields: &[Value], scope: &mut Scope) -> Atom {
+    fn write_con(&mut self, ctor: CtorId, fields: &[Value]) -> Atom {
         let mut written = Vec::with_capacity(fields.len());
         for (at, field) in fields.iter().enumerate() {
             let slot = self.lists.field(self.program, ctor, at);
-            written.push(self.store(slot, field, scope));
+            written.push(self.store(slot, field));
         }
-        self.push_con(scope, ctor, &written)
+        self.push_con(ctor, &written)
     }
 
     /// Write `value` where a list is held as a list.
-    fn write(&mut self, value: &Value, scope: &mut Scope) -> Atom {
+    fn write(&mut self, value: &Value) -> Atom {
         match value {
             Value::Nothing => Atom(Local::at(0)),
             &Value::Atom(atom) => atom,
-            &Value::Known(known) => self.write_known(known, scope),
-            Value::Built(built) => built
-                .written
-                .unwrap_or_else(|| self.write_con(built.ctor, &built.fields, scope)),
+            &Value::Known(known) => self.write_known(known),
+            Value::Built(built) => {
+                (built.written).unwrap_or_else(|| self.write_con(built.ctor, &built.fields))
+            }
             Value::Row(row) => {
                 // It is better a list from the start.
                 for &source in &row.sources {
                     self.slots.give(source, Held::List);
                 }
                 match row.known {
-                    Some(known) => self.write_known(known, scope),
-                    None => self.write_list(row.of, &row.elements, scope),
+                    Some(known) => self.write_known(known),
+                    None => self.write_list(row.of, &row.elements),
                 }
             }
             Value::Element(element) => {
-                let value = self.element(element, scope);
-                self.write(&value, scope)
+                let value = self.element(element);
+                self.write(&value)
             }
             Value::From(from) => {
-                let list = self.write(&Value::Row(from.row.clone()), scope);
-                self.push_call(scope, from.drop, &[list, from.position])
+                let list = self.write(&Value::Row(from.row.clone()));
+                self.push_call(from.drop, &[list, from.position])
             }
         }
     }
 
     /// Write a constant, taken apart where it holds a row.
-    fn write_known(&mut self, known: ConstId, scope: &mut Scope) -> Atom {
+    fn write_known(&mut self, known: ConstId) -> Atom {
         let constant = self.program.constant(known);
         let (ty, len) = (constant.owner(), constant.encoded().len());
         let slots = self.reached.entry(ty);
-        let slots = slots.or_insert_with(|| self.lists.slots(self.program, ty));
+        let slots = slots.or_insert_with(|| self.lists.slots(self.program, ty).into());
         let slots = slots.clone();
         self.reading.extend(slots.iter().copied());
         if len > TAKEN_APART {
@@ -617,28 +661,24 @@ impl<'a> Writer<'a> {
             }
         }
         if slots.iter().all(|&slot| self.slots.get(slot) == Held::List) {
-            return self.push(scope, Expr::Static(known));
+            return self.push(Expr::Static(known));
         }
         if let Some(of) = self.lists.get(ty)
             && let Some(elements) = self.elements(known, TAKEN_APART)
         {
-            return self.write_list(of, &elements, scope);
+            return self.write_list(of, &elements);
         }
         let (ctor, fields) = self.taken_apart(known);
-        self.write_con(ctor, &fields, scope)
+        self.write_con(ctor, &fields)
     }
 
-    fn write_list(&mut self, of: List, elements: &[Value], scope: &mut Scope) -> Atom {
-        let mut list = self.push_con(scope, of.nil, &[]);
+    fn write_list(&mut self, of: List, elements: &[Value]) -> Atom {
+        let mut list = self.push_con(of.nil, &[]);
         for element in elements.iter().rev() {
-            let element = self.store(self.element_slot(of), element, scope);
-            list = self.push_con(scope, of.cons, &of.fields(element, list));
+            let element = self.write(element);
+            list = self.push_con(of.cons, &of.fields(element, list));
         }
         list
-    }
-
-    fn element_slot(&self, of: List) -> Option<Slot> {
-        self.lists.get(of.element).map(|_| of.slot())
     }
 
     /// The constructor of a constant and what it holds.
@@ -648,296 +688,165 @@ impl<'a> Writer<'a> {
             .constant(known)
             .parts(&mut Budget::unlimited())
             .expect("a constant can be taken apart");
-        let known = |field| Value::Known(self.program.intern_owned(field));
-        (parts.ctor, parts.fields.iter().map(known).collect())
+        let fields = parts.fields.iter().map(|field| self.known(field));
+        (parts.ctor, fields.collect())
     }
 
-    fn write_row(&mut self, row: &Row, scope: &mut Scope) -> Atom {
+    fn write_row(&mut self, row: &Row) -> Atom {
         self.changed = true;
         if let Some(written) = row.written {
             return written;
         }
-        let slot = self.element_slot(row.of);
-        let mut elements = Vec::with_capacity(row.elements.len());
-        for element in &row.elements {
-            elements.push(self.store(slot, element, scope));
-        }
-        let ctor = self.rows.ctor(self.program, row.of, elements.len());
-        self.push_con(scope, ctor, &elements)
+        let elements: Vec<Atom> = row.elements.iter().map(|it| self.write(it)).collect();
+        let ctor = self.row_ctor(row.of, elements.len());
+        self.push_con(ctor, &elements)
     }
 
     /// Read an element out of the row that holds it.
-    fn element(&mut self, element: &Element, scope: &mut Scope) -> Value {
+    fn element(&mut self, element: &Element) -> Value {
         let &Element { of, row, len, at } = element;
-        let ctor = self.rows.ctor(self.program, of, len);
-        let arm = self.reading_arm(ctor, Atom(Local::at(scope.level + at)));
-        let arms = self.program.terms.store_arms(&[arm]);
-        let read = self.push(scope, Expr::Match(row, arms));
-        self.read_slot(self.element_slot(of), of.element, read)
-    }
-
-    /// The arm of `ctor` that comes to `value`.
-    fn reading_arm(&mut self, ctor: CtorId, value: Atom) -> Arm {
-        let tail = self.program.terms.push(Expr::Atom(value));
+        let ctor = self.row_ctor(of, len);
+        let read = Atom(Local::at(self.scope.level + at));
+        let tail = self.program.terms.push(Expr::Atom(read));
         let body = self.program.terms.store_body(&[], tail);
-        Arm { ctor, body }
+        let arms = self.program.terms.store_arms(&[Arm { ctor, body }]);
+        Value::Atom(self.push(Expr::Match(row, arms)))
     }
 
-    fn match_(
-        &mut self,
-        on: &Value,
-        arms: crate::Range,
-        locals: &mut Vec<Value>,
-        scope: &mut Scope,
-    ) -> Value {
+    fn match_(&mut self, on: &Value, arms: Range) -> Value {
         let (ctor, fields) = match on {
             Value::Nothing => return Value::Nothing,
             Value::Element(element) => {
-                let on = self.element(element, scope);
-                return self.match_(&on, arms, locals, scope);
+                let on = self.element(element);
+                return self.match_(&on, arms);
             }
             Value::Built(built) => (built.ctor, built.fields.clone()),
             &Value::Known(known) => self.taken_apart(known),
-            Value::Row(row) if row.elements.is_empty() => (row.of.nil, Vec::new()),
-            Value::Row(row) => {
-                let rest = built_row(row.of, row.elements[1..].to_vec(), row.sources.clone());
-                let rest = Value::Row(Rc::new(rest));
-                let fields = row.of.fields(row.elements[0].clone(), rest);
-                (row.of.cons, fields.into())
-            }
-            Value::From(from) => {
-                if let Some(found) = self.found(from, arms, locals, scope) {
-                    return found;
-                }
-                let on = self.write(on, scope);
-                return self.asked(on, arms, locals, scope);
-            }
-            &Value::Atom(on) => return self.asked(on, arms, locals, scope),
+            Value::Row(row) => row.parts(),
+            Value::From(from) => return self.found(&from.row, from.position, from.drop, arms),
+            &Value::Atom(on) => return self.asked(on, arms),
         };
-        // What the other arms call and store is not seen.
-        self.folded |= self.program.arms(arms).len() > 1;
-        self.arm(arms, ctor, fields, locals, scope)
+        self.arm(arms, ctor, fields)
     }
 
     /// What the arm of `ctor` comes to for `fields`.
-    fn arm(
-        &mut self,
-        arms: crate::Range,
-        ctor: CtorId,
-        fields: Vec<Value>,
-        locals: &mut Vec<Value>,
-        scope: &mut Scope,
-    ) -> Value {
+    fn arm(&mut self, arms: Range, ctor: CtorId, fields: Vec<Value>) -> Value {
         let mut arms = self.program.arms(arms).iter();
         let arm = arms.find(|arm| arm.ctor == ctor);
         let body = arm.expect("an arm for each constructor").body;
-        let outer = locals.len();
-        locals.extend(fields);
-        let value = self.body(body, locals, scope);
-        locals.truncate(outer);
+        let outer = self.locals.len();
+        self.locals.extend(fields);
+        let value = self.body(body);
+        self.locals.truncate(outer);
         value
     }
 
     /// Match on a value only running the program finds.
-    fn asked(
-        &mut self,
-        on: Atom,
-        arms: crate::Range,
-        locals: &mut Vec<Value>,
-        scope: &mut Scope,
-    ) -> Value {
+    fn asked(&mut self, on: Atom, arms: Range) -> Value {
+        let level = self.scope.level;
         let mut ended = Vec::new();
         for Arm { ctor, .. } in self.program.arms(arms).to_vec() {
-            let mut inner = Scope::at(scope.level);
             let mut fields = Vec::new();
             for at in 0..self.program.fields(ctor).len() {
                 let slot = self.lists.field(self.program, ctor, at);
-                let (ty, local) = (self.program.fields(ctor)[at], Atom(Local::at(inner.level)));
+                let (ty, local) = (self.program.fields(ctor)[at], Atom(Local::at(level + at)));
                 fields.push(self.read_slot(slot, ty, local));
-                inner.level += 1;
             }
-            let value = self.arm(arms, ctor, fields, locals, &mut inner);
-            ended.push((ctor, inner, value));
+            let level = level + fields.len();
+            ended.push((
+                ctor,
+                self.within(level, |writer| writer.arm(arms, ctor, fields)),
+            ));
         }
-        self.joined(on, ended, scope)
+        self.joined(on, ended)
+    }
+
+    /// A match on `row` from `position` on, which is counted down.
+    fn found(&mut self, row: &Row, position: Atom, drop: FnId, arms: Range) -> Value {
+        let (ctor, fields) = row.parts();
+        let nat = self.program.params(drop)[1];
+        let TypeShape::Natural { empty, push, .. } = type_shape(self.program, nat) else {
+            unreachable!("a list is dropped from by a number");
+        };
+        let Some(Value::Row(rest)) = fields.get(row.of.recursive).cloned() else {
+            return self.arm(arms, ctor, fields);
+        };
+        let level = self.scope.level;
+        let here = self.within(level, |writer| writer.arm(arms, ctor, fields));
+        let further = self.within(level + 1, |writer| {
+            writer.found(&rest, Atom(Local::at(level)), drop, arms)
+        });
+        let mut ended = vec![(empty, here), (push, further)];
+        ended.sort_unstable_by_key(|&(answer, _)| answer);
+        self.joined(position, ended)
     }
 
     /// A match on `on` whose arms come to what `ended` says: a row where
     /// all are rows of one length.
-    fn joined(&mut self, on: Atom, ended: Vec<(CtorId, Scope, Value)>, scope: &mut Scope) -> Value {
+    fn joined(&mut self, on: Atom, ended: Vec<(CtorId, (Scope, Value))>) -> Value {
         let mut held = Held::Nothing;
         let mut row = None;
         let mut sources = Vec::new();
-        for (_, inner, value) in &ended {
-            if matches!(value, Value::Nothing) || self.never(inner, value) {
-                continue;
-            }
-            if let Some(found) = self.row(value).filter(|row| fits(row)) {
+        for (_, (_, value)) in &ended {
+            if let Some(found) = self.row(value).filter(|row| row.fits()) {
                 held = held.or(Held::Row(found.elements.len()));
                 sources.extend_from_slice(&found.sources);
                 row = Some(found.of);
-            } else {
+            } else if !matches!(value, Value::Nothing) {
                 held = Held::List;
             }
         }
-        let nothing = |(_, _, value): &(_, _, Value)| matches!(value, Value::Nothing);
-        let unseen = held == Held::Nothing && ended.iter().any(nothing);
         let is_row = matches!(held, Held::Row(_));
+        let unseen = held == Held::Nothing && !ended.is_empty();
         let mut arms = Vec::new();
-        for (ctor, mut inner, value) in ended {
+        for (ctor, (scope, value)) in ended {
+            let outer = std::mem::replace(&mut self.scope, scope);
             let result = match self.row(&value).filter(|_| is_row) {
-                Some(row) => self.write_row(&row, &mut inner),
-                None => self.write(&value, &mut inner),
+                Some(row) => self.write_row(&row),
+                None => self.write(&value),
             };
-            let body = copy::close(self.program, inner, result);
+            let scope = std::mem::replace(&mut self.scope, outer);
+            let body = copy::close(self.program, scope, result);
             arms.push(Arm { ctor, body });
         }
         let arms = self.program.terms.store_arms(&arms);
-        let result = self.push(scope, Expr::Match(on, arms));
+        let result = self.push(Expr::Match(on, arms));
         match (held, row) {
-            (Held::Row(len), Some(of)) => Value::Row(Rc::new(held_row(of, result, len, sources))),
+            (Held::Row(len), Some(of)) => held_row(of, result, len, sources),
             _ if unseen => Value::Nothing,
             _ => Value::Atom(result),
         }
     }
 
-    /// Whether `value` is a call written last in `scope` that never returns
-    /// and is never left out. A pure one is left out once nothing reads the
-    /// match it is in, as nothing reads a list whose length is known.
-    fn never(&self, scope: &Scope, value: &Value) -> bool {
-        matches!((value, scope.bindings.last()), (Value::Atom(atom), Some(&last))
-            if atom.0.index() + 1 == scope.level
-                && matches!(self.program.expr(last), Expr::Call(callee, _)
-                    if self.program.ctors(self.program.function(callee).result).is_empty()
-                        && !self.is_pure(callee)))
-    }
-
-    fn is_pure(&self, id: FnId) -> bool {
-        let Loops { graph, pure, .. } = &self.loops;
-        pure.get_or_init(|| graph.pure(self.program, &self.recognised))[id.index()]
-    }
-
-    /// A match on a row from a position on, as whether there is an element
-    /// there and which: its first arm reads nothing after the element.
-    fn found(
-        &mut self,
-        from: &From,
-        arms: crate::Range,
-        locals: &mut Vec<Value>,
-        scope: &mut Scope,
-    ) -> Option<Value> {
-        let of = from.row.of;
-        let some = self
-            .program
-            .arms(arms)
-            .iter()
-            .find(|arm| arm.ctor == of.cons)?;
-        let exprs = crate::walk::within(self.program, some.body);
-        if crate::walk::reads(self.program, exprs, locals.len() + of.recursive) > 0 {
-            return None;
-        }
-        let nat = self.program.params(from.drop)[1];
-        let (below, within, beyond) = self.comparison(nat, |operation| match operation {
-            Operation::LessThan { yes, no } => Some((yes, no)),
-            _ => None,
-        })?;
-        let picked = self.picked(from, nat, scope)?;
-        let len = from.row.elements.len();
-        let on = self.compared(below, from.position, (nat, len), scope)?;
-        let mut ended = Vec::new();
-        for (answer, ctor, fields) in [
-            (within, of.cons, of.fields(picked, Value::Nothing).into()),
-            (beyond, of.nil, Vec::new()),
-        ] {
-            let mut inner = Scope::at(scope.level);
-            let value = self.arm(arms, ctor, fields, locals, &mut inner);
-            ended.push((answer, inner, value));
-        }
-        ended.sort_unstable_by_key(|&(answer, ..)| answer);
-        self.changed = true;
-        Some(self.joined(on, ended, scope))
-    }
-
-    /// The element of a row at a position in it. Each is written before the
-    /// tests of the position, which leaves them branches around nothing.
-    fn picked(&mut self, from: &From, nat: TypeId, scope: &mut Scope) -> Option<Value> {
-        let (equals, equal, unequal) = self.comparison(nat, |operation| match operation {
-            Operation::Equals { yes, no } => Some((yes, no)),
-            _ => None,
-        })?;
-        let of = from.row.of;
-        let slot = self.element_slot(of);
-        let mut elements = Vec::new();
-        for element in &from.row.elements {
-            elements.push(self.store(slot, element, scope));
-        }
-        let mut picked = elements.pop()?;
-        for (at, element) in elements.into_iter().enumerate().rev() {
-            let on = self.compared(equals, from.position, (nat, at), scope)?;
-            let mut arms = [(equal, element), (unequal, picked)]
-                .map(|(answer, value)| self.reading_arm(answer, value));
-            arms.sort_unstable_by_key(|arm| arm.ctor);
-            let arms = self.program.terms.store_arms(&arms);
-            picked = self.push(scope, Expr::Match(on, arms));
-        }
-        Some(self.read_slot(slot, of.element, picked))
-    }
-
-    /// The definition recognised as the comparison of numbers of type `nat`
-    /// that `which` tells, and its answers where it holds and where not.
-    fn comparison(
-        &self,
-        nat: TypeId,
-        which: fn(Operation) -> Option<(CtorId, CtorId)>,
-    ) -> Option<(FnId, CtorId, CtorId)> {
-        let mut operations = self.recognised.operations.iter().enumerate();
-        operations.find_map(|(at, &operation)| {
-            let ((yes, no), id) = (which(operation?)?, FnId::at(at));
-            (self.program.params(id) == [nat, nat]).then_some((id, yes, no))
-        })
-    }
-
-    fn compared(
-        &mut self,
-        comparison: FnId,
-        position: Atom,
-        (nat, with): (TypeId, usize),
-        scope: &mut Scope,
-    ) -> Option<Atom> {
-        let with = self.number(nat, with)?;
-        let with = self.push(scope, Expr::Static(with));
-        Some(self.push_call(scope, comparison, &[position, with]))
-    }
-
-    fn number(&mut self, nat: TypeId, value: usize) -> Option<ConstId> {
-        let value = u64::try_from(value).ok()?;
-        self.program.intern_number(nat, value).ok()
-    }
-
-    fn call(&mut self, id: ExprId, callee: FnId, args: &[Value], scope: &mut Scope) -> Value {
+    fn call(&mut self, id: ExprId, callee: FnId, args: &[Value]) -> Value {
         if let Some(operation) = self.recognised.sequences[callee.index()]
-            && let Some(value) = self.operation(operation, callee, args, scope)
+            && let Some(value) = self.operation(operation, callee, args)
         {
-            self.folded = true;
             return value;
         }
         if !self.entered.is_empty()
-            && let Some(known) = self.folded(args, |evaluator, args, budget| {
-                evaluator.call(callee, args, budget).ok()
-            })
+            && let Some(args) = self.constants(args)
         {
-            return known;
+            let evaluator = Evaluator {
+                program: self.program,
+                operations: &self.recognised.operations,
+            };
+            if let Ok(known) = evaluator.call(callee, args, &mut Budget::new(LIMITS)) {
+                return self.known(&known);
+            }
         }
-        if let Some(value) = self.written_out(id, callee, args, scope) {
+        if let Some(value) = self.written_out(id, callee, args) {
             return value;
         }
         // What a loop runs takes the time, and each round would hold a copy.
-        self.given_up |= !self.entered.is_empty() && self.loops.looping[callee.index()];
+        self.given_up |= !self.entered.is_empty()
+            && !self.recognised.is_recognised(callee)
+            && self.calls_itself(callee) > 0;
         let mut passed = Vec::with_capacity(args.len());
         for (at, arg) in args.iter().enumerate() {
-            passed.push(self.store(self.param(callee, at), arg, scope));
+            passed.push(self.store(self.param(callee, at), arg));
         }
-        let result = self.push_call(scope, callee, &passed);
+        let result = self.push_call(callee, &passed);
         if args.iter().any(|arg| matches!(arg, Value::Nothing)) {
             return Value::Nothing;
         }
@@ -951,7 +860,6 @@ impl<'a> Writer<'a> {
         operation: SequenceOperation,
         callee: FnId,
         args: &[Value],
-        scope: &mut Scope,
     ) -> Option<Value> {
         if args.iter().any(|arg| matches!(arg, Value::Nothing)) {
             return None;
@@ -961,28 +869,25 @@ impl<'a> Writer<'a> {
             Some(Measure::Number(place)) => Some(place),
             _ => None,
         };
-        let mut found = built_row(row.of, row.elements.clone(), row.sources.clone());
+        let mut found = Row::built(row.of, row.elements.clone(), row.sources.clone());
         match operation {
             SequenceOperation::Length => {
                 let nat = self.program.function(callee).result;
-                return Some(Value::Known(self.number(nat, row.elements.len())?));
+                let len = u64::try_from(row.elements.len()).ok()?;
+                return Some(Value::Known(self.program.intern_number(nat, len).ok()?));
             }
             SequenceOperation::Append => found.elements.push(args[1].clone()),
-            SequenceOperation::Prepend | SequenceOperation::ReverseOnto => {
-                if row.elements.is_empty() {
-                    return Some(args[1].clone());
-                }
-                if matches!(operation, SequenceOperation::ReverseOnto) {
-                    found.elements.reverse();
-                }
+            SequenceOperation::Prepend if row.elements.is_empty() => return Some(args[1].clone()),
+            SequenceOperation::Prepend => {
                 let second = self.row(&args[1])?;
                 found.elements.extend_from_slice(&second.elements);
                 found.sources.extend_from_slice(&second.sources);
             }
+            SequenceOperation::ReverseOnto => return None,
             SequenceOperation::Take => found.elements.truncate(place?),
             SequenceOperation::Drop => {
                 let Some(count) = place else {
-                    return self.dropped(row, callee, &args[1], scope);
+                    return self.dropped(row, callee, &args[1]);
                 };
                 found.elements.drain(..count.min(row.elements.len()));
             }
@@ -992,20 +897,14 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        (found.elements.len() <= row.of.longest).then(|| Value::Row(Rc::new(found)))
+        (found.elements.len() <= LONGEST).then(|| Value::Row(Rc::new(found)))
     }
 
     /// `row` from `position` on, which only running the program finds.
-    fn dropped(
-        &mut self,
-        row: Rc<Row>,
-        drop: FnId,
-        position: &Value,
-        scope: &mut Scope,
-    ) -> Option<Value> {
-        let compared = (1..=COMPARED).contains(&row.elements.len()) && row.known.is_none();
-        compared.then(|| {
-            let position = self.write(position, scope);
+    fn dropped(&mut self, row: Rc<Row>, drop: FnId, position: &Value) -> Option<Value> {
+        let counted = (1..=COUNTED).contains(&row.elements.len()) && row.known.is_none();
+        counted.then(|| {
+            let position = self.write(position);
             Value::From(Rc::new(From {
                 row,
                 position,
@@ -1014,84 +913,84 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// A call written out as what it comes to, where that reads a row or
-    /// builds one.
-    fn written_out(
-        &mut self,
-        id: ExprId,
-        callee: FnId,
-        args: &[Value],
-        scope: &mut Scope,
-    ) -> Option<Value> {
+    /// A call written out as what it comes to, where a row or a number is
+    /// known to end it.
+    fn written_out(&mut self, id: ExprId, callee: FnId, args: &[Value]) -> Option<Value> {
         let known: Vec<Measure> = args.iter().map(|arg| self.measure(arg)).collect();
         let mut entered = self.entered.iter().rev();
         if let Some((_, before)) = entered.find(|(id, _)| *id == callee) {
             self.given_up |= !nearer(before, &known);
-            return Some(self.enter(callee, known, args, scope));
+            return Some(self.enter(callee, known, args));
         }
-        let is_walk = self.loops.recursive[callee.index()];
+        let builds = self.lists.get(self.program.function(callee).result);
+        let reads = !self.entered.is_empty() || args.iter().any(holds_unknown);
         if !self.is_worth_writing(callee, &known)
             || args.iter().any(|arg| matches!(arg, Value::Nothing))
-            || is_walk && self.held(Slot::Walk(id)) == Held::List
+            || !reads && builds.is_none()
         {
             return None;
         }
-        let nested = !self.entered.is_empty();
-        // A walk over a constant that builds no row is as well left a loop.
-        let reads = nested || args.iter().any(holds_unknown);
-        let built = self.lists.get(self.program.function(callee).result);
-        if !reads && built.is_none() {
+        if self.held(Slot::Walk(id)) == Held::List {
             return None;
         }
-        let (bindings, level) = (scope.bindings.len(), scope.level);
+        let nested = !self.entered.is_empty();
+        let (bindings, level) = (self.scope.bindings.len(), self.scope.level);
         let learned = self.slots.undo.len();
         let (written, changed) = (self.written, self.changed);
-        let value = self.enter(callee, known, args, scope);
-        if nested || !self.given_up && (reads || self.row(&value).is_some_and(|row| fits(&row))) {
+        let value = self.enter(callee, known, args);
+        // A walk over constants that builds no row is as well left a loop.
+        let builds = matches!(&value, Value::Row(row) if row.fits());
+        if nested || !self.given_up && (reads || builds) {
             self.changed = true;
-            return Some(if is_walk { built_by(id, value) } else { value });
+            return Some(built_by(id, value));
         }
         self.given_up = false;
         self.written = written;
         self.changed = changed;
         self.slots.take_back(learned);
-        scope.bindings.truncate(bindings);
-        scope.level = level;
-        if is_walk {
-            self.slots.give(Slot::Walk(id), Held::List);
-        }
+        self.scope.bindings.truncate(bindings);
+        self.scope.level = level;
+        self.slots.give(Slot::Walk(id), Held::List);
         None
     }
 
     /// Whether knowing `known` of what `id` is passed may leave less to do
     /// where a call of it is written out.
     fn is_worth_writing(&self, id: FnId, known: &[Measure]) -> bool {
-        let Some(longest) = known.iter().copied().filter_map(length).max() else {
-            return false;
-        };
-        let Some(body) = self.program.function(id).body() else {
-            return false;
-        };
         if self.recognised.is_recognised(id) || id == self.current {
             return false;
         }
-        let numbers = known.iter().any(|it| matches!(it, Measure::Number(_)));
-        if self.loops.recursive[id.index()] {
-            // One that calls itself twice would grow by that at each round.
-            let calls = self.loops.graph.calls[id.index()].iter();
-            return (longest > 0 || numbers) && calls.filter(|&&callee| callee == id).count() < 2;
+        let lists = known.iter().any(|it| matches!(it, Measure::Length(1..)));
+        let empty = known.contains(&Measure::Length(0));
+        let numbers = known
+            .iter()
+            .any(|it| matches!(it, Measure::Number(1..=LONGEST)));
+        if !(lists || empty && numbers) {
+            return false;
         }
-        longest > 0
-            && (numbers || known.contains(&Measure::Length(0)))
-            && crate::inline::cost(self.program, body) <= INLINED
+        // One that calls itself twice would grow by that at each round.
+        match self.calls_itself(id) {
+            0 => (self.program.function(id).body())
+                .is_some_and(|body| lists && crate::inline::cost(self.program, body) <= INLINED),
+            1 => true,
+            _ => false,
+        }
     }
 
-    fn enter(&mut self, id: FnId, known: Vec<Measure>, args: &[Value], scope: &mut Scope) -> Value {
+    /// How often `id` calls itself in its body.
+    fn calls_itself(&self, id: FnId) -> usize {
+        let calls = &self.program.graph().calls[id.index()];
+        calls.iter().filter(|&&callee| callee == id).count()
+    }
+
+    fn enter(&mut self, id: FnId, known: Vec<Measure>, args: &[Value]) -> Value {
         self.written += 1;
         self.given_up |= self.entered.len() > DEEPEST;
         let body = self.program.function(id).body();
         self.entered.push((id, known));
-        let value = self.body(body.expect("a body"), &mut args.to_vec(), scope);
+        let locals = std::mem::replace(&mut self.locals, args.to_vec());
+        let value = self.body(body.expect("a body"));
+        self.locals = locals;
         self.entered.pop();
         value
     }
@@ -1100,29 +999,15 @@ impl<'a> Writer<'a> {
         let small = |number: &num_bigint::BigUint| usize::try_from(number).unwrap_or(usize::MAX);
         match value {
             Value::Row(row) => Measure::Length(row.elements.len()),
-            &Value::Known(known) => {
-                let constant = self.program.constant(known);
-                match (constant.view(), self.lists.get(constant.owner())) {
-                    (ConstantView::Natural(number), _) => {
-                        Measure::Number(small(&number.to_biguint()))
-                    }
-                    (ConstantView::Spine(spine), Some(of))
-                        if small(&spine.length()) <= of.longest =>
-                    {
-                        Measure::Length(small(&spine.length()))
-                    }
-                    _ => Measure::Unknown,
+            &Value::Known(known) => match self.program.constant(known).view() {
+                ConstantView::Natural(number) => Measure::Number(small(&number.to_biguint())),
+                ConstantView::Spine(spine) if small(&spine.length()) <= LONGEST => {
+                    Measure::Length(small(&spine.length()))
                 }
-            }
+                _ => Measure::Unknown,
+            },
             _ => Measure::Unknown,
         }
-    }
-}
-
-const fn length(known: Measure) -> Option<usize> {
-    match known {
-        Measure::Length(len) => Some(len),
-        _ => None,
     }
 }
 
@@ -1131,33 +1016,30 @@ const fn length(known: Measure) -> Option<usize> {
 /// later position of a list that it goes on with as it was.
 fn nearer(before: &[Measure], now: &[Measure]) -> bool {
     let passed = || before.iter().copied().zip(now.iter().copied());
-    let kept = passed().filter(|(before, now)| before == now);
-    let longest = kept.filter_map(|(_, now)| length(now)).max().unwrap_or(0);
+    let kept = |len| passed().any(|it| it == (Measure::Length(len), Measure::Length(len)));
     passed().any(|known| match known {
         (Measure::Length(before), Measure::Length(now)) => now < before,
         (Measure::Number(before), Measure::Number(now)) => {
-            now < before && now < LONGEST || now > before && now <= longest
+            now < before && now < LONGEST || now > before && (now..=LONGEST).any(kept)
         }
         _ => false,
     })
+}
+
+/// `value`, a row only where the call at `id` is written out.
+fn built_by(id: ExprId, value: Value) -> Value {
+    let Value::Row(row) = value else {
+        return value;
+    };
+    let mut row = Row::clone(&row);
+    row.sources.push(Slot::Walk(id));
+    Value::Row(Rc::new(row))
 }
 
 /// Whether `value` is a row with an element only running the program finds.
 fn holds_unknown(value: &Value) -> bool {
     let known = |element: &Value| matches!(element, Value::Known(_));
     matches!(value, Value::Row(row) if !row.elements.iter().all(known))
-}
-
-/// `value`, a row only where the walk called at `id` is written out.
-fn built_by(id: ExprId, value: Value) -> Value {
-    match value {
-        Value::Row(row) => {
-            let mut row = Row::clone(&row);
-            row.sources.push(Slot::Walk(id));
-            Value::Row(Rc::new(row))
-        }
-        value => value,
-    }
 }
 
 /// Whether writing `value` would write a row, or a list out of one.
@@ -1170,27 +1052,38 @@ fn holds_rows(value: &Value) -> bool {
     }
 }
 
-fn fits(row: &Row) -> bool {
-    (1..=row.of.longest).contains(&row.elements.len())
-}
+impl Row {
+    const fn built(of: List, elements: Vec<Value>, sources: Vec<Slot>) -> Self {
+        Self {
+            of,
+            elements,
+            written: None,
+            known: None,
+            sources,
+        }
+    }
 
-const fn built_row(of: List, elements: Vec<Value>, sources: Vec<Slot>) -> Row {
-    Row {
-        of,
-        elements,
-        written: None,
-        known: None,
-        sources,
+    fn fits(&self) -> bool {
+        (1..=LONGEST).contains(&self.elements.len())
+    }
+
+    /// The constructor of the list it stands for, and what that holds.
+    fn parts(&self) -> (CtorId, Vec<Value>) {
+        let Some((first, rest)) = self.elements.split_first() else {
+            return (self.of.nil, Vec::new());
+        };
+        let rest = Self::built(self.of, rest.to_vec(), self.sources.clone());
+        let fields = self.of.fields(first.clone(), Value::Row(Rc::new(rest)));
+        (self.of.cons, fields.into())
     }
 }
 
 /// The row of `len` elements held in `row`.
-fn held_row(of: List, row: Atom, len: usize, sources: Vec<Slot>) -> Row {
+fn held_row(of: List, row: Atom, len: usize, sources: Vec<Slot>) -> Value {
     let element = |at| Value::Element(Rc::new(Element { of, row, len, at }));
-    Row {
-        written: Some(row),
-        ..built_row(of, (0..len).map(element).collect(), sources)
-    }
+    let mut held = Row::built(of, (0..len).map(element).collect(), sources);
+    held.written = Some(row);
+    Value::Row(Rc::new(held))
 }
 
 fn owned(value: crate::Constant<'_>) -> OwnedConstant {
