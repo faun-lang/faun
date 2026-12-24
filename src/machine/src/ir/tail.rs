@@ -18,7 +18,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::ownership::{Addresses, Borrows, held_by_address, managed};
 use super::region::Plan;
 use super::{
-    Class, Exit, Function, FunctionId, Op, Program, Range, RegionId, Returns, Slot, Terminator,
+    At, Class, Exit, Function, FunctionId, Op, Program, Range, RegionId, Returns, Slot, Terminator,
     ValueId,
 };
 
@@ -93,6 +93,7 @@ fn rewritten(source: &Program, found: Vec<Site>) -> Program {
         region,
         function,
         args,
+        at,
         ..
     } in found
     {
@@ -101,6 +102,7 @@ fn rewritten(source: &Program, found: Vec<Site>) -> Program {
         made.regions[region].terminator = Some(Terminator {
             exit: Exit::TailCall(function),
             values: args,
+            at,
         });
     }
     let bodies: Vec<_> = made.functions().iter().filter_map(Function::body).collect();
@@ -116,6 +118,7 @@ pub(super) struct Site {
     pub(super) region: RegionId,
     pub(super) function: FunctionId,
     pub(super) args: Range,
+    at: At,
 }
 
 /// Whether what a region's yield or break leaves with is what its function
@@ -151,8 +154,8 @@ impl Finder<'_> {
             terminator.is_some_and(|t| onward.passes_on(t.exit) && p.values(t.values) == values)
         };
         let count = p.ops(region).len();
-        for (at, (op, results)) in p.walk(region).enumerate() {
-            let last = at + 1 == count;
+        for (index, (op, results)) in p.walk(region).enumerate() {
+            let last = index + 1 == count;
             match *op {
                 Op::If {
                     then_region,
@@ -173,13 +176,13 @@ impl Finder<'_> {
                     };
                     self.region(body, rounds);
                 }
-                Op::Call { function, args, .. } if last => {
+                Op::Call { function, .. } if last => {
                     let returned = match p.function(function).returns {
                         Returns::Never => terminator.is_none(),
                         Returns::Values(_) => ends_with(results),
                     };
                     if returned {
-                        self.call(region, function, args);
+                        self.call(region, *op);
                     }
                 }
                 _ => {}
@@ -187,7 +190,10 @@ impl Finder<'_> {
         }
     }
 
-    fn call(&mut self, region: RegionId, function: FunctionId, args: Range) {
+    fn call(&mut self, region: RegionId, op: Op) {
+        let Op::Call { function, args, at } = op else {
+            unreachable!("only a call ends its caller");
+        };
         let p = self.p;
         let callee = p.function(function);
         let returns = match (callee.returns, p.function(self.caller).returns) {
@@ -203,6 +209,7 @@ impl Finder<'_> {
                 region,
                 function,
                 args,
+                at,
             });
         }
     }

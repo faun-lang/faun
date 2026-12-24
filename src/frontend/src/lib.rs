@@ -137,7 +137,7 @@ pub fn lower_checked(
     platform: &Platform,
 ) -> Result<WithWarnings<Package>, Diagnostic> {
     let prepared = lower::prepare(checked, platform)?;
-    prepared.package(platform.source_locations())
+    prepared.package()
 }
 
 /// Lowers an application to unoptimized Barb.
@@ -253,7 +253,7 @@ impl Tests {
             .collect();
         let marks = observe::rewrite(&mut self.checked, &rewritten);
         let prepared = lower::prepare(self.checked, platform)?;
-        let WithWarnings { output: barb, .. } = prepared.emit(platform.source_locations())?;
+        let WithWarnings { output: barb, .. } = prepared.emit()?;
         let failures = failed
             .into_iter()
             .map(|index| Failure::of(self.expectations[index].clone()))
@@ -322,7 +322,7 @@ pub fn lower_tests_to_barb_using(
     let WithWarnings {
         output: barb,
         warnings,
-    } = prepared.emit(platform.source_locations())?;
+    } = prepared.emit()?;
     Ok(WithWarnings {
         output: Tests {
             barb,

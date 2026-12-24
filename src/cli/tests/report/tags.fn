@@ -1,0 +1,31 @@
+Tree(a) : [Leaf, Node(Tree(a), a, Tree(a))]
+
+# Two copies, one holding `item` by value and one by reference.
+spread : (a, Nat) -> Tree(a)
+spread(_, 0) -> Leaf
+spread(item, depth) -> Node(spread(item, depth - 1), item, spread(item, depth / 2))
+
+depth : Tree(a) -> Nat
+depth(Leaf) -> 0
+depth(Node(left, _, right)) -> 1 + depth(left).max(depth(right))
+
+mirrored : Tree(a) -> Tree(a)
+mirrored(Leaf) -> Leaf
+mirrored(Node(left, item, right)) -> Node(mirrored(right), item, mirrored(left))
+
+# Only one owner, which the function of the library that writes to it needs.
+raised : (List(U8), Nat) -> List(U8)
+raised(bytes, 0) -> bytes
+raised(bytes, count) -> raised(bytes.update(count - 1, |byte| byte + 1), count - 1)
+
+unasked : Nat -> Nat
+unasked(count) -> count + 1
+
+main!(host) -> (
+  wrote = host.stdout.write_some!([])
+  count = wrote.ok_or(0) + 1
+  bytes = raised(List.repeat(1, count), count)
+  numbers = mirrored(spread(U8.wrap(count), count))
+  texts = mirrored(spread(bytes, count))
+  host.exit!(U8.wrap(depth(numbers) + depth(texts) + bytes.size()))
+)

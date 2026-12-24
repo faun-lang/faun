@@ -207,7 +207,7 @@ impl Walk<'_> {
                 }
             }
         }
-        let Some(Terminator { exit, values }) = source.region(region).terminator else {
+        let Some(Terminator { exit, values, .. }) = source.region(region).terminator else {
             return;
         };
         let values = source.values(values);

@@ -1,0 +1,19 @@
+tags.fn
+    1  Tree(U8)                                  cell · 24 bytes
+    1  Tree(List(U8))                            cell · 48 bytes
+    5  spread : (a, Nat) -> Tree(a)              allocates
+           item                                  unknown
+           depth                                 by value
+    6    Node(spread(item, depth - 1), item,...  allocates
+    9  depth : Tree(a) -> Nat                    no allocation
+           Tree(a)                               borrowed
+           result                                by value
+   13  mirrored : Tree(a) -> Tree(a)             in place if unshared
+           Tree(a)                               owned
+   14    Node(mirrored(right), item, mirrore...  in place if unshared
+   18  raised : (List(U8), Nat) -> List(U8)      in place if unshared · inlined
+   18    (on entry)                              in place if unshared
+   19    update(count - 1, |byte| byte + 1)      in place
+   22  unasked : Nat -> Nat                      no code
+   24  main! : Host => []                        allocates · calls host
+   27    List.repeat(1, count)                   allocates

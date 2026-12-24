@@ -1,6 +1,8 @@
 //! Build regions through [`Program::define`] or [`Program::try_define`].
 //! A region’s instructions stay contiguous even when it builds nested regions.
 
+use barb::places::PlaceId;
+
 use super::model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Direction, Exit, FunctionId,
     Offset, Op, Range, Region, RegionId, Relation, ShapeId, Terminator, TypeId, ValueId, Width,
@@ -24,29 +26,36 @@ pub struct Builder<'a> {
 
 impl Builder<'_> {
     /// [`Program::write_at`] for the program being built.
-    pub(super) fn write_at(&mut self, line: Option<super::Site>) -> Option<super::Site> {
-        self.program.write_at(line)
+    pub(super) fn write_at(&mut self, place: Option<PlaceId>) -> Option<PlaceId> {
+        self.program.write_at(place)
     }
 
-    /// Write in place of an operation that source wrote at `line`: what
-    /// `write` writes is at that line.
+    /// Write in place of an operation that source wrote at `place`:
+    /// what `write` writes is at that place.
     pub fn in_place_of<T>(
         &mut self,
-        line: Option<super::Site>,
+        place: Option<PlaceId>,
         write: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let outer = self.write_at(line);
+        let outer = self.write_at(place);
         let written = write(self);
         self.resume(outer);
         written
     }
 
-    pub(super) const fn resume(&mut self, outer: Option<super::Site>) {
+    /// Where source wrote what is being written.
+    pub(super) const fn writing(&self) -> Option<PlaceId> {
+        self.program.placed.writing
+    }
+
+    pub(super) const fn resume(&mut self, outer: Option<PlaceId>) {
         self.program.resume(outer);
     }
 
-    pub(super) fn site(&mut self, file: &str, line: u32) -> super::Site {
-        self.program.site(file, line)
+    /// A place on `line` of `file`, for a test to write at.
+    #[cfg(test)]
+    pub(super) fn on_line(&self, file: &str, line: u32) -> PlaceId {
+        self.program.places().on_line(file, line)
     }
 
     pub(super) const fn census(&self) -> Option<FunctionId> {
@@ -101,8 +110,8 @@ impl Builder<'_> {
                     Self::build::<std::convert::Infallible>(program, Range::EMPTY, |b, _| {
                         for (&op, &run) in old.iter().zip(runs) {
                             if let Some(item) = select(b.program, op) {
-                                let line = b.program.written_at(op, b.program.values(run));
-                                let value = b.in_place_of(line, |b| write(b, item));
+                                let place = b.program.written_at(op, b.program.values(run));
+                                let value = b.in_place_of(place, |b| write(b, item));
                                 b.keep_result(run, value);
                             } else {
                                 b.ops.push(op);
@@ -877,7 +886,7 @@ impl Builder<'_> {
     pub fn call(&mut self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
         let returns = self.program.functions[function].returns.classes();
         let args = self.program.store_operands(args);
-        let at = super::Line::at(self.program.writing);
+        let at = super::At(self.program.placed.writing);
         self.push_from(Op::Call { function, args, at }, returns)
     }
 
@@ -892,7 +901,7 @@ impl Builder<'_> {
             panic!("call_one requires exactly one result");
         };
         let args = self.program.store_operands(args);
-        let at = super::Line::at(self.program.writing);
+        let at = super::At(self.program.placed.writing);
         self.push_one(Op::Call { function, args, at }, class)
     }
 
@@ -1038,7 +1047,15 @@ impl Builder<'_> {
         self.terminator = Some(Terminator {
             exit,
             values: self.program.store_operands(values),
+            at: super::At(self.program.placed.writing),
         });
+    }
+
+    /// [`Self::leave`] in place of `left`.
+    pub(super) fn leave_as(&mut self, left: Terminator, values: &[ValueId]) {
+        let outer = self.write_at(left.at.0);
+        self.leave(left.exit, values);
+        self.resume(outer);
     }
 
     fn open(&self) {

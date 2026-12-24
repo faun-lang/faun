@@ -1130,8 +1130,8 @@ impl<M: Machine> Selector<'_, M> {
         for (op, results) in operations {
             // An operation that has no line, such as a store, is at the
             // line of the one before it.
-            if let Some(site) = source.written_at(*op, results) {
-                self.draft.writing = Line::at(Some(site));
+            if let line @ Some(_) = source.line(*op, results) {
+                self.draft.writing = line;
             }
             if let [result] = *results {
                 if self.rotates.omitted.contains(&result) || self.indexed.absorbed.contains(&result)

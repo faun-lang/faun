@@ -363,7 +363,7 @@ impl Writer<'_> {
         let outer = self
             .program
             .terms
-            .write_at(self.program.terms.line(body.tail));
+            .write_at(self.program.terms.place(body.tail));
         let written = match tail {
             Tail::Branch => {
                 let level = base + bindings.len();

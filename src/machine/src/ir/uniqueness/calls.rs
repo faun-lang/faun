@@ -31,13 +31,10 @@ enum Caller {
 }
 
 /// Leave in each walk's `unshared` only what every call or return behind it
-/// passes unshared.
-pub(super) fn settle(walks: &mut [Walk<'_>]) {
-    let walk_of: HashMap<FunctionId, usize> = walks
-        .iter()
-        .enumerate()
-        .map(|(at, walk)| (walk.function, at))
-        .collect();
+/// passes unshared. Returns the results that may be shared.
+pub(super) fn settle(walks: &mut [Walk<'_>]) -> HashSet<Position> {
+    let numbered = walks.iter().enumerate();
+    let walk_of: HashMap<_, _> = numbered.map(|(at, walk)| (walk.function, at)).collect();
     let callers = callers(walks);
     let mut shared_results: HashSet<Position> = HashSet::default();
     let mut pending: VecDeque<usize> = (0..walks.len()).collect();
@@ -73,6 +70,7 @@ pub(super) fn settle(walks: &mut [Walk<'_>]) {
             }
         }
     }
+    shared_results
 }
 
 /// Where each function is called.

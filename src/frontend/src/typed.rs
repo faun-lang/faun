@@ -48,7 +48,29 @@ pub struct Function {
     pub span: Span,
     pub name: Symbol,
     pub scheme: InferredScheme,
+    /// The compiler supplies some definitions, and infers some types.
+    pub signature: Option<WrittenSignature>,
     pub definition: Definition,
+}
+
+/// Where a definition's signature is.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WrittenSignature {
+    pub span: Span,
+    /// The type of each parameter, or none where an alias gives them all.
+    pub parameters: Vec<Span>,
+}
+
+impl WrittenSignature {
+    pub(crate) fn of(signature: &h::SignatureDecl) -> Option<Self> {
+        let h::SignatureSource::Written { parameters, .. } = &signature.source else {
+            return None;
+        };
+        Some(Self {
+            span: signature.span,
+            parameters: parameters.clone(),
+        })
+    }
 }
 
 impl Function {
@@ -186,8 +208,8 @@ impl Expr {
                 visit(left);
                 visit(right);
             }
-            ExprKind::Spliced(_, value) => visit(value),
-            ExprKind::Lambda(_, inner)
+            ExprKind::Spliced { value: inner, .. }
+            | ExprKind::Lambda(_, inner)
             | ExprKind::Is(inner, _)
             | ExprKind::Project(inner, _)
             | ExprKind::Try(inner)
@@ -258,7 +280,12 @@ pub enum ExprKind {
     Connective(Target, Box<Expr>, Box<Expr>),
     /// Specialization uses a `Str` splice directly and calls `inspect` on other
     /// values.
-    Spliced(Target, Box<Expr>),
+    Spliced {
+        target: Target,
+        value: Box<Expr>,
+        /// The string it is a part of.
+        string: Span,
+    },
     Project(Box<Expr>, Symbol),
     Try(Box<Expr>),
     /// See [`crate::hir::ExprKind::Return`].

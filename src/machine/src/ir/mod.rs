@@ -149,7 +149,10 @@ pub use contract::{Contract, Effects, Frequency, Passing};
 pub(crate) use counters::bases::hoist_bases;
 pub use counters::counters;
 pub(crate) use counters::{carry_addresses, counters_owned};
-pub use data_layout::{FunctionReport, ListForm, MemoryEffect, Report, StorageSite};
+pub use data_layout::{
+    Action, ActionKind, FunctionReport, Held, Kept, ListForm, MemoryEffect, Passed, Report,
+    StorageSite, TypeLayout,
+};
 pub(crate) use fit::fit_if_needed;
 pub use fit::{Budget, fit};
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
@@ -168,10 +171,10 @@ pub(crate) use lower::lower_reporting;
 pub(crate) use lower::{built, lower_built};
 pub use merge_ifs::merge_ifs;
 pub use model::{
-    Binary, BufferMove, BufferPosition, BufferSlice, Class, ConcatFormat, DataId, Definition,
+    At, Binary, BufferMove, BufferPosition, BufferSlice, Class, ConcatFormat, DataId, Definition,
     Direction, Exit, Function, FunctionId, Holds, Known, KnownId, KnownLeaf, KnownLeaves, Line,
-    Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Site, Span,
-    Terminator, Type, TypeId, ValueId, Width, WordWidth,
+    Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Terminator,
+    Type, TypeId, ValueId, Width, WordWidth,
 };
 pub(crate) use optimize::{
     Optimization, optimize_lowering, optimize_runtime, prune_runtime, settle_constants,

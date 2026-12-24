@@ -1417,7 +1417,7 @@ impl Writer<'_, '_> {
             }
             (expr, _) => expr,
         };
-        out.terms.push_at(expr, self.program.terms.line(id))
+        out.terms.push_at(expr, self.program.terms.place(id))
     }
 
     fn constant(&mut self, out: &mut Program, value: ConstId, leaves: &[Node]) -> ConstId {

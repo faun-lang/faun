@@ -271,7 +271,7 @@ impl<'a> Lowering<'a> {
                 // An instruction a later step wrote, such as a constant
                 // loaded again, is at the line of the one before it.
                 let line = self.selected.instructions[points.instruction].at;
-                if line.site().is_some() {
+                if line.is_some() {
                     self.out.asm.write_at(line);
                 }
                 self.emit_plan(&self.code.setup_moves(points)?, points.early);

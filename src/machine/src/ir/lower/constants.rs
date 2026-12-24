@@ -546,10 +546,7 @@ impl Lowering<'_> {
         locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) -> ReturnValue<LoweredValue> {
-        let line = self.barb.expression_path(expr).map(|(file, line)| {
-            b.site(file, u32::try_from(line).expect("a line number in 32 bits"))
-        });
-        let outer = b.write_at(line);
+        let outer = b.write_at(self.barb.place(expr));
         let lowered = self.lowered(b, expr, locals, statics);
         b.resume(outer);
         lowered

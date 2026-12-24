@@ -10,6 +10,7 @@
 //! targets and back ends, and a target's own tests can run the whole pipeline.
 
 mod expectations;
+pub mod memory;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
@@ -140,9 +141,9 @@ mod tests {
             .functions()
             .iter()
             .filter_map(|function| {
-                let site = function.site?;
+                let at = machine.places().line(function.written?)?;
                 let name = machine.name(function.name).to_owned();
-                Some((name, machine.name(site.file).to_owned(), site.line))
+                Some((name, machine.places().path(at.file).to_string(), at.line))
             })
             .collect()
     }
@@ -177,12 +178,12 @@ mod tests {
         let bodies = machine.functions().iter().filter_map(ir::Function::body);
         bodies
             .flat_map(|body| machine.every(body))
-            .filter_map(|op| match *op {
-                ir::Op::Call { function, at, .. } => {
-                    let site = at.site()?;
+            .filter_map(|op| match op {
+                &ir::Op::Call { function, .. } => {
+                    let at = machine.line(*op, &[])?;
                     let derive = machine.name(machine.function(function).name) == "Regex.derive";
-                    let here = Path::new(machine.name(site.file)) == example;
-                    (derive && here).then_some(site.line)
+                    let here = Path::new(&*machine.places().path(at.file)) == example;
+                    (derive && here).then_some(at.line)
                 }
                 _ => None,
             })

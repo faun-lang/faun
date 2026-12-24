@@ -656,8 +656,8 @@ impl Rewrite<'_> {
     }
 
     fn expr(&mut self, id: ExprId, locals: &mut Locals, scope: &mut Scope) -> Atom {
-        let line = self.program.terms.line(id);
-        let outer = self.program.terms.write_at(line);
+        let place = self.program.terms.place(id);
+        let outer = self.program.terms.write_at(place);
         let value = self.located(id, locals, scope);
         self.program.terms.resume(outer);
         value

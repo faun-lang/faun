@@ -4,15 +4,20 @@
 //! constants where they are read, and no line for a conversion that only
 //! restates a value.
 
+mod storage;
+
 use std::path::Path;
 
 use faun_diagnostics::{Diagnostic, commands};
+use faun_driver::memory;
 use faun_machine::ir::{Detail, Program, Rendering, Report};
 use faun_machine::targets::Target;
 
-use crate::args::{EmitCommand, Stage};
+use crate::args::{Color, EmitCommand, Stage};
+use crate::diagnostics::colors_stdout;
 use crate::output::{print, print_line};
 use crate::resolve_packages;
+use storage::Listing;
 
 impl Stage {
     const fn name(self) -> &'static str {
@@ -109,12 +114,12 @@ fn visit(
     Ok(())
 }
 
-pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
+pub(crate) fn emit(command: &EmitCommand, color: Color) -> Result<(), Diagnostic> {
     let stage = command.stage;
     let after = command.after.as_deref();
     let only = command.only.as_deref();
     if stage == Stage::Storage {
-        return emit_storage(command);
+        return emit_storage(command, color);
     }
     if command.facts && (stage != Stage::Barb || after.is_some_and(|pass| pass != "for-target")) {
         return Err(commands::facts_of_unfinished_barb(&command.source));
@@ -144,19 +149,34 @@ pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
     print(text)
 }
 
-fn emit_storage(command: &EmitCommand) -> Result<(), Diagnostic> {
-    if command.facts || command.after.is_some() {
+fn emit_storage(command: &EmitCommand, color: Color) -> Result<(), Diagnostic> {
+    if command.after.is_some() {
         return Err(commands::storage_of_one_pass());
     }
+    if command.facts {
+        return emit_storage_facts(command);
+    }
+    let packages = resolve_packages(&command.source)?;
+    let memory = memory::of_package(&command.source, packages, command.target)?;
+    let only = command.only.as_deref();
+    let listing = Listing::of(&memory, only, colors_stdout(color));
+    print(listing.ok_or_else(|| unknown_storage(command))?)
+}
+
+fn unknown_storage(command: &EmitCommand) -> Diagnostic {
+    let name = command.only.as_deref().unwrap_or_default();
+    commands::unknown_storage(name, &command.source)
+}
+
+/// The compiler's own view: layouts, machine parameters and why.
+fn emit_storage_facts(command: &EmitCommand) -> Result<(), Diagnostic> {
     let platform = faun_driver::platform(command.target).with_source_locations();
     let packages = resolve_packages(&command.source)?;
     let checked = faun_frontend::lower_to_barb_using(&command.source, &platform, packages)?;
     let mut report = Report::default();
     faun_driver::report(checked.output, command.target, &mut report)?;
     if let Some(name) = command.only.as_deref() {
-        report = report
-            .only(name)
-            .ok_or_else(|| commands::unknown_storage(name, &command.source))?;
+        report = report.only(name).ok_or_else(|| unknown_storage(command))?;
     }
     print(format_args!("Target {}\n{report}", command.target.name()))
 }

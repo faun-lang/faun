@@ -49,8 +49,9 @@ Four ideas explain most of the design:
   program as it stands, since a rewrite can make an older fact false.
 
 With `--symbols`, each tier also carries the source line of every expression
-to the debugger's tables. A pass writes at the line of what it replaces, and
-a line decides nothing.
+to the debugger's tables, and `emit storage` carries its whole place: the
+expression, and the calls it was inlined at. A pass writes at the place of what
+it replaces, and a place decides nothing.
 
 ## Where a pass belongs
 
@@ -82,7 +83,8 @@ affects.
 faun emit --list-passes                 # the passes of each stage, in order
 faun emit barb f.fn --only main!        # barb, machine, claims or target
 faun emit barb f.fn --facts             # with ranges and other facts
-faun emit storage f.fn --only Tree      # a type's layout, a function's contract
+faun emit storage f.fn                  # what each definition does with memory
+faun emit storage f.fn --facts          # layouts and machine contracts
 diff <(faun emit barb f.fn --after A) <(faun emit barb f.fn --after B)
 faun build --symbols -o f f.fn          # names and frames for `perf`
 faun census f.fn -- ARGS                # heap blocks, as JSON; --code counts instructions
@@ -90,7 +92,9 @@ faun census f.fn -- ARGS                # heap blocks, as JSON; --code counts in
 
 Use one `--target` throughout, since it decides ranges and what survives.
 
-- **`emit storage`** answers "does this function allocate?" Its summary
+- **`emit storage`** answers "does this function allocate?" for the
+  definitions of the source, in [tags](memory.md#seeing-what-a-program-does).
+  With `--facts` it describes each machine function instead. That summary
   covers every branch and callee, and `via` names one callee to look at
   next. A borrowed parameter is copied by address alone. `Host reads` says
   where each read puts its bytes: after a list it is passed, or in a new

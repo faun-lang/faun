@@ -253,6 +253,17 @@ pub struct Function {
     /// The format whose patterns it truncates to a magnitude, where its
     /// code is the standard's routine for that: see `floats::recognise`.
     pub(super) truncation: Option<crate::float::Format>,
+    /// The definition of the source it is, or is a copy of.
+    pub(super) written: super::program::Derived<Option<Origin>>,
+}
+
+/// What of the source a function came from.
+#[derive(Clone, Debug)]
+pub(super) struct Origin {
+    pub place: super::places::PlaceId,
+    /// Which parameter of the definition each parameter was at first, by
+    /// the number in its name.
+    pub parameters: std::rc::Rc<[Option<usize>]>,
 }
 
 impl Function {

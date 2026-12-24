@@ -1112,7 +1112,7 @@ fn only_whole_child_lists_can_use_the_header_length() {
             );
         let package = Package::new("child-slice", &source);
         let entry = package.entry();
-        let report = support::faun(&["emit", "storage"], &entry, &[], b"");
+        let report = support::faun(&["emit", "storage", "--facts"], &entry, &[], b"");
         assert_eq!(report.status, Some(0), "{}", report.stderr);
         assert_eq!(
             report.stdout.contains("whole child buffer"),

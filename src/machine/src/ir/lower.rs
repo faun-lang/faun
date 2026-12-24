@@ -102,6 +102,7 @@ pub(crate) fn lower_reporting(
     };
     let callees = declare(&demand, routines, &mut machine, entry_ids)?;
     attach_contracts(optimized, &callees, &mut machine, stored.has_bounded());
+    attach_places(&demand, &callees, &mut machine);
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
         describe_functions(optimized, &callees, &machine, report);
@@ -133,10 +134,6 @@ fn attach_contracts(
         let Some(id) = callee.lowered_body() else {
             continue;
         };
-        if let Some((file, line)) = program.definition_path(source) {
-            let line = u32::try_from(line).expect("a line number in 32 bits");
-            machine.note_site(id, file, line);
-        }
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
         function.contract.numeric = if facts.signed_add(program, source) {
@@ -155,6 +152,19 @@ fn attach_contracts(
             } else {
                 super::Effects::MayHang
             };
+        }
+    }
+}
+
+/// Say what of the source each function and each parameter of it is.
+fn attach_places(demand: &Demand<'_>, callees: &[Callee], machine: &mut Program) {
+    let program = demand.program;
+    for (source, callee) in program.function_ids().zip(callees) {
+        if let (Some(id), Some(place)) = (callee.lowered_body(), program.written(source)) {
+            machine.note_written(id, place);
+            let parameters = demand.named_params(source).into_iter();
+            let written = parameters.map(|named| program.source_parameter(source, named.source));
+            machine.note_parameters(id, written);
         }
     }
 }
@@ -254,6 +264,7 @@ fn entry_program(
     let borrowed = borrow_parameters(&params);
     let (mut machine, main) =
         Program::new_with_params(program.name(program.function(entry).name), &borrowed);
+    machine.placed.places = program.places().clone();
     machine.bind_word(super::WordWidth::new(routines.word()))?;
     if routines.floats() {
         machine.compared_floats = routines.word();
@@ -289,6 +300,8 @@ pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optim
 struct NamedParameter {
     name: String,
     class: Class,
+    /// Its place among Barb's parameters.
+    source: usize,
 }
 
 #[derive(Clone, Copy)]

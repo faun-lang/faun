@@ -85,7 +85,9 @@ fn round(n: u64) -> u64 {
 /// The report's entry for the type `name` on `target`, from its layout on.
 fn layout(package: &Package, target: &str, name: &str) -> String {
     let Ran { stdout, stderr, .. } = faun(
-        &["emit", "storage", "--target", target, "--only", name],
+        &[
+            "emit", "storage", "--facts", "--target", target, "--only", name,
+        ],
         &package.entry(),
         &[],
         b"",

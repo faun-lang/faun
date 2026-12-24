@@ -458,7 +458,7 @@ impl Taking<'_> {
             self.kept
                 .extend(take.writes.iter().map(|&write| (write, kept)));
         }
-        let outer = self.program.terms.write_at(self.program.terms.line(id));
+        let outer = self.program.terms.write_at(self.program.terms.place(id));
         let local = match self.program.expr(id) {
             Expr::Match(on, arms) => {
                 let arms = self.arms(arms, locals, scope.level);
