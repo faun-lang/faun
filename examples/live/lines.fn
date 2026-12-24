@@ -12,12 +12,12 @@ export {serve_terminal!, relay_typed!, print_events!, name!, text_of}
 serve_terminal! : (Host, Shared(Room), TcpStream) => {}
 serve_terminal!(host, room, client) -> (
   name = name!(host)
-  seen = room.change!(|room| (room.add(Joined(name)), room.end()))
+  seen = room.change!(|state| (state.add(Joined(name)), state.end()))
   _ = first!(
     |_| hear!(room, client, name, []),
     |_| tell!(host, room, client, seen),
   )
-  room.change!(|room| (room.add(Left(name)), {}))
+  room.change!(|state| (state.add(Left(name)), {}))
   close_after_writing!(host, client, ["Goodbye!\n".to_utf8()])
 )
 
@@ -39,7 +39,7 @@ say_lines!(room, name, bytes) -> bytes.find_index(|byte| byte == '\n') is (
   Ok(end) then (
     said = Str.from_utf8(bytes.keep(end)).ok_or("?").trim()
     if said.is_empty() then {}
-    else room.change!(|room| (room.add(Said(name, said)), {}))
+    else room.change!(|state| (state.add(Said(name, said)), {}))
     say_lines!(room, name, bytes.drop(end + 1))
   )
   Error(_) then bytes
@@ -47,7 +47,7 @@ say_lines!(room, name, bytes) -> bytes.find_index(|byte| byte == '\n') is (
 
 tell! : (Host, Shared(Room), TcpStream, Nat) => Result({}, _)
 tell!(host, room, client, seen) -> (
-  events = room.read_when!(|room| room.after(seen))?
+  events = room.read_when!(|state| state.after(seen))?
   host.monotonic_clock.within!(Duration.of_seconds(5), |_|
     client.write_pieces!(events.map(|event| "${text_of(event)}\n".to_utf8()))
   )?
@@ -66,7 +66,7 @@ relay_from!(host, room, unread) -> host.stdin.read_some!(4096)? is (
 )
 
 print_events! : (Host, Shared(Room), Nat) => Result({}, _)
-print_events!(host, room, seen) -> room.read_when!(|room| room.after(seen)) is (
+print_events!(host, room, seen) -> room.read_when!(|state| state.after(seen)) is (
   Ok(events) then (
     host.print_lines!(events.map(text_of))
     print_events!(host, room, seen + events.size())

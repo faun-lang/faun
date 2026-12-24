@@ -56,7 +56,7 @@ until_end!(client) -> client.read_some!(4096)? is (
 
 send_from! : (Host, Shared(News), TcpStream, Nat) => Result({}, _)
 send_from!(host, news, client, seen) -> (
-  lines = news.read_when!(|news| news.after(seen))?
+  lines = news.read_when!(|state| state.after(seen))?
   host.monotonic_clock.within!(second, |_| client.write_pieces!(lines))?
   send_from!(host, news, client, seen + lines.size())
 )
@@ -64,7 +64,7 @@ send_from!(host, news, client, seen) -> (
 relay_typed! : (Host, Shared(News)) => Result({}, _)
 relay_typed!(host, news) -> host.stdin.read_some!(4096)? is (
   Data(line) then (
-    news.change!(|news| (news.add(line), {}))
+    news.change!(|state| (state.add(line), {}))
     relay_typed!(host, news)
   )
   End then Ok({})
@@ -76,7 +76,7 @@ watch!(host, news, server, was_up) -> (
   if checked is Error(Stopped) return Error(Stopped)
   is_up = checked.is_ok()
   line = if is_up then "up\n" else "down\n"
-  if is_up != was_up then news.change!(|news| (news.add(line.to_utf8()), {})) else {}
+  if is_up != was_up then news.change!(|state| (state.add(line.to_utf8()), {})) else {}
   host.monotonic_clock.sleep!(Duration.of_seconds(5))?
   watch!(host, news, server, is_up)
 )

@@ -9,9 +9,33 @@ import network {Watcher.*}
 import tasks {tasks_are_used!, may_go_on!, task_reads!, wait_ready!}
 import pipes {InputPipe.*, OutputPipe.*, new_pipe!}
 import system {clock!, open_null!, probe!, start_program!, wait_for_any!}
-import calls {Handle, number, outcome, opened!, longest_read, is_waiting, is_passing, never_wait!, register!, open_ends!}
+import calls {
+  Handle,
+  number,
+  outcome,
+  opened!,
+  longest_read,
+  is_waiting,
+  is_passing,
+  never_wait!,
+  register!,
+  open_ends!,
+}
 
-export {Programs.*, Command, command, shell, Streams, Status, StartError, Process, WatchedProcess, RunLimits, Finished, RunError}
+export {
+  Programs.*,
+  Command,
+  command,
+  shell,
+  Streams,
+  Status,
+  StartError,
+  Process,
+  WatchedProcess,
+  RunLimits,
+  Finished,
+  RunError,
+}
 
 # What to run, and everything it is started with besides its streams.
 #
@@ -23,14 +47,21 @@ export {Programs.*, Command, command, shell, Streams, Status, StartError, Proces
 #
 # `arguments` are those after the program's name. `directory` is where it starts,
 # from where this program runs, and `"."` is there.
-Command = {program: List(U8), arguments: List(List(U8)), environment: Environment, directory: Str}
+Command = {
+  program: List(U8), arguments: List(List(U8)), environment: Environment, directory: Str
+}
 
 # Creates a command that starts where this program runs.
 #
 # The program is passed the arguments as they are. No shell reads them, so nothing
 # in one needs quotes.
 command : (Str, List(Str), Environment) -> Command
-command(program, arguments, environment) -> {program: program.to_utf8(), arguments: arguments.map(Str.to_utf8), environment, directory: "."}
+command(program, arguments, environment) -> {
+  program: program.to_utf8(),
+  arguments: arguments.map(Str.to_utf8),
+  environment,
+  directory: ".",
+}
 
 # Creates a command that runs a script with `/bin/sh`, in which `"$1"` is the
 # first argument, `"$2"` the second and `"$@"` all of them.
@@ -38,7 +69,8 @@ command(program, arguments, environment) -> {program: program.to_utf8(), argumen
 # Pass anything that varies as an argument. Text put into the script itself is
 # run as part of it.
 shell : (Str, List(Str), Environment) -> Command
-shell(script, arguments, environment) -> command("/bin/sh", ["-c", script, "sh", *arguments], environment)
+shell(script, arguments, environment) ->
+  command("/bin/sh", ["-c", script, "sh", *arguments], environment)
 
 # What a program's standard streams are. `Null` reads as empty and drops what is
 # written. `Inherited` is this program's own stream of the same name.
@@ -58,7 +90,16 @@ Status = [Exited(U8), Killed(Nat)]
 # Why a program did not start. `NoDirectory` is a missing directory to start in,
 # `NotExecutable` a file in no format the system runs, such as a script without
 # `#!`, and `TooBig` more arguments and environment than the system takes.
-StartError = [NotFound, Denied, NoDirectory, NotExecutable, Malformed, TooBig, TooManyOpen, Other(Nat)]
+StartError = [
+  Missing,
+  Denied,
+  NoDirectory,
+  NotExecutable,
+  Malformed,
+  TooBig,
+  TooManyOpen,
+  Other(Nat),
+]
 
 # What to run a program to its end with: what it reads, the most bytes to
 # collect of each of its two outputs, and how long it may take.
@@ -68,7 +109,18 @@ RunLimits = {stdin: List(U8), longest_output: Nat, time: [Unlimited, Within(Dura
 Finished = {status: Status, stdout: List(U8), stderr: List(U8)}
 
 # Why a program did not start, or was ended before it finished.
-RunError = [NotFound, Denied, NoDirectory, NotExecutable, Malformed, TooBig, TooManyOpen, TimedOut, TooMuchOutput, Other(Nat)]
+RunError = [
+  Missing,
+  Denied,
+  NoDirectory,
+  NotExecutable,
+  Malformed,
+  TooBig,
+  TooManyOpen,
+  TimedOut,
+  TooMuchOutput,
+  Other(Nat),
+]
 
 # The capability to start other programs.
 #
@@ -82,7 +134,8 @@ Programs : [Programs].(
   # Collects at most 64 MiB from each output, and waits as long as it takes.
   # Otherwise it does what `run_with!` does.
   run! : (Programs, Command) => Result(Finished, RunError)
-  run!(programs, command) -> programs.run_with!(command, {stdin: [], longest_output: 67108864, time: Unlimited})
+  run!(programs, command) ->
+    programs.run_with!(command, {stdin: [], longest_output: 67108864, time: Unlimited})
 
   # Runs a program to its end within limits, and returns how it ended and what
   # it wrote.
@@ -98,11 +151,20 @@ Programs : [Programs].(
     open_plumbing!(limits.stdin != []) is (
       Error(code) then unstarted(start_error(code))
       Ok({input, output, errors, feed, from_output, from_errors}) then (
-        started = launch!(description, {input: number(input), output: number(output), errors: number(errors)})
+        started = launch!(description, {
+          input: number(input), output: number(output), errors: number(errors)
+        })
         [input, output, errors].each!(.close!())
         started is (
           Ok(process) then (
-            collected = collect!(process, from_output, from_errors, feed, {unsent: limits.stdin, stdout: Open([]), stderr: Open([])}, {deadline, longest: limits.longest_output})
+            collected = collect!(
+              process,
+              from_output,
+              from_errors,
+              feed,
+              {unsent: limits.stdin, stdout: Open([]), stderr: Open([])},
+              {deadline, longest: limits.longest_output},
+            )
             from_output.close!()
             from_errors.close!()
             finished!(process, collected)
@@ -142,7 +204,8 @@ Programs : [Programs].(
   )
 
   # Opens a pipe. Pass an end to a program, or one to each of two.
-  open_pipe! : Programs => Result({reader: InputPipe, writer: OutputPipe}, [TooManyOpen, Other(Nat)])
+  open_pipe! : Programs =>
+    Result({reader: InputPipe, writer: OutputPipe}, [TooManyOpen, Other(Nat)])
   open_pipe!(_) -> new_pipe!({}).map_error(opening_error)
 )
 
@@ -170,13 +233,14 @@ Process : [Process(Handle)].(
   # Has the watcher report under the key when the program ends, and returns the
   # program that never waits. Kills the program on failure, as `close!` does.
   watch_with! : (Process, Watcher, U64) => Result(WatchedProcess, WatchError)
-  watch_with!(Process(handle), Watcher(queue), key) -> register!(queue, handle, key) is (
-    Ok(_) then Ok(WatchedProcess(handle))
-    Error(code) then (
-      _ = end!(handle)
-      Error(Other(code))
+  watch_with!(Process(handle), Watcher(queue), key) ->
+    register!(queue, handle, key) is (
+      Ok(_) then Ok(WatchedProcess(handle))
+      Error(code) then (
+        _ = end!(handle)
+        Error(Other(code))
+      )
     )
-  )
 
   # Kills the program if it still runs, and waits until it has ended. What it
   # started itself is left running.
@@ -212,7 +276,13 @@ WatchedProcess : [WatchedProcess(Handle)].(
 # place of each: the path, which is not known yet, the directory, the arguments
 # from the program's name on, and the environment, each list with `none` after
 # it. `paths` are where the program may be.
-Description = {strings: List(U8), places: List(U64), arguments: Nat, directory: Str, paths: List(List(U8))}
+Description = {
+  strings: List(U8),
+  places: List(U64),
+  arguments: Nat,
+  directory: Str,
+  paths: List(List(U8)),
+}
 
 none : U64
 none = U64.wrap(18446744073709551615)
@@ -221,25 +291,45 @@ described : Command -> Result(Description, [Malformed])
 described({program, arguments, environment, directory}) -> (
   variables = environment.entries()
   words = arguments.prepend(program)
-  if [words, variables, [directory.to_utf8()]].any(.any(.contains(0))) return Error(Malformed)
-  directed = if directory == "." then {strings: [], places: [U64.zero, none]} else with_string({strings: [], places: [U64.zero]}, directory.to_utf8())
+  if [words, variables, [directory.to_utf8()]].any(.any(.contains(0))) return
+    Error(Malformed)
+  directed =
+    if directory == "." then {strings: [], places: [U64.zero, none]}
+    else with_string({strings: [], places: [U64.zero]}, directory.to_utf8())
   named = words.fold(directed, with_string)
-  {strings, places} = variables.fold({places: named.places.append(none), *named}, with_string)
-  Ok({strings, places: places.append(none), arguments: words.size(), directory, paths: paths(program, environment)})
+  {strings, places} = variables.fold(
+    {places: named.places.append(none), *named}, with_string
+  )
+  Ok({
+    strings,
+    places: places.append(none),
+    arguments: words.size(),
+    directory,
+    paths: paths(program, environment),
+  })
 )
-expect described({directory: "d", *command("/p", ["ab"], Environment.empty.insert("N", [49]))}) == Ok({
+expect described({
+  directory: "d", *command("/p", ["ab"], Environment.empty.insert("N", [49]))
+}) == Ok({
   strings: "d./p.ab.N=1.".to_utf8().map(|byte| if byte == '.' then 0 else byte),
   places: [U64.zero, U64.zero, U64.wrap(2), U64.wrap(5), none, U64.wrap(8), none],
   arguments: 2,
   directory: "d",
   paths: ["/p".to_utf8()],
 })
-expect described({arguments: [[97, 0]], *command("/p", [], Environment.empty)}) == Error(Malformed)
-expect described(command("/p", [], Environment.empty.insert("A", [0]))) == Error(Malformed)
-expect described(command("/p", [], Environment.empty.insert("A=", []))) == Error(Malformed)
+expect described({arguments: [[97, 0]], *command("/p", [], Environment.empty)})
+  == Error(Malformed)
+expect described(command("/p", [], Environment.empty.insert("A", [0])))
+  == Error(Malformed)
+expect described(command("/p", [], Environment.empty.insert("A=", [])))
+  == Error(Malformed)
 
-with_string : ({strings: List(U8), places: List(U64)}, List(U8)) -> {strings: List(U8), places: List(U64)}
-with_string({strings, places}, string) -> {places: places.append(U64.wrap(strings.size())), strings: strings.concat(string).append(0)}
+with_string : ({strings: List(U8), places: List(U64)}, List(U8)) ->
+  {strings: List(U8), places: List(U64)}
+with_string({strings, places}, string) -> {
+  places: places.append(U64.wrap(strings.size())),
+  strings: strings.concat(string).append(0),
+}
 
 # Where a program of this name may be.
 paths : (List(U8), Environment) -> List(List(U8))
@@ -250,7 +340,8 @@ paths(name, environment) -> (
     .keep_if(|directory| directory.first() == Ok('/'))
     .map(|directory| directory.append('/').concat(name))
 )
-expect paths("a".to_utf8(), Environment.empty.insert("PATH", "/b::c:/d".to_utf8())) == ["/b/a".to_utf8(), "/d/a".to_utf8()]
+expect paths("a".to_utf8(), Environment.empty.insert("PATH", "/b::c:/d".to_utf8()))
+  == ["/b/a".to_utf8(), "/d/a".to_utf8()]
 expect paths("./a".to_utf8(), Environment.empty) == ["./a".to_utf8()]
 expect paths("a".to_utf8(), Environment.empty) == []
 
@@ -279,25 +370,37 @@ numbers(input, output, errors) -> (
 launch! : (Description, Numbers) => Result(Handle, StartError)
 launch!(description, streams) -> description.paths is (
   [path] then start_at!(description, path, streams)
-  paths then search!(description, paths, streams, NotFound)
+  paths then search!(description, paths, streams, Missing)
 )
 
-search! : (Description, List(List(U8)), Numbers, StartError) => Result(Handle, StartError)
+search! :
+  (Description, List(List(U8)), Numbers, StartError) => Result(Handle, StartError)
 search!(_, [], _, error) -> Error(error)
-search!(description, [path, *rest], streams, error) -> outcome(probe!(path.append(0))) is (
-  Error(2) | Error(20) then search!(description, rest, streams, error)
-  Error(13) then search!(description, rest, streams, Denied)
-  _ then start_at!(description, path, streams) is (
-    Error(NotFound) then search!(description, rest, streams, error)
-    Error(Denied) then search!(description, rest, streams, Denied)
-    result then result
+search!(description, [path, *rest], streams, error) ->
+  outcome(probe!(path.append(0))) is (
+    Error(2) | Error(20) then search!(description, rest, streams, error)
+    Error(13) then search!(description, rest, streams, Denied)
+    _ then start_at!(description, path, streams) is (
+      Error(Missing) then search!(description, rest, streams, error)
+      Error(Denied) then search!(description, rest, streams, Denied)
+      result then result
+    )
   )
-)
 
 start_at! : (Description, List(U8), Numbers) => Result(Handle, StartError)
-start_at!({strings, places, arguments, directory, *}, path, {input, output, errors}) -> (
+start_at!(
+  {strings, places, arguments, directory, *}, path, {input, output, errors}
+) -> (
   placed = places.set(0, U64.wrap(strings.size()))
-  (_, answer) = start_program!(strings.concat(path).append(0), placed, arguments, input, output, errors, 8 * places.size())
+  (_, answer) = start_program!(
+    strings.concat(path).append(0),
+    placed,
+    arguments,
+    input,
+    output,
+    errors,
+    8 * places.size(),
+  )
   opened!(answer) is (
     Ok(process) then Ok(process)
     Error(code) then Error(why!(code, directory))
@@ -308,17 +411,18 @@ start_at!({strings, places, arguments, directory, *}, path, {input, output, erro
 # missing as where the directory is.
 why! : (Nat, Str) => StartError
 why!(code, directory) if directory != "." & [2, 13, 20].contains(code) then (
-  if outcome(probe!(directory.to_utf8().concat(['/', 0]))).is_error() then NoDirectory else start_error(code)
+  if outcome(probe!(directory.to_utf8().concat(['/', 0]))).is_error() then NoDirectory
+  else start_error(code)
 )
 why!(code, _) -> start_error(code)
 
 start_error : Nat -> StartError
 start_error(1) -> Denied
-start_error(2) -> NotFound
+start_error(2) -> Missing
 start_error(7) -> TooBig
 start_error(8) -> NotExecutable
 start_error(13) -> Denied
-start_error(20) -> NotFound
+start_error(20) -> Missing
 start_error(23) -> TooManyOpen
 start_error(24) -> TooManyOpen
 start_error(code) -> Other(code)
@@ -338,7 +442,8 @@ input_source!(Inherited) -> {number: Ok(0), opened: []}
 input_source!(FromFile(InputFile(handle))) -> source(Ok(handle))
 input_source!(FromPipe(InputPipe(handle))) -> source(Ok(handle))
 
-output_source! : ([Null, Inherited, ToFile(OutputFile), ToPipe(OutputPipe)], Nat) => Source
+output_source! :
+  ([Null, Inherited, ToFile(OutputFile), ToPipe(OutputPipe)], Nat) => Source
 output_source!(Null, _) -> source(opened!(open_null!({})))
 output_source!(Inherited, stream) -> {number: Ok(stream), opened: []}
 output_source!(ToFile(OutputFile(handle)), _) -> source(Ok(handle))
@@ -378,7 +483,8 @@ ended!(process, options) -> (
   (info, answer) = process.wait_program!(options, 128)
   outcome(answer) is (
     Ok(_) then Ok(info)
-    Error(code) if is_passing(code) then ended!(process, options) else Error(Other(code))
+    Error(code) if is_passing(code) then ended!(process, options)
+      else Error(Other(code))
   )
 )
 
@@ -393,10 +499,41 @@ expect status(info_of(1, 3)) == Exited(3)
 expect status(info_of(2, 9)) == Killed(9)
 
 info_of : (Nat, Nat) -> List(U8)
-info_of(code, value) -> [17, 0, 0, 0, 0, 0, 0, 0, U8.wrap(code), 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, U8.wrap(value), 0, 0, 0]
+info_of(code, value) -> [
+  17,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  U8.wrap(code),
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  1,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  U8.wrap(value),
+  0,
+  0,
+  0,
+]
 
 word_at : (List(U8), Nat) -> Nat
-word_at(bytes, at) -> [3, 2, 1, 0].fold(U32.zero, |word, k| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0))).to_nat()
+word_at(bytes, at) -> [3, 2, 1, 0]
+  .fold(U32.zero, |word, k| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0)))
+  .to_nat()
 
 signalled! : (Handle, Nat) => Result({}, [Denied, Other(Nat)])
 signalled!(process, signal) -> outcome(process.signal!(signal)) is (
@@ -419,7 +556,14 @@ end!(process) -> (
 # The descriptors of a program whose output is collected, and this program's
 # other ends of them. `feed` is there only where the program has something to
 # read.
-Plumbing = {input: Handle, output: Handle, errors: Handle, feed: Feed, from_output: Handle, from_errors: Handle}
+Plumbing = {
+  input: Handle,
+  output: Handle,
+  errors: Handle,
+  feed: Feed,
+  from_output: Handle,
+  from_errors: Handle,
+}
 
 Feed = [Feeding(Handle), Fed]
 
@@ -438,7 +582,8 @@ open_plumbing!(is_fed) -> open_input!(is_fed) is (
         close_feed!(feed)
         Error(code)
       )
-      Ok((from_errors, errors)) then Ok({input, output, errors, feed, from_output, from_errors})
+      Ok((from_errors, errors)) then
+        Ok({input, output, errors, feed, from_output, from_errors})
     )
   )
 )
@@ -476,28 +621,43 @@ Limits = {deadline: [Never, Before(Nat)], longest: Nat}
 #
 # Its end, and not that of its streams, is the end of the run: a program it left
 # running may have them open for ever.
-collect! : (Handle, Handle, Handle, Feed, Progress, Limits) => Result(Progress, RunError)
+collect! :
+  (Handle, Handle, Handle, Feed, Progress, Limits) => Result(Progress, RunError)
 collect!(process, output, errors, feed, progress, limits) -> (
   left = remaining!(limits.deadline)
   if left == 0 return (
     close_feed!(feed)
     Error(TimedOut)
   )
-  outcome(wait_for_any!(fed_number(feed), open_number(progress.stdout, output), open_number(progress.stderr, errors), number(process), left)) is (
-    Error(code) if is_passing(code) then collect!(process, output, errors, feed, progress, limits)
+  outcome(wait_for_any!(
+    fed_number(feed),
+    open_number(progress.stdout, output),
+    open_number(progress.stderr, errors),
+    number(process),
+    left,
+  )) is (
+    Error(code) if is_passing(code) then
+      collect!(process, output, errors, feed, progress, limits)
     Error(code) then (
       close_feed!(feed)
       Error(Other(code))
     )
     Ok(ready) then (
-      (feeding, unsent) = if is_ready(ready, 0) then feed!(feed, progress.unsent) else (feed, progress.unsent)
+      (feeding, unsent) =
+        if is_ready(ready, 0) then feed!(feed, progress.unsent)
+        else (feed, progress.unsent)
       gathered = gathered!(ready, progress, output, errors, limits.longest)
       gathered is (
-        Ok((stdout, stderr)) if !is_ready(ready, 3) then collect!(process, output, errors, feeding, {unsent, stdout, stderr}, limits)
+        Ok((stdout, stderr)) if !is_ready(ready, 3) then
+          collect!(process, output, errors, feeding, {unsent, stdout, stderr}, limits)
         result then (
           close_feed!(feeding)
           (stdout, stderr) = result?
-          Ok({unsent, stdout: drained!(output, stdout, largest_pipe, limits.longest)?, stderr: drained!(errors, stderr, largest_pipe, limits.longest)?})
+          Ok({
+            unsent,
+            stdout: drained!(output, stdout, largest_pipe, limits.longest)?,
+            stderr: drained!(errors, stderr, largest_pipe, limits.longest)?,
+          })
         )
       )
     )
@@ -508,10 +668,15 @@ collect!(process, output, errors, feed, progress, limits) -> (
 is_ready : (Nat, Nat) -> Bool
 is_ready(ready, place) -> ((ready >> (16 * place)) & 65535) != 0
 
-gathered! : (Nat, Progress, Handle, Handle, Nat) => Result((Collected, Collected), RunError)
+gathered! :
+  (Nat, Progress, Handle, Handle, Nat) => Result((Collected, Collected), RunError)
 gathered!(ready, progress, output, errors, longest) -> (
-  stdout = if is_ready(ready, 1) then more!(output, progress.stdout, longest)? else progress.stdout
-  stderr = if is_ready(ready, 2) then more!(errors, progress.stderr, longest)? else progress.stderr
+  stdout =
+    if is_ready(ready, 1) then more!(output, progress.stdout, longest)?
+    else progress.stdout
+  stderr =
+    if is_ready(ready, 2) then more!(errors, progress.stderr, longest)?
+    else progress.stderr
   Ok((stdout, stderr))
 )
 
@@ -574,7 +739,8 @@ open_number(Ended(_), _) -> no_number
 deadline! : [Unlimited, Within(Duration)] => [Never, Before(Nat)]
 deadline!(Unlimited) -> Never
 deadline!(Within(duration)) if duration <= Duration.zero then Before(0)
-deadline!(Within(duration)) -> Before(nanoseconds_now!({}) + duration.to_nanoseconds().abs())
+deadline!(Within(duration)) ->
+  Before(nanoseconds_now!({}) + duration.to_nanoseconds().abs())
 
 nanoseconds_now! : {} => Nat
 nanoseconds_now!(_) -> clock!(1).to_nat()
@@ -583,7 +749,8 @@ nanoseconds_now!(_) -> clock!(1).to_nat()
 # `poll` reads as no limit.
 remaining! : [Never, Before(Nat)] => Nat
 remaining!(Never) -> 4294967295
-remaining!(Before(deadline)) -> ((deadline - nanoseconds_now!({})).min(86400000000000) + 999999) / 1000000
+remaining!(Before(deadline)) ->
+  ((deadline - nanoseconds_now!({})).min(86400000000000) + 999999) / 1000000
 
 unstarted : StartError -> Result(a, RunError)
 unstarted(error) -> Error(error)?

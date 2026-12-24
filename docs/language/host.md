@@ -89,13 +89,15 @@ The NES has a picture and a controller, and the board has pins and a timer.
   of one byte cannot return a character of several.
 - `Reader` is for input that is not all lines, such as a header and a body.
 - Join a read to a list with `concat`. The compiler reads into the list's
-  own storage where nothing else holds it, and `faun emit storage` says where
-  each read lands. A read of standard input is copied there once.
+  own storage where nothing else holds it, and `faun emit storage --facts` says
+  where each read lands. A read of standard input is copied there once.
 
 **Files**
 
-- A name is relative to where the program starts and cannot leave it, by
-  `..`, a leading `/` or a link. macOS must be version 15.4 or later. Nothing
+- A name is relative to where the program starts. A zero byte returns
+  `Error(Malformed)` before the system sees the name. A path that leaves the
+  working directory returns `Error(Escapes)`. On sim65 the check covers
+  absolute paths and `..` components only. macOS must be version 15.4 or later. Nothing
   stops an older one from running a program, and it follows a link that leaves.
 - Nothing a program opens takes the number of a standard stream that was closed
   when it started, so what it prints cannot end up in a file or a connection.
@@ -292,23 +294,81 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 ## Decided for what comes next
 
-- **Environment:** a snapshot with a pure lookup, and nothing to set.
 - **Files:** directories on every target with files. No working directory,
   absolute paths, `mmap` or locks.
-- **Networking:** resolving names is a capability of its own. TLS and HTTP are
-  libraries.
+- **Networking:** resolving names is a capability of its own, `Names`.
+  `names.addresses!(name, within)` returns a list of addresses, in the order to try
+  them, or `NoSuchName`, `TimedOut`, `Unavailable` or `Other`. It finds what other
+  programs on the machine find, so macOS asks the system's resolver. Linux has none
+  outside a C library, so there it reads `/etc/hosts` and `/etc/resolv.conf` and
+  asks those servers with the [dns](../../examples/libraries/dns/README.md) library's
+  code. It waits, so a program with a poller calls it before, or uses the library.
+  TLS and HTTP are libraries.
 - **Other programs on macOS and Windows:** [as specified
   below](#starting-programs-on-macos-and-windows).
-- **Audio:** the program pushes frames when the poller asks. A render
-  callback would need Faun to run on a real-time thread.
+- **Sound elsewhere:** the same contract. macOS's audio queue calls back on the run loop
+  a window's program already waits in, and Windows signals an event and says how
+  much room there is. The NES makes sound from its own channels and takes no
+  frames, so it has another contract. Recording is a capability of its own.
 - **Graphics:** more layers that a target may offer separately: a GPU
   contract shaped like WebGPU, and what is native. Drawing and widgets are
   libraries.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 
-The order: environment and directories, then resolving names, then processes, and then
-what needs C symbols.
+The order: directories, then resolving names, then other programs, and then what needs C
+symbols.
+
+## Starting programs on macOS and Windows
+
+Neither is built. Each keeps the names `Programs`, `run!`, `start!`, `Process` and
+`close!`, and has its own types where the system differs.
+
+**macOS** has Linux's types.
+
+- `start_program!` is one call of `posix_spawn`, which returns the error of a program
+  that does not start. Its flags are `POSIX_SPAWN_SETSIGDEF` with `SIGPIPE`,
+  `POSIX_SPAWN_SETSIGMASK` with an empty mask, and `POSIX_SPAWN_CLOEXEC_DEFAULT`, which
+  closes everything not named.
+- Its file actions are `adddup2` for each stream, `addinherit_np` for an inherited one,
+  and `addchdir_np` for the directory. The last came with macOS 10.15.
+- The search of `PATH` stays in Faun. `posix_spawnp` searches this program's `PATH`, not
+  the one the command names.
+- `pipe` has no flag that closes its ends in other programs. That is safe without one, as
+  every program is started with `POSIX_SPAWN_CLOEXEC_DEFAULT`.
+- A `Process` contains a process number, since macOS has no descriptor for one. The number
+  stays the program's own until it is waited for, so only `close!` waits with `wait4`, and
+  every other method asks with `waitid` and `WNOWAIT`.
+- A watcher registers `EVFILT_PROC` with `NOTE_EXIT`. Registering a program that has
+  ended returns `ESRCH`, and no event follows. So `watch_with!` must have its key reported
+  at once, by an `EVFILT_USER` event.
+- `run!` waits on a kqueue for its pipes and the program together.
+
+**Windows** has types of its own.
+
+- `Command` has `arguments: List(Str)`, since names are UTF-16. A second field,
+  `CommandLine(Str)` in place of the list, is for a program that splits its command line
+  itself, such as `cmd.exe`.
+- `Status` is `U32`, with no case for a signal. A program that was killed ended with the
+  number that whoever killed it chose. `request_stop!` does not exist.
+- The path always goes in `lpApplicationName`. If it is null, a path with spaces may start
+  another program. The search of `PATH` is in Faun, over the command's environment, and
+  adds `.exe` to a name without a dot. A `.bat` or `.cmd` file returns
+  `Error(NotExecutable)`, since `cmd.exe` reads its arguments by rules of its own.
+- An argument is quoted if it is empty or contains a space, a tab or `"`. Before a `"`,
+  and before the closing quote, each backslash is doubled. A `"` becomes `\"`. The name of
+  the program is always quoted, and has no escapes. The line has at most 32767 units,
+  and `CreateProcessW` may write to it, so it is a copy.
+- The environment is UTF-16, sorted by name without regard to case, each entry ended by a
+  zero and one more at the end, with `CREATE_UNICODE_ENVIRONMENT`.
+- Handles are inherited only by `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, with
+  `bInheritHandles` true. Each stream is duplicated as inheritable for the call and closed
+  after it. A list may not repeat a handle.
+- `run!` starts the program in a job, by `PROC_THREAD_ATTRIBUTE_JOB_LIST`. `close!` on a
+  `Process` ends only that program, as on Linux.
+- Anonymous pipes cannot be waited for. `run!` needs named pipes opened with
+  `FILE_FLAG_OVERLAPPED`, and an I/O completion port, which the watcher will need too.
+  Build the watcher first.
 
 ## Open questions
 

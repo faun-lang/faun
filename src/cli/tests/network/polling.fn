@@ -125,7 +125,11 @@ refused!(host, poller) -> (
 # A source that fails as it starts, and is started again each time, does not
 # keep a timer waiting.
 failing! : (Host, Scene) => (Scene, Str)
-failing!(host, poller) -> failed!(host, connecting!(host, poller.add!(After(Duration.of_milliseconds(1), "timer"))), 1000000)
+failing!(host, poller) -> failed!(
+  host,
+  connecting!(host, poller.add!(After(Duration.of_milliseconds(1), "timer"))),
+  1000000,
+)
 
 connecting! : (Host, Scene) => Scene
 connecting!(host, poller) -> poller.add!(Connect(
@@ -143,7 +147,8 @@ failed!(_, poller, 0) -> (
   (next, "the timer waited")
 )
 failed!(host, poller, left) -> poller.wait!() is (
-  Fired(next, Connected(Error(_), _)) then failed!(host, connecting!(host, next), left - 1)
+  Fired(next, Connected(Error(_), _)) then
+    failed!(host, connecting!(host, next), left - 1)
   Fired(next, event) then (
     (last, _) = next!((next, ""))
     (last, described(event))

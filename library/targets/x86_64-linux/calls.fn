@@ -1,8 +1,45 @@
 # What Linux's results mean, and functions over the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, BindError, AcceptError, ConnectError, ReceiveError, SendError, sockaddr, address_at}
-import system {Handle.*, Stream.*, open!, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!}
+import shared.types {
+  OutputMode.*,
+  EditMode.*,
+  Ip.*,
+  Address,
+  Change,
+  OpenError,
+  ReadError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  SendDatagramError,
+  sockaddr,
+  address_at,
+}
+import system {
+  Handle.*,
+  Stream.*,
+  open!,
+  socket!,
+  option!,
+  accept_from!,
+  control!,
+  poller!,
+  watch!,
+  events!,
+  events_by_milliseconds!,
+  signal_mask!,
+  signal_fd!,
+  sleep!,
+  open_pipe!,
+}
 
 export {
   Handle,
@@ -70,10 +107,6 @@ export {
 input : Stream
 input = Stream(0)
 
-# Reads onto `bytes` without passing a line's end, which takes a byte at a time.
-read_in_line! : List(U8) => (List(U8), Nat)
-read_in_line!(bytes) -> input.read!(bytes, 1)
-
 output : Stream
 output = Stream(1)
 
@@ -121,7 +154,8 @@ longest_append = 2147479552
 
 # A name as the system reads it, ended by a zero byte, so none may be in it.
 path : Str -> Result(List(U8), [Malformed])
-path(name) -> if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8().append(0))
+path(name) ->
+  if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8().append(0))
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.
@@ -150,7 +184,8 @@ rights(_) -> 438
 
 # Opens a file beneath where the program runs.
 open_file! : (Str, Access) => Result(Handle, OpenError)
-open_file!(name, access) -> open_beneath!(path(name)?, flags(access), rights(access)).map_error(open_error)
+open_file!(name, access) ->
+  open_beneath!(path(name)?, flags(access), rights(access)).map_error(open_error)
 
 # Opens a path beneath where the program runs. A signal, or a name that moved
 # while it was followed, has it opened again, some times at most.
@@ -159,20 +194,10 @@ open_beneath!(path, flags, rights) -> opening!(path, flags, rights, 8)
 
 opening! : (List(U8), Nat, Nat, Nat) => Result(Handle, Nat)
 opening!(path, flags, rights, tries) -> opened!(open!(path, flags, rights)) is (
-  Error(code) if is_passing(code) & tries > 0 then opening!(path, flags, rights, tries - 1)
+  Error(code) if is_passing(code) & tries > 0 then
+    opening!(path, flags, rights, tries - 1)
   opened then opened
 )
-
-# Linux opens a file under the lowest number that is free. Where the program was
-# started with a standard stream closed, that is the stream's number, and what
-# the program prints would go into the file.
-above_streams! : Result(Handle, Nat) => Result(Handle, Nat)
-above_streams!(Ok(handle)) if number(handle) < 3 then (
-  moved = opened(control!(handle, 1030, 3))
-  handle.close!()
-  moved
-)
-above_streams!(opened) -> opened
 
 # What a directory is opened with to change its entries: `O_PATH | O_DIRECTORY |
 # O_CLOEXEC`.
@@ -227,13 +252,14 @@ remove_file!(name) -> (
 )
 
 # A directory to change the entries of.
-open_directory! : List(U8) => Result(Handle, [NotFound, Denied, NotADirectory, Escapes, Other(Nat)])
+open_directory! :
+  List(U8) => Result(Handle, [Missing, Denied, NotADirectory, Escapes, Other(Nat)])
 open_directory!(path) -> open_beneath!(path, directory_flags, 0).map_error(place_error)
 
 # Why a name's directory could not be opened.
-place_error : Nat -> [NotFound, Denied, NotADirectory, Escapes, Other(Nat)]
+place_error : Nat -> [Missing, Denied, NotADirectory, Escapes, Other(Nat)]
 place_error(code) -> open_error(code) is (
-  NotFound then NotFound
+  Missing then Missing
   Denied then Denied
   NotADirectory then NotADirectory
   Escapes then Escapes
@@ -242,7 +268,7 @@ place_error(code) -> open_error(code) is (
 
 rename_error : Nat -> RenameError
 rename_error(1) -> Denied
-rename_error(2) -> NotFound
+rename_error(2) -> Missing
 rename_error(13) -> Denied
 rename_error(17) -> NotEmpty
 rename_error(18) -> CrossesFileSystems
@@ -255,7 +281,7 @@ rename_error(code) -> Other(code)
 
 remove_error : Nat -> RemoveError
 remove_error(1) -> Denied
-remove_error(2) -> NotFound
+remove_error(2) -> Missing
 remove_error(13) -> Denied
 remove_error(20) -> NotADirectory
 remove_error(21) -> IsADirectory
@@ -493,14 +519,28 @@ changes_from(events, at, found)
   )
 expect changes_from(epoll_event(1, 5).concat(epoll_event(4, 6 << 40)), 0, []) == [
   {key: 5, is_readable: True, is_writable: False, is_ended: False, is_urgent: False},
-  {key: 6 << 40, is_readable: False, is_writable: True, is_ended: False, is_urgent: False},
+  {
+    key: 6 << 40,
+    is_readable: False,
+    is_writable: True,
+    is_ended: False,
+    is_urgent: False,
+  },
 ]
 
 # Something to read, or the peer finished, or an error; and room, or an error.
 change : (Nat, U64) -> Change
-change(bits, key) -> {key, is_readable: (bits & 8217) != 0, is_writable: (bits & 28) != 0, is_ended: (bits & 8216) != 0, is_urgent: (bits & 2) != 0}
-expect change(8193, 5) == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
-expect change(8, 5) == {key: 5, is_readable: True, is_writable: True, is_ended: True, is_urgent: False}
+change(bits, key) -> {
+  key,
+  is_readable: (bits & 8217) != 0,
+  is_writable: (bits & 28) != 0,
+  is_ended: (bits & 8216) != 0,
+  is_urgent: (bits & 2) != 0,
+}
+expect change(8193, 5)
+  == {key: 5, is_readable: True, is_writable: False, is_ended: True, is_urgent: False}
+expect change(8, 5)
+  == {key: 5, is_readable: True, is_writable: True, is_ended: True, is_urgent: False}
 
 # The little-endian word of four bytes at `at`.
 word_at : (List(U8), Nat) -> Nat

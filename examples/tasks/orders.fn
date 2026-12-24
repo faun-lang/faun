@@ -112,7 +112,7 @@ counted!(host, add!) -> (
 
 add_late! : (Host, Shared(Nat)) => Result({}, [Stopped])
 add_late!(host, count) -> (
-  known = count.read!(|count| count)
+  known = count.read!(|value| value)
   host.monotonic_clock.sleep!(second)?
   count.change!(|_| (known + 1, {}))
   Ok({})
@@ -121,6 +121,6 @@ add_late!(host, count) -> (
 add_at_once! : (Host, Shared(Nat)) => Result({}, [Stopped])
 add_at_once!(host, count) -> (
   host.monotonic_clock.sleep!(second)?
-  count.change!(|count| (count + 1, {}))
+  count.change!(|value| (value + 1, {}))
   Ok({})
 )

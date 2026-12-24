@@ -99,7 +99,8 @@ going!(world, program!, is_right, Paused(Idle(notes), task), seen, others, tally
   known = key!(task, seen)
   is_new = !tally.known.contains(known)
   next =
-    if is_new then futures(world, seen).map(|(path, seen)| {task, path, seen}) else []
+    if is_new then futures(world, seen).map(|(path, after)| {task, path, seen: after})
+    else []
   tally =
     if is_new then {known: tally.known.insert(known), states: tally.states + 1, *tally}
     else tally
@@ -107,9 +108,9 @@ going!(world, program!, is_right, Paused(Idle(notes), task), seen, others, tally
     {states: tally.states, ends: tally.ends, outcome: Error(Stuck(seen.so_far))}
   others.concat(next) is (
     [] then {states: tally.states, ends: tally.ends, outcome: Ok({})}
-    [*rest, next] then (
-      step = task_resume!(next.task, Go(next.path, Fired))
-      going!(world, program!, is_right, step, next.seen, rest, tally)
+    [*rest, moment] then (
+      step = task_resume!(moment.task, Go(moment.path, Fired))
+      going!(world, program!, is_right, step, moment.seen, rest, tally)
     )
   )
 )
@@ -213,26 +214,27 @@ futures : (World, Seen) -> List((Path, Seen))
 futures(world, seen) -> seen.waits.flat_map(|awaited| (
   waits = seen.waits.drop_if(|other| other.path == awaited.path)
   rest = {waits, *seen}
-  after = |what, next| (awaited.path, {so_far: next.so_far.append(what), *next})
   awaited.wait is (
     Ready(0, _) then
-      world.typing.map(|line| after("typed ${shown(line)}", {typed: Line(line), *rest}))
+      world.typing.map(|line|
+        after(awaited, "typed ${shown(line)}", {typed: Line(line), *rest})
+      )
     Ready(number, 4) then world.connecting.map(|way| way is (
-      Connects then after("connected", with(rest, number, Answered(0)))
-      Refuses then after("refused", with(rest, number, Answered(111)))
+      Connects then after(awaited, "connected", with(rest, number, Answered(0)))
+      Refuses then after(awaited, "refused", with(rest, number, Answered(111)))
     ))
     Ready(number, _) then world.reading.map(|way| way is (
-      Receives([]) then after("ended", with(rest, number, Has([], 0)))
+      Receives([]) then after(awaited, "ended", with(rest, number, Has([], 0)))
       Receives(bytes) then
-        after("read ${shown(bytes)}", with(rest, number, Has(bytes, 0)))
-      Resets then after("reset", with(rest, number, Has([], 104)))
+        after(awaited, "read ${shown(bytes)}", with(rest, number, Has(bytes, 0)))
+      Resets then after(awaited, "reset", with(rest, number, Has([], 104)))
     ))
     Time(_) then (
       soonest = seen.waits.all(|other|
         !(other.wait is Time(_)) | other.left >= awaited.left
       )
       if !soonest then []
-      else [after("${awaited.left.to_nat() / 1000000} ms passed", {
+      else [after(awaited, "${awaited.left.to_nat() / 1000000} ms passed", {
         waits: waits.map(|other|
           if other.wait is Time(_) then {left: other.left - awaited.left, *other}
           else other
@@ -244,17 +246,21 @@ futures(world, seen) -> seen.waits.flat_map(|awaited| (
     Turn then (
       first = seen.waits.find(|other| other.wait is Turn)
       is_first = first is Ok({path, *}) & path == awaited.path
-      if is_first then [after("turn", rest)] else []
+      if is_first then [after(awaited, "turn", rest)] else []
     )
     Stops then
       (
         if world.can_stop & !seen.was_stopped then
-          [after("asked to stop", {was_stopped: True, *rest})]
+          [after(awaited, "asked to stop", {was_stopped: True, *rest})]
         else []
       )
     Changed(_, _) | Unread(_) then []
   )
 ))
+
+after : (Awaited, Str, Seen) -> (Path, Seen)
+after(awaited, what, next) ->
+  (awaited.path, {so_far: next.so_far.append(what), *next})
 
 shown : List(U8) -> Str
 shown(bytes) -> Str.from_utf8(bytes).map(.trim()).ok_or("bytes")

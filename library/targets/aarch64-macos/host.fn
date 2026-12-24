@@ -6,7 +6,39 @@ package {
   },
 }
 
-import shared.types {WindowEvent.*, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, PresentError, dbg_hidden}
+import shared.types {
+  WindowEvent.*,
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  EditMode.*,
+  IoError,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  EntropyError,
+  Instant,
+  Change,
+  Ip.*,
+  Address,
+  Datagram,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
+  WatchError,
+  PresentError,
+  dbg_hidden,
+}
+import shared.lines {write_every_line!}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown}

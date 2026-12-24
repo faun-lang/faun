@@ -83,9 +83,16 @@ Window : [Window(Parts)].(
     message!(address(parts.closes), "removeAllObjects")
     drain!(pool)
     # Another window hears a key released after this one has lost the keyboard.
-    (still_held, released) = if has_keyboard then (held_keys, []) else ([], held_keys.map(KeyUp))
-    sized = resized!({held_keys: still_held, *parts}, whole(float_at(measured, 2)), whole(float_at(measured, 3)))
-    events = if closes == U64.zero then heard.concat(released) else heard.concat(released).append(CloseRequested)
+    (still_held, released) =
+      if has_keyboard then (held_keys, []) else ([], held_keys.map(KeyUp))
+    sized = resized!(
+      {held_keys: still_held, *parts},
+      whole(float_at(measured, 2)),
+      whole(float_at(measured, 3)),
+    )
+    events =
+      if closes == U64.zero then heard.concat(released)
+      else heard.concat(released).append(CloseRequested)
     offered!(sized, events, clock!(monotonic).to_nat())
   )
 
@@ -160,7 +167,21 @@ Timer : [Unwatched, Watched(Handle, U64)].(
 # has asked for a picture, and when it next may, in nanoseconds. `held_keys` are those
 # reported as pressed and not yet as released.
 # The application and the view are AppKit's own, each by its address.
-Parts = {application: U64, view: U64, window: Object, layer: Object, mode: Object, closes: Object, bitmap: Object, width: Nat, height: Nat, held_keys: List(Nat), timer: Timer, is_offered: Bool, due: Nat}
+Parts = {
+  application: U64,
+  view: U64,
+  window: Object,
+  layer: Object,
+  mode: Object,
+  closes: Object,
+  bitmap: Object,
+  width: Nat,
+  height: Nat,
+  held_keys: List(Nat),
+  timer: Timer,
+  is_offered: Bool,
+  due: Nat,
+}
 
 opening! : (U64, Str, Nat, Nat) => Result(Window, WindowError)
 opening!(application_class, _, _, _) if application_class == U64.zero then
@@ -206,7 +227,21 @@ opening!(application_class, title, width, height) -> (
   message_with!(address(window), "makeKeyAndOrderFront:", 0)
   message_with!(application, "activateIgnoringOtherApps:", 1)
   mode = text!("kCFRunLoopDefaultMode")
-  Ok(Window({application, window, view, layer, mode, closes, bitmap: bitmap!(U64.wrap(width), U64.wrap(height)), width, height, held_keys: [], timer: Unwatched, is_offered: False, due: 0}))
+  Ok(Window({
+    application,
+    window,
+    view,
+    layer,
+    mode,
+    closes,
+    bitmap: bitmap!(U64.wrap(width), U64.wrap(height)),
+    width,
+    height,
+    held_keys: [],
+    timer: Unwatched,
+    is_offered: False,
+    due: 0,
+  }))
 )
 
 # The close button adds itself to `closes`, which `events!` counts: a
@@ -237,13 +272,17 @@ expect next_frame(16666667) == 33333334
 
 # The keys held and the events reported, with one more. The release of a key that is
 # not held was reported when the window lost the keyboard.
-with_held : ((List(Nat), List(WindowEvent)), WindowEvent) -> (List(Nat), List(WindowEvent))
-with_held((held, events), KeyDown(key)) -> (held.append(key), events.append(KeyDown(key)))
+with_held :
+  ((List(Nat), List(WindowEvent)), WindowEvent) -> (List(Nat), List(WindowEvent))
+with_held((held, events), KeyDown(key)) ->
+  (held.append(key), events.append(KeyDown(key)))
 with_held((held, events), KeyUp(key))
-  if held.contains(key) then (held.drop_if(|other| other == key), events.append(KeyUp(key)))
+  if held.contains(key) then
+    (held.drop_if(|other| other == key), events.append(KeyUp(key)))
   else (held, events)
 with_held((held, events), event) -> (held, events.append(event))
-expect [KeyDown(4), KeyUp(5), KeyUp(4)].fold(([], []), with_held) == ([], [KeyDown(4), KeyUp(4)])
+expect [KeyDown(4), KeyUp(5), KeyUp(4)].fold(([], []), with_held)
+  == ([], [KeyDown(4), KeyUp(4)])
 
 # Each event of the window's that has come, up to one of another window's, reported,
 # and passed on to AppKit so that the window can be moved, resized and closed.

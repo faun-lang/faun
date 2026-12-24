@@ -195,8 +195,8 @@ const EXAMPLES: [&str; 10] = [
 const SIZES: &[(&str, [isize; 3])] = &[
     // Targets with ample code space build the argument list with a buffer
     // begun for its first element, managed queue compaction and inline append.
-    ("reading the count", [6240, 3372, 4698]),
-    ("an empty write", [290, 64, 203]),
+    ("reading the count", [6408, 3378, 4556]),
+    ("an empty write", [278, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
     // a rung's arm that leaves early now lies past the loop that builds the

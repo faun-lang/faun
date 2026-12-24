@@ -26,7 +26,10 @@ streams!(listeners, connections) -> (
     else return closed!(listener, "no connection")
   said = listener.accept!() is (
     Ok(server) then (
-      peers = [client.peer_address!() == Ok(address), server.peer_address!().map(.ip) == Ok(address.ip)]
+      peers = [
+        client.peer_address!() == Ok(address),
+        server.peer_address!().map(.ip) == Ok(address.ip),
+      ]
       wrote = client.write_pieces!(["one ".to_utf8(), [], "two\n".to_utf8()])
       ended = client.finish_writing!()
       lines = server.fold_lines!("", |text, line| "${text}${line};")

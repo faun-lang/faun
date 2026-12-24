@@ -4,24 +4,35 @@
 
 import shared.types {Chunk, CloseError, WatchError, WriteError}
 import shared.streams {filled}
-import calls {Handle, outcome, opened!, never_wait!, longest_read, write_error, close_error, register!}
+import calls {
+  Handle,
+  outcome,
+  opened!,
+  never_wait!,
+  longest_read,
+  write_error,
+  close_error,
+  register!,
+}
 import network {Watcher.*, received, sent}
 import system {Handle.*, socket!, environment_byte!, memory_file!}
 
 export {LocalSocket.*, SharedMemory.*, LocalError, connected!, shared!, variable!}
 
 # A failure to connect to a server on this machine or to create memory to share
-# with it.
-LocalError = [NotFound, Denied, Refused, Other(Nat)]
+# with it. `Malformed` means the path is longer than Linux takes, and `NoSpace` that the
+# memory is too large.
+LocalError = [Missing, Malformed, Denied, Refused, NoSpace, Other(Nat)]
 
-# Connects to the server at a path that is no longer than Linux reads.
+# Connects to the server at a path.
 connected! : List(U8) => Result(LocalSocket, LocalError)
-connected!(path) if path.size() > 107 then Error(Other(36))
-connected!(path) -> attached!(opened!(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
+connected!(path) if path.size() > 107 then Error(Malformed)
+connected!(path) ->
+  attached!(opened!(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
 
 # Creates a zero-filled block of the given size in bytes.
 shared! : Nat => Result(SharedMemory, LocalError)
-shared!(size) if size > largest_memory then Error(Other(27))
+shared!(size) if size > largest_memory then Error(NoSpace)
 shared!(size) -> sized!(opened!(memory_file!("faun".to_utf8().append(0))), size)
 
 # The value of the environment's entry that starts with `prefix`, from the
@@ -39,7 +50,7 @@ variable!(prefix, index) -> (
 entry! : (Nat, Nat, List(U8)) => List(U8)
 entry!(_, place, found) if place >= 131072 then found
 entry!(index, place, found) -> (
-  byte = environment_byte!(U32.wrap(index), U32.wrap(place))
+  byte = environment_byte!(index, place)
   if byte == 0 then found else entry!(index, place + 1, found.append(byte))
 )
 
@@ -67,7 +78,7 @@ sized!(Ok(file), size) -> outcome(file.resize!(within(size))) is (
 )
 
 local_error : Nat -> LocalError
-local_error(2) -> NotFound
+local_error(2) -> Missing
 local_error(13) -> Denied
 local_error(111) -> Refused
 local_error(code) -> Other(code)
@@ -78,13 +89,14 @@ LocalSocket : [LocalSocket(Handle)].(
   # Has the watcher report under the key when the server sends something or
   # has room for more. Closes the connection on failure.
   watch_with! : (LocalSocket, Watcher, U64) => Result(LocalSocket, WatchError)
-  watch_with!(LocalSocket(socket), Watcher(queue), key) -> register!(queue, socket, key) is (
-    Ok(_) then Ok(LocalSocket(socket))
-    Error(code) then (
-      socket.close!()
-      Error(Other(code))
+  watch_with!(LocalSocket(socket), Watcher(queue), key) ->
+    register!(queue, socket, key) is (
+      Ok(_) then Ok(LocalSocket(socket))
+      Error(code) then (
+        socket.close!()
+        Error(Other(code))
+      )
     )
-  )
 
   # Waits until there is something to read. It may return sooner.
   wait! : LocalSocket => {}
@@ -120,7 +132,8 @@ LocalSocket : [LocalSocket(Handle)].(
 
   # Closes the connection. The server destroys what was created through it.
   close! : LocalSocket => Result({}, CloseError)
-  close!(LocalSocket(socket)) -> outcome(socket.close!()).map(|_| {}).map_error(close_error)
+  close!(LocalSocket(socket)) ->
+    outcome(socket.close!()).map(|_| {}).map_error(close_error)
 )
 
 # A block of memory the program can share with a server.
@@ -135,11 +148,13 @@ SharedMemory : [SharedMemory(Handle)].(
   # space with zeros.
   resize! : (SharedMemory, Nat) => Result({}, WriteError)
   resize!(_, size) if size > largest_memory then Error(NoSpace)
-  resize!(SharedMemory(file), size) -> outcome(file.resize!(within(size))).map(|_| {}).map_error(write_error)
+  resize!(SharedMemory(file), size) ->
+    outcome(file.resize!(within(size))).map(|_| {}).map_error(write_error)
 
   # Closes the program’s handle to the shared memory.
   close! : SharedMemory => Result({}, CloseError)
-  close!(SharedMemory(file)) -> outcome(file.close!()).map(|_| {}).map_error(close_error)
+  close!(SharedMemory(file)) ->
+    outcome(file.close!()).map(|_| {}).map_error(close_error)
 )
 
 # The most memory a program shares, a terabyte, which keeps a size within what

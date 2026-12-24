@@ -20,11 +20,6 @@ home = {x: -0.6, y: 0.0, scale: 0.0042, width: 768, height: 512}
 view_of : Str -> Result(View, [Malformed])
 view_of(text) -> (
   text.split(" ") is [x, y, scale, width, height] else return Error(Malformed)
-  number = |digits| F64.from_str(digits).set_error(Malformed)
-  size = |digits| (
-    pixels = Nat.from_str(digits).set_error(Malformed)?
-    if pixels > 2048 then Error(Malformed) else Ok(pixels)
-  )
   Ok({
     x: number(x)?,
     y: number(y)?,
@@ -36,6 +31,15 @@ view_of(text) -> (
 expect view_of("-0.6 0.0 0.0042 768 512") == Ok(home)
 expect view_of("1 2 3") == Error(Malformed)
 expect view_of("0.0 0.0 1.0 99999 1") == Error(Malformed)
+
+number : Str -> Result(F64, [Malformed])
+number(digits) -> F64.from_str(digits).set_error(Malformed)
+
+size : Str -> Result(Nat, [Malformed])
+size(digits) -> (
+  pixels = Nat.from_str(digits).set_error(Malformed)?
+  if pixels > 2048 then Error(Malformed) else Ok(pixels)
+)
 
 # Returns the tiles that cover the view, the ones nearest to the middle first.
 tiles : View -> List(Tile)

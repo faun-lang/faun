@@ -3,7 +3,9 @@
 
 import shared.types {Chunk, CloseError, LinesError, WatchError}
 import shared.streams {filled, write_everything!, write_every_piece!}
-import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
+import shared.lines {
+  fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
+}
 import network {Watcher.*}
 import tasks {
   tasks_are_used!, may_go_on!, task_reads!, task_writes!, wait_ready!, close_now!
@@ -20,14 +22,23 @@ import calls {
   open_ends!,
 }
 
-export {InputPipe.*, OutputPipe.*, WatchedInputPipe, WatchedOutputPipe, PipeWriteError, new_pipe!}
+export {
+  InputPipe.*,
+  OutputPipe.*,
+  WatchedInputPipe,
+  WatchedOutputPipe,
+  PipeWriteError,
+  new_pipe!,
+}
 
 # A failure to write to a pipe. `BrokenPipe` is one that nothing reads, as where
 # the program reading it has ended.
 PipeWriteError = [BrokenPipe, Stalled, Stopped, Other(Nat)]
 
 new_pipe! : {} => Result({reader: InputPipe, writer: OutputPipe}, Nat)
-new_pipe!(_) -> open_ends!({}).map(|(reader, writer)| {reader: InputPipe(reader), writer: OutputPipe(writer)})
+new_pipe!(_) -> open_ends!({}).map(|(reader, writer)| {
+  reader: InputPipe(reader), writer: OutputPipe(writer)
+})
 
 # The end of a pipe to read. Call `close!` when finished.
 InputPipe : [InputPipe(Handle)].(
@@ -77,7 +88,7 @@ InputPipe : [InputPipe(Handle)].(
   # Transforms each line without its ending and writes the result followed
   # by a newline. Writes pending lines before reading more input.
   #
-  # Returns `Error(InvalidUtf8)` for invalid text, `Error(Reading(error))` for a
+  # Returns `Error(NotUtf8)` for invalid text, `Error(Reading(error))` for a
   # read failure or `Error(Writing(error))` for a write failure.
   map_lines! : (InputPipe, w, Str -> Str) =>
     Result({}, LinesError([Stopped, Other(Nat)], f)) where
@@ -94,7 +105,8 @@ InputPipe : [InputPipe(Handle)].(
   # Has the watcher report the pipe's changes under the key, and returns the
   # pipe that never waits. Closes the pipe on failure.
   watch_with! : (InputPipe, Watcher, U64) => Result(WatchedInputPipe, WatchError)
-  watch_with!(InputPipe(handle), watcher, key) -> watching!(handle, watcher, key).map(WatchedInputPipe)
+  watch_with!(InputPipe(handle), watcher, key) ->
+    watching!(handle, watcher, key).map(WatchedInputPipe)
 
   # Closes the end. Writing to a pipe with no end to read fails.
   close! : InputPipe => Result({}, CloseError)
@@ -133,7 +145,8 @@ OutputPipe : [OutputPipe(Handle)].(
   # Has the watcher report the pipe's changes under the key, and returns the
   # pipe that never waits. Closes the pipe on failure.
   watch_with! : (OutputPipe, Watcher, U64) => Result(WatchedOutputPipe, WatchError)
-  watch_with!(OutputPipe(handle), watcher, key) -> watching!(handle, watcher, key).map(WatchedOutputPipe)
+  watch_with!(OutputPipe(handle), watcher, key) ->
+    watching!(handle, watcher, key).map(WatchedOutputPipe)
 
   # Closes the end.
   close! : OutputPipe => Result({}, CloseError)
@@ -155,11 +168,17 @@ WatchedInputPipe : [WatchedInputPipe(Handle)].(
   # Reads up to the requested number of bytes onto the end of the list, and
   # returns it and how many there were. None is the end of what is written,
   # where more than zero were requested.
-  read_onto! : (WatchedInputPipe, List(U8), Nat) => (List(U8), Result(Nat, [WouldWait, Other(Nat)]))
+  read_onto! : (WatchedInputPipe, List(U8), Nat) =>
+    (List(U8), Result(Nat, [WouldWait, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
   read_onto!(WatchedInputPipe(handle), bytes, count) -> (
     (read, answer) = handle.read!(bytes, count.min(longest_read))
-    (read, outcome(answer).map_error(|code| if is_waiting(code) then WouldWait else Other(code)))
+    (
+      read,
+      outcome(answer).map_error(|code|
+        if is_waiting(code) then WouldWait else Other(code)
+      ),
+    )
   )
 
   # Closes the end. Writing to a pipe with no end to read fails.
@@ -249,7 +268,8 @@ write_error(code) -> Other(code)
 sent :
   Result(Nat, Nat) -> Result(Nat, [WouldWait, BrokenPipe, Stalled, Stopped, Other(Nat)])
 sent(Ok(count)) -> Ok(count)
-sent(Error(code)) -> if is_waiting(code) then Error(WouldWait) else Error(write_error(code))?
+sent(Error(code)) ->
+  if is_waiting(code) then Error(WouldWait) else Error(write_error(code))?
 
 # A read of lines that writes nothing fails only where reading does, or where
 # a line is not UTF-8.
@@ -257,6 +277,6 @@ without_writing :
   Result(s, LinesError([Stopped, Other(Nat)], [])) ->
     Result(s, [Stopped, Other(Nat), NotUtf8])
 without_writing(Ok(state)) -> Ok(state)
-without_writing(Error(InvalidUtf8)) -> Error(InvalidUtf8)
+without_writing(Error(NotUtf8)) -> Error(NotUtf8)
 without_writing(Error(Reading(error))) -> Error(error)?
 without_writing(Error(Writing(never))) -> never

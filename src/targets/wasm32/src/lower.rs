@@ -1666,10 +1666,10 @@ impl Lowering<'_> {
     /// `-errno`, which is zero for no error.
     fn change_paths(&mut self, import: &str, args: &[ValueId], result: ValueId) {
         self.constant_i32(0);
-        for path in args.chunks_exact(2) {
+        for &[path, length] in args.as_chunks::<2>().0 {
             self.constant_i32(PREOPENED);
-            self.push(path[0]);
-            self.push(path[1]);
+            self.push(path);
+            self.push(length);
         }
         let call = self.import(import).expect("a routine imports its call");
         self.call(call);

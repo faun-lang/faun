@@ -2,13 +2,29 @@
 
 package {}
 
-import std {close_after!}
-import std.host {Files, OutputFile, Entropy, OutputMode.*}
+import faun {close_after!}
+import faun.host {Files, OutputFile, Entropy, OutputMode.*}
 
 export {save!, SaveError}
 
 # A failure to save a file, from any of the steps.
-SaveError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, CrossesFileSystems, EntropyUnavailable, Other(Nat)]
+SaveError = [
+  Missing,
+  Denied,
+  AlreadyExists,
+  NotADirectory,
+  IsADirectory,
+  NotEmpty,
+  Escapes,
+  Malformed,
+  BrokenPipe,
+  NoSpace,
+  Stalled,
+  Unsupported,
+  CrossesFileSystems,
+  NoEntropy,
+  Other(Nat),
+]
 
 # Makes the bytes the whole contents of the file, which it creates if missing.
 #
@@ -30,9 +46,9 @@ save!(files, entropy, name, bytes) -> (
 # since closing can still fail.
 store! : (Files, OutputFile, List(U8), Str, Str) => Result({}, SaveError)
 store!(files, file, bytes, temporary, name) -> (
-  close_after!(file, |file| (
-    file.write!(bytes)?
-    file.sync!()?
+  close_after!(file, |open| (
+    open.write!(bytes)?
+    open.sync!()?
     Ok({})
   ))?
   files.rename!(temporary, name)?

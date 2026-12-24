@@ -424,25 +424,10 @@ each_in_task!(limit, next!, run!) -> (
 
 crewing! : (Nat, {} => Result(a, e), a => {}, Crew) => e
 crewing!(limit, next!, run!, crew) -> crew.asking is (
-  Resting if crew.running < limit then (
-    (notes, crew) = notes_out(crew)
-    step = task_start!({}, |_| packed!(next!, |_| False))
-    (child, notes) = settled!(step, crew.standing, 0, notes)
-    crewing!(limit, next!, run!, {
-      asking: Calling(child), notes, standing: counted!(crew.standing), *crew
-    })
-  )
+  Resting if crew.running < limit then
+    crewing!(limit, next!, run!, with_question!(crew, next!))
   Calling(Ended(_, found)) then unpacked!(found, next!) is (
-    Ok(item) then (
-      (crew, at) = with_room(crew)
-      (notes, crew) = notes_out(crew)
-      step = task_start_each!(item, |item| (
-        run!(item)
-        (False, task_pack!({}))
-      ))
-      (child, notes) = settled!(step, crew.standing, at + 1, notes)
-      crewing!(limit, next!, run!, placed({asking: Resting, notes, *crew}, at, child))
-    )
+    Ok(item) then crewing!(limit, next!, run!, with_task!(crew, item, run!))
     Error(error) then
       crewing!(limit, next!, run!, {asking: Over(task_pack!(error)), *crew})
   )
@@ -450,33 +435,64 @@ crewing!(limit, next!, run!, crew) -> crew.asking is (
     tell!(crew.notes)
     task_unpack!(error)
   )
-  _ then (
-    (notes, crew) = notes_out(crew)
-    task_pause!(Idle(notes)) is (
-      Stop(time) then crewing!(limit, next!, run!, all_stopped!(crew, time))
-      Go(In(0, path), news) then (
-        Standing(was_stopped, _) = crew.standing
-        (asking, crew) = asking_out(crew)
-        (asking, notes) = asking is (
-          Calling(child) then (
-            (child, notes) = resumed!(child, Go(path, news), 0)
-            (Calling(child), notes)
-          )
-          other then (other, Nothing)
-        )
-        crewing!(limit, next!, run!, {
-          asking, notes, standing: Standing(was_stopped, 0), *crew
-        })
-      )
-      Go(In(place, path), news) then (
-        at = place - 1
-        (child, slots) = crew.slots.replace(at, Vacant)
-        (child, notes) = resumed!(child, Go(path, news), place)
-        crewing!(limit, next!, run!, placed({slots, notes, *crew}, at, child))
-      )
-      _ then crewing!(limit, next!, run!, crew)
-    )
+  _ then crewing!(limit, next!, run!, rested!(crew))
+)
+
+# Starts what asks for the next item.
+with_question! : (Crew, {} => Result(a, e)) => Crew
+with_question!(crew, next!) -> (
+  (notes, crew) = notes_out(crew)
+  step = task_start!({}, |_| packed!(next!, |_| False))
+  (child, notes) = settled!(step, crew.standing, 0, notes)
+  {asking: Calling(child), notes, standing: counted!(crew.standing), *crew}
+)
+
+# Starts the item's own task.
+with_task! : (Crew, a, a => {}) => Crew
+with_task!(crew, item, run!) -> (
+  (crew, at) = with_room(crew)
+  (notes, crew) = notes_out(crew)
+  step = task_start_each!(item, |given| (
+    run!(given)
+    (False, task_pack!({}))
+  ))
+  (child, notes) = settled!(step, crew.standing, at + 1, notes)
+  placed({asking: Resting, notes, *crew}, at, child)
+)
+
+# Waits, and has the one that something happened to go on.
+rested! : Crew => Crew
+rested!(crew) -> (
+  (notes, crew) = notes_out(crew)
+  task_pause!(Idle(notes)) is (
+    Stop(time) then all_stopped!(crew, time)
+    Go(In(0, path), news) then asking_resumed!(crew, Go(path, news))
+    Go(In(place, path), news) then slot_resumed!(crew, place - 1, Go(path, news))
+    _ then crew
   )
+)
+
+asking_resumed! : (Crew, Answer) => Crew
+asking_resumed!(crew, answer) -> (
+  Standing(was_stopped, _) = crew.standing
+  (asking, crew) = asking_out(crew)
+  (asking, notes) = calling!(asking, |child| resumed!(child, answer, 0))
+  {asking, notes, standing: Standing(was_stopped, 0), *crew}
+)
+
+# Has what asks for the next item go on, where something does.
+calling! : (Asking, Child => (Child, Notes)) => (Asking, Notes)
+calling!(Calling(child), run!) -> (
+  (child, notes) = run!(child)
+  (Calling(child), notes)
+)
+calling!(other, _) -> (other, Nothing)
+
+slot_resumed! : (Crew, Nat, Answer) => Crew
+slot_resumed!(crew, at, answer) -> (
+  (child, slots) = crew.slots.replace(at, Vacant)
+  (child, notes) = resumed!(child, answer, at + 1)
+  placed({slots, notes, *crew}, at, child)
 )
 
 notes_out : Crew -> (Notes, Crew)
@@ -502,13 +518,7 @@ placed(crew, at, child) -> {slots: crew.slots.set(at, child), *crew}
 all_stopped! : (Crew, U64) => Crew
 all_stopped!(crew, time) -> (
   (asking, crew) = asking_out(crew)
-  (asking, notes) = asking is (
-    Calling(child) then (
-      (child, notes) = stopped!(child, 0, time, Nothing)
-      (Calling(child), notes)
-    )
-    other then (other, Nothing)
-  )
+  (asking, notes) = calling!(asking, |child| stopped!(child, 0, time, Nothing))
   crew = {asking, notes, standing: Standing(Told(time), 0), *crew}
   slots_stopped!(crew, 0, time)
 )
@@ -516,17 +526,15 @@ all_stopped!(crew, time) -> (
 slots_stopped! : (Crew, Nat, U64) => Crew
 slots_stopped!(crew, at, time) ->
   if at >= crew.slots.size() then crew
-  else (
-    (child, slots) = crew.slots.replace(at, Vacant)
-    child is (
-      Vacant then slots_stopped!({slots, *crew}, at + 1, time)
-      _ then (
-        (notes, crew) = notes_out(crew)
-        (child, notes) = stopped!(child, at + 1, time, notes)
-        slots_stopped!(placed({slots, notes, *crew}, at, child), at + 1, time)
-      )
-    )
-  )
+  if crew.slots.get(at) is Ok(Vacant) then slots_stopped!(crew, at + 1, time)
+  else slots_stopped!(slot_stopped!(crew, at, time), at + 1, time)
+
+slot_stopped! : (Crew, Nat, U64) => Crew
+slot_stopped!(crew, at, time) -> (
+  (child, slots) = crew.slots.replace(at, Vacant)
+  (child, notes) = stopped!(child, at + 1, time, crew.notes)
+  placed({slots, notes, *crew}, at, child)
+)
 
 # ---- Time limits
 
@@ -580,20 +588,14 @@ limiting!(Ended(_, result), limit, notes) -> (
   tell!(if limit.is_late then notes else Noted(Forget(Time(limit.time)), notes))
   (result, limit.is_late & !limit.is_told)
 )
-limiting!(child, limit, notes) -> task_pause!(Idle(notes)) is (
-  Stop(_) if limit.is_deaf then limiting!(child, limit, Nothing)
-  Stop(time) then (
-    (child, notes) = stopped!(child, 0, time, Nothing)
-    limiting!(child, {is_told: True, *limit}, notes)
+limiting!(child, limit, notes) -> (
+  ((child, notes), limit) = task_pause!(Idle(notes)) is (
+    Stop(_) if limit.is_deaf then ((child, Nothing), limit)
+    Stop(time) then (stopped!(child, 0, time, Nothing), {is_told: True, *limit})
+    Go(In(_, path), news) then (resumed!(child, Go(path, news), 0), limit)
+    _ then (stopped!(child, 0, limit.time, Nothing), {is_late: True, *limit})
   )
-  Go(In(_, path), news) then (
-    (child, notes) = resumed!(child, Go(path, news), 0)
-    limiting!(child, limit, notes)
-  )
-  _ then (
-    (child, notes) = stopped!(child, 0, limit.time, Nothing)
-    limiting!(child, {is_late: True, *limit}, notes)
-  )
+  limiting!(child, limit, notes)
 )
 
 nanoseconds : Duration -> U64
@@ -703,7 +705,7 @@ sharing!(state, use!) -> (
   )
   # The empty list only gives `Shared` its type.
   shared = Shared(id, [state].drop(1))
-  step = task_start!(shared, |shared| packed!(|_| use!(shared), |_| False))
+  step = task_start!(shared, |given| packed!(|_| use!(given), |_| False))
   (result, last) = holding!(step, {
     id,
     state: task_pack!(state),
@@ -781,16 +783,16 @@ resting!(task, hold) -> hold.waiters.first() is (
   # The numbers start again where nothing waits, so that states met twice are the same.
   Error(_) if hold.ticket > 1 & !hold.has_asked then
     resting!(task, {ticket: 1, waking: 0, changed: False, *hold})
-  _ then (
-    (notes, hold) = (hold.notes, {notes: Nothing, *hold})
-    task_pause!(Idle(notes)) is (
-      Go(In(_, path), news) then
-        holding!(task_resume!(task, Go(path, news)), {others: hold.others - 1, *hold})
-      Go(Here, _) then
-        resting!(task, {waking: hold.ticket, changed: False, has_asked: False, *hold})
-      answer then holding!(task_resume!(task, answer), hold)
-    )
-  )
+  _ then rested_holding!(task, hold.notes, {notes: Nothing, *hold})
+)
+
+rested_holding! : (Task, Notes, Holding) => (Any, Any)
+rested_holding!(task, notes, hold) -> task_pause!(Idle(notes)) is (
+  Go(In(_, path), news) then
+    holding!(task_resume!(task, Go(path, news)), {others: hold.others - 1, *hold})
+  Go(Here, _) then
+    resting!(task, {waking: hold.ticket, changed: False, has_asked: False, *hold})
+  answer then holding!(task_resume!(task, answer), hold)
 )
 
 # ---- What waits
@@ -1024,8 +1026,7 @@ running!(_, Done(_, result), world) -> (
 )
 running!(queue, Paused(ask, task), world) -> ask is (
   Idle(notes) then (
-    world = noted!(queue, {checks: 0, *world}, notes, Top)
-    (path, next) = event!(queue, world)
+    (path, next) = event!(queue, noted!(queue, {checks: 0, *world}, notes, Top))
     running!(queue, task_resume!(task, Go(path, Fired)), next)
   )
   Tell(notes) then

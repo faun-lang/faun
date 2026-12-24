@@ -1,7 +1,5 @@
 # Each of `n` words added to the next, at most the largest word: a sum that a
 # word may not hold, compared before it is read.
-#
-# Sizes: x86_64-linux 100000, wasm32-wasi 30000, mos6502-sim65 50
 
 package {}
 
@@ -16,7 +14,9 @@ mixed(word) -> U64.wrap(word.to_nat() * 6364136223846793005 + 144269504088896340
 
 total : (Nat, U64, U64) -> U64
 total(0, _, folded) -> folded
-total(n, word, folded) -> total(n - 1, mixed(word), U64.wrap(folded.to_nat() + saturated(word, mixed(word)).to_nat()))
+total(n, word, folded) -> total(
+  n - 1, mixed(word), U64.wrap(folded.to_nat() + saturated(word, mixed(word)).to_nat())
+)
 
 main!(host) -> (
   args = host.args!()

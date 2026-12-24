@@ -29,8 +29,9 @@ filled(bytes, Ok(_)) -> Ok(Data(bytes))
 # Reads every byte to the end of what a target opened, asking for `room`
 # bytes and then for `chunk` at a time past them. `meant` says what the
 # target's result of a read means.
-read_everything! : (r, Nat, Nat, Nat -> Result(Nat, ReadError)) => Result(List(U8), ReadError) where
-  r.read! : (r, List(U8), Nat) => (List(U8), Nat)
+read_everything! : (r, Nat, Nat, Nat -> Result(Nat, ReadError)) =>
+  Result(List(U8), ReadError) where
+    r.read! : (r, List(U8), Nat) => (List(U8), Nat)
 read_everything!(input, room, chunk, meant) -> read_into!(input, [], room, chunk, meant)
 
 # Reads what is left after `read`. No more room is made until `room` bytes
@@ -59,7 +60,7 @@ read_everything_as_text!(input) -> (
 # The next line as text, where `read!` reads onto a list without passing a
 # line's end, so that what follows is left for any other read.
 read_one_line! : (List(U8) => (List(U8), Nat), Nat -> Result(Nat, ReadError)) =>
-  Result([Line(Str), End], [IsADirectory, Other(Nat), NotUtf8])
+  Result([Line(Str), End], [IsADirectory, Stopped, Other(Nat), NotUtf8])
 read_one_line!(read!, meant) -> (
   bytes = read_to_line_end!([], read!, meant)?
   if bytes.is_empty() return Ok(End)

@@ -75,7 +75,9 @@ Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
   open! : (Watchers, MonotonicClock) => Result(Poller(c), WatchError)
   open!(watchers, monotonic) -> (
     opened = monotonic.now!()
-    watchers.open!().map(|watcher| Poller({watcher, monotonic, opened, stops: Unwatched}, [], polling))
+    watchers.open!().map(|watcher|
+      Poller({watcher, monotonic, opened, stops: Unwatched}, [], polling)
+    )
   )
 
   # Gives the poller a listener, which is closed on failure.
@@ -256,7 +258,9 @@ Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
       given_up!(Poller(tools, sockets, next), operation, cause)
     Notify(next, event) then told!(Poller(tools, sockets, next), event)
     Wait(next, until) then (
-      changes = tools.watcher.wait_until!(tools.opened.shift(Duration.of_nanoseconds(Int.of_nat(until.to_nat()))))
+      changes = tools.watcher.wait_until!(tools.opened.shift(Duration.of_nanoseconds(
+        Int.of_nat(until.to_nat())
+      )))
       now = elapsed!(tools, Duration.zero)
       Poller(tools, sockets, reported(next, changes, now)).wait!()
     )
@@ -331,10 +335,11 @@ elapsed!(tools, more) -> (
 Stops : [Unwatched, Watched(WatchedStopRequests)].(
   heard! : (Stops, Watcher, StopRequests) => (Stops, Result({}, WatchError))
   heard!(Watched(stops), _, _) -> (Watched(stops), Ok({}))
-  heard!(Unwatched, watcher, requests) -> requests.watch_with!(watcher, U64.wrap(stops_key)) is (
-    Ok(stops) then (Watched(stops), Ok({}))
-    Error(error) then (Unwatched, Error(error))
-  )
+  heard!(Unwatched, watcher, requests) ->
+    requests.watch_with!(watcher, U64.wrap(stops_key)) is (
+      Ok(stops) then (Watched(stops), Ok({}))
+      Error(error) then (Unwatched, Error(error))
+    )
 
   close! : Stops => {}
   close!(Unwatched) -> {}

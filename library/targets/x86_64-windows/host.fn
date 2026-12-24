@@ -6,7 +6,25 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Instant, dbg_hidden}
+import shared.types {
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  EditMode.*,
+  IoError,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  EntropyError,
+  Instant,
+  dbg_hidden,
+}
+import shared.lines {write_every_line!}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, Stdout.*, Stderr.*, dbg_shown}
@@ -18,7 +36,37 @@ import calls {read_environment!}
 import clocks {WallClock.*, MonotonicClock.*}
 import system {command_unit!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Entropy, MonotonicClock, Instant, WallClock, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError}
+export {
+  Host.*,
+  Environment,
+  Reader,
+  Line,
+  Stdin,
+  Stdout,
+  Stderr,
+  Files,
+  InputFile,
+  OutputFile,
+  EditFile,
+  Entropy,
+  MonotonicClock,
+  Instant,
+  WallClock,
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  EditMode.*,
+  IoError,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  EntropyError,
+}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []

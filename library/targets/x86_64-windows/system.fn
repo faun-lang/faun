@@ -6,7 +6,18 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Opened.*, Stream.*, open!, random!, clock!, sleep!, exit!, command_unit!, EnvironmentCopy.*, copy_environment!}
+export {
+  Opened.*,
+  Stream.*,
+  open!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  command_unit!,
+  EnvironmentCopy.*,
+  copy_environment!,
+}
 
 # Something open, by Windows's number for it, until it is closed.
 Opened : [Opened(U32)].(

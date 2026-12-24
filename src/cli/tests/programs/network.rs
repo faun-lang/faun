@@ -55,7 +55,7 @@ const REUSED_ID: &str = "import faun.host {TcpListener, TcpStream, Ip}
          )";
 
 /// Waits for a connection and for standard input, and receives on no stream.
-const CONNECTION_OR_INPUT: &str = "import std.host {Host, Ip}
+const CONNECTION_OR_INPUT: &str = "import faun.host {Host, Ip}
          import poller {Poller, Source.*, Event.*, Next.*}
 
          main!(host) -> (
@@ -80,7 +80,7 @@ const CONNECTION_OR_INPUT: &str = "import std.host {Host, Ip}
            host.exit!(0)
          )";
 
-const MAP_CONNECTION: &str = r#"import std.host {TcpListener, TcpStream, AcceptError, Reader, Ip}
+const MAP_CONNECTION: &str = r#"import faun.host {TcpListener, TcpStream, AcceptError, Reader, Ip}
 
         main!(host) -> (
           port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
@@ -130,7 +130,7 @@ impl Server {
         Self(child)
     }
 
-    fn interrupt(&self) {
+    pub(crate) fn interrupt(&self) {
         self.signal("-INT");
     }
 
@@ -153,8 +153,11 @@ impl Drop for Server {
 /// `source` with the poller library to use.
 fn with_poller(name: &str, source: &str) -> support::Package {
     let poller = support::library("poller").join("src/poller");
+    let package = support::Package::new(name, source);
+    let program = std::fs::read_to_string(package.entry()).unwrap();
     let header = format!("package {{uses: {{poller: \"{}\"}}}}\n\n", poller.display());
-    support::Package::new(name, &format!("{header}{source}"))
+    package.write("main.fn", &format!("{header}{program}"));
+    package
 }
 
 fn build_program(package: &support::Package) -> std::path::PathBuf {
@@ -433,48 +436,6 @@ fn poller_watches_reused_ids() {
         stream.read_to_end(&mut echoed).unwrap();
         assert_eq!(echoed, word.as_bytes());
     }
-}
-
-#[test]
-fn ctrl_c_stops_site() {
-    let build_program = support::BuiltExamples::new("http", &["site"]);
-    let port = find_free_port();
-    let directory = support::library("http").join("examples/site");
-    let child = Command::new(build_program.0.join("site"))
-        .arg(port.to_string())
-        .current_dir(&directory)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let started = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the site listens"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut kept = connect(port);
-    for _ in 0..2 {
-        kept.write_all(b"GET /hello/ada HTTP/1.1\r\nHost: test\r\n\r\n")
-            .unwrap();
-        assert_eq!(read_response(&mut kept).status, "HTTP/1.1 200 OK");
-    }
-    let interrupted = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(interrupted.success());
-    let mut nothing = [0; 8];
-    assert_eq!(
-        kept.read(&mut nothing).unwrap(),
-        0,
-        "its connection is closed"
-    );
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    let said = String::from_utf8(output.stdout).unwrap();
-    assert!(said.contains("stopped after 2 requests"), "{said}");
 }
 
 /// Opens a WebSocket, checking the accept key that RFC 6455 gives for its own.

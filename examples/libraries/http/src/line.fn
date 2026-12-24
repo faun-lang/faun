@@ -5,7 +5,8 @@ export {take_line}
 #
 # A line feed without a carriage return is rejected, since programs that
 # disagree about it disagree about where a message ends (RFC 9112, 2.2).
-take_line : (List(U8), Nat, Nat) -> Result((List(U8), List(U8)), [Incomplete, TooLong, BareLineFeed])
+take_line : (List(U8), Nat, Nat) ->
+  Result((List(U8), List(U8)), [Incomplete, TooLong, BareLineFeed])
 take_line(bytes, searched, room) -> (
   window = bytes.keep(room)
   window.drop(searched).find_index(|byte| byte == '\n') is (

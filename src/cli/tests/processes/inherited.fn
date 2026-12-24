@@ -1,13 +1,26 @@
 # What a program is started with besides what its command says: it reports its
 # open descriptors, its signals and what this program's streams are to it.
 
-import std.host {Host, command, shell}
+import faun.host {Host, command, shell}
 
 main!(host) -> (
   environment = host.environment!()
-  report!(host, "descriptors", host.programs.run!(command("ls", ["/proc/self/fd"], environment)))
-  report!(host, "signals", host.programs.run!(command("grep", ["-E", "Sig(Blk|Ign)", "/proc/self/status"], environment)))
-  said = host.programs.start!(shell("echo to output; echo to errors >&2; cat", [], environment), {stdin: Inherited, stdout: Inherited, stderr: Inherited}) is (
+  report!(
+    host,
+    "descriptors",
+    host.programs.run!(command("ls", ["/proc/self/fd"], environment)),
+  )
+  report!(
+    host,
+    "signals",
+    host.programs.run!(command(
+      "grep", ["-E", "Sig(Blk|Ign)", "/proc/self/status"], environment
+    )),
+  )
+  said = host.programs.start!(
+    shell("echo to output; echo to errors >&2; cat", [], environment),
+    {stdin: Inherited, stdout: Inherited, stderr: Inherited},
+  ) is (
     Ok(process) then (
       status = process.wait!()
       _ = process.close!()
@@ -20,6 +33,8 @@ main!(host) -> (
 )
 
 report!(host, name, finished) -> (
-  text = finished.map(|finished| Str.from_utf8(finished.stdout).ok_or("not text")).ok_or("none")
+  text = finished.map(|ended|
+    Str.from_utf8(ended.stdout).ok_or("not text")
+  ).ok_or("none")
   host.println!("${name}: ${text.inspect()}")
 )

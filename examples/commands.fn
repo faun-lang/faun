@@ -1,13 +1,16 @@
 # Runs other programs: `git` to its end, a script with the shell, and two
 # programs of which one reads what the other writes.
 
-import std.host {Host, Process, Programs, StartError, command, shell}
+import faun.host {Host, Process, Programs, StartError, command, shell}
 
 main!(host) -> (
   environment = host.environment!()
 
-  host.programs.run!(command("git", ["log", "--max-count=3", "--format=%h %s"], environment)) is (
-    Ok({status: Exited(0), stdout, *}) then host.print!("the last commits:\n${lines(stdout)}")
+  host.programs.run!(command(
+    "git", ["log", "--max-count=3", "--format=%h %s"], environment
+  )) is (
+    Ok({status: Exited(0), stdout, *}) then
+      host.print!("the last commits:\n${lines(stdout)}")
     Ok({stderr, *}) then host.print!("git failed: ${lines(stderr)}")
     Error(error) then host.println!("git did not run: ${error}")
   )
@@ -28,8 +31,12 @@ sorted! : (Programs, Host) => Bool
 sorted!(programs, host) -> (
   environment = host.environment!()
   programs.open_pipe!() is Ok({reader, writer}) else return False
-  first = programs.start!(command("printf", ["pear\napple\n"], environment), {stdin: Null, stdout: ToPipe(writer), stderr: Inherited})
-  second = programs.start!(command("sort", [], environment), {stdin: FromPipe(reader), stdout: Inherited, stderr: Inherited})
+  first = programs.start!(command("printf", ["pear\napple\n"], environment), {
+    stdin: Null, stdout: ToPipe(writer), stderr: Inherited
+  })
+  second = programs.start!(command("sort", [], environment), {
+    stdin: FromPipe(reader), stdout: Inherited, stderr: Inherited
+  })
   first_worked = succeeded!(first)
   second_worked = succeeded!(second)
   first_worked & second_worked

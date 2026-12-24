@@ -17,7 +17,22 @@ import shared.lines {
 }
 import system {open!}
 import streams {room, without_writing, read_count}
-import calls {Handle, longest_read, outcome, sized, opened, read_error, write_error, path, Access.*, flags, rights, is_passing, open_error, close_error}
+import calls {
+  Handle,
+  longest_read,
+  outcome,
+  sized,
+  opened,
+  read_error,
+  write_error,
+  path,
+  Access.*,
+  flags,
+  rights,
+  is_passing,
+  open_error,
+  close_error,
+}
 
 export {Files.*, InputFile, OutputFile}
 
@@ -60,7 +75,8 @@ InputFile : [InputFile(Handle)].(
 
   # Reads all remaining bytes.
   read_all! : InputFile => Result(List(U8), ReadError)
-  read_all!(InputFile(handle)) -> read_everything!(handle, room(sized(handle.size!())), longest_read, read_count)
+  read_all!(InputFile(handle)) ->
+    read_everything!(handle, room(sized(handle.size!())), longest_read, read_count)
 
   # Reads the remaining bytes as text, or returns `Error(NotUtf8)` for
   # invalid UTF-8.

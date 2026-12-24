@@ -278,7 +278,7 @@ pub(super) fn copy_in(builder: &mut Builder, args: &[VReg]) -> VReg {
     args[2]
 }
 
-pub(super) fn size_in_bytes(_: &mut Builder, args: &[VReg]) -> VReg {
+pub(super) const fn size_in_bytes(_: &mut Builder, args: &[VReg]) -> VReg {
     args[1]
 }
 

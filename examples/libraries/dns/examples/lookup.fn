@@ -47,8 +47,11 @@ Failure = [NoSuchName, Truncated, NoResponse, NoSocket, NoEntropy]
 found! : (Host, Name, List(Address)) => Result(List(Record), Failure)
 found!(host, name, servers) -> (
   host.entropy.bytes!(2) is Ok([high, low]) else return Error(NoEntropy)
-  Lookup.start(name, Ipv4, servers.concat(servers), U16.of_be_bytes(high, low)) is Ok(lookup) else return Error(NoResponse)
-  Poller.open!(host.watchers, host.monotonic_clock) is Ok(poller) else return Error(NoSocket)
+  Lookup.start(
+    name, Ipv4, servers.concat(servers), U16.of_be_bytes(high, low)
+  ) is Ok(lookup) else return Error(NoResponse)
+  Poller.open!(host.watchers, host.monotonic_clock) is Ok(poller)
+    else return Error(NoSocket)
   host.datagrams.open!({ip: V4(0), port: 0}) is Ok(socket) else return (
     _ = poller.close!()
     Error(NoSocket)

@@ -186,8 +186,8 @@ messages!(host) -> (
       left = worker.join!()
       "${added} ${left}"
     )
-    Error(NoRoom((sender, _))) then (
-      _ = sender.close!()
+    Error(NoRoom((unsent, _))) then (
+      _ = unsent.close!()
       _ = receiver.close!()
       "no thread"
     )
@@ -226,7 +226,7 @@ stopped_sender!(host) -> (
 fill! : (Sender((Nat, List(U8))), Nat) => Nat
 fill!(sender, n) -> sender.send!((n, List.repeat(1, 1000))) is (
   Ok(_) then fill!(sender, n + 1)
-  Error(Unsent((n, _)) | Closed((n, _))) then n
+  Error(Unsent((reached, _)) | Closed((reached, _))) then reached
 )
 
 # Each round's channel and thread have the descriptor numbers of the last.
@@ -247,8 +247,8 @@ exchanged!(host) -> (
       worker.join!()
       added
     )
-    Error(NoRoom((sender, _))) then (
-      _ = sender.close!()
+    Error(NoRoom((unsent, _))) then (
+      _ = unsent.close!()
       _ = receiver.close!()
       0
     )
@@ -259,10 +259,9 @@ on_thread! : Host => Str
 on_thread!(host) -> (
   clock = host.monotonic_clock
   host.workers.start!(5, |n| (
-    pause = |k| Duration.of_milliseconds(k)
     both!(
-      |_| clock.sleep!(pause(n)).map(|_| n),
-      |_| clock.sleep!(pause(1)).map(|_| "other"),
+      |_| clock.sleep!(Duration.of_milliseconds(n)).map(|_| n),
+      |_| clock.sleep!(Duration.of_milliseconds(1)).map(|_| "other"),
     )
   )) is (
     Ok(worker) then "${worker.join!()}"

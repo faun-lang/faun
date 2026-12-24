@@ -91,7 +91,9 @@ open!(host, address) -> (
 )
 
 # What each source that the poller waits for is for.
-Purpose = [Listening, Stopping, Reading(Client), Writing(Client), Overdue(Client, Phase)]
+Purpose = [
+  Listening, Stopping, Reading(Client), Writing(Client), Overdue(Client, Phase)
+]
 
 # `peers` has a place for each slot of the poller, and `count` of them have a client.
 Room = {
@@ -136,8 +138,10 @@ tell!(room, state, step!) -> room.news is (
 
 act! : (Room, List(Action)) => Room
 act!(room, []) -> room
-act!(room, [Send(client, message), *rest]) -> act!(changed!(room, client, |peer| sending(peer, message)), rest)
-act!(room, [Disconnect(client, code, reason), *rest]) -> act!(changed!(room, client, |peer| disconnecting(peer, code, reason)), rest)
+act!(room, [Send(client, message), *rest]) ->
+  act!(changed!(room, client, |peer| sending(peer, message)), rest)
+act!(room, [Disconnect(client, code, reason), *rest]) ->
+  act!(changed!(room, client, |peer| disconnecting(peer, code, reason)), rest)
 
 handled! : (Room, Event(Purpose)) => Room
 handled!(room, Event.Accepted(listener, accepted, _)) -> (
@@ -170,7 +174,10 @@ handled!(room, _) -> room
 disconnect_all! : (Room, List(Result(Peer, [Missing]))) => Room
 disconnect_all!(room, []) -> room
 disconnect_all!(room, [Error(_), *rest]) -> disconnect_all!(room, rest)
-disconnect_all!(room, [Ok(peer), *rest]) -> disconnect_all!(changed!(room, peer.client, |peer| disconnecting(peer, CloseCode.going_away, "")), rest)
+disconnect_all!(room, [Ok(peer), *rest]) -> disconnect_all!(
+  changed!(room, peer.client, |leaving| disconnecting(leaving, CloseCode.going_away, "")),
+  rest,
+)
 
 connected! : (Room, Client) => Room
 connected!(room, client) -> (

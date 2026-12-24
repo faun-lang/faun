@@ -8,39 +8,27 @@ export {Display.*}
 # with it.
 Display : [Display].(
   # Connects to the compositor named by `WAYLAND_DISPLAY`, defaulting to
-  # `wayland-0`. Resolves relative paths under `XDG_RUNTIME_DIR`.
+  # `wayland-0`. Resolves relative paths under `XDG_RUNTIME_DIR`. Returns
+  # `Error(Missing)` if the directory or socket is missing and
+  # `Error(Malformed)` if the socket path exceeds 107 bytes.
   connect! : Display => Result(LocalSocket, LocalError)
   connect!(_) -> (
     runtime = variable!("XDG_RUNTIME_DIR=".to_utf8(), 0)
     name = variable!("WAYLAND_DISPLAY=".to_utf8(), 0).ok_or("wayland-0".to_utf8())
-    socket_path(runtime, name) is Ok(path) else return Error(NotFound)
-    connected!(path)
+    connected!(socket_path(runtime, name)?)
   )
 
   # Creates a zero-filled block of the given size in bytes that the program
-  # can share with the compositor.
+  # can share with the compositor. Returns `Error(NoSpace)` if the size
+  # exceeds the limit of 2^40 bytes.
   share! : (Display, Nat) => Result(SharedMemory, LocalError)
   share!(_, size) -> shared!(size)
 )
 
-socket_path :
-  (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missing, Malformed])
-socket_path(directory, name) -> (
-  path = if name.first() == Ok(47) then name else directory?.append(47).concat(name)
-  if path.size() > 107 then Error(Malformed) else Ok(path)
-)
-
-entry! : (Nat, Nat, List(U8)) => List(U8)
-entry!(_, place, found) if place >= 131072 then found
-entry!(index, place, found) -> (
-  byte = environment_byte!(index, place)
-  if byte == 0 then found else entry!(index, place + 1, found.append(byte))
-)
-
 socket_path : (Result(List(U8), [Missing]), List(U8)) -> Result(List(U8), [Missing])
-socket_path(_, name) if name.first() == Ok(47) then Ok(name)
-socket_path(Ok(directory), name) -> Ok(directory.append(47).concat(name))
-socket_path(Error(_), _) -> Error(Missing)
-expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8()) == Ok("/run/user/1000/wayland-0".to_utf8())
+socket_path(directory, name) ->
+  if name.first() == Ok(47) then Ok(name) else Ok(directory?.append(47).concat(name))
+expect socket_path(Ok("/run/user/1000".to_utf8()), "wayland-0".to_utf8())
+  == Ok("/run/user/1000/wayland-0".to_utf8())
 expect socket_path(Error(Missing), "/tmp/w".to_utf8()) == Ok("/tmp/w".to_utf8())
 expect socket_path(Error(Missing), "wayland-0".to_utf8()) == Error(Missing)

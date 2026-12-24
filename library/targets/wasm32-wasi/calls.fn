@@ -1,10 +1,40 @@
 # What WASI's results mean, and functions over the calls `system` declares:
 # everything here is Faun.
 
-import shared.types {OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError}
+import shared.types {
+  OutputMode.*,
+  EditMode.*,
+  OpenError,
+  ReadError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+}
 import system {Handle.*, Stream.*, open!, rename!, remove!, sleep!}
 
-export {Handle, input, output, errors, longest_read, longest_append, sleep!, outcome, sized, is_passing, Access.*, open_file!, rename_file!, remove_file!, sync_file!, read_error, write_error, close_error}
+export {
+  Handle,
+  input,
+  read_in_line!,
+  output,
+  errors,
+  longest_read,
+  longest_append,
+  sleep!,
+  outcome,
+  sized,
+  is_passing,
+  Access.*,
+  open_file!,
+  rename_file!,
+  remove_file!,
+  sync_file!,
+  read_error,
+  write_error,
+  close_error,
+}
 
 input : Stream
 input = Stream(0)
@@ -21,7 +51,8 @@ errors = Stream(2)
 
 # No error is more than 4095, so a result that near the top of a word is one.
 outcome : Nat -> Result(Nat, Nat)
-outcome(result) -> if result < 4294963201 then Ok(result) else Error(4294967295 - (result - 1))
+outcome(result) ->
+  if result < 4294963201 then Ok(result) else Error(4294967295 - (result - 1))
 
 # The size of something open, which may be past a word.
 sized : U64 -> Result(Nat, Nat)
@@ -48,7 +79,8 @@ longest_append = 2147479552
 # A name as WASI reads it, to its length. The runner may read a zero byte as
 # ending it, so none may be in it.
 path : Str -> Result(List(U8), [Malformed])
-path(name) -> if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8())
+path(name) ->
+  if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8())
 
 # Whether an error says only to ask again: a signal came first, or the name was
 # moving.
@@ -104,7 +136,7 @@ rename_error(8) -> Denied
 rename_error(19) -> NoSpace
 rename_error(20) -> NotEmpty
 rename_error(31) -> IsADirectory
-rename_error(44) -> NotFound
+rename_error(44) -> Missing
 rename_error(51) -> NoSpace
 rename_error(54) -> NotADirectory
 rename_error(55) -> NotEmpty
@@ -117,7 +149,7 @@ remove_error : Nat -> RemoveError
 remove_error(2) -> Denied
 remove_error(8) -> Denied
 remove_error(31) -> IsADirectory
-remove_error(44) -> NotFound
+remove_error(44) -> Missing
 remove_error(54) -> NotADirectory
 remove_error(63) -> Denied
 remove_error(76) -> Escapes

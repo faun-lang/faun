@@ -1,10 +1,34 @@
 # The standard streams and files, over what the system provides.
 
 import shared.types {Chunk, ReadError, LinesError, WriteError, WatchError}
-import shared.streams {beside, filled, read_everything!, read_everything_as_text!, read_every_line!, write_every_piece!}
-import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
+import shared.streams {
+  beside,
+  filled,
+  read_everything!,
+  read_everything_as_text!,
+  read_one_line!,
+  read_every_line!,
+  write_every_piece!,
+}
+import shared.lines {
+  fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
+}
 import system {exit!}
-import calls {Stream, input, output, errors, longest_read, longest_append, outcome, sized, is_waiting, would_wait, read_error, write_error, register_input!}
+import calls {
+  Stream,
+  input,
+  output,
+  errors,
+  longest_read,
+  longest_append,
+  outcome,
+  sized,
+  is_waiting,
+  would_wait,
+  read_error,
+  write_error,
+  register_input!,
+}
 import network {Watcher.*}
 import tasks {
   tasks_are_used!,
@@ -15,7 +39,17 @@ import tasks {
   read_input_now!,
 }
 
-export {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown, room, without_writing, read_count}
+export {
+  Stdin.*,
+  WatchedStdin,
+  Stdout.*,
+  Stderr.*,
+  print_from!,
+  dbg_shown,
+  room,
+  without_writing,
+  read_count,
+}
 
 # The standard input stream.
 Stdin : [Stdin].(
@@ -31,7 +65,9 @@ Stdin : [Stdin].(
 
   # Reads all remaining bytes.
   read_all! : Stdin => Result(List(U8), ReadError)
-  read_all!(_) -> read_everything!(waiting_input, room(sized(input.size!())), longest_read, read_count)
+  read_all!(_) -> read_everything!(
+    waiting_input, room(sized(input.size!())), longest_read, read_count
+  )
 
   # Reads the remaining bytes as text, or returns `Error(NotUtf8)` for
   # invalid UTF-8.
@@ -47,8 +83,9 @@ Stdin : [Stdin].(
   #
   # To ask a question, print it with `host.print!` and then match
   # `host.stdin.read_line!()` with `Ok(Line(answer))`.
-  read_line! : Stdin => Result([Line(Str), End], [IsADirectory, Other(Nat), NotUtf8])
-  read_line!(_) -> read_one_line!(read_in_line!, read_count)
+  read_line! :
+    Stdin => Result([Line(Str), End], [IsADirectory, Stopped, Other(Nat), NotUtf8])
+  read_line!(_) -> read_one_line!(|bytes| waiting_input.read!(bytes, 1), read_count)
 
   # Reads the remaining text as lines without their endings, as `Str.lines`
   # does. Returns `Error(NotUtf8)` for invalid UTF-8.
@@ -197,15 +234,16 @@ write_some_of!(stream, pieces) -> outcome(stream.write_pieces!(pieces)) is (
 # constant is written from where it lies.
 write_rest! : (Stream, List(U8), Nat) => Result({}, WriteError)
 write_rest!(_, _, 0) -> Ok({})
-write_rest!(stream, bytes, left) -> outcome(stream.write!(bytes.drop(bytes.size() - left))) is (
-  Ok(0) then Error(Stalled)
-  Ok(went) then write_rest!(stream, bytes, left - went)
-  Error(code) if is_waiting(code) then (
-    stream.wait_ready!(to_write, forever)
-    write_rest!(stream, bytes, left)
+write_rest!(stream, bytes, left) ->
+  outcome(stream.write!(bytes.drop(bytes.size() - left))) is (
+    Ok(0) then Error(Stalled)
+    Ok(went) then write_rest!(stream, bytes, left - went)
+    Error(code) if is_waiting(code) then (
+      stream.wait_ready!(to_write, forever)
+      write_rest!(stream, bytes, left)
+    )
+    Error(code) then Error(write_error(code))
   )
-  Error(code) then Error(write_error(code))
-)
 
 # Prints the text from this byte on, waiting while the stream is full, or exits
 # with status 1 where writing fails.
@@ -246,9 +284,7 @@ forever = 4294967295
 Stdout : [Stdout].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stdout, List(U8)) => Result(Nat, WriteError)
-  write_some!(_, bytes) -> (
-    write_prefix!(output, bytes)
-  )
+  write_some!(_, bytes) -> write_prefix!(output, bytes)
 
   # Writes all of `bytes`.
   write! : (Stdout, List(U8)) => Result({}, WriteError)
@@ -257,9 +293,7 @@ Stdout : [Stdout].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
-  write_some_pieces!(_, pieces) -> (
-    write_some_of!(output, pieces)
-  )
+  write_some_pieces!(_, pieces) -> write_some_of!(output, pieces)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stdout, List(List(U8))) => Result({}, WriteError)
@@ -270,9 +304,7 @@ Stdout : [Stdout].(
 Stderr : [Stderr].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stderr, List(U8)) => Result(Nat, WriteError)
-  write_some!(_, bytes) -> (
-    write_prefix!(errors, bytes)
-  )
+  write_some!(_, bytes) -> write_prefix!(errors, bytes)
 
   # Writes all of `bytes`.
   write! : (Stderr, List(U8)) => Result({}, WriteError)
@@ -281,9 +313,7 @@ Stderr : [Stderr].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
-  write_some_pieces!(_, pieces) -> (
-    write_some_of!(errors, pieces)
-  )
+  write_some_pieces!(_, pieces) -> write_some_of!(errors, pieces)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (Stderr, List(List(U8))) => Result({}, WriteError)
@@ -293,10 +323,8 @@ Stderr : [Stderr].(
 # How much the first read to a stream's end asks for: the size the system
 # gave and a byte more, which finds the end, or a chunk where it gave none.
 room : Result(Nat, Nat) -> Nat
-room(size) -> size is (
-  Error(_) | Ok(0) then longest_read
-  Ok(size) then (size + 1).min(longest_append)
-)
+room(Error(_) | Ok(0)) -> longest_read
+room(Ok(size)) -> (size + 1).min(longest_append)
 
 # A read of lines that writes nothing fails only where reading does, or where
 # a line is not UTF-8.

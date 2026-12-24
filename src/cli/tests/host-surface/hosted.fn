@@ -1,8 +1,29 @@
 # What an operating-system host provides beyond streams: places in files,
-# changes to their names, the generator, the monotonic clock and the wall clock,
-# each field's and method's type spelled out.
+# changes to their names, the generator, the monotonic clock, the wall clock and
+# the environment, each field's and method's type spelled out.
 
-import std.host {Host, Files, InputFile, EditFile, EditMode.*, Chunk, OutputFile, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, Entropy, MonotonicClock, Instant, WallClock, EntropyError}
+import faun.host {
+  Host,
+  Environment,
+  Files,
+  InputFile,
+  EditFile,
+  EditMode.*,
+  Chunk,
+  OutputFile,
+  OpenError,
+  ReadError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  Entropy,
+  MonotonicClock,
+  Instant,
+  WallClock,
+  EntropyError,
+}
 
 files_open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
 files_open_edit!(files, name, mode) -> files.open_edit!(name, mode)

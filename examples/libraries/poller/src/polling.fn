@@ -563,7 +563,7 @@ taken(state, Time) -> state.timers.first() is (
       Elapsed(Ok({}), payload),
     )
   )
-  else next_step({is_timing: False, *state})
+    else next_step({is_timing: False, *state})
   _ then next_step({is_timing: False, *state})
 )
 taken(state, Tell(event)) -> Notify(state, event)
@@ -648,7 +648,8 @@ receiving = after(wait_on(quiet, reading(1), "read", 2000000))
 
 expect described(next_step(polling)) == "finish"
 expect described(next_step(receiving)) == "wait 2000000"
-expect described(next_step(after(wait_for_time(receiving, 1000000, "tick")))) == "wait 1000000"
+expect described(next_step(after(wait_for_time(receiving, 1000000, "tick"))))
+  == "wait 1000000"
 
 # A socket just registered is tried at once, once the round starts.
 expect steps(
@@ -794,5 +795,6 @@ expect (
 )
 expect (
   state = after(wait_for_window(polling, stops_key + 1, "window"))
-  steps(reported(state, [change(stops_key + 1, readable)], 1), 9) == ["window window True", "wait 18446744073709551615"]
+  steps(reported(state, [change(stops_key + 1, readable)], 1), 9)
+    == ["window window True", "wait 18446744073709551615"]
 )

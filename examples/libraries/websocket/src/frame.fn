@@ -46,7 +46,8 @@ opcode_of(10) -> Ok(PongFrame)
 opcode_of(_) -> Error(Invalid(UnknownOpcode))
 
 # A size must be written the shortest way, and be below 2^63.
-read_size : (U8, List(U8)) -> Result((Nat, List(U8)), [Incomplete, Invalid(HeadFailure)])
+read_size :
+  (U8, List(U8)) -> Result((Nat, List(U8)), [Incomplete, Invalid(HeadFailure)])
 read_size(126, [a, b, *rest]) -> (
   size = U16.of_be_bytes(a, b).to_nat()
   if size < 126 then Error(Invalid(OverlongSize)) else Ok((size, rest))
@@ -64,7 +65,10 @@ frame(opcode, payload, key) -> (
   key_bytes = key.key_bytes()
   masked_bit = if key_bytes.is_empty() then 0 else 0x80
   (short, long) = size_bytes(payload.size())
-  [[0x80 | opcode_number(opcode), masked_bit | short, *long, *key_bytes], key.apply(payload)]
+  [
+    [0x80 | opcode_number(opcode), masked_bit | short, *long, *key_bytes],
+    key.apply(payload),
+  ]
 )
 
 opcode_number : Opcode -> U8
@@ -90,11 +94,13 @@ size_bytes(size)
 # Sizes at each boundary read back as they were written.
 expect [0, 125, 126, 65535, 65536, 5000000000].all(|size| (
   (short, long) = size_bytes(size)
-  read_head([0x82, short, *long, 7]) == Ok(({opcode: BinaryFrame, is_final: True, key: Error(Missing), size}, [7]))
+  read_head([0x82, short, *long, 7])
+    == Ok(({opcode: BinaryFrame, is_final: True, key: Error(Missing), size}, [7]))
 ))
 
 # A head is incomplete until its last byte.
 expect (
   head = [0x81, 0xff, 0, 0, 0, 0, 0, 1, 0, 0, 1, 2, 3, 4]
-  List.range(14).all(|at| read_head(head.keep(at)) == Error(Incomplete)) & read_head(head).is_ok()
+  List.range(14).all(|at| read_head(head.keep(at)) == Error(Incomplete))
+    & read_head(head).is_ok()
 )

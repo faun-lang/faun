@@ -181,6 +181,7 @@ located(name) -> path_of(parts_of(name)?)
 
 # The parts of a name, of which there is at least one, each valid.
 parts_of : Str -> Result(List(Str), PathError)
+parts_of(name) if name.to_utf8().contains(0) then Error(Malformed)
 parts_of(name) if is_rooted(name.to_utf8()) then Error(Escapes)
 parts_of(name) -> (
   parts = descended(name.split("/"), [])?
@@ -203,6 +204,7 @@ expect located("\\a") == Error(Escapes)
 expect located("C:/a") == Error(Escapes)
 expect located(".") == Error(IsADirectory)
 expect located("a/nul.txt") == Error(Malformed)
+expect located("bad\0name/../file") == Error(Malformed)
 
 # A name's directory, which is empty for the one where the program runs, and
 # its last part.
@@ -221,9 +223,14 @@ expect placed("b") == Ok({directory: [], name: [98, 0]})
 # directory that the name is in, the name's length and the name.
 rename_information : (Nat, Nat, List(U8)) -> List(U8)
 rename_information(flags, directory, name) -> (
-  little_endian(flags, 8).concat(little_endian(directory, 8)).concat(little_endian(name.size(), 4)).concat(name).concat([0, 0, 0, 0])
+  little_endian(flags, 8)
+    .concat(little_endian(directory, 8))
+    .concat(little_endian(name.size(), 4))
+    .concat(name)
+    .concat([0, 0, 0, 0])
 )
-expect rename_information(67, 260, [97, 0]) == [67, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 97, 0, 0, 0, 0, 0]
+expect rename_information(67, 260, [97, 0])
+  == [67, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 97, 0, 0, 0, 0, 0]
 
 little_endian : (Nat, Nat) -> List(U8)
 little_endian(value, count) -> List.range(count).map(|at| U8.wrap(value >> (8 * at)))

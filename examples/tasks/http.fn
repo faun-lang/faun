@@ -38,7 +38,7 @@ converse! : (Host, TcpStream, ServerConnection) => Result({}, _)
 converse!(host, client, connection) -> (
   (connection, request) = read_request!(host, client, connection, [], None)?
   response = request is (
-    Ok(request) then hello(request)
+    Ok(asked) then hello(asked)
     Error(failure) then rejection(failure)
   )
   (connection, pieces) = connection.respond(response)?
@@ -59,10 +59,10 @@ read_request!(host, client, connection, received, begun) -> (
   (connection, events) = connection.receive(received)
   events.fold(begun, gathered) is (
     Whole(result) then Ok((connection, result))
-    begun then host.monotonic_clock.within!(Duration.of_seconds(30), |_|
+    asked then host.monotonic_clock.within!(Duration.of_seconds(30), |_|
       client.read_some!(4096)
     )? is (
-      Data(bytes) then read_request!(host, client, connection, bytes, begun)
+      Data(bytes) then read_request!(host, client, connection, bytes, asked)
       End then Error(Ended)
     )
   )

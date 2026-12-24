@@ -30,7 +30,7 @@ fn run_within(package: &support::Package, target: &str) -> String {
 fn large_files_have_their_size() {
     let package = support::Package::new(
         "large-file",
-        r#"import std.host {Files, IoError}
+        r#"import faun.host {Files, IoError}
 
         main!(host) -> (
           read = read!(host.files)
@@ -120,8 +120,8 @@ fn renamed_and_removed(escapes: &str) -> String {
         "old new: Ok({{}})\n\
          new taken: Ok({{}})\n\
          taken folder/moved: Ok({{}})\n\
-         missing new: Error(NotFound)\n\
-         folder/moved none/moved: Error(NotFound)\n\
+         missing new: Error(Missing)\n\
+         folder/moved none/moved: Error(Missing)\n\
          folder/moved folder/moved/x: Error(NotADirectory)\n\
          folder/moved full: Error(IsADirectory)\n\
          folder/moved ../out: Error({escapes})\n\
@@ -130,12 +130,12 @@ fn renamed_and_removed(escapes: &str) -> String {
          empty kept: Error(NotADirectory)\n\
          link folder/link: Ok({{}})\n\
          folder/moved: Ok({{}})\n\
-         folder/moved: Error(NotFound)\n\
+         folder/moved: Error(Missing)\n\
          folder/link: Ok({{}})\n\
          full: Error(IsADirectory)\n\
          ../out: Error({escapes})\n\
          above/out: Error({escapes})\n\
-         none/x: Error(NotFound)\n\
+         none/x: Error(Missing)\n\
          kept/x: Error(NotADirectory)\n\
          a\0: Error(Malformed)\n"
     )
@@ -186,7 +186,7 @@ fn a_failed_save_changes_nothing() {
         fs::create_dir_all(package.root().join("folder")).unwrap();
         assert_eq!(
             run_within(&package, target),
-            "Ok({})\nError(IsADirectory)\nError(NotFound)\n",
+            "Ok({})\nError(IsADirectory)\nError(Missing)\n",
             "{target}"
         );
         assert_eq!(

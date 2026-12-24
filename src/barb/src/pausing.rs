@@ -154,7 +154,8 @@ fn names(program: &Program) -> Option<Names> {
 
 /// Which functions reach a pause.
 fn waiting(program: &Program, names: &Names) -> Vec<bool> {
-    let calls = super::calls::graph(program);
+    let graph = program.graph();
+    let calls = &graph.calls;
     let mut waits = vec![false; calls.len()];
     waits[names.pause.index()] = true;
     loop {

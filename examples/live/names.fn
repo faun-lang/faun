@@ -4,14 +4,14 @@ export {name_of}
 
 # Returns a name such as `"quiet otter"`, chosen by the first two bytes.
 name_of : List(U8) -> Str
-name_of(bytes) -> (
-  chosen = |words, at| (
-    byte = bytes.get(at).ok_or(0)
-    words.get(byte.to_nat() % words.size()).ok_or("")
-  )
-  "${chosen(manners, 0)} ${chosen(animals, 1)}"
-)
+name_of(bytes) -> "${chosen(manners, bytes, 0)} ${chosen(animals, bytes, 1)}"
 expect name_of([0, 1]) == "quiet heron"
+
+chosen : (List(Str), List(U8), Nat) -> Str
+chosen(words, bytes, at) -> (
+  byte = bytes.get(at).ok_or(0)
+  words.get(byte.to_nat() % words.size()).ok_or("")
+)
 
 manners : List(Str)
 manners = [

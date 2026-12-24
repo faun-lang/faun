@@ -1,8 +1,21 @@
 # Directories beneath where the program runs, and what is in them. Only
 # Linux has built them, so they are a capability of their own.
 
-import shared.types {Entry, Kind, Info, OpenError, ListError, InspectError, SyncError, CloseError}
-import calls {Handle, outcome, opened!, is_passing, path, open_beneath!, sync_file!, open_error, close_error, directory_error}
+import shared.types {
+  Entry, Kind, Info, OpenError, ListError, InspectError, SyncError, CloseError
+}
+import calls {
+  Handle,
+  outcome,
+  opened!,
+  is_passing,
+  path,
+  open_beneath!,
+  sync_file!,
+  open_error,
+  close_error,
+  directory_error,
+}
 
 export {Directories.*, Directory}
 
@@ -15,7 +28,8 @@ Directories : [Directories].(
   # `..` or a link, `Error(NotADirectory)` for a file and `Error(Malformed)`
   # for a zero byte.
   open! : (Directories, Str) => Result(Directory, OpenError)
-  open!(_, name) -> open_beneath!(path(name)?, directory_flags, 0).map(Directory).map_error(open_error)
+  open!(_, name) ->
+    open_beneath!(path(name)?, directory_flags, 0).map(Directory).map_error(open_error)
 )
 
 # An open directory. Call `close!` when finished.
@@ -88,10 +102,12 @@ listing_room = 32768
 # Opens a path in the directory, again some times at most where a signal came
 # or the name moved.
 opening_in! : (Handle, List(U8), Nat) => Result(Handle, Nat)
-opening_in!(directory, path, tries) -> opened!(directory.open_in!(path, entry_flags)) is (
-  Error(code) if is_passing(code) & tries > 0 then opening_in!(directory, path, tries - 1)
-  opened then opened
-)
+opening_in!(directory, path, tries) ->
+  opened!(directory.open_in!(path, entry_flags)) is (
+    Error(code) if is_passing(code) & tries > 0 then
+      opening_in!(directory, path, tries - 1)
+    opened then opened
+  )
 
 # `name` as the system reads it, where it is one part of a name.
 component : Str -> Result(List(U8), [Escapes, Malformed])

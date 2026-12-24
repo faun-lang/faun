@@ -16,7 +16,7 @@ watch_pulse!(host, room, port) -> (
   if status is Error(Stopped) return Error(Stopped)
   took = host.monotonic_clock.now!().since(started)
   pulse = if status == Ok(200) then After(took) else Silent
-  room.change!(|room| (room.with_pulse(pulse), {}))
+  room.change!(|state| (state.with_pulse(pulse), {}))
   watch_pulse!(host, room, port)
 )
 

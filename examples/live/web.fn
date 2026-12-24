@@ -41,14 +41,14 @@ converse!(host, room, client, connection) -> (
   (connection, request) = host.monotonic_clock.within!(Duration.of_seconds(30), |_|
     read_request!(client, connection, [], request_to(Get, "/"))
   )?
-  room.change!(|room|
-    (room.count(|counts| {requests: counts.requests + 1, *counts}), {})
+  room.change!(|state|
+    (state.count(|counts| {requests: counts.requests + 1, *counts}), {})
   )
   if request is Ok({segments: ["live"], headers, *})
     & accept(headers) is Ok(accepted)
     return converse_live!(host, room, client, connection, accepted)
   response = request is (
-    Ok(request) then respond!(host, room, request)
+    Ok(asked) then respond!(host, room, asked)
     Error(failure) then rejection(failure)
   )
   (connection, pieces) = connection.respond(response)?
@@ -66,8 +66,8 @@ read_request!(client, connection, received, request) -> (
   (connection, events) = connection.receive(received)
   gathered(request, events) is (
     Whole(result) then Ok((connection, result))
-    Partial(request) then client.read_some!(16384)? is (
-      Data(bytes) then read_request!(client, connection, bytes, request)
+    Partial(asked) then client.read_some!(16384)? is (
+      Data(bytes) then read_request!(client, connection, bytes, asked)
       End then Error(Ended)
     )
   )
@@ -79,9 +79,9 @@ gathered : (Request, List(RequestEvent)) -> Gathered
 gathered(request, events) ->
   events.fold(Partial(request), |gathered, event| (gathered, event) is (
     (_, Requested(next)) then Partial(next)
-    (Partial(request), Data(piece)) then
-      Partial({body: request.body.concat(piece), *request})
-    (Partial(request), Finished(_)) then Whole(Ok(request))
+    (Partial(asked), Data(piece)) then
+      Partial({body: asked.body.concat(piece), *asked})
+    (Partial(asked), Finished(_)) then Whole(Ok(asked))
     (_, Failed(failure)) then Whole(Error(failure))
     _ then gathered
   ))
@@ -104,7 +104,7 @@ respond!(host, room, request) -> request is (
   {method: Get | Head, segments: ["files"], *} then list_files!(host)
   {method: Post, segments: ["say"], body, *} then (
     said = Str.from_utf8(body).ok_or("?").trim()
-    room.change!(|room| (room.add(Said("someone with curl", said)), {}))
+    room.change!(|state| (state.add(Said("someone with curl", said)), {}))
     text(200, "said\n")
   )
   {method: Get | Head, segments: [name], *} then send_file!(host, name)

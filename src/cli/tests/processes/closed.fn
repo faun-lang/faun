@@ -1,11 +1,13 @@
 # Adds what two programs wrote, and what a third read, to the file `result`,
 # since this one may have no streams of its own.
 
-import std.host {OutputMode.*, shell}
+import faun.host {OutputMode.*, shell}
 
 main!(host) -> (
   environment = host.environment!()
-  ran = host.programs.run_with!(shell("cat; echo err >&2", [], environment), {stdin: "in ".to_utf8(), longest_output: 100, time: Unlimited})
+  ran = host.programs.run_with!(shell("cat; echo err >&2", [], environment), {
+    stdin: "in ".to_utf8(), longest_output: 100, time: Unlimited
+  })
   silent = host.programs.run!(shell("cat; ls /proc/self/fd", [], environment))
   text = "${ran.map(shown)} ${silent.map(shown)}\n"
   host.files.open_output!("result", Append) is Ok(output) else return host.exit!(1)
@@ -14,4 +16,5 @@ main!(host) -> (
   host.exit!(0)
 )
 
-shown(finished) -> [finished.stdout, finished.stderr].map(|bytes| Str.from_utf8(bytes).ok_or("not text"))
+shown(finished) ->
+  [finished.stdout, finished.stderr].map(|bytes| Str.from_utf8(bytes).ok_or("not text"))

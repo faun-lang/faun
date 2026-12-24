@@ -20,7 +20,12 @@ ServerSettings = {limits: Limits, idle: Duration, receive: Duration, send: Durat
 # `default_limits`, ten seconds of idleness, thirty for a request, and ten for a
 # client that takes nothing.
 default_server_settings : ServerSettings
-default_server_settings = {limits: default_limits, idle: Duration.of_seconds(10), receive: Duration.of_seconds(30), send: Duration.of_seconds(10)}
+default_server_settings = {
+  limits: default_limits,
+  idle: Duration.of_seconds(10),
+  receive: Duration.of_seconds(30),
+  send: Duration.of_seconds(10),
+}
 
 # Serves HTTP on an address until the program is asked to stop, by Ctrl-C or by
 # the system, and then closes every connection and returns the state that the
@@ -33,10 +38,12 @@ default_server_settings = {limits: default_limits, idle: Duration.of_seconds(10)
 #
 # Returns an error only where it cannot listen, before any request.
 serve! : (Host, Address, s, (s, Request) => (s, Response)) => Result(s, BindError)
-serve!(host, address, state, route!) -> serve_with!(host, address, default_server_settings, state, route!)
+serve!(host, address, state, route!) ->
+  serve_with!(host, address, default_server_settings, state, route!)
 
 # Serves as `serve!` does, with other settings.
-serve_with! : (Host, Address, ServerSettings, s, (s, Request) => (s, Response)) => Result(s, BindError)
+serve_with! : (Host, Address, ServerSettings, s, (s, Request) => (s, Response)) =>
+  Result(s, BindError)
 serve_with!(host, address, settings, state, route!) -> (
   poller = Poller.open!(host.watchers, host.monotonic_clock)?
   waiting = start!(host, address, poller)?
@@ -65,11 +72,20 @@ start!(host, address, poller) -> host.listeners.open!(address) is (
 # What a source is waited on for. `Draining` reads what a rejected client still
 # sends, since closing the stream first could lose the response on its way (RFC
 # 9112, 9.6).
-Step : [Accepting, Stopping, Receiving(Exchange), Sending(Exchange), Rejecting, Draining(Instant)]
+Step : [
+  Accepting,
+  Stopping,
+  Receiving(Exchange),
+  Sending(Exchange),
+  Rejecting,
+  Draining(Instant),
+]
 
 # A connection, its request so far, and when that must have arrived, once some
 # of it has.
-Exchange = {connection: ServerConnection, request: Request, deadline: Result(Instant, [Unset])}
+Exchange = {
+  connection: ServerConnection, request: Request, deadline: Result(Instant, [Unset])
+}
 
 Turn(s) : [Serving(Poller(Step), s, Stamp), Stopped(s)]
 
@@ -80,7 +96,8 @@ serve_each!(host, settings, Serving(poller, state, stamp), route!) -> (
   serve_each!(host, settings, turn, route!)
 )
 
-take_turn! : (Host, ServerSettings, Next(Step), s, Stamp, (s, Request) => (s, Response)) => Turn(s)
+take_turn! :
+  (Host, ServerSettings, Next(Step), s, Stamp, (s, Request) => (s, Response)) => Turn(s)
 take_turn!(host, settings, next, state, stamp, route!) -> next is (
   (Fired(poller, StopRequested(_, _)) | Empty(poller)) then (
     _ = poller.close!()
@@ -100,8 +117,10 @@ take_turn!(host, settings, next, state, stamp, route!) -> next is (
       Error(_) then Serving(accepting, state, stamp)
     )
   )
-  Fired(poller, Received(stream, bytes, Ok(_), Receiving(exchange))) then hear!(host, settings, poller, stream, exchange, bytes, state, stamp, route!)
-  Fired(poller, Sent(stream, Ok(_), Sending(exchange))) if !exchange.connection.is_over() then hear!(host, settings, poller, stream, exchange, [], state, stamp, route!)
+  Fired(poller, Received(stream, bytes, Ok(_), Receiving(exchange))) then
+    hear!(host, settings, poller, stream, exchange, bytes, state, stamp, route!)
+  Fired(poller, Sent(stream, Ok(_), Sending(exchange))) if !exchange.connection.is_over() then
+    hear!(host, settings, poller, stream, exchange, [], state, stamp, route!)
   Fired(poller, Sent(stream, Ok(_), Rejecting)) then (
     until = host.monotonic_clock.now!().shift(drained_for)
     Serving(
@@ -120,7 +139,8 @@ take_turn!(host, settings, next, state, stamp, route!) -> next is (
 )
 
 new_exchange : ServerConnection -> Exchange
-new_exchange(connection) -> {connection, request: request_to(Get, "/"), deadline: Error(Unset)}
+new_exchange(connection) ->
+  {connection, request: request_to(Get, "/"), deadline: Error(Unset)}
 
 # How many bytes the first read of a request asks for, more than most requests
 # are, and how many each later one does.
@@ -182,26 +202,37 @@ hear!(host, settings, poller, stream, exchange, bytes, state, stamp, route!) -> 
 
 # A request with the pieces of its body that the events add, and whether they end
 # it.
-gather : (Request, List(RequestEvent)) -> [Gathering(Request), Gathered(Request), Rejected(RequestFailure)]
-gather(request, events) -> events.fold(Gathering(request), |gathered, event| (gathered, event) is (
-  (_, Requested(next)) then Gathering(next)
-  (Gathering(partial), Data(piece)) then Gathering({body: partial.body.concat(piece), *partial})
-  (Gathering(whole), Finished(_)) then Gathered(whole)
-  (_, Failed(failure)) then Rejected(failure)
-  _ then gathered
-))
-expect gather(request_to(Get, "/"), [Requested(request_to(Post, "/a")), Data([1]), Data([2]), Finished([])]) == Gathered({body: [1, 2], *request_to(Post, "/a")})
-expect gather({body: [1], *request_to(Post, "/a")}, [Data([2])]) == Gathering({body: [1, 2], *request_to(Post, "/a")})
-expect gather(request_to(Get, "/"), [Data([1]), Failed(MalformedChunk)]) == Rejected(MalformedChunk)
+gather : (Request, List(RequestEvent)) ->
+  [Gathering(Request), Gathered(Request), Rejected(RequestFailure)]
+gather(request, events) ->
+  events.fold(Gathering(request), |gathered, event| (gathered, event) is (
+    (_, Requested(next)) then Gathering(next)
+    (Gathering(partial), Data(piece)) then
+      Gathering({body: partial.body.concat(piece), *partial})
+    (Gathering(whole), Finished(_)) then Gathered(whole)
+    (_, Failed(failure)) then Rejected(failure)
+    _ then gathered
+  ))
+expect gather(request_to(Get, "/"), [
+  Requested(request_to(Post, "/a")), Data([1]), Data([2]), Finished([])
+]) == Gathered({body: [1, 2], *request_to(Post, "/a")})
+expect gather({body: [1], *request_to(Post, "/a")}, [Data([2])])
+  == Gathering({body: [1, 2], *request_to(Post, "/a")})
+expect gather(request_to(Get, "/"), [Data([1]), Failed(MalformedChunk)])
+  == Rejected(MalformedChunk)
 
-respond! : (Host, ServerConnection, Response, Stamp) => (ServerConnection, List(List(U8)))
-respond!(host, connection, response, stamp) -> connection.respond(stamp.apply(response)) is (
-  Ok(responded) then responded
-  Error(error) then (
-    _ = host.stderr.write!("http: a response was not sent: ${error}\n".to_utf8())
-    connection.respond(stamp.apply(text(500, "internal server error\n"))).ok_or((connection, []))
+respond! :
+  (Host, ServerConnection, Response, Stamp) => (ServerConnection, List(List(U8)))
+respond!(host, connection, response, stamp) ->
+  connection.respond(stamp.apply(response)) is (
+    Ok(responded) then responded
+    Error(error) then (
+      _ = host.stderr.write!("http: a response was not sent: ${error}\n".to_utf8())
+      connection.respond(stamp.apply(text(
+        500, "internal server error\n"
+      ))).ok_or((connection, []))
+    )
   )
-)
 
 # Waits for more of a request, which has until its deadline however little
 # comes at a time.
@@ -216,7 +247,9 @@ receive_more!(host, settings, poller, stream, exchange) -> (
     Ok(set) then set
     Error(Unset) then host.monotonic_clock.now!().shift(settings.receive)
   )
-  receive_until!(host, poller, stream, until, Receiving({deadline: Ok(until), *exchange}))
+  receive_until!(
+    host, poller, stream, until, Receiving({deadline: Ok(until), *exchange})
+  )
 )
 
 receive_until! : (Host, Poller(Step), Id(TcpStream), Instant, Step) => Poller(Step)
@@ -233,11 +266,14 @@ Stamp : {second: Int, text: Str}.(
   read! : (Stamp, Host) => Stamp
   read!(stamp, host) -> (
     second = host.wall_clock.now!().to_unix_nanoseconds() / 1000000000
-    if second == stamp.second then stamp else Stamp({second, text: to_rfc9110(Timestamp.of_unix_seconds(second))})
+    if second == stamp.second then stamp
+    else Stamp({second, text: to_rfc9110(Timestamp.of_unix_seconds(second))})
   )
 
   apply : (Stamp, Response) -> Response
-  apply(stamp, response) -> if header(response, "Date").is_ok() then response else with_header(response, "Date", stamp.text)
+  apply(stamp, response) ->
+    if header(response, "Date").is_ok() then response
+    else with_header(response, "Date", stamp.text)
 )
 
 no_stamp : Stamp

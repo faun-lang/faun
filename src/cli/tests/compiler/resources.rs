@@ -487,7 +487,7 @@ fn close_after_closes_whatever_was_returned() {
 fn function_that_calls_itself_in_an_arm_lends() {
     let package = Package::new(
         "lent-by-recursion",
-        "import std.host {InputFile}
+        "import faun.host {InputFile}
 
          main!(host) -> host.files.open!(\"a.txt\") is (
            Ok(file) then (

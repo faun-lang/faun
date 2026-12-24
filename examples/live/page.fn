@@ -23,7 +23,7 @@ Look = {number: Nat, view: View}
 serve_page! : (Host, Shared(Room), TcpStream, List(U8)) => List(List(U8))
 serve_page!(host, room, client, unread) -> (
   name = name!(host)
-  seen = room.change!(|room| (room.add(Joined(name)), room.start()))
+  seen = room.change!(|state| (state.add(Joined(name)), state.start()))
   opened = Connection.server(65536)
   with_queue!(16, |out|
     with_shared!({number: 0, view: home}, |look|
@@ -40,7 +40,7 @@ serve_page!(host, room, client, unread) -> (
       )
     )
   )
-  room.change!(|room| (room.add(Left(name)), {}))
+  room.change!(|state| (state.add(Left(name)), {}))
   (_, goodbye) = opened.close(CloseCode.going_away, "", Unmasked)
   goodbye
 )
@@ -94,7 +94,7 @@ send!(out, message) -> out.send!(Connection.server(0).send(message, Unmasked)?)
 
 tell_events! : (Shared(Room), Out, Nat) => Result({}, _)
 tell_events!(room, out, seen) -> (
-  events = room.read_when!(|room| room.after(seen))?
+  events = room.read_when!(|state| state.after(seen))?
   events.try_each!(|event| send!(out, Text(json_event(event))))?
   tell_events!(room, out, seen + events.size())
 )
@@ -110,10 +110,10 @@ tell_state!(host, room, out, since) -> (
 # Draws what the page looks at, until it looks at something else.
 draw_each! : (Host, Shared(Room), Out, Shared(Look), Nat) => Result({}, _)
 draw_each!(host, room, out, look, drawn) -> (
-  {number, view} = look.read_when!(|look| newer(look, drawn))?
+  {number, view} = look.read_when!(|latest| newer(latest, drawn))?
   first!(
     |_| draw!(host, room, out, number, view),
-    |_| look.read_when!(|look| newer(look, number)).map(|_| {}),
+    |_| look.read_when!(|latest| newer(latest, number)).map(|_| {}),
   )?
   draw_each!(host, room, out, look, number)
 )
@@ -130,7 +130,7 @@ draw!(host, room, out, number, view) -> (
   (ended, _) = with_shared!(tiles(view), |left|
     each_at_once!(cores, |_| left.change_when!(take_first), |tile| (
       shades = host.cores.run!(tile, render)
-      room.change!(|room| (room.count(|counts| {tiles: counts.tiles + 1, *counts}), {}))
+      room.change!(|state| (state.count(|counts| {tiles: counts.tiles + 1, *counts}), {}))
       _ = send!(out, Binary([U8.wrap(number), *place_of(tile), *shades]))
       {}
     ))

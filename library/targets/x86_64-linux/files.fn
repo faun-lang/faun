@@ -1,18 +1,53 @@
 # Files beneath where the program runs. What may be done with one is its
 # type, so a file opened to be read has nothing that writes it.
 
-import shared.types {Chunk, OutputMode, EditMode, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError}
-import shared.streams {filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
-import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
+import shared.types {
+  Chunk,
+  OutputMode,
+  EditMode,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+}
+import shared.streams {
+  filled,
+  read_everything!,
+  read_everything_as_text!,
+  read_every_line!,
+  write_everything!,
+  write_every_piece!,
+}
+import shared.lines {
+  fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
+}
 import streams {room, without_writing, read_count}
-import calls {Handle, Access.*, longest_read, outcome, sized, open_file!, rename_file!, remove_file!, sync_file!, read_error, write_error, close_error}
+import calls {
+  Handle,
+  Access.*,
+  longest_read,
+  outcome,
+  sized,
+  open_file!,
+  rename_file!,
+  remove_file!,
+  sync_file!,
+  read_error,
+  write_error,
+  close_error,
+}
 
 export {Files.*, InputFile.*, OutputFile.*, EditFile}
 
 # The capability to open, rename and remove files under the working directory.
 #
-# A name uses `/` to separate path components. An absolute path, or one that
-# escapes the working directory through `..` or a link, returns
+# Separate path components with `/`. A zero byte returns `Error(Malformed)`,
+# as does a reserved name such as `CON` on Windows. An absolute path, or one
+# that escapes the working directory through `..` or a link, returns
 # `Error(Escapes)`.
 #
 # - Windows rejects every link.
@@ -66,7 +101,8 @@ InputFile : [InputFile(Handle)].(
 
   # Reads all remaining bytes.
   read_all! : InputFile => Result(List(U8), ReadError)
-  read_all!(InputFile(handle)) -> read_everything!(handle, room(sized(handle.size!())), longest_read, read_count)
+  read_all!(InputFile(handle)) ->
+    read_everything!(handle, room(sized(handle.size!())), longest_read, read_count)
 
   # Reads the remaining bytes as text, or returns `Error(NotUtf8)` for
   # invalid UTF-8.

@@ -191,10 +191,12 @@ socket_watch_with!(socket, watcher, key) -> socket.watch_with!(watcher, key)
 socket_close! : UdpSocket => Result({}, CloseError)
 socket_close!(socket) -> socket.close!()
 
-watched_socket_receive! : WatchedUdpSocket => Result(Datagram, [WouldWait, TooLong, Other(Nat)])
+watched_socket_receive! :
+  WatchedUdpSocket => Result(Datagram, [WouldWait, TooLong, Other(Nat)])
 watched_socket_receive!(socket) -> socket.receive!(512)
 
-watched_socket_send! : (WatchedUdpSocket, Address, List(U8)) => Result({}, [WouldWait, TooLong, Unreachable, Denied, Other(Nat)])
+watched_socket_send! : (WatchedUdpSocket, Address, List(U8)) =>
+  Result({}, [WouldWait, TooLong, Unreachable, Denied, Other(Nat)])
 watched_socket_send!(socket, address, bytes) -> socket.send!(address, bytes)
 
 watched_socket_address! : WatchedUdpSocket => Result(Address, [Other(Nat)])
@@ -236,7 +238,8 @@ stops_watch_with!(stops, watcher, key) -> stops.watch_with!(watcher, key)
 watched_stops_close! : WatchedStopRequests => {}
 watched_stops_close!(stops) -> stops.close!()
 
-change : Change -> {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool, is_urgent: Bool}
+change : Change ->
+  {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool, is_urgent: Bool}
 change(change) -> change
 
 main!(host) -> host.exit!(0)

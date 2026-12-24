@@ -1,6 +1,6 @@
 # What passes between programs: each line says what one arrangement came to.
 
-import std.host {Host, OutputMode.*, Process, StartError, command, shell}
+import faun.host {Host, OutputMode.*, Process, StartError, command, shell}
 
 main!(host) -> (
   host.println!("pipeline: ${pipeline!(host)}")
@@ -20,14 +20,18 @@ pipeline! : Host => Str
 pipeline!(host) -> (
   environment = host.environment!()
   host.programs.open_pipe!() is Ok(between) else return "no pipe"
-  first = host.programs.start!(command("printf", ["a\nb\n"], environment), {stdin: Null, stdout: ToPipe(between.writer), stderr: Inherited})
+  first = host.programs.start!(command("printf", ["a\nb\n"], environment), {
+    stdin: Null, stdout: ToPipe(between.writer), stderr: Inherited
+  })
   host.programs.open_pipe!() is (
     Error(_) then (
       _ = between.reader.close!()
       "${ended!(first)} no pipe"
     )
     Ok({reader, writer}) then (
-      second = host.programs.start!(command("tr", ["ab", "xy"], environment), {stdin: FromPipe(between.reader), stdout: ToPipe(writer), stderr: Inherited})
+      second = host.programs.start!(command("tr", ["ab", "xy"], environment), {
+        stdin: FromPipe(between.reader), stdout: ToPipe(writer), stderr: Inherited
+      })
       read = reader.read_all!()
       _ = reader.close!()
       "${read.map(|bytes| Str.from_utf8(bytes))} ${ended!(first)} ${ended!(second)}"
@@ -55,7 +59,10 @@ both_to_one!(host) -> (
       "no copy"
     )
     Ok(copy) then (
-      process = host.programs.start!(shell("echo out; echo err >&2; echo out", [], host.environment!()), {stdin: Null, stdout: ToPipe(writer), stderr: ToPipe(copy)})
+      process = host.programs.start!(
+        shell("echo out; echo err >&2; echo out", [], host.environment!()),
+        {stdin: Null, stdout: ToPipe(writer), stderr: ToPipe(copy)},
+      )
       read = reader.read_all!()
       _ = reader.close!()
       "${read.map(|bytes| Str.from_utf8(bytes))} ${ended!(process)}"
@@ -68,7 +75,9 @@ files!(host) -> (
   environment = host.environment!()
   host.files.open_output!("written.txt", Overwrite) is Ok(output) else return "no file"
   _ = output.write!("first\n".to_utf8())
-  written = ended!(host.programs.start!(command("echo", ["second"], environment), {stdin: Null, stdout: ToFile(output), stderr: Null}))
+  written = ended!(host.programs.start!(command("echo", ["second"], environment), {
+    stdin: Null, stdout: ToFile(output), stderr: Null
+  }))
   host.files.open!("written.txt") is Ok(input) else return "no file"
   host.programs.open_pipe!() is (
     Error(_) then (
@@ -76,7 +85,9 @@ files!(host) -> (
       "no pipe"
     )
     Ok({reader, writer}) then (
-      process = host.programs.start!(command("cat", [], environment), {stdin: FromFile(input), stdout: ToPipe(writer), stderr: Null})
+      process = host.programs.start!(command("cat", [], environment), {
+        stdin: FromFile(input), stdout: ToPipe(writer), stderr: Null
+      })
       read = reader.read_all!()
       _ = reader.close!()
       "${written} ${read.map(|bytes| Str.from_utf8(bytes))} ${ended!(process)}"
@@ -85,7 +96,9 @@ files!(host) -> (
 )
 
 sleeping! : (Host, Str) => Result(Process, StartError)
-sleeping!(host, script) -> host.programs.start!(shell(script, [], host.environment!()), {stdin: Null, stdout: Null, stderr: Null})
+sleeping!(host, script) -> host.programs.start!(
+  shell(script, [], host.environment!()), {stdin: Null, stdout: Null, stderr: Null}
+)
 
 killed! : Host => Str
 killed!(host) -> sleeping!(host, "exec sleep 60") is (
@@ -149,14 +162,19 @@ unread! : Host => Str
 unread!(host) -> (
   host.programs.open_pipe!() is Ok({reader, writer}) else return "no pipe"
   _ = reader.close!()
-  ended!(host.programs.start!(shell("while :; do echo y; done", [], host.environment!()), {stdin: Null, stdout: ToPipe(writer), stderr: Null}))
+  ended!(host.programs.start!(
+    shell("while :; do echo y; done", [], host.environment!()),
+    {stdin: Null, stdout: ToPipe(writer), stderr: Null},
+  ))
 )
 
 # What is passed to a program that does not start is closed all the same.
 unstarted! : Host => Str
 unstarted!(host) -> (
   host.programs.open_pipe!() is Ok({reader, writer}) else return "no pipe"
-  process = host.programs.start!(command("/no/such/program", [], host.environment!()), {stdin: Null, stdout: ToPipe(writer), stderr: Null})
+  process = host.programs.start!(command("/no/such/program", [], host.environment!()), {
+    stdin: Null, stdout: ToPipe(writer), stderr: Null
+  })
   read = reader.read_all!()
   _ = reader.close!()
   "${read} ${ended!(process)}"

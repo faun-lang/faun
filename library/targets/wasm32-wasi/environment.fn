@@ -28,20 +28,27 @@ Environment : [Environment(List(List(U8)))].(
   # Returns the entries, each `NAME=value`, in order.
   entries : Environment -> List(List(U8))
   entries(Environment(entries)) -> entries
-  expect Environment.of_entries(["A=1".to_utf8()]).insert("B", "2".to_utf8()).entries() == ["A=1".to_utf8(), "B=2".to_utf8()]
+  expect Environment.of_entries(["A=1".to_utf8()])
+    .insert("B", "2".to_utf8())
+    .entries() == ["A=1".to_utf8(), "B=2".to_utf8()]
 
   # Returns the variable's value, or `Error(Missing)` where it is not set.
   get : (Environment, Str) -> Result(List(U8), [Missing])
   get(Environment(entries), name) -> (
     prefix = started(name)
-    entries.find(|entry| is_of(entry, prefix)).map(|entry| entry.drop(prefix.size())).set_error(Missing)
+    entries.find(|entry| is_of(entry, prefix))
+      .map(|entry| entry.drop(prefix.size()))
+      .set_error(Missing)
   )
-  expect Environment.empty.insert("HOME", "/root".to_utf8()).get("HOME") == Ok("/root".to_utf8())
+  expect Environment.empty.insert("HOME", "/root".to_utf8()).get("HOME")
+    == Ok("/root".to_utf8())
   expect Environment.empty.insert("HOME", []).get("HOME") == Ok([])
   expect Environment.empty.get("HOME") == Error(Missing)
 
-  expect Environment.of_entries(["A=1".to_utf8(), "A=2".to_utf8()]).get("A") == Ok("1".to_utf8())
-  expect Environment.of_entries(["AB=1".to_utf8(), "A".to_utf8()]).get("A") == Error(Missing)
+  expect Environment.of_entries(["A=1".to_utf8(), "A=2".to_utf8()]).get("A")
+    == Ok("1".to_utf8())
+  expect Environment.of_entries(["AB=1".to_utf8(), "A".to_utf8()]).get("A")
+    == Error(Missing)
 
   # Returns the environment with the variable set to the value.
   insert : (Environment, Str, List(U8)) -> Environment
@@ -59,7 +66,9 @@ Environment : [Environment(List(List(U8)))].(
   )
   expect Environment.empty.insert("A", [49]).remove("A").get("A") == Error(Missing)
 
-  expect Environment.of_entries(["A=1".to_utf8(), "A=2".to_utf8()]).remove("A").entries() == []
+  expect Environment.of_entries(["A=1".to_utf8(), "A=2".to_utf8()])
+    .remove("A")
+    .entries() == []
 
   # Returns the environment with only the variables named.
   keep : (Environment, List(Str)) -> Environment
@@ -67,7 +76,10 @@ Environment : [Environment(List(List(U8)))].(
     prefixes = names.map(started)
     Environment(entries.keep_if(|entry| prefixes.any(|prefix| is_of(entry, prefix))))
   )
-  expect Environment.empty.insert("PATH", [47]).insert("TOKEN", [49]).keep(["PATH", "HOME"]).entries() == ["PATH=/".to_utf8()]
+  expect Environment.empty.insert("PATH", [47])
+    .insert("TOKEN", [49])
+    .keep(["PATH", "HOME"])
+    .entries() == ["PATH=/".to_utf8()]
 )
 
 started : Str -> List(U8)
@@ -88,4 +100,5 @@ expect Environment.empty.insert("", [49]).entries() == [['=', 49, 0]]
 expect Environment.empty.insert("A=B", [49]).entries() == [['A', '=', 'B', '=', 49, 0]]
 
 read_environment! : {} => Environment
-read_environment!(_) -> Environment(arguments!(environment_count!({}), environment_byte!))
+read_environment!(_) ->
+  Environment(arguments!(environment_count!({}), environment_byte!))

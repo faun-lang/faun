@@ -6,25 +6,37 @@ export {Request, read_request, response}
 Request = {target: Str, headers: List((Str, Str))}
 
 # Returns the request the bytes begin with and what follows it.
-read_request : (List(U8), Nat) -> Result((Request, List(U8)), [Incomplete, Malformed, TooLong])
+read_request :
+  (List(U8), Nat) -> Result((Request, List(U8)), [Incomplete, Malformed, TooLong])
 read_request(bytes, largest) -> (
-  end = head_size(bytes, 0).set_error(if bytes.size() < largest then Incomplete else TooLong)?
+  end = head_size(bytes, 0).set_error(
+    if bytes.size() < largest then Incomplete else TooLong
+  )?
   head = Str.from_utf8(bytes.keep(end)).set_error(Malformed)?
   head.split("\r\n") is [first, *lines] else return Error(Malformed)
   first.split(" ") is ["GET", target, "HTTP/1.1"] else return Error(Malformed)
   headers = lines.try_map(read_header)?
   Ok(({target, headers}, bytes.drop(end + 4)))
 )
-expect read_request("GET /a HTTP/1.1\r\nHost: x\r\nX-Y:  b:c \r\n\r\nz".to_utf8(), 99) == Ok(({target: "/a", headers: [("host", "x"), ("x-y", "b:c")]}, ['z']))
-expect read_request("GET /a HTTP/1.1\r\n\r\n".to_utf8(), 99) == Ok(({target: "/a", headers: []}, []))
+expect read_request(
+  "GET /a HTTP/1.1\r\nHost: x\r\nX-Y:  b:c \r\n\r\nz".to_utf8(), 99
+) == Ok(({target: "/a", headers: [("host", "x"), ("x-y", "b:c")]}, ['z']))
+expect read_request("GET /a HTTP/1.1\r\n\r\n".to_utf8(), 99)
+  == Ok(({target: "/a", headers: []}, []))
 expect read_request("GET /a HTTP/1.1\r\nHost: x\r\n".to_utf8(), 99) == Error(Incomplete)
 expect read_request("GET /a HTTP/1.1\r\nHost: x\r\n".to_utf8(), 9) == Error(TooLong)
-expect ["POST / HTTP/1.1\r\n\r\n", "GET / HTTP/1.0\r\n\r\n", "\r\n\r\n", "GET / HTTP/1.1\r\nHost\r\n\r\n", "GET / HTTP/1.1\r\n x: y\r\n\r\n"].all(|text| read_request(text.to_utf8(), 99) == Error(Malformed))
+expect [
+  "POST / HTTP/1.1\r\n\r\n",
+  "GET / HTTP/1.0\r\n\r\n",
+  "\r\n\r\n",
+  "GET / HTTP/1.1\r\nHost\r\n\r\n",
+  "GET / HTTP/1.1\r\n x: y\r\n\r\n",
+].all(|text| read_request(text.to_utf8(), 99) == Error(Malformed))
 
-head_size : (List(U8), Nat) -> Result(Nat, [NotFound])
+head_size : (List(U8), Nat) -> Result(Nat, [Missing])
 head_size(['\r', '\n', '\r', '\n', *_], at) -> Ok(at)
 head_size([_, *rest], at) -> head_size(rest, at + 1)
-head_size([], _) -> Error(NotFound)
+head_size([], _) -> Error(Missing)
 
 # A name with a space in it could be read as another header by a proxy.
 read_header : Str -> Result((Str, Str), [Malformed])
@@ -43,4 +55,5 @@ response(status, headers) -> (
   lines = headers.map(|(name, value)| "${name}: ${value}\r\n").join("")
   "HTTP/1.1 ${status}\r\n${lines}\r\n".to_utf8()
 )
-expect response("400 Bad Request", [("Connection", "close")]) == "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".to_utf8()
+expect response("400 Bad Request", [("Connection", "close")])
+  == "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".to_utf8()

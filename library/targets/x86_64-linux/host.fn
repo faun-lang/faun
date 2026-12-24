@@ -6,7 +6,44 @@ package {
   },
 }
 
-import shared.types {Bytes, Chunk, OutputMode.*, EditMode.*, Entry, Kind, Info, IoError, OpenError, ListError, InspectError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, WindowEvent.*, PresentError, dbg_hidden}
+import shared.types {
+  Bytes,
+  Chunk,
+  OutputMode.*,
+  EditMode.*,
+  Entry,
+  Kind,
+  Info,
+  IoError,
+  OpenError,
+  ListError,
+  InspectError,
+  ReadError,
+  LinesError,
+  WriteError,
+  SyncError,
+  CloseError,
+  RenameError,
+  RemoveError,
+  EntropyError,
+  Instant,
+  Change,
+  Ip.*,
+  Address,
+  Datagram,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
+  WatchError,
+  WindowEvent.*,
+  PresentError,
+  dbg_hidden,
+}
+import shared.lines {write_every_line!}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown}
@@ -15,8 +52,23 @@ import directories {Directories.*, Directory}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
 import environment {Environment, read_environment!}
-import programs {Programs.*, Command, command, shell, Streams, Status, StartError, Process, WatchedProcess, RunLimits, Finished, RunError}
-import pipes {InputPipe, OutputPipe, WatchedInputPipe, WatchedOutputPipe, PipeWriteError}
+import programs {
+  Programs.*,
+  Command,
+  command,
+  shell,
+  Streams,
+  Status,
+  StartError,
+  Process,
+  WatchedProcess,
+  RunLimits,
+  Finished,
+  RunError,
+}
+import pipes {
+  InputPipe, OutputPipe, WatchedInputPipe, WatchedOutputPipe, PipeWriteError
+}
 import clocks {WallClock.*, MonotonicClock.*}
 import network {
   Listeners.*,
@@ -172,6 +224,7 @@ start!(main!) -> main!(Host({
   workers: Workers,
   cores: Cores,
   display: Display,
+  sound: Sound,
   programs: Programs,
 }))
 
@@ -206,6 +259,8 @@ Host : {
   cores: Cores,
   # The compositor's display, to show windows on.
   display: Display,
+  # The sound server, to play sound with.
+  sound: Sound,
   # The capability to start other programs, which can do anything.
   programs: Programs,
 }.(

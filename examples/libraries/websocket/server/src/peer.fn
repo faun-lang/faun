@@ -108,7 +108,8 @@ opened(peer, bytes) -> read_request(bytes, largest_request) is (
   Error(Malformed | TooLong) then rejected(peer, "400 Bad Request", [])
   Ok((request, rest)) then accept(request.headers) is (
     Error(NotAnUpgrade | InvalidKey) then rejected(peer, "400 Bad Request", [])
-    Error(UnsupportedVersion) then rejected(peer, "426 Upgrade Required", [("Sec-WebSocket-Version", "13")])
+    Error(UnsupportedVersion) then
+      rejected(peer, "426 Upgrade Required", [("Sec-WebSocket-Version", "13")])
     Ok(headers) then (
       accepted = queue(peer, [response("101 Switching Protocols", headers)])
       heard(
@@ -124,7 +125,12 @@ opened(peer, bytes) -> read_request(bytes, largest_request) is (
 )
 
 rejected : (Peer, Str, List((Str, Str))) -> Peer
-rejected(peer, status, headers) -> {phase: Leaving, *queue(peer, [response(status, [("Connection", "close"), ("Content-Length", "0"), *headers])])}
+rejected(peer, status, headers) -> {
+  phase: Leaving,
+  *queue(peer, [response(status, [
+    ("Connection", "close"), ("Content-Length", "0"), *headers
+  ])]),
+}
 
 heard : (Peer, List(U8)) -> Peer
 heard(peer, bytes) -> (
@@ -160,7 +166,8 @@ ended(peer) -> gone(peer)
 # The client sent nothing for as long as it may.
 fell_silent : Peer -> Peer
 fell_silent(peer) -> peer.phase is (
-  Open if !peer.is_silent then queue({is_silent: True, *peer}, peer.connection.ping([], Unmasked).ok_or([]))
+  Open if !peer.is_silent then
+    queue({is_silent: True, *peer}, peer.connection.ping([], Unmasked).ok_or([]))
   _ then gone(peer)
 )
 
@@ -194,7 +201,11 @@ leaving(peer, phase) -> peer.phase is (
 queue : (Peer, List(List(U8))) -> Peer
 queue(peer, pieces)
   if waiting_size(peer) > peer.limits.backlog then gone(peer)
-  else {outbox: peer.outbox.concat(pieces), queued: peer.queued + pieces.map(.size()).sum(), *peer}
+  else {
+    outbox: peer.outbox.concat(pieces),
+    queued: peer.queued + pieces.map(.size()).sum(),
+    *peer,
+  }
 
 waiting_size : Peer -> Nat
 waiting_size(peer) -> peer.queued + peer.sending
@@ -252,19 +263,25 @@ joined(limits) -> (
 
 expect (
   peer = after_sending(default_limits, [opening.keep(20), opening])
-  told(peer) == ["joined"] & first_line(peer) == "HTTP/1.1 101 Switching Protocols".to_utf8()
+  told(peer) == ["joined"]
+    & first_line(peer) == "HTTP/1.1 101 Switching Protocols".to_utf8()
 )
 expect (
   peer = after_sending(default_limits, ["POST / HTTP/1.1\r\n\r\n".to_utf8()])
-  told(peer) == [] & peer.phase == Leaving & first_line(peer) == "HTTP/1.1 400 Bad Request".to_utf8()
+  told(peer) == []
+    & peer.phase == Leaving
+    & first_line(peer) == "HTTP/1.1 400 Bad Request".to_utf8()
 )
-expect first_line(after_sending(default_limits, [request_with_version("8")])) == "HTTP/1.1 426 Upgrade Required".to_utf8()
+expect first_line(after_sending(default_limits, [request_with_version("8")]))
+  == "HTTP/1.1 426 Upgrade Required".to_utf8()
 
 # A message before a `Close` in the same read has its reply sent first.
 expect (
   peer = arrived(joined(default_limits), hello.concat(farewell))
   replied = resumed(sending({news: [], *peer}, Message.Text("Hi")))
-  told(peer) == ["received", "resume"] & told(replied) == ["left"] & replied.outbox.join([]) == [0x81, 2, 'H', 'i', 0x88, 0]
+  told(peer) == ["received", "resume"]
+    & told(replied) == ["left"]
+    & replied.outbox.join([]) == [0x81, 2, 'H', 'i', 0x88, 0]
 )
 
 # A client that reads too slowly is dropped, and leaves once.
@@ -272,17 +289,25 @@ expect (
   slow = joined({backlog: 3, *default_limits})
   waiting = sending(slow, Message.Text("Hi"))
   dropped = sending(sending(waiting, Message.Text("Hi")), Message.Text("Hi"))
-  has_room(slow) & !has_room(waiting) & dropped.phase == Gone & dropped.outbox == [] & told(dropped) == ["left"]
+  has_room(slow)
+    & !has_room(waiting)
+    & dropped.phase == Gone
+    & dropped.outbox == []
+    & told(dropped) == ["left"]
 )
 
 # A silent client is sent a ping, and then dropped unless it sent something.
 expect (
   asked = fell_silent(joined(default_limits))
-  asked.outbox.join([]) == [0x89, 0] & fell_silent(asked).phase == Gone & fell_silent(arrived(asked, hello)).phase == Open
+  asked.outbox.join([]) == [0x89, 0]
+    & fell_silent(asked).phase == Gone
+    & fell_silent(arrived(asked, hello)).phase == Open
 )
 
 # A client that the program disconnects leaves once, whatever its stream does.
 expect (
   leaving = disconnecting(joined(default_limits), CloseCode.normal, "")
-  leaving.outbox.join([]) == [0x88, 2, 3, 232] & leaving.phase == Leaving & told(ended(leaving)) == ["left"]
+  leaving.outbox.join([]) == [0x88, 2, 3, 232]
+    & leaving.phase == Leaving
+    & told(ended(leaving)) == ["left"]
 )

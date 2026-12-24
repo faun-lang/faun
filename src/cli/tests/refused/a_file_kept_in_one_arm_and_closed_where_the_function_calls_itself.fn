@@ -1,4 +1,4 @@
-import std.host {Host, InputFile}
+import faun.host {Host, InputFile}
 
 main!(host) -> host.files.open!("a") is (
   Ok(file) then (

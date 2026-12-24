@@ -1,6 +1,6 @@
 # Runs `tool` as found in the directories its argument lists.
 
-import std.host {command}
+import faun.host {command}
 
 main!(host) -> (
   list = host.args!().get(1).ok_or([])

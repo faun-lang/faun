@@ -9,7 +9,9 @@ encode(bytes) -> (
   whole = complete.flat_map(|group| symbols(group, 4))
   last = remainder is (
     [] then []
-    _ then symbols(remainder, remainder.size() + 1).concat(List.repeat('=', 3 - remainder.size()))
+    _ then symbols(remainder, remainder.size() + 1).concat(List.repeat(
+      '=', 3 - remainder.size()
+    ))
   )
   Str.from_ascii(whole.concat(last)).ok_or("")
 )
@@ -30,9 +32,14 @@ symbol(bits)
   else '/'
 
 is_base64_symbol : U8 -> Bool
-is_base64_symbol(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit() | byte == '+' | byte == '/'
+is_base64_symbol(byte) ->
+  byte.is_ascii_letter() | byte.is_ascii_digit() | byte == '+' | byte == '/'
 
 # RFC 4648's test vectors.
-expect ["", "f", "fo", "foo", "foob", "fooba", "foobar"].map(|text| encode(text.to_utf8())) == ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+expect ["", "f", "fo", "foo", "foob", "fooba", "foobar"].map(|text|
+  encode(text.to_utf8())
+) == ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
 expect encode([251, 255, 191]) == "+/+/"
-expect encode(List.range(256).map(U8.wrap)).to_utf8().all(|byte| byte == '=' | is_base64_symbol(byte))
+expect encode(List.range(256).map(U8.wrap))
+  .to_utf8()
+  .all(|byte| byte == '=' | is_base64_symbol(byte))
