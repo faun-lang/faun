@@ -55,6 +55,16 @@ pub enum Warning {
     FailedTest {
         first: Span,
     },
+    /// A function reads a parameter only to call itself.
+    IdleParameter {
+        name: String,
+        function: String,
+        passed: Span,
+    },
+    /// A function calls itself with the arguments that it was called with.
+    EndlessCall {
+        function: String,
+    },
     /// An expectation's two sides are written alike.
     SelfComparison,
     /// An expectation is `True` whatever the code does.
@@ -160,6 +170,7 @@ impl Warning {
     pub fn at(self, ModuleSite { module, span }: ModuleSite) -> PassError {
         let other = match self {
             Self::FailedTest { first } => Some((first, "first tested here")),
+            Self::IdleParameter { passed, .. } => Some((passed, "passed on here")),
             _ => None,
         };
         let warning = Message::from(self).at(module, span);
@@ -229,6 +240,17 @@ impl From<Warning> for Message {
             }
             Warning::FailedTest { .. } => {
                 Self::new("this test is always false here").label("tested again here")
+            }
+            Warning::IdleParameter { name, function, .. } => Self::new(format!(
+                "`{name}` is read only to call `{function}` again"
+            ))
+            .help(format!(
+                "remove it, here and where `{function}` is called, or name it `_{name}`"
+            )),
+            Warning::EndlessCall { function } => {
+                Self::new(format!("this call of `{function}` never returns")).note(format!(
+                    "`{function}` is called again with the same arguments"
+                ))
             }
             Warning::SelfComparison => Self::new("this expectation compares a value with itself")
                 .help("compare it with the value it should be, or call `equals` to test that"),

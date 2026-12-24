@@ -1,0 +1,40 @@
+warning: this call of `Celsius.equals` never returns
+ --> a_call_that_never_returns.fn:5:19
+  |
+5 |   equals(a, b) -> a == b
+  |                   ^^^^^^
+  |
+  = note: `Celsius.equals` is called again with the same arguments
+
+warning: this call of `Celsius.inspect` never returns
+ --> a_call_that_never_returns.fn:8:26
+  |
+8 |   inspect(degrees) -> "${degrees} degrees"
+  |                          ^^^^^^^
+  |
+  = note: `Celsius.inspect` is called again with the same arguments
+
+warning: this call of `summed` never returns
+  --> a_call_that_never_returns.fn:14:21
+   |
+14 |   if first > n then summed(n, xs) + first
+   |                     ^^^^^^^^^^^^^
+   |
+   = note: `summed` is called again with the same arguments
+
+warning: `limit` is read only to call `total` again
+  --> a_call_that_never_returns.fn:20:7
+   |
+20 | total(limit, [x, *xs], sum) -> total(limit, xs, sum + x)
+   |       ^^^^^                          ----- passed on here
+   |
+   = help: remove it, here and where `total` is called, or name it `_limit`
+
+warning: both branches of this `if` are the same
+  --> a_call_that_never_returns.fn:31:3
+   |
+31 |   if x > n then found(xs, n) else found(xs, n)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: write the code once, without the `if`
+

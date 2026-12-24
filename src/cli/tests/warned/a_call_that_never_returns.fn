@@ -1,0 +1,46 @@
+import faun.host {Host}
+
+Celsius : Nat.(
+  equals : (Celsius, Celsius) -> Bool
+  equals(a, b) -> a == b
+
+  inspect : Celsius -> Str
+  inspect(degrees) -> "${degrees} degrees"
+)
+
+summed : (Nat, List(Nat)) -> Nat
+summed(n, xs) -> (
+  first = xs.first().ok_or(0)
+  if first > n then summed(n, xs) + first
+  else first * summed(n, xs)
+)
+
+total : (Nat, List(Nat), Nat) -> Nat
+total(_, [], sum) -> sum
+total(limit, [x, *xs], sum) -> total(limit, xs, sum + x)
+
+# Each of these has other arguments or another path, reads what it passes on, or
+# is an effect that may differ the next time.
+swapped : (Nat, Nat) -> Nat
+swapped(0, b) -> b
+swapped(a, b) -> swapped(b, a)
+
+found : (List(Nat), Nat) -> Result(Nat, [Missing])
+found(xs, n) -> (
+  x = xs.get(n).set_error(Missing)?
+  if x > n then found(xs, n) else found(xs, n)
+)
+
+known : List(Nat) -> Nat
+known(xs) -> xs.first().ok_or(known(xs))
+
+clamped : (Nat, List(Nat)) -> Nat
+clamped(limit, []) -> limit
+clamped(limit, [_, *xs]) -> clamped(limit, xs)
+
+kept : (Nat, List(Nat)) -> Nat
+kept(_, []) -> 0
+kept(_unit, [x, *xs]) -> x + kept(_unit, xs)
+
+wait! : Host => {}
+wait!(host) -> if host.stdout.write!([63]) is Ok(_) then {} else wait!(host)

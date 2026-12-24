@@ -13,6 +13,7 @@ use crate::typed as t;
 use faun_diagnostics::warnings::Warning;
 
 mod decided_tests;
+mod own_calls;
 mod repeated_code;
 mod same_code;
 
@@ -53,8 +54,9 @@ pub(crate) fn warn(functions: &[t::Function], cx: &mut Context) {
             prelude: &cx.prelude,
             symbols: &cx.symbols,
         };
-        let warnings =
-            certain(decided_tests::judge(written)).chain(certain(repeated_code::judge(written)));
+        let warnings = certain(decided_tests::judge(written))
+            .chain(certain(repeated_code::judge(written)))
+            .chain(own_calls::find(function.name, written));
         found.extend(warnings.map(|Found { at, warning }| {
             let at = ModuleSite { module, span: at };
             (at, warning)
