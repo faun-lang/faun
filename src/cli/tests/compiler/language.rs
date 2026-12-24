@@ -43,7 +43,7 @@ const RUNNING: &[Program] = &[
          bumped(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler})
 
          counted : (Boxed(Str), List(Nat)) -> Boxed(Str)
-         counted(boxed, xs) -> xs.fold(boxed, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
+         counted(start, xs) -> xs.fold(start, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
 
          stepped : Cursor -> Cursor
          stepped(cursor) -> Cursor({at: cursor.at + 1, line.column: cursor.line.column + 2, *cursor})
@@ -97,12 +97,32 @@ const RUNNING: &[Program] = &[
            args = host.args!()
            k = args.size() + 9
            scaled = |v| v * 2 + k
-           k = 0
+           zero = 0
            pair = |(a, b), c| a * b + c
            mapped = [1, 2].map(scaled)
-           host.exit!(U8.wrap(mapped.sum() + scaled(3) + pair((2, 3), k) + [(1, 1)].map(|p| pair(p, 4)).sum()))
+           host.exit!(U8.wrap(mapped.sum() + scaled(3) + pair((2, 3), zero) + [(1, 1)].map(|p| pair(p, 4)).sum()))
          )",
         expected: 53,
+    },
+    Program {
+        name: "arithmetic between numerals is exact, and wraps with a value the program computes",
+        source: "row = 40
+         page = row * 5
+         chunk = 64 * 1024
+         below : Int
+         below = 1 - 3 + 4
+         top : U8
+         top = 200 + 55
+         main!(host) -> (
+           args = host.args!()
+           x = U16.wrap(args.size() + 63)
+           wrapped = x * 1024
+           stopped = args.size() - 3
+           low = U8.wrap(args.size()) - 2
+           host.exit!(if wrapped == 0 & stopped == 0 & low == top & chunk == 65536 & below == 2 & U16.wrap(chunk) == 0
+             then page else 1)
+         )",
+        expected: 200,
     },
     Program {
         name: "a list built with elements and lists after its rest joins them in order",
@@ -1213,7 +1233,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a top-level value takes the one type its uses across the program give it",
-        source: "t = 200
+        source: "t = 70
          u = t + t
          digits = ['1', '2']
 
@@ -1224,7 +1244,7 @@ const RUNNING: &[Program] = &[
          first(bytes) -> bytes.get(0).ok_or(0)
 
          main!(host) -> host.exit!(byte(u) + byte(t) + first(digits))",
-        expected: (144 + 200 + 49) % 256,
+        expected: (140 + 70 + 49) % 256,
     },
     Program {
         name: "a field's numeral a generic definition answers takes its default where nothing types it",
@@ -1293,14 +1313,14 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a block's binding is its own, unseen by the arguments after it",
         source: "assigned(n) -> (
-           x = n
            (x = 5
-           x).add(x)
+           x).add((x = n
+           x))
          )
          called(n) -> (
-           x = n
            Nat.add((x = 5
-           x), x)
+           x), (x = n
+           x))
          )
 
          main!(host) -> host.exit!(U8.wrap(assigned(1) + called(1) * 10))",

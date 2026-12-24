@@ -1,0 +1,4 @@
+main!(host) -> (
+  n = 3
+  host.exit!(U8.wrap(n - 5))
+)

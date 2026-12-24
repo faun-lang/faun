@@ -1,0 +1,10 @@
+seen : (Result(Nat, [Gone]), Nat) -> Nat
+seen(r, n) -> r is (
+  Ok(n) then n
+  Error(_) then n
+)
+
+either : (Result(Nat, Nat), Nat) -> Nat
+either(r, n) -> r is (Ok(n) | Error(n) then n)
+
+main!(host) -> host.exit!(U8.wrap(seen(Ok(1), 2) + either(Ok(1), 2)))

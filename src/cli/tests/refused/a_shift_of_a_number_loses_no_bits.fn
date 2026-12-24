@@ -1,0 +1,4 @@
+high : U8
+high = 1 << 8
+
+main!(host) -> host.exit!(high)

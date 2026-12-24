@@ -1,5 +1,7 @@
-use super::test_support::returned;
-use super::{Binary, Builder, Class, Op, Program, Relation, Residue, ValueId, rotate, validate};
+use super::test_support::{left_unread, returned};
+use super::{
+    Binary, Builder, Class, Op, Program, Relation, Residue, Termination, ValueId, rotate, validate,
+};
 
 /// `value` as a word no pass knows before the program runs: what a loop
 /// iterating no times leaves with.
@@ -253,4 +255,18 @@ fn writes_step_constant_only_where_step_reads_it() {
     assert!(laid_out(&value).0);
     assert_eq!(Residue::of(&value).unused_values, 0);
     assert_eq!(returned(&value, value.entry()), [56u8.into()]);
+}
+
+#[test]
+fn a_rotated_loop_that_may_hang_stays_unread() {
+    let left = |termination| {
+        left_unread(count(0, Start::Runtime), termination, |p| {
+            let rotated = rotate(&p);
+            assert_ne!(rotated.ops.len(), p.ops.len(), "nothing was rotated");
+            rotated
+        })
+    };
+    assert_eq!(left(Termination::MayHang), 1);
+    assert_eq!(left(Termination::Unsaid), 1);
+    assert_eq!(left(Termination::Ends), 0);
 }

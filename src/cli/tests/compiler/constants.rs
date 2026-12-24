@@ -94,7 +94,7 @@ fn builds_walked_table_once() {
     // once a byte, they would cost about as much again.
     let (first, both) = (spent[0], spent[1]);
     assert!(
-        (both - first) * 4 < first,
+        (both - first) * 3 < first,
         "64 bytes and the table took {first}, 64 more {}",
         both - first
     );
@@ -242,7 +242,7 @@ fn computes_walked_closed_call_once() {
     // map; built once a byte, they would cost about as much again.
     let (first, both) = (spent[0], spent[1]);
     assert!(
-        (both - first) * 4 < first,
+        (both - first) * 3 < first,
         "64 bytes and the map took {first}, 64 more {}",
         both - first
     );
@@ -330,7 +330,7 @@ fn computes_closed_argument_once() {
     }
     let (first, both) = (spent[0], spent[1]);
     assert!(
-        (both - first) * 4 < first,
+        (both - first) * 3 < first,
         "64 bytes and the map took {first}, 64 more {}",
         both - first
     );

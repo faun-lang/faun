@@ -1,0 +1,20 @@
+counted : List(Nat) -> Nat
+counted(xs) -> (
+  total = xs.sum()
+  total = xs.size()
+  total
+)
+
+split : (Nat, Nat) -> Nat
+split(left, right) -> (
+  (left, right) = (left / 2, 10)
+  left + right
+)
+
+doubled : Nat -> Nat
+doubled(n) -> (
+  (twice, twice) = (n, n)
+  twice
+)
+
+main!(host) -> host.exit!(U8.wrap(counted([1, 2]) + split(3, 4) + doubled(1)))

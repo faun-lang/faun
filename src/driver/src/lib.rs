@@ -18,16 +18,17 @@ pub use expectations::{Ran, Report, test};
 
 use faun_diagnostics::Diagnostic;
 use faun_diagnostics::commands::refused_by_target;
+use faun_frontend::Snapshot;
 use faun_frontend::platform::Platform;
 use faun_machine::ir;
 use faun_machine::targets::{SymbolTable, Target};
 
-/// Compiles against the standard library checked when this crate was built,
-/// rather than check it again for each program. `FAUN_LIBRARY` still selects
-/// sources on disk.
+/// Compiles against the standard library and the target's host checked when
+/// this crate was built, rather than check them again for each program.
+/// `FAUN_LIBRARY` still selects sources on disk.
 pub fn load_standard() {
-    static LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
-    faun_frontend::use_standard_snapshot(LIBRARY);
+    static LIBRARIES: &[Snapshot] = include!(concat!(env!("OUT_DIR"), "/snapshots.rs"));
+    faun_frontend::use_snapshots(LIBRARIES);
 }
 
 /// Describes `target` to the frontend.

@@ -29,11 +29,9 @@ fn argument_preserves_non_utf8_bytes() {
         let ran = run_with_invalid(
             target,
             r#"main!(host) -> (
-              args = host.args!()
-              turned = U8.wrap(65).rotate_left(args.size() * 8)
+              turned = U8.wrap(65).rotate_left(host.args!().size() * 8)
               _ = host.stdout.write_some!([turned])
-              args = host.args!()
-              argument = args.get(1).ok_or([])
+              argument = host.args!().get(1).ok_or([])
               host.println!("${argument}")
               host.exit!(0)
             )"#,
@@ -82,15 +80,13 @@ fn arguments_stay_as_they_were() {
     let package = Package::new(
         "late-arguments",
         r#"main!(host) -> (
-          args = host.args!()
-          host.println!("${args.size()}")
+          host.println!("${host.args!().size()}")
           opened = host.files.open!("there is no such file")
           none = opened is (
             Error(_) then "none"
             Ok(file) then held!(file)
           )
-          args = host.args!()
-          args = args.drop(1).map(|arg| Str.from_utf8(arg).ok_or(""))
+          args = host.args!().drop(1).map(|arg| Str.from_utf8(arg).ok_or(""))
           host.println!("${none} ${args}")
           host.exit!(0)
         )

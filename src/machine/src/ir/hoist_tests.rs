@@ -1,7 +1,9 @@
 use barb::Bounds;
 
 use super::test_support::returned;
-use super::{Binary, Builder, Class, Op, Program, Relation, ValueId, hoist::hoist, validate};
+use super::{
+    Binary, Builder, Class, Layout, Op, Program, Relation, ValueId, hoist::hoist, validate,
+};
 
 /// What a loop adding something up each round is like.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -295,6 +297,11 @@ enum Remainder {
     ByTheCount,
     /// It takes the quotient too.
     WithAQuotient,
+    /// It takes the remainder and the quotient of the count itself, by one
+    /// less than the divisor, worked out each round.
+    ByOneLess,
+    /// The same, by the sum of the divisor and the count.
+    ByASum,
 }
 
 const SMALL: Class = Class::Bounded(Bounds {
@@ -309,14 +316,24 @@ fn remaining(b: &mut Builder, state: &[ValueId], divisor: ValueId, like: Remaind
     let step = b.constant(SMALL, if like == Remainder::ByTwos { 2 } else { 1 });
     let next = b.binary_at(SMALL, Binary::Add, index, step);
     let three = b.constant(SMALL, 3);
-    let past = b.binary_at(SMALL, Binary::Add, index, three);
-    let by = if like == Remainder::ByTheCount {
-        next
-    } else {
-        divisor
+    let past = match like {
+        Remainder::ByOneLess | Remainder::ByASum => index,
+        _ => b.binary_at(SMALL, Binary::Add, index, three),
+    };
+    let by = match like {
+        Remainder::ByTheCount => next,
+        Remainder::ByOneLess => {
+            let one = b.constant(SMALL, 1);
+            b.binary_at(SMALL, Binary::Monus, divisor, one)
+        }
+        Remainder::ByASum => b.binary_at(SMALL, Binary::Add, divisor, index),
+        _ => divisor,
     };
     let mut digit = b.binary(Binary::Mod, past, by);
-    if like == Remainder::WithAQuotient {
+    if !matches!(
+        like,
+        Remainder::Stepped | Remainder::ByTwos | Remainder::ByTheCount
+    ) {
         let quotient = b.binary(Binary::Div, past, by);
         digit = b.binary(Binary::Add, digit, quotient);
     }
@@ -384,8 +401,26 @@ fn leaves_a_remainder_a_step_does_not_reach() {
         Remainder::ByTwos,
         Remainder::ByTheCount,
         Remainder::WithAQuotient,
+        Remainder::ByASum,
     ] {
         assert!(hoist(&remainders(6, 4, like), 64).is_none());
+    }
+}
+
+/// A divisor known before the loop lets the loop carry both the remainder
+/// and the quotient of its count.
+#[test]
+fn hoists_what_a_count_is_divided_by() {
+    for (rounds, divisor) in [(0, 4), (7, 1), (7, 4), (7, 9)] {
+        let mut p = remainders(rounds, divisor, Remainder::ByOneLess);
+        p.bind_layout(Layout { word_bits: 64 }).unwrap();
+        let hoisted = hoist(&p, 64).expect("a divisor alike every round");
+        validate(&hoisted).unwrap();
+        let carried = super::counters(&hoisted);
+        validate(&carried).unwrap();
+        assert_eq!(divided_each_round(&carried), 0);
+        assert_eq!(each_round(&carried, takes_a_remainder), 0);
+        assert_eq!(returned(&carried, carried.entry()), returned(&p, p.entry()));
     }
 }
 

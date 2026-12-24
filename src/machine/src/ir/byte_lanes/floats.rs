@@ -55,7 +55,7 @@ pub(super) fn scale(f: Format) -> u16 {
     if f == Format::Binary64 { 3 } else { 2 }
 }
 
-fn memory(f: Format) -> Width {
+pub(super) fn memory(f: Format) -> Width {
     if f == Format::Binary64 {
         Width::Word
     } else {
@@ -124,6 +124,9 @@ impl Chunk {
 }
 
 fn address(b: &mut Builder, base: ValueId, bytes: ValueId) -> ValueId {
+    if b.class(base).is_frame() {
+        return b.binary(Binary::Add, base, bytes);
+    }
     let base = b.convert(W, base);
     let ptr = b.binary(Binary::Add, base, bytes);
     b.convert(Class::Address, ptr)

@@ -291,6 +291,9 @@ impl<'a> Bindings<'a> {
             {
                 output.note_definition(id, place, &parameters);
             }
+            if self.cx.library.contains(&function.site.module) {
+                output.set_in_library(id);
+            }
             if let p::Definition::External(provider) = function.definition {
                 let provider = self.cx.symbols.text(provider);
                 output.set_external_symbol(id, provider);

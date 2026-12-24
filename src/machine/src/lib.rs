@@ -40,34 +40,11 @@ pub fn lower_to_machine_ir(
 }
 
 /// The passes [`lower_to_machine_ir`] runs, in order.
-pub const MACHINE_PASSES: [&str; 24] = [
-    "lower",
-    "unbuilt-joins",
-    "fronts",
-    "simplify",
-    "steady-words",
-    "index-sums",
-    "common",
-    "hoist",
-    "echoes",
-    "prune",
-    "unread-params",
-    "append-arms",
-    "orders",
-    "join-ifs",
-    "thread",
-    "guarded-naturals",
-    "branch-bounds",
-    "chains",
-    "select-compares",
-    "in-range",
-    "called-loops",
-    "unroll",
-    "reduce",
-    "accumulate",
-];
+pub fn pass_names() -> impl Iterator<Item = &'static str> {
+    std::iter::once("lower").chain(ir::pass_names())
+}
 
-/// [`lower_to_machine_ir`], passing each of [`MACHINE_PASSES`] and the
+/// [`lower_to_machine_ir`], passing the name of each of [`pass_names`] and the
 /// program it produced to `watch`.
 ///
 /// # Errors
@@ -102,15 +79,11 @@ fn lower_watching(
     let lowered = ir::lower_reporting(program, routines, report)?;
     ir::validate_between_passes(&lowered)?;
     watch("lower", &lowered);
-    let optimized = ir::optimize_lowering(
-        &lowered,
-        Some(routines.word()),
-        routines.length().high,
-        watch,
-    );
-    let accumulated = ir::accumulate_if_needed(&optimized).unwrap_or(optimized);
-    watch("accumulate", &accumulated);
-    Ok(accumulated)
+    let machine = ir::Lowered {
+        word: Some(routines.word()),
+        longest_list: routines.length().high,
+    };
+    Ok(ir::optimize_lowering(lowered, machine, watch))
 }
 
 /// [`lower_to_machine_ir`], for a Barb program built by hand and optimized

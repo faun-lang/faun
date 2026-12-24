@@ -72,24 +72,10 @@ pub enum UnusedBinding {
     Part,
     /// The name is also the field's, as in `{x, *} = point`.
     Field,
+    /// The line gives the name its next value.
     Again,
-    /// The branch that binds the name again ends, and the new value with it.
-    AgainInBranch,
-    /// `list` is what the lambda is called for each element of.
-    AgainInLambda {
-        list: Option<PassedOver>,
-    },
-    /// A block within an expression.
-    AgainInBlock,
     /// A string in the same definition contains `{name}`.
     InBraces,
-}
-
-/// `list.method(|element| …)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PassedOver {
-    pub list: String,
-    pub element: String,
 }
 
 impl From<Warning> for Message {
@@ -166,24 +152,6 @@ fn unused_binding(name: &str, kind: &UnusedBinding) -> Message {
         UnusedBinding::Again => warning.label("bound again here").help(format!(
             "read `{name}` after this line, or remove the binding"
         )),
-        UnusedBinding::AgainInBranch => warning.label("bound again here").help(format!(
-            "bind the branch result to keep the new value: `{name} = if … then … else {name}`"
-        )),
-        UnusedBinding::AgainInLambda { list } => {
-            let warning = warning
-                .label("bound again here")
-                .note(format!("a lambda cannot change `{name}` outside itself"));
-            match list {
-                Some(PassedOver { list, element }) => warning.help(format!(
-                    "carry the value between elements: `{name} = {}.fold({name}, |{name}, {element}| …)`",
-                    shortened(list)
-                )),
-                None => warning,
-            }
-        }
-        UnusedBinding::AgainInBlock => warning
-            .label("bound again here")
-            .note(format!("the new value of `{name}` ends with this block")),
         UnusedBinding::InBraces => warning
             .note(format!("`{{{name}}}` in a string is only text"))
             .help(format!("splice the value into the string: `${{{name}}}`")),

@@ -76,6 +76,7 @@ fn inst(
         specs: spec_range,
         scratch: RegSet::EMPTY,
         clobbers,
+        calls: None,
     });
     code.order.push(id);
     id
@@ -720,9 +721,9 @@ fn what_goes_round_a_loop_joins_in_the_register_an_edge_has_it_in() {
 }
 
 /// `v0` is made in `G0` and read by the loop of block 1, in each bank of
-/// `reads`, and after it. Where `calls`, the loop overwrites every float
-/// register.
-fn loop_reading_an_integer(reads: &[RegSet], calls: bool) -> Code<Reg> {
+/// `reads`, and after it in those of `after`. Where `calls`, the loop
+/// overwrites every float register.
+fn loop_reading_an_integer(reads: &[RegSet], after: &[RegSet], calls: bool) -> Code<Reg> {
     let mut code = code(2);
     let made = [spec(GP, Constraint::Fixed(Reg::G0))];
     inst(&mut code, Some(0), &[], &made, RegSet::EMPTY);
@@ -739,21 +740,31 @@ fn loop_reading_an_integer(reads: &[RegSet], calls: bool) -> Code<Reg> {
     let end = code.order.len();
     let targets = [(1, Range::EMPTY), (2, Range::EMPTY)];
     block(&mut code, &[], 2, end, branch(1, GP, targets));
-    block(&mut code, &[], end, end, Terminator::Halt);
+    for &bank in after {
+        let read = [spec(bank, Constraint::Any)];
+        inst(&mut code, None, &[0], &read, RegSet::EMPTY);
+    }
+    let last = code.order.len();
+    block(&mut code, &[], end, last, Terminator::Halt);
     code
 }
 
 /// It would otherwise cross over and back on every round.
 #[test]
 fn a_loop_starts_with_a_value_in_the_bank_that_reads_it() {
-    let bank = |reads: &[RegSet], calls| {
-        let kept = at_entry(&loop_reading_an_integer(reads, calls), 1, 0);
+    let bank = |reads: &[RegSet], after: &[RegSet], calls| {
+        let kept = at_entry(&loop_reading_an_integer(reads, after, calls), 1, 0);
         let Some(Location::Register(reg)) = kept else {
             panic!("{kept:?}");
         };
         if FP.contains(reg) { FP } else { GP }
     };
-    assert_eq!(bank(&[FP, FP], false), FP);
-    assert_eq!(bank(&[FP, GP], false), GP, "read in both");
-    assert_eq!(bank(&[FP], true), GP, "no float register lasts a round");
+    assert_eq!(bank(&[FP, FP], &[], false), FP);
+    assert_eq!(bank(&[FP], &[GP], false), FP, "read in the other after it");
+    assert_eq!(bank(&[FP, GP], &[], false), GP, "read in both");
+    assert_eq!(
+        bank(&[FP], &[], true),
+        GP,
+        "no float register lasts a round"
+    );
 }

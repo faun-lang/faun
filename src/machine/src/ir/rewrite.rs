@@ -17,12 +17,12 @@
 //! and [`Pass::exit`], and hands [`rebuild_declared`] the declarations it
 //! rewrote.
 
-use super::{BufferMove, BufferPosition, BufferSlice};
+use super::BufferPosition;
 use std::cell::Cell;
 
 use barb::index::Pool;
 
-use super::model::Parameter;
+use super::model::{Parameter, Reads};
 use super::{
     Builder, Class, Definition, Function, FunctionId, Op, Program, Range, RegionId, Terminator,
     ValueId,
@@ -187,7 +187,7 @@ fn declare(output: &mut Program, id: FunctionId) {
         params,
         ops: Range::EMPTY,
         terminator: None,
-        may_hang: false,
+        termination: super::Termination::Unsaid,
     });
     output.functions[id].definition = Definition::Declared(body);
 }
@@ -284,14 +284,14 @@ impl<'a> Rebuild<'a> {
     ) {
         pass.region(region);
         let old = self.source.region(region);
-        b.keep_hanging(old);
+        b.ends(old.termination);
         for (&was, &now) in self.source.values(old.params).iter().zip(params) {
             self.stands_for(was, now);
         }
         for (op, results) in self.source.walk(region) {
             b.in_place_of(self.source.written_at(*op, results), |b| {
                 if !pass.op(self, b, *op, results) {
-                    self.copy(b, *op, results, pass);
+                    self.copied(b, *op, results, pass);
                 }
             });
         }
@@ -345,7 +345,7 @@ impl<'a> Rebuild<'a> {
                     self.region(b, body, params, pass);
                 })
             }
-            bounded => return self.plainly(b, bounded, results),
+            plain => return self.plainly(b, plain, results),
         };
         self.stand(results, &fresh);
     }
@@ -368,221 +368,10 @@ impl<'a> Rebuild<'a> {
         });
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per instruction; the length is the patterns"
-    )]
     fn plainly(&self, b: &mut Builder, op: Op, results: &[ValueId]) {
+        let reads_view = |buffer| b.class(self.value(buffer)) == Class::Address;
         let single = match op {
             Op::Constant { value } => b.constant(self.source.class(results[0]), value),
-            Op::NaturalConstant(data) => b.natural_constant_at(data),
-            Op::AddressOf(data) => b.address_of(data),
-            Op::Frame { bytes, align } => b.frame(bytes, align),
-            Op::Select {
-                condition,
-                then,
-                otherwise,
-            } => b.select_at(
-                self.source.class(results[0]),
-                self.value(condition),
-                self.value(then),
-                self.value(otherwise),
-            ),
-            Op::Cell { tag, fields, shape } => {
-                let ty = self.object_type(results[0]);
-                b.cell(ty, tag, shape, &self.args(fields))
-            }
-            Op::CellTag { cell } => b.cell_tag(self.value(cell)),
-            Op::BufferEmpty { shape } => b.buffer_empty(self.object_type(results[0]), shape),
-            Op::Known(id) => b.push_known(id, self.source.class(results[0])),
-            Op::BufferPush { operands, shape } => {
-                let operands = self.args(operands);
-                let (sequence, fields) = operands.split_at(3);
-                return self.stand(
-                    results,
-                    &b.buffer_push(
-                        BufferSlice::new(sequence[0], sequence[1], sequence[2]),
-                        shape,
-                        fields,
-                    ),
-                );
-            }
-            Op::BufferAppend { operands, shape } => {
-                let operands = self.args(operands);
-                let (sequence, fields) = operands.split_at(3);
-                return self.stand(
-                    results,
-                    &b.buffer_append(
-                        BufferSlice::new(sequence[0], sequence[1], sequence[2]),
-                        shape,
-                        fields,
-                    ),
-                );
-            }
-            Op::BufferMove { operands, shape } => {
-                let operands = self.args(operands);
-                return self.stand(
-                    results,
-                    &b.buffer_move(
-                        BufferSlice::new(operands[0], operands[1], operands[2]),
-                        BufferMove::new(operands[3], operands[4], operands[5]),
-                        shape,
-                    ),
-                );
-            }
-            Op::BufferReplace { operands, shape } => {
-                let operands = self.args(operands);
-                let (sequence, fields) = operands.split_at(4);
-                return self.stand(
-                    results,
-                    &b.buffer_replace(
-                        BufferSlice::new(sequence[0], sequence[1], sequence[2]),
-                        sequence[3],
-                        shape,
-                        fields,
-                    ),
-                );
-            }
-            Op::BufferPrepend { operands, shape } => {
-                let operands = self.args(operands);
-                return self.stand(
-                    results,
-                    &b.buffer_prepend(
-                        BufferSlice::new(operands[0], operands[1], operands[2]),
-                        BufferSlice::new(operands[3], operands[4], operands[5]),
-                        shape,
-                    ),
-                );
-            }
-            Op::BufferExtend { operands, shape } => {
-                let operands = self.args(operands);
-                return self.stand(
-                    results,
-                    &b.buffer_extend(
-                        BufferSlice::new(operands[0], operands[1], operands[2]),
-                        BufferSlice::new(operands[3], operands[4], operands[5]),
-                        shape,
-                    ),
-                );
-            }
-            Op::BufferConcat {
-                operands,
-                shape,
-                format,
-            } => {
-                let operands = self.args(operands);
-                let parts: Vec<_> = operands
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|part| BufferSlice::read(part))
-                    .collect();
-                b.buffer_concat(&parts, shape, format)
-            }
-            Op::BufferReserve { operands, shape } => {
-                let operands = self.args(operands);
-                return self.stand(
-                    results,
-                    &b.buffer_reserve(
-                        BufferSlice::new(operands[0], operands[1], operands[2]),
-                        operands[3],
-                        shape,
-                    ),
-                );
-            }
-            Op::BufferDifference { operands, shape } => {
-                let o = self.args(operands);
-                let runs = [
-                    BufferSlice::new(o[0], o[1], o[2]),
-                    BufferSlice::new(o[3], o[4], o[5]),
-                ];
-                b.buffer_difference(runs, shape)
-            }
-            Op::BufferRepeat { operands, shape } => {
-                let ty = self.object_type(results[0]);
-                let o = self.args(operands);
-                b.buffer_repeat(ty, o[0], &o[1..], shape)
-            }
-            Op::BufferRoom { count, shape } => {
-                let ty = self.object_type(results[0]);
-                b.buffer_room(ty, self.value(count), shape)
-            }
-            Op::BufferAt {
-                buffer,
-                start,
-                shape,
-            } => b.buffer_at(
-                BufferPosition::new(self.value(buffer), self.value(start)),
-                shape,
-            ),
-            Op::Keep { value } => {
-                b.keep(self.value(value));
-                return;
-            }
-            Op::Claim { value } => {
-                b.claim(self.value(value));
-                return;
-            }
-            Op::Release { value } => {
-                b.release(self.value(value));
-                return;
-            }
-            Op::BufferField {
-                buffer,
-                start,
-                index,
-                shape,
-            } => b.buffer_field(
-                self.source.class(results[0]),
-                shape,
-                BufferPosition::new(self.value(buffer), self.value(start)),
-                index,
-            ),
-            Op::CellField { cell, index, shape } => b.cell_field(
-                self.source.class(results[0]),
-                shape,
-                self.value(cell),
-                index,
-            ),
-            Op::Binary { op, left, right } => b.binary_at(
-                self.source.class(results[0]),
-                op,
-                self.value(left),
-                self.value(right),
-            ),
-            Op::Compare {
-                relation,
-                left,
-                right,
-            } => b.compare(relation, self.value(left), self.value(right)),
-            Op::Load {
-                width,
-                address,
-                offset,
-            } => b.load_as(
-                width,
-                self.value(address),
-                offset,
-                self.source.class(results[0]),
-            ),
-            Op::Store {
-                width,
-                address,
-                offset,
-                value,
-            } => {
-                b.store(width, self.value(address), offset, self.value(value));
-                return;
-            }
-            Op::Float { float, operands } => b.float(float, &self.args(operands)),
-            Op::Count { count, value } => b.count(count, self.value(value)),
-            Op::Truncate { format, value } => b.truncate(format, self.value(value)),
-            Op::Block { block, operands } => {
-                let Some(value) = b.block(block, &self.args(operands)) else {
-                    return;
-                };
-                value
-            }
             Op::Convert { value } => {
                 let class = self.source.class(results[0]);
                 let value = self.value(value);
@@ -592,22 +381,56 @@ impl<'a> Rebuild<'a> {
                     b.convert(class, value)
                 }
             }
-            Op::Shift {
-                direction,
-                value,
-                by,
-            } => b.shift(
-                self.source.class(results[0]),
-                direction,
-                self.value(value),
-                by,
+            Op::BufferAt {
+                buffer,
+                start,
+                shape,
+            } if reads_view(buffer) => b.buffer_at(
+                BufferPosition::new(self.value(buffer), self.value(start)),
+                shape,
             ),
+            Op::BufferField {
+                buffer,
+                start,
+                index,
+                shape,
+            } if reads_view(buffer) => b.buffer_field(
+                self.source.class(results[0]),
+                shape,
+                BufferPosition::new(self.value(buffer), self.value(start)),
+                index,
+            ),
+            // The new program may declare what the function returns otherwise.
             Op::Call { function, args, .. } => {
                 return self.stand(results, &b.call(function, &self.args(args)));
             }
             Op::If { .. } | Op::Loop { .. } => unreachable!("a region is walked, not written"),
+            _ => return self.verbatim(b, op, results),
         };
         self.stands_for(results[0], single);
+    }
+
+    /// Write `op` with its operands renamed and its results held as they
+    /// were, but for a buffer, which is of the type of the one it extends.
+    fn verbatim(&self, b: &mut Builder, mut op: Op, results: &[ValueId]) {
+        match op.reads() {
+            Reads::Inline(values) => {
+                for value in values.into_iter().flatten() {
+                    *value = self.value(*value);
+                }
+            }
+            Reads::Run(run) => {
+                let old = self.source.values(*run).iter();
+                *run = b.store_operands(old.map(|&old| self.value(old)));
+            }
+        }
+        let extended = op.extends().map(|run| b.class(b.values(run)[0]));
+        let classes = results.iter().enumerate().map(|(at, &old)| match extended {
+            Some(buffer) if at == 0 => buffer,
+            _ => self.source.class(old),
+        });
+        let fresh = b.write(op, classes);
+        self.stand(results, b.values(fresh));
     }
 
     /// An `if` whose arms are two of the old program's regions, in the order
@@ -660,51 +483,157 @@ impl Replacements {
         if self.0.is_empty() {
             return;
         }
+        let names = self.names(program);
+        let renamed =
+            |run: &Range| matches!(program.values(*run), &[value] if names[value.index()] != value);
+        let dropped: Vec<_> = program.results.iter().map(renamed).collect();
+        compact(program, &dropped);
+        rename(program, &names);
+    }
+
+    /// Apply these after taking out each instruction that `dropped` marks,
+    /// and no other. The values it wrote stay until [`drop_unwritten`].
+    pub(super) fn apply_without(self, program: &mut Program, dropped: &[bool]) {
+        if dropped.contains(&true) {
+            compact(program, dropped);
+        }
+        if !self.0.is_empty() {
+            let names = self.names(program);
+            rename(program, &names);
+        }
+    }
+
+    /// What each value is called now. One kept in place of another may have
+    /// been replaced itself, earlier.
+    fn names(self, program: &Program) -> Vec<ValueId> {
         let mut names: Vec<_> = (0..program.values_count()).map(ValueId::at).collect();
         for (old, kept) in self.0 {
             debug_assert_eq!(
                 program.class(old).whole_width(),
                 program.class(kept).whole_width()
             );
-            names[old.index()] = kept;
+            names[old.index()] = names[kept.index()];
         }
-        compact(program, &names);
-        // The pool contains arguments (including terminators), parameters
-        // and results. Only the removed instructions defined renamed values.
-        for value in &mut program.operands {
-            *value = names[value.index()];
-        }
-        for entry in &mut program.convertible {
-            if let Some(super::program::Convertible::Converted(value)) = entry {
+        names
+    }
+}
+
+fn rename(program: &mut Program, names: &[ValueId]) {
+    for op in &mut program.ops {
+        if let Reads::Inline(values) = op.reads() {
+            for value in values.into_iter().flatten() {
                 *value = names[value.index()];
             }
         }
-        program
-            .fitted
-            .retain(|value| names[value.index()] == *value);
+    }
+    // The pool contains arguments (including terminators), parameters
+    // and results. Only the removed instructions defined renamed values.
+    for value in &mut program.operands {
+        *value = names[value.index()];
+    }
+    for entry in &mut program.convertible {
+        if let Some(super::program::Convertible::Converted(value)) = entry {
+            *value = names[value.index()];
+        }
+    }
+    program
+        .fitted
+        .retain(|value| names[value.index()] == *value);
+}
+
+/// Number again, in the order they were, the values that a parameter or an
+/// instruction of `program` still writes, and hold no other: what asks for
+/// every value, as a target does of their classes, is not told of one that
+/// is gone.
+pub(crate) fn drop_unwritten(program: &mut Program) {
+    let written = written(program);
+    if !written.contains(&false) {
+        return;
+    }
+    let mut kept = 0;
+    let places: Vec<Option<ValueId>> = (written.iter())
+        .map(|&written| {
+            let place = written.then(|| ValueId::at(kept));
+            kept += usize::from(written);
+            place
+        })
+        .collect();
+    let place = |value: ValueId| places[value.index()];
+
+    store_operands_as(program, |value| {
+        place(value).expect("a value something writes")
+    });
+    let mut held = written.iter();
+    program.classes.retain(|_| held.next() == Some(&true));
+    let mut held = written.iter();
+    program.placed.values.retain(|_| held.next() == Some(&true));
+    let mut held = written.iter();
+    program.convertible.retain(|_| held.next() == Some(&true));
+    for entry in &mut program.convertible {
+        if let Some(super::program::Convertible::Converted(from)) = *entry {
+            *entry = place(from).map(super::program::Convertible::Converted);
+        }
+    }
+    program.fitted = program.fitted.iter().copied().filter_map(place).collect();
+}
+
+/// Which values a parameter or an instruction writes.
+fn written(program: &Program) -> Vec<bool> {
+    let mut written = vec![false; program.values_count()];
+    let params = program.regions.iter().map(|region| region.params);
+    for run in params.chain(program.results.iter().copied()) {
+        for value in program.values(run) {
+            written[value.index()] = true;
+        }
+    }
+    written
+}
+
+/// Store the operands of `program` again under the names `name` gives them,
+/// without the runs nothing holds any more.
+fn store_operands_as(program: &mut Program, name: impl Fn(ValueId) -> ValueId) {
+    let from = std::mem::take(&mut program.operands);
+    let to = &mut program.operands;
+    to.reserve(from.len());
+    let mut copy = |run: &mut Range| {
+        let start = to.len();
+        let values = from[run.range()].iter();
+        to.extend(values.map(|&value| name(value)));
+        *run = Range::of(start, to.len() - start);
+    };
+    for op in &mut program.ops {
+        match op.reads() {
+            Reads::Inline(values) => {
+                for value in values.into_iter().flatten() {
+                    *value = name(*value);
+                }
+            }
+            Reads::Run(run) => copy(run),
+        }
+    }
+    program.results.iter_mut().for_each(&mut copy);
+    for region in &mut program.regions {
+        copy(&mut region.params);
+        if let Some(terminator) = &mut region.terminator {
+            copy(&mut terminator.values);
+        }
     }
 }
 
 /// Region IDs need not be in storage order. Translate both ends of each
 /// instruction run using the number of survivors before each old position.
-fn compact(program: &mut Program, names: &[ValueId]) {
+fn compact(program: &mut Program, dropped: &[bool]) {
     // A vector alternative refers to the original operands and instruction order.
     program.chunks.clear();
     let mut starts = Vec::with_capacity(program.ops.len() + 1);
     let mut write = 0;
-    for read in 0..program.ops.len() {
+    for (read, &dropped) in dropped.iter().enumerate() {
         starts.push(write);
-        let results = program.results[read];
-        if let &[value] = program.values(results)
-            && names[value.index()] != value
-        {
-            continue;
+        if !dropped {
+            program.ops[write] = program.ops[read];
+            program.results[write] = program.results[read];
+            write += 1;
         }
-        let mut op = program.ops[read];
-        rename_inline(&mut op, names);
-        program.ops[write] = op;
-        program.results[write] = results;
-        write += 1;
     }
     starts.push(write);
     program.ops.truncate(write);
@@ -713,80 +642,5 @@ fn compact(program: &mut Program, names: &[ValueId]) {
         let old = region.ops.range();
         let start = starts[old.start];
         region.ops = Range::of(start, starts[old.end] - start);
-    }
-}
-
-/// Operand runs are renamed together in the program's flat pool.
-#[expect(
-    clippy::too_many_lines,
-    reason = "exhaustive over inline and pooled operands"
-)]
-fn rename_inline(op: &mut Op, names: &[ValueId]) {
-    let rename = |v: &mut ValueId| *v = names[v.index()];
-    match op {
-        Op::CellTag { cell: value }
-        | Op::CellField { cell: value, .. }
-        | Op::BufferRoom { count: value, .. }
-        | Op::Keep { value }
-        | Op::Claim { value }
-        | Op::Release { value }
-        | Op::Load { address: value, .. }
-        | Op::Convert { value }
-        | Op::Shift { value, .. }
-        | Op::Count { value, .. }
-        | Op::Truncate { value, .. }
-        | Op::If {
-            condition: value, ..
-        } => rename(value),
-        Op::Binary { left, right, .. }
-        | Op::Compare { left, right, .. }
-        | Op::BufferField {
-            buffer: left,
-            start: right,
-            ..
-        }
-        | Op::BufferAt {
-            buffer: left,
-            start: right,
-            ..
-        }
-        | Op::Store {
-            address: left,
-            value: right,
-            ..
-        } => {
-            rename(left);
-            rename(right);
-        }
-        Op::Select {
-            condition,
-            then,
-            otherwise,
-        } => {
-            rename(condition);
-            rename(then);
-            rename(otherwise);
-        }
-        Op::Constant { .. }
-        | Op::NaturalConstant(_)
-        | Op::AddressOf(_)
-        | Op::Frame { .. }
-        | Op::BufferEmpty { .. }
-        | Op::Known(_)
-        | Op::Cell { .. }
-        | Op::BufferPush { .. }
-        | Op::BufferAppend { .. }
-        | Op::BufferReplace { .. }
-        | Op::BufferMove { .. }
-        | Op::BufferPrepend { .. }
-        | Op::BufferExtend { .. }
-        | Op::BufferConcat { .. }
-        | Op::BufferReserve { .. }
-        | Op::BufferDifference { .. }
-        | Op::BufferRepeat { .. }
-        | Op::Call { .. }
-        | Op::Block { .. }
-        | Op::Float { .. }
-        | Op::Loop { .. } => {}
     }
 }

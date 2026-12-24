@@ -164,6 +164,8 @@ pub struct LoadedProgram {
     /// Compilation trusts the host's package alone to declare what the target
     /// provides.
     pub target: Vec<ModuleId>,
+    /// The modules of the standard package and of those the host is made of.
+    pub library: Vec<ModuleId>,
 }
 
 impl LoadedProgram {
@@ -421,14 +423,37 @@ impl Loader {
         host: &Path,
         packages: Packages,
     ) -> Result<LoadedProgram, Diagnostic> {
-        self.fetched = packages;
         let prelude = self.prelude();
-        let root = self.package_at(host);
-        let host_id = self.load_module(host, Loading::Package(root))?;
-        self.host = Some(host_id);
+        let host_id = match self.host {
+            Some(host) => host,
+            None => self.load_host(host)?,
+        };
+        self.fetched = packages;
         let root = self.package_at(entry);
         let entry_id = self.load_module(entry, Loading::Package(root))?;
         Ok(self.into_loaded_program(entry_id, prelude, host_id))
+    }
+
+    /// Loads the package of the target's host and mounts it at `std.host`.
+    pub(crate) fn load_host(&mut self, host: &Path) -> Result<ModuleId, Diagnostic> {
+        let root = self.package_at(host);
+        let id = self.load_module(host, Loading::Package(root))?;
+        self.host = Some(id);
+        Ok(id)
+    }
+
+    pub(crate) const fn host(&self) -> Option<ModuleId> {
+        self.host
+    }
+
+    /// The modules of the package that `module` is in.
+    pub(crate) fn modules_beside(&self, module: ModuleId) -> Vec<ModuleId> {
+        let package = self.packages_of[module.index()];
+        let modules = self.pending.iter().zip(&self.packages_of);
+        modules
+            .filter(|&(_, &of)| of == package)
+            .map(|(module, _)| module.id)
+            .collect()
     }
 
     fn package_at(&mut self, path: &Path) -> Root {
@@ -449,16 +474,13 @@ impl Loader {
         prelude: ModuleId,
         host: ModuleId,
     ) -> LoadedProgram {
-        let modules_beside = |module: ModuleId| {
-            let package = self.packages_of[module.index()];
-            let modules = self.pending.iter().zip(&self.packages_of);
-            modules
-                .filter(|&(_, &of)| of == package)
-                .map(|(module, _)| module.id)
-                .collect()
-        };
-        let package = modules_beside(entry);
-        let target = modules_beside(host);
+        let package = self.modules_beside(entry);
+        let target = self.modules_beside(host);
+        // The packages of the library are the first loaded.
+        let first = self.packages_of[entry.index()];
+        let modules = self.pending.iter().zip(&self.packages_of);
+        let library = modules.filter(|&(_, &of)| of < first);
+        let library = library.map(|(module, _)| module.id).collect();
         LoadedProgram {
             sources: self.sources,
             symbols: self.symbols,
@@ -468,6 +490,7 @@ impl Loader {
             prelude,
             host,
             target,
+            library,
         }
     }
 

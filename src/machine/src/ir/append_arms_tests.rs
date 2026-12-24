@@ -132,7 +132,7 @@ fn an_arm_appends_its_elements_to_the_list() {
         (Piece::Chosen, Piece::Built(&[]), 91),
     ] {
         let p = joined(taken, other, false);
-        let appended = prune(&append_arms(&p).expect("each arm answers a literal"));
+        let appended = prune(append_arms(&p).expect("each arm answers a literal"));
         validate(&appended).unwrap();
         assert_eq!(joins(&appended), 0);
         assert_eq!(

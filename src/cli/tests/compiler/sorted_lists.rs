@@ -39,7 +39,7 @@ fn sort_is_stable_and_leaves_its_argument() {
         entries(length, big) -> List.range(length).map(|at| {key: at * 7 % 5, big: big + at})
 
         mixed : (Nat, List(Entry)) -> Nat
-        mixed(digest, list) -> list.fold(digest, |digest, entry| (digest * 31 + entry.big % 1009 + entry.key) % 65521)
+        mixed(start, list) -> list.fold(start, |digest, entry| (digest * 31 + entry.big % 1009 + entry.key) % 65521)
 
         main!(host) -> (
           big = 1180591620717411303424 * host.args!().size()

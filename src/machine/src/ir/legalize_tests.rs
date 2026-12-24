@@ -574,7 +574,7 @@ fn keeps_unused_call_given_a_claim() {
     });
     for bits in [16, 32, 64] {
         let config = fixed_heap(bits, 256);
-        let pruned = prune(&legalize(&p, config).unwrap());
+        let pruned = prune(legalize(&p, config).unwrap());
         let calls = |callee| {
             let body = pruned.function(main).body().unwrap();
             pruned
@@ -2827,7 +2827,10 @@ fn a_list_copied_to_replace_in_begins_its_buffer() {
 enum Rows {
     Fixed,
     Varying,
+    /// Each element but the first is a copy of the first.
     ReadsOutput,
+    /// Each element but the first is read from a longer copy of the list.
+    ForksOutput,
 }
 
 fn build_row(b: &mut Builder, row: &[ValueId], shape: ShapeId, rows: Rows) -> Vec<ValueId> {
@@ -2844,18 +2847,22 @@ fn build_row(b: &mut Builder, row: &[ValueId], shape: ShapeId, rows: Rows) -> Ve
                 let one = b.constant(w, 1);
                 let left = b.binary(Binary::Sub, col[0], one);
                 let slice = BufferSlice::new(col[1], col[2], col[3]);
-                let value = if matches!(rows, Rows::ReadsOutput) {
-                    b.if_(
+                let value = match rows {
+                    Rows::Fixed | Rows::Varying => col[0],
+                    Rows::ReadsOutput | Rows::ForksOutput => b.if_(
                         col[3],
                         &[w],
                         |b| {
-                            let first = b.buffer_field(w, shape, [col[1], col[2]].into(), 0);
+                            let list = if matches!(rows, Rows::ForksOutput) {
+                                b.buffer_append(slice, shape, &[one])
+                            } else {
+                                [col[1], col[2]]
+                            };
+                            let first = b.buffer_field(w, shape, list.into(), 0);
                             b.yield_(&[first]);
                         },
                         |b| b.yield_(&[col[0]]),
-                    )[0]
-                } else {
-                    col[0]
+                    )[0],
                 };
                 let [buf, start] = b.buffer_append(slice, shape, &[value]);
                 let len = b.binary(Binary::Add, col[3], one);
@@ -2866,6 +2873,27 @@ fn build_row(b: &mut Builder, row: &[ValueId], shape: ShapeId, rows: Rows) -> Ve
     })
 }
 
+/// The last of a list's words, or 0 if it has none.
+fn last_word(b: &mut Builder, [buffer, start, len]: [ValueId; 3], shape: ShapeId) -> ValueId {
+    let w = Class::Word;
+    b.if_(
+        len,
+        &[w],
+        |b| {
+            let one = b.constant(w, 1);
+            let end = b.binary(Binary::Add, start, len);
+            let last = b.binary(Binary::Sub, end, one);
+            let last = b.buffer_field(w, shape, [buffer, last].into(), 0);
+            b.yield_(&[last]);
+        },
+        |b| {
+            let none = b.constant(w, 0);
+            b.yield_(&[none]);
+        },
+    )[0]
+}
+
+/// How many elements the rows hold, and 256 times the last of them.
 fn nested_builder(rows: Rows) -> (Program, FunctionId) {
     let w = Class::Word;
     let (mut p, main) = test_support::program_with_params("main", &[("rows", w), ("cols", w)]);
@@ -2896,21 +2924,28 @@ fn nested_builder(rows: Rows) -> (Program, FunctionId) {
             );
             b.break_(&answer);
         });
-        b.ret(&[result[2]]);
+        let last = last_word(b, [result[0], result[1], result[2]], shape);
+        let scale = b.constant(w, 256);
+        let last = b.binary(Binary::Mul, last, scale);
+        let answer = b.binary(Binary::Add, result[2], last);
+        b.ret(&[answer]);
     });
     (p, main)
 }
 
 #[test]
 fn nested_reservation_requires_a_stable_inner_count() {
-    for rows in [Rows::Fixed, Rows::Varying] {
+    for rows in [Rows::Fixed, Rows::Varying, Rows::ReadsOutput] {
+        let reads = matches!(rows, Rows::ReadsOutput);
         let varying = matches!(rows, Rows::Varying);
+        // One loop has room for every row, or each row makes its own.
+        let at_once = matches!(rows, Rows::Fixed);
         let (p, main) = nested_builder(rows);
         let plans = reserved::reserved(&p, |_| true);
         assert_eq!(plans.loops.len(), 1);
         assert_eq!(
             plans.loops.values().next().unwrap().width.is_some(),
-            !varying
+            at_once
         );
         for bits in [16, 32, 64] {
             let config = fixed_heap(bits, 2048);
@@ -2923,10 +2958,19 @@ fn nested_reservation_requires_a_stable_inner_count() {
                 } else {
                     rows * cols
                 };
-                assert_eq!(result.returned().unwrap(), &[BigUint::from(len)]);
+                // The numbers in a row count down to one.
+                let last = if len == 0 {
+                    0
+                } else if reads {
+                    cols
+                } else {
+                    1
+                };
+                let answer = BigUint::from(len + 256 * last);
+                assert_eq!(result.returned().unwrap(), &[answer]);
                 no_live_objects(&program, &result, config);
             }
-            if !varying {
+            if at_once {
                 let huge = BigUint::from(1u8) << (bits / 2);
                 let result = run(&program, main, &[huge.clone(), huge], bits);
                 assert!(result.returned().is_none());
@@ -2936,8 +2980,8 @@ fn nested_reservation_requires_a_stable_inner_count() {
 }
 
 #[test]
-fn nested_reservation_rejects_a_branch_reading_the_output() {
-    let (p, _) = nested_builder(Rows::ReadsOutput);
+fn nested_reservation_rejects_a_branch_extending_the_output() {
+    let (p, _) = nested_builder(Rows::ForksOutput);
     let plans = reserved::reserved(&p, |_| true);
     assert!(plans.loops.is_empty());
     assert!(plans.written.is_empty());

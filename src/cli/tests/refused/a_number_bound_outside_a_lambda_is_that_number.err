@@ -1,0 +1,8 @@
+error: `300` is out of range for `U8`
+ --> a_number_bound_outside_a_lambda_is_that_number.fn:3:65
+  |
+3 |   raised = host.args!().map(|arg| if arg.is_empty() then 0 else n + 100)
+  |                                                                 ^^^^^^^ this is `300`
+  |
+  = note: a `U8` is from `0` to `255`
+  = help: to wrap, write the whole in `U8.wrap(…)`

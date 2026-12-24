@@ -33,7 +33,7 @@ impl Lowering<'_> {
         if self.is_sequence(owner) {
             return Some(self.construct_sequence(b, ctor, args, locals));
         }
-        if let Storage::Tagged(run) = self.carries[owner.index()] {
+        if let Storage::Tagged(run) | Storage::Signed(run) = self.carries[owner.index()] {
             let mut fields = Vec::new();
             self.field_values(b, ctor, args, locals, &mut fields);
             return Some(self.tagged(b, ctor, run, &fields));
@@ -77,6 +77,7 @@ impl Lowering<'_> {
 
     /// A tagged union of `ctor`, whose fields' leaves are `fields`: its tag,
     /// then each leaf in its slot, with inactive slots safe to pass or discard.
+    /// Or the one word that is both.
     pub(super) fn tagged(
         &self,
         b: &mut Builder,
@@ -84,6 +85,9 @@ impl Lowering<'_> {
         run: barb::Range,
         fields: &[ValueId],
     ) -> LoweredValue {
+        if self.is_signed(ctor) {
+            return self.signed(b, ctor, run, fields[0]);
+        }
         let classes = &self.leaves[run.range()];
         let mut values: Vec<Option<ValueId>> = vec![None; classes.len()];
         values[0] = Some(b.constant(classes[0], u64::from(self.barb.tag(ctor))));

@@ -1,7 +1,7 @@
 //! What can be wrong with a numeral or a character where its type is known,
 //! and with a list too long for its target.
 
-use crate::diagnostic::{Advised, Message, PassError, with_article};
+use crate::diagnostic::{Advised, Message, ModuleSite, PassError, with_article};
 use crate::numerals::{DECIMAL_NOTE, NUMERAL_NOTE};
 use crate::{ModuleId, Span};
 
@@ -85,6 +85,49 @@ fn not_one_byte(scalar: char, name: &str) -> Message {
     } else {
         format!("write `{text}.to_utf8()` for its encoding")
     })
+}
+
+/// Arithmetic between numbers in the source, which must be exact in its type.
+#[derive(Clone, Copy, Debug)]
+pub struct OutOfRange<'a> {
+    /// Its result, in decimal.
+    pub exact: &'a str,
+    pub name: &'a str,
+    /// The type's highest number, if it has one.
+    pub most: Option<&'a str>,
+}
+
+impl OutOfRange<'_> {
+    #[must_use]
+    pub fn at(self, at: ModuleSite) -> PassError {
+        let Self { exact, name, most } = self;
+        // More digits than this say no more than that it is far too large.
+        let error = if exact.len() <= 24 {
+            Message::new(format!("`{exact}` is out of range for `{name}`"))
+                .label(format!("this is `{exact}`"))
+        } else {
+            Message::new(format!("this number is out of range for `{name}`"))
+        };
+        let error = match most {
+            Some(most) => error.note(format!("a `{name}` is from `0` to `{most}`")),
+            None => error,
+        };
+        match (exact.starts_with('-'), most) {
+            (true, None) => error.help(NEGATIVE_NUMBERS),
+            (true, Some(_)) => error.help(format!("to wrap, write `{name}.wrap({exact})`")),
+            (false, _) => error.help(format!("to wrap, write the whole in `{name}.wrap(…)`")),
+        }
+        .at(at.module, at.span)
+    }
+}
+
+/// `used` is what made `value`, a number in the source, a `ty`.
+#[must_use]
+pub fn decided_by(error: PassError, value: &str, ty: &str, used: ModuleSite) -> PassError {
+    let label = format!("this use makes `{value}` a `{ty}`");
+    error
+        .also(used.module, used.span, label)
+        .help(format!("give `{value}` a signature"))
 }
 
 /// How a numeral is written, which decides the types it can have.

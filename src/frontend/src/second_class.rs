@@ -46,9 +46,12 @@ fn first_effect_misplaced(
     typed: &typed::Program,
     symbols: &Symbols,
 ) -> Result<(), PassError> {
+    // The program holds every function it calls.
+    let called: HashSet<Symbol> = program.functions.iter().map(|it| it.key.name).collect();
     let declared: HashMap<Symbol, Arrows> = typed
         .functions
         .iter()
+        .filter(|function| called.contains(&function.name))
         .filter_map(|function| Some((function.name, Arrows::of_function(function)?)))
         .collect();
     for function in &program.functions {

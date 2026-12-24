@@ -11,6 +11,7 @@
 
 #[cfg(test)]
 mod banks_tests;
+mod called;
 mod distance;
 mod preferences;
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod slots;
 mod spills;
 mod written;
 
+use called::Called;
 use distance::Distances;
 use preferences::{Banks, preferred_banks};
 
@@ -74,6 +76,9 @@ pub struct Inst {
     pub scratch: RegSet,
     /// Registers overwritten by the instruction, including caller-saved registers for calls.
     pub clobbers: RegSet,
+    /// The function it calls, whose own allocation says which of `clobbers`
+    /// it writes.
+    pub calls: Option<FunctionId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -650,6 +655,10 @@ struct Placement<R> {
     occupants: [Option<VReg>; 64],
     occupied: RegSet,
     changes: Vec<(VReg, Location<R>)>,
+    /// The parameter each register holds as the function starts.
+    arrived: [Option<VReg>; 64],
+    /// The registers that have held anything else since.
+    written: RegSet,
 }
 
 impl<R: Register> Placement<R> {
@@ -659,6 +668,8 @@ impl<R: Register> Placement<R> {
             occupants: [None; 64],
             occupied: RegSet::EMPTY,
             changes: Vec::new(),
+            arrived: [None; 64],
+            written: RegSet::EMPTY,
         }
     }
 
@@ -684,8 +695,12 @@ impl<R: Register> Placement<R> {
         }
         if let Location::Register(reg) = location {
             debug_assert!(self.occupant(reg).is_none());
-            self.occupants[usize::from(reg.number())] = Some(value);
+            let at = usize::from(reg.number());
+            self.occupants[at] = Some(value);
             self.occupied.0 |= RegSet::of(&[reg]).0;
+            if self.arrived[at] != Some(value) {
+                self.written.0 |= RegSet::of(&[reg]).0;
+            }
         }
         self.locations[value.index()] = Some(location);
     }
@@ -767,6 +782,8 @@ struct Allocator<'a, R: 'static> {
     /// use can still request another bank.
     homes: &'a [RegSet],
     uses: &'a [RegSet],
+    /// Those that every read within the loop being entered takes.
+    loop_uses: Vec<RegSet>,
     passed_to: Vec<Vec<PassedAs>>,
     loop_heads: Vec<bool>,
     placed: Placed<R>,
@@ -782,13 +799,17 @@ struct Allocator<'a, R: 'static> {
     frames: Vec<SpillFrame>,
     busy: RegSet,
     /// A register outside a value's set can hold the value without a move.
+    /// Known once its function is entered.
     hazards: Vec<RegSet>,
+    called: Called,
     distances: Distances,
     now: Position,
     pressure: Vec<usize>,
     heavy: Vec<bool>,
     /// Every entry is zero between loops.
     value_banks: Vec<u64>,
+    /// The fewest registers that any value may be kept in.
+    narrowest: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -846,6 +867,12 @@ struct LoopClobbers<R> {
     fixed_reads: Vec<FixedRead<R>>,
 }
 
+fn narrowest(homes: &[RegSet], registers: RegSet) -> usize {
+    let room = |home: &RegSet| (home.0 & registers.0).count_ones();
+    let fewest = homes.iter().map(room).min().unwrap_or(0);
+    usize::try_from(fewest).expect("a count of registers")
+}
+
 struct UsedBanks {
     pressures: Vec<BankPressure>,
     seen: Vec<VReg>,
@@ -866,7 +893,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         if code.values > usize::try_from(u32::MAX).expect("u32 fits usize") {
             return Err("selected allocation has over 4G values".to_owned());
         }
-        let preferences = preferences::Preferences::new(code, liveness);
+        let preferences = preferences::Preferences::new(code);
         Ok(Self {
             code,
             liveness,
@@ -875,6 +902,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             preferred: preferences.registers,
             homes: &banks.homes,
             uses: &banks.uses,
+            loop_uses: vec![RegSet::EMPTY; code.values],
             passed_to: preferences.passed,
             loop_heads: distance::loop_heads(code, &flow.traversal),
             placed: Placed::new(code),
@@ -888,12 +916,14 @@ impl<'a, R: Register> Allocator<'a, R> {
             owner: FunctionId::at(0),
             frames: vec![SpillFrame::default(); function_count(code)],
             busy: RegSet::EMPTY,
-            hazards: preferences.hazards,
+            hazards: vec![RegSet::EMPTY; code.values],
+            called: Called::new(code),
             distances: Distances::new(code, liveness, flow),
             now: Position::START,
             pressure: pressures(liveness),
             heavy: heavy_blocks(code),
             value_banks: vec![0; code.values],
+            narrowest: narrowest(&banks.homes, RegSet::of(&code.registers)),
         })
     }
 
@@ -952,30 +982,21 @@ impl<'a, R: Register> Allocator<'a, R> {
             assigned: Vec::new(),
             protected: Vec::new(),
         };
-        let predecessors = &flow.incoming;
-        for at in allocation_order(self.liveness, flow, &self.heavy) {
+        let mut order = allocation_order(self.liveness, flow, &self.heavy);
+        let owner = |at: usize| self.code.blocks[self.liveness.blocks[at].block].owner;
+        self.called.callees_first(self.code, &mut order, owner);
+        let mut entered = None;
+        for at in order {
             let layout = &self.liveness.blocks[at];
             self.owner = self.code.blocks[layout.block].owner;
-            self.distances.enter(self.code, self.liveness, layout);
-            self.inherit(layout, &predecessors[layout.block.index()]);
-            self.spill_across_loop(layout, &predecessors[layout.block.index()])?;
-            // A join is entered as often as what follows it, so a value moved
-            // there saves nothing and is often wanted back where it was.
-            if self.loop_heads[layout.block.index()] {
-                self.settle_for_loop(layout, &predecessors[layout.block.index()])?;
+            if entered != Some(self.owner) {
+                if let Some(finished) = entered.replace(self.owner) {
+                    self.called
+                        .finish(self.code, finished, self.placement.written);
+                }
+                self.enter_function();
             }
-            self.load_for_loop(layout, &predecessors[layout.block.index()]);
-            self.allocate_entry(layout)?;
-            let block = self.code.blocks[layout.block];
-            self.expire(&self.code.block_params[block.params.range()]);
-            for points in &layout.instructions {
-                self.allocate_instruction(layout.block, points, &mut scratch)?;
-            }
-            self.allocate_terminator(layout)?;
-            self.distances.clear(self.liveness, layout.terminator);
-            for value in self.liveness.live(layout.terminator).iter() {
-                self.placement.remove(value);
-            }
+            self.allocate_block(layout, &flow.incoming[layout.block.index()], &mut scratch)?;
         }
         // A deferred block is allocated out of order, and each block's moves
         // are recorded as it is allocated.
@@ -986,6 +1007,58 @@ impl<'a, R: Register> Allocator<'a, R> {
             self.transitions.sort_by_key(|transition| transition.at.0);
         }
         Ok(())
+    }
+
+    fn allocate_block(
+        &mut self,
+        layout: &BlockPoints,
+        predecessors: &[Predecessor],
+        scratch: &mut OperandScratch<R>,
+    ) -> Result<(), String> {
+        self.distances.enter(self.code, self.liveness, layout);
+        self.inherit(layout, predecessors);
+        self.spill_across_loop(layout, predecessors)?;
+        // A join is entered as often as what follows it, so a value moved
+        // there saves nothing and is often wanted back where it was.
+        if self.loop_heads[layout.block.index()] {
+            self.settle_for_loop(layout, predecessors)?;
+        }
+        self.load_for_loop(layout, predecessors);
+        self.allocate_entry(layout)?;
+        let block = self.code.blocks[layout.block];
+        self.expire(&self.code.block_params[block.params.range()]);
+        for points in &layout.instructions {
+            self.allocate_instruction(layout.block, points, scratch)?;
+        }
+        self.allocate_terminator(layout)?;
+        self.distances.clear(self.liveness, layout.terminator);
+        for value in self.liveness.live(layout.terminator).iter() {
+            self.placement.remove(value);
+        }
+        Ok(())
+    }
+
+    fn enter_function(&mut self) {
+        self.called.enter(self.code, self.owner);
+        preferences::find_hazards(
+            self.code,
+            self.liveness,
+            &self.called,
+            self.owner,
+            &mut self.hazards,
+        );
+        self.placement.written = RegSet::EMPTY;
+        self.placement.arrived = [None; 64];
+        let entries = (self.code.functions.iter()).filter(|function| function.source == self.owner);
+        for function in entries {
+            let params = self.code.blocks[function.entry].params.range();
+            let specs = &self.code.block_param_specs[params.clone()];
+            for (&param, spec) in self.code.block_params[params].iter().zip(specs) {
+                if let Constraint::Fixed(reg) = spec.constraint {
+                    self.placement.arrived[usize::from(reg.number())] = Some(param);
+                }
+            }
+        }
     }
 
     fn is_heavy(&self, block: BlockId) -> bool {
@@ -1227,19 +1300,18 @@ impl<'a, R: Register> Allocator<'a, R> {
             disturbed,
             fixed_reads,
         } = self.disturbed_in_loop(layout, last);
-        let params = self.code.blocks[layout.block].params;
-        let params = &self.code.block_params[params.range()];
+        let crossing = self.crossing_in_loop(layout);
+        if !crossing.is_empty() {
+            self.find_loop_uses(layout, last, &crossing);
+        }
         for value in self.liveness.live(layout.entry).iter() {
             let Some(Location::Register(current)) = self.placement.get(value) else {
                 continue;
             };
-            // Read where it is not kept, it would cross over on every round.
-            // A parameter crosses over on the edges instead.
-            if !params.contains(&value)
-                && !self.uses[value.index()].contains(current)
-                && !self.is_unread_in_loop(layout, value)
-                && let Some(free) =
-                    self.free_register(RegSet(!self.uses[value.index()].0 | disturbed.0))
+            if crossing.contains(&value)
+                && let uses = self.loop_uses[value.index()]
+                && !uses.contains(current)
+                && let Some(free) = self.free_register(RegSet(!uses.0 | disturbed.0))
             {
                 self.placement.set(value, Location::Register(free));
                 continue;
@@ -1263,6 +1335,22 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
+    /// The values that the loop `layout` heads reads, if at all in a
+    /// register, where they are not kept: they may cross over every round.
+    /// A parameter crosses over on the edges instead.
+    fn crossing_in_loop(&self, layout: &BlockPoints) -> Vec<VReg> {
+        let params = self.code.blocks[layout.block].params;
+        let params = &self.code.block_params[params.range()];
+        (self.liveness.live(layout.entry).iter())
+            .filter(|value| !params.contains(value))
+            .filter(|&value| match self.placement.get(value) {
+                Some(Location::Register(reg)) => !self.uses[value.index()].contains(reg),
+                _ => false,
+            })
+            .filter(|&value| !self.is_unread_in_loop(layout, value))
+            .collect()
+    }
+
     /// A predecessor that is not yet allocated branches back to the head, or
     /// is an arm laid out after a join that is allocated first.
     fn loop_end(&self, predecessors: &[Predecessor]) -> Option<usize> {
@@ -1277,17 +1365,12 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn disturbed_in_loop(&self, layout: &BlockPoints, last: usize) -> LoopClobbers<R> {
-        // number_points emits blocks in BlockId order.
-        let start = layout.block.index();
-        debug_assert_eq!(self.liveness.blocks[start].block, layout.block);
         let mut disturbed = RegSet::EMPTY;
         let mut fixed_reads = Vec::new();
-        let inner = self.liveness.blocks[start..]
-            .iter()
-            .take_while(|inner| inner.block.index() <= last);
-        for points in inner.flat_map(|inner| &inner.instructions) {
-            let inst = self.code.instructions[points.instruction];
-            disturbed = disturbed.union(inst.clobbers).union(inst.scratch);
+        for id in self.instructions_in_loop(layout, last) {
+            let inst = self.code.instructions[id];
+            let clobbers = self.called.clobbers(id);
+            disturbed = disturbed.union(clobbers).union(inst.scratch);
             let offset = usize::from(inst.result.is_some());
             if inst.result.is_some()
                 && let Some(Constraint::Fixed(reg)) =
@@ -1312,6 +1395,51 @@ impl<'a, R: Register> Allocator<'a, R> {
             disturbed,
             fixed_reads,
         }
+    }
+
+    fn instructions_in_loop(
+        &self,
+        layout: &BlockPoints,
+        last: usize,
+    ) -> impl Iterator<Item = InstId> {
+        // number_points emits blocks in BlockId order.
+        let start = layout.block.index();
+        debug_assert_eq!(self.liveness.blocks[start].block, layout.block);
+        self.liveness.blocks[start..]
+            .iter()
+            .take_while(move |inner| inner.block.index() <= last)
+            .flat_map(|inner| &inner.instructions)
+            .map(|points| points.instruction)
+    }
+
+    /// Find the registers that every read of each of `values` in a loop takes.
+    /// The entries of other values are left holding nothing of use.
+    fn find_loop_uses(&mut self, layout: &BlockPoints, last: usize, values: &[VReg]) {
+        let mut uses = std::mem::take(&mut self.loop_uses);
+        for value in values {
+            uses[value.index()] = self.uses[value.index()];
+        }
+        // Where reads disagree, those in the loop may not. An inner loop
+        // settles its own, so each instruction is looked at once.
+        let disagreed: Vec<_> = (values.iter().map(|value| value.index()))
+            .filter(|&value| uses[value].0 == 0)
+            .collect();
+        let innermost = !self.loop_heads[layout.block.index() + 1..=last].contains(&true);
+        if innermost && !disagreed.is_empty() {
+            for value in disagreed {
+                uses[value] = RegSet(!0);
+            }
+            for id in self.instructions_in_loop(layout, last) {
+                let inst = &self.code.instructions[id];
+                let specs = &self.code.specs[inst.specs.range()];
+                let specs = &specs[usize::from(inst.result.is_some())..];
+                let operands = &self.code.operands[inst.operands.range()];
+                for (operand, spec) in operands.iter().zip(specs) {
+                    uses[operand.index()].0 &= spec.allowed.0;
+                }
+            }
+        }
+        self.loop_uses = uses;
     }
 
     fn is_unread_in_loop(&self, layout: &BlockPoints, value: VReg) -> bool {
@@ -1339,10 +1467,13 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .position(|other| other.block == layout.block)
             .expect("a block laid out");
+        // No bank is short where all that is live fits the narrowest.
         let points: Vec<_> = self.liveness.blocks[start..]
             .iter()
             .take_while(|inner| inner.block.index() <= last)
+            .filter(|inner| self.pressure[inner.block.index()] > self.narrowest)
             .flat_map(|inner| inner.entry.index()..=inner.terminator.index())
+            .filter(|&at| self.liveness.live_at(at).0.len() > self.narrowest)
             .collect();
         let mut value_banks = std::mem::take(&mut self.value_banks);
         let UsedBanks {
@@ -1582,9 +1713,10 @@ impl<'a, R: Register> Allocator<'a, R> {
         scratch: &mut OperandScratch<R>,
     ) -> Result<(), String> {
         let inst = self.code.instructions[points.instruction];
+        let clobbers = self.called.clobbers(points.instruction);
         // A value that waits in a register the instruction clobbers would
         // only wait there to be moved again.
-        self.busy = RegSet(inst.scratch.0 | inst.clobbers.0);
+        self.busy = RegSet(inst.scratch.0 | clobbers.0);
         self.now = Position {
             block,
             point: points.early,
@@ -1725,12 +1857,12 @@ impl<'a, R: Register> Allocator<'a, R> {
             _ => tied,
         };
         let written = RegSet(
-            read | inst.clobbers.0
+            read | clobbers.0
                 | inst.scratch.0
                 | result_register.map_or(0, |reg| RegSet::of(&[reg]).0),
         );
         self.busy = written;
-        let disturbed = inst.clobbers.union(inst.scratch);
+        let disturbed = clobbers.union(inst.scratch);
         if disturbed.0 & self.placement.occupied.0 != 0 {
             for &reg in &self.code.registers {
                 if disturbed.contains(reg) {
@@ -2396,9 +2528,10 @@ impl<'a, R: Register> Allocator<'a, R> {
                         verify_constraint(location, constraint, None)?;
                     }
                 }
+                let clobbers = self.called.clobbers(points.instruction);
                 for (value, location) in self.state(points.late).expect("point state").values() {
                     if Some(value) != inst.result
-                        && matches!(location, Location::Register(reg) if inst.clobbers.contains(reg))
+                        && matches!(location, Location::Register(reg) if clobbers.contains(reg))
                     {
                         return Err(format!(
                             "value v{} survives a clobber in a register",
@@ -3285,6 +3418,7 @@ mod tests {
                 specs: Range::of(specs, count),
                 scratch: RegSet::EMPTY,
                 clobbers: RegSet::EMPTY,
+                calls: None,
             });
             code.order.push(id);
         };
@@ -3333,9 +3467,12 @@ mod tests {
             code.blocks[BlockId::at(0)].instructions = Range::of(0, code.order.len());
 
             let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
-            let hints = preferences::Preferences::new(&code, &live);
+            let hints = preferences::Preferences::new(&code);
             assert_eq!(hints.registers[x.index()], Some(Two::B));
-            assert_eq!(hints.hazards[x.index()].contains(Two::A), !read_again);
+            let mut hazards = [RegSet::EMPTY; 2];
+            let owner = FunctionId::at(0);
+            preferences::find_hazards(&code, &live, &Called::new(&code), owner, &mut hazards);
+            assert_eq!(hazards[x.index()].contains(Two::A), !read_again);
         }
     }
 
@@ -3500,6 +3637,7 @@ mod tests {
             specs: Range::of(specs, count),
             scratch: RegSet::EMPTY,
             clobbers: RegSet::EMPTY,
+            calls: None,
         });
         code.order.push(id);
     }
@@ -3947,6 +4085,52 @@ mod tests {
         append(code, &[], None);
         let id = *code.order.last().expect("the call");
         code.instructions[id].clobbers = RegSet::of(&[Two::A, Two::B]);
+    }
+
+    /// `v0` lives across a call of a second function, which defines and
+    /// reads `values` more at once and, where `calls_back`, calls the first.
+    fn call_of_another(values: usize, calls_back: bool) -> Code<Two> {
+        let mut code = defines_then_reads(0, &[]);
+        code.values = 1 + values;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(0)));
+        call(&mut code);
+        let id = *code.order.last().unwrap();
+        code.instructions[id].calls = Some(FunctionId::at(1));
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, 0, Terminator::Halt);
+        let start = code.order.len();
+        for at in 1..=values {
+            append(&mut code, &[], Some(VReg::at(at)));
+        }
+        for at in 1..=values {
+            append(&mut code, &[VReg::at(at)], None);
+        }
+        if calls_back {
+            call(&mut code);
+            let id = *code.order.last().unwrap();
+            code.instructions[id].calls = Some(FunctionId::at(0));
+        }
+        close(&mut code, start, Terminator::Halt);
+        code.blocks[BlockId::at(1)].owner = FunctionId::at(1);
+        code.functions.push(Function {
+            source: FunctionId::at(1),
+            entry: BlockId::at(1),
+        });
+        code
+    }
+
+    #[test]
+    fn value_waits_in_a_register_its_callee_never_writes() {
+        for (values, calls_back, waits) in [(1, false, true), (2, false, false), (1, true, false)] {
+            let code = call_of_another(values, calls_back);
+            let (_, allocation) = allocate(&code).unwrap();
+            assert_eq!(
+                allocation.spill_slots[0] == 0,
+                waits,
+                "{values} {calls_back}"
+            );
+        }
     }
 
     /// `v0` and `v1` live across a call on one arm of each of two branches,

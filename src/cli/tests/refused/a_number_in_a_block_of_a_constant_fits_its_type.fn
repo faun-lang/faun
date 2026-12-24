@@ -1,0 +1,7 @@
+size : U8
+size = (
+  row = 40
+  row * 7
+)
+
+main!(host) -> host.exit!(size)

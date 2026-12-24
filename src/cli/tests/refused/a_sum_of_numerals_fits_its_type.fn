@@ -1,0 +1,4 @@
+limit : U8
+limit = 200 + 100
+
+main!(host) -> host.exit!(limit)

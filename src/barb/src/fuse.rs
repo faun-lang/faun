@@ -5,6 +5,7 @@
 //! early, so it requires purity on both sides.
 
 pub(super) mod branches;
+pub(super) mod carried;
 mod segments;
 mod together;
 
@@ -29,22 +30,7 @@ pub(crate) fn runs(program: &mut Program, runs: &[FnId]) {
 }
 
 fn apply(program: &mut Program, runs: Option<&[FnId]>) {
-    let recognised = program.recognised().clone();
-    let mut fusion = Fusion {
-        runs,
-        pure: super::calls::pure(program, &recognised),
-        recognised,
-        producers: HashMap::default(),
-        consumers: HashMap::default(),
-        fused: HashMap::default(),
-        groups: HashMap::default(),
-        segments: HashMap::default(),
-        prepends: HashMap::default(),
-        as_lengths: HashMap::default(),
-        within: FnId::at(0),
-        reading: Vec::new(),
-        program,
-    };
+    let mut fusion = Fusion::new(program, runs);
     let mut bodies = Vec::new();
     let count = fusion.program.functions().len();
     for at in 0..count {
@@ -214,6 +200,27 @@ const UNREAD: Atom = Atom(Local(u32::MAX));
 /// redirects.
 const REST: Atom = Atom(Local(u32::MAX - 1));
 
+impl<'a> Fusion<'a> {
+    fn new(program: &'a mut Program, runs: Option<&'a [FnId]>) -> Self {
+        let recognised = program.recognised().clone();
+        Self {
+            runs,
+            pure: program.graph().pure(program, &recognised),
+            recognised,
+            producers: HashMap::default(),
+            consumers: HashMap::default(),
+            fused: HashMap::default(),
+            groups: HashMap::default(),
+            segments: HashMap::default(),
+            prepends: HashMap::default(),
+            as_lengths: HashMap::default(),
+            within: FnId::at(0),
+            reading: Vec::new(),
+            program,
+        }
+    }
+}
+
 impl Fusion<'_> {
     fn rewrite_function(&mut self, id: FnId) -> Option<Body> {
         let body = self.program.function(id).body()?;
@@ -232,10 +239,8 @@ impl Fusion<'_> {
                 |expr| matches!(self.program.expr(expr), Expr::Call(id,_) if runs.contains(&id)),
             );
         }
-        #[expect(
-            clippy::needless_collect,
-            reason = "asking whether a callee is a producer caches the answer, which the walk's borrow forbids"
-        )]
+        // Asking whether a callee is a producer caches the answer, which the
+        // walk's borrow forbids.
         let callees: Vec<FnId> = walk::within(self.program, body)
             .filter_map(|id| match self.program.expr(id) {
                 Expr::Call(callee, _) => Some(callee),

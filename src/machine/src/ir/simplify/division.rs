@@ -150,7 +150,14 @@ fn shift_down(b: &mut Builder, value: ValueId, by: u16) -> ValueId {
     if by == 0 {
         return value;
     }
-    b.shift(b.class(value), Direction::Down, value, by)
+    let class = match b.class(value) {
+        Class::Bounded(Bounds { low, high }) => Class::Bounded(Bounds {
+            low: low >> by,
+            high,
+        }),
+        class => class,
+    };
+    b.shift(class, Direction::Down, value, by)
 }
 
 fn high_product(b: &mut Builder, value: ValueId, multiplier: u64, bits: u16) -> ValueId {
@@ -662,6 +669,31 @@ mod tests {
         ] {
             assert_eq!(answer(&p, x), x % prime + (x / prime) % 256, "{x}");
         }
+    }
+
+    /// An even divisor halves the dividend first, which takes one that is
+    /// never zero below the least it could be.
+    #[test]
+    fn halving_a_dividend_lowers_its_least() {
+        let class = Class::Bounded(Bounds {
+            low: 1,
+            high: Some(u64::MAX),
+        });
+        let p = legalized(class, |b, x| {
+            let divisor = number(b, 14);
+            let quotient = b.binary_at(upto(u64::MAX), Binary::Div, x, divisor);
+            let quotient = b.convert(Class::Word, quotient);
+            b.ret(&[quotient]);
+        });
+        for x in [1, 13, 14, 27, 28, u64::MAX] {
+            assert_eq!(answer(&p, x), x / 14, "{x}");
+        }
+        let halved = p
+            .walk_within(p.function(p.entry()).body().expect("a body"))
+            .find(|(op, _)| matches!(op, Op::Shift { .. }))
+            .map(|(_, results)| p.class(results[0]))
+            .expect("the dividend is halved");
+        assert_eq!(halved.facts().expect("a number").low, 0);
     }
 
     fn divide(reciprocal: Reciprocal, value: u64) -> u64 {

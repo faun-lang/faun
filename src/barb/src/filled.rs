@@ -167,7 +167,7 @@ fn calls_routine(program: &Program, body: Body) -> bool {
 }
 
 /// The parameter of a routine that it fills after and returns.
-fn filled_parameter(program: &Program, id: FnId) -> Option<usize> {
+pub(super) fn filled_parameter(program: &Program, id: FnId) -> Option<usize> {
     let function = program.function(id);
     function.provider()?;
     let super::TypeShape::Product { constructor } = super::type_shape(program, function.result)

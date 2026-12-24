@@ -428,12 +428,12 @@ unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
   # The bytes back to the same sample of the pixel before, at least one.
   back = (bits + 7) / 8
   if at + pass.rows * (stride + 1) > data.size() return Error(ShortData)
-  done = List.range(pass.rows).try_fold(raw, |raw, y| (
+  done = List.range(pass.rows).try_fold(raw, |so_far, y| (
     start = at + y * (stride + 1)
     filter = byte(data, start)
     if filter > 4 then Error(BadFilter)
     else Ok(unfilter_row(
-      data.drop(start + 1).keep(stride), raw, stride, back, y == 0, filter
+      data.drop(start + 1).keep(stride), so_far, stride, back, y == 0, filter
     ))
   ))?
   unfilter_passes(data, rest, bits, at + pass.rows * (stride + 1), done)
@@ -525,8 +525,8 @@ straight_pixels(raw, _, {depth: 8, key: [], *}) -> raw
 straight_pixels(raw, info, format) -> (
   stride = (info.width * bits_per_pixel(info) + 7) / 8
   List.range(info.height).fold([], |out, y|
-    List.range(info.width).fold(out, |out, column|
-      appended(out, format.color, color_at(raw, y * stride, column, format))
+    List.range(info.width).fold(out, |row, column|
+      appended(row, format.color, color_at(raw, y * stride, column, format))
     )
   )
 )
@@ -573,10 +573,10 @@ scatter_passes(raw, [pass, *rest], bits, width, format, at, out) -> (
     scatter_passes(raw, rest, bits, width, format, at, out)
   stride = (pass.columns * bits + 7) / 8
   per = channels(format.color)
-  done = List.range(pass.rows).fold(out, |out, y|
-    List.range(pass.columns).fold(out, |out, column| (
+  done = List.range(pass.rows).fold(out, |image, y|
+    List.range(pass.columns).fold(image, |row, column| (
       target = ((pass.y + y * pass.dy) * width + pass.x + column * pass.dx) * per
-      written(out, target, format.color, color_at(raw, at + y * stride, column, format))
+      written(row, target, format.color, color_at(raw, at + y * stride, column, format))
     ))
   )
   scatter_passes(raw, rest, bits, width, format, at + pass.rows * stride, done)
@@ -934,7 +934,7 @@ expect (
   ]
   codes = [6, 2, 0, 4]
   filters = [Adaptive, Unfiltered, Sub, Up, Average, Paeth]
-  List.map2(images, codes, |image, code| image.map(|image| (
+  List.map2(images, codes, |built, code| built.map(|image| (
     file = encode(image)
     file.get(25) == Ok(code) & [Level.none, Level.fastest, Level.best].all(|level|
       filters.all(|filter| decode(encode_with(image, {level, filter})) == Ok(image))

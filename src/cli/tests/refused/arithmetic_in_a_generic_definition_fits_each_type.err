@@ -1,0 +1,8 @@
+error: `300` is out of range for `U8`
+ --> arithmetic_in_a_generic_definition_fits_each_type.fn:2:18
+  |
+2 | raised(n) -> n + (200 + 100)
+  |                  ^^^^^^^^^^^ this is `300`
+  |
+  = note: a `U8` is from `0` to `255`
+  = help: to wrap, write the whole in `U8.wrap(…)`

@@ -40,20 +40,19 @@ struct BuiltFront {
     start: ValueId,
 }
 
-/// Rewrite every such front in `source`.
+/// `source` with every such front rewritten, if it has any.
 pub(super) fn fronts(
     source: &Program,
     word_bits: Option<u16>,
     sequence_limit: Option<u64>,
-) -> std::borrow::Cow<'_, Program> {
-    use std::borrow::Cow;
+) -> Option<Program> {
     if word_bits.is_none()
         && !source
             .ops
             .iter()
             .any(|op| matches!(op, Op::BufferExtend { .. }))
     {
-        return Cow::Borrowed(source);
+        return None;
     }
     let uses = source.use_counts();
     let mut joins = match word_bits {
@@ -62,14 +61,14 @@ pub(super) fn fronts(
     };
     let found = rebuilt_fronts(source, &uses, &joins);
     if found.is_empty() && joins.is_empty() {
-        return Cow::Borrowed(source);
+        return None;
     }
     if joins.needs_decimal_length() {
         let mut with_length = source.clone();
         joins.set_decimal_length(decimal::define_length(&mut with_length));
-        return Cow::Owned(rewrite::rebuild(&with_length, &mut Fronts { found, joins }));
+        return Some(rewrite::rebuild(&with_length, &mut Fronts { found, joins }));
     }
-    Cow::Owned(rewrite::rebuild(source, &mut Fronts { found, joins }))
+    Some(rewrite::rebuild(source, &mut Fronts { found, joins }))
 }
 
 fn rebuilt_fronts(source: &Program, uses: &[usize], joins: &joins::Joins) -> HashMap<ValueId, Op> {

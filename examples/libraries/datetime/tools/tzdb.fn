@@ -79,7 +79,7 @@ generated(release, _, (index, data), (links, root)) -> (
   (module, block) = tzdb_source(release, kept, aliases).set_error(
     "a zone's bytes are not TZif"
   )?
-  spliced(root, block).map(|root| (module, root))
+  spliced(root, block).map(|updated| (module, updated))
 )
 
 wrote! : (Host, Result((Str, Str), Str)) => U8

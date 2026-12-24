@@ -67,8 +67,8 @@ and tidy up. [Ranges](../../docs/ranges.md) are read at the end.
 What a program gains:
 
 - **A list built by one walk and read once by another is never built.** Nor
-  is a list reversed and read once, one read only by position and length, or
-  a literal that is only compared.
+  are lines read and folded once, a list reversed and read once, one read only
+  by position and length, or a literal that is only compared.
 - **A fold stops** when its result can no longer change, in three shapes:
   the step matches the state first and returns it unchanged; a chain of `&`
   or `|` starts with the state; or a test that ignores the state returns the
@@ -82,9 +82,10 @@ What a program gains:
 - **A function that adds to its own result,** `x + summed(xs)`, carries a
   running total, where all the operations are sums, products, or one bitwise
   operation.
-- **A walk down a tree returns its leaves without a call.** Where one round
-  calls the walk twice, each call first asks whether what it is passed is a
-  leaf, and returns what a leaf returns.
+- **A recursion that branches makes fewer calls.** Where one round calls
+  itself twice, each call first asks whether what it is passed is a leaf, and
+  returns what a leaf returns. A recursion on numbers is also written into
+  itself a few levels deep, where the target has room for it.
 
 ## Why
 

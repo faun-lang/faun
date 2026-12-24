@@ -132,9 +132,7 @@ fn enter(
 ) {
     let clause = entry(cx, main, expectations, reporting);
     let spelling = cx.symbols.intern("expect main!");
-    let signature = cx
-        .host()
-        .main_signature(program, clause.span, main.symbol, spelling);
+    let signature = cx.host().main_signature(clause.span, main.symbol, spelling);
     let module = program
         .modules
         .iter_mut()

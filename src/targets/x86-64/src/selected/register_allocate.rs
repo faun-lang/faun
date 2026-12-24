@@ -162,6 +162,7 @@ fn allocator_inst(inst: &Inst, commutes: bool, specs: &mut Vec<OperandSpec>) -> 
         specs: Range::of(start, count),
         scratch: inst.scratch().union(call_result_scratch(inst)),
         clobbers: inst.clobbers(),
+        calls: inst.calls(),
     }
 }
 
@@ -299,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn values_under_pressure_spill_across_leaf_and_recursive_calls() {
+    fn values_under_pressure_spill_only_across_a_call_that_writes_their_registers() {
         for recursive in [true, false] {
             let selected = select(&values_across_call(recursive)).unwrap();
             let (_, allocation) =
@@ -308,7 +309,7 @@ mod tests {
                 matches!(transition.from, Location::Register(_))
                     && matches!(transition.to, Location::Spill(_))
             });
-            assert!(spilled, "recursive {recursive}");
+            assert_eq!(spilled, recursive);
         }
     }
 
@@ -460,9 +461,11 @@ mod tests {
         if slow_is_cold {
             program.mark_cold(slow);
         }
+        // Calling itself, it may write every register a call may.
         program.define(slow, |builder, args| {
             let one = builder.constant(Class::Word, 1);
-            let sum = builder.binary(Binary::Add, args[0], one);
+            let called = builder.call_one(slow, &[args[0]]);
+            let sum = builder.binary(Binary::Add, called, one);
             builder.ret(&[sum]);
         });
         program.define(main, |builder, _| {
@@ -584,10 +587,10 @@ mod tests {
         allocated.instructions().to_vec()
     }
 
-    /// With one value live across either kind of call, saving a register
-    /// on entry suffices. The argument itself need not spill.
+    /// With one value live across a recursive call, saving a register on
+    /// entry suffices. A call that writes one register needs nothing saved.
     #[test]
-    fn argument_survives_leaf_and_recursive_calls_in_a_callee_saved_register() {
+    fn argument_survives_leaf_and_recursive_calls_in_a_register() {
         let stored = |instructions: &[crate::machine::Inst], saved: bool| {
             instructions.iter().any(|inst| {
                 matches!(
@@ -600,7 +603,7 @@ mod tests {
         for recursive in [true, false] {
             let instructions = argument_across_call(recursive);
             assert!(!stored(&instructions, false), "recursive {recursive}");
-            assert!(stored(&instructions, true), "recursive {recursive}");
+            assert_eq!(stored(&instructions, true), recursive);
         }
     }
 

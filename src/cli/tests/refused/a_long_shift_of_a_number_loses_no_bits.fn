@@ -1,0 +1,1 @@
+main!(host) -> host.exit!(1 << 100000)

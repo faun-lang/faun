@@ -32,7 +32,7 @@ weight({id, name, quantity, price}) ->
   id + name.size() + name.to_utf8().first().ok_or(0).to_nat() + quantity * price
 
 mixed : (List(Sale), Nat) -> Nat
-mixed(sales, sum) -> sales.fold(sum, |sum, sale| (sum * 31 + weight(sale)) % 65521)
+mixed(sales, sum) -> sales.fold(sum, |hash, sale| (hash * 31 + weight(sale)) % 65521)
 
 main!(host) -> (
   args = host.args!()

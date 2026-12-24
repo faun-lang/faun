@@ -3855,7 +3855,8 @@ impl Lowering<'_> {
             }
         }
         self.asm.bind(end);
-        self.commit(result, dest);
+        // The arms wrote one byte; `put` clears the one above it.
+        self.put(result, Operand::pair(dest).low());
     }
 
     fn plan_jumps_through(&mut self, region: RegionId, result: ValueId) -> Option<ValueId> {

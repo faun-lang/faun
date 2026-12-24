@@ -78,7 +78,8 @@ fn record_from_a_call_is_stored_once_in_its_slot() {
         "
     ));
     assert_eq!(cost.printed(), "5830 4352 8327");
-    assert_eq!(cost.calls_to("parse"), 3 * STEPS, "{cost:?}");
+    // The two calls that `parse` makes of itself are written into it.
+    assert_eq!(cost.calls_to("parse"), STEPS, "{cost:?}");
     assert_stored_once(&cost, 9);
 }
 
@@ -366,7 +367,8 @@ fn recursion_returning_a_record_uses_no_memory() {
         ",
     );
     assert_eq!(cost.printed(), "2902608024");
-    assert_eq!(cost.calls_to("span"), 7 * STEPS, "{cost:?}");
+    // All it calls of itself, two levels deep, is written into it.
+    assert_eq!(cost.calls_to("span"), STEPS, "{cost:?}");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
     assert!(cost.stored_bytes() < STEPS, "{cost:?}");
 }

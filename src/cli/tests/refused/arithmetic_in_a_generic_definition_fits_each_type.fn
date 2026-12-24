@@ -1,0 +1,4 @@
+raised : a -> a where a.add : (a, a) -> a & a.from_nat : Nat -> Result(a, e)
+raised(n) -> n + (200 + 100)
+
+main!(host) -> host.exit!(raised(U8.wrap(raised(3))))

@@ -64,7 +64,8 @@ fn choose_innermost(program: &Program) -> Option<Program> {
 }
 
 /// The conditions of the `If`s to choose: in a loop, testing what was
-/// loaded, and yielding nothing a later branch tests.
+/// loaded, and yielding nothing a later branch tests, or a distance, which
+/// says nothing to a branch that tests it.
 fn chosen(
     program: &Program,
     defined: &Definitions<'_>,
@@ -79,9 +80,9 @@ fn chosen(
                 condition,
                 then_region,
                 else_region,
-            } if !results.iter().any(|result| tested.contains(result))
-                && (is_unpredictable(defined, condition, 0)
-                    || follows_choice(program, defined, condition, [then_region, else_region])) =>
+            } if (!results.iter().any(|result| tested.contains(result))
+                && is_loaded(program, defined, condition))
+                || is_distance(program, defined, condition, [then_region, else_region]) =>
             {
                 Leaving::of(program, [then_region, else_region], results).map(|_| condition)
             }
@@ -178,9 +179,20 @@ fn include_yields(program: &Program, mut tested: HashSet<ValueId>) -> HashSet<Va
     }
 }
 
-/// A bound applied to a data-dependent choice can be just as
-/// unpredictable as the choice itself.
-fn follows_choice(
+fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: ValueId) -> bool {
+    let yields = arms.map(|arm| {
+        let &[value] = program.yielded(arm)? else {
+            return None;
+        };
+        program.ops(arm).is_empty().then_some(value)
+    });
+    yields == [Some(left), Some(right)] || yields == [Some(right), Some(left)]
+}
+
+/// Whether each arm is one operation of the two loaded numbers the test
+/// compared, as where they are the distance between them. Both arms wait for
+/// both numbers, so what a branch would be spared is the operation alone.
+fn is_distance(
     program: &Program,
     defined: &Definitions<'_>,
     condition: ValueId,
@@ -194,63 +206,54 @@ fn follows_choice(
     else {
         return false;
     };
-    picks_operands(program, arms, left, right)
-        && [left, right]
-            .into_iter()
-            .any(|value| loaded_choice(program, defined, value, 0))
+    let reads_both = |arm| {
+        matches!(*program.ops(arm), [Op::Binary { left: one, right: other, .. }]
+            if [one, other] == [left, right] || [one, other] == [right, left])
+    };
+    arms.into_iter().all(reads_both) && is_loaded(program, defined, condition)
 }
 
-// A predictable bounds check may still yield unpredictable data.
-// Follow the selected field through one more choice for chained min/max.
-fn loaded_choice(program: &Program, defined: &Definitions<'_>, value: ValueId, depth: u8) -> bool {
-    let Some((op, at)) = defined.result(value) else {
-        return false;
-    };
-    let Op::If {
-        condition,
-        then_region,
-        else_region,
-    } = op
-    else {
-        return false;
-    };
-    is_unpredictable(defined, condition, 0)
-        || [then_region, else_region].into_iter().any(|arm| {
-            program.yielded(arm).is_some_and(|values| {
-                let input = values[at];
-                is_unpredictable(defined, input, 0)
-                    || (depth == 0 && loaded_choice(program, defined, input, depth + 1))
-            })
-        })
-}
-
-fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: ValueId) -> bool {
-    let yields = arms.map(|arm| {
-        let &[value] = program.yielded(arm)? else {
-            return None;
-        };
-        program.ops(arm).is_empty().then_some(value)
-    });
-    yields == [Some(left), Some(right)] || yields == [Some(right), Some(left)]
-}
+/// The most values [`is_loaded`] looks at before it gives up.
+const MOST_READ: usize = 64;
 
 /// Whether `value` is computed from what a load just read, which a
 /// processor cannot predict as it can a count or an index: choosing pays
 /// only where a branch would often be mispredicted, as on the flags a sieve
-/// counts.
-fn is_unpredictable(defined: &Definitions<'_>, value: ValueId, depth: u32) -> bool {
-    if depth > 6 {
-        return false;
-    }
-    let read = |value| is_unpredictable(defined, value, depth + 1);
-    match defined.op(value) {
-        Some(Op::Load { .. }) => true,
-        Some(Op::Compare { left, right, .. } | Op::Binary { left, right, .. }) => {
-            read(left) || read(right)
+/// counts. The check around a load may be predictable and what it loads not,
+/// so what a branch yields is followed into its arms.
+fn is_loaded(program: &Program, defined: &Definitions<'_>, value: ValueId) -> bool {
+    let mut read = vec![value];
+    let mut at = 0;
+    while let Some(&value) = read.get(at).filter(|_| at < MOST_READ) {
+        at += 1;
+        let Some((op, result)) = defined.result(value) else {
+            continue;
+        };
+        let from: Vec<ValueId> = match op {
+            Op::Load { .. } => return true,
+            Op::Float { .. }
+            | Op::Binary { .. }
+            | Op::Compare { .. }
+            | Op::Convert { .. }
+            | Op::Select { .. }
+            | Op::Shift { .. } => program.operands(&op).collect(),
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => [then_region, else_region]
+                .into_iter()
+                .filter_map(|arm| Some(program.yielded(arm)?[result]))
+                .collect(),
+            _ => continue,
+        };
+        for value in from {
+            if !read.contains(&value) {
+                read.push(value);
+            }
         }
-        Some(Op::Convert { value } | Op::Shift { value, .. }) => read(value),
-        _ => false,
     }
+    false
 }
 
 /// Which values are comparisons, and the comparisons that only an `If` to
@@ -338,7 +341,12 @@ impl Choices<'_> {
                 } else {
                     [then, otherwise]
                 };
-                choice(b, class, bit, values)
+                let word = rebuild.source().word();
+                if values.iter().all(|&value| b.class(value).fits(class, word)) {
+                    return choice(b, class, bit, values);
+                }
+                let chosen = choice(b, Class::Word, bit, values);
+                b.fit_word(class, chosen)
             })
             .collect()
     }
@@ -385,6 +393,15 @@ fn speculate(
     widened: &HashMap<ValueId, Class>,
     pass: &mut Choices<'_>,
 ) {
+    // A number known to fit a narrower class fits it only where its arm is
+    // taken, so it is chosen as it is and the choice is what fits.
+    if let Op::Convert { value } = op
+        && rebuild.source().fitted.contains(&results[0])
+        && (rebuild.source().class(value)).fits(Class::Word, rebuild.source().word())
+    {
+        rebuild.stands_for(results[0], rebuild.value(value));
+        return;
+    }
     let Some(&class) = widened.get(&results[0]) else {
         rebuild.copy(b, op, results, pass);
         return;
@@ -472,7 +489,7 @@ impl Leaving {
 
 /// The class of `left` and `right` that holds every number the other can
 /// be, if one does.
-fn wider(source: &Program, left: ValueId, right: ValueId) -> Option<Class> {
+pub(super) fn wider(source: &Program, left: ValueId, right: ValueId) -> Option<Class> {
     let word = source.word();
     let (left, right) = (source.class(left), source.class(right));
     let holds_all =

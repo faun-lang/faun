@@ -77,7 +77,7 @@ pub fn resolve_package(
     platform: &Platform,
     packages: Packages,
 ) -> Result<ResolvedPackage, Diagnostic> {
-    let loaded = crate::load_package(source, platform, packages)?;
+    let loaded = crate::library::load_package(source, platform.name(), packages)?;
     resolve_loaded(loaded, platform.debug())
 }
 

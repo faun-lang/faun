@@ -1,0 +1,8 @@
+error: this number is out of range for `U8`
+ --> a_long_shift_of_a_number_loses_no_bits.fn:1:27
+  |
+1 | main!(host) -> host.exit!(1 << 100000)
+  |                           ^^^^^^^^^^^
+  |
+  = note: a `U8` is from `0` to `255`
+  = help: to wrap, write the whole in `U8.wrap(…)`

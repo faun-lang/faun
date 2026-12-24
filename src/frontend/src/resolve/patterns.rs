@@ -1,8 +1,8 @@
 use super::labels::Label;
 use super::{
-    Alone, ClauseResolver, Compared, Comparison, NameError, NameKind, PassError,
-    PatternAlternatives, PatternContext, Tested, UnusedBinding, WrittenBinding, capitalised, error,
-    h, literal, named_whole, reject_repeated_field, s, similar,
+    Alone, BoundAt, ClauseResolver, Compared, NameError, NameKind, PassError, PatternAlternatives,
+    Tested, UnusedBinding, WrittenBinding, capitalised, error, h, literal, named_whole,
+    reject_repeated_field, s, similar,
 };
 
 impl ClauseResolver<'_> {
@@ -85,66 +85,34 @@ impl ClauseResolver<'_> {
                     ));
                 }
                 let spelling = self.symbols.intern(name.text(self.source));
-                // A binding or test can shadow a name from the enclosing scope.
-                if let Some(bound) = &self.shadowing
-                    && !bound.contains(&spelling)
-                    && self.locals.contains_key(&spelling)
-                    && !self
-                        .alternative
-                        .as_ref()
-                        .is_some_and(|first| first.contains_key(&spelling))
+                // A later alternative reuses the locals of the first.
+                let alternate = self.alternative.as_ref();
+                let local = alternate.and_then(|first| first.get(&spelling).copied());
+                let local = local.unwrap_or_else(|| self.fresh_local());
+                let earlier = self.locals.insert(spelling, local);
+                if let Some(earlier) = earlier
+                    && let Some(again) = self.refused_again(earlier)
                 {
-                    if self.pattern_context == PatternContext::Match {
-                        return Ok(self.rebind(*name, spelling));
-                    }
-                    return self.bind_again(*name, spelling);
+                    let refused = NameError::AlreadyBound {
+                        name: name.text(self.source).to_owned(),
+                        first: self.bound_at[&earlier].span,
+                        again,
+                    };
+                    self.errors.add(error(self.module, name.0, refused));
                 }
-                // Reuse the bindings allocated for the first alternative.
-                let alternate = self
-                    .alternative
-                    .as_ref()
-                    .is_some_and(|first| first.contains_key(&spelling));
-                let again_here = match &mut self.shadowing {
-                    Some(bound) => !bound.insert(spelling) && !alternate,
-                    None => self.locals.contains_key(&spelling),
+                let bound = BoundAt {
+                    span: name.0,
+                    block: self.block,
                 };
-                let first = self.bound_at.insert(spelling, name.0).unwrap_or(name.0);
-                if again_here && self.alternatives == PatternAlternatives::Outside {
-                    return Err(error(
-                        self.module,
-                        name.0,
-                        NameError::RepeatedName {
-                            name: name.text(self.source).to_owned(),
-                            first,
-                            comparison: if self.compared.is_some() {
-                                Comparison::Allowed
-                            } else {
-                                Comparison::Rejected
-                            },
-                        },
-                    ));
-                }
-                if again_here {
-                    return Err(error(
-                        self.module,
-                        name.0,
-                        NameError::RepeatedInAlternative {
-                            name: name.text(self.source).to_owned(),
-                            first,
-                        },
-                    ));
-                }
-                let again = self
-                    .alternative
-                    .as_ref()
-                    .and_then(|first| first.get(&spelling).copied());
-                let local = again.unwrap_or_else(|| self.fresh_local());
-                self.locals.insert(spelling, local);
+                self.bound_at.entry(local).or_insert(bound);
                 self.record_binding(WrittenBinding {
                     local,
                     span: name.0,
                     name: spelling,
-                    kind: UnusedBinding::Part,
+                    kind: match earlier {
+                        Some(_) => UnusedBinding::Again,
+                        None => UnusedBinding::Part,
+                    },
                 });
                 Ok(h::Pattern::Bind(local))
             }

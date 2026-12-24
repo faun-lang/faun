@@ -105,7 +105,7 @@ fn folds_choices_known_before_they_run() {
             let chosen = b.select(flag, three, other);
             b.ret(&[chosen]);
         });
-        let simplified = simplify::simplify(&p, Optimization::Unspecified);
+        let simplified = simplify(&p, Optimization::Unspecified);
         let selects = simplified
             .ops
             .iter()
@@ -133,7 +133,7 @@ fn copies_a_choice_at_its_own_class() {
         b.ret(&[chosen]);
     });
     validate(&p).unwrap_or_else(|error| panic!("{error}"));
-    let copied = simplify::simplify(&p, Optimization::Unspecified);
+    let copied = simplify(&p, Optimization::Unspecified);
     validate(&copied).unwrap_or_else(|error| panic!("{error}"));
 }
 

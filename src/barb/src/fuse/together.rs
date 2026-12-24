@@ -209,7 +209,18 @@ impl Fusion<'_> {
         None
     }
 
-    fn length(&self, id: FnId) -> bool {
+    /// A fold that returns the length of its list, as `length` does, beside
+    /// what `fold` returns.
+    pub(super) fn counted(&mut self, fold: FnId, length: FnId) -> Option<FnId> {
+        let mut readers = [length, fold].map(|id| Call {
+            at: 0,
+            id,
+            args: Range::EMPTY,
+        });
+        self.group(&mut readers)
+    }
+
+    pub(super) fn length(&self, id: FnId) -> bool {
         self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Length))
     }
 
@@ -298,7 +309,13 @@ pub(super) fn projection(
     Expr::Match(value, arms)
 }
 
-fn field(p: &mut Program, scope: &mut Scope, value: Atom, ctor: CtorId, i: usize) -> Atom {
+pub(super) fn field(
+    p: &mut Program,
+    scope: &mut Scope,
+    value: Atom,
+    ctor: CtorId,
+    i: usize,
+) -> Atom {
     let expr = projection(p, scope.level, value, ctor, i);
     copy::push(p, scope, expr)
 }

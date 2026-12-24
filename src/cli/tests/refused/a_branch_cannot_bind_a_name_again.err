@@ -1,0 +1,33 @@
+error: `n` is already bound
+ --> a_branch_cannot_bind_a_name_again.fn:3:22
+  |
+2 | clamped(n, limit) -> (
+  |         - bound here
+3 |   if n > limit then (n = limit) else {}
+  |                      ^ the `n` outside this block would not change
+  |
+  = note: `n = f(n)` gives `n` its next value, in its own block
+  = help: bind the result of the whole: `n = if … then … else n`
+
+error: `n` is already bound
+  --> a_branch_cannot_bind_a_name_again.fn:10:5
+   |
+8  | raised(n, more) -> (
+   |        - bound here
+...
+10 |     n = n + 1
+   |     ^ the `n` outside this block would not change
+   |
+   = note: `n = f(n)` gives `n` its next value, in its own block
+   = help: bind the result of the whole: `n = if … then … else n`
+
+error: `sum` is already bound
+  --> a_branch_cannot_bind_a_name_again.fn:19:5
+   |
+18 |   Ok(n) if n > least then List.range(3).fold(0, |sum, x| if x > 1 then (
+   |                                                  --- bound here
+19 |     sum = sum + x
+   |     ^^^ the `sum` outside this block would not change
+   |
+   = note: `sum = f(sum)` gives `sum` its next value, in its own block
+   = help: bind the result of the whole: `sum = if … then … else sum`

@@ -1,8 +1,8 @@
 use super::{
-    Binary, Builder, CellForm, CellLibrary, Chunks, Class, Exit, Helper, Inline, InputStorage,
-    Known, Library, Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes,
-    Terminator, Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed,
-    natural, region, representation, sequence, word,
+    Binary, Builder, CellForm, CellLibrary, Chunks, Class, Exit, Helper, Inline, Known, Library,
+    Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes, Terminator,
+    Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed, natural,
+    region, representation, sequence, word,
 };
 use crate::ir::cell::{Built, CodeTag, Families, Family};
 use crate::ir::data_layout::{Chosen, StorageSite as Storage};
@@ -90,7 +90,6 @@ pub(super) struct Pass<'a> {
     /// Each natural known to be immediate in a region, claimed there for
     /// nothing.
     pub(super) small_within: BTreeSet<(RegionId, ValueId)>,
-    pub(super) read_room: Option<InputStorage>,
     pub(super) plan: Plan,
     pub(super) chunks: Option<Chunks>,
     pub(super) cell_form: Cell<CellForm>,
@@ -110,7 +109,7 @@ pub(super) struct Pass<'a> {
     pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
     /// The claims a replacement keeps from the element it replaces, each
     /// by where the program would take it, so none is taken there.
-    pub(super) kept_claims: std::cell::OnceCell<std::collections::HashSet<(RegionId, usize)>>,
+    pub(super) kept_claims: std::cell::OnceCell<rustc_hash::FxHashSet<(RegionId, usize)>>,
     pub(super) digits: Option<crate::ir::fronts::DecimalAppends>,
     pub(super) take_sum: Option<FunctionId>,
     pub(super) cells: Option<CellLibrary>,
@@ -432,10 +431,6 @@ impl Pass<'_> {
             .expect("cell helpers were requested")
             .allocate;
         let size = self.shapes.packed(shape).size;
-        let storage = self
-            .read_room
-            .as_ref()
-            .filter(|room| size == 1 && room.bounds.contains_key(&count));
         let count = word(b, self.value(count));
         if self.shapes.packed(shape).managed().next().is_some() {
             let element = self.element(result, shape);
@@ -446,13 +441,7 @@ impl Pass<'_> {
                 .empty_room(b, element, count);
         }
         let stride = b.constant(Class::Word, size);
-        let fresh =
-            |b: &mut Builder| sequence::allocate(b, allocate, stride, count, self.word_bytes);
-        if let Some(storage) = storage {
-            sequence::acquire_input(b, storage.data, storage.capacity, fresh)
-        } else {
-            fresh(b)
-        }
+        sequence::allocate(b, allocate, stride, count, self.word_bytes)
     }
 
     fn join_buffer(&self, operands: &[ValueId], shape: ShapeId) -> sequence::JoinBuffer {
@@ -1384,7 +1373,7 @@ impl Pass<'_> {
 
     fn enter(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         let old = self.source.region(region);
-        b.keep_hanging(old);
+        b.ends(old.termination);
         for (&old, &new) in self.source.values(old.params).iter().zip(params) {
             self.mapped(old, new);
         }

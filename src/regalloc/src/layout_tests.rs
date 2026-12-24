@@ -162,6 +162,7 @@ fn with_instructions(mut code: Code<Reg>, blocks: &[(usize, bool)]) -> Code<Reg>
             specs: Range::EMPTY,
             scratch: crate::RegSet::EMPTY,
             clobbers: crate::RegSet::EMPTY,
+            calls: None,
         });
         code.blocks[BlockId::at(block)].instructions = Range::of(code.order.len(), 1);
         code.order.push(id);

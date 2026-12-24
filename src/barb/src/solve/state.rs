@@ -96,10 +96,17 @@ impl Clone for State {
 }
 
 impl State {
-    /// Narrow each value of `pack` in scope to what its domain says of it.
-    /// Answers whether every one can still be something.
+    /// Narrow each value of `pack` in scope to what its domain has come to
+    /// say of it. Answers whether every one can still be something.
     pub(super) fn sync(&mut self, pack: usize, scope: &Scope) -> bool {
-        for (at, &level) in scope.members(pack).iter().enumerate() {
+        if self.packs[pack].is_settled() {
+            return true;
+        }
+        let members = scope.members(pack);
+        for at in self.packs[pack].moved() {
+            let Some(&level) = members.get(at) else {
+                break;
+            };
             let stored = self.values[level];
             if stored.is_nothing() {
                 continue;
@@ -113,6 +120,7 @@ impl State {
                 self.narrowed.push(level);
             }
         }
+        self.pack(pack).settle();
         true
     }
 

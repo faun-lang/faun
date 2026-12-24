@@ -1,0 +1,5 @@
+row = 40
+page = row * 5
+book = page * 2
+
+main!(host) -> host.exit!(book)

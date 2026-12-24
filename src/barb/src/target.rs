@@ -52,6 +52,15 @@ impl Target {
         }
     }
 
+    /// A 16-bit target cannot spare room for copies of a recursion.
+    pub(crate) const fn recursions(&self) -> Recursions {
+        if self.word >= 32 {
+            Recursions::Unfolded
+        } else {
+            Recursions::Called
+        }
+    }
+
     /// A 16-bit target cannot spare room for rewriting counted list walks.
     pub(crate) fn counted(&self) -> Counted {
         let half = (1u64 << (self.word / 2)) - 1;
@@ -65,6 +74,15 @@ impl Target {
             },
         }
     }
+}
+
+/// What is written in place of a recursive call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Recursions {
+    /// The definition, some levels deep, then its short arms.
+    Unfolded,
+    /// Its short arms alone, beside the call.
+    Called,
 }
 
 /// The stack a target needs to release a chain of cells.

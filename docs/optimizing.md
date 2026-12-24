@@ -106,6 +106,25 @@ before trying again.
   worked. Choose the shape of code this common by measuring it.
 - **Reversed-copy loops for scalar runs on wasm32.** Modules up to 4.3% larger
   for a few percent of fuel. They are on 64-bit targets only.
+- **Writing a round that can only be the last without a loop.** richards ran
+  1.6% more instructions, and nothing else moved.
+- **Choosing without a branch what a later branch tests,** where the branch is
+  on a loaded number. edit-distance ran 2.7% fewer instructions, but cd 5.9%
+  and dijkstra 4.9% more, since both arms then run. It needs a measure of how
+  often such branches are mispredicted. A distance between two loaded numbers
+  is chosen all the same: it does not say which was the greater, so nothing
+  follows from it.
+- **Subtracting down to zero without a branch on x86-64,** by a conditional
+  move from a zero in memory. The misses moved to the next test of the same
+  sign.
+- **Carrying the quotient of a carried quotient,** for `i / a % b` where `i`
+  counts. The carries took 1.7% more instructions on bilateral-grid than the
+  division they save. It needs timing, as a division is many cycles.
+- **Calling a guarded definition only for its large arm,** the small arm
+  written at the call. No benchmark's instructions changed.
+- **Proving that arms agree by a table of every value of the bits they
+  test.** The bits it then combined cost more than the branches did: jacobi-2d
+  went from 1.3 times C's instructions to 13.6 times.
 
 ### Inlining, copies and constants
 
@@ -146,6 +165,63 @@ before trying again.
   width and wrote past the buffer. Keeping the last large block released, in
   the allocator, gains the same with no proof.
 - **A Huffman first-level table of 8, 9 or 11 bits in inflate.** None beat 10.
+- **Making a write to a list wait until something reads the list,** so that an
+  element written twice is written once. richards, changed by hand, ran 10.9%
+  fewer instructions, but no other benchmark writes and then reads or writes
+  one index in one body. A pass for it was removed before, in 8e2477329.
+- **Room to spare for a list that starts with a few elements.** 0.3% fewer
+  instructions on conjugate-gradient and 0.6% more on access-log.
+- **Carrying a fold through any loop that returns its list in a field,** as
+  one over lines read is. It took at most 3 MB off a program, and particles ran
+  17% more instructions: a fold of floats over a finished list computes several
+  elements at once.
+- **Storing lists that a branching recursion passes around as chains.** towers
+  ran 36% fewer instructions, but first-search 2.8 times as many, and a tree
+  walked onto two lists 7% more in 19% more memory.
+- **Passing lists in fewer than three words.** Not built. Of 262 list
+  parameters in the benchmarks 125 already pass two words, 84 are only read,
+  or read and returned, and 53 are written or stored. It would take away 0.07
+  words per 100 instructions, and 1.7 in parser-combinators, the most. The
+  length cannot be read back from the buffer, which lists of different lengths
+  share.
+
+### Memory
+
+- **More lists of free blocks past the exact sizes, each for twice the size of
+  the last.** concordance took less time, but save-load 14% more, since its
+  blocks no longer came in the order of their addresses, and
+  conjugate-gradient's peak rose from 277 to 323 MB.
+- **Jumping from a freed large block to the end of what was used,** to pass
+  fewer blocks in use when searching for room. concordance took 15% less time,
+  but peak memory rose 72% on sat and 17% on concordance: the holes jumped over
+  were not used again until the search came round. Bins find the holes without
+  passing what lies between.
+- **Splitting new blocks from whichever hole was found last,** rather than from
+  one front. In a simulation of the allocations, sat's heap was 5.3 times as
+  large and error-handling's 1.2 times.
+- **Asking more blocks of a bin before the next,** in place of rounding sizes
+  up. In the same simulation access-log's heap was 1.8 times as large.
+- **Copying a new key of a map out of the input it is a slice of.** No less
+  memory and no time gained: word-frequency reads its input whole, and
+  access-log had little to let go.
+- **A read onto a list the program passes, as an operation of the hosts.** The
+  compiler already reads onto the list that the bytes are joined to, so it only
+  added 1% to 2.5% instructions.
+- **Building a table's rows while its lines are read.** csv-stats held 636 MB
+  instead of 641 MB, since the rows are what is large.
+- **Smaller list headers.** Not built. At 8 and 16 bytes, where they are 24, or
+  48 for heap values, the live heap at the peak would be 61 MB less in
+  csv-stats, 30 MB in records and 15 MB in deltablue and graph, 5% to 10% of
+  each, and 12% to 15% less in scene, error-handling and concordance. The step
+  from 48 to 24 alone is worth 46 MB in csv-stats. The branch
+  buffer-derived-capacity built it once: code for each family of buffers
+  replaces the variant, the block's size gives the capacity, and one word holds
+  the live slots.
+- **One source for each record of texts.** Not built, and the largest gain known
+  for two programs. Pieces cut from one line could be one buffer and a 4-byte
+  start and length each: up to 290 of 647 MB in csv-stats and 40% of
+  group-by's lists. It needs a proof that every piece in a record is cut from
+  one buffer, on each path that makes such a record.
 
 ## The 6502
 
@@ -194,6 +270,11 @@ every seed:
   stayed below 4 places on all of 300,000.
 - **Constant evaluation pays for each hash.** A closed map of naturals is
   built once up to 248 keys, where it was up to 267.
+- **A map's index reads the digest's high half,** which its entries keep, so
+  growing the index or closing a gap in it moves entries without reading a
+  key. The high half times the number of places, shifted down by 32, names the
+  place. Turning the digest by the size of the index instead took 7% more
+  instructions over the programs that hash most.
 
 ## Compiling
 

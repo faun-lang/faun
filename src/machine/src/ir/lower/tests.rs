@@ -1270,3 +1270,75 @@ fn lays_out_known_spine_of_wide_steps_as_cells() {
         [BigUint::from(9u8)]
     );
 }
+
+/// A program whose "run0" builds a sum's first constructor of 3 and whose
+/// "run1" builds its second of `largest`, and hands each to "below", which
+/// answers the second's number or zero.
+fn two_numbers(largest: u64) -> barb::Program {
+    let mut source = barb::Program::default();
+    let nat = declare_natural(&mut source);
+    let integer = source.declare_type("Integer");
+    source.define_type(
+        integer,
+        &[constructor("Pos", &[nat]), constructor("NegSucc", &[nat])],
+    );
+    let ctors = [0, 1].map(|at| source.ctor_at(integer, at));
+    let numbers = [3, largest].map(|number| source.intern_number(nat, number).unwrap());
+    let known_zero = source.intern_number(nat, 0).unwrap();
+    let below = source.declare("below", &[integer], nat);
+    source.define(below, |b, args| {
+        b.match_(args[0], integer, |b, ctor, fields| {
+            if ctor == ctors[1] {
+                fields[0]
+            } else {
+                b.known(known_zero)
+            }
+        })
+    });
+    let runs = ctors.map(|ctor| {
+        let run = source.declare(&format!("run{}", source.tag(ctor)), &[], nat);
+        source.define(run, |b, _| {
+            let number = b.known(numbers[usize::from(ctor == ctors[1])]);
+            let built = b.con(ctor, &[number]);
+            b.call(below, &[built])
+        });
+        run
+    });
+    let main = source.declare("main", &[], nat);
+    source.define(main, |b, _| {
+        for run in runs {
+            b.call(run, &[]);
+        }
+        b.known(known_zero)
+    });
+    source.set_entry(main);
+    source
+}
+
+/// A sum of two numbers is a signed word where both leave its top bit clear,
+/// and a tag beside a number where one may not or the word is narrow.
+#[test]
+fn holds_two_small_numbers_as_a_signed_word() {
+    for (word, largest, leaves) in [
+        (64, 1 << 40, 1),
+        (32, 1 << 30, 1),
+        (32, 1 << 31, 2),
+        (16, 1 << 8, 2),
+        (64, u64::MAX, 2),
+    ] {
+        let source = two_numbers(largest);
+        let machine = lower_built(&source, &Routines::builtin().with_word(word)).unwrap();
+        let below = machine.function(named(&machine, "below"));
+        assert_eq!(
+            machine.signature(below.params).len(),
+            leaves,
+            "{word} {largest}"
+        );
+        for (name, expected) in [("run0", 0), ("run1", largest)] {
+            assert_eq!(
+                run(&machine, named(&machine, name)),
+                [BigUint::from(expected)]
+            );
+        }
+    }
+}

@@ -16,16 +16,12 @@
 //! are wrapped as they go or at the end, so it makes no difference that a
 //! total passes through numbers the answer never did. What bounds the
 //! answer more closely than its width is not assumed of the total.
-//!
-//! A step handing on a cell it read out of another is left as it was: a
-//! call borrows such a cell from its caller, and a loop would have to count
-//! a claim to each.
 
 use std::cell::Cell;
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Function, FunctionId, Op, Program, RegionId};
-use super::{Effects, Terminator, ValueId};
+use super::{Effects, Termination, Terminator, ValueId};
 
 /// `source` with each function of that shape written as a loop.
 #[must_use]
@@ -128,12 +124,9 @@ impl Plan {
             Tail::Branch => arms(source, region)
                 .into_iter()
                 .all(|arm| self.read(source, uses, arm, found)),
-            Tail::Step { call, .. } => {
-                self.keeps_cells(source, region, call)
-                    && operations(source, region, call)
-                        .into_iter()
-                        .all(|operation| *found.get_or_insert(operation) == operation)
-            }
+            Tail::Step { call, .. } => operations(source, region, call)
+                .into_iter()
+                .all(|operation| *found.get_or_insert(operation) == operation),
             Tail::Base => true,
         }
     }
@@ -216,16 +209,6 @@ impl Plan {
             (Class::Bounded(_), Some(bits)) => class.width().is_some_and(|kept| kept >= bits),
             _ => false,
         }
-    }
-
-    /// Whether a step hands each cell on as the function was passed it.
-    fn keeps_cells(&self, source: &Program, region: RegionId, call: usize) -> bool {
-        let Op::Call { args, .. } = source.ops(region)[call] else {
-            unreachable!("a step is a call");
-        };
-        let params = source.region(self.looped.unwrap_or(self.body)).params;
-        let mut passed = source.values(args).iter().zip(source.values(params));
-        passed.all(|(&arg, &param)| !source.class(param).is_cell() || arg == param)
     }
 }
 
@@ -347,9 +330,11 @@ impl<'a> Writer<'a> {
         initial.push(b.constant(self.plan.total, self.plan.nothing()));
         let effects = source.function(self.plan.function).contract.effects;
         b.loop_(&initial, &[], |b, state| {
-            if effects != Effects::Inert {
-                b.may_hang();
-            }
+            b.ends(if effects == Effects::Inert {
+                Termination::Ends
+            } else {
+                Termination::MayHang
+            });
             let (&total, params) = state.split_last().expect("a loop carries its total");
             self.total.set(Some(total));
             for (&was, &now) in source

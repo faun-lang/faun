@@ -21,15 +21,15 @@ mod kept;
 mod large;
 #[cfg(any(test, feature = "test-support"))]
 pub use heap::live_objects;
-use heap::{
-    Arena, CountRoutines, Rover, SizeClasses, cell_blocks, counting, growing, marked_cell_blocks,
-};
+use heap::{Arena, CountRoutines, SizeClasses, cell_blocks, counting, give, marked_cell_blocks};
 pub(super) use heap::{
     CellBlocks, KeptHeap, KeptRuns, RunsHeap, SizeWord, block_bytes, most_block_bytes,
 };
 pub(super) use large::{LARGE_BYTES, PAGE};
 mod owned;
+mod requested;
 use owned::allocator;
+use requested::{Requested, requested};
 mod operations;
 use operations::addition;
 use operations::bitwise_digits;
@@ -126,7 +126,7 @@ pub struct Config {
     /// See [`DIGIT_RUNS`].
     pub digit_runs: bool,
     /// Size lists avoid scanning live blocks and return free blocks before heap
-    /// growth.
+    /// growth. A heap that grows always has them.
     pub size_classes: bool,
     pub word_access: WordAccess,
     /// Whether the runtime copies runs as block operations or calls
@@ -381,8 +381,9 @@ pub(super) struct Library {
     pub half: u64,
     /// The allocator of cells that share word 0, where the program's do.
     pub shared_cell: Option<CellBlocks>,
-    /// Where the search starts, on a heap that grows.
-    rover: Option<Rover>,
+    /// The routine giving back a block, where the heap grows.
+    pub free: Option<FunctionId>,
+    requested: Option<Requested>,
     helpers: [Option<FunctionId>; Helper::ALL.len()],
 }
 
@@ -390,15 +391,12 @@ impl Library {
     /// Define `nat.extend(block, cap)`, which makes a block in use larger
     /// where it lies, where the heap grows.
     pub(super) fn define_extend(&self, program: &mut Program) -> Option<FunctionId> {
-        self.rover.map(|rover| rover.extending(program))
+        self.requested.map(|heap| heap.extending(program))
     }
 
-    /// Start the search at `block`, just freed, where it lies before where
-    /// the search starts and the heap grows.
-    pub(super) fn resume_at(&self, b: &mut Builder<'_>, block: ValueId) {
-        if let Some(rover) = self.rover {
-            rover.resume_at(b, block);
-        }
+    /// Give back the block at `block`, whose word 0 is its size alone.
+    pub(super) fn give(&self, b: &mut Builder<'_>, block: ValueId) {
+        give(b, self.free, block);
     }
 
     pub(super) fn small(&self, b: &mut Builder<'_>, n: u64) -> Option<ValueId> {
@@ -1018,9 +1016,9 @@ pub(super) fn append(
     let arithmetic = Helper::ALL.into_iter().any(|helper| {
         needs.contains(helper) && !matches!(helper, Helper::Compare | Helper::ToWord)
     });
-    let classes = config
-        .size_classes
-        .then(|| SizeClasses::append(program, word, max, sizes, config.heap, sweep));
+    // Without an allocator, no block is ever given back.
+    let classes = (arithmetic && (config.size_classes || config.heap.is_requested()))
+        .then(|| SizeClasses::append(program, word, max, sizes, config.heap));
     let (
         CountRoutines {
             retain,
@@ -1043,7 +1041,8 @@ pub(super) fn append(
         }),
         half,
         shared_cell: None,
-        rover: None,
+        free: classes.and_then(|classes| classes.free),
+        requested: None,
         helpers: [None; Helper::ALL.len()],
     };
     let narrow = (arithmetic || needs.contains(Helper::ToWord)).then(|| narrowing(program, word));
@@ -1070,13 +1069,13 @@ pub(super) fn append(
             fail,
             cells,
         };
-        let allocator =
-            if let Heap::Requested { first_bytes } | Heap::Mapped { first_bytes } = config.heap {
-                growing(program, first_bytes, arena, classes, mapped)
-            } else {
-                allocator(program, config.heap, arena, classes)?
-            };
-        library.rover = allocator.rover;
+        let allocator = match (config.heap, classes) {
+            (Heap::Requested { first_bytes } | Heap::Mapped { first_bytes }, Some(classes)) => {
+                requested(program, first_bytes, arena, classes, sweep, mapped)
+            }
+            _ => allocator(program, config.heap, arena, classes, sweep)?,
+        };
+        library.requested = allocator.requested;
         let alloc = allocator.allocate;
         library.heap_entry = Some(alloc);
         if needs.contains(Helper::Allocate) {

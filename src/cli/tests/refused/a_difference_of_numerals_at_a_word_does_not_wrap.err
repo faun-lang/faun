@@ -1,0 +1,8 @@
+error: `-1` is out of range for `U8`
+ --> a_difference_of_numerals_at_a_word_does_not_wrap.fn:2:8
+  |
+2 | last = 0 - 1
+  |        ^^^^^ this is `-1`
+  |
+  = note: a `U8` is from `0` to `255`
+  = help: to wrap, write `U8.wrap(-1)`

@@ -2,7 +2,7 @@
 //! and what lowering for a target makes of what it leaves.
 
 use super::split::CountedSequences;
-use super::target::ChainRelease;
+use super::target::{ChainRelease, Recursions};
 use std::cell::OnceCell;
 
 use super::{Facts, FnId, HostRead, InlineLimits, Program, ReturnedPiece, Target};
@@ -140,6 +140,7 @@ type Pass = (&'static str, fn(&mut Program));
 struct Schedule {
     sequences: CountedSequences,
     chains: ChainRelease,
+    recursions: Recursions,
 }
 
 impl Schedule {
@@ -147,12 +148,14 @@ impl Schedule {
     const AMPLE: Self = Self {
         sequences: CountedSequences::Rewrite,
         chains: ChainRelease::Constant,
+        recursions: Recursions::Unfolded,
     };
 
     fn of(target: &Target) -> Self {
         Self {
             sequences: target.counted().sequences,
             chains: target.chain_release(),
+            recursions: target.recursions(),
         }
     }
 }
@@ -207,9 +210,13 @@ const CLEANUP: &[Pass] = &[
     ("products", super::unpack::products),
     ("cleanup", super::cleanup::cleanup),
     ("inline-loops", super::normalize::inline_loops),
+    // Rereading a match may write a fold in it twice, which hides the fold.
+    ("carried", super::fuse::carried::carry),
     ("reread", super::normalize::reread),
     ("filled", super::filled::filled),
-    ("leaves", super::leaves::leaves),
+];
+
+const LAST: &[Pass] = &[
     ("reclean", super::cleanup::cleanup),
     // Cleanup would move what this writes past the change it is for.
     ("vacate", super::vacate::vacate),
@@ -225,7 +232,12 @@ fn slices(program: &mut Program) {
     }
 }
 
-fn passes(Schedule { sequences, chains }: Schedule) -> impl Iterator<Item = Pass> {
+fn passes(schedule: Schedule) -> impl Iterator<Item = Pass> {
+    let Schedule {
+        sequences,
+        chains,
+        recursions,
+    } = schedule;
     // What is recognized of a sequence must not be of a chain, so the
     // chains are found before any of it.
     let chains: Pass = (
@@ -242,6 +254,13 @@ fn passes(Schedule { sequences, chains }: Schedule) -> impl Iterator<Item = Pass
             CountedSequences::Rewrite => super::fuse::branches::fuse,
         },
     );
+    let leaves: Pass = (
+        "leaves",
+        match recursions {
+            Recursions::Unfolded => super::leaves::unfold,
+            Recursions::Called => super::leaves::leaves,
+        },
+    );
     REACHED
         .iter()
         .copied()
@@ -254,6 +273,8 @@ fn passes(Schedule { sequences, chains }: Schedule) -> impl Iterator<Item = Pass
                 .flatten()
                 .copied(),
         )
+        .chain([leaves])
+        .chain(LAST.iter().copied())
 }
 
 /// Pass names in execution order, as reported by [`optimize_watched`].

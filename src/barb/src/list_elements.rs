@@ -19,9 +19,9 @@ pub(super) enum Elements {
 }
 
 impl ListElements {
-    pub(super) fn new(program: &Program, numbers: bool) -> Self {
+    pub(super) fn new(program: &Program) -> Self {
         let lists: Vec<_> = (0..program.types().len())
-            .map(|at| tracked_list(program, TypeId::at(at), numbers))
+            .map(|at| tracked_list(program, TypeId::at(at)))
             .collect();
         if lists.iter().all(Option::is_none) {
             return Self::default();
@@ -74,7 +74,7 @@ fn known_elements(
         .then_some(Elements::Fields(elements))
 }
 
-fn tracked_list(program: &Program, ty: TypeId, numbers: bool) -> Option<(CtorId, CtorId, usize)> {
+fn tracked_list(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId, usize)> {
     let TypeShape::Sequence {
         element,
         empty,
@@ -85,9 +85,11 @@ fn tracked_list(program: &Program, ty: TypeId, numbers: bool) -> Option<(CtorId,
         return None;
     };
     let item = bare(program, element)?;
-    (matches!(item, TypeShape::Sequence { .. })
-        || numbers && matches!(item, TypeShape::Natural { .. }))
-    .then_some((empty, push, 1 - recursive))
+    matches!(item, TypeShape::Sequence { .. } | TypeShape::Natural { .. }).then_some((
+        empty,
+        push,
+        1 - recursive,
+    ))
 }
 
 fn bare(program: &Program, mut ty: TypeId) -> Option<TypeShape> {

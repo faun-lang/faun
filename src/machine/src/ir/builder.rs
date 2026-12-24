@@ -5,8 +5,8 @@ use barb::places::PlaceId;
 
 use super::model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Direction, Exit, FunctionId,
-    Offset, Op, Range, Region, RegionId, Relation, ShapeId, Terminator, TypeId, ValueId, Width,
-    wrap,
+    Offset, Op, Range, Region, RegionId, Relation, ShapeId, Termination, Terminator, TypeId,
+    ValueId, Width, wrap,
 };
 use super::program::{Convertible, Program};
 
@@ -21,7 +21,7 @@ pub struct Builder<'a> {
     ops: &'a mut Vec<Op>,
     results: &'a mut Vec<Range>,
     terminator: Option<Terminator>,
-    may_hang: bool,
+    termination: Termination,
 }
 
 impl Builder<'_> {
@@ -74,7 +74,7 @@ impl Builder<'_> {
             ops: &mut Vec::new(),
             results: &mut Vec::new(),
             terminator: None,
-            may_hang: false,
+            termination: Termination::Unsaid,
         };
         build(&mut builder, &params)?;
         Ok(builder.finish())
@@ -574,17 +574,8 @@ impl Builder<'_> {
 
     /// A sequence operation, whose buffer is of its first operand's type.
     fn two(&mut self, op: Op) -> [ValueId; 2] {
-        let first = self.program.operands[match op {
-            Op::BufferPush { operands, .. }
-            | Op::BufferAppend { operands, .. }
-            | Op::BufferReplace { operands, .. }
-            | Op::BufferMove { operands, .. }
-            | Op::BufferPrepend { operands, .. }
-            | Op::BufferExtend { operands, .. }
-            | Op::BufferReserve { operands, .. } => operands.range().start,
-            _ => unreachable!("only a sequence operation returns a buffer and a start"),
-        }];
-        let buffer = self.program.class(first);
+        let sequence = op.extends().expect("an operation on a sequence");
+        let buffer = self.class(self.values(sequence)[0]);
         let [buffer, start] = self.push(op, &[buffer, Class::Word])[..] else {
             unreachable!("a sequence must return a buffer and start offset")
         };
@@ -990,8 +981,8 @@ impl Builder<'_> {
         });
     }
 
-    /// Break values must fit the declared result classes. The loop is known
-    /// to end unless its body calls `may_hang`.
+    /// Break values must fit the declared result classes. The loop stays where
+    /// nothing reads its results unless its body says that it ends.
     pub fn loop_(
         &mut self,
         initial: &[ValueId],
@@ -1005,6 +996,15 @@ impl Builder<'_> {
         let body = self.region(&classes, build);
         let initial = self.program.store_operands(initial);
         self.push(Op::Loop { initial, body }, results)
+    }
+
+    /// Whether a round of the loop just written breaks out of it, without
+    /// which nothing written after it is reached.
+    pub(super) fn loop_breaks(&self) -> bool {
+        let Some(&Op::Loop { body, .. }) = self.ops.last() else {
+            unreachable!("asked of the loop just written");
+        };
+        !self.program.exits(body, Exit::Break).is_empty()
     }
 
     pub fn ret(&mut self, values: &[ValueId]) {
@@ -1032,14 +1032,10 @@ impl Builder<'_> {
         self.exit(Exit::Break, values);
     }
 
-    /// Say that the loop this is the body of is not known to end.
-    pub(super) const fn may_hang(&mut self) {
-        self.may_hang = true;
-    }
-
-    /// Writing `old` again here makes a loop no surer to end.
-    pub(super) const fn keep_hanging(&mut self, old: Region) {
-        self.may_hang |= old.may_hang;
+    /// Say whether the loop this is the body of ends. Writing the body of one
+    /// loop into another makes neither surer to end.
+    pub(super) fn ends(&mut self, termination: Termination) {
+        self.termination = self.termination.max(termination);
     }
 
     fn exit(&mut self, exit: Exit, values: &[ValueId]) {
@@ -1071,7 +1067,7 @@ impl Builder<'_> {
         build: impl FnOnce(&mut Builder, &[ValueId]),
     ) -> RegionId {
         self.open();
-        let entry = self.program.mint(params);
+        let entry = self.program.mint(params.iter().copied());
         let params: Vec<_> = self.program.values(entry).to_vec();
 
         let mut builder = Builder {
@@ -1081,7 +1077,7 @@ impl Builder<'_> {
             ops: self.ops,
             results: self.results,
             terminator: None,
-            may_hang: false,
+            termination: Termination::Unsaid,
         };
         build(&mut builder, &params);
         let region = builder.finish();
@@ -1098,6 +1094,25 @@ impl Builder<'_> {
         values
     }
 
+    /// Write `op`, whose results are of `classes`.
+    pub(super) fn write(&mut self, op: Op, classes: impl Iterator<Item = Class>) -> Range {
+        self.open();
+        let results = self.program.mint(classes);
+        self.ops.push(op);
+        self.results.push(results);
+        results
+    }
+
+    pub(super) fn store_operands(&mut self, values: impl Iterator<Item = ValueId>) -> Range {
+        let start = self.program.operands.len();
+        self.program.operands.extend(values);
+        Range::of(start, self.program.operands.len() - start)
+    }
+
+    pub(super) fn values(&self, run: Range) -> &[ValueId] {
+        self.program.values(run)
+    }
+
     /// Avoid allocating a result vector for a single value.
     fn push_one(&mut self, op: Op, class: Class) -> ValueId {
         self.open();
@@ -1108,12 +1123,8 @@ impl Builder<'_> {
     }
 
     fn push(&mut self, op: Op, classes: &[Class]) -> Vec<ValueId> {
-        self.open();
-        let results = self.program.mint(classes);
-        let values = self.program.values(results).to_vec();
-        self.ops.push(op);
-        self.results.push(results);
-        values
+        let results = self.write(op, classes.iter().copied());
+        self.values(results).to_vec()
     }
 
     fn finish(self) -> Region {
@@ -1130,7 +1141,7 @@ impl Builder<'_> {
             params: self.params,
             ops: Range::of(start, len),
             terminator: self.terminator,
-            may_hang: self.may_hang,
+            termination: self.termination,
         }
     }
 }

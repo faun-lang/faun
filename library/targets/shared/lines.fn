@@ -3,7 +3,13 @@
 import types {Chunk, LinesError}
 import reader {Unread, part_line}
 
-export {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
+export {
+  fold_every_line!,
+  run_every_line!,
+  map_every_line!,
+  flat_map_every_line!,
+  write_every_line!,
+}
 
 fold_every_line! : (r, s, (s, Str) -> s) => Result(s, LinesError(e, []))
   where r.read_some! : (r, Nat) => Result(Chunk, e)
@@ -13,8 +19,8 @@ fold_every_line!(input, state, step) -> (
     {bytes: [], ended: False},
     0,
     state,
-    |state, line| Ok(step(state, line)),
-    |state| Ok(state),
+    |so_far, line| Ok(step(so_far, line)),
+    |last| Ok(last),
   )
 )
 
@@ -55,6 +61,17 @@ flush! : (w, List(U8)) => Result(List(U8), LinesError(e, f))
 flush!(_, []) -> Ok([])
 flush!(output, pending) -> output.write!(pending).map(|_| []).map_error(Writing)
 
+# Writes each line after `pending`, some 64 KiB at a time.
+write_every_line! : (w, List(U8), List(Str)) => Result({}, f)
+  where w.write! : (w, List(U8)) => Result({}, f)
+write_every_line!(output, pending, []) -> output.write!(pending)
+write_every_line!(output, pending, [line, *rest]) -> (
+  pending = with_line(pending, line)
+  if pending.size() < 65536 return write_every_line!(output, pending, rest)
+  _ = output.write!(pending)?
+  write_every_line!(output, pending.keep(0), rest)
+)
+
 with_line : (List(U8), Str) -> List(U8)
 with_line(bytes, line) -> bytes.concat(line.to_utf8()).append('\n')
 
@@ -73,23 +90,21 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(
   bytes, ended, searched
 ) is (
   Ok((line, rest)) then Str.from_utf8(line) is (
-    Ok(text) then (
-      state = step!(state, text)?
-      walk!(input, {bytes: rest, ended}, 0, state, step!, settle!)
-    )
+    Ok(text) then
+      walk!(input, {bytes: rest, ended}, 0, step!(state, text)?, step!, settle!)
     Error(NotUtf8) then (
       _ = settle!(state)?
       Error(NotUtf8)
     )
   )
   Error(_) then (
-    state = settle!(state)?
-    if ended then Ok(state) else input.read_some!(65536) is (
+    settled = settle!(state)?
+    if ended then Ok(settled) else input.read_some!(65536) is (
       Ok(Data(read)) then walk!(
-        input, {bytes: bytes.concat(read), ended}, bytes.size(), state, step!, settle!
+        input, {bytes: bytes.concat(read), ended}, bytes.size(), settled, step!, settle!
       )
       Ok(End) then
-        walk!(input, {bytes, ended: True}, bytes.size(), state, step!, settle!)
+        walk!(input, {bytes, ended: True}, bytes.size(), settled, step!, settle!)
       Error(error) then Error(Reading(error))
     )
   )

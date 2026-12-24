@@ -38,6 +38,7 @@ fn runs_runtime(program: &mut Program) -> (Runs, FunctionId) {
         natural::append(program, HEAP, [Helper::Allocate].into(), None, Some(sweep)).unwrap();
     let heap = RunsHeap {
         allocate: library.require(Helper::Allocate),
+        free: library.free,
         sweep,
         run: RunsHeap::run_count(u64::MAX),
         most_run: 65536,
@@ -74,7 +75,7 @@ fn packing_keeps_slots_only_the_sweep_visits() {
         let result = b.load(Width::Word, addr, Offset::Words(0));
         b.ret(&[result]);
     });
-    let packed = crate::ir::prune(&p);
+    let packed = crate::ir::prune(p);
     assert_eq!(packed.datum(runs.slots[1].data).len, 40);
     assert_eq!(test_support::returned(&packed, main), [BigUint::from(1u8)]);
 }
@@ -93,7 +94,7 @@ fn packing_leaves_no_padding_between_slots() {
             let given = b.call_one(sweep, &[]);
             b.ret(&[given]);
         });
-        let packed = crate::ir::prune(&p);
+        let packed = crate::ir::prune(p);
         assert_eq!(packed.datum(unread).len, 0);
         let [first, second] = [0, 1].map(|at| packed.datum(runs.slots[at].data).start);
         assert_eq!(u64::from(second - first), stride, "after {before} bytes");

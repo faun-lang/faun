@@ -1,0 +1,32 @@
+error: `total` is already bound
+ --> a_line_binding_a_name_again_reads_its_earlier_value.fn:4:3
+  |
+3 |   total = xs.sum()
+  |   ----- bound here
+4 |   total = xs.size()
+  |   ^^^^^ this line does not read the earlier `total`
+  |
+  = note: `total = f(total)` gives `total` its next value, in its own block
+  = help: give this value another name
+
+error: `right` is already bound
+  --> a_line_binding_a_name_again_reads_its_earlier_value.fn:10:10
+   |
+9  | split(left, right) -> (
+   |             ----- bound here
+10 |   (left, right) = (left / 2, 10)
+   |          ^^^^^ this line does not read the earlier `right`
+   |
+   = note: `right = f(right)` gives `right` its next value, in its own block
+   = help: give this value another name
+
+error: `twice` is already bound
+  --> a_line_binding_a_name_again_reads_its_earlier_value.fn:16:11
+   |
+16 |   (twice, twice) = (n, n)
+   |    -----  ^^^^^ bound again here
+   |    |
+   |    bound here
+   |
+   = note: `twice = f(twice)` gives `twice` its next value, in its own block
+   = help: give this value another name

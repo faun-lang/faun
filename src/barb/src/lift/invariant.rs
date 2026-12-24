@@ -4,14 +4,13 @@
 
 use super::periodic::Window;
 use super::{Analysis, Level};
-use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, calls, inline, walk};
+use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, inline, walk};
 
 pub(crate) fn lift(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let graph = calls::Graph::new(program);
-    let pure = graph.pure(&recognised);
+    let graph = program.graph();
+    let pure = graph.pure(program, &recognised);
     let mut walks = graph.recursive();
-    drop(graph);
     for id in program.function_ids() {
         walks[id.index()] &= !recognised.is_recognised(id);
     }

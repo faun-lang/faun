@@ -2,13 +2,14 @@
 //! its parameter's. Collect these links once, before propagating requests
 //! and the registers that would be clobbered along the way.
 
+use super::called::Called;
 use super::{
-    Code, Constraint, Inst, Liveness, PassedAs, RegSet, Register, Terminator, VReg, edges,
+    BlockId, Code, Constraint, Inst, Liveness, PassedAs, RegSet, Register, Terminator, VReg, edges,
 };
+use crate::FunctionId;
 
 pub(super) struct Preferences<R> {
     pub(super) registers: Vec<Option<R>>,
-    pub(super) hazards: Vec<RegSet>,
     pub(super) passed: Vec<Vec<PassedAs>>,
 }
 
@@ -19,31 +20,24 @@ struct Link {
 }
 
 impl<R: Register> Preferences<R> {
-    pub(super) fn new(code: &Code<R>, live: &Liveness) -> Self {
+    pub(super) fn new(code: &Code<R>) -> Self {
         let mut passed = vec![Vec::new(); code.values];
         let mut preferences = Vec::new();
-        let mut hazards = Vec::new();
         for block in &code.blocks {
             for (target, args) in edges(block.terminator) {
                 let params = &code.block_params[code.blocks[target].params.range()];
-                let entering = live.live(live.blocks[target.index()].entry);
                 for (&arg, &param) in code.operands[args.range()].iter().zip(params) {
                     passed[arg.index()].push(PassedAs { target, param });
-                    let link = Link {
+                    preferences.push(Link {
                         input: arg,
                         result: param,
-                    };
-                    preferences.push(link);
-                    if arg != param && !entering.contains(arg) {
-                        hazards.push(link);
-                    }
+                    });
                 }
             }
         }
         Self {
             passed,
             registers: preferred_registers(code, preferences),
-            hazards: clobbers(code, live, hazards),
         }
     }
 }
@@ -109,9 +103,36 @@ fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec
     preferred
 }
 
-fn clobbers<R: Register>(code: &Code<R>, live: &Liveness, mut links: Vec<Link>) -> Vec<RegSet> {
-    let mut hazards = vec![RegSet::EMPTY; code.values];
-    for layout in live.blocks.iter().rev() {
+/// Each value that `blocks` pass to a block that does not read it as itself,
+/// and what it is there.
+fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -> Vec<Link> {
+    let mut links = Vec::new();
+    for &id in blocks {
+        for (target, args) in edges(code.blocks[id].terminator) {
+            let params = &code.block_params[code.blocks[target].params.range()];
+            let entering = live.live(live.blocks[target.index()].entry);
+            for (&input, &result) in code.operands[args.range()].iter().zip(params) {
+                if input != result && !entering.contains(input) {
+                    links.push(Link { input, result });
+                }
+            }
+        }
+    }
+    links
+}
+
+/// The registers overwritten while each value of `function`, or what it is
+/// passed on as, is live.
+pub(super) fn find_hazards<R: Register>(
+    code: &Code<R>,
+    live: &Liveness,
+    called: &Called,
+    function: FunctionId,
+    hazards: &mut [RegSet],
+) {
+    let mut links = passed_on(code, live, called.blocks(function));
+    for id in called.blocks(function).iter().rev() {
+        let layout = &live.blocks[id.index()];
         for points in layout.instructions.iter().rev() {
             let inst = &code.instructions[points.instruction];
             let after = live.live(points.late);
@@ -120,7 +141,7 @@ fn clobbers<R: Register>(code: &Code<R>, live: &Liveness, mut links: Vec<Link>) 
             {
                 links.push(link);
             }
-            let mut disturbed = inst.clobbers.0 | inst.scratch.0;
+            let mut disturbed = called.clobbers(points.instruction).0 | inst.scratch.0;
             for spec in &code.specs[inst.specs.range()] {
                 if let Constraint::Fixed(reg) = spec.constraint {
                     disturbed |= RegSet::of(&[reg]).0;
@@ -142,7 +163,6 @@ fn clobbers<R: Register>(code: &Code<R>, live: &Liveness, mut links: Vec<Link>) 
         hazards[input].0 |= hazards[result].0;
         hazards[input].0 != before
     });
-    hazards
 }
 
 /// The registers each value is to be in.

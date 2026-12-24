@@ -33,9 +33,9 @@ impl Stage {
     fn passes(self) -> Vec<&'static str> {
         match self {
             Self::Barb => barb::pass_names().chain(["for-target"]).collect(),
-            Self::Machine => faun_machine::MACHINE_PASSES.to_vec(),
+            Self::Machine => faun_machine::pass_names().collect(),
             Self::Claims => vec!["place"],
-            Self::Target => faun_machine::targets::PREPARATION_PASSES.to_vec(),
+            Self::Target => faun_machine::targets::pass_names().collect(),
             // A summary of the whole compilation, with no passes of its own.
             Self::Storage => vec![],
         }

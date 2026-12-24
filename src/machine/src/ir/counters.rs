@@ -56,7 +56,7 @@ pub(crate) fn counters_owned(source: Program) -> Program {
     let paired = paired_counters(&source).unwrap_or(source);
     let divided = division::carry(&paired).unwrap_or(paired);
     // An address no slot is reached from is read by nothing.
-    address::carry(&divided, true).map_or(divided, |carried| prune(&carried))
+    address::carry(&divided, true).map_or(divided, prune)
 }
 
 /// `source` with each loop carrying addresses in place of counters used
@@ -95,7 +95,7 @@ fn paired_counters(source: &Program) -> Option<Program> {
         loops: Vec::new(),
         ending: HashMap::default(),
     };
-    Some(prune(&rewrite::rebuild(source, &mut pass)))
+    Some(prune(rewrite::rebuild(source, &mut pass)))
 }
 
 /// A counter that goes, and the one the loop keeps that stands for it.

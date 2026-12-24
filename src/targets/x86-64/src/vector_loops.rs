@@ -24,9 +24,10 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
         };
 
         // Entry keeps its label and executes setup. Only this branch
-        // skips it. Labels follow their instructions through reorder.
+        // skips it. Labels follow their instructions through reorder, so
+        // with no setup to hold the label, entry must fall through.
         runs.push(next..start + invariants);
-        let first = if invariants == 0 {
+        let first = if invariants == 0 && incoming[start] > 1 {
             runs.push(start..end - 3);
             start
         } else {
@@ -35,14 +36,12 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
         // Increment, compare and branch before clearing the upper halves.
         runs.extend([end - 2..end + 1, end - 3..end - 2]);
         next = end + 1;
-        if first != start {
-            let target = code.label_at(first);
-            bodies.push((target, end - 3));
-            code.insts_mut()[end] = Inst::Jump {
-                condition: Some(condition),
-                target,
-            };
-        }
+        let target = code.label_at(first);
+        bodies.push((target, end - 3));
+        code.insts_mut()[end] = Inst::Jump {
+            condition: Some(condition),
+            target,
+        };
     }
     if !runs.is_empty() {
         runs.push(next..code.insts().len());
@@ -173,9 +172,9 @@ fn broadcasts(runs: &mut Vec<Range<usize>>, insts: &[Inst], packed: Range<usize>
         if let Inst::Packed {
             op: Packed::Broadcast(_),
             dst,
-            ..
+            src,
         } = insts[at]
-            && preserved(&insts[packed.clone()], at - packed.start, dst)
+            && preserved(&insts[packed.clone()], at - packed.start, dst, src)
         {
             runs.push(at..at + 1);
         }
@@ -197,8 +196,9 @@ fn broadcasts(runs: &mut Vec<Range<usize>>, insts: &[Inst], packed: Range<usize>
 }
 
 // Earlier instructions must not touch the destination. Later ones may
-// only read it. Positive also writes xmm10 as an implicit temporary.
-fn preserved(packed: &[Inst], at: usize, reg: Reg) -> bool {
+// only read it. None may write the source. Positive also writes xmm10 as
+// an implicit temporary.
+fn preserved(packed: &[Inst], at: usize, reg: Reg, from: Reg) -> bool {
     reg != Reg::Xmm10
         && packed.iter().enumerate().all(|(i, inst)| match *inst {
             Inst::Packed {
@@ -207,6 +207,7 @@ fn preserved(packed: &[Inst], at: usize, reg: Reg) -> bool {
             } => true,
             Inst::Packed { op, dst, src } if i != at => {
                 dst != reg
+                    && dst != from
                     && (i > at
                         || (src != reg && !matches!(op, Packed::Float(_, left) if left == reg)))
             }
@@ -221,6 +222,10 @@ mod tests {
     use barb::float::{Float, Format::Binary64, Operation::Sub};
 
     fn counted_loop(source: Reg, result: Reg, side_entry: bool) -> Vec<Inst> {
+        scheduled(source, result, side_entry, Some(1.0))
+    }
+
+    fn scheduled(source: Reg, result: Reg, side_entry: bool, setup: Option<f64>) -> Vec<Inst> {
         let mut a = Assembler::default();
         let head = a.label();
         let load = a.label();
@@ -231,9 +236,12 @@ mod tests {
         };
         if side_entry {
             a.jump_if(Condition::Below, load);
+            a.mov_imm64(Reg::Rcx, 1);
         }
         a.bind(head);
-        a.mov_imm64(Reg::Rdx, 1.0f64.to_bits());
+        if let Some(setup) = setup {
+            a.mov_imm64(Reg::Rdx, setup.to_bits());
+        }
         a.bind(load);
         a.packed(Packed::LoadFloats(address, 24), Reg::Xmm0, Reg::Xmm0);
         a.packed(Packed::Broadcast(Binary64), Reg::Xmm1, source);
@@ -280,40 +288,56 @@ mod tests {
 
     #[test]
     fn folds_the_right_load_and_clears_only_after_the_branch() {
-        let body = counted_loop(Reg::Rdx, Reg::Xmm0, false);
-        assert!(matches!(
-            body.as_slice(),
-            [
-                Inst::Packed {
-                    op: Packed::FloatMemory(Float { operation: Sub, .. }, ..),
-                    dst: Reg::Xmm0,
-                    src: Reg::Xmm1,
-                },
-                Inst::Packed {
-                    op: Packed::StoreFloats(..),
-                    ..
-                },
-                Inst::AluImmediate { .. },
-                Inst::Alu { .. },
-                Inst::Jump { .. },
-                Inst::Bytes {
-                    op: ByteVector::ZeroUpper,
-                    ..
-                }
-            ]
-        ));
+        for source in [Reg::Rdx, Reg::Xmm2] {
+            let body = counted_loop(source, Reg::Xmm0, false);
+            assert!(matches!(
+                body.as_slice(),
+                [
+                    Inst::Packed {
+                        op: Packed::FloatMemory(Float { operation: Sub, .. }, ..),
+                        dst: Reg::Xmm0,
+                        src: Reg::Xmm1,
+                    },
+                    Inst::Packed {
+                        op: Packed::StoreFloats(..),
+                        ..
+                    },
+                    Inst::AluImmediate { .. },
+                    Inst::Alu { .. },
+                    Inst::Jump { .. },
+                    Inst::Bytes {
+                        op: ByteVector::ZeroUpper,
+                        ..
+                    }
+                ]
+            ));
+        }
     }
 
     #[test]
-    fn repeats_an_overwritten_broadcast() {
-        let body = counted_loop(Reg::Rdx, Reg::Xmm1, false);
-        assert!(matches!(
-            body[1],
-            Inst::Packed {
-                op: Packed::Broadcast(_),
-                ..
-            }
-        ));
+    fn a_loop_without_setup_moves_its_broadcast_unless_jumped_to() {
+        for jumped_to in [false, true] {
+            let body = scheduled(Reg::Rdx, Reg::Xmm0, jumped_to, None);
+            let broadcasts = |inst: &Inst| {
+                let op = Packed::Broadcast(Binary64);
+                matches!(inst, Inst::Packed { op: found, .. } if *found == op)
+            };
+            assert_eq!(body.iter().any(broadcasts), jumped_to);
+        }
+    }
+
+    #[test]
+    fn repeats_a_broadcast_whose_register_or_source_is_overwritten() {
+        for (source, result) in [(Reg::Rdx, Reg::Xmm1), (Reg::Xmm0, Reg::Xmm0)] {
+            let body = counted_loop(source, result, false);
+            assert!(matches!(
+                body[1],
+                Inst::Packed {
+                    op: Packed::Broadcast(_),
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]

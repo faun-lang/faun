@@ -25,9 +25,9 @@ use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
 use faun_diagnostics::coverage::Alone;
 use faun_diagnostics::names::{
-    Comparison, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind, Tested,
+    Again, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind, Tested,
 };
-use faun_diagnostics::warnings::{PassedOver, UnusedBinding, Warning};
+use faun_diagnostics::warnings::{UnusedBinding, Warning};
 
 /// Incremental resolution reuses globals and aliases from earlier modules.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1348,22 +1348,21 @@ fn resolve_branch(
         warnings,
         callers,
         locals: HashMap::default(),
+        bound_at: HashMap::default(),
+        block: BlockNumber(0),
+        blocks: 1,
+        lambda: BlockNumber(0),
         next_local: 0,
         alternative: None,
-        shadowing: None,
         compared: Some(Vec::new()),
         alternatives: PatternAlternatives::Outside,
-        pattern_context: PatternContext::Ordinary,
         hidden: HashMap::default(),
         tested: Vec::new(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
         splice: None,
-        conditional: 0,
-        binding_context: BindingContext::Outside,
-        nesting: Nesting::Clause,
+        line: None,
         within: Alone::Parameters,
-        bound_at: HashMap::default(),
         bound: Vec::new(),
         read: HashSet::default(),
         lambdas: HashMap::default(),
@@ -1496,27 +1495,25 @@ enum PatternAlternatives {
     Inside,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PatternContext {
-    Ordinary,
-    Match,
+/// A block of lines, numbered in the order they are opened, so that a block
+/// has a greater number than those it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BlockNumber(u32);
+
+#[derive(Clone, Copy)]
+struct BoundAt {
+    span: s::Span,
+    /// The block whose lines may give the name its next value. A parameter's
+    /// is the body.
+    block: BlockNumber,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BindingContext {
-    Outside,
-    Binding,
-}
-
-/// What a name goes out of scope with, where a line binds it again.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Nesting {
-    Clause,
-    /// Of an `if` or of an `is`.
-    Branch,
-    Lambda,
-    /// A block that is a part of an expression.
-    Block,
+/// The line whose pattern is being resolved, once its value is.
+struct Line {
+    /// The locals its value reads.
+    read: HashSet<h::LocalId>,
+    /// The first local that its pattern may bind.
+    first: h::LocalId,
 }
 
 struct Alternatives {
@@ -1541,14 +1538,14 @@ struct ClauseResolver<'a> {
     warnings: &'a mut Warnings,
     callers: &'a mut Callers,
     locals: HashMap<Symbol, h::LocalId>,
+    bound_at: HashMap<h::LocalId, BoundAt>,
+    block: BlockNumber,
+    blocks: u32,
+    /// The block of the innermost lambda's body.
+    lambda: BlockNumber,
     next_local: u32,
     /// Later pattern alternatives reuse the first alternative's local IDs.
     alternative: Option<HashMap<Symbol, h::LocalId>>,
-    /// A pattern may shadow a local from its outer scope but cannot bind it
-    /// twice in the same binding.
-    shadowing: Option<HashSet<Symbol>>,
-    /// A match test may bind a name again in a condition, where a line may not.
-    pattern_context: PatternContext,
     /// The names that a test bound, and what they went out of scope with.
     hidden: HashMap<Symbol, HiddenPlace>,
     tested: Vec<Symbol>,
@@ -1560,15 +1557,9 @@ struct ClauseResolver<'a> {
     splice: Option<s::Span>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
-    /// A line within a condition, or within an operand of `&` or `|`, cannot
-    /// bind a name again.
-    conditional: u32,
-    binding_context: BindingContext,
-    nesting: Nesting,
+    line: Option<Line>,
     /// What the pattern of a line or of a lambda's parameter is written in.
     within: Alone,
-    /// Where each name was bound last.
-    bound_at: HashMap<Symbol, s::Span>,
     /// The names that lines bind, with `=`.
     bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,

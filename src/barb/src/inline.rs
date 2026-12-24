@@ -68,10 +68,10 @@ impl Inlining {
         {
             return None;
         }
-        let calls = super::calls::graph(program);
-        let breakers = super::calls::breakers(&calls);
+        let graph = program.graph();
+        let breakers = super::calls::breakers(&graph.calls);
         Some(Self {
-            moved: moved(program, &calls, &breakers),
+            moved: moved(program, &graph.calls, &breakers),
             breakers,
             costs: program
                 .functions()
@@ -101,7 +101,9 @@ impl Inlining {
                 loops.index() != at && breakers[loops.index()] && !recognised.is_recognised(*loops)
             })
         };
-        let enter_loops = super::calls::graph(program)
+        let enter_loops = program
+            .graph()
+            .calls
             .iter()
             .enumerate()
             .map(enters)
@@ -144,7 +146,9 @@ impl Inlining {
             matches!(self.moved[called.index()], Move::IntoLoop)
                 && self.costs[called.index()] <= self.limits.per_function
         };
-        super::calls::graph(program)
+        program
+            .graph()
+            .calls
             .iter()
             .enumerate()
             .map(|(at, called)| (FnId::at(at), called))
@@ -458,10 +462,10 @@ fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Gua
     if guards.is_empty() {
         return None;
     }
-    let graph = super::calls::graph(p);
-    let recursive = super::calls::recursive_in(&graph);
+    let graph = p.graph();
+    let recursive = graph.recursive();
     let mut sites = vec![0usize; p.functions().len()];
-    for callee in graph.iter().flatten() {
+    for callee in graph.calls.iter().flatten() {
         sites[callee.index()] += 1;
     }
     guards.retain(|id, _| sites[id.index()] > 1 && !recursive[id.index()]);
@@ -469,6 +473,7 @@ fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Gua
         return None;
     }
     let callers: Vec<_> = graph
+        .calls
         .iter()
         .enumerate()
         .filter(|(_, calls)| calls.iter().any(|f| guards.contains_key(f)))

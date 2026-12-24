@@ -218,9 +218,11 @@ impl Plan {
         } else {
             alike.carried(written, work, &counts)
         };
-        let hoisted = alike.worth_hoisting(written, &carried);
+        let divisors = alike.divisors(work, &counts);
+        let hoisted = alike.worth_hoisting(written, &carried, &divisors);
         let worth: usize = hoisted.iter().map(|(op, _)| worth(written, op)).sum();
-        (worth + carried.len() * DIVISION >= WORTH).then(|| Self {
+        let divisions = carried.len() + divisors.len();
+        (worth + divisions * DIVISION >= WORTH).then(|| Self {
             tests,
             hoisted,
             carried,
@@ -360,20 +362,39 @@ impl<'a> Alike<'a> {
         carried
     }
 
-    /// The instructions worth hoisting, and what they and the first of
-    /// each of `carried` read. What costs little goes only where one of
-    /// those reads it: held across the loop for its own sake, it takes a
-    /// register the loop wants.
+    /// What each round makes alike and divides one of `counts` by. Known
+    /// before the loop, it lets the loop carry the quotient.
+    fn divisors(&self, work: RegionId, counts: &HashSet<ValueId>) -> HashSet<ValueId> {
+        self.source
+            .walk(work)
+            .filter_map(|(op, _)| match *op {
+                Op::Binary {
+                    op: Binary::Div,
+                    left,
+                    right,
+                } if counts.contains(&left) && self.made.contains(&right) => Some(right),
+                _ => None,
+            })
+            .filter(|&divisor| self.source.constant_value(divisor).is_none())
+            .collect()
+    }
+
+    /// The instructions worth hoisting, those that make `divisors`, and
+    /// what they and the first of each of `carried` read. What costs little
+    /// goes only where one of those reads it: held across the loop for its
+    /// own sake, it takes a register the loop wants.
     fn worth_hoisting(
         &self,
         written: &Written<'_>,
         carried: &[Carried],
+        divisors: &HashSet<ValueId>,
     ) -> Vec<(Op, Vec<ValueId>)> {
         let source = self.source;
         let mut needed: HashSet<ValueId> = carried
             .iter()
             .flat_map(|carried| &carried.first)
             .flat_map(|(op, _)| source.operands(op))
+            .chain(divisors.iter().copied())
             .collect();
         let mut hoisted = Vec::new();
         for (op, results) in self.instructions.iter().rev() {

@@ -1,0 +1,35 @@
+# A loop within a loop, which no path leaves for the outer one's next round
+# once what it is passed is known. The outer loop went on after it as if one
+# did, and the compiler stopped there.
+
+h7 : (List(Nat), Nat, Nat) -> Nat
+h7([], a83, e57) -> 0
+h7([e58, *t59], a60, e57) -> (if (
+    b64 = List.repeat("", 0).prepend("abcdefghijklmnopqrstuvwxyz abcd")
+    List.repeat(False, 0).get(0).ok_or(False)
+  ) then h7b(List.repeat(0, 0), 0.pow((e58 is (
+    1 then 0
+    m65 then (0 is (
+      10 then 0
+      13 then 0
+      m68 then 0
+    ))
+  )) % 4), 0) else h7b(List.repeat(0, 0), (0 is (
+    12 then List.repeat((False, 0, U16.wrap(0)), 0).fold(List.repeat(List.repeat(0, 0), 0).fold_right(0, |x73, a72| 0), |a74, x75| 0)
+    98304 then 0
+    9223372036854775807 then List.repeat(List.repeat(0, 0), 0).fold(Ok(0), |a79, x80| Ok(0)).ok_or(Ok(0).ok_or(0))
+    m69 then 0
+  )), e57))
+
+h7b : (List(Nat), Nat, Nat) -> Nat
+h7b([], a95, e57) -> 0
+h7b([e84, *t85], a86, e57) -> (if List.range(e84).map(|x87| False).get(0).ok_or(False) then h7(t85, 0, 0) else h7b(List.repeat(0, 0), 0, e57))
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  v110 = h7(List.repeat(0, 0).append(n), 0, 1)
+  p1 = v110
+  host.println!("${p1}")
+  host.exit!(0)
+)

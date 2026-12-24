@@ -37,7 +37,7 @@ fn written_as(loaded: &LoadedProgram, mode: DebugMode) -> Option<Symbol> {
     } else {
         "dbg_hidden"
     };
-    crate::host::find_value(loaded, name)
+    crate::host::find_value(&loaded.view(), loaded.host, name)
 }
 
 #[derive(Clone, Copy)]

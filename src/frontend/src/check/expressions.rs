@@ -423,6 +423,7 @@ impl Checker<'_> {
                 let super::unify::Instantiation { ty, replacements } =
                     self.env.infer.instantiated(&scheme);
                 self.oblige(module, expression.span, *global, &replacements)?;
+                self.record_held_use(*global, module, expression.span, ty);
                 Ok(ty)
             }
             h::ExprKind::Associated(..) => self.associated_call(
