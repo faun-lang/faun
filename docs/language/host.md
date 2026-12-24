@@ -29,10 +29,12 @@ And in every contract:
 | Contract                            | Linux | macOS | Windows | WASI | sim65 |
 | ----------------------------------- | ----- | ----- | ------- | ---- | ----- |
 | arguments, streams, printing, files | yes   | yes   | yes     | yes  | yes   |
-| clocks, entropy                     | yes   | yes   | yes     | yes  |       |
+| clocks, entropy, the environment    | yes   | yes   | yes     | yes  |       |
 | TCP, UDP, the watcher, stopping     | yes   | yes   |         |      |       |
 | directories                         | yes   |       |         |      |       |
+| other programs, pipes               | yes   |       |         |      |       |
 | windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
+| sound                               | yes   |       |         |      |       |
 
 The NES has a picture and a controller, and the board has pins and a timer.
 
@@ -96,6 +98,38 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - `Entropy` returns bytes. Draw every secret from it. For anything
   repeatable, seed a generator once and stay pure.
 
+**The environment**
+
+- `host.environment!()` returns the variables the program was started with, as a
+  value. Nothing sets a variable. `insert` returns another environment, to start a
+  program with.
+- It often holds secrets, so a library sees it only when it is passed it, and
+  `keep` returns one with only the variables named. It has no `inspect`, so printing
+  a record that contains it is an error.
+- Names are looked up as text, and values are bytes, since a path on Linux need not
+  be UTF-8. On Windows, names that differ only in case are the same.
+
+**Other programs**
+
+- `Programs` grants more than every other capability together: what it starts may
+  open any file and connect anywhere. Pass it to nothing that needs less.
+- A command says everything a program is started with: its name, a list of arguments,
+  its environment and its directory. Each stream is `Null`, `Inherited`, a file or a
+  pipe. No other descriptor is open in it, no signal is blocked and `SIGPIPE` ends it,
+  as programs expect.
+- Arguments are never one string to split, so nothing needs quotes. `shell` runs a
+  script, and passes what varies as `"$1"`.
+- `run!` feeds and collects all three streams at once, as reading two pipes in turn
+  deadlocks. It finishes when the program ends, even if something that program left
+  running still holds its output open.
+- `start!` returns a `Process`, a resource. `close!` kills it and waits for it, so none
+  is left as a zombie, and forgetting it is an error.
+- Passing a file or an end of a pipe to `start!` consumes it. So a program cannot keep
+  its own copy of the end that writes, and then wait for ever for the end of input.
+- A `Process` has a descriptor, so a watcher reports its end as it does a socket.
+- How a program ended is `Exited(U8)` or `Killed(Nat)`, since on Linux a signal is not
+  an exit status. A target without signals has another type.
+
 **Sockets**
 
 - Listening, connecting and datagrams are three capabilities, so a program that
@@ -103,9 +137,18 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - Whether an operation waits is in the socket's type. A `TcpStream` waits.
   `watch_with!` consumes it and returns a `WatchedTcpStream`, whose operations return
   `Error(WouldWait)` instead. So blocking code has no `WouldWait` to handle, and
-  code with many sockets cannot block on one.
+  code with many sockets cannot block on one. A watched listener accepts streams
+  that already do not wait.
+- A connection still being made has a type of its own, `ConnectingTcpStream`, whose
+  `finish!` returns the stream, the attempt again, or why it failed. The system says
+  why only once, so a stream that never connected must not be one that can be read.
 - `duplicate!` returns another stream of the same connection, so that one part of a
   program can send while another receives.
+- `receive!` takes the longest datagram wanted, and returns `Error(TooLong)` for a
+  longer one. Every system would cut it off without saying so.
+- A listener at `::` also accepts IPv4 clients, whose addresses are then
+  `::ffff:a.b.c.d`. An address has no zone, so a link-local one that needs an
+  interface cannot be reached.
 - `read_onto!` reads onto the end of a list it is passed and returns it, so one
   buffer serves a whole connection. `write_some_pieces!` sends a head and a body
   without joining them.
@@ -115,11 +158,22 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - The host has only a watcher. Each thing is registered by its own `watch_with!`, under
   a key the program picks, and the watcher returns the keys of what changed.
 - It reports each change once, which costs one registration for a socket's life. In
-  return a program must use what changed until it returns `Error(WouldWait)`.
+  return a program must use what changed until an operation returns
+  `Error(WouldWait)`, or reads or writes less than was asked of it. `epoll` and
+  `kqueue` work so. Where a system does not, as Windows, the socket's operation asks
+  to be told again as it returns either, at the cost of a system call.
+- `is_ended` and `is_urgent` say when a short read is no sign that nothing is left:
+  the end is, or a read stopped at urgent data. A program then reads until
+  `Error(WouldWait)`.
 - The [poller](../../examples/libraries/poller/README.md) is a library that does so.
   It owns the sockets, performs the operations in turn and returns each finished one
   as an event. So a program cannot touch a socket while an operation is under way,
   and a busy socket does not keep the others waiting.
+- The poller owns what it performs operations on: sockets and standard input. For
+  anything else, such as a window, it only passes on that something changed, and the
+  program keeps the thing and calls it. So a target adds a new kind of thing to wait
+  for with a `watch_with!` alone, and one whose bytes should take turns with the
+  sockets' becomes a source.
 - The value kept with an operation says what to do next. That is what `async`
   generates and Faun writes down. Protocol libraries are pure steps, and
   runners such as [http](../../examples/libraries/http/README.md) hide the
@@ -138,20 +192,46 @@ The NES has a picture and a controller, and the board has pins and a timer.
   `watch_with!` has a watcher say when there may be events. So one loop waits for
   windows, sockets, timers and Ctrl-C.
 - `Draw` is an event, sent once the window can show another picture. A game
-  presents one each time. An editor presents when something changed, and sleeps
-  between. `present!` returns an error for a picture that cannot be shown, such as
-  one of an earlier size.
+  presents one each time. An editor keeps the latest `Draw` until something has changed,
+  and sleeps meanwhile. `present!` returns an error for a picture that cannot be
+  shown, such as one of an earlier size.
+- `Draw` comes from the compositor on Linux, as often as the screen is refreshed and
+  never while the window is hidden. On macOS a timer sends sixty a second.
 - The [pixels](../../examples/libraries/pixels/README.md) library runs a pure
   program in anything with those methods.
-- A picture is a `List(U32)`, one `0xAARRGGBB` to a pixel, which the system
-  reads as it lies. A program never holds the address of shared memory.
+- A picture is a `List(U32)`, one `0xAARRGGBB` to a pixel, which one system call
+  copies from where it lies to the memory the compositor reads. That is a millisecond
+  for 1920 by 1080, and in return a program never holds the address of shared
+  memory.
+- A pixel is the system's unit of size, which a dense screen magnifies.
+- A key held when the window loses the keyboard is reported as released.
 - AppKit reads its events from a run loop, so with a window open the watcher
   waits in that loop, and its kqueue wakes the loop. A program without a window
   waits on the kqueue alone and never loads AppKit.
 - AppKit's callbacks stop in the target. The close button adds itself to an
-  array that `events!` reads.
+  array that `events!` reads. While a person resizes or moves a window there, AppKit
+  runs its own loop and `events!` does not return.
 - A window is a resource on both. On Linux it contains a connection, and on
   macOS the AppKit objects it owns, so a program closes it exactly once.
+
+**Sound**
+
+- The system says how many frames it needs, and the program sends them. A callback
+  would need Faun to run on a thread that must not be late.
+- So a stream has a window's shape. `events!` returns `Needs(count)`, the room there
+  is now, and `play!` takes that many frames or fewer. `watch_with!` lets one loop
+  wait for both.
+- `play!` takes all the frames or none. It never waits, and never queues more than
+  the stream's latency.
+- `Underrun` says that frames came too late and silence was heard.
+- `finish!` lets what was played be heard, and the event `Finished` says when it was.
+  `close!` drops it.
+- A frame is a left and a right `F32`, which every system mixes. The number of
+  frames per second is the program's choice, and the system converts it.
+- Linux's host only connects to the sound server, PulseAudio or PipeWire. The
+  [pulse](../../examples/libraries/pulse/README.md) library speaks its protocol.
+  So `Sound` grants all that the server allows, recording too, and a program passes
+  a library a stream rather than `Sound`.
 
 **A program for several targets**
 
@@ -167,27 +247,87 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 ## Decided for what comes next
 
-- **Environment:** a snapshot with a pure lookup, and nothing to set.
 - **Files:** directories on every target with files. No working directory,
   absolute paths, `mmap` or locks.
-- **Networking:** resolving names is a capability of its own. TLS and HTTP are
-  libraries.
-- **Processes:** a complete description and no `fork`. Nothing is inherited
-  unless it says so. One call runs a child and collects its output, since
-  reading two pipes in turn deadlocks.
-- **Audio:** the program pushes frames when the poller asks. A render
-  callback would need Faun to run on a real-time thread.
+- **Networking:** resolving names is a capability of its own, `Names`.
+  `names.addresses!(name, within)` returns a list of addresses, in the order to try
+  them, or `NoSuchName`, `TimedOut`, `Unavailable` or `Other`. It finds what other
+  programs on the machine find, so macOS asks the system's resolver. Linux has none
+  outside a C library, so there it reads `/etc/hosts` and `/etc/resolv.conf` and
+  asks those servers with the [dns](../../examples/libraries/dns/README.md) library's
+  code. It waits, so a program with a poller calls it before, or uses the library.
+  TLS and HTTP are libraries.
+- **Other programs on macOS and Windows:** [as specified
+  below](#starting-programs-on-macos-and-windows).
+- **Sound elsewhere:** the same contract. macOS's audio queue calls back on the run loop
+  a window's program already waits in, and Windows signals an event and says how
+  much room there is. The NES makes sound from its own channels and takes no
+  frames, so it has another contract. Recording is a capability of its own.
 - **Graphics:** more layers that a target may offer separately: a GPU
   contract shaped like WebGPU, and what is native. Drawing and widgets are
   libraries.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 
-The order: environment and directories, then resolving names, then processes, and then
-what needs C symbols.
+The order: directories, then resolving names, then other programs, and then what needs C
+symbols.
+
+## Starting programs on macOS and Windows
+
+Neither is built. Each keeps the names `Programs`, `run!`, `start!`, `Process` and
+`close!`, and has its own types where the system differs.
+
+**macOS** has Linux's types.
+
+- `start_program!` is one call of `posix_spawn`, which returns the error of a program
+  that does not start. Its flags are `POSIX_SPAWN_SETSIGDEF` with `SIGPIPE`,
+  `POSIX_SPAWN_SETSIGMASK` with an empty mask, and `POSIX_SPAWN_CLOEXEC_DEFAULT`, which
+  closes everything not named.
+- Its file actions are `adddup2` for each stream, `addinherit_np` for an inherited one,
+  and `addchdir_np` for the directory. The last came with macOS 10.15.
+- The search of `PATH` stays in Faun. `posix_spawnp` searches this program's `PATH`, not
+  the one the command names.
+- `pipe` has no flag that closes its ends in other programs. That is safe without one, as
+  every program is started with `POSIX_SPAWN_CLOEXEC_DEFAULT`.
+- A `Process` contains a process number, since macOS has no descriptor for one. The number
+  stays the program's own until it is waited for, so only `close!` waits with `wait4`, and
+  every other method asks with `waitid` and `WNOWAIT`.
+- A watcher registers `EVFILT_PROC` with `NOTE_EXIT`. Registering a program that has
+  ended returns `ESRCH`, and no event follows. So `watch_with!` must have its key reported
+  at once, by an `EVFILT_USER` event.
+- `run!` waits on a kqueue for its pipes and the program together.
+
+**Windows** has types of its own.
+
+- `Command` has `arguments: List(Str)`, since names are UTF-16. A second field,
+  `CommandLine(Str)` in place of the list, is for a program that splits its command line
+  itself, such as `cmd.exe`.
+- `Status` is `U32`, with no case for a signal. A program that was killed ended with the
+  number that whoever killed it chose. `request_stop!` does not exist.
+- The path always goes in `lpApplicationName`. If it is null, a path with spaces may start
+  another program. The search of `PATH` is in Faun, over the command's environment, and
+  adds `.exe` to a name without a dot. A `.bat` or `.cmd` file returns
+  `Error(NotExecutable)`, since `cmd.exe` reads its arguments by rules of its own.
+- An argument is quoted if it is empty or contains a space, a tab or `"`. Before a `"`,
+  and before the closing quote, each backslash is doubled. A `"` becomes `\"`. The name of
+  the program is always quoted, and has no escapes. The line has at most 32767 units,
+  and `CreateProcessW` may write to it, so it is a copy.
+- The environment is UTF-16, sorted by name without regard to case, each entry ended by a
+  zero and one more at the end, with `CREATE_UNICODE_ENVIRONMENT`.
+- Handles are inherited only by `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, with
+  `bInheritHandles` true. Each stream is duplicated as inheritable for the call and closed
+  after it. A list may not repeat a handle.
+- `run!` starts the program in a job, by `PROC_THREAD_ATTRIBUTE_JOB_LIST`. `close!` on a
+  `Process` ends only that program, as on Linux.
+- Anonymous pipes cannot be waited for. `run!` needs named pipes opened with
+  `FILE_FLAG_OVERLAPPED`, and an I/O completion port, which the watcher will need too.
+  Build the watcher first.
 
 ## Open questions
 
+- Whether a Linux program that uses a graphics driver is loaded by the system's
+  dynamic linker, as every program is on macOS. Such a driver is a C library and
+  has no protocol. Any other program would stay one static file.
 - Whether a deadline belongs on every blocking call, and not only on connecting
   and the poller's.
 - Whether a target for browsers, which cannot block, calls the program once

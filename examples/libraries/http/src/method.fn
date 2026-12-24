@@ -1,0 +1,41 @@
+export {Method.*}
+
+# What a request asks. A name with no constructor of its own, such as WebDAV's
+# `PROPFIND`, is in `Other`. Names are case-sensitive.
+Method : [Get, Head, Post, Put, Delete, Patch, Options, Connect, Trace, Other(Str)].(
+  # Returns the method of the name.
+  of_name : Str -> Method
+  of_name("GET") -> Get
+  of_name("HEAD") -> Head
+  of_name("POST") -> Post
+  of_name("PUT") -> Put
+  of_name("DELETE") -> Delete
+  of_name("PATCH") -> Patch
+  of_name("OPTIONS") -> Options
+  of_name("CONNECT") -> Connect
+  of_name("TRACE") -> Trace
+  of_name(name) -> Other(name)
+  expect Method.of_name("GET") == Get
+  expect Method.of_name("get") == Other("get")
+
+  # Returns the name as a request writes it.
+  name : Method -> Str
+  name(Get) -> "GET"
+  name(Head) -> "HEAD"
+  name(Post) -> "POST"
+  name(Put) -> "PUT"
+  name(Delete) -> "DELETE"
+  name(Patch) -> "PATCH"
+  name(Options) -> "OPTIONS"
+  name(Connect) -> "CONNECT"
+  name(Trace) -> "TRACE"
+  name(Other(name)) -> name
+
+  # Returns whether the methods have the same name.
+  equals : (Method, Method) -> Bool
+
+  # Returns the constructor as source, such as `Get`.
+  inspect : Method -> Str
+)
+
+expect ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "CONNECT", "TRACE", "PROPFIND"].all(|name| Method.of_name(name).name() == name)

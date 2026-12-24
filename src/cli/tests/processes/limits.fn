@@ -1,0 +1,41 @@
+# Programs that write much, read little, or do not end by themselves.
+
+import std.host {Host, Finished, RunError, RunLimits, shell}
+
+main!(host) -> (
+  much = List.repeat('x', 5000000)
+  unlimited = {stdin: [], longest_output: 100000000, time: Unlimited}
+  show!(host, "much on both", "head -c 5000000 /dev/zero; head -c 5000000 /dev/zero >&2", unlimited)
+  show!(host, "much at once", "head -c 5000000 /dev/zero & head -c 5000000 /dev/zero >&2; wait", unlimited)
+  show!(host, "much through", "cat", {stdin: much, *unlimited})
+  show!(host, "little", "cat", {stdin: [104, 105], *unlimited})
+  show!(host, "nothing", "cat", unlimited)
+  show!(host, "unread", "exit 0", {stdin: much, *unlimited})
+  show!(host, "closed", "exec <&-; sleep 0.1; echo done", {stdin: much, *unlimited})
+  show!(host, "left running", "sleep 3 & echo hi", unlimited)
+  show!(host, "left writing", "(sleep 0.2; echo late) & echo hi", unlimited)
+  show!(host, "too slow", "exec sleep 60", {time: Within(Duration.of_milliseconds(50)), *unlimited})
+  show!(host, "too slow to read", "exec sleep 60", {stdin: much, longest_output: 0, time: Within(Duration.of_milliseconds(50))})
+  show!(host, "no time", "exit 0", {time: Within(Duration.zero), *unlimited})
+  show!(host, "in time", "exit 0", {time: Within(Duration.of_seconds(60)), *unlimited})
+  show!(host, "too much", "exec yes", {longest_output: 100000, *unlimited})
+  show!(host, "just enough", "printf 12345", {longest_output: 5, *unlimited})
+  show!(host, "one too many", "printf 123456", {longest_output: 5, *unlimited})
+  host.exit!(0)
+)
+
+show! : (Host, Str, Str, RunLimits) => {}
+show!(host, name, script, limits) -> (
+  start = host.monotonic_clock.now!()
+  finished = host.programs.run_with!(shell(script, [], host.environment!()), limits)
+  # What is left running ends by itself only after this.
+  slowness = if host.monotonic_clock.now!().since(start) < Duration.of_milliseconds(2500) then "" else " slowly"
+  host.println!("${name}: ${shown(finished)}${slowness}")
+)
+
+shown : Result(Finished, RunError) -> Str
+shown(Ok({status, stdout, stderr})) -> "${status} ${brief(stdout)} ${brief(stderr)}"
+shown(Error(error)) -> "${error}"
+
+brief : List(U8) -> Str
+brief(bytes) -> if bytes.size() < 20 then Str.from_utf8(bytes).ok_or("not text").inspect() else "${bytes.size()}"

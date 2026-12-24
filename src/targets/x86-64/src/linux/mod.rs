@@ -1,6 +1,7 @@
 //! What is Linux's own: how a program starts, its system calls and the ELF
 //! image.
 
+pub(crate) mod child;
 mod dwarf;
 mod elf;
 mod start;

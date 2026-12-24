@@ -1,0 +1,129 @@
+# The opening handshake (RFC 6455, section 4) as HTTP headers, whose names are in
+# lowercase where they are read, so that any HTTP library can carry them.
+
+import base64 {encode, is_base64_symbol}
+import sha1 {sha1}
+
+export {accept, choose_protocol, Handshake}
+
+Headers = List((Str, Str))
+
+# Returns the headers of a server's response to a request, which has status 101.
+# A connection begins after them.
+#
+# Return status 400 to a request with an error, or 426 with a
+# `Sec-WebSocket-Version: 13` to one with `Error(UnsupportedVersion)`. A page on
+# any site can send this request, so check its `origin` too where a cookie would
+# identify the user.
+accept : Headers -> Result(Headers, [NotAnUpgrade, UnsupportedVersion, InvalidKey])
+accept(headers) -> (
+  is_upgrade(headers) else return Error(NotAnUpgrade)
+  values(headers, "sec-websocket-version") == ["13"] else return Error(UnsupportedVersion)
+  values(headers, "sec-websocket-key") is [key] & is_key(key) else return Error(InvalidKey)
+  Ok([("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Accept", accept_key(key))])
+)
+
+# Returns the first protocol the client offers that the server supports. The
+# server names it in its response's `Sec-WebSocket-Protocol`.
+choose_protocol : (Headers, List(Str)) -> Result(Str, [NoneShared])
+choose_protocol(headers, supported) -> tokens(headers, "sec-websocket-protocol").find(|offered| supported.contains(offered)).set_error(NoneShared)
+expect choose_protocol([("sec-websocket-protocol", "soap, chat")], ["chat", "wamp"]) == Ok("chat")
+expect choose_protocol([], ["chat"]) == Error(NoneShared)
+
+# A client's half of the handshake.
+Handshake : {key: Str, protocols: List(Str)}.(
+  # Returns a handshake with a key of 16 random bytes, from the host's `Entropy`,
+  # that offers the protocols, the preferred first.
+  from_bytes : (List(U8), List(Str)) -> Result(Handshake, [WrongSize])
+  from_bytes(bytes, protocols) -> if bytes.size() == 16 then Ok(Handshake({key: encode(bytes), protocols})) else Error(WrongSize)
+
+  # Returns the headers that make a `GET` request ask for a WebSocket. A request
+  # also names its `Host`.
+  headers : Handshake -> Headers
+  headers(Handshake({key, protocols})) -> (
+    asked = [("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Version", "13"), ("Sec-WebSocket-Key", key)]
+    if protocols.is_empty() then asked else asked.append(("Sec-WebSocket-Protocol", protocols.join(", ")))
+  )
+
+  # Returns the protocol the server chose, or `""` where it chose none, from the
+  # status and headers of its response. A connection begins after them.
+  confirm : (Handshake, Nat, Headers) -> Result(Str, [Rejected(Nat), NotAnUpgrade, WrongKey, UnofferedProtocol, UnofferedExtension])
+  confirm(Handshake({key, protocols}), status, headers) -> (
+    if status != 101 return Error(Rejected(status))
+    is_upgrade(headers) else return Error(NotAnUpgrade)
+    values(headers, "sec-websocket-accept") == [accept_key(key)] else return Error(WrongKey)
+    values(headers, "sec-websocket-extensions") == [] else return Error(UnofferedExtension)
+    values(headers, "sec-websocket-protocol") is (
+      [] then Ok("")
+      [chosen] if protocols.contains(chosen) then Ok(chosen)
+      _ then Error(UnofferedProtocol)
+    )
+  )
+)
+
+is_upgrade : Headers -> Bool
+is_upgrade(headers) -> tokens(headers, "upgrade").any(|token| lowercase(token) == "websocket") & tokens(headers, "connection").any(|token| lowercase(token) == "upgrade")
+
+# Every value of a header, which may be sent more than once.
+values : (Headers, Str) -> List(Str)
+values(headers, name) -> headers.keep_if(|(key, _)| key == name).map(|(_, value)| value.trim())
+
+# The values of a header that is a list, separated by commas.
+tokens : (Headers, Str) -> List(Str)
+tokens(headers, name) -> values(headers, name).flat_map(|value| value.split(",")).map(.trim()).drop_if(.is_empty())
+
+lowercase : Str -> Str
+lowercase(text) -> Str.from_utf8(text.to_utf8().map(.to_ascii_lower())).ok_or(text)
+
+# Whether a key is Base64 of 16 bytes.
+is_key : Str -> Bool
+is_key(key) -> key.size() == 24 & key.ends_with("==") & key.to_utf8().keep(22).all(is_base64_symbol)
+
+# The proof that a server read the key, and speaks WebSocket.
+accept_key : Str -> Str
+accept_key(key) -> encode(sha1("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".to_utf8()))
+
+# RFC 6455's example, section 1.3.
+asked : Headers
+asked = [
+  ("host", "server.example.com"),
+  ("upgrade", "websocket"),
+  ("connection", "Upgrade"),
+  ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+  ("origin", "http://example.com"),
+  ("sec-websocket-protocol", "chat, superchat"),
+  ("sec-websocket-version", "13"),
+]
+expect accept(asked) == Ok([("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Accept", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")])
+
+with_value : (Headers, Str, Str) -> Headers
+with_value(headers, name, value) -> headers.map(|(key, before)| if key == name then (key, value) else (key, before))
+
+# Firefox asks to keep the connection alive too, and names compare in any case.
+expect accept(with_value(with_value(asked, "connection", "keep-alive, Upgrade"), "upgrade", "WebSocket")).is_ok()
+expect accept(with_value(asked, "connection", "keep-alive")) == Error(NotAnUpgrade)
+expect accept(with_value(asked, "upgrade", "h2c")) == Error(NotAnUpgrade)
+expect accept([]) == Error(NotAnUpgrade)
+expect accept(with_value(asked, "sec-websocket-version", "8")) == Error(UnsupportedVersion)
+expect ["", "dGhlIHNhbXBsZSBub25jZQ", "dGhlIHNhbXBsZSBub25jZQ=a", "dGhlIHNhbXBsZSBub25j ZQ="].all(|key| accept(with_value(asked, "sec-websocket-key", key)) == Error(InvalidKey))
+expect accept(asked.append(("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="))) == Error(InvalidKey)
+
+expect Handshake.from_bytes("the sample nonce".to_utf8(), []) is Ok(Handshake({key: "dGhlIHNhbXBsZSBub25jZQ==", *}))
+expect Handshake.from_bytes([], []) is Error(WrongSize)
+
+# The headers as an HTTP library would read them.
+arrived : Headers -> Headers
+arrived(headers) -> headers.map(|(name, value)| (lowercase(name), value))
+
+expect (
+  handshake = Handshake({key: "dGhlIHNhbXBsZSBub25jZQ==", protocols: ["chat"]})
+  response = accept(arrived(handshake.headers())).ok_or([])
+  confirmed = |headers| handshake.confirm(101, arrived(headers))
+  confirmed(response) == Ok("") &
+    confirmed(response.append(("Sec-WebSocket-Protocol", "chat"))) == Ok("chat") &
+    confirmed(response.append(("Sec-WebSocket-Protocol", "soap"))) == Error(UnofferedProtocol) &
+    confirmed(response.append(("Sec-WebSocket-Extensions", "x"))) == Error(UnofferedExtension) &
+    confirmed(with_value(response, "Sec-WebSocket-Accept", "")) == Error(WrongKey) &
+    confirmed([]) == Error(NotAnUpgrade) &
+    handshake.confirm(403, []) == Error(Rejected(403))
+)

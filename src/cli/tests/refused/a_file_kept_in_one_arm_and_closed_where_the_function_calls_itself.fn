@@ -1,0 +1,20 @@
+import std.host {Host, InputFile}
+
+main!(host) -> host.files.open!("a") is (
+  Ok(file) then (
+    ended!(file, 2)
+    host.exit!(0)
+  )
+  Error(_) then host.exit!(1)
+)
+
+ended! : (InputFile, Nat) => {}
+ended!(file, left) -> file.size!() is (
+  Ok(_) then {}
+  Error(_) if left > 0 then (
+    ended!(file, left - 1)
+    _ = file.close!()
+    {}
+  )
+  Error(_) then {}
+)

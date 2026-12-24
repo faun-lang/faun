@@ -404,3 +404,18 @@ fn error_shows_plain_path() {
     assert!(checked.stderr.contains(":\\"), "{}", checked.stderr);
     assert!(!checked.stderr.contains(r"\\?\"), "{}", checked.stderr);
 }
+
+#[test]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
+fn environment_names_ignore_case() {
+    let package = Package::new(
+        "windows-environment",
+        r#"main!(host) -> (
+          environment = host.environment!()
+          values = ["FAUN_ONE", "faun_one", "FAUN_NONE"].map(|name| environment.get(name).ok_or([]))
+          host.exit!(if values == ["é".to_utf8(), "é".to_utf8(), []] then 0 else 1)
+        )"#,
+    );
+    let status = run_within(&package).env("Faun_One", "é").status().unwrap();
+    assert_eq!(status.code(), Some(0));
+}

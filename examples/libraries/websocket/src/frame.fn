@@ -1,0 +1,100 @@
+# The head of a frame (RFC 6455, section 5.2).
+
+import mask {MaskKey, Masking}
+
+export {Opcode.*, Head, read_head, frame}
+
+Opcode : [Continuation, TextFrame, BinaryFrame, CloseFrame, PingFrame, PongFrame].(
+  equals : (Opcode, Opcode) -> Bool
+  inspect : Opcode -> Str
+
+  is_control : Opcode -> Bool
+  is_control(CloseFrame | PingFrame | PongFrame) -> True
+  is_control(_) -> False
+)
+
+# What comes before a frame's payload, whose size is `size`.
+Head = {opcode: Opcode, is_final: Bool, key: Result(MaskKey, [Missing]), size: Nat}
+
+HeadFailure = [ReservedBits, UnknownOpcode, SplitControl, LongControl, OverlongSize]
+
+# Returns the head the bytes begin with and what follows it, or
+# `Error(Incomplete)` where more bytes must come first. No head is longer than 14
+# bytes.
+read_head : List(U8) -> Result((Head, List(U8)), [Incomplete, Invalid(HeadFailure)])
+read_head([first, second, *rest]) -> (
+  if (first & 0x70) != 0 return Error(Invalid(ReservedBits))
+  opcode = opcode_of(first & 0x0f)?
+  is_final = first >= 0x80
+  short = second & 0x7f
+  if opcode.is_control() & !is_final return Error(Invalid(SplitControl))
+  if opcode.is_control() & short > 125 return Error(Invalid(LongControl))
+  (size, rest) = read_size(short, rest)?
+  if second < 0x80 return Ok(({opcode, is_final, key: Error(Missing), size}, rest))
+  key = MaskKey.from_bytes(rest).set_error(Incomplete)?
+  Ok(({opcode, is_final, key: Ok(key), size}, rest.drop(4)))
+)
+read_head(_) -> Error(Incomplete)
+
+opcode_of : U8 -> Result(Opcode, [Invalid(HeadFailure)])
+opcode_of(0) -> Ok(Continuation)
+opcode_of(1) -> Ok(TextFrame)
+opcode_of(2) -> Ok(BinaryFrame)
+opcode_of(8) -> Ok(CloseFrame)
+opcode_of(9) -> Ok(PingFrame)
+opcode_of(10) -> Ok(PongFrame)
+opcode_of(_) -> Error(Invalid(UnknownOpcode))
+
+# A size must be written the shortest way, and be below 2^63.
+read_size : (U8, List(U8)) -> Result((Nat, List(U8)), [Incomplete, Invalid(HeadFailure)])
+read_size(126, [a, b, *rest]) -> (
+  size = U16.of_be_bytes(a, b).to_nat()
+  if size < 126 then Error(Invalid(OverlongSize)) else Ok((size, rest))
+)
+read_size(127, [a, b, c, d, e, f, g, h, *rest]) -> (
+  size = U64.of_be_bytes(a, b, c, d, e, f, g, h).to_nat()
+  if size < 65536 | a >= 0x80 then Error(Invalid(OverlongSize)) else Ok((size, rest))
+)
+read_size(126 | 127, _) -> Error(Incomplete)
+read_size(short, rest) -> Ok((short.to_nat(), rest))
+
+# Returns the pieces of a frame that is a whole message.
+frame : (Opcode, List(U8), k) -> List(List(U8)) where Masking(k)
+frame(opcode, payload, key) -> (
+  key_bytes = key.key_bytes()
+  masked_bit = if key_bytes.is_empty() then 0 else 0x80
+  (short, long) = size_bytes(payload.size())
+  [[0x80 | opcode_number(opcode), masked_bit | short, *long, *key_bytes], key.apply(payload)]
+)
+
+opcode_number : Opcode -> U8
+opcode_number(Continuation) -> 0
+opcode_number(TextFrame) -> 1
+opcode_number(BinaryFrame) -> 2
+opcode_number(CloseFrame) -> 8
+opcode_number(PingFrame) -> 9
+opcode_number(PongFrame) -> 10
+
+size_bytes : Nat -> (U8, List(U8))
+size_bytes(size)
+  if size < 126 then (U8.wrap(size), [])
+  if size < 65536 then (
+    (a, b) = U16.wrap(size).to_be_bytes()
+    (126, [a, b])
+  )
+  else (
+    (a, b, c, d, e, f, g, h) = U64.wrap(size).to_be_bytes()
+    (127, [a, b, c, d, e, f, g, h])
+  )
+
+# Sizes at each boundary read back as they were written.
+expect [0, 125, 126, 65535, 65536, 5000000000].all(|size| (
+  (short, long) = size_bytes(size)
+  read_head([0x82, short, *long, 7]) == Ok(({opcode: BinaryFrame, is_final: True, key: Error(Missing), size}, [7]))
+))
+
+# A head is incomplete until its last byte.
+expect (
+  head = [0x81, 0xff, 0, 0, 0, 0, 0, 1, 0, 0, 1, 2, 3, 4]
+  List.range(14).all(|at| read_head(head.keep(at)) == Error(Incomplete)) & read_head(head).is_ok()
+)

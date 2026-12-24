@@ -7,7 +7,7 @@ import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_ma
 import streams {room, without_writing, read_count}
 import calls {Handle, Access.*, longest_read, outcome, sized, open_file!, rename_file!, remove_file!, sync_file!, read_error, write_error, close_error}
 
-export {Files.*, InputFile, OutputFile, EditFile}
+export {Files.*, InputFile.*, OutputFile.*, EditFile}
 
 # The capability to open, rename and remove files under the working directory.
 #

@@ -1,0 +1,158 @@
+# Connections to the servers of the desktop, which run on the same machine, and
+# memory to share with them. `display` and `sound` say which server a program may
+# reach, and libraries speak its protocol.
+
+import shared.types {Chunk, CloseError, WatchError, WriteError}
+import shared.streams {filled}
+import calls {Handle, outcome, opened, never_wait!, longest_read, write_error, close_error, register!}
+import network {Watcher.*, received, sent}
+import system {Handle.*, socket!, environment_byte!, memory_file!}
+
+export {LocalSocket.*, SharedMemory.*, LocalError, connected!, shared!, variable!}
+
+# A failure to connect to a server on this machine or to create memory to share
+# with it.
+LocalError = [NotFound, Denied, Refused, Other(Nat)]
+
+# Connects to the server at a path that is no longer than Linux reads.
+connected! : List(U8) => Result(LocalSocket, LocalError)
+connected!(path) if path.size() > 107 then Error(Other(36))
+connected!(path) -> attached!(opened(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
+
+# Creates a zero-filled block of the given size in bytes.
+shared! : Nat => Result(SharedMemory, LocalError)
+shared!(size) if size > largest_memory then Error(Other(27))
+shared!(size) -> sized!(opened(memory_file!("faun".to_utf8().append(0))), size)
+
+# The value of the environment's entry that starts with `prefix`, from the
+# entry at `index`.
+# Linux keeps no more entries than this, and none longer.
+variable! : (List(U8), Nat) => Result(List(U8), [Missing])
+variable!(_, index) if index >= 131072 then Error(Missing)
+variable!(prefix, index) -> (
+  entry = entry!(index, 0, [])
+  if entry.is_empty() return Error(Missing)
+  if entry.keep(prefix.size()) == prefix return Ok(entry.drop(prefix.size()))
+  variable!(prefix, index + 1)
+)
+
+entry! : (Nat, Nat, List(U8)) => List(U8)
+entry!(_, place, found) if place >= 131072 then found
+entry!(index, place, found) -> (
+  byte = environment_byte!(index, place)
+  if byte == 0 then found else entry!(index, place + 1, found.append(byte))
+)
+
+attached! : (Result(Handle, Nat), List(U8)) => Result(LocalSocket, LocalError)
+attached!(Error(code), _) -> Error(local_error(code))
+attached!(Ok(socket), address) -> outcome(socket.connect!(address)) is (
+  Ok(_) then (
+    never_wait!(socket)
+    Ok(LocalSocket(socket))
+  )
+  Error(code) then (
+    socket.close!()
+    Error(local_error(code))
+  )
+)
+
+sized! : (Result(Handle, Nat), Nat) => Result(SharedMemory, LocalError)
+sized!(Error(code), _) -> Error(local_error(code))
+sized!(Ok(file), size) -> outcome(file.resize!(within(size))) is (
+  Ok(_) then Ok(SharedMemory(file))
+  Error(code) then (
+    file.close!()
+    Error(local_error(code))
+  )
+)
+
+local_error : Nat -> LocalError
+local_error(2) -> NotFound
+local_error(13) -> Denied
+local_error(111) -> Refused
+local_error(code) -> Other(code)
+
+# A connection to a server on this machine, which never waits but in `wait!`.
+# Close it with `close!`.
+LocalSocket : [LocalSocket(Handle)].(
+  # Has the watcher report under the key when the server sends something or
+  # has room for more. Closes the connection on failure.
+  watch_with! : (LocalSocket, Watcher, U64) => Result(LocalSocket, WatchError)
+  watch_with!(LocalSocket(socket), Watcher(queue), key) -> register!(queue, socket, key) is (
+    Ok(_) then Ok(LocalSocket(socket))
+    Error(code) then (
+      socket.close!()
+      Error(Other(code))
+    )
+  )
+
+  # Waits until there is something to read. It may return sooner.
+  wait! : LocalSocket => {}
+  wait!(LocalSocket(socket)) -> (
+    socket.wait_ready!(1, 86400000)
+    {}
+  )
+
+  # Writes a prefix of the bytes and returns the number written, or
+  # `Error(WouldWait)` where there is no room.
+  write_some! : (LocalSocket, List(U8)) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some!(LocalSocket(socket), bytes) -> sent(outcome(socket.write!(bytes)))
+
+  # Writes a prefix of the bytes and shares the memory with the server.
+  # Returns the number of bytes written, as `write_some!` does. The program
+  # retains the memory.
+  write_some_sharing! : (LocalSocket, List(U8), SharedMemory) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some_sharing!(LocalSocket(socket), bytes, SharedMemory(file)) -> sent(outcome(socket.send_handle!(bytes, file)))
+
+  # Returns up to the given number of bytes, `Ok(End)` when the server
+  # closes the connection, or `Error(WouldWait)` where none have come.
+  read_some! : (LocalSocket, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
+  read_some!(_, 0) -> Ok(Data([]))
+  read_some!(LocalSocket(socket), count) -> (
+    (bytes, answer) = socket.read!([], count.min(longest_read))
+    filled(bytes, received(outcome(answer)))
+  )
+
+  # Closes the connection. The server destroys what was created through it.
+  close! : LocalSocket => Result({}, CloseError)
+  close!(LocalSocket(socket)) -> outcome(socket.close!()).map(|_| {}).map_error(close_error)
+)
+
+# A block of memory the program can share with a server.
+SharedMemory : [SharedMemory(Handle)].(
+  # Writes each word as four little-endian bytes starting at the given
+  # byte offset. Extends the block as needed.
+  write! : (SharedMemory, Nat, List(U32)) => Result({}, WriteError)
+  write!(_, place, _) if place > largest_memory then Error(NoSpace)
+  write!(SharedMemory(file), place, words) -> written!(file, place, words)
+
+  # Resizes the block to the given number of bytes. Fills any added
+  # space with zeros.
+  resize! : (SharedMemory, Nat) => Result({}, WriteError)
+  resize!(_, size) if size > largest_memory then Error(NoSpace)
+  resize!(SharedMemory(file), size) -> outcome(file.resize!(within(size))).map(|_| {}).map_error(write_error)
+
+  # Closes the program’s handle to the shared memory.
+  close! : SharedMemory => Result({}, CloseError)
+  close!(SharedMemory(file)) -> outcome(file.close!()).map(|_| {}).map_error(close_error)
+)
+
+# The most memory a program shares, a terabyte, which keeps a size within what
+# Linux reads.
+largest_memory : Nat
+largest_memory = 1099511627776
+
+# A size or place, which the caller has checked is no larger than
+# `largest_memory`, as a number the system reads.
+within : Nat -> Nat
+within(value) -> value.min(largest_memory)
+
+# A write that ends within a number writes that number again with the rest.
+written! : (Handle, Nat, List(U32)) => Result({}, WriteError)
+written!(_, _, []) -> Ok({})
+written!(_, place, _) if place > largest_memory then Error(NoSpace)
+written!(file, place, words) -> outcome(file.write_words_at!(words, within(place))) is (
+  Ok(count) if count < 4 then Error(NoSpace)
+  Ok(count) then written!(file, place + count / 4 * 4, words.drop(count / 4))
+  Error(code) then Error(write_error(code))
+)

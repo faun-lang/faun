@@ -1,0 +1,147 @@
+# A client that connects for one request.
+
+import poller {Poller, Source.*, Event.*, Next.*}
+import std.host {Host, Address, Ip.*, WatchedTcpStream, Instant}
+import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
+import limits {Limits, default_limits}
+import request {Request}
+import response {Response}
+
+export {fetch!, fetch_with!, ClientSettings, default_client_settings, FetchError}
+
+# What a client allows a server, which has `within` to send its whole response.
+ClientSettings = {limits: Limits, within: Duration}
+
+# `default_limits` and thirty seconds.
+default_client_settings : ClientSettings
+default_client_settings = {limits: default_limits, within: Duration.of_seconds(30)}
+
+# Why a request has no response: the request cannot be sent, the connection
+# failed, or what the server sent is not a response.
+FetchError = [
+  InvalidTarget,
+  InvalidHeader(Str),
+  Refused,
+  Unreachable,
+  Denied,
+  TooManyOpen,
+  TimedOut,
+  Reset,
+  BrokenPipe,
+  Stalled,
+  Malformed(ResponseFailure),
+  Other(Nat),
+]
+
+# Connects to an address, sends a request and returns the response with its
+# whole body. The connection is closed after that.
+#
+# `Host` is the address where the request has no such header. Fails with
+# `Error(TimedOut)` where the response takes longer than thirty seconds, and with
+# `Error(Malformed(failure))` where it is not one to read.
+fetch! : (Host, Address, Request) => Result(Response, FetchError)
+fetch!(host, address, request) -> fetch_with!(host, address, default_client_settings, request)
+
+# Fetches as `fetch!` does, with other settings.
+fetch_with! : (Host, Address, ClientSettings, Request) => Result(Response, FetchError)
+fetch_with!(host, address, settings, request) -> (
+  (connection, pieces) = start(address, settings.limits, request)?
+  poller = Poller.open!(host.watchers, host.monotonic_clock)?
+  until = host.monotonic_clock.now!().shift(settings.within)
+  (idle, fetched) = finish!(host, poller.add!(Connect(host.connections, address, settings.within, Connecting(pieces, connection))).wait!(), until)
+  _ = idle.close!()
+  fetched
+)
+
+start : (Address, Limits, Request) -> Result((ClientConnection, List(List(U8))), FetchError)
+start(address, limits, request) -> (
+  last = {headers: request.headers.append(("Connection", "close")), *request}
+  ClientConnection.with_limits(host_text(address), limits).send(last) is (
+    Ok(started) then Ok(started)
+    Error(InvalidHeader(name)) then Error(InvalidHeader(name))
+    Error(InvalidTarget | Closed) then Error(InvalidTarget)
+  )
+)
+
+# A host as a header names it. An IPv6 address is in brackets there.
+host_text : Address -> Str
+host_text({ip, port}) -> ip is (
+  V4(_) then "${ip.to_text()}:${port}"
+  V6(_, _) then "[${ip.to_text()}]:${port}"
+)
+expect host_text({ip: Ip.loopback, port: 80}) == "127.0.0.1:80"
+expect host_text({ip: V6(0x20010db800000000, 1), port: 80}) == "[2001:db8::1]:80"
+
+# What a source is waited on for.
+Step = [Connecting(List(List(U8)), ClientConnection), Sending(ClientConnection), Receiving(ClientConnection, Response)]
+
+finish! : (Host, Next(Step), Instant) => (Poller(Step), Result(Response, FetchError))
+finish!(host, next, until) -> next is (
+  Fired(poller, Connected(Ok(stream), Connecting(pieces, connection))) then (
+    left = until.since(host.monotonic_clock.now!())
+    finish!(host, poller.add!(Send(stream, pieces, left, Sending(connection))).wait!(), until)
+  )
+  # A server may respond and close before it has read a whole request, which
+  # ends the sending, and the response is still there to read.
+  Fired(poller, Sent(stream, Ok(_) | Error(BrokenPipe | Reset), Sending(connection))) then receive!(host, poller, stream, connection, nothing_yet, until)
+  Fired(poller, Received(stream, bytes, received, Receiving(connection, response))) then (
+    (heard, events) = received is (
+      Error(End) then connection.receive_end()
+      _ then connection.receive(bytes)
+    )
+    gather(response, events) is (
+      Gathered(result) then ended!(poller, stream, result)
+      Gathering(partial) then received is (
+        Ok(_) then receive!(host, poller, stream, heard, partial, until)
+        Error(End) then ended!(poller, stream, Error(Malformed(Truncated)))
+        Error(Reset) then ended!(poller, stream, Error(Reset))
+        Error(TimedOut | Cancelled) then ended!(poller, stream, Error(TimedOut))
+        Error(Other(code)) then ended!(poller, stream, Error(Other(code)))
+      )
+    )
+  )
+  Fired(poller, Connected(Error(error), _)) then (poller, error is (
+    Cancelled then Error(TimedOut)
+    Refused then Error(Refused)
+    Unreachable then Error(Unreachable)
+    TimedOut then Error(TimedOut)
+    Denied then Error(Denied)
+    TooManyOpen then Error(TooManyOpen)
+    Other(code) then Error(Other(code))
+  ))
+  Fired(poller, event) then (
+    event.close!()
+    (poller, Error(TimedOut))
+  )
+  Empty(poller) then (poller, Error(TimedOut))
+)
+
+nothing_yet : Response
+nothing_yet = {status: 0, headers: [], body: []}
+
+receive! : (Host, Poller(Step), WatchedTcpStream, ClientConnection, Response, Instant) => (Poller(Step), Result(Response, FetchError))
+receive!(host, poller, stream, connection, response, until) -> (
+  left = until.since(host.monotonic_clock.now!())
+  if left <= Duration.zero return ended!(poller, stream, Error(TimedOut))
+  finish!(host, poller.add!(Receive(stream, [], 65536, left, Receiving(connection, response))).wait!(), until)
+)
+
+ended! : (Poller(Step), WatchedTcpStream, Result(Response, FetchError)) => (Poller(Step), Result(Response, FetchError))
+ended!(poller, stream, result) -> (
+  _ = stream.close!()
+  (poller, result)
+)
+
+# A response with the pieces of its body that the events add, or what became of
+# it once they end it.
+gather : (Response, List(ResponseEvent)) -> [Gathering(Response), Gathered(Result(Response, FetchError))]
+gather(response, events) -> events.fold(Gathering(response), |gathered, event| (gathered, event) is (
+  (Gathering(_), Responded(next)) then Gathering(next)
+  (Gathering(partial), Data(piece)) then Gathering({body: partial.body.concat(piece), *partial})
+  (Gathering(whole), Finished(_)) then Gathered(Ok(whole))
+  (Gathering(_), Switched(next, _)) then Gathered(Ok(next))
+  (Gathering(_), Failed(failure)) then Gathered(Error(Malformed(failure)))
+  _ then gathered
+))
+expect gather(nothing_yet, [Interim({status: 100, headers: [], body: []}), Responded({status: 200, headers: [], body: []}), Data([1]), Data([2]), Finished([])]) == Gathered(Ok({status: 200, headers: [], body: [1, 2]}))
+expect gather(nothing_yet, [Failed(Truncated)]) == Gathered(Error(Malformed(Truncated)))

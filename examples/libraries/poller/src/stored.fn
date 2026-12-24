@@ -1,35 +1,35 @@
-# Values by small numbers, each of which can be taken out whole. A poller keeps its
-# sockets here: a socket is used up exactly once, so it cannot be read out and left
-# behind, as `List.get` would.
+# Values by small numbers, each of which can be taken out. A poller stores its
+# operations here: each owns a socket, which is closed exactly once, so
+# `List.get` could not return one and leave it in the list.
 
-export {Held, take, put!, close_all!}
+export {Stored, take, put!, close_all!}
 
-Held(a) = List(Result(a, [Missing]))
+Stored(a) = List(Result(a, [Missing]))
 
-# The value at `key`, where there is one, and the rest.
-take : (Held(a), Nat) -> (Result(a, [Missing]), Held(a))
+# Returns the value at `key`, if there is one, and the rest.
+take : (Stored(a), Nat) -> (Result(a, [Missing]), Stored(a))
 take(values, key) -> values.replace(key, Error(Missing))
 expect take([Ok("a"), Ok("b")], 1) == (Ok("b"), [Ok("a"), Error(Missing)])
 expect take([Ok("a")], 5) == (Error(Missing), [Ok("a")])
 
-# `values` with `value` at `key`. Anything there before it is closed.
-put! : (Held(a), Nat, a) => Held(a) where a.close! : a => {}
+# Stores `value` at `key`, and closes what was there.
+put! : (Stored(a), Nat, a) => Stored(a) where a.close! : a => {}
 put!(values, key, value) -> (
   (earlier, kept) = with_room(values, key + 1).replace(key, Ok(value))
   close_one!(earlier)
   kept
 )
 
-# `values` with room for `count`.
-with_room : (Held(a), Nat) -> Held(a)
+# Makes room for `count` values.
+with_room : (Stored(a), Nat) -> Stored(a)
 with_room(values, count)
   if count <= values.size() then values
   else values.concat(List.range(count - values.size()).map(|_| Error(Missing)))
 expect with_room([Ok("a")], 3) == [Ok("a"), Error(Missing), Error(Missing)]
 expect with_room([Ok("a"), Ok("b")], 1) == [Ok("a"), Ok("b")]
 
-# Close every value.
-close_all! : Held(a) => {} where a.close! : a => {}
+# Closes every value.
+close_all! : Stored(a) => {} where a.close! : a => {}
 close_all!([]) -> {}
 close_all!([value, *rest]) -> (
   close_one!(value)

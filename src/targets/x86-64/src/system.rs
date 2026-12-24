@@ -72,6 +72,10 @@ pub(crate) enum Raw {
     /// `rsi`, `rdx`, `r10`, `r8` and `r9`, in order, and it answers in `rax`,
     /// overwriting `rcx` and `r11`.
     SystemCall(u16),
+    /// Linux's `clone`, with its operands as [`Raw::SystemCall`] has them. In
+    /// the child it makes the calls that the last lists, and does not go on:
+    /// see [`crate::linux::child`].
+    Child,
     /// A call, under Windows's convention, of the system's function whose
     /// address is at `slot` in the table of imports. Its first four operands
     /// are in `rcx`, `rdx`, `r8` and `r9`, and the rest go on the stack above
@@ -341,6 +345,11 @@ impl<'s, 'a> Builder<'s, 'a> {
     /// a negated error where it fails.
     pub(crate) fn system_call(&mut self, number: u16, args: &[VReg]) -> VReg {
         self.raw(Raw::SystemCall(number), args)
+    }
+
+    /// Linux's `clone` with `args`, the last of which lists what the child does.
+    pub(crate) fn child(&mut self, args: &[VReg]) -> VReg {
+        self.raw(Raw::Child, args)
     }
 
     /// Windows's function at `slot` in the table of imports, with `args`.

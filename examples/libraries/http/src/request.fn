@@ -1,0 +1,95 @@
+import header {Header, is_token}
+import method {Method.*}
+import target {read_target, target_parts, query_pairs}
+
+export {Request, request_to, param, form, RequestLine, read_request_line, read_request}
+
+# What a client asks a server.
+#
+# `target` is as it was sent, such as `/users/42?tab=posts`. `path` is what
+# comes before the `?`, `segments` its parts between slashes, and `query` the
+# pairs after it, each percent-decoded. So a route can match
+# `{method: Get, segments: ["users", id], *}`. A server's request has its
+# headers' names in lowercase.
+Request = {method: Method, target: Str, path: Str, segments: List(Str), query: List((Str, Str)), headers: List(Header), body: List(U8)}
+
+# Returns a request for a target, with no headers and no body: for a client to
+# send, or to test a route with.
+request_to : (Method, Str) -> Request
+request_to(method, target) -> (
+  {path, segments, query, *} = target_parts(target)
+  {method, target, path, segments, query, headers: [], body: []}
+)
+expect request_to(Get, "/users/42?tab=posts").segments == ["users", "42"]
+
+# Returns the value of the query's first parameter of the name.
+param : (Request, Str) -> Result(Str, [Missing])
+param(request, name) -> request.query.find(|(other, _)| other == name).map(|(_, value)| value).set_error(Missing)
+expect param(request_to(Get, "/search?q=faun+lang&q=other"), "q") == Ok("faun lang")
+expect param(request_to(Get, "/search"), "q") == Error(Missing)
+
+# Returns the fields of a form in the body, which is written as a query is, or
+# `[]` where the body is not UTF-8.
+form : Request -> List((Str, Str))
+form(request) -> Str.from_utf8(request.body).map(query_pairs).ok_or([])
+expect form({body: "name=J%C3%BCrgen&note=hi+there".to_utf8(), *request_to(Post, "/")}) == [("name", "Jürgen"), ("note", "hi there")]
+
+# A request's first line. `is_1_1` is whether it is of HTTP/1.1, or of a later
+# HTTP/1.x, which are to be read as that.
+RequestLine = {method: Method, target: Str, is_1_1: Bool}
+
+read_request_line : List(U8) -> Result(RequestLine, [MalformedRequestLine, UnsupportedVersion])
+read_request_line(line) -> (
+  text = Str.from_ascii(line).set_error(MalformedRequestLine)?
+  {before: method, after} = text.split_once(" ").set_error(MalformedRequestLine)?
+  {before: target, after: version} = after.split_once(" ").set_error(MalformedRequestLine)?
+  is_token(method.to_utf8()) else return Error(MalformedRequestLine)
+  Ok({method: Method.of_name(method), target, is_1_1: is_version_1_1(version)?})
+)
+expect read_request_line("GET /a HTTP/1.1".to_utf8()) == Ok({method: Get, target: "/a", is_1_1: True})
+expect read_request_line("GET /a HTTP/1.0".to_utf8()) == Ok({method: Get, target: "/a", is_1_1: False})
+expect read_request_line("GET /a HTTP/2.0".to_utf8()) == Error(UnsupportedVersion)
+expect ["", "nonsense", "GET /a", "GET  /a HTTP/1.1", " GET /a HTTP/1.1", "GET /a HTTP/1.1 ", "GET\t/a HTTP/1.1", "GET /a b HTTP/1.1", "G@T /a HTTP/1.1", "GET /a HTTP/1.11", "GET /a http/1.1", "GET /a HTTP/1.1\r", "GET /é HTTP/1.1"].all(|line| read_request_line(line.to_utf8()) == Error(MalformedRequestLine))
+
+is_version_1_1 : Str -> Result(Bool, [MalformedRequestLine, UnsupportedVersion])
+is_version_1_1("HTTP/1.1") -> Ok(True)
+is_version_1_1("HTTP/1.0") -> Ok(False)
+is_version_1_1(version) -> version.drop_prefix("HTTP/").to_utf8() is (
+  ['1', '.', minor] if version.starts_with("HTTP/") & minor.is_ascii_digit() then Ok(True)
+  [major, '.', minor] if version.starts_with("HTTP/") & major.is_ascii_digit() & minor.is_ascii_digit() then Error(UnsupportedVersion)
+  _ then Error(MalformedRequestLine)
+)
+expect ["HTTP/1.7", "HTTP/3.0"].map(is_version_1_1) == [Ok(True), Error(UnsupportedVersion)]
+
+# Reads a whole head's meaning: its target, and its host, which must be there
+# once in HTTP/1.1 (RFC 9112, 3.2). A host in the target replaces the header's.
+read_request : (RequestLine, List(Header)) -> Result(Request, [MalformedRequestLine, MalformedHost])
+read_request({method, target, is_1_1}, headers) -> (
+  {host, path, segments, query} = read_target(method, target)?
+  settled = settle_host(headers, host, is_1_1)?
+  Ok({method, target, path, segments, query, headers: settled, body: []})
+)
+
+settle_host : (List(Header), Result(Str, [Missing]), Bool) -> Result(List(Header), [MalformedHost])
+settle_host(headers, from_target, is_1_1) -> headers.keep_if(|(name, _)| name == "host") is (
+  [(_, host)] if is_host(host) then from_target is (
+    Error(Missing) then Ok(headers)
+    Ok(name) if is_host(name) then Ok(headers.map(|(other, value)| (other, if other == "host" then name else value)))
+    Ok(_) then Error(MalformedHost)
+  )
+  [] if !is_1_1 then Ok(headers)
+  _ then Error(MalformedHost)
+)
+
+is_host : Str -> Bool
+is_host(name) -> name.to_utf8().all(|byte| byte.is_ascii_letter() | byte.is_ascii_digit() | host_symbols.contains(byte))
+expect ["", "example.org", "[::1]:8080", "a_b%41"].all(is_host) & !["a b", "a/b", "a@b", "é", "a?b"].any(is_host)
+
+host_symbols : List(U8)
+host_symbols = "-.:_~%[]!$&'()*+,;=".to_utf8()
+
+expect read_request({method: Get, target: "/", is_1_1: True}, []) == Error(MalformedHost)
+expect read_request({method: Get, target: "/", is_1_1: False}, []) == Ok(request_to(Get, "/"))
+expect read_request({method: Get, target: "/", is_1_1: True}, [("host", "a"), ("host", "a")]) == Error(MalformedHost)
+expect read_request({method: Get, target: "/", is_1_1: True}, [("host", "a b")]) == Error(MalformedHost)
+expect read_request({method: Get, target: "http://b/", is_1_1: True}, [("host", "a")]).map(.headers) == Ok([("host", "b")])

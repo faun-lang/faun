@@ -1,8 +1,8 @@
 # What an operating-system host provides beyond streams: places in files,
-# changes to their names, the generator, the monotonic clock and the wall clock,
-# each field's and method's type spelled out.
+# changes to their names, the generator, the monotonic clock, the wall clock and
+# the environment, each field's and method's type spelled out.
 
-import std.host {Host, Files, InputFile, EditFile, EditMode.*, Chunk, OutputFile, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, Entropy, MonotonicClock, Instant, WallClock, EntropyError}
+import std.host {Host, Environment, Files, InputFile, EditFile, EditMode.*, Chunk, OutputFile, OpenError, ReadError, WriteError, SyncError, CloseError, RenameError, RemoveError, Entropy, MonotonicClock, Instant, WallClock, EntropyError}
 
 files_open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
 files_open_edit!(files, name, mode) -> files.open_edit!(name, mode)
@@ -60,5 +60,29 @@ host_wall_clock(host) -> host.wall_clock
 
 wall_clock_now! : WallClock => Timestamp
 wall_clock_now!(clock) -> clock.now!()
+
+host_environment! : Host => Environment
+host_environment!(host) -> host.environment!()
+
+environment_empty : Environment
+environment_empty = Environment.empty
+
+environment_of_entries : List(List(U8)) -> Environment
+environment_of_entries(entries) -> Environment.of_entries(entries)
+
+environment_entries : Environment -> List(List(U8))
+environment_entries(environment) -> environment.entries()
+
+environment_get : (Environment, Str) -> Result(List(U8), [Missing])
+environment_get(environment, name) -> environment.get(name)
+
+environment_insert : (Environment, Str, List(U8)) -> Environment
+environment_insert(environment, name, value) -> environment.insert(name, value)
+
+environment_remove : (Environment, Str) -> Environment
+environment_remove(environment, name) -> environment.remove(name)
+
+environment_keep : (Environment, List(Str)) -> Environment
+environment_keep(environment, names) -> environment.keep(names)
 
 main!(host) -> host.exit!(0)

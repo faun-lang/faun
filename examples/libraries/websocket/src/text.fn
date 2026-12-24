@@ -1,0 +1,50 @@
+# Text whose UTF-8 arrives in pieces, which may end inside a scalar.
+
+export {PartialText, no_text, add_bytes, finished_text}
+
+# The text so far, and the bytes of a scalar that is not complete.
+PartialText = {text: Str, begun: List(U8)}
+
+no_text : PartialText
+no_text = {text: "", begun: []}
+
+# Adds bytes to the text. Returns `Error(InvalidUtf8)` as soon as no bytes
+# after them could make it valid.
+add_bytes : (PartialText, List(U8)) -> Result(PartialText, [InvalidUtf8])
+add_bytes({text, begun}, bytes) -> (
+  joined = begun.concat(bytes)
+  (complete, unfinished) = joined.split_at(joined.size() - unfinished_size(joined))
+  more = Str.from_utf8(complete)?
+  can_begin_scalar(unfinished) else return Error(InvalidUtf8)
+  Ok({text: text.concat(more), begun: unfinished})
+)
+
+finished_text : PartialText -> Result(Str, [InvalidUtf8])
+finished_text({text, begun}) -> if begun.is_empty() then Ok(text) else Error(InvalidUtf8)
+
+# How many bytes at the end begin a scalar without completing it.
+unfinished_size : List(U8) -> Nat
+unfinished_size([*_, last]) if last >= 0xc0 then 1
+unfinished_size([*_, first, _]) if first >= 0xe0 then 2
+unfinished_size([*_, first, _, _]) if first >= 0xf0 then 3
+unfinished_size(_) -> 0
+expect ["a", "é", "€", "😀"].map(|text| unfinished_size(text.to_utf8())) == [0, 0, 0, 0]
+expect ["é", "€", "😀"].map(|text| unfinished_size(text.to_utf8().keep(1))) == [1, 1, 1]
+expect unfinished_size("a😀".to_utf8().keep(4)) == 3
+
+# The rules differ only for the byte after the first, which may be limited from
+# below or from above. So one of these two bytes completes any valid beginning.
+can_begin_scalar : List(U8) -> Bool
+can_begin_scalar([]) -> True
+can_begin_scalar(bytes) -> [0x80, 0xbf].any(|byte| [1, 2, 3].any(|count| Str.is_utf8(bytes.concat(List.repeat(byte, count)))))
+expect [[0xc3], [0xe2, 0x82], [0xf0, 0x9f, 0x98], [0xe0], [0xed], [0xf4]].all(can_begin_scalar)
+expect [[0xc0], [0xe0, 0x9f], [0xed, 0xa0], [0xf0, 0x8f], [0xf4, 0x90], [0xf5], [0xe2, 'a']].all(|bytes| !can_begin_scalar(bytes))
+
+# The bytes added one at a time.
+one_by_one : List(U8) -> Result(Str, [InvalidUtf8])
+one_by_one(bytes) -> bytes.try_fold(no_text, |partial, byte| add_bytes(partial, [byte])).try_map(finished_text)
+
+expect one_by_one("aé€😀z".to_utf8()) == Ok("aé€😀z")
+expect one_by_one("é".to_utf8().keep(1)) == Error(InvalidUtf8)
+expect add_bytes(no_text, [0xf4, 0x90]) == Error(InvalidUtf8)
+expect [[0xc0, 0x80], [0xed, 0xa0, 0x80], [0xff], ['a', 0x80]].all(|bytes| one_by_one(bytes) == Error(InvalidUtf8))

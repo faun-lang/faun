@@ -1,0 +1,25 @@
+import websocket {Message}
+import request {Request}
+
+export {Client, Happening.*}
+
+# A client, which equals no other of the same run.
+Client : {slot: Nat, serial: Nat}.(
+  new : (Nat, Nat) -> Client
+  new(slot, serial) -> Client({slot, serial})
+
+  slot : Client -> Nat
+  slot(client) -> client.slot
+
+  equals : (Client, Client) -> Bool
+  hash_into : (Client, h) -> h where Hasher(h)
+  inspect : Client -> Str
+)
+
+# What a program is told: a client joined, with the request that opened its
+# connection, or sent a message, or left. Each that joins leaves once, and nothing
+# sent to it after is delivered.
+Happening : [Joined(Client, Request), Received(Client, Message), Left(Client)].(
+  equals : (Happening, Happening) -> Bool
+  inspect : Happening -> Str
+)

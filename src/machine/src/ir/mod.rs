@@ -134,6 +134,7 @@ mod unread_params;
 mod unroll;
 mod validate;
 pub mod word_rotates;
+mod word_sums;
 mod words;
 
 pub use accumulate::accumulate;

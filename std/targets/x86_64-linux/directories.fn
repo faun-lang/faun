@@ -88,9 +88,10 @@ listing_room = 32768
 # Opens a path in the directory, again some times at most where a signal came
 # or the name moved.
 opening_in! : (Handle, List(U8), Nat) => Result(Handle, Nat)
-opening_in!(directory, path, tries) -> above_streams!(opened(directory.open_in!(path, entry_flags))) is (
+opening_in!(directory, path, tries) -> opened(directory.open_in!(path, entry_flags)) is (
+  Ok(handle) then above_streams!(handle)
   Error(code) if is_passing(code) & tries > 0 then opening_in!(directory, path, tries - 1)
-  opened then opened
+  Error(code) then Error(code)
 )
 
 # `name` as the system reads it, where it is one part of a name.

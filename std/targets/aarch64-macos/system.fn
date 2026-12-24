@@ -6,7 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Handle.*, Stream.*, Object.*, open!, random!, clock!, wait!, exit!, argument_count!, argument_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, waker!, arm!, invalidate!}
+export {Handle.*, Stream.*, Object.*, open!, random!, clock!, wait!, exit!, argument_count!, argument_byte!, has_environment_entry!, environment_byte!, socket!, option!, accept_from!, control!, poller!, watch!, events!, signal_action!, class!, selector!, send!, send_rect!, send_bytes!, measure!, copy_text!, pool!, drain!, bitmap!, draw!, waker!, arm!, invalidate!}
 
 # Something open, by Darwin's number for it, until it is closed.
 Handle : [Handle(U32)].(
@@ -29,8 +29,9 @@ Handle : [Handle(U32)].(
   connect! : (Handle, List(U8)) => Nat
   # The number of the error that connecting met, or zero.
   connection_error! : Handle => Nat
-  # The socket's own address, as `sockaddr` lays it out.
+  # The socket's own address, as `sockaddr` lays it out, and its peer's.
   address! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  peer_address! : (Handle, List(U8), Nat) => (List(U8), Nat)
   # Bytes sent to an address.
   send_to! : (Handle, List(U8), List(U8)) => Nat
   # The sender's address, 28 bytes long, then what it sent.
@@ -66,6 +67,11 @@ exit! : U8 => []
 # They come from outside the program, so reading them is an effect.
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
+
+# Zero where the environment has no entry at a place, and the byte at a place in
+# an entry, `NAME=value`, which ends with a zero byte. Nothing checks the place.
+has_environment_entry! : Nat => Nat
+environment_byte! : (Nat, Nat) => U8
 
 # What these take is an address, or is read past its end where it is short, so
 # only `calls` calls them.

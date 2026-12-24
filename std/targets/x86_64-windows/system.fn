@@ -6,7 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Opened.*, Stream.*, open!, random!, clock!, sleep!, exit!, command_unit!}
+export {Opened.*, Stream.*, open!, random!, clock!, sleep!, exit!, command_unit!, EnvironmentCopy.*, copy_environment!}
 
 # Something open, by Windows's number for it, until it is closed.
 Opened : [Opened(U32)].(
@@ -43,3 +43,13 @@ exit! : U8 => []
 # with a zero. Nothing checks the place. The command line comes from outside
 # the program, so reading it is an effect.
 command_unit! : Nat => U16
+
+# A copy of the environment, by its address, or zero where there is no memory for
+# one, until it is released. It is entries in UTF-16, `NAME=value`, each ended by
+# a zero, with another zero after the last. Nothing checks the place of a unit.
+EnvironmentCopy : [EnvironmentCopy(U64)].(
+  environment_unit! : (EnvironmentCopy, Nat) => U16
+  release! : EnvironmentCopy => {}
+)
+
+copy_environment! : {} => EnvironmentCopy

@@ -1,0 +1,91 @@
+# The environment the program was started with. It is a value, read once by the
+# program that wants it, so what a library is not passed it cannot see.
+
+import shared.arguments {arguments!}
+import system {environment_count!, environment_byte!}
+
+export {Environment.*, read_environment!}
+
+# Environment variables, by name. It is a copy, and changing it changes only what
+# is passed to programs started with it. It often holds secrets, so it has no
+# `inspect`.
+#
+# The system passes names and values as bytes, which need not be text. A name
+# may come twice, and then the first counts, as for other programs.
+#
+# A name that is empty or contains `=` names no variable, and neither a name nor a
+# value can contain a zero byte. Starting a program with one returns
+# `Error(Malformed)`.
+Environment : [Environment(List(List(U8)))].(
+  # No variables.
+  empty : Environment
+  empty = Environment([])
+
+  # Creates an environment from entries, each `NAME=value`.
+  of_entries : List(List(U8)) -> Environment
+  of_entries(entries) -> Environment(entries)
+
+  # Returns the entries, each `NAME=value`, in order.
+  entries : Environment -> List(List(U8))
+  entries(Environment(entries)) -> entries
+  expect Environment.of_entries(["A=1".to_utf8()]).insert("B", "2".to_utf8()).entries() == ["A=1".to_utf8(), "B=2".to_utf8()]
+
+  # Returns the variable's value, or `Error(Missing)` where it is not set.
+  get : (Environment, Str) -> Result(List(U8), [Missing])
+  get(Environment(entries), name) -> (
+    prefix = started(name)
+    entries.find(|entry| is_of(entry, prefix)).map(|entry| entry.drop(prefix.size())).set_error(Missing)
+  )
+  expect Environment.empty.insert("HOME", "/root".to_utf8()).get("HOME") == Ok("/root".to_utf8())
+  expect Environment.empty.insert("HOME", []).get("HOME") == Ok([])
+  expect Environment.empty.get("HOME") == Error(Missing)
+
+  expect Environment.of_entries(["A=1".to_utf8(), "A=2".to_utf8()]).get("A") == Ok("1".to_utf8())
+  expect Environment.of_entries(["AB=1".to_utf8(), "A".to_utf8()]).get("A") == Error(Missing)
+
+  # Returns the environment with the variable set to the value.
+  insert : (Environment, Str, List(U8)) -> Environment
+  insert(environment, name, value) -> (
+    Environment(entries) = environment.remove(name)
+    Environment(entries.append(entry(name, value)))
+  )
+  expect Environment.empty.insert("A", [49]).insert("A", [50]).get("A") == Ok([50])
+
+  # Returns the environment without the variable.
+  remove : (Environment, Str) -> Environment
+  remove(Environment(entries), name) -> (
+    prefix = started(name)
+    Environment(entries.drop_if(|entry| is_of(entry, prefix)))
+  )
+  expect Environment.empty.insert("A", [49]).remove("A").get("A") == Error(Missing)
+
+  expect Environment.of_entries(["A=1".to_utf8(), "A=2".to_utf8()]).remove("A").entries() == []
+
+  # Returns the environment with only the variables named.
+  keep : (Environment, List(Str)) -> Environment
+  keep(Environment(entries), names) -> (
+    prefixes = names.map(started)
+    Environment(entries.keep_if(|entry| prefixes.any(|prefix| is_of(entry, prefix))))
+  )
+  expect Environment.empty.insert("PATH", [47]).insert("TOKEN", [49]).keep(["PATH", "HOME"]).entries() == ["PATH=/".to_utf8()]
+)
+
+started : Str -> List(U8)
+started(name) -> name.to_utf8().append('=')
+
+is_of : (List(U8), List(U8)) -> Bool
+is_of(entry, prefix) -> entry.keep(prefix.size()) == prefix
+
+# A name that names no variable is marked with a zero byte, which no program is
+# started with.
+entry : (Str, List(U8)) -> List(U8)
+entry(name, value) -> (
+  written = started(name).concat(value)
+  if name == "" | name.to_utf8().contains('=') then written.append(0) else written
+)
+
+expect Environment.empty.insert("", [49]).entries() == [['=', 49, 0]]
+expect Environment.empty.insert("A=B", [49]).entries() == [['A', '=', 'B', '=', 49, 0]]
+
+read_environment! : {} => Environment
+read_environment!(_) -> Environment(arguments!(environment_count!({}), environment_byte!))
