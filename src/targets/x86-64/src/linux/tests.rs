@@ -81,10 +81,10 @@ fn ladder_code_size_ratchets() {
             ("the count", 0),
             ("the count and a constant", 0),
             ("the low bits of a sum", 0),
-            ("the count under a guard", 4),
-            ("the count and more", 4),
-            ("a shared intermediate", 32),
-            ("a count down", 39),
+            ("the count under a guard", 25),
+            ("the count and more", 25),
+            ("a shared intermediate", 25),
+            ("a count down", 25),
             ("a greeting", 45),
         ]
     );

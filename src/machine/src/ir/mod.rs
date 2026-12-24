@@ -182,7 +182,7 @@ pub(crate) use optimize::{
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
-pub(crate) use prune::prune;
+pub(crate) use prune::{prune, undefine_uncalled};
 pub use remainders::remainders;
 pub(crate) use remainders::remainders_if_needed;
 pub use residue::Residue;
