@@ -86,7 +86,6 @@ fn run_command(command: Command, on_warnings: OnWarnings) -> Result<ExitCode, Di
             source,
             only,
         } => test(&source, only.as_ref(), target, on_warnings)?,
-        Command::ListPasses => emit::list_passes()?,
         Command::Emit(command) => emit::emit(&command)?,
         Command::Bundle {
             target,

@@ -15,7 +15,7 @@ use faun_machine::targets::Target;
 
 use crate::args::{EmitCommand, Stage};
 use crate::diagnostics::colors_stdout;
-use crate::output::{print, print_line};
+use crate::output::print;
 use crate::resolve_packages;
 use storage::Listing;
 
@@ -40,18 +40,6 @@ impl Stage {
             Self::Storage => vec![],
         }
     }
-}
-
-const STAGES: [Stage; 4] = [Stage::Barb, Stage::Machine, Stage::Claims, Stage::Target];
-
-pub(crate) fn list_passes() -> Result<(), Diagnostic> {
-    STAGES.into_iter().try_for_each(|stage| {
-        print_line(format_args!(
-            "{}: {}",
-            stage.name(),
-            stage.passes().join(" ")
-        ))
-    })
 }
 
 /// A borrowed result. Only the requested snapshots need rendering.

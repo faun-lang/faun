@@ -235,7 +235,8 @@ fn closed_output_ends_quietly() {
         command.args(args).stderr(Stdio::piped());
         command
     };
-    for args in [&["--help"][..], &["emit", "--list-passes"]] {
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hello.fn");
+    for args in [&["--help"][..], &["emit", "barb", example]] {
         let mut child = command(args).stdout(closed_pipe()).spawn().unwrap();
         assert!(child.wait().unwrap().success(), "{args:?}");
         let said = std::io::read_to_string(child.stderr.unwrap()).unwrap();

@@ -79,7 +79,7 @@ affects.
 ## Seeing what the compiler did
 
 ```sh
-faun emit --list-passes                 # the passes of each stage, in order
+faun emit barb f.fn --after help        # the passes of a stage, in order
 faun emit barb f.fn --only main!        # barb, machine, claims or target
 faun emit barb f.fn --facts             # with ranges and other facts
 faun emit storage f.fn                  # what each definition does with memory

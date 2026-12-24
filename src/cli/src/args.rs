@@ -57,7 +57,6 @@ pub(crate) enum Command {
         source: PathBuf,
         only: Option<Selection>,
     },
-    ListPasses,
     Emit(EmitCommand),
     Bundle {
         target: &'static dyn Target,
@@ -229,13 +228,7 @@ fn describe_missing_argument(
     message: &str,
 ) -> Option<String> {
     let expected = message.strip_prefix("expected `")?;
-    // The alternative form of emit takes no positional arguments. bpaf
-    // includes that flag in both missing-argument messages.
-    let metavar = if command == "emit" {
-        expected.split_once("` or `--list-passes`")?.0
-    } else {
-        expected.strip_suffix("`, pass `--help` for usage information")?
-    };
+    let metavar = expected.strip_suffix("`, pass `--help` for usage information")?;
     let missing = positional_named(command, metavar)?;
     let help = help(parser, &[command, "--help"]);
     let usage = help
@@ -381,16 +374,13 @@ fn emit() -> impl Parser<Invocation> {
         .argument::<String>("NAME")
         .optional();
     let after = long("after")
-        .help("Show the result of a named pass in this stage")
+        .help("Show the result of a named pass in this stage; an unknown name lists them")
         .argument::<String>("PASS")
         .optional();
-    let list = long("list-passes")
-        .help("List passes without compiling a file")
-        .req_flag(Command::ListPasses);
     let facts = long("facts")
         .help("Annotate final Barb with inferred bounds and storage facts, or print the layouts and contracts behind `storage`")
         .switch();
-    let print = construct!(EmitCommand {
+    let command = construct!(EmitCommand {
         facts,
         after,
         target,
@@ -399,7 +389,7 @@ fn emit() -> impl Parser<Invocation> {
         source,
     })
     .map(Command::Emit);
-    without_warnings(construct!([print, list]))
+    without_warnings(command)
         .to_options()
         .descr("Print a stage of a program's compilation")
         .command("emit")
