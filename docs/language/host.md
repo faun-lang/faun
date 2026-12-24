@@ -23,6 +23,18 @@ And in every contract:
 - **Each operation has its own small row of errors.** `?` joins them.
   `Other(Nat)` keeps the platform's code for a log.
 - **Capabilities are used by their methods,** so a test can pass a fake.
+- **A capability that grants more than its name says so first,** as `Programs`
+  and `Sound` do.
+- **What can succeed only once consumes its handle,** and a state with other
+  operations is another type.
+- **An operation that consumes a value says what a failure does with it:** closes
+  it, or returns it in the error if the program could still use it.
+- **A system that cuts off or drops something silently is an error here,** such as
+  a datagram longer than was asked for.
+- **What hardware paces asks for what it needs.** An event says exactly what the
+  next call may do, as `Draw` and `Needs` do.
+- **Nothing is inherited or shared by default,** by a program started or a file
+  opened.
 
 ## What is built
 
@@ -50,7 +62,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
   | `read_some!`, `write_some!`               | some bytes, and returns what it moved  |
   | `read_all!`, `read_text!`, `read_lines!`  | everything to the end                  |
   | `write!`, `write_pieces!`                 | everything it is passed                |
-  | `read_at!`, `write_at!`                   | the same, at an offset in a file       |
+  | `read_at!`                                | some bytes, from an offset in a file   |
+  | `write_at!`                               | everything it is passed, at an offset  |
   | `read_onto!`                              | some bytes, onto a list it is passed   |
   | `write_some_pieces!`                      | some bytes of several lists, in order  |
 
