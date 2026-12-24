@@ -14,7 +14,7 @@ use crate::support::Ran;
 /// Lists where it runs twice, then inspects and opens each name it is
 /// passed in what it listed. The entries are sorted, since the system
 /// chooses their order.
-const PROBE: &str = r#"import std.host {Host, Directory, OpenError}
+const PROBE: &str = r#"import faun.host {Host, Directory, OpenError}
 
     main!(host) -> (
       opened = host.directories.open!(".")

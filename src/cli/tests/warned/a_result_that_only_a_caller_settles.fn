@@ -1,4 +1,4 @@
-import std.host {OutputMode.*}
+import faun.host {OutputMode.*}
 
 # Without a signature, only the calls below say what each line returns.
 save!(files, name) -> (

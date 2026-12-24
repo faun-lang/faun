@@ -1,7 +1,7 @@
 # Directories beneath where the program runs, and what is in them. Only
 # Linux has built them, so they are a capability of their own.
 
-import std {Succ}
+import faun {Succ}
 import shared.types {Entry, Kind, Info, OpenError, ListError, InspectError, CloseError}
 import system {open!}
 import calls {Handle, outcome, opened, path, is_passing, open_error, close_error, directory_error}

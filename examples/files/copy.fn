@@ -2,8 +2,8 @@
 # another and write what was read. `close_after!` closes each, whatever using
 # it returned.
 
-import std {close_after!}
-import std.host {Files, Stdout, Chunk, IoError, OutputMode.*}
+import faun {close_after!}
+import faun.host {Files, Stdout, Chunk, IoError, OutputMode.*}
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (

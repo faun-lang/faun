@@ -16,8 +16,8 @@ package {
 }
 
 import http {Request, Response, Method.*, serve!, bytes, text, json, not_found, with_header, param, request_to}
-import std {close_after!}
-import std.host {Host, Files, IoError, Ip}
+import faun {close_after!}
+import faun.host {Host, Files, IoError, Ip}
 
 # The site: where its files are, and what has been asked for.
 Site = {files: Files, counts: Counts}

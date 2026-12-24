@@ -76,7 +76,7 @@ fn minimal_hello_prints_hello() {
 fn streams_return_success_or_error() {
     let package = support::Package::new(
         "streams",
-        "import std.host {Host, IoError}
+        "import faun.host {Host, IoError}
 
          main!(host) -> (
            read = host.stdin.read_text!()
@@ -268,7 +268,7 @@ fn effect_line_continues() {
 fn forwarded_failure_continues() {
     let package = support::Package::new(
         "passed-on",
-        "import std.host {WriteError}
+        "import faun.host {WriteError}
 
          main!(host) -> (
            _ = greet!(host)
@@ -495,7 +495,7 @@ fn recursion_missing_its_base_case_hangs() {
 fn drops_recursion_known_to_end_where_its_result_is_known() {
     let package = support::Package::new(
         "counted-down",
-        "import std {Succ}
+        "import faun {Succ}
 
          walk : (Nat, Nat) -> Nat
          walk(0, _) -> 7
@@ -687,7 +687,7 @@ fn run_on(target: &str, entry: &Path, input: &[u8]) -> Ran {
 fn reports_stack_overflow() {
     let package = support::Package::new(
         "deep",
-        "import std {Succ}
+        "import faun {Succ}
 
          again : Nat -> Nat
          again(0) -> 0
@@ -1125,7 +1125,7 @@ fn rps_arena_matches_ori() {
 fn open_returns_error_kind() {
     let package = support::Package::new(
         "files",
-        "import std.host {CloseError, Files, InputFile, OutputFile, IoError, OutputMode.*}
+        "import faun.host {CloseError, Files, InputFile, OutputFile, IoError, OutputMode.*}
 
          main!(host) -> (
            status = met!(host.files)
@@ -1175,7 +1175,7 @@ fn open_returns_error_kind() {
 fn entropy_draws_exact_count() {
     let package = support::Package::new(
         "entropy",
-        "import std.host {EntropyError}
+        "import faun.host {EntropyError}
 
          main!(host) -> (
            none = host.entropy.bytes!(0)
@@ -1210,7 +1210,7 @@ fn entropy_draws_exact_count() {
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
     assert!(
-        error.contains("`std.host` does not export `EntropyError`"),
+        error.contains("`faun.host` does not export `EntropyError`"),
         "{error}"
     );
 }
@@ -1256,7 +1256,7 @@ fn entropy_seeds_differ() {
 fn monotonic_clock_never_decreases() {
     let package = support::Package::new(
         "monotonic",
-        "import std.host {Host, MonotonicClock}
+        "import faun.host {Host, MonotonicClock}
 
          main!(host) -> (
            first = host.monotonic_clock.now!()
@@ -1286,7 +1286,7 @@ fn monotonic_clock_never_decreases() {
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
     assert!(
-        error.contains("`std.host` does not export `MonotonicClock`"),
+        error.contains("`faun.host` does not export `MonotonicClock`"),
         "{error}"
     );
 }
@@ -1296,7 +1296,7 @@ fn monotonic_clock_never_decreases() {
 fn wall_clock_returns_time() {
     let package = support::Package::new(
         "wall_clock",
-        "import std.host {Host, WallClock}
+        "import faun.host {Host, WallClock}
 
          main!(host) -> (
            now = host.wall_clock.now!()
@@ -1331,7 +1331,7 @@ fn wall_clock_returns_time() {
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
     assert!(
-        error.contains("`std.host` does not export `WallClock`"),
+        error.contains("`faun.host` does not export `WallClock`"),
         "{error}"
     );
 }
@@ -1341,7 +1341,7 @@ fn wall_clock_returns_time() {
 fn sleep_never_wakes_early() {
     let package = support::Package::new(
         "sleep",
-        "import std.host {Host, MonotonicClock}
+        "import faun.host {Host, MonotonicClock}
 
          main!(host) -> (
            clock = host.monotonic_clock
@@ -1382,7 +1382,7 @@ fn sleep_never_wakes_early() {
 fn effect_calls_callback_in_order() {
     let package = support::Package::new(
         "callbacks",
-        "import std.host {Stdout}
+        "import faun.host {Stdout}
 
          shout! : (Stdout, Str) => {}
          shout!(out, word) -> (
@@ -1547,7 +1547,7 @@ fn callback_is_passed_effect() {
 fn effect_lambda_writes_to_captured_file() {
     let package = support::Package::new(
         "effect-lambdas",
-        "import std.host {OutputMode.*}
+        "import faun.host {OutputMode.*}
 
          main!(host) -> (
            opened = host.files.open_output!(\"words.txt\", Overwrite)
@@ -1580,8 +1580,8 @@ fn effect_lambda_writes_to_captured_file() {
     assert_eq!(written, "onetwo");
 }
 
-const FILES_AT_PLACES: &str = "import std {close_after!}
-         import std.host {Files, IoError, EditMode.*, OutputMode.*}
+const FILES_AT_PLACES: &str = "import faun {close_after!}
+         import faun.host {Files, IoError, EditMode.*, OutputMode.*}
 
          main!(host) -> (
            edited = edited!(host.files)
@@ -1678,7 +1678,7 @@ fn short_pieces_are_written() {
 fn failed_read_returns_error() {
     let package = support::Package::new(
         "read-a-directory",
-        "import std.host {Files, InputFile, OpenError, ReadError, Chunk}
+        "import faun.host {Files, InputFile, OpenError, ReadError, Chunk}
 
          main!(host) -> (
            opened = host.files.open!(\".\")
@@ -1713,7 +1713,7 @@ fn failed_read_returns_error() {
 fn appends_are_linear() {
     let package = support::Package::new(
         "appends",
-        "import std {Succ}
+        "import faun {Succ}
 
          built : (Nat, List(Nat)) -> List(Nat)
          built(0, values) -> values
@@ -1735,7 +1735,7 @@ fn appends_are_linear() {
 fn first_answer_stops_search() {
     let package = support::Package::new(
         "first-of-all",
-        "import std {Succ}
+        "import faun {Succ}
 
          leaves : (Nat, Nat) -> List(Nat)
          leaves(0, k) -> [k]
@@ -1753,7 +1753,7 @@ fn first_answer_stops_search() {
 fn first_answer_stops_walk() {
     let package = support::Package::new(
         "walked-first",
-        "import std {Succ}
+        "import faun {Succ}
 
          leaves : (Nat, Nat) -> List(Nat)
          leaves(0, k) -> [k]
@@ -1787,7 +1787,7 @@ fn first_answer_stops_walk() {
 fn joins_before_list_are_linear() {
     let package = support::Package::new(
         "joins-before",
-        "import std {Succ}
+        "import faun {Succ}
 
          built : (Nat, List(Nat)) -> List(Nat)
          built(0, values) -> values

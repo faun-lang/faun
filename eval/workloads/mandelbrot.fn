@@ -14,7 +14,7 @@
 #
 # Sizes: x86_64-linux 400, wasm32-wasi 12, mos6502-sim65 4
 
-import std.host {Host, WriteError}
+import faun.host {Host, WriteError}
 
 # Inside the main cardioid or period-two bulb the orbit stays bounded.
 # Leave a margin at each boundary so points within rounding distance

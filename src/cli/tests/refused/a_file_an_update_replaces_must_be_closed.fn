@@ -1,4 +1,4 @@
-import std.host {Files, OutputFile, OutputMode.*, OpenError}
+import faun.host {Files, OutputFile, OutputMode.*, OpenError}
 
 Log = {file: OutputFile, lines: Nat}
 

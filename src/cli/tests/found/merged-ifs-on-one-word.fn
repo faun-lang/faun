@@ -4,7 +4,7 @@
 # build panicked "a value written before it is read". Seed 1838.
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 Fault = [Bad, Worse(Nat)]
 

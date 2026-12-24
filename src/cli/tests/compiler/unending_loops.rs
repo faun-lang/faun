@@ -29,7 +29,7 @@ fn builds_past_loop_that_never_leaves() {
         let package = Package::new(
             "unending-loop",
             &format!(
-                "import std.host {{Host}}\n\n\
+                "import faun.host {{Host}}\n\n\
                  main!(host) -> (\n  \
                  args = host.args!()\n  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)\n  \
                  v = {guarded}\n  \

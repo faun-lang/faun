@@ -618,7 +618,7 @@ mod tests {
             .map(|function| function.name)
             .find(|symbol| {
                 let text = checked.cx.symbols.text(*symbol);
-                text.ends_with(suffix) && !text.starts_with("Mstd_")
+                text.ends_with(suffix) && !text.starts_with("Mfaun_")
             })
             .unwrap()
     }

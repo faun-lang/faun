@@ -11,7 +11,7 @@ package {
   },
 }
 
-import std.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchError}
+import faun.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchError}
 import poller {Poller, Accept, Receive, Send, StopRequest, Event.*, Next.*}
 
 export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, param, form, request_to, serve!, bytes, text, html, json, not_found, redirect, with_header}

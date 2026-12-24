@@ -1,4 +1,4 @@
-import std.combinatorics
+import faun.combinatorics
 import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
 import boxes {Box}
 import checks

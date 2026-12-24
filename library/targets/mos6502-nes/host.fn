@@ -1,4 +1,4 @@
-# This module provides `std.host` for an NES cartridge without a mapper.
+# This module provides `faun.host` for an NES cartridge without a mapper.
 # The console supplies controllers and video instead of streams or files.
 # A program updates sprites and colours in memory because the console
 # can write the picture only between frames. `wait_frame!` returns after

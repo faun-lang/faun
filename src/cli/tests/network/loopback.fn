@@ -1,7 +1,7 @@
 # Sockets that wait, between two ends in one program: each line says what one
 # exchange came to.
 
-import std.host {Address, Connections, Datagrams, Ip.*, Listeners, TcpListener}
+import faun.host {Address, Connections, Datagrams, Ip.*, Listeners, TcpListener}
 
 main!(host) -> (
   host.println!("streams ${streams!(host.listeners, host.connections)}")

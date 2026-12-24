@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 report_all! : (Host, List(List(U8))) => Result({}, [])
 report_all!(host, texts) -> (

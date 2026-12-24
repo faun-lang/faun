@@ -248,9 +248,8 @@ impl From<LoadError> for Message {
     fn from(error: LoadError) -> Self {
         use LoadError as E;
         match error {
-            E::HostImportsItself => {
-                Self::new("this module cannot import `std.host`").note("`std.host` is this module")
-            }
+            E::HostImportsItself => Self::new("this module cannot import `faun.host`")
+                .note("`faun.host` is this module"),
             E::ImportCycle { modules } if modules.len() == 2 => {
                 Self::new("this module cannot import itself").help("remove this import")
             }

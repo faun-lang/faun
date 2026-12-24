@@ -95,7 +95,7 @@ fn arguments_stay_as_they_were() {
           host.exit!(0)
         )
 
-        import std.host {InputFile}
+        import faun.host {InputFile}
 
         held! : InputFile => Str
         held!(file) -> (

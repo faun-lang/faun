@@ -113,7 +113,7 @@ fn standard_library_has_no_warnings() {
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--deny-warnings", "--target", "x86_64-linux"])
-        .arg(library.join("std.fn"))
+        .arg(library.join("faun.fn"))
         .env("FAUN_STD", &library)
         .output()
         .unwrap();

@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 less : ({x: Nat}, {x: Nat}) -> Bool
 less(a, b) -> a < b

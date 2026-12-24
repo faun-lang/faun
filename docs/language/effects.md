@@ -85,8 +85,8 @@ file, a use after closing, and a `?` that would leave one open.
   the function returned, so the function can return early with `?`:
 
   ```ruby
-  import std {close_after!}
-  import std.host {Files, IoError}
+  import faun {close_after!}
+  import faun.host {Files, IoError}
 
   first_line! : (Files, Str) => Result(Str, IoError)
   first_line!(files, path) -> close_after!(files.open!(path)?, |file| (

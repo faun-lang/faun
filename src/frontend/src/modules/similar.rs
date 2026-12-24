@@ -17,7 +17,7 @@ pub(super) fn module(
     parts: &[String],
     importer: &Path,
 ) -> Option<String> {
-    let standard = [&["std".to_owned()], parts].concat();
+    let standard = [&["faun".to_owned()], parts].concat();
     if loader.can_import_package(root, &standard) {
         return Some(standard.join("."));
     }
@@ -30,7 +30,7 @@ pub(super) fn module(
     let mut names = names_in(&directory);
     if wrong == 0 {
         names.extend(root.dependencies.keys().cloned());
-        names.push("std".to_owned());
+        names.push("faun".to_owned());
     }
     let replaced = |name: &str| {
         let mut path = parts.to_vec();

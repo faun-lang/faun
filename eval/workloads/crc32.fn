@@ -4,7 +4,7 @@
 #
 # Input sizes: x86_64-linux 8192, wasm32-wasi 2048, mos6502-sim65 16
 
-import std {Succ}
+import faun {Succ}
 
 # The register after each of the 256 bytes alone, from zero: eight
 # steps of the division, one a bit.

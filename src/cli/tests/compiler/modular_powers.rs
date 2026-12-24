@@ -110,7 +110,7 @@ fn powers_modulo(m: u128) -> Package {
     Package::new(
         "wide-modular-powers",
         &format!(
-            "import std.host {{Host}}\n\n\
+            "import faun.host {{Host}}\n\n\
              main!(host) -> (\n  \
              args = host.args!()\n  \
              args.drop(1).each!(|arg| (\n    \

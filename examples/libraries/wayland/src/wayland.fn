@@ -4,7 +4,7 @@
 
 package {}
 
-import std.host {Display, DisplaySocket, SharedMemory, PresentError, WatchError, Watcher, WindowEvent.*}
+import faun.host {Display, DisplaySocket, SharedMemory, PresentError, WatchError, Watcher, WindowEvent.*}
 import wire {Message, request, uint, int, string, split, word, fixed, text}
 import keys {usage, button}
 

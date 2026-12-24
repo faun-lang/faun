@@ -12,7 +12,7 @@ use crate::support::{MACHINES, Package, Ran, faun};
 /// longer than each of those. Each step is built on a trail the loop reads
 /// again.
 const BRANCHING: &str = r#"
-        import std {Succ}
+        import faun {Succ}
 
         Trail : [Start, Step(Nat, Trail)]
 
@@ -130,7 +130,7 @@ fn a_type_built_once_and_folded_over_stays_a_buffer() {
     let package = Package::new(
         "chains-built-once",
         r#"
-        import std {Succ}
+        import faun {Succ}
 
         Trail : [Start, Step(Nat, Trail)]
 
@@ -160,7 +160,7 @@ fn a_type_built_once_and_folded_over_stays_a_buffer() {
 /// themselves outside tail position: one adds at its end, one sums it. As a
 /// chain each would use stack for every step. As a buffer both are loops.
 const WAITING: &str = r#"
-        import std {Succ}
+        import faun {Succ}
 
         Trail : [Start, Step(Nat, Trail)]
 

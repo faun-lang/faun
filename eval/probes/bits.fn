@@ -6,7 +6,7 @@
 
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 walk : (Nat, U64, Nat) -> Nat
 walk(0, _, sum) -> sum

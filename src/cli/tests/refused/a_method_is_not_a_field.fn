@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 f! : (List(Str), Host) => {}
 f!(names, host) -> names.each!(host.println!)

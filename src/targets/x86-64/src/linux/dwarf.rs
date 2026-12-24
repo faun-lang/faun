@@ -358,7 +358,7 @@ mod tests {
     };
     const ALL: Defined<'static> = Defined {
         name: "List.all",
-        file: "std/list.fn",
+        file: "faun/list.fn",
         line: 151,
         from: 0x300,
         to: 0x319,
@@ -390,7 +390,7 @@ mod tests {
         let dwarf = describe(&[DERIVE, ALL, bare], &[]).unwrap();
         let header = length(&dwarf.lines[6..]);
         let tables = &dwarf.lines[10 + 6 + STANDARD_OPERANDS.len()..10 + header];
-        let mut expected = b"/work\0std\0\0".to_vec();
+        let mut expected = b"/work\0faun\0\0".to_vec();
         expected.extend(b"regex.fn\0\x01\0\0");
         expected.extend(b"list.fn\0\x02\0\0");
         expected.extend(b"bare.fn\0\0\0\0");
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn a_run_of_instructions_is_at_its_line() {
         let run = Run {
-            file: "std/list.fn",
+            file: "faun/list.fn",
             line: 31,
             from: 0x210,
             to: 0x215,
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn a_run_in_a_function_source_does_not_define_is_a_sequence_of_its_own() {
         let before = Run {
-            file: "std/list.fn",
+            file: "faun/list.fn",
             line: 94,
             from: 0x100,
             to: 0x105,

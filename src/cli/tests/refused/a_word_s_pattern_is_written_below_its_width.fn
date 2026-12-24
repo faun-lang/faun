@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 byte : U8 -> Nat
 byte(300) -> 1

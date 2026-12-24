@@ -38,7 +38,7 @@ fn documents_standard_library() {
     let scratch = Package::empty("standard-docs");
     let site = scratch.root().join("site");
     let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
-    document(&standard.join("std.fn"), &site, &["--deny-warnings"]);
+    document(&standard.join("faun.fn"), &site, &["--deny-warnings"]);
     assert!(read(&site.join("index.html")).contains(r#"href="List.html""#));
     let list = read(&site.join("List.html"));
     assert!(list.contains(r#"id="map""#));

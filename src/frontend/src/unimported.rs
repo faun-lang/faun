@@ -29,7 +29,7 @@ pub(crate) enum Access {
 
 /// A constructor written after the name of a type that has none in scope.
 pub(crate) struct UnimportedMember {
-    /// The import of its type, such as `import std {Nat}`.
+    /// The import of its type, such as `import faun {Nat}`.
     missing: MissingImport,
 }
 
@@ -161,9 +161,9 @@ impl UnimportedMember {
 /// The syntax that nearly always replaces the constructor.
 fn literal(source: &ImportSource, constructor: &str) -> Option<&'static str> {
     match (source.path.as_str(), constructor) {
-        ("std", "Zero") => Some("0"),
-        ("std", "Nil") => Some("[]"),
-        ("std", "Cons") => Some("[first, *rest]"),
+        ("faun", "Zero") => Some("0"),
+        ("faun", "Nil") => Some("[]"),
+        ("faun", "Cons") => Some("[first, *rest]"),
         _ => None,
     }
 }

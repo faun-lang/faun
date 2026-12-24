@@ -11,7 +11,7 @@
 //!       (found, cons(head, rest))
 //! ```
 //!
-//! which is how std's `List.replace` is written, uses each element once, so
+//! which is how the library's `List.replace` is written, uses each element once, so
 //! a program may write it over open files and other values it may not copy.
 //! Once that is checked the list can be read twice, so it is written here
 //! with the operations that walk nothing:

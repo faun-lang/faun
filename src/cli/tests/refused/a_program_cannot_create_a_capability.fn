@@ -1,4 +1,4 @@
-import std.host {Host, Stdout}
+import faun.host {Host, Stdout}
 
 # `Host` is open, but `Stdout` is not, so a program writes only with the
 # `Stdout` it was passed.

@@ -1,4 +1,4 @@
-import std.host {Host, InputFile}
+import faun.host {Host, InputFile}
 
 Lamp : {watts: Nat, on: Bool}.(
   toggle : Lamp -> Lamp

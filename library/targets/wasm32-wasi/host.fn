@@ -1,4 +1,4 @@
-# This module provides `std.host` on WASI.
+# This module provides `faun.host` on WASI.
 
 package {
   uses: {

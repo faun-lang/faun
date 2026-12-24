@@ -1,4 +1,4 @@
-import std {Succ}
+import faun {Succ}
 
 nest : (Nat, Nat -> Nat) -> Nat
 nest(0, f) -> f(0)

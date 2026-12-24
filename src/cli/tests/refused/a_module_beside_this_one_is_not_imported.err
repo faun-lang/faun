@@ -14,7 +14,7 @@ error: unknown name `combinatorics`
   |              ^^^^^^^^^^^^^
   |
   = note: `combinatorics` is a module, and its names are imported one by one
-  = help: write `import std.combinatorics {combinations}`, and call `combinations`
+  = help: write `import faun.combinatorics {combinations}`, and call `combinations`
 
 error: unknown name `math`
  --> a_module_beside_this_one_is_not_imported/main.fn:5:14

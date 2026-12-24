@@ -11,7 +11,7 @@ Use `Nat` for a count, `Int` where a sign matters, and a word where the
 width is part of the problem: hashes, ciphers, formats. A small `Nat` runs
 as a machine word ([ranges](../ranges.md)).
 
-They are ordinary types in `std`. `Nat : [Zero, Succ(Nat)]` is a natural's
+They are ordinary types in `faun`. `Nat : [Zero, Succ(Nat)]` is a natural's
 definition and not how it runs, since the compiler recognizes arithmetic
 [by its shape](../../src/barb/README.md#recognized-not-blessed).
 

@@ -1,4 +1,4 @@
-# This module provides `std.host` on x86-64 Windows.
+# This module provides `faun.host` on x86-64 Windows.
 
 package {
   uses: {

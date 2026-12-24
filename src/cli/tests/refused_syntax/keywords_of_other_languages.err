@@ -57,10 +57,10 @@ error: unknown keyword `struct`
 error: unknown keyword `from`
   --> keywords_of_other_languages.fn:10:1
    |
-10 | from std.combinatorics import permutations
+10 | from faun.combinatorics import permutations
    | ^^^^
    |
-   = help: import names from a module: `import std.combinatorics {permutations}`
+   = help: import names from a module: `import faun.combinatorics {permutations}`
 
 error: unknown keyword `pub`
   --> keywords_of_other_languages.fn:11:1

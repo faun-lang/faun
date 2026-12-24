@@ -14,8 +14,8 @@ Every file is a module.
 - **Imports form no cycle.** Types that refer to each other share a module.
 - **The prelude needs no import.** It leaves out the constructors of `Nat`,
   `Int` and `List`, so their words are free for tags. The rest of the
-  standard library is imported from `std`, and the target's host from
-  `std.host`.
+  standard library is imported from `faun`, and the target's host from
+  `faun.host`.
 
 ## Exports
 

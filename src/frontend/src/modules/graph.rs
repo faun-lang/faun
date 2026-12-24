@@ -145,7 +145,7 @@ impl Loader {
     ) -> Result<ImportTarget, Diagnostic> {
         let root = importer.root;
         let parts = &import.parts;
-        if parts.as_slice() == ["std", "host"] {
+        if parts.as_slice() == ["faun", "host"] {
             return self
                 .host
                 .map(ImportTarget::Direct)
@@ -234,7 +234,7 @@ impl Loader {
         let mut sources = Vec::with_capacity(edges.len() + 1);
         if let Some(standard) = &self.standard {
             sources.push(ImportSource {
-                path: "std".to_owned(),
+                path: "faun".to_owned(),
                 module: standard.module,
             });
         }
@@ -261,7 +261,7 @@ impl Loader {
             && sources.iter().all(|source| source.module != host)
         {
             sources.push(ImportSource {
-                path: "std.host".to_owned(),
+                path: "faun.host".to_owned(),
                 module: host,
             });
         }
@@ -305,7 +305,7 @@ impl Loader {
     }
 
     /// The root module of the package `name` names from inside `root`:
-    /// `std`, or one of `root`'s dependencies. None where it names neither,
+    /// `faun`, or one of `root`'s dependencies. None where it names neither,
     /// so the import is a path within `root`'s own package.
     fn package_root(
         &mut self,
@@ -313,7 +313,7 @@ impl Loader {
         name: &str,
         graph: &mut ModuleGraph,
     ) -> Result<Option<ModuleId>, Diagnostic> {
-        if name == "std"
+        if name == "faun"
             && let Some(standard) = &self.standard
         {
             return Ok(Some(standard.module));

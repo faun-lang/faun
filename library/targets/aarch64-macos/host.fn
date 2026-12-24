@@ -1,4 +1,4 @@
-# This module provides `std.host` on AArch64 macOS.
+# This module provides `faun.host` on AArch64 macOS.
 
 package {
   uses: {

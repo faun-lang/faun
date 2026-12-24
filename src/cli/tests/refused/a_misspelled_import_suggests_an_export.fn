@@ -1,1 +1,1 @@
-import std.combinatorics {permutatons}
+import faun.combinatorics {permutatons}

@@ -4,4 +4,4 @@ error: constructor `Cons` is not imported
 2 | length(Cons(_, rest)) -> length(rest) + 1
   |        ^^^^
   |
-  = help: write `[first, *rest]`, or import it: `import std {Cons}`
+  = help: write `[first, *rest]`, or import it: `import faun {Cons}`

@@ -1,7 +1,7 @@
 //! The standard library, built into the compiler so that it is one file
 //! wherever it is put.
 //!
-//! Its modules are named under a root of their own, `<std>`, which no
+//! Its modules are named under a root of their own, `<faun>`, which no
 //! module read from disk shares: every other path the loader holds is
 //! canonical, so absolute. Setting `FAUN_STD` to a directory reads the
 //! standard library from there instead, to work on it without rebuilding.
@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 static FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/standard.rs"));
 
 /// The root built-in modules are named under.
-const BUILT_IN: &str = "<std>";
+const BUILT_IN: &str = "<faun>";
 
 /// The standard library's root module: built in, or `FAUN_STD`'s where set.
 pub(crate) fn root_module() -> &'static Path {
@@ -20,13 +20,13 @@ pub(crate) fn root_module() -> &'static Path {
     ROOT.get_or_init(|| {
         std::env::var_os("FAUN_STD")
             .map_or_else(|| PathBuf::from(BUILT_IN), PathBuf::from)
-            .join("std.fn")
+            .join("faun.fn")
     })
 }
 
 /// The built-in library's root module, whatever `FAUN_STD` says.
 pub(crate) fn built_in_root() -> PathBuf {
-    Path::new(BUILT_IN).join("std.fn")
+    Path::new(BUILT_IN).join("faun.fn")
 }
 
 /// The text of the built-in module at `path`, where it names one.
@@ -58,10 +58,10 @@ pub(crate) fn join(directory: &Path, path: &str) -> PathBuf {
 }
 
 /// The text of the built-in module a diagnostic shows as `name`: its path
-/// under `std` rather than the root.
+/// under `faun` rather than the root.
 #[must_use]
 pub fn built_in_shown(name: &Path) -> Option<&'static str> {
-    built_in(&Path::new(BUILT_IN).join(name.strip_prefix("std").ok()?))
+    built_in(&Path::new(BUILT_IN).join(name.strip_prefix("faun").ok()?))
 }
 
 /// Whether `path` names a built-in module or a file on disk.

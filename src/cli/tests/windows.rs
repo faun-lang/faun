@@ -156,7 +156,7 @@ fn clock_sleeps_and_entropy_draws() {
     assert_eq!(run(&package.entry(), &[], b"").status, Some(0));
 }
 
-const FILES: &str = r#"import std.host {Host, Files, InputFile, OutputFile, EditFile, OutputMode.*, EditMode.*, OpenError}
+const FILES: &str = r#"import faun.host {Host, Files, InputFile, OutputFile, EditFile, OutputMode.*, EditMode.*, OpenError}
 
 edit! : (Files, Str) => Str
 edit!(files, name) -> (
@@ -313,7 +313,7 @@ fn typed_text_arrives_whole() {
 
     let package = Package::new(
         "windows-typed",
-        r#"import std.host {OutputFile, OutputMode.*, OpenError}
+        r#"import faun.host {OutputFile, OutputMode.*, OpenError}
 
         main!(host) -> (
           read = host.stdin.read_text!()

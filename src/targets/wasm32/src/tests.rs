@@ -98,7 +98,7 @@ fn counts_bits_one_word_at_a_time() {
     for (word, bits) in [("U8", 8), ("U16", 16), ("U32", 32), ("U64", 32)] {
         for method in ["count_ones", "trailing_zeros", "leading_zeros"] {
             let source = format!(
-                "import std.host {{Host}}
+                "import faun.host {{Host}}
 
                  main!(host) -> (
                    args = host.args!()
@@ -128,7 +128,7 @@ fn counts_bits_one_word_at_a_time() {
 /// `number`, and its reverse after it.
 fn folded_list(number: &str) -> String {
     format!(
-        "import std.host {{Host}}
+        "import faun.host {{Host}}
 
          main!(host) -> (
            args = host.args!()
@@ -186,7 +186,7 @@ fn holds_u64_whole() {
 fn float_checks(float: &str, patterns: [u64; 5]) -> String {
     let [sum, difference, product, quotient, root] = patterns;
     format!(
-        "import std.host {{Host}}
+        "import faun.host {{Host}}
 
          count : Bool -> Nat
          count(True) -> 1

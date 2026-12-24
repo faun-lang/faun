@@ -1,8 +1,8 @@
 warning: this import of `combinatorics` is unused
- --> an_import_nothing_uses/main.fn:1:12
+ --> an_import_nothing_uses/main.fn:1:13
   |
-1 | import std.combinatorics
-  |            ^^^^^^^^^^^^^
+1 | import faun.combinatorics
+  |             ^^^^^^^^^^^^^
   |
   = help: remove it
 

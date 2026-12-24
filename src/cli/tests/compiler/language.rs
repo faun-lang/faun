@@ -254,7 +254,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "numerals past what is taken apart beside a successor are each tested once",
-        source: "import std {Succ}
+        source: "import faun {Succ}
 
          f : Nat -> Nat
          f(0) -> 3
@@ -314,7 +314,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a record holding itself through another record is held whole there",
-        source: "import std.host {Host, InputFile}
+        source: "import faun.host {Host, InputFile}
          
          Wrap(a) : {x: a}
          Node : {file: InputFile, next: Wrap(Node)}
@@ -682,7 +682,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a definition that never stops for some inputs is a program all the same",
-        source: "import std {Succ, Zero}
+        source: "import faun {Succ, Zero}
 
          step : Nat -> Nat
          step(Succ(n)) -> hop(n)
@@ -845,7 +845,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "tuples, record rows, updates and destructuring",
-        source: "import std {Succ}
+        source: "import faun {Succ}
 
          swap : ((Nat, Bool)) -> (Bool, Nat)
          swap((n, b)) -> (b, n)
@@ -898,7 +898,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a guard's gap that closes ends a loop",
-        source: "import std {Succ}
+        source: "import faun {Succ}
 
          upto : (Nat, Nat) -> Nat
          upto(i, n) if i < n then upto(Succ(i), n)
@@ -1094,7 +1094,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a closed row joins a wider one where answers meet",
-        source: "import std {Succ}
+        source: "import faun {Succ}
 
          merge(Absent) -> Found(1)
          merge(Found(n)) -> Found(n + 1)
@@ -2034,7 +2034,7 @@ const BELOW_THE_LEAST: &[Program] = &[
     },
     Program {
         name: "one less than a number is below its least",
-        source: r"import std {Succ}
+        source: r"import faun {Succ}
 
          main!(host) -> (
            args = host.args!()

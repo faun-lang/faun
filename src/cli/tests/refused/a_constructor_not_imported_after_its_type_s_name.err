@@ -4,7 +4,7 @@ error: constructor `Nat.Succ` is not imported
 2 | pred(Nat.Succ(n)) -> n
   |          ^^^^
   |
-  = help: import the type: `import std {Nat}`
+  = help: import the type: `import faun {Nat}`
 
 error: constructor `Nat.Zero` is not imported
  --> a_constructor_not_imported_after_its_type_s_name.fn:3:10
@@ -12,4 +12,4 @@ error: constructor `Nat.Zero` is not imported
 3 | pred(Nat.Zero) -> Nat.Zero
   |          ^^^^
   |
-  = help: write `0`, or import the type: `import std {Nat}`
+  = help: write `0`, or import the type: `import faun {Nat}`

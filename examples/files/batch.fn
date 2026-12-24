@@ -4,8 +4,8 @@
 # returned, and arms say what reading met. Every file opened is closed
 # once, which is checked, not trusted.
 
-import std {close_after!}
-import std.host {Host, Files, OutputFile, OutputMode.*}
+import faun {close_after!}
+import faun.host {Host, Files, OutputFile, OutputMode.*}
 
 main!(host) -> (
   names = ["a.txt", "../outside.txt", "b.txt"]

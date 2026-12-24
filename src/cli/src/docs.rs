@@ -76,7 +76,7 @@ pub(crate) fn write(
     };
     let mut pages = builder.module(program.entry, &package, "");
     // Only the standard library's own package contains the prelude, and only
-    // there is the target's host mounted, as `std.host`.
+    // there is the target's host mounted, as `faun.host`.
     if program.package.contains(&program.prelude) {
         let host = builder.module(program.host, "host", "host/");
         pages[0].children.push(summary("host", &host[0]));

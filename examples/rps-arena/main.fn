@@ -14,7 +14,7 @@ package {
   }
 }
 
-import std.host {Host}
+import faun.host {Host}
 import throw {Throw}
 import arena {Score, play, tournament}
 import bots.always_rock {AlwaysRock}

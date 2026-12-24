@@ -4,4 +4,4 @@ error: unknown module `combinatorics`
 1 | import combinatorics {permutations}
   |        ^^^^^^^^^^^^^
   |
-  = help: did you mean `std.combinatorics`?
+  = help: did you mean `faun.combinatorics`?

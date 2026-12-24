@@ -6,7 +6,7 @@
 
 package {}
 
-import std {Succ}
+import faun {Succ}
 
 lowest : (Nat, U64, U64) -> U64
 lowest(0, _, total) -> total

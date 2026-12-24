@@ -227,7 +227,7 @@ impl Widening {
         Package::new(
             "word-widths",
             &format!(
-                "import std.host {{Host}}\n\n\
+                "import faun.host {{Host}}\n\n\
                  main!(host) -> (\n  \
                  args = host.args!()\n  \
                  args.drop(1).each!(|arg| (\n    \

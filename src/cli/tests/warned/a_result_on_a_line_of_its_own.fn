@@ -1,4 +1,4 @@
-import std.host {Host, WriteError}
+import faun.host {Host, WriteError}
 
 # Printing returns nothing, so its lines are not warned of. A `dbg` is
 # exempt, and gets its own warning.

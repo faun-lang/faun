@@ -7,8 +7,8 @@
 # `Files` capability: a zone is otherwise built from bytes the caller
 # holds.
 
-import std {close_after!}
-import std.host {Files, InputFile, OpenError}
+import faun {close_after!}
+import faun.host {Files, InputFile, OpenError}
 import offset {Offset}
 import posix {PosixTz, LocalType, local_type_at, read_posix}
 import days {seconds_per_day}

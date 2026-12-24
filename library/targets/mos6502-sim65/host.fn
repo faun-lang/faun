@@ -1,4 +1,4 @@
-# This module provides `std.host` on sim65.
+# This module provides `faun.host` on sim65.
 
 package {
   uses: {

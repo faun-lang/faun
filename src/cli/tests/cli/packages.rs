@@ -86,7 +86,7 @@ fn bool_guard_bounds_match() {
 fn folds_shared_loop_argument() {
     let package = Package::verbatim(
         "invariant",
-        "import std {Succ}\n\n\
+        "import faun {Succ}\n\n\
          seek : (List(U8), Nat) -> Nat\n\
          seek(name, _) if name.contains(0) then 1\n\
          seek(_, 0) -> 0\n\
@@ -117,7 +117,7 @@ fn specializes_loop_per_string() {
     let package = Package::verbatim(
         "specialized",
         &format!(
-            "import std.host {{Host}}\nimport std {{Succ}}\n\n{seek}\
+            "import faun.host {{Host}}\nimport faun {{Succ}}\n\n{seek}\
              main!(host) -> (\n  \
                args = host.args!()\n  \
                n = args.size()\n  \
@@ -157,7 +157,7 @@ fn inlines_higher_order_definition() {
 fn accepts_exhaustive_clauses() {
     let covered = Package::verbatim(
         "covered",
-        "import std {NegSucc, Pos, Succ}\n\nsign : Int -> Nat\nsign(0) -> 0\nsign(Pos(Succ(_))) -> 1\nsign(NegSucc(_)) -> 2\n",
+        "import faun {NegSucc, Pos, Succ}\n\nsign : Int -> Nat\nsign(0) -> 0\nsign(Pos(Succ(_))) -> 1\nsign(NegSucc(_)) -> 2\n",
     );
     faun_frontend::check_package(&covered.entry(), &faun_driver::platform(&X86_64_LINUX)).unwrap();
 }

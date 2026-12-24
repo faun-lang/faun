@@ -1,4 +1,4 @@
-import std.host {Files, OutputMode.*}
+import faun.host {Files, OutputMode.*}
 
 main!(host) -> (
   ran = program!(host.files)

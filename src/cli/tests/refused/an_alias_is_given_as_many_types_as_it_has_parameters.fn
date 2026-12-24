@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 Edge(e) = {target: Nat, weight: e}
 

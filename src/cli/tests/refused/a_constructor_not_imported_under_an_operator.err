@@ -4,4 +4,4 @@ error: constructor `Succ` is not imported
 1 | next(n) -> Succ(n) + 1
   |            ^^^^^^^
   |
-  = help: import it: `import std {Succ}`
+  = help: import it: `import faun {Succ}`

@@ -571,7 +571,7 @@ fn write_program(files: usize, conditions: [bool; 2], body: &Block) -> String {
     let names =
         |prefix: &str| -> Vec<String> { (0..files).map(|at| format!("{prefix}{at}")).collect() };
     let mut written = format!(
-        "import std.host {{OutputFile, IoError, OutputMode.*}}\n\n{HELPERS}\nrun! : ({}, Bool, Bool) => Nat\n",
+        "import faun.host {{OutputFile, IoError, OutputMode.*}}\n\n{HELPERS}\nrun! : ({}, Bool, Bool) => Nat\n",
         vec!["OutputFile"; files].join(", ")
     );
     let mut next = 0;

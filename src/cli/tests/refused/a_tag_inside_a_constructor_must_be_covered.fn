@@ -1,4 +1,4 @@
-import std.host {Host}
+import faun.host {Host}
 
 describe : Result(Nat, [Missing, Invalid(Nat)]) -> Nat
 describe(Ok(n)) -> n

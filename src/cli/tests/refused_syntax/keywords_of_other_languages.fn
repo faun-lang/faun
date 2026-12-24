@@ -7,7 +7,7 @@ let mut count = 0
 type Name = Str
 enum Color { Red, Green }
 struct Point { x: Nat }
-from std.combinatorics import permutations
+from faun.combinatorics import permutations
 pub triple(n) -> n * 3
 name(n) -> match n { 1 => "one" }
 kind(n) -> (

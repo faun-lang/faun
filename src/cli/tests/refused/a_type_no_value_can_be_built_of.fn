@@ -1,4 +1,4 @@
-import std.host {OutputFile}
+import faun.host {OutputFile}
 
 # Every node holds another, so none can be made.
 Node : {file: OutputFile, next: Node}

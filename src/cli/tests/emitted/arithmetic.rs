@@ -1066,7 +1066,7 @@ fn signed_sums(second: &str) -> String {
     let prints = "host.println!(plus(a, b).inspect())\n".repeat(SUMS);
     format!(
         r"
-        import std {{Pos, NegSucc, Succ}}
+        import faun {{Pos, NegSucc, Succ}}
 
         gap : (Nat, Nat) -> Int
         gap(a, 0) -> Pos(a)
@@ -1428,7 +1428,7 @@ fn nested_grids_need_a_common_extent_on_every_path() {
 #[test]
 fn a_shared_stride_and_height_keep_both_coordinate_guards() {
     let source = "
-        import std.combinatorics {product2}
+        import faun.combinatorics {product2}
 
         pixel(w, h, src, p) -> (
           (y, x) = p

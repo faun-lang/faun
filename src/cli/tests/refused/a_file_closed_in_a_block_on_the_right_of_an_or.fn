@@ -1,4 +1,4 @@
-import std.host {Files, IoError, OutputMode.*}
+import faun.host {Files, IoError, OutputMode.*}
 
 main!(host) -> (
   args = host.args!()

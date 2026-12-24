@@ -21,7 +21,7 @@ pub enum NameError {
         name: String,
         similar: Option<String>,
     },
-    /// `std` or `std.host` exports the type, and `import` names it.
+    /// `faun` or `faun.host` exports the type, and `import` names it.
     UnimportedType {
         name: String,
         import: String,
