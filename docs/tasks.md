@@ -59,8 +59,8 @@ list, and needs [20 lines](../examples/live/queue.fn).
   it has, and returns. Nothing is dropped from outside.
 - **A change is one step.** `change!` takes a pure function, which cannot wait, so no
   other task sees it half made. Between two changes others may have made theirs.
-- **Each wait is a turn.** What waits lets the others go on also where it need not wait,
-  and whoever has waited longest is next.
+- **Turns go round.** A task goes on where it need not wait, at most 16 times in a row.
+  Then each other task that can go on has a turn before it.
 - **At most one task reads a resource, and at most one writes to it.** The checker rejects
   a program where two that run at once may, and one where a task closes what it was lent.
   `Shared` is for any number of tasks. `all!` and `each_at_once!` run the same function
@@ -76,6 +76,9 @@ waits in at each wait. What is left to do becomes a value: a tag for the place, 
 locals that are read later. A paused task is that value and has no stack. The combinators,
 the timers and the loop over `epoll` are a library in Faun,
 [tasks.fn](../library/targets/x86_64-linux/tasks.fn).
+
+What a task waits for, and what it no longer waits for, is noted on the way out and goes
+to that loop together, so a wait is one pause however many limits are around it.
 
 A program without tasks has none of this in it.
 
@@ -102,9 +105,15 @@ once. It prints the steps to one that is wrong, as in
 - [http](../examples/libraries/http/README.md)'s and
   [websocket](../examples/libraries/websocket/README.md)'s servers still use the poller. The
   room converses over their protocols, which needed no change.
-- With 5,000 connections an HTTP server as tasks answered 96,000 requests a second and the
-  poller's 143,000. After a request a connection has 10 to 12 KB, and 7 KB with the poller.
-  Nothing was tuned.
+- An HTTP server as tasks, [http.fn](../examples/tasks/http.fn), is slower than the
+  poller's `hello`. On one processor, with `wrk` on another:
+
+  | connections | requests a second, tasks | poller             |
+  | ----------- | ------------------------ | ------------------ |
+  | 200         | 186,000 to 208,000       | 231,000 to 238,000 |
+  | 5,000       | 128,000                  | 145,000            |
+
+  A connection that waits after a request has 0.7 KB with either.
 - `try_every_order!` does not pretend new connections, writes that are cut short, or
   threads.
 - Values are copied about three times on their way between threads. A job could read its
