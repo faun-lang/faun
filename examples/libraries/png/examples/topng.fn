@@ -60,12 +60,10 @@ number : Str -> Result(Nat, [NotPam])
 number(text) -> Nat.from_str(text).set_error(NotPam)
 
 main!(host) -> (
-  asked = host
-    .args!()
-    .drop(1)
-    .try_map(Str.from_utf8)
-    .set_error(Usage)
-    .try_map(|flags| options_of(flags, {level: Level.default, filter: Adaptive}))
+  args = host.args!().drop(1).try_map(Str.from_utf8).set_error(Usage)
+  asked = args.try_map(|flags|
+    options_of(flags, {level: Level.default, filter: Adaptive})
+  )
   asked is Ok(options) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
