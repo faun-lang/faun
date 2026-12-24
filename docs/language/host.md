@@ -33,6 +33,7 @@ And in every contract:
 | clocks, entropy, the environment    | yes   | yes   | yes     | yes  |       |
 | TCP, UDP, the watcher, stopping     | yes   | yes   |         |      |       |
 | directories                         | yes   |       |         |      |       |
+| other programs, pipes               | yes   |       |         |      |       |
 | windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
 | sound                               | yes   |       |         |      |       |
 
@@ -98,6 +99,27 @@ The NES has a picture and a controller, and the board has pins and a timer.
   a record that contains it is an error.
 - Names are looked up as text, and values are bytes, since a path on Linux need not
   be UTF-8. On Windows, names that differ only in case are the same.
+
+**Other programs**
+
+- `Programs` grants more than every other capability together: what it starts may
+  open any file and connect anywhere. Pass it to nothing that needs less.
+- A command says everything a program is started with: its name, a list of arguments,
+  its environment and its directory. Each stream is `Null`, `Inherited`, a file or a
+  pipe. No other descriptor is open in it, no signal is blocked and `SIGPIPE` ends it,
+  as programs expect.
+- Arguments are never one string to split, so nothing needs quotes. `shell` runs a
+  script, and passes what varies as `"$1"`.
+- `run!` feeds and collects all three streams at once, as reading two pipes in turn
+  deadlocks. It finishes when the program ends, even if something that program left
+  running still holds its output open.
+- `start!` returns a `Process`, a resource. `close!` kills it and waits for it, so none
+  is left as a zombie, and forgetting it is an error.
+- Passing a file or an end of a pipe to `start!` consumes it. So a program cannot keep
+  its own copy of the end that writes, and then wait for ever for the end of input.
+- A `Process` has a descriptor, so a watcher reports its end as it does a socket.
+- How a program ended is `Exited(U8)` or `Killed(Nat)`, since on Linux a signal is not
+  an exit status. A target without signals has another type.
 
 **Sockets**
 
@@ -218,28 +240,19 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 - **Files:** atomic replacement as a library over `rename`, and directories on
   every target with files. No working directory, absolute paths, `mmap` or locks.
-- **Networking:** resolving names is a capability of its own, `Names`.
-  `names.addresses!(name, within)` returns a list of addresses, in the order to try
-  them, or `NoSuchName`, `TimedOut`, `Unavailable` or `Other`. It finds what other
-  programs on the machine find, so macOS asks the system's resolver. Linux has none
-  outside a C library, so there it reads `/etc/hosts` and `/etc/resolv.conf` and
-  asks those servers with the [dns](../../examples/libraries/dns/README.md) library's
-  code. It waits, so a program with a poller calls it before, or uses the library.
-  TLS and HTTP are libraries.
-- **Processes:** a complete description and no `fork`. Nothing is inherited
-  unless it says so. One call runs a child and collects its output, since
-  reading two pipes in turn deadlocks.
-- **Sound elsewhere:** the same contract. macOS's audio queue calls back on the run loop
-  a window's program already waits in, and Windows signals an event and says how
-  much room there is. The NES makes sound from its own channels and takes no
-  frames, so it has another contract. Recording is a capability of its own.
+- **Networking:** resolving names is a capability of its own. TLS and HTTP are
+  libraries.
+- **Other programs** on macOS and Windows, with a type of their own for how one
+  ended on Windows.
+- **Audio:** the program pushes frames when the poller asks. A render
+  callback would need Faun to run on a real-time thread.
 - **Graphics:** more layers that a target may offer separately: a GPU
   contract shaped like WebGPU, and what is native. Drawing and widgets are
   libraries.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 
-The order: files, then resolving names, then processes, and then what needs C
+The order: files, then resolving names, then other programs, and then what needs C
 symbols.
 
 ## Open questions

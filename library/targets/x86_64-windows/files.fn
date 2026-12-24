@@ -33,7 +33,7 @@ import calls {
   close_error,
 }
 
-export {Files.*, InputFile, OutputFile, EditFile}
+export {Files.*, InputFile.*, OutputFile.*, EditFile}
 
 # The capability to open files under the working directory.
 #

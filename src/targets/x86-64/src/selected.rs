@@ -288,9 +288,9 @@ impl Described for Opcode {
         match self {
             Self::Divide | Self::Call | Self::Digits => Constraint::Fixed(Reg::Rax),
             Self::Modulo | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
-            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Import { .. } | Raw::Call)) => {
-                Constraint::Fixed(Reg::Rax)
-            }
+            Self::Target(Extra::Raw(
+                Raw::SystemCall(_) | Raw::Child | Raw::Import { .. } | Raw::Call,
+            )) => Constraint::Fixed(Reg::Rax),
             _ => Constraint::Any,
         }
     }
@@ -304,7 +304,7 @@ impl Described for Opcode {
             Self::Digits => RegSet::of(&DIGIT_CLOBBERS),
             Self::Block => RegSet::of(&BLOCK_CLOBBERS),
             Self::Call | Self::Target(Extra::Raw(Raw::Call)) => RegSet::of(&CALL_CLOBBERS),
-            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Exit)) => {
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Child | Raw::Exit)) => {
                 RegSet::of(&KERNEL_CLOBBERS)
             }
             Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&WINDOWS_CLOBBERS),
@@ -319,7 +319,9 @@ impl Described for Opcode {
             Self::Divide | Self::Modulo => RegSet::of(&[Reg::Rdx]),
             // Each writes `rax` before it reads its last operand: the number
             // of the system call, or the address of the function.
-            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Exit)) => RegSet::of(&[Reg::Rax]),
+            Self::Target(Extra::Raw(Raw::SystemCall(_) | Raw::Child | Raw::Exit)) => {
+                RegSet::of(&[Reg::Rax])
+            }
             // `rbp` holds where the stack was while the last operands are
             // written to it.
             Self::Target(Extra::Raw(Raw::Import { .. })) => RegSet::of(&[Reg::Rbp]),
@@ -395,7 +397,7 @@ const WINDOWS_ARGUMENTS: [Reg; 4] = [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9];
 /// one register.
 fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
     match raw {
-        Raw::SystemCall(_) => KERNEL_ARGUMENTS.get(use_at).copied(),
+        Raw::SystemCall(_) | Raw::Child => KERNEL_ARGUMENTS.get(use_at).copied(),
         Raw::Import { .. } => WINDOWS_ARGUMENTS.get(use_at).copied(),
         Raw::Call => match use_at {
             0 => Some(Reg::Rax),
