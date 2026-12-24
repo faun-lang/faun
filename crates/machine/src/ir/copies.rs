@@ -216,6 +216,8 @@ struct Facts<'a> {
     sums: Vec<Option<[ValueId; 2]>>,
     /// What each round of a loop passes the next, by the loop's body.
     rounds: HashMap<RegionId, Vec<Vec<ValueId>>>,
+    /// Whether all that is found holds, so that more may be built on it.
+    holds: bool,
     /// Whether this sweep has found anything new.
     changed: bool,
 }
@@ -248,16 +250,19 @@ fn static_fields(source: &Program) -> HashMap<(ShapeId, usize), Known> {
 struct Leaving<'a> {
     /// The results of the branch yielded to.
     yielded: &'a [ValueId],
-    /// The parameters of the loop around, for another round.
-    continued: &'a [ValueId],
     /// The results of that loop.
     broken: &'a [ValueId],
 }
 
 impl<'a> Facts<'a> {
     /// Follow every value until nothing new is found. What is known of a
-    /// value only grows less, since each sweep starts from what the last
-    /// found and asks again what reaches it.
+    /// value only grows less at first, since each sweep starts from what the
+    /// last found and asks again what reaches it.
+    ///
+    /// What holds then may miss what a loop hands itself unchanged: a start
+    /// first taken for a constant reaches the next round as that, though it
+    /// is found to vary. So sweeps go on from there, and what is known of a
+    /// value only grows.
     fn found(source: &'a Program, follows_fields: bool) -> Self {
         let mut facts = Self {
             source,
@@ -283,17 +288,26 @@ impl<'a> Facts<'a> {
                     _ => None,
                 })
                 .collect(),
+            holds: false,
             changed: true,
         };
-        while std::mem::take(&mut facts.changed) {
-            facts.now = 0;
-            for (id, function) in source.functions.iter_enumerated() {
-                if let Some(body) = function.body() {
-                    facts.function(id, body);
-                }
+        for holds in [false, true] {
+            facts.holds = holds;
+            facts.changed = true;
+            while std::mem::take(&mut facts.changed) {
+                facts.sweep();
             }
         }
         facts
+    }
+
+    fn sweep(&mut self) {
+        self.now = 0;
+        for (id, function) in self.source.functions.iter_enumerated() {
+            if let Some(body) = function.body() {
+                self.function(id, body);
+            }
+        }
     }
 
     /// Each parameter, result and field read that is a copy, with the region
@@ -321,7 +335,6 @@ impl<'a> Facts<'a> {
         let mut answers = vec![Known::Open; self.answers[function.index()].len()];
         let leaving = Leaving {
             yielded: &[],
-            continued: &[],
             broken: &[],
         };
         self.region(body, leaving, &mut answers);
@@ -355,7 +368,20 @@ impl<'a> Facts<'a> {
         if self.apart[value.index()] && matches!(known.near, Known::Value(_)) {
             known.near = Known::Value(value);
         }
-        self.changed |= self.values[value.index()] != known;
+        let before = self.values[value.index()];
+        if self.holds {
+            let itself = Known::Value(value);
+            let better = |old, new| match new {
+                Known::Open => old,
+                _ if old == itself => new,
+                _ => old,
+            };
+            known = Copied {
+                first: better(before.first, known.first),
+                near: better(before.near, known.near),
+            };
+        }
+        self.changed |= before != known;
         self.values[value.index()] = known;
     }
 
@@ -419,7 +445,8 @@ impl<'a> Facts<'a> {
         let values = source.values(values);
         let known = match exit {
             Exit::Yield => return self.reach_all(leaving.yielded, values),
-            Exit::Continue => return self.reach_all(leaving.continued, values),
+            // What starts the next round is asked for where it starts.
+            Exit::Continue => return,
             Exit::Break => return self.reach_all(leaving.broken, values),
             Exit::Return => (values.iter())
                 .map(|value| self.values[value.index()])
@@ -447,11 +474,11 @@ impl<'a> Facts<'a> {
             Op::Loop { initial, body } => {
                 let params = self.params(body);
                 let initial = self.source.values(initial);
-                self.reach_all(params, initial);
                 for (at, &param) in params.iter().enumerate() {
                     self.now += 1;
                     self.home(param, Some(body));
-                    let mut known = self.reaching(param);
+                    let mut known =
+                        (self.values[initial[at].index()]).meet(self.handed_round(body, param, at));
                     if known.first == Known::Varies
                         && let Some(first) = self.stepped_alike(body, initial, at)
                     {
@@ -461,7 +488,6 @@ impl<'a> Facts<'a> {
                 }
                 let within = Leaving {
                     yielded: &[],
-                    continued: params,
                     broken: results,
                 };
                 self.region(body, within, answers);
@@ -506,6 +532,20 @@ impl<'a> Facts<'a> {
             let known = self.reaching(value);
             self.settle(value, known);
         }
+    }
+
+    /// What each round of the loop of `body` hands the next as its parameter
+    /// `param`, at `at`.
+    fn handed_round(&self, body: RegionId, param: ValueId, at: usize) -> Copied {
+        let handed = |next: &Vec<ValueId>| {
+            self.values[next[at].index()].map(|known| match known {
+                // Handing a value itself changes nothing of what it is.
+                Known::Value(same) if self.holds && same == param => Known::Open,
+                known => known,
+            })
+        };
+        let rounds = self.rounds[&body].iter().map(handed);
+        rounds.fold(Copied::alike(Known::Open), Copied::meet)
     }
 
     /// The parameter of the loop of `body` before that at `at` which starts

@@ -342,6 +342,55 @@ fn reads_invariant_loop_state_from_entry() {
     assert_eq!(returned(&value, value.entry()), [105u8.into()]);
 }
 
+/// A start that is nought until the second round of a loop makes it one, and
+/// that a loop within only hands itself.
+fn started_within() -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let one = b.constant(Class::Word, 1);
+        let counted = |b: &mut Builder<'_>, count: ValueId, state: ValueId| {
+            let three = b.constant(Class::Word, 3);
+            let done = b.compare(Relation::Equal, count, three);
+            b.exit_if(done, |b| b.break_(&[state]));
+            b.binary(Binary::Add, count, one)
+        };
+        let result = b.loop_(&[zero, zero], &[Class::Word], |b, outer| {
+            let next = counted(b, outer[0], outer[1]);
+            let second = b.compare(Relation::Equal, outer[0], one);
+            let start = b.if_(
+                second,
+                &[Class::Word],
+                |b| b.yield_(&[one]),
+                |b| b.yield_(&[outer[1]]),
+            );
+            let handed_on = b.loop_(&[zero, start[0]], &[Class::Word], |b, inner| {
+                let next = counted(b, inner[0], inner[1]);
+                b.continue_(&[next, inner[1]]);
+            });
+            b.continue_(&[next, handed_on[0]]);
+        });
+        b.ret(&result);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// The start seems to be nought at first, and nought to reach the round
+/// after, before it is found to vary.
+#[test]
+fn reads_what_a_loop_hands_itself_though_its_start_varies() {
+    let source = started_within();
+    let value = read_copies(source.clone());
+    validate(&value).unwrap();
+    let mut carries = carried(&value);
+    carries.sort_unstable();
+    assert_eq!(carries, [1, 2]);
+    for p in [source, value] {
+        assert_eq!(returned(&p, p.entry()), [1u8.into()]);
+    }
+}
+
 /// A loop appending to a list until it has three words, which the last
 /// round hands on out of a branch.
 fn growing(bound: bool) -> Program {
