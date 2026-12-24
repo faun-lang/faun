@@ -158,23 +158,51 @@ fn list_shared_on_entry_to_an_appending_loop_is_copied() {
         )
         "#,
     );
-    let Exited {
-        status,
-        written: expected,
-    } = run_file(&package.entry(), &[]);
-    assert_eq!(status, 0);
-    for target in MACHINES {
-        let Ran {
-            status,
-            stdout,
-            stderr,
-        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
-        assert_eq!(
-            (status, stdout),
-            (Some(0), expected.clone()),
-            "{target}: {stderr}"
-        );
-    }
+    assert_targets_agree(&package);
+}
+
+/// Lists with room before them, each pushed onto by a loop and by a
+/// recursion that is no loop, while something else holds it: a caller, a
+/// lambda, or another list on one path only. Each must be
+/// copied, and the lists that nothing else holds stay right without a test.
+#[test]
+fn list_shared_with_a_pushing_recursion_is_copied() {
+    let package = Package::new(
+        "shared-pushed",
+        r#"
+        pushed : (U32, List(U32)) -> List(U32)
+        pushed(value, list) -> if value > 100000 then list else pushed(value * 3 + 1, [value, *list])
+
+        dealt : (Nat, List(U32), List(U32)) -> (List(U32), List(U32))
+        dealt(0, from, to) -> (to, from)
+        dealt(left, from, to) -> (
+          (from, to) = dealt(left - 1, from, to)
+          from is [first, *rest] else return ([1, *to], from)
+          dealt(left - 1, rest, [first + 1, *to])
+        )
+
+        weight : List(U32) -> U32
+        weight(list) -> list.fold(U32.wrap(list.size()), |sum, each| sum * 31 + each)
+
+        main!(host) -> (
+          args = host.args!()
+          count = args.size()
+          base = pushed(U32.wrap(count), [])
+          held = [pushed(2, base), pushed(5, base), base]
+          made = [U32.wrap(7), 11, 7].map(|value| pushed(value, base))
+          rounds = List.range(6).map(|round| (
+            fresh = pushed(U32.wrap(round), [])
+            either = if round % 2 == 0 then base else fresh
+            (one, two) = dealt(round, either, pushed(3, either))
+            weight(one) + weight(two) + weight(pushed(4, either)) + weight(base)
+          ))
+          sums = [*held.map(weight), *made.map(weight), *rounds]
+          host.println!(sums.map(|sum| sum.inspect()).join(" "))
+          host.exit!(0)
+        )
+        "#,
+    );
+    assert_targets_agree(&package);
 }
 
 const TEXTS: &str = r#"
@@ -222,6 +250,28 @@ fn buffers_grown_where_they_lie_keep_the_heap_whole() {
         written: expected,
     } = run_file(&package.entry(), &[]);
     assert_eq!((status, expected.trim()), (0, "469833"));
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(
+            (status, stdout),
+            (Some(0), expected.clone()),
+            "{target}: {stderr}"
+        );
+    }
+}
+
+/// Every target writes what the interpreter does.
+#[track_caller]
+fn assert_targets_agree(package: &Package) {
+    let Exited {
+        status,
+        written: expected,
+    } = run_file(&package.entry(), &[]);
+    assert_eq!(status, 0);
     for target in MACHINES {
         let Ran {
             status,
