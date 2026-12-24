@@ -1,0 +1,31 @@
+error: this alternative is outside the lambda's parameter
+ --> a_lambda_s_alternatives_are_grouped.fn:4:42
+  |
+4 | sizes(shapes) -> shapes.map(|Circle(n) | Square(n)| n)
+  |                                          ^^^^^^^^^ this is read as the lambda's body
+  |
+  = help: group the alternatives: `|(Circle(n) | Square(n))|`
+
+error: this alternative is outside the lambda's parameter
+ --> a_lambda_s_alternatives_are_grouped.fn:6:41
+  |
+6 | sums(tags) -> tags.fold(0, |sum, A(n) | B(n) | C(n)| sum + n)
+  |                                         ^^^^^^^^^^^ this is read as the lambda's body
+  |
+  = help: group the alternatives: `|sum, (A(n) | B(n) | C(n))|`
+
+error: this alternative is outside the lambda's parameter
+ --> a_lambda_s_alternatives_are_grouped.fn:8:40
+  |
+8 | whole(tags) -> tags.map(|all is A(n) | B(n)| (
+  |                                        ^^^^ this is read as the lambda's body
+  |
+  = help: group the alternatives: `|all is (A(n) | B(n))|`
+
+error: these operands have different types
+  --> a_lambda_s_alternatives_are_grouped.fn:14:55
+   |
+14 | circles(shapes) -> shapes.map(|Circle(n)| Circle(n) | n)
+   |                                           ---------   ^ expected `Shape`, found `Nat`
+   |                                           |
+   |                                           expected because this is `Shape`

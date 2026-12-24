@@ -18,6 +18,7 @@ use super::ast::{
 use super::discarded::{Discard, discarded};
 use super::error::{LateCheck, SyntaxError};
 use super::nearby::is_short;
+use super::ungrouped::Ungrouped;
 use faun_diagnostics::syntax::blocks;
 use faun_diagnostics::syntax::conditions::{self, Skipped, Test};
 use faun_diagnostics::syntax::definitions::{self, FileItem};
@@ -1198,9 +1199,9 @@ fn expression(
                 ),
             ))
         }
-        ExprKind::Lambda(_, body) | ExprKind::Section(body) => {
-            expression(tree, body, source, Placement::Whole)
-        }
+        ExprKind::Lambda(_, body) => expression(tree, body, source, Placement::Whole)
+            .map_err(|error| pattern_in_body(tree, expr, source).unwrap_or(error)),
+        ExprKind::Section(body) => expression(tree, body, source, Placement::Whole),
         ExprKind::Paren(inner) => expression(tree, inner, source, whole),
         ExprKind::Block(lines) => lines_expressions(tree, &tree[lines], source, whole),
         ExprKind::Binary {
@@ -1354,6 +1355,22 @@ fn ungrouped_alternative(tree: &Tree, test: ExprId, tag: ExprId, source: &str) -
         tag,
         conditions::ungrouped_alternative(test, tag.text(source)),
     )
+}
+
+/// `|A(n) | B(n, _)| n`, whose body begins with what only a pattern can be.
+fn pattern_in_body(tree: &Tree, lambda: ExprId, source: &str) -> Option<SyntaxError> {
+    let ungrouped = Ungrouped::of(tree, lambda, source)?;
+    let is_pattern = |&alternative: &ExprId| {
+        expression(tree, alternative, source, Placement::Inner)
+            .is_err_and(|error| error.late == Some(LateCheck::PatternAsValue))
+    };
+    ungrouped.alternatives.iter().any(is_pattern).then(|| {
+        SyntaxError::late(
+            LateCheck::UngroupedAlternative,
+            ungrouped.at,
+            ungrouped.message,
+        )
+    })
 }
 
 /// `Whole` also covers a branch of a line's whole value.
