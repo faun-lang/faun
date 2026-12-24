@@ -122,6 +122,48 @@ Implement `faun_machine::targets::Target`: a name, a word size, `provides`,
   routines during selection from the same instructions as everything else.
   WebAssembly and the 6502 do not use it.
 
+## Adding a function of a system library
+
+On macOS and Windows a system library, such as one for graphics or sound, is a
+dynamic library that the loader opens with the program. To call one more of its
+functions:
+
+1. **Declare the routine** in the target's `system.fn`, with
+   [a signature](#a-routines-signature) of words, bytes and handles. An object the
+   program owns is a type whose `release!` consumes it, as `Object` is on macOS.
+2. **Add a line to the table of imports,** `import.rs`: the function and the library it
+   is in. A library that is new to macOS's table also needs its path.
+3. **Build the call** beside the target's other routines, and add it to `ROUTINES`.
+   `builder.foreign` calls an import on macOS, and `call` on Windows:
+
+   ```rust ignore
+   fn invalidate(builder: &mut Builder, args: &[VReg]) -> VReg {
+       builder.foreign(Import::CfFileDescriptorInvalidate, &[args[0]], &[])
+   }
+   ```
+
+4. **Wrap it in Faun,** in a module that cannot pass it a wrong address, and export
+   that module's types from `host.fn`.
+
+An image imports only the functions its program calls, so a program that opens no
+window loads no AppKit. What to check, since nothing else does:
+
+- **The function returns soon,** and calls nothing of the program's. Where it needs a
+  callback, pass it a function of the system's own, as the close button's action adds
+  the button to an array that `events!` reads.
+- **It is called as C calls it.** macOS's calls pass eight words and eight floats at
+  most, and none to a function with variable arguments, which reads those from
+  the stack. Windows's pass any number of words and no floats.
+- **It exists on the oldest system the target supports.** The loader rejects a program
+  that imports a function it cannot find.
+- **Text ends in a zero byte** where the function reads to one.
+
+**Linux has no such table.** A program there is one static file with no C library, and
+the desktop's servers listen on sockets. A window is Wayland's protocol and sound
+is PulseAudio's, each a Faun library over a connection the host opens. Only a graphics
+driver has no protocol: it is a library that needs the C one
+([the host API](language/host.md#open-questions)).
+
 A level, such as x86-64-v3, is a target that differs only in its
 instructions. It changes speed, never results.
 
