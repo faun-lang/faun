@@ -1327,24 +1327,8 @@ impl Checker<'_> {
             } else {
                 vec![*component]
             };
-            self.work.pending_methods.push(PendingMethod {
-                site: None,
-                module: pending.module,
-                span: pending.span,
-                name: pending.name,
-                receiver: *component,
-                arguments,
-                result: return_ty,
-                reach: Reach::Called,
-                resolved: false,
-                required_by: None,
-                parent_requirement: pending.parent_requirement,
-                numeral: None,
-                origin: pending.origin,
-                block: pending.block,
-                defaulted: pending.defaulted,
-                places: None,
-            });
+            let required = required_part(pending, *component, pending.name, arguments, return_ty);
+            self.work.pending_methods.push(required);
         }
         if let Some(site) = pending.site {
             self.work.checked.methods.insert(site, pending.name);
@@ -1859,6 +1843,35 @@ fn member_kind(pending: &PendingMethod) -> MemberKind {
         Reach::Bare => MemberKind::Field,
         Reach::Type if names_member(pending) => MemberKind::Member,
         Reach::Called | Reach::Type => MemberKind::Method,
+    }
+}
+
+/// The `member` that a structural `pending` needs from a part of its
+/// receiver.
+const fn required_part(
+    pending: &PendingMethod,
+    owner: Ty,
+    member: Symbol,
+    arguments: Vec<Ty>,
+    result: Ty,
+) -> PendingMethod {
+    PendingMethod {
+        site: None,
+        module: pending.module,
+        span: pending.span,
+        name: member,
+        receiver: owner,
+        arguments,
+        result,
+        reach: Reach::Called,
+        resolved: false,
+        required_by: None,
+        parent_requirement: pending.parent_requirement,
+        numeral: None,
+        origin: pending.origin,
+        block: pending.block,
+        defaulted: pending.defaulted,
+        places: None,
     }
 }
 
