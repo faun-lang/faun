@@ -15,7 +15,7 @@ use crate::check::{self, Selected, Surveyed, Ty, View};
 use crate::context::Context;
 use crate::host::Main;
 use crate::library::LoadedWithLibrary;
-use crate::modules::LoadedModule;
+use crate::modules::{ImportSource, Interface, LoadedModule};
 use crate::packages::Packages;
 use crate::resolve::uses::{Meaning, Recorder, Unknown, Use};
 use crate::{
@@ -100,7 +100,12 @@ pub fn survey(
     let types = check::survey(&derived, &context, environment, &library.typed.data);
     let first = modules.len() - recorders.len();
     let names = (modules[first..].iter().zip(recorders))
-        .map(|(module, recorder)| (module.id, names_in(recorder, module, &context, &types)))
+        .map(|(module, recorder)| {
+            (
+                module.id,
+                names_in(recorder, module, &modules, &context, &types),
+            )
+        })
         .collect();
     Ok(Survey {
         context,
@@ -111,9 +116,16 @@ pub fn survey(
     })
 }
 
-fn names_in(recorder: Recorder, module: &LoadedModule, cx: &Context, types: &Surveyed) -> Names {
+fn names_in(
+    recorder: Recorder,
+    module: &LoadedModule,
+    modules: &[LoadedModule],
+    cx: &Context,
+    types: &Surveyed,
+) -> Names {
     let written = Written {
         module,
+        modules,
         syntax: &module.syntax,
         source: cx.source(module.id).text(),
         symbols: &cx.symbols,
@@ -172,6 +184,7 @@ fn local_types(recorder: &Recorder, types: &Surveyed) -> HashMap<Span, Ty> {
 /// A module as written, and what its names stand for outside its bodies.
 struct Written<'a> {
     module: &'a LoadedModule,
+    modules: &'a [LoadedModule],
     /// The checked standard library's modules have none of their own.
     syntax: &'a Module,
     source: &'a str,
@@ -187,56 +200,62 @@ impl Written<'_> {
     fn interface_uses(&self) -> Vec<Use> {
         let tree = &self.syntax.tree;
         let mut uses = Vec::new();
-        let mut add = |written: Name, local: Name| {
-            let meaning = self.find(local).and_then(|name| self.meaning(name));
+        let mut add = |written: Name, meaning: Option<Meaning>| {
             uses.extend(meaning.map(|meaning| Use {
                 span: written.0,
                 meaning,
             }));
         };
-        let mut imported = Vec::new();
         for item in &self.syntax.items {
             match item {
                 Item::Import(import) => {
+                    let path = &tree[import.path];
+                    let Some(source) = self.import_source(path) else {
+                        continue;
+                    };
                     if let Imported::Names(exposures) = import.imported {
+                        let public = source.interface(self.modules);
                         for exposure in &tree[exposures] {
-                            add(exposure.exported, exposure.local);
-                            add(exposure.local, exposure.local);
+                            let meaning = self.meaning(public, exposure.exported);
+                            add(exposure.exported, meaning);
+                            add(exposure.local, meaning);
                         }
                     }
-                    imported.extend(self.imported_module(&tree[import.path]));
+                    if let Some(&name) = path.last() {
+                        add(name, Some(Meaning::Module(source.module)));
+                    }
                 }
                 Item::Exports(exports) => {
                     for export in &tree[exports.exports] {
-                        add(export.name, export.name);
+                        add(export.name, self.meaning(&self.module.scope, export.name));
                     }
                 }
                 _ => {}
             }
         }
-        uses.extend(imported);
         uses
     }
 
-    fn imported_module(&self, path: &[Name]) -> Option<Use> {
+    fn import_source(&self, path: &[Name]) -> Option<&ImportSource> {
         let written: Vec<&str> = path.iter().map(|name| name.text(self.source)).collect();
         let written = written.join(".");
         let mut sources = self.module.import_sources.iter();
-        let found = sources.find(|found| found.path == written)?;
-        Some(Use {
-            span: path.last()?.0,
-            meaning: Meaning::Module(found.module),
-        })
+        sources.find(|found| found.path == written)
     }
 
-    /// What an import or an export of `name` takes. A type and a definition
-    /// can share no name, since their capitals differ.
-    fn meaning(&self, name: Symbol) -> Option<Meaning> {
-        let scope = &self.module.scope;
-        let value = scope.values.get(&name).copied().map(Meaning::Value);
+    /// What `written` takes from `names`, in an import or an export. A type
+    /// and a definition can share no name, since their capitals differ. A type
+    /// comes before its constructor of the same name.
+    fn meaning(&self, names: &Interface, written: Name) -> Option<Meaning> {
+        let name = self.find(written)?;
+        let value = names.values.get(&name).copied().map(Meaning::Value);
         value
-            .or_else(|| Some(Meaning::Type(scope.types.get(&name)?.canonical)))
-            .or_else(|| Some(Meaning::Module(*scope.modules.get(&name)?)))
+            .or_else(|| Some(Meaning::Type(names.types.get(&name)?.canonical)))
+            .or_else(|| Some(Meaning::Module(*names.modules.get(&name)?)))
+            .or_else(|| match names.constructors.get(&name)?[..] {
+                [only] => Some(Meaning::Constructor(only)),
+                _ => None,
+            })
     }
 
     fn declared(&self) -> Vec<Declared> {
@@ -368,6 +387,7 @@ impl Survey {
     pub fn declared(&self, id: ModuleId) -> Vec<Declared> {
         let written = Written {
             module: self.module(id),
+            modules: &self.modules,
             syntax: &self.syntax(id),
             source: self.source(id).text(),
             symbols: &self.context.symbols,
@@ -411,10 +431,18 @@ mod tests {
 
     impl Surveyor {
         fn of(text: &str) -> Self {
+            Self::beside(&[], text)
+        }
+
+        fn beside(others: &[(&str, &str)], text: &str) -> Self {
             let files = Scratch::new("survey");
+            for (name, text) in others {
+                files.write(name, text);
+            }
             let entry = files.write("lib.fn", text);
             let survey = survey(&entry, &crate::test_platform(), Packages::default()).unwrap();
-            let module = survey.modules().last().unwrap().id;
+            let mut modules = survey.modules().iter();
+            let module = modules.find(|module| module.path == entry).unwrap().id;
             let text = text.to_owned();
             Self {
                 survey,
@@ -485,5 +513,47 @@ bad(words) -> (
         assert_eq!(first, read);
         assert_eq!(second, last);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_constructor_can_be_imported_by_itself() {
+        let shapes = "export {Shape.*}\nShape : [Square(Nat), Round(Nat)]\n";
+        let surveyed = Surveyor::beside(
+            &[("shapes.fn", shapes)],
+            "import shapes {Shape, Square, Round: Disc}\nshape : Shape\nshape = Square(1)\nround : Shape\nround = Disc(2)\n",
+        );
+        let [imported, read] = surveyed.uses("Square")[..] else {
+            panic!("two uses: {:?}", surveyed.uses("Square"));
+        };
+        assert!(matches!(imported, Meaning::Constructor(_)));
+        assert_eq!(imported, read);
+        assert_eq!(surveyed.uses("Round"), surveyed.uses("Disc")[..1]);
+        assert_eq!(surveyed.uses("Disc").len(), 2);
+    }
+
+    #[test]
+    fn an_import_means_what_its_module_exports() {
+        let shapes = "export {Tile.*, Shape.*, Card.*}
+Tile : Nat
+Shape : [Square, Round]
+Card : [Square, Heart]
+";
+        let surveyed = Surveyor::beside(
+            &[("shapes.fn", shapes)],
+            "import shapes {Tile, Square, Heart}\nHeart : [Small, Large]\ntile : Tile\ntile = Tile(1)\n",
+        );
+        let [imported, written, made] = surveyed.uses("Tile")[..] else {
+            panic!("three uses: {:?}", surveyed.uses("Tile"));
+        };
+        assert!(matches!(imported, Meaning::Type(_)));
+        assert_eq!(imported, written);
+        assert!(matches!(made, Meaning::Constructor(_)));
+        // Two types own the word.
+        assert_eq!(surveyed.uses("Square"), []);
+        let [imported, declared] = surveyed.uses("Heart")[..] else {
+            panic!("two uses: {:?}", surveyed.uses("Heart"));
+        };
+        assert!(matches!(imported, Meaning::Constructor(_)));
+        assert!(matches!(declared, Meaning::Type(_)));
     }
 }
