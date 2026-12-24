@@ -433,7 +433,7 @@ generator_users = 0x40000C02
 lines_on_processor_clock : U16
 lines_on_processor_clock = 0x4005
 
-# What `dbg(value)` is in a build asked for with `--debug`: `value`. The
+# What `dbg(value)` is in `faun run` and `faun test`: `value`. The
 # board has nowhere to write it.
 dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
 dbg_shown(_, value, _) -> value

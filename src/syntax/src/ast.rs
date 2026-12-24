@@ -729,7 +729,7 @@ impl Tree {
     }
 
     /// Whether a line may discard this value: an effect call, with or without
-    /// `?`, or a `dbg` call, which writes its output under `--debug`.
+    /// `?`, or a `dbg` call, which may write its output.
     #[must_use]
     pub fn is_effect_call(&self, value: ExprId, source: &str) -> bool {
         let mut called = self.bare(value);

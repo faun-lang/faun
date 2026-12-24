@@ -37,7 +37,7 @@ use faun_diagnostics::commands::mistyped_file;
 use faun_driver::Ran;
 use faun_fetch::Fetcher;
 use faun_frontend::packages::Packages;
-use faun_frontend::platform::{DebugMode, Platform};
+use faun_frontend::platform::Platform;
 use faun_frontend::{Package, Reporting, Selection};
 use faun_machine::targets::{SymbolTable, Target};
 use output::print_line;
@@ -71,21 +71,18 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             source,
             output,
             symbols,
-            debug,
-        } => build(&source, target, debug, &output, symbols, reports)?,
+        } => build(&source, target, &output, symbols, reports)?,
         Command::Census(options) => census::run(&options, reports)?,
         Command::Run {
             target,
             source,
-            debug,
             args,
-        } => return run(&source, target, debug, &args, reports),
+        } => return run(&source, target, &args, reports),
         Command::Test {
             target,
             source,
             only,
-            debug,
-        } => test(&source, only.as_ref(), target, debug, reports)?,
+        } => test(&source, only.as_ref(), target, reports)?,
         Command::ListPasses => emit::list_passes()?,
         Command::Emit(command) => emit::emit(&command, reports.color)?,
         Command::Bundle {
@@ -164,13 +161,12 @@ fn check(source: &Path, target: &dyn Target, reports: Reports) -> Result<(), Dia
 fn build(
     source: &Path,
     target: &dyn Target,
-    debug: DebugMode,
     output: &Path,
     symbols: SymbolTable,
     reports: Reports,
 ) -> Result<(), Diagnostic> {
     runner::keep_sources(source, output)?;
-    let platform = faun_driver::platform(target).with_debug(debug);
+    let platform = faun_driver::platform(target);
     // The debug information a target writes with symbols says where source
     // defines each function.
     let platform = match symbols {
@@ -192,12 +188,11 @@ fn build(
 fn run(
     source: &Path,
     target: &dyn Target,
-    debug: DebugMode,
     args: &[std::ffi::OsString],
     reports: Reports,
 ) -> Result<ExitCode, Diagnostic> {
     let runner = Runner::for_target(target)?;
-    let platform = faun_driver::platform(target).with_debug(debug);
+    let platform = faun_driver::platform(target).with_debug();
     let packages = resolve_packages(source)?;
     let checked = faun_frontend::lower_to_barb_using(source, &platform, packages)?;
     let barb = report_warnings(checked, reports)?;
@@ -209,11 +204,10 @@ fn test(
     source: &Path,
     only: Option<&Selection>,
     target: &dyn Target,
-    debug: DebugMode,
     reports: Reports,
 ) -> Result<(), Diagnostic> {
     let runner = Runner::for_target(target)?;
-    let platform = faun_driver::platform(target).with_debug(debug);
+    let platform = faun_driver::platform(target).with_debug();
     let packages = resolve_packages(source)?;
     let checked = faun_frontend::lower_tests_to_barb_using(
         source,

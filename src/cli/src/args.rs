@@ -8,7 +8,6 @@ use bpaf::{
 };
 use faun_diagnostics::commands::{self, MissingArgument};
 use faun_frontend::Selection;
-use faun_frontend::platform::DebugMode;
 use faun_machine::targets::{SymbolTable, Target};
 
 use crate::diagnostics::report_diagnostic;
@@ -45,13 +44,11 @@ pub(crate) enum Command {
         source: PathBuf,
         output: PathBuf,
         symbols: SymbolTable,
-        debug: DebugMode,
     },
     Census(CensusCommand),
     Run {
         target: &'static dyn Target,
         source: PathBuf,
-        debug: DebugMode,
         /// The program's arguments, after its own name.
         args: Vec<OsString>,
     },
@@ -59,7 +56,6 @@ pub(crate) enum Command {
         target: &'static dyn Target,
         source: PathBuf,
         only: Option<Selection>,
-        debug: DebugMode,
     },
     ListPasses,
     Emit(EmitCommand),
@@ -311,11 +307,9 @@ fn build() -> impl Parser<Invocation> {
                 SymbolTable::Omitted
             }
         });
-    let debug = debug();
     with_reports(construct!(Command::Build {
         output,
         symbols,
-        debug,
         target,
         source,
     }))
@@ -326,14 +320,12 @@ fn build() -> impl Parser<Invocation> {
 
 fn run() -> impl Parser<Invocation> {
     let target = target();
-    let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
     let args = positional::<OsString>("ARGS")
         .help("The program's own arguments; write `--` before any that look like options")
         .many();
     with_reports(construct!(Command::Run {
         target,
-        debug,
         source,
         args
     }))
@@ -344,7 +336,6 @@ fn run() -> impl Parser<Invocation> {
 
 fn test() -> impl Parser<Invocation> {
     let target = target();
-    let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file whose package to test");
     let only = long("only")
         .help("Run only this module's expectations, or only the one at `MODULE:LINE`, as a failure shows it")
@@ -353,7 +344,6 @@ fn test() -> impl Parser<Invocation> {
         .optional();
     with_reports(construct!(Command::Test {
         target,
-        debug,
         only,
         source
     }))
@@ -486,13 +476,6 @@ fn fetch() -> impl Parser<Invocation> {
         .to_options()
         .descr("Download a package's URL dependencies and print the tree of packages it uses")
         .command("fetch")
-}
-
-fn debug() -> impl Parser<DebugMode> {
-    long("debug")
-        .help("Write the argument of each `dbg` to standard error")
-        .switch()
-        .map(DebugMode::from)
 }
 
 fn with_reports(command: impl Parser<Command>) -> impl Parser<Invocation> {

@@ -320,7 +320,7 @@ WindowEvent : [
 # the latest `Draw`. `NoSpace` means there is too little memory.
 PresentError = [NotReady, WrongSize, NoSpace]
 
-# What `dbg(value)` is in a build without `--debug`: `value`, which must be one
-# a build with it could write.
+# What `dbg(value)` is in a program from `faun build`: `value`, which must be
+# one that `faun run` could write.
 dbg_hidden : (Str, a) -> a where Printable(a)
 dbg_hidden(_, value) -> value

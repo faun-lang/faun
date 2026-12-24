@@ -18,7 +18,7 @@ use faun_diagnostics::effects::{self, CallbackMark, EffectUse, PureCode};
 
 /// Reject the first effect called where it may not be.
 ///
-/// The host's `dbg_shown`, what `dbg` is in a build with `--debug`, is
+/// The host's `dbg_shown`, what `dbg` is where it writes, is
 /// pure and writes, as nothing else may: see [`crate::debug`].
 pub(super) fn check(
     program: &n::Program,

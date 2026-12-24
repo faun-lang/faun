@@ -36,7 +36,7 @@ pub enum Warning {
     SelfComparison,
     /// An expectation is `True` whatever the code does.
     CertainExpectation,
-    /// A `dbg` is in a build without `--debug`.
+    /// A `dbg` is where it writes nothing.
     SilentDbg,
 }
 
@@ -124,8 +124,8 @@ impl From<Warning> for Message {
                 .help("compare it with the value it should be, or call `equals` to test that"),
             Warning::CertainExpectation => Self::new("this expectation is always true")
                 .help("remove the `True`, or the expectation"),
-            Warning::SilentDbg => Self::new("this `dbg` writes nothing without `--debug`")
-                .help("remove it, or pass `--debug`"),
+            Warning::SilentDbg => Self::new("this `dbg` writes nothing in a built program")
+                .help("remove it, or see its value with `faun run` or `faun test`"),
             Warning::UnusedBinding { name, kind } => unused_binding(&name, &kind),
         }
     }
