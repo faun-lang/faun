@@ -5,12 +5,13 @@
 //! `bk` is the byte at `k` past where `b0` is read, is the 32-bit word at
 //! `b0` on a little-endian target; two bytes are a 16-bit word, and eight
 //! a 64-bit one. Each shift and each partial join is read only by the join.
-//! The last byte is read in the region of the join. The others can be read
-//! before a branch that leads there, as a match on a list reads each element
-//! after a test of the length, and other arms can read them too. Nothing on
-//! the way from the first read to the last writes memory, so the word is read
-//! where the last byte was, and the join is that word. The shifts, and the
-//! reads that only the join had, are pruned.
+//! Any of them can be read before a branch that leads to the join, as a match
+//! on a list reads each element after a test of the length, and other arms can
+//! read them too. Nothing on the way from the first read to the last writes
+//! memory, so the word is read where the last byte was, and the join is that
+//! word. The shifts, and the reads that only the join had, are pruned. Where
+//! the last byte is read before a branch, the arms that do not join pay for
+//! the word, so there the join has to be a byte's only reader.
 //!
 //! The bytes need not be read through one address: lowering reads `k + 1`
 //! of a list through an address of its own, worked out from the list's
@@ -286,11 +287,29 @@ impl Search<'_> {
         Some((self.last(at, &bytes)?, bytes))
     }
 
-    /// The last of the reads in the region of the join at `join`, where
-    /// nothing on the way to it from any other read writes memory.
+    /// Whether some byte is read for the join alone, so that the word takes
+    /// the place of a read.
+    fn replaces_a_read(&self, bytes: &[Byte]) -> bool {
+        bytes.iter().any(|byte| {
+            let read = self.program.values(self.program.results[byte.at])[0];
+            self.uses[read.index()] == 1
+        })
+    }
+
+    /// The last of the reads, where nothing on the way to it from any other
+    /// writes memory. The join at `join` follows them all, so the regions they
+    /// are in hold one another.
     fn last(&self, join: usize, bytes: &[Byte]) -> Option<usize> {
         let nesting = self.nesting.get_or_init(|| Nesting::of(self.program));
         let mut region = nesting.regions[join];
+        if !bytes.iter().any(|byte| nesting.regions[byte.at] == region) {
+            if !self.replaces_a_read(bytes) {
+                return None;
+            }
+            while !bytes.iter().any(|byte| nesting.regions[byte.at] == region) {
+                region = nesting.regions[nesting.holders[region.index()]?];
+            }
+        }
         let reads = |region: RegionId| {
             let here = move |at: &usize| nesting.regions[*at] == region;
             bytes.iter().map(|byte| byte.at).filter(here)
@@ -457,6 +476,42 @@ mod tests {
                 b.ret(&answer);
             });
             check(&p, main, !before && !within);
+        }
+    }
+
+    #[test]
+    fn joins_bytes_read_before_a_branch_where_that_takes_a_read_away() {
+        for others_read in [false, true] {
+            let (mut p, main) = Program::new("main");
+            let data = p.global(&[1, 2, 3, 4, 5, 6, 7, 8]);
+            p.define(main, |b, _| {
+                let address = b.address_of(data);
+                let zero = b.constant(Class::Word, 0);
+                let one = b.constant(Class::Word, 1);
+                let first = b.load(Width::Byte, address, Offset::Bytes(0));
+                let second = b.load(Width::Byte, address, Offset::Bytes(1));
+                let answer = b.if_(
+                    one,
+                    &[Class::Word],
+                    |b| {
+                        // The word is read before this is written.
+                        b.store(Width::Byte, address, Offset::Bytes(0), zero);
+                        let above = b.shift(Class::Word, Direction::Up, second, 8);
+                        let word = b.binary(Binary::Or, first, above);
+                        b.yield_(&[word]);
+                    },
+                    |b| {
+                        let other = if others_read {
+                            b.binary(Binary::Add, first, second)
+                        } else {
+                            zero
+                        };
+                        b.yield_(&[other]);
+                    },
+                );
+                b.ret(&answer);
+            });
+            check(&p, main, !others_read);
         }
     }
 
