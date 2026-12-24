@@ -40,6 +40,19 @@ Str, *}` is any record with a `name`, and the failures of two `?`s join into
 one row. `*` is the part only the caller knows, so it may be written only
 where a value comes in from the caller, never in a result.
 
+**A value returned may have fewer tags than the signature's result.** Each
+value a signed definition returns is checked against the signature on its
+own: a clause's, a guard's, a `return`'s, a `?`'s error, and each branch of
+an `if` and arm of an `is` that is the result.
+
+```ruby
+or_empty : (Result(Nat, [Missing]), Bool) -> Result(Nat, [Missing, Empty])
+or_empty(found, any) -> if any then found else Error(Empty)
+```
+
+A name has one row, so the branches of `r = if …` must agree. An unsigned
+definition's must too.
+
 ## `[]` never returns
 
 `[]`, the row with no tags, has no values. It is the result of `exit!`. Where
@@ -62,7 +75,7 @@ paths join, a path of type `[]` takes the type of the others, so `if ok then
   and one `add` for each type, so no instances can conflict. Bounds can be
   inferred. The cost is that a bound states a shape and no law.
 - **Why no subtyping?** Inferred types stop being readable. Rows cover most
-  uses. The cost is no implicit widening of a declared type.
+  uses. The cost is that only a returned value's row widens.
 - **Why no higher-kinded or higher-rank types?** Inference stops being
   decidable, and here they would share only a name. The cost is that
   `traverse` is written once for each container.

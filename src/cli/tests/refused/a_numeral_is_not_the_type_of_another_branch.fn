@@ -1,2 +1,4 @@
-f : Nat -> Str
-f(n) -> if n == 0 then "zero" else 1
+f(n) -> (
+  text = if n == 0 then "zero" else 1
+  text.size()
+)

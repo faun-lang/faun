@@ -44,6 +44,45 @@ const RUNNING: &[Program] = &[
         expected: 2,
     },
     Program {
+        name: "a branch and an arm that give a result have fewer tags than its signature",
+        source: "load : Nat -> Result(Nat, [Missing])
+         load(n) -> if n == 0 then Error(Missing) else Ok(n)
+
+         branch : (Result(Nat, [Missing]), Nat) -> Result(Nat, [Missing, Low])
+         branch(loaded, n) -> if n < 2 then Error(Low) else loaded
+
+         arm : (Result(Nat, [Missing]), Nat) -> Result(Nat, [Missing, Low, High])
+         arm(loaded, n) -> n is (
+           0 then loaded
+           1 then Error(Low)
+           _ then (
+             more = n + 1
+             if more > 5 then Error(High) if more > 3 then branch(loaded, n) else loaded
+           )
+         )
+
+         early : (Result(Nat, [Missing]), Nat) -> Result(Nat, [Missing, Low])
+         early(loaded, n) -> (
+           if n > 2 return (if n > 4 then loaded else Error(Low))
+           loaded
+         )
+
+         code : Result(Nat, [Missing, Low, High]) -> Nat
+         code(Ok(n)) -> n
+         code(Error(Missing)) -> 10
+         code(Error(Low)) -> 20
+         code(Error(High)) -> 40
+
+         main!(host) -> (
+           args = host.args!().size()
+           ok = load(args)
+           no = load(args - 1)
+           arms = code(arm(no, 0)) + code(arm(ok, 1)) + code(arm(ok, 2)) + code(arm(no, 3)) + code(arm(ok, 9))
+           host.exit!(U8.wrap(arms + code(branch(ok, 5)) + code(early(no, 3)) + code(early(no, 9)) + code(early(ok, 1))))
+         )",
+        expected: 113,
+    },
+    Program {
         name: "an unsigned match with a catch-all takes tags it does not name",
         source: "f(A) -> 1
          f(B(n)) -> n

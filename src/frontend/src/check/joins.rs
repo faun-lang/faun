@@ -163,6 +163,12 @@ impl Checker<'_> {
         matches!(self.work.joins[join].kind, JoinKind::Expect)
     }
 
+    /// Whether the join is what a signature says its definition gives.
+    pub(super) fn has_written_result(&self, join: usize) -> bool {
+        let kind = self.work.joins[join].kind;
+        matches!(kind, JoinKind::Value(_) | JoinKind::Returns(Some(_)))
+    }
+
     pub(super) fn join_type(&self, join: usize) -> Ty {
         self.work.joins[join].result_ty
     }

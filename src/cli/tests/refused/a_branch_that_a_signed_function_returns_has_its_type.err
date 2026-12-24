@@ -1,0 +1,20 @@
+error: `label` returns the wrong type
+ --> a_branch_that_a_signed_function_returns_has_its_type.fn:2:40
+  |
+1 | label : Nat -> Str
+  |                --- expected because of this return type
+2 | label(n) -> if n == 0 then "none" else n
+  |                                        ^ expected `Str`, found `Nat`
+  |
+  = help: splice the value into a string: `"${n}"`
+
+error: `name` returns the wrong type
+ --> a_branch_that_a_signed_function_returns_has_its_type.fn:8:37
+  |
+4 | name : Nat -> Str
+  |               --- expected because of this return type
+...
+8 |   _ then (if n > 9 then "many" else n)
+  |                                     ^ expected `Str`, found `Nat`
+  |
+  = help: splice the value into a string: `"${n}"`
