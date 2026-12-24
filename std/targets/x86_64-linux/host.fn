@@ -15,12 +15,14 @@ import directories {Directories.*, Directory}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
 import environment {Environment, read_environment!}
+import programs {Programs.*, Command, command, shell, Streams, Status, StartError, Process, WatchedProcess, RunLimits, Finished, RunError}
+import pipes {InputPipe, OutputPipe, WatchedInputPipe, WatchedOutputPipe, PipeWriteError}
 import clocks {WallClock.*, MonotonicClock.*}
 import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, StopRequests.*, WatchedStopRequests}
 import display {Display, DisplaySocket, SharedMemory, DisplayError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Environment, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, DisplaySocket, SharedMemory, DisplayError, WindowEvent.*, PresentError}
+export {Host.*, Environment, Programs, Command, command, shell, Streams, Status, StartError, Process, WatchedProcess, RunLimits, Finished, RunError, InputPipe, OutputPipe, WatchedInputPipe, WatchedOutputPipe, PipeWriteError, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, DisplaySocket, SharedMemory, DisplayError, WindowEvent.*, PresentError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -39,6 +41,7 @@ start!(main!) -> main!(Host({
   monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
   display: Display,
+  programs: Programs,
 }))
 
 # The capabilities this target passes to `main!`.
@@ -68,6 +71,8 @@ Host : {
   wall_clock: WallClock,
   # The compositor's display, to show windows on.
   display: Display,
+  # The capability to start other programs, which can do anything.
+  programs: Programs,
 }.(
   # Exits the program with the given status. Zero indicates success.
   exit! : (Host, U8) => []

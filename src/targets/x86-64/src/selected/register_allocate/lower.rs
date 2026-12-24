@@ -6,6 +6,7 @@
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::Options;
 use crate::emitter::{Emitter, Known, Runs, materialize};
+use crate::linux::child;
 use crate::machine::{
     Address, Against, Allocated, Alu, Condition, FrameSlot, IndexedAddress, Label, MemoryWidth,
     Packed, Reg, RegisterWidth, ScanDirection, ShiftDirection, Words,
@@ -1180,6 +1181,11 @@ impl<'a> Lowering<'a> {
                 for clobbered in [Reg::Rax, Reg::Rcx, Reg::R11] {
                     self.out.forget(clobbered);
                 }
+            }
+            Raw::Child => {
+                self.out.materialize(Reg::Rax, child::SYS_CLONE);
+                self.out.asm.syscall();
+                child::make_child_calls(&mut self.out);
             }
             Raw::Import { slot } => self.emit_import(slot, operands)?,
             Raw::Call => self.emit_c_call(),

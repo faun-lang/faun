@@ -8,6 +8,9 @@ use super::system::{SYS_EXIT, SYS_WRITE, SignalStack};
 
 const SYS_RT_SIGACTION: u64 = 13;
 const SIGPIPE: u64 = 13;
+const SIGCHLD: u64 = 17;
+const SIG_DFL: i8 = 0;
+const SIG_IGN: i8 = 1;
 const SIGSET_BYTES: u64 = 8;
 const SYS_SIGALTSTACK: u64 = 131;
 const SIGSEGV: u64 = 11;
@@ -32,19 +35,30 @@ const STDERR: u64 = 2;
 ///
 /// A child inherits this, so its parent must restore the default in it.
 pub(crate) fn ignore_broken_pipes(out: &mut Emitter) {
+    set_signal(out, SIGPIPE, SIG_IGN);
+}
+
+fn set_signal(out: &mut Emitter, signal: u64, action: i8) {
     // Zero also says no old action is to be written.
     out.materialize(Reg::Rdx, 0);
     for _ in 0..3 {
         out.asm.push_reg(Reg::Rdx);
     }
-    out.asm.push_imm8(1);
+    out.asm.push_imm8(action);
     out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-    out.materialize(Reg::Rdi, SIGPIPE);
+    out.materialize(Reg::Rdi, signal);
     out.materialize(Reg::R10, SIGSET_BYTES);
     out.materialize(Reg::Rax, SYS_RT_SIGACTION);
     out.asm.syscall();
     // The words stay on the stack, and it stays aligned.
     out.forget_all();
+}
+
+/// How a program this one starts ended is kept until it is asked for only
+/// where `SIGCHLD` is not ignored, as it is where whoever ran this program
+/// ignored it.
+pub(crate) fn keep_ended_programs(out: &mut Emitter) {
+    set_signal(out, SIGCHLD, SIG_DFL);
 }
 
 /// This reports a stack overflow rather than end with a bare `SIGSEGV`.

@@ -8,7 +8,7 @@ import system {open!}
 import streams {room, without_writing, read_count}
 import calls {Handle, longest_read, outcome, opened, read_error, write_error, path, Access.*, flags, rights, is_passing, open_error, close_error}
 
-export {Files.*, InputFile, OutputFile, EditFile}
+export {Files.*, InputFile.*, OutputFile.*, EditFile}
 
 # The capability to open files under the working directory.
 #

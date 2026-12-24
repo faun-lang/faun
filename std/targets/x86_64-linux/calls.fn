@@ -2,9 +2,9 @@
 # everything here is Faun.
 
 import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, sockaddr, address_at}
-import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!}
+import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!, open_pipe!}
 
-export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error, open_ends!, above_streams!}
 
 input : Stream
 input = Stream(0)
@@ -323,3 +323,36 @@ WatchedStopRequests : [WatchedStopRequests(Handle)].(
 # `SIGINT` and `SIGTERM`, as Linux's signal set holds them: bits 1 and 14.
 stop_signals : List(U8)
 stop_signals = [2, 64, 0, 0, 0, 0, 0, 0]
+
+# A new pipe's end to read and its end to write, each closed in any program this
+# one starts, and neither numbered as a standard stream, for `start_program!`.
+open_ends! : {} => Result((Handle, Handle), Nat)
+open_ends!(_) -> (
+  (ends, answer) = open_pipe!(524288, 8)
+  _ = outcome(answer)?
+  reader = above_streams!(Handle(U32.wrap(word_at(ends, 0))))
+  writer = above_streams!(Handle(U32.wrap(word_at(ends, 4))))
+  both!(reader, writer)
+)
+
+both! : (Result(Handle, Nat), Result(Handle, Nat)) => Result((Handle, Handle), Nat)
+both!(Ok(first), Ok(second)) -> Ok((first, second))
+both!(Error(code), Error(_)) -> Error(code)
+both!(Ok(only), Error(code)) -> (
+  only.close!()
+  Error(code)
+)
+both!(Error(code), Ok(only)) -> (
+  only.close!()
+  Error(code)
+)
+
+# The same open thing numbered above the standard streams. The system gives the
+# number of one that this program was started without to what is opened next.
+above_streams! : Handle => Result(Handle, Nat)
+above_streams!(handle) if number(handle) > 2 then Ok(handle)
+above_streams!(handle) -> (
+  above = opened(control!(handle, 1030, 3))
+  handle.close!()
+  above
+)

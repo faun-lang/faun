@@ -32,6 +32,7 @@ And in every contract:
 | clocks, entropy, the environment    | yes   | yes   | yes     | yes  |       |
 | TCP, UDP, the watcher, stopping     | yes   | yes   |         |      |       |
 | directories                         | yes   |       |         |      |       |
+| other programs, pipes               | yes   |       |         |      |       |
 | windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
 
 The NES has a picture and a controller, and the board has pins and a timer.
@@ -86,6 +87,27 @@ The NES has a picture and a controller, and the board has pins and a timer.
   a record that contains it is an error.
 - Names are looked up as text, and values are bytes, since a path on Linux need not
   be UTF-8. On Windows, names that differ only in case are the same.
+
+**Other programs**
+
+- `Programs` grants more than every other capability together: what it starts may
+  open any file and connect anywhere. Pass it to nothing that needs less.
+- A command says everything a program is started with: its name, a list of arguments,
+  its environment and its directory. Each stream is `Null`, `Inherited`, a file or a
+  pipe. No other descriptor is open in it, no signal is blocked and `SIGPIPE` ends it,
+  as programs expect.
+- Arguments are never one string to split, so nothing needs quotes. `shell` runs a
+  script, and passes what varies as `"$1"`.
+- `run!` feeds and collects all three streams at once, as reading two pipes in turn
+  deadlocks. It finishes when the program ends, even if something that program left
+  running still holds its output open.
+- `start!` returns a `Process`, a resource. `close!` kills it and waits for it, so none
+  is left as a zombie, and forgetting it is an error.
+- Passing a file or an end of a pipe to `start!` consumes it. So a program cannot keep
+  its own copy of the end that writes, and then wait for ever for the end of input.
+- A `Process` has a descriptor, so a watcher reports its end as it does a socket.
+- How a program ended is `Exited(U8)` or `Killed(Nat)`, since on Linux a signal is not
+  an exit status. A target without signals has another type.
 
 **Sockets**
 
@@ -162,9 +184,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
   every target with files. No working directory, absolute paths, `mmap` or locks.
 - **Networking:** resolving names is a capability of its own. TLS and HTTP are
   libraries.
-- **Processes:** a complete description and no `fork`. Nothing is inherited
-  unless it says so. One call runs a child and collects its output, since
-  reading two pipes in turn deadlocks.
+- **Other programs** on macOS and Windows, with a type of their own for how one
+  ended on Windows.
 - **Audio:** the program pushes frames when the poller asks. A render
   callback would need Faun to run on a real-time thread.
 - **Graphics:** more layers that a target may offer separately: a GPU
@@ -173,7 +194,7 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 
-The order: files, then resolving names, then processes, and then what needs C
+The order: files, then resolving names, then other programs, and then what needs C
 symbols.
 
 ## Open questions
