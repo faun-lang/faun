@@ -70,6 +70,7 @@ fn repository_has_no_warnings() {
     let mut programs = Vec::new();
     for directory in [
         "examples",
+        "src/frontend/tests",
         "src/machine/tests",
         "src/cli/tests/probes",
         "src/cli/tests/workloads",
