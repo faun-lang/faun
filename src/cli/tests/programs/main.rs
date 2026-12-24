@@ -2,6 +2,7 @@
 mod support;
 
 mod chess;
+mod cores;
 mod crc;
 mod deflate;
 mod desktop;

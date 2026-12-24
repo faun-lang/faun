@@ -3,12 +3,12 @@
 //! A program that uses only what several hosts share builds for each of
 //! them, so each shared method needs one type everywhere. Each file under
 //! `host-surface/` writes out a tier with every method's type: the streams
-//! every host has, what a host with an operating system adds, sockets, and
-//! workers.
-//! Each target in a tier checks its file and each target outside it rejects
-//! it, so a method that drifts on one host, or a host that gains or loses a
-//! tier, fails here rather than in a program that ran elsewhere. What only
-//! one host has, such as its own plumbing, is not checked here.
+//! every host has, what a host with an operating system adds, sockets,
+//! workers and cores. Each target in a tier checks its file and each target
+//! outside it rejects it, so a method that drifts on one host, or a host that
+//! gains or loses a tier, fails here rather than in a program that ran
+//! elsewhere. What only one host has, such as its own plumbing, is not checked
+//! here.
 
 use crate::support;
 use crate::support::{Ran, faun};
@@ -30,7 +30,7 @@ fn targets() -> Vec<String> {
     targets
 }
 
-const TIERS: [(&str, &[&str]); 4] = [
+const TIERS: [(&str, &[&str]); 5] = [
     (
         "streams",
         &[
@@ -52,6 +52,7 @@ const TIERS: [(&str, &[&str]); 4] = [
     ),
     ("network", &["x86_64-linux", "aarch64-macos"]),
     ("workers", &["x86_64-linux"]),
+    ("cores", &["x86_64-linux"]),
 ];
 
 #[test]
