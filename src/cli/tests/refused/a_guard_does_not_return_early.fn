@@ -1,0 +1,8 @@
+f : Nat -> Nat
+f(n) if (
+  if n > 3 return 4
+  n == 2
+) then 1
+f(_) -> 0
+
+main!(host) -> host.exit!(0)

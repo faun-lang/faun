@@ -101,7 +101,10 @@ expect half("x") == Error(Malformed)
   a line, `checked(order)?` continues where that is `{}`.
 
 They return from the clause or the lambda, not from the block. A `return`
-cannot hide inside an expression.
+cannot hide inside an expression: a block, a branch or an arm may have one
+where its value is a body's, a line's or a binding's, and not where it is an
+operand, an argument, an element, a condition or a guard. `1 + ( … )` always
+adds.
 
 ## Binding again
 

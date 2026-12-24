@@ -1075,12 +1075,17 @@ fn clause_expressions(tree: &Tree, clause: &Clause, source: &str) -> Result<(), 
 
 fn body_expressions(tree: &Tree, body: ExprId, source: &str) -> Result<(), SyntaxError> {
     match tree[body].kind {
-        ExprKind::Block(lines) => lines_expressions(tree, &tree[lines], source),
+        ExprKind::Block(lines) => lines_expressions(tree, &tree[lines], source, Placement::Whole),
         _ => expression(tree, body, source, Placement::Whole),
     }
 }
 
-fn lines_expressions(tree: &Tree, lines: &[Statement], source: &str) -> Result<(), SyntaxError> {
+fn lines_expressions(
+    tree: &Tree,
+    lines: &[Statement],
+    source: &str,
+    block: Placement,
+) -> Result<(), SyntaxError> {
     let BlockLines {
         before: bound,
         result,
@@ -1105,13 +1110,18 @@ fn lines_expressions(tree: &Tree, lines: &[Statement], source: &str) -> Result<(
         else {
             unreachable!("the selected statement must return early")
         };
+        if block == Placement::Inner {
+            return Err(SyntaxError::late(
+                LateCheck::ReturnInsideExpression,
+                tree[early_return].span,
+                conditions::line_returns_inside_expression(),
+            ));
+        }
         expression(tree, condition, source, Placement::Inner)?;
         return_expressions(tree, early_return, source)?;
-        return lines_expressions(tree, &lines[first_return + 1..], source);
+        return lines_expressions(tree, &lines[first_return + 1..], source, block);
     }
-    result.map_or(Ok(()), |result| {
-        expression(tree, result, source, Placement::Whole)
-    })
+    result.map_or(Ok(()), |result| expression(tree, result, source, block))
 }
 
 #[expect(
@@ -1177,7 +1187,7 @@ fn expression(
             expression(tree, body, source, Placement::Whole)
         }
         ExprKind::Paren(inner) => expression(tree, inner, source, whole),
-        ExprKind::Block(lines) => lines_expressions(tree, &tree[lines], source),
+        ExprKind::Block(lines) => lines_expressions(tree, &tree[lines], source, whole),
         ExprKind::Binary {
             op: operator @ (BinaryOp::And | BinaryOp::Or),
             left,
@@ -1392,7 +1402,25 @@ fn guard_expression(
     if let Some(step) = step_within(tree, guard, source) {
         return Err(step.skipped(place, source));
     }
+    if let Some(span) = return_within(tree, guard) {
+        return Err(SyntaxError::late(
+            LateCheck::ReturnInsideExpression,
+            span,
+            conditions::guard_returns(),
+        ));
+    }
     expression(tree, guard, source, Placement::Inner)
+}
+
+/// The first `return` that leaves `expr` itself, not a lambda in it.
+fn return_within(tree: &Tree, expr: ExprId) -> Option<Span> {
+    match tree[expr].kind {
+        ExprKind::Return(_) => return Some(tree[expr].span),
+        ExprKind::Lambda(..) | ExprKind::Section(_) => return None,
+        _ => {}
+    }
+    tree.try_for_each_child(expr, |inner| return_within(tree, inner).map_or(Ok(()), Err))
+        .err()
 }
 
 /// A step is a `?` or an effect's call, which a reader counts on running

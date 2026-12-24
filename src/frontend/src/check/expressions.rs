@@ -2,17 +2,16 @@ use super::cause::entry;
 use super::render::differ;
 use super::{
     Cause, Checker, ClauseJoin, Coverage, CoverageRow, ExpressionSite, FieldUse, FunctionInputs,
-    JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
-    PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate, Reach, Scheme, Sign,
-    Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
-    collect_pattern_locals, h, names_a_function, show, unary_member,
+    JoinConstraint, JoinKind, LEAVING_GUARD, MethodCall, MethodName, Mismatch, ModuleId,
+    ModuleSite, Notation, PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate,
+    Reach, Scheme, Sign, Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View,
+    binary_member, blessed, collect_pattern_locals, h, names_a_function, show, unary_member,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::diagnostic::defect;
 use faun_diagnostics::operators::Prefix;
 use faun_diagnostics::records::{self, WrapperCopy};
-use faun_diagnostics::returns;
 use faun_diagnostics::types::{Alike, Expectation};
 
 struct Update<'e> {
@@ -594,8 +593,10 @@ impl Checker<'_> {
             // expression type is free because execution never continues there.
             h::ExprKind::Return(value) => {
                 let Some(Some(join)) = self.work.return_joins.last().copied() else {
-                    self.expr(module, value, locals)?;
-                    return Err(returns::guard_returns().at(module, expression.span));
+                    return Err(defect(LEAVING_GUARD).at(ModuleSite {
+                        module,
+                        span: expression.span,
+                    }));
                 };
                 let marks = self.marks();
                 self.result(module, value, locals, ClauseJoin { join, marks })?;

@@ -192,6 +192,18 @@ pub fn arm_returns_inside_expression() -> Message {
         .help("bind the result of the `is` on its own line, and use its name here")
 }
 
+/// A `return` line in a block that is a part of an expression.
+#[must_use]
+pub fn line_returns_inside_expression() -> Message {
+    Message::new("this line cannot return early from inside an expression")
+        .help("bind the block's value on its own line, and use its name here")
+}
+
+#[must_use]
+pub fn guard_returns() -> Message {
+    Message::new("this guard cannot return early").help("return in the block after its `then`")
+}
+
 /// `a is P is Q`.
 #[must_use]
 pub fn test_of_test() -> Message {

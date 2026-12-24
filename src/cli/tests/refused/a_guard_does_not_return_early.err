@@ -1,0 +1,7 @@
+error: this guard cannot return early
+ --> a_guard_does_not_return_early.fn:3:12
+  |
+3 |   if n > 3 return 4
+  |            ^^^^^^^^
+  |
+  = help: return in the block after its `then`
