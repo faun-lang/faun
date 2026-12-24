@@ -343,3 +343,47 @@ fn files_are_renamed_and_removed() {
     let expected = cases.map(|(_, _, expected)| expected);
     assert_eq!(said, expected);
 }
+
+/// The flag that has the system refuse it is newer than any other call a
+/// program makes, and an older system ignores it.
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn links_never_leave_the_directory() {
+    let package = Package::new("macos-links", FILES);
+    std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
+    let link = package.entry().with_file_name("above");
+    std::os::unix::fs::symlink("..", link).unwrap();
+    let steps = [
+        ("overwrite", "above/out"),
+        ("remove", "above/out"),
+        ("rename", "above/out"),
+    ];
+    for said in act(&package, &steps) {
+        let refused = ["Denied", "Escapes", "Error(Denied)", "Error(Escapes)"];
+        assert!(refused.contains(&said.as_str()), "{said}");
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn environment_is_what_was_passed() {
+    let program = repository("src/cli/tests/processes/environment.fn");
+    let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["run", "--target", TARGET])
+        .arg(program)
+        .envs([("A", "one"), ("EMPTY", ""), ("TWICE", "1")])
+        .output()
+        .unwrap();
+    let written = String::from_utf8(ran.stdout).unwrap();
+    let (_, values) = written.split_once(' ').unwrap();
+    assert_eq!(
+        values,
+        "[Ok([111, 110, 101]), Ok([]), Error(Missing), Error(Missing), Ok([49])]\n"
+    );
+}

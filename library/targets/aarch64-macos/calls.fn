@@ -61,9 +61,9 @@ longest_append : Nat
 longest_append = 2147479552
 
 # A name as the system reads it, ended by a zero byte, so none may be in it.
-# Before macOS 15.4 the system ignores `O_RESOLVE_BENEATH`, and macOS 15 gives
-# a name reaching above the error of a file it may not read, so such a name is
-# rejected here. A link that leads outside is still followed before 15.4.
+# `O_RESOLVE_BENEATH` has the system refuse a name that leaves, but until version
+# 26 with the error of a file it may not read. So a name whose parts alone leave
+# is found here, to be `Escapes` on every version.
 path : Str -> Result(List(U8), [Escapes, Malformed])
 path(name)
   if name.to_utf8().contains(0) then Error(Malformed)
