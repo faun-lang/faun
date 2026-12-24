@@ -209,3 +209,95 @@ fn a_call_given_what_its_caller_was_reuses_the_block() {
     assert!(takes_a_block(&emitted, "move"));
     assert_eq!(emitted.function("move").count(Pattern::Frame(80, 8)), 0);
 }
+
+/// The same recursion failing where a larger disk would go on a smaller
+/// one: the second call takes nothing where the first left it.
+const CHECKED: &str = r#"
+Piles = {from: List(U64), to: List(U64), via: List(U64), moves: U64}
+
+put : (List(U64), U64) -> Result(List(U64), [LargerOnSmaller])
+put(pile, disk) -> (
+  if pile is [top, *_] & disk > top return Error(LargerOnSmaller)
+  Ok([disk, *pile])
+)
+
+move : (Nat, Piles) -> Result(Piles, [LargerOnSmaller])
+move(0, piles) -> Ok(piles)
+move(disks, {from, to, via, moves}) -> (
+  {from: bare, to: stacked, via: open, moves: so_far} = move(disks - 1, {from, to: via, via: to, moves})?
+  bare is [disk, *below] else return Ok({from: bare, to: open, via: stacked, moves: so_far})
+  {from: emptied, to: done, via: rest, moves: total} = move(disks - 1, {from: stacked, to: put(open, disk)?, via: below, moves: so_far + 1})?
+  Ok({from: rest, to: done, via: emptied, moves: total})
+)
+
+main!(host) -> (
+  disks = host.args!().size() + 4
+  start = {from: List.range(disks).map(U64.wrap), to: [], via: [], moves: 0}
+  move(disks, start) is (
+    Ok({from, to, via, moves}) then host.println!("${from.size()} ${to} ${via.size()} ${moves}")
+    Error(LargerOnSmaller) then host.println!("larger")
+  )
+  move(disks, {to: [1], *start}) is (
+    Ok({moves, *}) then host.println!("${moves}")
+    Error(LargerOnSmaller) then host.println!("larger")
+  )
+  host.exit!(0)
+)
+"#;
+
+/// Each call takes lists of its own, and what the function was given is
+/// often answered after it.
+const KEPT: &str = r#"
+Piles = {from: List(U64), to: List(U64), via: List(U64), moves: U64}
+
+nested : (Nat, Piles) -> Piles
+nested(0, piles) -> piles
+nested(left, {from, to, via, moves}) -> (
+  inner = nested(left - 1, {from: [moves], to: [moves, 5], via: [6, moves, 7], moves: moves + 1})
+  if inner.moves % 2 == 0 return {moves: moves + inner.moves, *inner}
+  {from, to, via, moves: moves + inner.moves}
+)
+
+main!(host) -> (
+  size = host.args!().size()
+  {from, to, via, moves} = nested(size + 4, {from: [1], to: [2, 3], via: [], moves: U64.wrap(size)})
+  host.println!("${from} ${to} ${via} ${moves}")
+  host.exit!(0)
+)
+"#;
+
+/// Once a function reads nothing more of what it was given, its calls take
+/// that block whatever lies in it, and until then one of its own.
+#[test]
+fn a_call_reuses_a_block_nothing_is_read_from() {
+    for (source, name, bytes, blocks) in [(CHECKED, "move", 80, 0), (KEPT, "nested", 64, 1)] {
+        let emitted = Emitted::of_target(Stage::Target, "x86_64-linux", source);
+        assert!(takes_a_block(&emitted, name));
+        assert_eq!(
+            emitted.function(name).count(Pattern::Frame(bytes, 8)),
+            blocks
+        );
+    }
+}
+
+#[test]
+fn reused_blocks_print_alike_on_every_target() {
+    for (source, expected) in [
+        (CHECKED, "0 [0, 1, 2, 3, 4, 5] 0 63\nlarger"),
+        (KEPT, "[1] [2, 3] [] 35"),
+    ] {
+        let package = Package::new("reused", source);
+        for target in MACHINES {
+            let Ran {
+                status,
+                stdout,
+                stderr,
+            } = faun(&["run", "--target", target], &package.entry(), &["a"], b"");
+            assert_eq!(
+                (status, stdout.trim()),
+                (Some(0), expected),
+                "{target}: {stderr}"
+            );
+        }
+    }
+}
