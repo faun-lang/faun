@@ -1,0 +1,7 @@
+error: `.0` does not read a member of a tuple
+ --> a_section_reads_no_tuple_position.fn:4:21
+  |
+4 | expect [(1, 2)].map(.0) == [1]
+  |                     ^^
+  |
+  = help: name the member in a lambda: `|(first, _)| first`

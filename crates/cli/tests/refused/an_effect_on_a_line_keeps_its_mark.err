@@ -1,7 +1,0 @@
-error: this expression's result is discarded
- --> an_effect_on_a_line_keeps_its_mark.fn:2:3
-  |
-2 |   host.println("hi")
-  |   ^^^^^^^^^^^^^^^^^^ unused
-  |
-  = help: call an effect with its `!`: `host.println!(…)`

@@ -1,0 +1,9 @@
+error: `Nat` has no method `neg`
+ --> a_negated_function_call_is_not_told_to_regroup.fn:5:13
+  |
+5 | below(n) -> -count(n)
+  |             ^^^^^^^^^
+  |
+  = note: this operator calls `neg`
+  = note: `Int` has a method `neg`
+  = help: convert the number to an `Int`: `Int.of_nat(count(n))`

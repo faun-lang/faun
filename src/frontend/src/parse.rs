@@ -1,0 +1,121 @@
+use std::fmt;
+
+use super::ast::{DiscardedValue, Module, Span};
+use super::diagnostic::{Diagnostic, Message};
+use super::source::{Source, SourceId};
+
+/// A lexical or grammatical error at a source position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseError {
+    pub offset: usize,
+    /// Where what it is about ends, which is `offset` where it is about a
+    /// place rather than a stretch of text.
+    pub end: usize,
+    pub line: usize,
+    pub column: usize,
+    pub message: Message,
+    /// The errors after this one in the same source, for a parse that went
+    /// on past it: each line that could not be read is one.
+    pub also: Vec<Self>,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.line, self.column, self.message.text)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// Parse a standalone Faun module.
+///
+/// The parser retains byte spans into `source`; it does not allocate strings
+/// for names. Parsing performs no name resolution, typing, or lowering.
+///
+/// # Errors
+///
+/// Report syntax errors with one-based lines and columns, collecting those
+/// found by grammar recovery. Reject invalid literals.
+pub fn parse(source: &str) -> Result<Module, ParseError> {
+    parse_in(source, SourceId::DETACHED)
+}
+
+/// Parse source already owned by a source collection.
+///
+/// The returned module records `source_id`; all spans inside it are byte ranges
+/// into `source`.
+///
+/// # Errors
+///
+/// Report syntax errors as [`parse`] does.
+///
+/// # Panics
+///
+/// Panics only on a target whose address space cannot represent a `u32` byte
+/// offset; such a target cannot hold a maximum-size accepted source.
+pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError> {
+    let (module, discarded) =
+        faun_syntax::parse_to_resolve(source).map_err(|errors| parse_errors(source, errors))?;
+    let discarded = discarded.into_iter().map(|error| {
+        let error = error.into_inner();
+        DiscardedValue {
+            span: error.span,
+            message: error.message,
+        }
+    });
+    Ok(Module {
+        source: source_id,
+        items: module.items,
+        tree: module.tree,
+        discarded: discarded.collect(),
+    })
+}
+
+/// Parses a file, giving what is wrong with it as the compiler reports it.
+///
+/// # Errors
+///
+/// Reports syntax errors as [`parse`] does.
+pub fn parse_module(file: &Source) -> Result<Module, Diagnostic> {
+    parse_in(file.text(), file.id()).map_err(|error| error.into_diagnostic(file))
+}
+
+fn parse_errors(source: &str, errors: Vec<faun_syntax::SyntaxError>) -> ParseError {
+    let mut errors = errors.into_iter().map(|error| parse_error(source, error));
+    let mut first = errors
+        .next()
+        .expect("a failed parse reports at least one error");
+    first.also = errors.collect();
+    first
+}
+
+fn parse_error(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
+    let error = error.into_inner();
+    let offset = usize::try_from(error.span.start).expect("u32 fits usize");
+    let end = usize::try_from(error.span.end).expect("u32 fits usize");
+    let before = &source[..offset.min(source.len())];
+    let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+    let column = before[line_start..].chars().count() + 1;
+    ParseError {
+        offset,
+        end,
+        line,
+        column,
+        message: error.message,
+        also: Vec::new(),
+    }
+}
+
+impl ParseError {
+    pub(crate) fn into_diagnostic(self, file: &Source) -> Diagnostic {
+        let span = Span::new(self.offset, self.end);
+        let mut diagnostic = self.message.at_source(file, span);
+        diagnostic.also = self
+            .also
+            .into_iter()
+            .map(|error| error.into_diagnostic(file))
+            .collect();
+        diagnostic
+    }
+}

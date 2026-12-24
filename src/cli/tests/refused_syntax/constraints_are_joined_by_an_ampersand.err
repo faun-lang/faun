@@ -1,0 +1,7 @@
+error: this bound needs `&` before it
+ --> constraints_are_joined_by_an_ampersand.fn:3:3
+  |
+3 |   a.add : (a, a) -> a
+  |   ^^^^^
+  |
+  = help: write `&` at the end of the line above

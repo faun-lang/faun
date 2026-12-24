@@ -1,0 +1,8 @@
+error: the compiler cannot derive `compare` for `Item`
+ --> a_type_over_an_aliased_record_derives_no_compare.fn:4:3
+  |
+4 |   compare : (Item, Item) -> Order
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `Item` contains `{id: Nat, score: Nat}`, and a record has no order
+  = help: write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> (a.id, a.score).compare((b.id, b.score))`

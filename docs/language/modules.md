@@ -14,8 +14,8 @@ Every file is a module.
 - **Imports form no cycle.** Types that refer to each other share a module.
 - **The prelude needs no import.** It leaves out the constructors of `Nat`,
   `Int` and `List`, so their words are free for tags. The rest of the
-  standard library is imported from `std`, and the target's host from
-  `std.host`.
+  standard library is imported from `faun`, and the target's host from
+  `faun.host`.
 
 ## Exports
 
@@ -52,7 +52,7 @@ expect find(nums, 7).is_ok() & nums.size() > 5
        |    |        |       | ~~~~~~~~~~~~~~~
        |    |        False   | (not evaluated)
        |    [3, 1, 2]        False
-       Error(NotFound)
+       Error(Missing)
 ```
 
 Being pure, a false `expect` is evaluated a second time to find these, so
@@ -90,8 +90,8 @@ package {
 }
 ```
 
-- **A dependency is a path or a URL,** and the name for it is yours. Only its
-  root's exports can be imported.
+- **A dependency is a path or a URL,** and the name for it is yours, except
+  `faun`, the standard library's. Only its root's exports can be imported.
 - **`faun`** is the language version it is written for. A newer one than the
   compiler's is rejected. No change to the language has needed it yet.
 - A script needs no header.

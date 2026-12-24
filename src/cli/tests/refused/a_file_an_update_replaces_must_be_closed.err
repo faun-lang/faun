@@ -1,0 +1,10 @@
+error: only some arms of this `is` close the `OutputFile`
+ --> a_file_an_update_replaces_must_be_closed.fn:9:9
+  |
+6 | rotated!(files, log) -> files.open_output!("next", Overwrite) is (
+  |                         ------------------------------------------ another arm leaves it open
+...
+9 |     _ = log.file.close!()
+  |         ^^^^^^^^ closed here
+  |
+  = help: close it in every arm, or in none

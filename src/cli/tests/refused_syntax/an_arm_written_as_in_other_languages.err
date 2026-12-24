@@ -1,0 +1,31 @@
+error: this arm needs `then`, not `->`
+ --> an_arm_written_as_in_other_languages.fn:2:5
+  |
+2 |   0 -> 1
+  |     ^^
+  |
+  = help: write `0 then 1`
+
+error: this arm needs `then`, not `=>`
+ --> an_arm_written_as_in_other_languages.fn:5:5
+  |
+5 |   0 => 1
+  |     ^^
+  |
+  = help: write `0 then 1`
+
+error: this arm needs `then`, not `:`
+ --> an_arm_written_as_in_other_languages.fn:8:4
+  |
+8 |   0: 1
+  |    ^
+  |
+  = help: write `0 then 1`
+
+error: this arm cannot end with a comma
+  --> an_arm_written_as_in_other_languages.fn:11:11
+   |
+11 |   0 then 1,
+   |           ^
+   |
+   = help: remove the comma

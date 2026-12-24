@@ -1,0 +1,47 @@
+error: this number cannot contain `2`
+ --> numerals_with_a_wrong_digit_or_point.fn:1:10
+  |
+1 | binary = 0b2
+  |          ^^^
+  |
+  = note: a number is written in base 10, in base 16 after `0x`, or in base 2 after `0b`
+
+error: this number cannot contain `G`
+ --> numerals_with_a_wrong_digit_or_point.fn:2:15
+  |
+2 | hexadecimal = 0xG
+  |               ^^^
+  |
+  = note: a number is written in base 10, in base 16 after `0x`, or in base 2 after `0b`
+
+error: this number cannot contain `.`
+ --> numerals_with_a_wrong_digit_or_point.fn:3:12
+  |
+3 | fraction = 0b1.1
+  |            ^^^^^
+  |
+  = help: write a decimal in base 10: `1.5`
+
+error: this number cannot contain `.`
+ --> numerals_with_a_wrong_digit_or_point.fn:4:24
+  |
+4 | hexadecimal_fraction = 0x1.8p3
+  |                        ^^^^^^^
+  |
+  = help: write a decimal in base 10: `12.0`
+
+error: this `+` has no value before it
+ --> numerals_with_a_wrong_digit_or_point.fn:5:12
+  |
+5 | positive = +5
+  |            ^
+  |
+  = help: remove the `+`: `5`
+
+error: this number cannot contain `.`
+ --> numerals_with_a_wrong_digit_or_point.fn:6:14
+  |
+6 | unfinished = 0x1.
+  |              ^^^^
+  |
+  = help: write a decimal in base 10: `1.0`

@@ -1,0 +1,8 @@
+error: this pattern cannot contain `==x`
+ --> equal_to_a_name_compares_only_in_a_head_or_a_test.fn:3:4
+  |
+3 |   (==x, y) = pair
+  |    ^^^
+  |
+  = note: a comparison can fail, and nothing here says what to do then
+  = help: test the value: `pair is (==x, y) else return …`

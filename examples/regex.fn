@@ -7,7 +7,6 @@
 #
 #     faun run regex.fn 'a(b|c)*d' ad abcbd abx
 
-
 Regex : [
   Nothing,
   Empty,
@@ -79,7 +78,8 @@ alternatives : List(U8) -> Result((Regex, List(U8)), [Malformed])
 alternatives(bytes) -> (
   (first, rest) = sequence(bytes, Empty)?
   rest is (
-    ['|', *more] then alternatives(more).map(|(second, after)| (alt(first, second), after))
+    ['|', *more] then
+      alternatives(more).map(|(second, after)| (alt(first, second), after))
     _ then Ok((first, rest))
   )
 )
@@ -112,11 +112,15 @@ atom(_) -> Error(Malformed)
 matching : (Str, Str) -> Bool
 matching(pattern, text) -> parse(pattern).map(.matches(text)).ok_or(False)
 
-expect matching("a(b|c)*d", "ad") & matching("a(b|c)*d", "abcbd") & !matching("a(b|c)*d", "abx")
+expect matching("a(b|c)*d", "ad")
+  & matching("a(b|c)*d", "abcbd")
+  & !matching("a(b|c)*d", "abx")
 expect matching("(ab)*", "") & matching("(ab)*", "abab") & !matching("(ab)*", "aba")
 expect matching(".*cat.*", "concatenate") & !matching(".*cat.*", "dog")
 expect matching("a\\*", "a*") & !matching("a\\*", "aa") & matching("café|tea", "café")
-expect parse("(ab") == Error(Malformed) & parse("*a") == Error(Malformed) & parse("a)") == Error(Malformed)
+expect parse("(ab") == Error(Malformed)
+  & parse("*a") == Error(Malformed)
+  & parse("a)") == Error(Malformed)
 
 # The pattern that sends a backtracking matcher exponential, on forty
 # bytes that fail at the end, and on ten thousand.
@@ -124,14 +128,17 @@ expect !matching("(a*)*b", "a".repeat(40)) & !matching("(a*)*b", "a".repeat(1000
 
 app : {args: List(List(U8))} -> Str
 app(input) -> (
-  input.args is [_, pattern_bytes, *text_bytes] else return "usage: regex PATTERN TEXT..."
+  input.args is [_, pattern_bytes, *text_bytes]
+    else return "usage: regex PATTERN TEXT..."
   Str.from_utf8(pattern_bytes) is Ok(pattern) else return "error: pattern is not UTF-8"
   parse(pattern) is Ok(regex) else return "error: `${pattern}` is not a pattern"
   text_bytes.try_map(Str.from_utf8) is Ok(texts) else return "error: input is not UTF-8"
-  texts.map(|text| (
-    found = if regex.matches(text) then "yes" else "no "
-    "${found}  ${text}"
-  )).join("\n")
+  texts
+    .map(|text| (
+      found = if regex.matches(text) then "yes" else "no "
+      "${found}  ${text}"
+    ))
+    .join("\n")
 )
 
 main!(host) -> host.run!(app)

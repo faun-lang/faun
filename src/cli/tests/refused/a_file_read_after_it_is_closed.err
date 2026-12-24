@@ -1,0 +1,9 @@
+error: this `InputFile` is already closed
+  --> a_file_read_after_it_is_closed.fn:15:11
+   |
+14 |   closed = file.close!()
+   |            ---- closed here
+15 |   bytes = file.read_some!(4)
+   |           ^^^^ used again here
+   |
+   = help: use it before closing it

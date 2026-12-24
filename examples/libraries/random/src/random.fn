@@ -15,12 +15,13 @@ Pcg32 : U64.(
   # in machine words wherever they appear, as the 64-bit state is held in
   # them, across calls too.
   seed : U64 -> Pcg32
-  seed(value) -> Pcg32((value + 0x14057b7ef767814f) * 0x5851f42d4c957f2d + 0x14057b7ef767814f)
+  seed(value) ->
+    Pcg32((value + 0x14057b7ef767814f) * 0x5851f42d4c957f2d + 0x14057b7ef767814f)
 
   # A generator seeded from 8 bytes `entropy` draws, its whole state, so no
   # two runs are alike: `Pcg32.from_entropy!(host.entropy)`.
-  from_entropy! : e => Result(Pcg32, error) where
-    e.bytes! : (e, Nat) => Result(List(U8), error)
+  from_entropy! : e => Result(Pcg32, error)
+    where e.bytes! : (e, Nat) => Result(List(U8), error)
   from_entropy!(entropy) -> (
     bytes = entropy.bytes!(8)?
     Ok(seed(bytes.fold(U64.zero, |value, byte| (value << 8) | U64.of_u8(byte))))
@@ -104,14 +105,8 @@ expect (
 
 # A fixed vector pins the state transition, output permutation, and seeding
 # convention rather than merely checking that two runs happen to agree.
-expect random_take(Pcg32.seed(42), 6) == [
-  0xc2f57bd6,
-  0x6b07c4a9,
-  0x72b7b29b,
-  0x44215383,
-  0xf5af5ead,
-  0x68beb632
-]
+expect random_take(Pcg32.seed(42), 6)
+  == [0xc2f57bd6, 0x6b07c4a9, 0x72b7b29b, 0x44215383, 0xf5af5ead, 0x68beb632]
 
 # The same three words `random_take` pins, reduced `mod 5`: 3270867926,
 # 1795671209, and 1924641435 land on indices 1, 4, and 0.
@@ -124,4 +119,6 @@ expect Pcg32.seed(7).choice(List.range(0)).is_error()
 
 # A choice is always a member: 64 draws over a four-element list stay inside
 # it, whatever the reduction does to the word.
-expect draws(Pcg32.seed(3), [2, 4, 6, 8], 64).ok_or([]).all(|x| [2, 4, 6, 8].contains(x))
+expect draws(Pcg32.seed(3), [2, 4, 6, 8], 64)
+  .ok_or([])
+  .all(|x| [2, 4, 6, 8].contains(x))

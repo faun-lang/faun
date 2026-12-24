@@ -1,0 +1,7 @@
+error: constructor `Stdout` is private to `faun.host`
+ --> a_program_cannot_create_a_capability.fn:6:21
+  |
+6 |   _ = Host({stdout: Stdout, *host})
+  |                     ^^^^^^
+  |
+  = note: `faun.host` exports `Stdout` without its constructors

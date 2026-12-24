@@ -1,0 +1,7 @@
+error: `Host` has no method `println`
+ --> an_effect_on_a_line_keeps_its_mark.fn:2:3
+  |
+2 |   host.println("hi")
+  |   ^^^^^^^^^^^^^^^^^^
+  |
+  = help: did you mean `println!`?

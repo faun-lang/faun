@@ -1,0 +1,23 @@
+error: `add` is a lambda, which can only be called or passed
+ --> a_lambda_bound_to_a_name_is_only_called_or_passed.fn:4:10
+  |
+4 |   copy = add
+  |          ^^^
+  |
+  = note: a function is never stored
+  = help: call it, `add(…)`, or pass it to a call, `xs.map(add)`
+
+error: `add` is a lambda, which can only be called or passed
+  --> a_lambda_bound_to_a_name_is_only_called_or_passed.fn:11:3
+   |
+11 |   add.size()
+   |   ^^^
+   |
+   = note: a function is never stored
+   = help: call it, `add(…)`, or pass it to a call, `xs.map(add)`
+
+error: `add` takes 1 argument, but this call passes 2 arguments
+  --> a_lambda_bound_to_a_name_is_only_called_or_passed.fn:17:3
+   |
+17 |   add(1, 2)
+   |   ^^^

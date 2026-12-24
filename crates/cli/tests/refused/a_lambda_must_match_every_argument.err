@@ -1,8 +1,0 @@
-error: this lambda does not handle every constructor of `Result`
- --> a_lambda_must_match_every_argument.fn:2:29
-  |
-2 | oks(results) -> results.map(|Ok(n)| n)
-  |                             ^^^^^^^ only this pattern matches
-  |
-  = note: the missing case is `Error(_)`
-  = help: name the argument and test it on a line of its body: `value is P else return …`, or match it: `value is (… then …)`

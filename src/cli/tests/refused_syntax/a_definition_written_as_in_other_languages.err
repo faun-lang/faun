@@ -1,0 +1,111 @@
+error: function `double` needs parentheses around its parameters
+ --> a_definition_written_as_in_other_languages.fn:1:8
+  |
+1 | double n = n * 2
+  |        ^
+  |
+  = help: write `double(n) -> n * 2`
+
+error: this definition needs `=`, not `==`
+ --> a_definition_written_as_in_other_languages.fn:2:7
+  |
+2 | limit == 10
+  |       ^^
+  |
+  = help: write `limit = 10`
+
+error: parameter `a` cannot have a type
+ --> a_definition_written_as_in_other_languages.fn:3:6
+  |
+3 | add(a: Nat, b: Nat) -> a + b
+  |      ^
+  |
+  = help: move the types to a line of their own above: `add : (Nat, Nat) -> …`
+
+error: `Triple` is a type's name, not a function's
+ --> a_definition_written_as_in_other_languages.fn:4:1
+  |
+4 | Triple(n) -> n * 3
+  | ^^^^^^
+  |
+  = help: start a function's name with a lowercase letter: `triple`
+
+error: this `return` has no condition
+ --> a_definition_written_as_in_other_languages.fn:5:12
+  |
+5 | half(n) -> return n / 2
+  |            ^^^^^^
+  |
+  = help: remove `return`: a body returns its last value
+
+error: this `return` has no condition
+ --> a_definition_written_as_in_other_languages.fn:8:3
+  |
+8 |   return m
+  |   ^^^^^^
+  |
+  = help: remove `return`: a body returns its last value
+
+error: this `return` has no condition
+  --> a_definition_written_as_in_other_languages.fn:10:28
+   |
+10 | fourth(n) -> if n > 0 then return n else 0
+   |                            ^^^^^^
+   |
+   = help: remove `return`: a body returns its last value
+
+error: this call needs parentheses
+  --> a_definition_written_as_in_other_languages.fn:11:20
+   |
+11 | quarter(n) -> half n
+   |                    ^
+   |
+   = help: write `half(n)`
+
+error: this line needs a name to define
+  --> a_definition_written_as_in_other_languages.fn:12:1
+   |
+12 | (x, y) = (1, 2)
+   | ^
+   |
+   = help: start with a name: `name = …` or `name(x) -> …`
+
+error: this line defines nothing
+  --> a_definition_written_as_in_other_languages.fn:13:1
+   |
+13 | limit
+   | ^^^^^
+   |
+   = help: give it a value: `limit = …`
+
+error: this line defines nothing
+  --> a_definition_written_as_in_other_languages.fn:14:1
+   |
+14 | println("hello")
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: call it from a function: `main!(host) -> …`
+
+error: this line defines nothing
+  --> a_definition_written_as_in_other_languages.fn:15:1
+   |
+15 | host.println!("hello")
+   | ^^^^
+   |
+   = help: call it from a function: `main!(host) -> …`
+
+error: function `triple` needs its parameters beside its name
+  --> a_definition_written_as_in_other_languages.fn:16:14
+   |
+16 | triple = (n) => n * 3
+   |              ^^
+   |
+   = help: write `triple(n) -> n * 3`
+
+error: this `return` has no condition
+  --> a_definition_written_as_in_other_languages.fn:17:28
+   |
+17 | returned(xs) -> xs.map(|x| return x)
+   |                            ^^^^^^
+   |
+   = help: remove `return`: a body returns its last value

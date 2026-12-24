@@ -4,7 +4,7 @@
 #
 # Input sizes: x86_64-linux 8192, wasm32-wasi 2048, mos6502-sim65 16
 
-import std {Succ}
+import faun {Succ}
 
 # The register after each of the 256 bytes alone, from zero: eight
 # steps of the division, one a bit.
@@ -33,8 +33,7 @@ expect crc32("123456789".to_utf8()) == 0xcbf43926
 expect crc32("The quick brown fox jumps over the lazy dog".to_utf8()) == 0x414fa339
 
 main!(host) -> (
-  input = host.stdin.read_all!()
-  input is Ok(bytes) else return host.exit!(1)
+  host.stdin.read_all!() is Ok(bytes) else return host.exit!(1)
   host.println!("${crc32(bytes)}")
   host.exit!(0)
 )

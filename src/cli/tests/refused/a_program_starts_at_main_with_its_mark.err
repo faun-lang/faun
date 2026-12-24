@@ -1,0 +1,11 @@
+error: function `main` needs a parameter
+ --> a_program_starts_at_main_with_its_mark.fn:1:1
+  |
+1 | main() -> 1
+  | ^^^^
+  |
+  = help: a program starts at `main!`, which takes the host:
+          main!(host) -> (
+            …
+            host.exit!(0)
+          )

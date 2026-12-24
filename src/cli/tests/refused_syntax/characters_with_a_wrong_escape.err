@@ -1,0 +1,33 @@
+error: unknown escape `\x`
+ --> characters_with_a_wrong_escape.fn:1:11
+  |
+1 | letter = '\x41'
+  |           ^^
+  |
+  = note: the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, `\$` and `\u{…}`
+  = help: write the character's code in braces: `\u{41}`
+
+error: this character needs a closing `'`
+ --> characters_with_a_wrong_escape.fn:2:13
+  |
+2 | backslash = '\'
+  |             ^^^
+  |
+  = note: `\'` is a quote, not a backslash
+  = help: write a backslash as `'\\'`
+
+error: this `\u` escape needs one to six hexadecimal digits in braces
+ --> characters_with_a_wrong_escape.fn:3:11
+  |
+3 | braces = '\u41'
+  |           ^^^
+  |
+  = help: write the character's code in braces: `\u{41}`
+
+error: `'\n\n'` is more than one character
+ --> characters_with_a_wrong_escape.fn:4:9
+  |
+4 | lines = '\n\n'
+  |         ^^^^^^
+  |
+  = help: write a string in double quotes: `"\n\n"`

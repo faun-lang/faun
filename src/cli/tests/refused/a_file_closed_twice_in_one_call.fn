@@ -1,0 +1,23 @@
+import faun.host {Host}
+
+import faun.host {Files, InputFile, IoError}
+
+    main! : Host => []
+    main!(host) -> (
+      ran = program!(host.files)
+      host.exit!(0)
+    )
+
+    program! : Files => Result(Nat, IoError)
+program!(files) -> (
+  file = files.open!("a.txt")?
+  closed = both!(file, file)
+  Ok(0)
+)
+
+both! : (InputFile, InputFile) => Nat
+both!(a, b) -> (
+  x = a.close!()
+  y = b.close!()
+  0
+)

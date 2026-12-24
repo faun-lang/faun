@@ -11,7 +11,7 @@
 # Every place in the sequence adds one to some run's count, for seven
 # lengths of run, so this measures a hash map under load.
 
-import std {Reverse}
+import faun {Reverse}
 
 # A base as its two bits: A, C, G and T are 0 to 3, capitals or not.
 code : U8 -> U64
@@ -33,7 +33,9 @@ letter(bits) -> bits is (
 
 # The bases of the sequence named `>THREE`.
 third : List(Str) -> List(U64)
-third(lines) -> lines.drop_while(|line| !line.starts_with(">THREE")).drop(1)
+third(lines) -> lines
+  .drop_while(|line| !line.starts_with(">THREE"))
+  .drop(1)
   .flat_map(.to_utf8().map(code))
 
 # How often each run of `k` bases occurs in `codes`, each run keyed by its
@@ -63,10 +65,13 @@ named(key, k) -> (
 shares : (List(U64), Nat) -> List(Str)
 shares(codes, k) -> (
   total = codes.size() - k + 1
-  runs(codes, k).to_list().sort_on(|(key, count)| (Reverse(count), key)).map(|(key, count)| (
-    share = 100.0 * F64.of_u32(count) / F64.round_of_nat(total)
-    "${named(key, k)} ${share.to_fixed(3)}"
-  ))
+  runs(codes, k)
+    .to_list()
+    .sort_on(|(key, count)| (Reverse(count), key))
+    .map(|(key, count)| (
+      share = 100.0 * F64.of_u32(count) / F64.round_of_nat(total)
+      "${named(key, k)} ${share.to_fixed(3)}"
+    ))
 )
 
 # How often `run` occurs in `codes`.
@@ -80,7 +85,13 @@ counted : List(Str) -> List(Str)
 counted(lines) -> (
   codes = third(lines)
   given = ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"]
-  [*shares(codes, 1), "", *shares(codes, 2), "", *given.map(|run| occurrences(codes, run))]
+  [
+    *shares(codes, 1),
+    "",
+    *shares(codes, 2),
+    "",
+    *given.map(|run| occurrences(codes, run)),
+  ]
 )
 
 main!(host) -> (

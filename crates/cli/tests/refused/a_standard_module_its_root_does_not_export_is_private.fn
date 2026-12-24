@@ -1,3 +1,0 @@
-import std.mixer {mixer_seeded}
-
-seed = mixer_seeded

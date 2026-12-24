@@ -1,0 +1,17 @@
+error: these operands have different types
+ --> an_open_record_s_other_fields_are_a_caller_s.fn:4:20
+  |
+4 | same(a, b) -> a == b
+  |               -    ^ expected `{x: Nat, *1}`, found `{x: Nat, *2}`
+  |               |
+  |               expected because this is `{x: Nat, *}`
+  |
+  = note: each `*` in a signature stands for a different rest, which the caller chooses
+
+error: `{x: Nat, *}` has no method `equals`
+ --> an_open_record_s_other_fields_are_a_caller_s.fn:7:19
+  |
+7 | equals_self(a) -> a == a
+  |                   ^^^^^^
+  |
+  = note: the caller chooses the fields that `*` stands for

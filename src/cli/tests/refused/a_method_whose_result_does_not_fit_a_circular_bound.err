@@ -1,0 +1,7 @@
+error: `area` returns `Str`, not `Nat`
+ --> a_method_whose_result_does_not_fit_a_circular_bound.fn:9:17
+  |
+9 | scaled(side) -> total([Square(side - 1)]).inspect()
+  |                 ^^^^^
+  |
+  = help: parse it, which returns a `Result`: `Nat.from_str(total)`

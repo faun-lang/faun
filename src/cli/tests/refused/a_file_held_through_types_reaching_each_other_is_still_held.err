@@ -1,0 +1,9 @@
+error: `leak` moves the `OutputFile` in its first parameter and never closes it
+  --> a_file_held_through_types_reaching_each_other_is_still_held.fn:10:11
+   |
+10 |   b = MkB(a)
+   |           ^ moved here
+11 |   0
+   |   - `leak` returns here
+   |
+   = help: close it, or return the value it moves into

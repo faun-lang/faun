@@ -41,8 +41,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop .#test --command just test --workspace --exclude faun
-      # The tree-sitter parser is committed, and the tests generate it again.
-      - run: git diff --exit-code
 
   # The CLI's tests, which compile and run programs. They take the most time
   # to run, and need none of the other crates' tests, which take the most to

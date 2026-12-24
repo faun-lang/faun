@@ -1,0 +1,9 @@
+error: `program!` closes or returns only part of its first parameter
+  --> a_file_in_a_record_closed_and_another_kept.fn:9:12
+   |
+9  |   closed = pair.a.close!()
+   |            ^^^^^^ closed here
+10 |   0
+   |   - `program!` returns here
+   |
+   = help: close or return every `OutputFile` in it, or leave them all to the caller

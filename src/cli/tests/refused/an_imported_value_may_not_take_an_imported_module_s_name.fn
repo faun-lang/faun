@@ -1,0 +1,4 @@
+import faun.combinatorics
+import faun.combinatorics {permutations: combinatorics}
+
+value = 1

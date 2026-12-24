@@ -1,0 +1,8 @@
+error: `dbg` is already a value in the prelude
+ --> a_module_does_not_redeclare_dbg.fn:1:1
+  |
+1 | dbg : Nat -> Nat
+  | ^^^ this name is taken
+  |
+  = note: every module sees the prelude's types and values
+  = help: choose another name

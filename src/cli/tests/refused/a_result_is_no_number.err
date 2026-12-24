@@ -1,0 +1,38 @@
+error: `Result(Int, [Malformed, *])` has no method `mul`
+ --> a_result_is_no_number.fn:2:12
+  |
+2 | f(text) -> Int.from_str(text) * 2
+  |            ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this operator calls `mul`
+  = help: take the value out, with a fallback for an `Error`: `Int.from_str(text).ok_or(…)`
+
+error: `Result(Int, [Malformed, *])` has no method `mul`
+ --> a_result_is_no_number.fn:5:12
+  |
+5 | g(text) -> 2 * Int.from_str(text)
+  |            ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this operator calls `mul`
+  = help: take the value out, with a fallback for an `Error`: `Int.from_str(text).ok_or(…)`
+
+error: `Result(Int, [Malformed, *])` has no method `add`
+ --> a_result_is_no_number.fn:8:15
+  |
+8 | h(text) -> Ok(Int.from_str(text) + 1)
+  |               ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this operator calls `add`
+  = help: take the value out with `?`, or give a fallback for an `Error`: `Int.from_str(text).ok_or(…)`
+
+error: `i` returns the wrong type
+  --> a_result_is_no_number.fn:11:12
+   |
+10 | i : Str -> Int
+   |            --- expected because of this return type
+11 | i(text) -> Int.from_str(text)
+   |            ^^^^^^^^^^^^^^^^^^ expected one type, found another
+   |
+   = note: expected `Int`
+              found `Result(Int, [Malformed, *])`
+   = help: take the value out, with a fallback for an `Error`: `Int.from_str(text).ok_or(…)`

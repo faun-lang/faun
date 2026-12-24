@@ -1,0 +1,9 @@
+error: this clause cannot run
+ --> a_clause_narrower_than_an_earlier_one_moves_above_it.fn:3:6
+  |
+2 | size([_, *_]) -> 1
+  |      ------- this matches them
+3 | size([_, _]) -> 2
+  |      ^^^^^^ earlier clauses match all of these values
+  |
+  = help: move this clause above the one that matches them, or remove it

@@ -2,11 +2,7 @@
 # supplies a template on stdin and a function name as the first argument.
 # From this library: faun run examples/basic.fn page < examples/basic.html
 
-package {
-  uses: {
-    template: "../src/template"
-  }
-}
+package {uses: {template: "../src/template"}}
 
 import template {compile_template}
 

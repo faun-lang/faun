@@ -3,8 +3,8 @@
 # Copying can return early with `?`, and the source is closed even where the
 # target cannot be opened.
 
-import std {close_after!}
-import std.host {Files, InputFile, OutputFile, Stdout, IoError, OutputMode.*}
+import faun {close_after!}
+import faun.host {Files, InputFile, OutputFile, Stdout, IoError, OutputMode.*}
 
 trickle! : (InputFile, OutputFile) => Result(Nat, IoError)
 trickle!(source, target) -> trickled!(source, target, 0)

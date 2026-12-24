@@ -1,0 +1,8 @@
+error: `Box.peek` needs a clause
+ --> a_method_without_a_body_that_is_not_derived_is_refused.fn:2:3
+  |
+2 |   peek : Box -> Nat
+  |   ^^^^^^^^^^^^^^^^^
+  |
+  = note: the compiler derives only `equals`, `compare`, `inspect` and `hash_into`
+  = help: write a clause: `peek(_) -> …`

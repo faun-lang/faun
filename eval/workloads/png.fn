@@ -11,7 +11,7 @@
 package {
   uses: {
     crc: "../../examples/libraries/crc/src/crc",
-    png: "../../examples/libraries/png/src/png"
+    png: "../../examples/libraries/png/src/png",
   }
 }
 

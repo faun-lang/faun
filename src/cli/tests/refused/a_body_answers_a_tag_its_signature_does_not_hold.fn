@@ -1,0 +1,5 @@
+import faun.host {Host}
+
+first : List(a) -> Result(a, [Empty])
+first([]) -> Error(Nope)
+first([h, *_]) -> Ok(h)

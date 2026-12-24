@@ -1,0 +1,20 @@
+import faun.host {InputFile, Files}
+
+go! : Files => Nat
+go!(files) -> (
+  files.open!("/x") is Ok(file) else return 0
+  open = Map.empty.insert(1, file)
+  closed!(open.to_list())
+)
+
+closed! : List((Nat, InputFile)) => Nat
+closed!([]) -> 0
+closed!([(_, file), *rest]) -> (
+  _ = file.close!()
+  closed!(rest)
+)
+
+main!(host) -> (
+  host.println!("${go!(host.files)}")
+  host.exit!(0)
+)

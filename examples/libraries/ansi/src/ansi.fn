@@ -23,21 +23,25 @@ Ansi : [AnsiNamespace].(
   # The reset restores defaults, not an earlier surrounding style.
   color : (Str, {fg: Color, bg: Color}) -> Str
   color(text, colors) -> ansi_style(
-    text,
-    [Style.foreground(colors.fg), Style.background(colors.bg)],
-    ""
+    text, [Style.foreground(colors.fg), Style.background(colors.bg)], ""
   ).concat(ansi_reset_style)
 
   reset_style : Str
   reset_style = ansi_reset_style
 
   reset_terminal : Str
-  reset_terminal = ansi_escape.concat("c")
+  reset_terminal = "${ansi_escape}c"
 )
 
 ColorName : [
-  ColorBlack, ColorRed, ColorGreen, ColorYellow,
-  ColorBlue, ColorMagenta, ColorCyan, ColorWhite
+  ColorBlack,
+  ColorRed,
+  ColorGreen,
+  ColorYellow,
+  ColorBlue,
+  ColorMagenta,
+  ColorCyan,
+  ColorWhite,
 ]
 
 Color : [
@@ -46,7 +50,7 @@ Color : [
   ColorBright(ColorName),
   ColorIndexed(U8),
   ColorRgb(U8, U8, U8),
-  ColorHex(U32)
+  ColorHex(U32),
 ].(
   default : Color
   default = ColorDefault
@@ -119,7 +123,7 @@ Style : [
   StyleStrikethrough(Bool),
   StyleInvert(Bool),
   StyleForeground(Color),
-  StyleBackground(Color)
+  StyleBackground(Color),
 ].(
   reset : Style
   reset = StyleReset
@@ -189,7 +193,7 @@ Control : [
   ControlEraseLineToStart,
   ControlEraseLineAll,
   ControlScrollUp(Nat),
-  ControlScrollDown(Nat)
+  ControlScrollDown(Nat),
 ].(
   screen_size : Control
   screen_size = ControlScreenSize
@@ -262,7 +266,7 @@ ansi_escape : Str
 ansi_escape = Str.from_utf8([27]).ok_or("")
 
 ansi_csi : Str -> Str
-ansi_csi(code) -> ansi_escape.concat("[").concat(code)
+ansi_csi(code) -> "${ansi_escape}[${code}"
 
 ansi_reset_style : Str
 ansi_reset_style = ansi_csi("0m")
@@ -273,7 +277,7 @@ ansi_style(text, [style, *rest], output) ->
   ansi_style(text, rest, output.concat(ansi_style_escape(style)))
 
 ansi_style_escape : Style -> Str
-ansi_style_escape(style) -> ansi_csi(ansi_style_code(style).concat("m"))
+ansi_style_escape(style) -> ansi_csi("${ansi_style_code(style)}m")
 
 ansi_style_code : Style -> Str
 ansi_style_code(StyleReset) -> "0"
@@ -298,9 +302,7 @@ ansi_color_code(ColorStandard(name), offset) ->
   offset.add(ansi_color_name_code(name)).inspect()
 ansi_color_code(ColorBright(name), offset) ->
   offset.add(60).add(ansi_color_name_code(name)).inspect()
-ansi_color_code(ColorIndexed(index), offset) -> offset.add(8).inspect()
-  .concat(";5;")
-  .concat(index.to_nat().inspect())
+ansi_color_code(ColorIndexed(index), offset) -> "${offset.add(8)};5;${index.to_nat()}"
 ansi_color_code(ColorRgb(red, green, blue), offset) ->
   ansi_rgb_code(red, green, blue, offset)
 ansi_color_code(ColorHex(value), offset) -> (
@@ -309,7 +311,9 @@ ansi_color_code(ColorHex(value), offset) -> (
 )
 
 ansi_rgb_code : (U8, U8, U8, Nat) -> Str
-ansi_rgb_code(red, green, blue, offset) -> offset.add(8).inspect()
+ansi_rgb_code(red, green, blue, offset) -> offset
+  .add(8)
+  .inspect()
   .concat(";2;")
   .concat(red.to_nat().inspect())
   .concat(";")
@@ -343,46 +347,44 @@ ansi_control_code(ControlCursorSave) -> "s"
 ansi_control_code(ControlCursorRestore) -> "u"
 ansi_control_code(ControlCursorShow) -> "?25h"
 ansi_control_code(ControlCursorHide) -> "?25l"
-ansi_control_code(ControlCursorUp(amount)) -> amount.inspect().concat("A")
-ansi_control_code(ControlCursorDown(amount)) -> amount.inspect().concat("B")
-ansi_control_code(ControlCursorRight(amount)) -> amount.inspect().concat("C")
-ansi_control_code(ControlCursorLeft(amount)) -> amount.inspect().concat("D")
-ansi_control_code(ControlCursorNextRow(amount)) ->
-  amount.inspect().concat("E")
-ansi_control_code(ControlCursorPreviousRow(amount)) ->
-  amount.inspect().concat("F")
-ansi_control_code(ControlCursorTo(row, column)) -> row.inspect()
-  .concat(";")
-  .concat(column.inspect())
-  .concat("H")
-ansi_control_code(ControlCursorColumn(column)) ->
-  column.inspect().concat("G")
+ansi_control_code(ControlCursorUp(amount)) -> "${amount}A"
+ansi_control_code(ControlCursorDown(amount)) -> "${amount}B"
+ansi_control_code(ControlCursorRight(amount)) -> "${amount}C"
+ansi_control_code(ControlCursorLeft(amount)) -> "${amount}D"
+ansi_control_code(ControlCursorNextRow(amount)) -> "${amount}E"
+ansi_control_code(ControlCursorPreviousRow(amount)) -> "${amount}F"
+ansi_control_code(ControlCursorTo(row, column)) -> "${row};${column}H"
+ansi_control_code(ControlCursorColumn(column)) -> "${column}G"
 ansi_control_code(ControlEraseDisplayToEnd) -> "0J"
 ansi_control_code(ControlEraseDisplayToStart) -> "1J"
 ansi_control_code(ControlEraseDisplayAll) -> "2J"
 ansi_control_code(ControlEraseLineToEnd) -> "0K"
 ansi_control_code(ControlEraseLineToStart) -> "1K"
 ansi_control_code(ControlEraseLineAll) -> "2K"
-ansi_control_code(ControlScrollUp(amount)) -> amount.inspect().concat("S")
-ansi_control_code(ControlScrollDown(amount)) -> amount.inspect().concat("T")
+ansi_control_code(ControlScrollUp(amount)) -> "${amount}S"
+ansi_control_code(ControlScrollDown(amount)) -> "${amount}T"
 
 expect Ansi.escape(Control.cursor_up(3)).to_utf8() == [27, '[', '3', 'A']
-expect Ansi.escape(Control.cursor_to(12, 40)).to_utf8() == [
-  27, '[', '1', '2', ';', '4', '0', 'H'
-]
-expect Ansi.style("warning", [Style.bold, Style.foreground(Color.yellow)])
-  .to_utf8() == [
+expect Ansi.escape(Control.cursor_to(12, 40)).to_utf8()
+  == [27, '[', '1', '2', ';', '4', '0', 'H']
+expect Ansi.style("warning", [Style.bold, Style.foreground(Color.yellow)]).to_utf8()
+  == [
+    # fmt: off
     27, '[', '1', 'm',
     27, '[', '3', '3', 'm',
-    'w', 'a', 'r', 'n', 'i', 'n', 'g'
+    'w', 'a', 'r', 'n', 'i', 'n', 'g',
+    # fmt: on
   ]
-expect Ansi.color("ok", {fg: Color.rgb(1, 2, 3), bg: Color.indexed(17)})
-  .to_utf8() == [
+expect Ansi.color("ok", {fg: Color.rgb(1, 2, 3), bg: Color.indexed(17)}).to_utf8() == [
+  # fmt: off
     27, '[', '3', '8', ';', '2', ';', '1', ';', '2', ';', '3', 'm',
     27, '[', '4', '8', ';', '5', ';', '1', '7', 'm',
     'o', 'k',
-    27, '[', '0', 'm'
-  ]
-expect Ansi.style("red", [Style.foreground(Color.hex(0xff0000))])
-  .to_utf8() == [27, '[', '3', '8', ';', '2', ';', '2', '5', '5', ';', '0', ';', '0', 'm', 'r', 'e', 'd']
+    27, '[', '0', 'm',
+  # fmt: on
+]
+expect Ansi.style("red", [Style.foreground(Color.hex(0xff0000))]).to_utf8() == [
+  27, '[', '3', '8', ';', '2', ';', '2', '5', '5', ';', '0', ';', '0', 'm', 'r', 'e',
+  'd',
+]
 expect Ansi.reset_terminal.to_utf8() == [27, 'c']

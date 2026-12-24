@@ -1,0 +1,55 @@
+error: this condition needs `==`, not `=`
+ --> conditions_of_other_languages.fn:1:21
+  |
+1 | assigned(n) -> if n = 1 then 2 else 3
+  |                     ^
+  |
+  = help: compare with `==`: `n == 1`
+
+error: this condition is after its value
+ --> conditions_of_other_languages.fn:2:16
+  |
+2 | chosen(n) -> 1 if n > 0 else 2
+  |                ^^
+  |
+  = help: write the condition first: `if n > 0 then 1 else 2`
+
+error: this condition is after its value
+ --> conditions_of_other_languages.fn:4:9
+  |
+4 |   m = 1 if n > 0 else 2
+  |         ^^
+  |
+  = help: write the condition first: `if n > 0 then 1 else 2`
+
+error: unknown keyword `elif`
+ --> conditions_of_other_languages.fn:9:3
+  |
+9 |   elif n == 1 then 2
+  |   ^^^^
+  |
+  = help: write `if`: conditions are tried in order
+
+error: unknown keyword `elif`
+  --> conditions_of_other_languages.fn:13:3
+   |
+13 |   elif n == 1 then 2
+   |   ^^^^
+   |
+   = help: write `if`: conditions are tried in order
+
+error: this `else` needs a condition before it
+  --> conditions_of_other_languages.fn:17:3
+   |
+17 |   else 3
+   |   ^^^^
+   |
+   = help: match what the other arms leave with `_`: `_ then 3`
+
+error: these arms need parentheses
+  --> conditions_of_other_languages.fn:20:5
+   |
+20 |   1 then 2
+   |     ^^^^
+   |
+   = help: write them after `is`: `n is (pattern then result …)`

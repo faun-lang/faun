@@ -1,0 +1,16 @@
+error: type `item` has no method `add`
+ --> a_type_variable_unlike_a_type_is_not_one.fn:2:9
+  |
+2 | f(n) -> n + 1
+  |         ^^^^^
+  |
+  = note: this operator calls `add`
+  = help: add a bound to the signature's `where`: `item.add : (item, item) -> item`
+
+error: `g` returns the wrong type
+ --> a_type_variable_unlike_a_type_is_not_one.fn:7:13
+  |
+6 | g : a -> A
+  |          - expected because of this return type
+7 | g(value) -> value
+  |             ^^^^^ expected `A`, found `a`

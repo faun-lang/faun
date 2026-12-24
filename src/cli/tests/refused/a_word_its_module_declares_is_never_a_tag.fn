@@ -1,0 +1,12 @@
+import faun.host {Host}
+
+Light : [Low, High]
+
+level : [Low, Other] -> Nat
+level(Low) -> 1
+level(Other) -> 2
+
+bound(n) -> (
+  y = Low
+  level(y) + n
+)

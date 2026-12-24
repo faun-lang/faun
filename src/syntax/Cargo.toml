@@ -1,0 +1,22 @@
+[package]
+name = "faun-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Faun's syntax: its lexer, its parser, and the tree they read a source into, as written"
+
+[[bench]]
+name = "parse"
+harness = false
+
+[dependencies]
+faun-diagnostics.workspace = true
+num-bigint = { workspace = true, features = ["serde"] }
+serde.workspace = true
+
+[dev-dependencies]
+mimalloc.workspace = true
+regex-lite = "0.1.8"
+
+[lints]
+workspace = true

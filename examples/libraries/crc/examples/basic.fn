@@ -1,10 +1,6 @@
 # Prints the CRC-32 and Adler-32 of standard input, as hex words.
 
-package {
-  uses: {
-    crc: "../src/crc"
-  }
-}
+package {uses: {crc: "../src/crc"}}
 
 import crc {crc32, adler32}
 

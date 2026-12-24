@@ -1,0 +1,170 @@
+# Messages to AppKit, and a wait that both its events and a watcher's kqueue end.
+#
+# AppKit reads its events from the program's run loop, so the run loop has to do the
+# waiting where there is a window, and the kqueue, itself a descriptor, wakes it.
+
+import system {
+  Handle,
+  Object.*,
+  class!,
+  selector!,
+  send!,
+  send_rect!,
+  send_bytes!,
+  pool!,
+  drain!,
+  waker!,
+  arm!,
+  invalidate!,
+}
+
+export {
+  Waker,
+  name,
+  message!,
+  message_with!,
+  created!,
+  text!,
+  address,
+  window_mark,
+  next_event!,
+  taken_event!,
+}
+
+Waker : [Waker(Object, Object)].(
+  # What wakes the run loop when `watcher` has something to report.
+  open! : Handle => Waker
+  open!(watcher) -> (
+    mode = text!("kCFRunLoopDefaultMode")
+    Waker(waker!(watcher, address(mode)), mode)
+  )
+
+  # Waits for a window of the program's or the watcher to have something, or for
+  # some nanoseconds at most, and returns whether a window has.
+  wait! : (Waker, Nat) => Bool
+  wait!(Waker(waker, mode), nanoseconds) -> (
+    pool = pool!({})
+    has_events =
+      if next_event!(address(mode)) == U64.zero then awaited!(waker, mode, nanoseconds)
+      else True
+    drain!(pool)
+    has_events
+  )
+
+  close! : Waker => {}
+  close!(Waker(waker, mode)) -> (
+    invalidate!(waker)
+    waker.release!()
+    mode.release!()
+  )
+)
+
+awaited! : (Object, Object, Nat) => Bool
+awaited!(waker, mode, nanoseconds) -> (
+  arm!(waker)
+  seconds = F64.round_of_nat(nanoseconds) / 1000000000.0
+  until = send_rect!(
+    class!(name("NSDate")),
+    selector!(name("dateWithTimeIntervalSinceNow:")),
+    seconds.to_bits(),
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+  )
+  send!(
+    message!(class!(name("NSRunLoop")), "currentRunLoop"),
+    selector!(name("runMode:beforeDate:")),
+    address(mode),
+    until,
+    0,
+    0,
+  )
+  next_event!(address(mode)) != U64.zero
+)
+
+# What names each window of the program's, for `next_event!` to tell them from
+# AppKit's own.
+window_mark : Str
+window_mark = "faun"
+
+# The next event of a window of the program's, left in the application's queue,
+# or zero where none has come. AppKit is passed those before it, which no window
+# would take out.
+next_event! : U64 => U64
+next_event!(mode) -> (
+  event = first_event!(mode, 0)
+  if event == U64.zero return U64.zero
+  if is_ours!(message!(event, "window")) return event
+  message_with!(
+    message!(class!(name("NSApplication")), "sharedApplication"),
+    "sendEvent:",
+    first_event!(mode, 1),
+  )
+  next_event!(mode)
+)
+
+is_ours! : U64 => Bool
+is_ours!(window) if window == U64.zero then False
+is_ours!(window) -> (
+  identifier = message!(window, "identifier")
+  if identifier == U64.zero return False
+  mark = text!(window_mark)
+  is_same = message_with!(identifier, "isEqualToString:", address(mark))
+  mark.release!()
+  is_same.and(255) != U64.zero
+)
+
+# Takes the event that `next_event!` returned out of the queue.
+taken_event! : U64 => U64
+taken_event!(mode) -> first_event!(mode, 1)
+
+first_event! : (U64, U64) => U64
+first_event!(mode, taking) -> (
+  application = message!(class!(name("NSApplication")), "sharedApplication")
+  past = message!(class!(name("NSDate")), "distantPast")
+  send!(
+    application,
+    selector!(name("nextEventMatchingMask:untilDate:inMode:dequeue:")),
+    any_event,
+    past,
+    mode,
+    taking,
+  )
+)
+
+any_event : U64
+any_event = 18446744073709551615
+
+address : Object -> U64
+address(Object(address)) -> address
+
+message! : (U64, Str) => U64
+message!(receiver, selector) -> send!(receiver, selector!(name(selector)), 0, 0, 0, 0)
+
+message_with! : (U64, Str, U64) => U64
+message_with!(receiver, selector, argument) ->
+  send!(receiver, selector!(name(selector)), argument, 0, 0, 0)
+
+created! : Str => Object
+created!(class) -> Object(message!(message!(class!(name(class)), "alloc"), "init"))
+
+text! : Str => Object
+text!(content) -> (
+  allocated = message!(class!(name("NSString")), "alloc")
+  Object(send_bytes!(
+    allocated,
+    selector!(name("initWithBytes:length:encoding:")),
+    content.to_utf8(),
+    utf8_encoding,
+  ))
+)
+
+utf8_encoding : U64
+utf8_encoding = 4
+
+# A name as the runtime reads it, ended by a zero byte.
+name : Str -> List(U8)
+name(text) -> text.to_utf8().append(0)

@@ -1,0 +1,206 @@
+/* The colours, type, header and code frames keep the values of the base.css
+   that faun-lang.org shares with the benchmarks' site, in
+   faun-lang/benchmarks' site/static. Change them there too. */
+
+@font-face { font-family: "iA Writer Mono"; font-weight: 400; font-display: swap; src: url(fonts/iAWriterMonoS-Regular.woff2) format("woff2"); }
+@font-face { font-family: "iA Writer Mono"; font-weight: 700; font-display: swap; src: url(fonts/iAWriterMonoS-Bold.woff2) format("woff2"); }
+
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fdfdfc, #161615);
+  --ink: light-dark(#171716, #d8d8d4);
+  --muted: light-dark(#686863, #a0a098);
+  --rule: light-dark(#e3e3df, #33332f);
+  --bar: light-dark(#358ee6, #4a9ef8);
+  --wash: light-dark(#f1f1ee, #222220);
+  --code-paper: light-dark(#f8f8f7, #1c1c1b);
+  --code-string: light-dark(#0a6640, #7cc99a);
+  --code-constant: light-dark(#9a3c00, #f0a070);
+  --code-keyword: light-dark(#8a2386, #d99ae0);
+  --code-function: light-dark(#1f5fb0, #8bbcf2);
+  --code-type: light-dark(#755000, #d9bd6a);
+  --mono: "iA Writer Mono", ui-monospace, Menlo, Consolas, monospace;
+  /* How much of the header stays in view, the row above it on a narrow
+     screen, and the space at the page's sides. */
+  --bar-height: 3.5rem;
+  --site-height: 3.5rem;
+  --gutter: 1.25rem;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+/* Keeps a linked definition below the header. */
+html { scroll-padding-top: calc(var(--bar-height) + 0.5rem); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  max-width: 66rem; margin: 0 auto; padding: 0 var(--gutter);
+  background: var(--paper); color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+a { color: inherit; text-underline-offset: 0.2em; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
+a:hover { text-decoration-color: currentColor; }
+button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--bar); outline-offset: 2px; border-radius: 2px; }
+
+header {
+  position: sticky; top: 0; z-index: 1;
+  display: grid; grid-template-columns: fit-content(24rem) minmax(0, 1fr) auto; align-items: center; gap: 0 2rem;
+  height: var(--bar-height);
+  border-bottom: 1px solid var(--rule); background: var(--paper);
+}
+/* The name stays on one line: as wide as the sidebar where it is short, and
+   cut off where it is very long. */
+.site { display: flex; gap: 0.5rem; min-width: 11rem; margin: 0; white-space: nowrap; }
+.site a { text-decoration: none; }
+.home { color: var(--muted); }
+.home::after { content: "/"; padding-left: 0.5rem; color: var(--muted); }
+.package { overflow: hidden; font-weight: 700; text-overflow: ellipsis; }
+.theme { order: 1; padding: 0.75rem; margin-right: -0.75rem; color: var(--muted); }
+.theme:hover { color: var(--ink); }
+/* The theme: an icon for the one in force, system, light or dark. */
+.theme svg { display: none; width: 1.2rem; fill: none; stroke: currentColor; stroke-width: 2; }
+.theme[data-theme="system"] .for-system, .theme[data-theme="light"] .for-light, .theme[data-theme="dark"] .for-dark { display: block; }
+.menu { display: none; }
+
+/* Search needs scripts, and is left out without them. */
+:root:not(.js) .search { visibility: hidden; }
+.search { position: relative; }
+#search {
+  width: 100%; height: 2.5rem; padding: 0 0.75rem;
+  border: 1px solid var(--rule); border-radius: 8px; background: var(--code-paper);
+  color: inherit; font: inherit; appearance: none;
+}
+#search::placeholder { color: var(--muted); opacity: 1; }
+#search:focus-visible { outline-offset: -1px; border-radius: 8px; }
+.search kbd { position: absolute; top: 0; right: 0.9rem; color: var(--muted); font: 0.8125rem/2.5rem var(--mono); pointer-events: none; }
+#search:is(:focus, :not(:placeholder-shown)) + kbd { display: none; }
+#results {
+  position: absolute; inset: calc(100% + 0.25rem) 0 auto;
+  max-height: calc(100dvh - var(--bar-height) - 1rem); margin: 0; padding: 0.25rem; overflow-y: auto; overscroll-behavior: contain;
+  border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+  list-style: none;
+}
+#results a { display: grid; grid-template-columns: 14rem minmax(0, 1fr); align-items: baseline; gap: 0 1rem; padding: 0.3rem 0.5rem; border-radius: 5px; text-decoration: none; }
+#results span { overflow-wrap: anywhere; }
+#results code { overflow: hidden; color: var(--muted); font-size: 0.8125rem; text-overflow: ellipsis; white-space: nowrap; }
+#results :is(.chosen a, a:hover) { background: var(--wash); }
+
+/* Every page on the left and what this one defines on the right, or both on
+   the left where there is no room for a third column. */
+.layout { display: grid; grid-template-columns: 11rem minmax(0, 1fr); align-items: start; gap: 0 2rem; }
+nav { display: block; width: auto; height: auto; margin: 0; border: 0; background: none; color: var(--muted); }
+nav { position: sticky; top: var(--bar-height); max-height: calc(100dvh - var(--bar-height)); padding: 2.25rem 0; overflow-y: auto; }
+nav :is(h2, summary) { margin: 0 0 0.25rem; color: var(--ink); font-size: 1rem; font-weight: 700; }
+nav summary { cursor: pointer; }
+nav h3 { margin: 0.9rem 0 0.15rem; font-size: 0.8125rem; font-weight: 400; }
+nav ul { margin: 0; padding: 0; list-style: none; }
+nav a { display: block; padding: 0.1rem 0; overflow-wrap: anywhere; text-decoration: none; }
+nav a:hover, nav [aria-current] { color: var(--ink); }
+nav [aria-current] { font-weight: 700; }
+.within { padding-left: 1rem; }
+.pages + .here { margin-top: 1.25rem; }
+.here a { font: 0.9375rem/1.5 var(--mono); }
+.here a:hover { text-decoration: underline; }
+.here .constant { color: var(--code-constant); }
+.here .function { color: var(--code-function); }
+.here .method { color: var(--ink); }
+.here ul a:hover { color: inherit; }
+@media (width >= 72rem) {
+  body:has(.pages) { max-width: 82rem; }
+  .layout:has(.pages) { grid-template-columns: 11rem minmax(0, 1fr) 13rem; }
+  nav:has(.pages) { display: contents; }
+  .pages, .pages + .here { position: sticky; top: var(--bar-height); max-height: calc(100dvh - var(--bar-height)); margin: 0; padding: 2.25rem 0; overflow-y: auto; }
+  .pages summary { list-style: none; pointer-events: none; }
+  .pages summary::-webkit-details-marker { display: none; }
+  .pages + .here { grid-area: 1 / 3; }
+}
+
+main { min-width: 0; padding: 2rem 0 4rem; }
+h1 { margin: 0 0 0.5rem; font-size: 1.75rem; line-height: 1.25; }
+h1 small { color: var(--muted); font-size: 1rem; font-weight: 400; }
+main h2 { margin: 2rem 0 0.5rem; font-size: 1.3rem; }
+p, main ul { margin: 0 0 0.5rem; }
+main ul { padding-left: 1.25rem; }
+code { overflow-wrap: anywhere; font: 0.9em var(--mono); font-variant-ligatures: none; }
+
+/* A long line wraps between words, and what follows the break is indented, so
+   the end of a signature or an example is never out of sight. */
+pre { margin: 0; font: 0.8125rem/1.6 var(--mono); font-variant-ligatures: none; white-space: pre-wrap; text-indent: 2ch hanging each-line; }
+pre code { font: inherit; }
+pre a { text-decoration-color: var(--rule); }
+.declaration, .examples, .source pre { padding: 0.75rem 1rem; border: 1px solid var(--rule); border-radius: 8px; background: var(--code-paper); }
+.declaration { margin-bottom: 1rem; }
+
+.children { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0.35rem 1.5rem; margin: 0; }
+.children dt { overflow-wrap: anywhere; }
+.children dd { margin: 0; }
+.children p { margin: 0; }
+
+.definition { margin-top: 2rem; }
+h2 + .definition { margin-top: 1rem; }
+/* A definition begins with its signature on a band of its own, then where its
+   source is: beside it where both fit, and otherwise beneath. */
+.head { display: flex; flex-wrap: wrap; align-items: baseline; margin-bottom: 0.6rem; padding: 0.5rem 1rem; border-radius: 8px; background: var(--wash); }
+.signature { font-size: 1rem; line-height: 1.5; }
+.name { font-weight: 700; }
+:target > .head { box-shadow: inset 0 0 0 1px var(--bar); }
+.source { margin-left: auto; padding-left: 1rem; color: var(--muted); font: 0.8125rem/1.6 var(--mono); text-decoration: none; }
+
+.keyword { color: var(--code-keyword); }
+.type { color: var(--code-type); }
+.effect { color: var(--code-function); }
+.number { color: var(--code-constant); }
+.string { color: var(--code-string); }
+.comment { color: var(--muted); }
+.arrow { white-space: nowrap; }
+
+/* Without a link, the source is folded here instead, and opens beneath the
+   signature: its parts lie in the head's own row. */
+details.source { max-width: 100%; }
+@supports selector(::details-content) { details.source { display: contents; } }
+.source summary { margin-left: auto; padding-left: 1rem; cursor: pointer; }
+.source summary:hover, a.source:hover { color: var(--ink); text-decoration: underline; }
+.source[open]::details-content { flex-basis: 100%; min-width: 0; }
+.source pre { margin-top: 0.35rem; overflow-x: auto; color: var(--ink); white-space: pre; }
+
+/* On a phone the frame reaches the screen's edges, its code in line with the
+   text. */
+@media (width < 48rem) {
+  :root { --site-height: 3rem; --gutter: 1rem; }
+  /* The header hides what passes beneath it, from edge to edge. */
+  header { box-shadow: calc(-1 * var(--gutter)) 0 var(--paper), var(--gutter) 0 var(--paper); }
+  .declaration, .examples, .source pre { margin-inline: calc(-1 * var(--gutter)); padding: 0.625rem var(--gutter); border-inline: 0; border-radius: 0; font-size: 0.6875rem; }
+  .head { margin-inline: calc(-1 * var(--gutter)); padding: 0.5rem var(--gutter) 0.25rem; border-radius: 0; }
+}
+
+/* A narrow screen has no sidebar: the header's button opens it as a panel.
+   The search takes a line of its own, which stays in view. */
+@media (width < 56rem) {
+  header {
+    top: calc(-1 * var(--site-height));
+    grid-template: var(--site-height) minmax(0, 1fr) / auto minmax(0, 1fr); gap: 0 1rem;
+    height: calc(var(--site-height) + var(--bar-height));
+  }
+  .site { grid-column: 1 / -1; grid-row: 1; margin-right: 2.25rem; }
+  .theme { grid-column: 2; grid-row: 1; order: 0; justify-self: end; }
+  .menu { display: block; height: 2.75rem; color: var(--muted); }
+  .menu:hover { color: var(--ink); }
+  .search { position: static; }
+  #search { height: 2.75rem; }
+  .search kbd { display: none; }
+  #results { top: calc(100% - 0.25rem); }
+  #results a { grid-template-columns: minmax(0, 1fr); padding: 0.4rem 0.5rem; }
+  .layout { display: block; }
+  nav:not(:popover-open) { display: none; }
+  nav :is(a, summary) { padding: 0.55rem 0; }
+  .children { display: block; }
+  .children dd { margin-bottom: 0.75rem; }
+  /* A tap reaches past the line, into the space beneath it. */
+  a.source, .source summary { margin-block: -0.25rem -0.4rem; padding-block: 0.25rem 0.6rem; }
+}
+nav:popover-open {
+  position: fixed; inset: 0 auto 0 0;
+  width: min(20rem, 85vw); max-height: none; padding: 1rem var(--gutter);
+  border-right: 1px solid var(--rule); background: var(--paper); font-size: 1rem;
+}
+nav::backdrop { background: rgb(0 0 0 / 0.35); }

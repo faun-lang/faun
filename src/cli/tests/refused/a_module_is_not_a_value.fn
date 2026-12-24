@@ -1,0 +1,3 @@
+import faun.combinatorics
+
+value = combinatorics

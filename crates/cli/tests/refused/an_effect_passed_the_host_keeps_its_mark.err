@@ -1,7 +1,0 @@
-error: this expression's result is discarded
- --> an_effect_passed_the_host_keeps_its_mark.fn:4:3
-  |
-4 |   greet(host)
-  |   ^^^^^^^^^^^ unused
-  |
-  = help: call an effect with its `!`: `greet!(…)`

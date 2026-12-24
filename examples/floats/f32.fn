@@ -8,10 +8,10 @@ import helpers {f, is_unordered, is_eq}
 
 # Spec-defined results: correctly rounded, the standard's special cases.
 expect F32.add(1.0, 1.0) == 2.0
-expect F32.add(0.1, 0.2) == 0.3                       # the binary32 nearest to 0.3
-expect F32.mul(0.1, 10.0) == 1.0                      # rounds back to one
-expect F32.div(1.0, 3.0).to_bits() == 0x3eaaaaab      # a third, correctly rounded
-expect F32.sqrt(2.0).to_bits() == 0x3fb504f3        # the root of two
+expect F32.add(0.1, 0.2) == 0.3  # the binary32 nearest to 0.3
+expect F32.mul(0.1, 10.0) == 1.0  # rounds back to one
+expect F32.div(1.0, 3.0).to_bits() == 0x3eaaaaab  # a third, correctly rounded
+expect F32.sqrt(2.0).to_bits() == 0x3fb504f3  # the root of two
 
 # Declared precision and explicit fma: a product rounds once before a sum,
 # and only `fma` sees the exact product. (1 + 2^-23)^2 rounds to 1 + 2^-22;
@@ -32,11 +32,11 @@ expect F32.add(16777216.0, 2.0) == 16777218.0
 expect F32.add(16777216.0, 3.0) == 16777220.0
 
 # One NaN, from every invalid operation and from any NaN operand.
-expect F32.infinity.sub(F32.infinity).to_bits() == 0x7fc00000   # Inf - Inf
-expect F32.mul(0.0, F32.infinity).to_bits() == 0x7fc00000              # 0 * Inf
-expect F32.div(0.0, 0.0).to_bits() == 0x7fc00000                         # 0 / 0
-expect F32.sqrt(-1.0).to_bits() == 0x7fc00000                       # the root of -1
-expect f(0x7f800001).add(1.0).to_bits() == 0x7fc00000               # a NaN with a payload, consumed
+expect F32.infinity.sub(F32.infinity).to_bits() == 0x7fc00000  # Inf - Inf
+expect F32.mul(0.0, F32.infinity).to_bits() == 0x7fc00000  # 0 * Inf
+expect F32.div(0.0, 0.0).to_bits() == 0x7fc00000  # 0 / 0
+expect F32.sqrt(-1.0).to_bits() == 0x7fc00000  # the root of -1
+expect f(0x7f800001).add(1.0).to_bits() == 0x7fc00000  # a NaN with a payload, consumed
 
 # A NaN's sign and payload are not part of its value: every pattern reads
 # back canonical, compares equal, has no sign, and behaves alike everywhere.
@@ -63,40 +63,40 @@ expect f(0x80000000) < f(0x00000000)
 expect f(0x00000000) < f(0x3f800000)
 expect 1.0 < F32.infinity
 expect F32.infinity < F32.nan
-expect F32.infinity < f(0xffc00000)   # whatever pattern the NaN has
+expect F32.infinity < f(0xffc00000)  # whatever pattern the NaN has
 expect is_eq(F32.partial_compare(-0.0, 0.0))
 expect is_unordered(F32.partial_compare(F32.nan, 1.0))
 
 # Gradual underflow: subnormals are values, and rounding reaches them.
 expect f(0x00000001).add(f(0x00000001)).to_bits() == 0x00000002
-expect f(0x00800000).mul(0.5).to_bits() == 0x00400000   # the smallest normal, halved
-expect f(0x00000003).mul(0.5).to_bits() == 0x00000002   # 1.5 units rounds to even
-expect f(0x00000001).mul(0.5) == 0.0                     # half a unit rounds to even
+expect f(0x00800000).mul(0.5).to_bits() == 0x00400000  # the smallest normal, halved
+expect f(0x00000003).mul(0.5).to_bits() == 0x00000002  # 1.5 units rounds to even
+expect f(0x00000001).mul(0.5) == 0.0  # half a unit rounds to even
 
 # Total operations: the standard's default results, and never a trap.
 expect F32.div(1.0, 0.0) == F32.infinity
 expect F32.div(-1.0, 0.0) == F32.infinity.neg()
-expect F32.mul(3.4028235e38, 2.0) == F32.infinity   # overflow
+expect F32.mul(3.4028235e38, 2.0) == F32.infinity  # overflow
 
 # Signed zero, as the standard assigns it.
 expect F32.add(-0.0, -0.0).inspect() == "-0.0"
 expect F32.add(-0.0, 0.0).inspect() == "0.0"
-expect F32.add(1.0, -1.0).inspect() == "0.0"    # exact cancellation
+expect F32.add(1.0, -1.0).inspect() == "0.0"  # exact cancellation
 expect F32.mul(-0.0, 1.0).inspect() == "-0.0"
 expect F32.copy_sign(1.0, -0.0) == -1.0
 
 # Text round-trips: the shortest decimal that reads back, always a literal,
 # and parsing correctly rounded, ties to even.
 expect F32.inspect(1.0) == "1.0"
-expect F32.inspect(0.1) == "0.1"                     # not 0.100000001
-expect F32.div(1.0, 3.0).inspect() == "0.33333334"     # nine digits when it takes them
+expect F32.inspect(0.1) == "0.1"  # not 0.100000001
+expect F32.div(1.0, 3.0).inspect() == "0.33333334"  # nine digits when it takes them
 expect F32.inspect(3.4028235e38) == "3.4028235e38"
 expect F32.inspect(1.0e-45) == "1.0e-45"
 expect F32.inspect(-0.0) == "-0.0"
 expect F32.nan.inspect() == "NaN"
 expect F32.infinity.neg().inspect() == "-Infinity"
 expect F32.from_str("0.1") == Ok(0.1)
-expect F32.from_str("16777217") == Ok(16777216.0)   # a tie, to even
+expect F32.from_str("16777217") == Ok(16777216.0)  # a tie, to even
 expect F32.from_str("3.4028236e38") == Ok(F32.infinity)
 expect F32.from_str("1e-46") == Ok(0.0)
 expect F32.from_str("1e") == Error(Malformed)
@@ -116,10 +116,10 @@ expect F32.inspect([1.5, 2.5].sum()) == "4.0"
 
 # Conversions with the integers: correctly rounded in, exact out, and the
 # five roundings to an integer value, each keeping the sign of a zero.
-expect F32.round_of_nat(16777217) == 16777216.0                  # a tie, to even
-expect F32.round_of_nat(0).to_bits() == 0                        # positive zero
-expect F32.round_of_nat(8388607).to_bits() == 0x4afffffe         # 2^23 - 1, exact
-expect F32.round_of_nat(8388608).to_bits() == 0x4b000000         # 2^23
+expect F32.round_of_nat(16777217) == 16777216.0  # a tie, to even
+expect F32.round_of_nat(0).to_bits() == 0  # positive zero
+expect F32.round_of_nat(8388607).to_bits() == 0x4afffffe  # 2^23 - 1, exact
+expect F32.round_of_nat(8388608).to_bits() == 0x4b000000  # 2^23
 expect F32.round_of_nat(8388609).to_bits() == 0x4b000001
 expect F32.round_of_nat(2.pow(100)) == 1.2676506e30
 expect F32.round_of_nat(10.pow(40)) == F32.infinity

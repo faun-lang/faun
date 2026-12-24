@@ -1,4 +1,0 @@
-import std.host {Host}
-
-nothing : Nat -> Bool
-nothing(_) -> [].sort().size() == 0

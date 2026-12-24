@@ -1,0 +1,4 @@
+import faun.host {Host}
+
+nothing : Nat -> Bool
+nothing(_) -> [].sort().size() == 0

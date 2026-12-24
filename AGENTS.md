@@ -47,6 +47,4 @@ Follow [the note on comparing compilers](eval/README.md#choosing-an-optimization
 when choosing an optimization. `just compare` measures this compiler against
 another revision of itself. Comparisons with other languages belong in
 [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), which this
-repository's tests and checks never read. Only the [site](site) does, for its
-examples and history, from a checkout named in `FAUN_BENCHMARKS` or at
-`../benchmarks`.
+repository's tests and checks never read.

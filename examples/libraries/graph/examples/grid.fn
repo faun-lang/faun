@@ -4,11 +4,7 @@
 # nodes there are, and the edges leaving each. Returning every edge once as
 # well, which an undirected graph does, lets it be split into components.
 
-package {
-  uses: {
-    graph: "../src/graph"
-  }
-}
+package {uses: {graph: "../src/graph"}}
 
 import graph {Edge, bfs, dfs, components, dijkstra, astar}
 
@@ -23,7 +19,12 @@ Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
   edges_from(Maze({width, height, walls}), cell) -> (
     x = cell % width
     y = cell / width
-    beside = [(x > 0, cell - 1), (x + 1 < width, cell + 1), (y > 0, cell - width), (y + 1 < height, cell + width)]
+    beside = [
+      (x > 0, cell - 1),
+      (x + 1 < width, cell + 1),
+      (y > 0, cell - width),
+      (y + 1 < height, cell + width),
+    ]
     inside = beside.keep_if(|(within, _)| within)
     open = inside.drop_if(|(_, next)| walls.contains(next))
     open.map(|(_, next)| {target: next, weight: 1})

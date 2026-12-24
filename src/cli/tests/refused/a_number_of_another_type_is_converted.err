@@ -1,0 +1,69 @@
+error: these operands have different types
+ --> a_number_of_another_type_is_converted.fn:2:20
+  |
+2 | exact(n, i) -> n + i
+  |                -   ^ expected `Nat`, found `Int`
+  |                |
+  |                expected because this is `Nat`
+  |
+  = help: convert it: `n.to_int()`
+
+error: these operands have different types
+ --> a_number_of_another_type_is_converted.fn:5:21
+  |
+5 | narrow(a, b) -> a + b
+  |                 -   ^ expected `U8`, found `U16`
+  |                 |
+  |                 expected because this is `U8`
+  |
+  = help: convert it: `U16.of_u8(a)`
+
+error: these operands have different types
+ --> a_number_of_another_type_is_converted.fn:8:22
+  |
+8 | rounded(n, x) -> n * x
+  |                  -   ^ expected `Nat`, found `F64`
+  |                  |
+  |                  expected because this is `Nat`
+  |
+  = help: round it to an `F64`: `F64.round_of_nat(n)`
+
+error: `wrapped` returns the wrong type
+  --> a_number_of_another_type_is_converted.fn:11:15
+   |
+10 | wrapped : Nat -> U8
+   |                  -- expected because of this return type
+11 | wrapped(n) -> n + 1
+   |               ^^^^^ expected `U8`, found `Nat`
+   |
+   = help: keep its low 8 bits: `U8.wrap(n + 1)`
+
+error: `magnitude` returns the wrong type
+  --> a_number_of_another_type_is_converted.fn:14:17
+   |
+13 | magnitude : Int -> Nat
+   |                    --- expected because of this return type
+14 | magnitude(i) -> i
+   |                 ^ expected `Nat`, found `Int`
+   |
+   = help: convert it, which returns a `Result`: `Nat.from_int(i)`
+
+error: `whole` returns the wrong type
+  --> a_number_of_another_type_is_converted.fn:17:13
+   |
+16 | whole : F64 -> Nat
+   |                --- expected because of this return type
+17 | whole(x) -> x
+   |             ^ expected `Nat`, found `F64`
+   |
+   = help: take its integer part, an `Int` in a `Result`: `x.integer_part()`
+
+error: `each` returns the wrong type
+  --> a_number_of_another_type_is_converted.fn:20:16
+   |
+19 | each : List(U8) -> List(Nat)
+   |                    --------- expected because of this return type
+20 | each(bytes) -> bytes
+   |                ^^^^^ expected `List(Nat)`, found `List(U8)`
+   |
+   = help: convert each element: `bytes.map(|x| x.to_nat())`

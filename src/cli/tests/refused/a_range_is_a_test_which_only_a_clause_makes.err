@@ -1,0 +1,8 @@
+error: a lambda's parameter cannot test a range
+ --> a_range_is_a_test_which_only_a_clause_makes.fn:1:47
+  |
+1 | main!(host) -> host.exit!(U8.wrap([1, 2].map(|0..9| 1).size()))
+  |                                               ^^^^
+  |
+  = note: a test can fail, and a lambda has no other clause
+  = help: test the argument in the lambda's body: `|x| if x is 0..9 then 1 else …`

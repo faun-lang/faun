@@ -1,20 +1,11 @@
 # Parse every line as two natural numbers separated by `x`.
 
-package {
-  uses: {
-    parser: "../src/parser"
-  }
-}
+package {uses: {parser: "../src/parser"}}
 
 import parser {Input}
 
-pairs(text) -> Input.from_str(text)
-  .lines()
-  .nat()?
-  .skip_byte('x')?
-  .nat()?
-  .map(pair_row)
-  .finish()
+pairs(text) ->
+  Input.of_str(text).lines().nat()?.skip_byte('x')?.nat()?.map(pair_row).finish()
 
 pair_row : ((Nat, Nat)) -> {left: Nat, right: Nat}
 pair_row((left, right)) -> {left, right}

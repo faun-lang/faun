@@ -1,0 +1,38 @@
+# Arithmetic as recursion over the constructors it is written in, on a
+# count nothing knows before the program runs.
+
+import faun.host {Host}
+import faun {Succ}
+
+compare : (Nat, Nat) -> Order
+compare(0, 0) -> Eq
+compare(0, Succ(_)) -> Lt
+compare(Succ(_), 0) -> Gt
+compare(Succ(m), Succ(n)) -> compare(m, n)
+
+under : Order -> Bool
+under(Lt) -> True
+under(_) -> False
+
+min : (Nat, Nat) -> Nat
+min(a, b) -> under(compare(a, b)).select(a, b)
+
+below : (Nat, Nat) -> Bool
+below(_, 0) -> False
+below(0, Succ(_)) -> True
+below(Succ(a), Succ(b)) -> below(a, b)
+
+finish! : (Host, Bool, Nat) => []
+finish!(host, True, n) -> (
+  two = n + n
+  four = two * two
+  eight = two * four
+  host.exit!(U8.wrap(min(four, eight - two)))
+)
+finish!(host, False, _) -> host.exit!(0)
+
+main!(host) -> (
+  wrote = host.stdout.write_some!([])
+  count = wrote.ok_or(0) + 1
+  finish!(host, below(count, 2), count)
+)

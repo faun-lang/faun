@@ -1,0 +1,8 @@
+error: `*` cannot be written in a value the definition gives out
+ --> a_result_record_writes_no_star.fn:2:12
+  |
+2 | f : Nat -> {x: Nat, *}
+  |            ^^^^^^^^^^^
+  |
+  = note: `*` stands for what the caller chooses, so it can only be in the type of a value the caller gives, such as a parameter
+  = help: remove the `*`, or write `_` to let the compiler infer the type

@@ -1,5 +1,0 @@
-error: type `Failure` has no visible constructor `NotFound`
- --> a_sealed_constructor_is_not_reached_by_qualifying_it/main.fn:6:16
-  |
-6 | leak = Failure.NotFound
-  |                ^^^^^^^^

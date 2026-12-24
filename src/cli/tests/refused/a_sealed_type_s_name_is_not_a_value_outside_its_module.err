@@ -1,0 +1,25 @@
+error: constructor `Counter` is private to `counter`
+ --> a_sealed_type_s_name_is_not_a_value_outside_its_module/main.fn:3:9
+  |
+3 | start = Counter({count: 1})
+  |         ^^^^^^^
+  |
+  = note: `counter` exports `Counter` without its constructors
+  = help: use a method of `Counter`, or export its constructors: `export {Counter.*}`
+
+error: constructor `Counter` is private to `counter`
+ --> a_sealed_type_s_name_is_not_a_value_outside_its_module/main.fn:5:16
+  |
+5 | next = Counter.Counter({count: 2})
+  |                ^^^^^^^
+  |
+  = note: `counter` exports `Counter` without its constructors
+  = help: use a method of `Counter`, or export its constructors: `export {Counter.*}`
+
+error: type `Counter` has no constructor `Nothing`
+ --> a_sealed_type_s_name_is_not_a_value_outside_its_module/main.fn:7:16
+  |
+7 | none = Counter.Nothing
+  |                ^^^^^^^
+  |
+  = note: `counter` exports `Counter` without its constructors

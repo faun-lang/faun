@@ -1,0 +1,8 @@
+error: type `a` has no field `count`
+ --> a_signature_cannot_bound_a_field.fn:2:9
+  |
+2 | f(v) -> v.count
+  |         ^^^^^^^
+  |
+  = note: `a` can be any type
+  = help: write the type of a record with the field: `{count: _, *}`

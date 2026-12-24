@@ -1,0 +1,21 @@
+error: `Int` has no method `to_nat`
+ --> a_conversion_under_another_name.fn:2:9
+  |
+2 | f(i) -> i.to_nat()
+  |         ^^^^^^^^^^
+  |
+  = help: convert it, which returns a `Result`: `Nat.from_int(i)`
+
+error: `Nat` has no method `to_f64`
+ --> a_conversion_under_another_name.fn:5:9
+  |
+5 | g(n) -> n.to_f64()
+  |         ^^^^^^^^^^
+  |
+  = help: round it to an `F64`: `F64.round_of_nat(n)`
+
+error: `List(Nat)` has no method `to_nat`
+ --> a_conversion_under_another_name.fn:8:10
+  |
+8 | h(xs) -> xs.to_nat()
+  |          ^^^^^^^^^^^

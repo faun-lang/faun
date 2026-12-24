@@ -15,7 +15,6 @@ Offset : [Offset(Int)].(
 
   inspect : Offset -> Str
 
-
   # UTC's own offset, zero.
   utc : Offset
   utc = Offset(Int.zero)
@@ -51,7 +50,7 @@ Offset : [Offset(Int)].(
     whole = seconds.abs()
     lead = seconds.is_negative().select("-", "+")
     rest = whole % 60
-    tail = (rest == 0).select("", ":".concat(two(rest)))
+    tail = (rest == 0).select("", ":${two(rest)}")
     "${lead}${two(whole / 3600)}:${two(whole / 60 % 60)}${tail}"
   )
   expect Offset(-18000).to_rfc3339() == "-05:00"
@@ -92,7 +91,8 @@ read_offset(bytes) -> (
 
 # Two digits after a colon or none, where the separator so far, `Colon`,
 # `Bare` or `Unknown`, allows it; zero where no digits follow.
-offset_part : (List(U8), [Colon, Bare, Unknown]) -> Result(([Colon, Bare, Unknown], Nat, List(U8)), [Malformed])
+offset_part : (List(U8), [Colon, Bare, Unknown]) ->
+  Result(([Colon, Bare, Unknown], Nat, List(U8)), [Malformed])
 offset_part([':', *rest], Colon | Unknown) -> (
   (value, after) = digits(rest, 2)?
   Ok((Colon, value, after))

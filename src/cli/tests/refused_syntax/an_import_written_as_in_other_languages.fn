@@ -1,0 +1,10 @@
+import {permutations} from faun.combinatorics
+import faun.combinatorics.{permutations}
+import faun.combinatorics (permutations)
+import faun::combinatorics
+export double
+import {readFile} from "std.fs"
+import faun.combinatorics as combinatorics
+import faun.combinatorics {permutations as p}
+import "std.fs"
+import { double } from "./maths"

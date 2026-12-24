@@ -1,0 +1,15 @@
+error: function `increment` needs its parameters beside its name
+ --> a_lambda_written_where_none_can_be.fn:1:14
+  |
+1 | increment = |x| x + 1
+  |              ^
+  |
+  = help: write `increment(x) -> x + 1`
+
+error: this lambda needs a parameter
+ --> a_lambda_written_where_none_can_be.fn:2:24
+  |
+2 | constant(xs) -> xs.map(|| 3)
+  |                        ^^
+  |
+  = help: write `_` for a parameter it does not use: `|_| …`

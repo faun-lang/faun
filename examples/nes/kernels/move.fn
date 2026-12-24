@@ -8,14 +8,24 @@ turned(thing)
   else turned_y(thing)
 
 turned_y : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
-turned_y(thing) -> if thing.y >= 220 | thing.y < 8 then {dy: 0 - thing.dy, *thing} else thing
+turned_y(thing) ->
+  if thing.y >= 220 | thing.y < 8 then {dy: 0 - thing.dy, *thing} else thing
 
 frames(things, 0) -> things
 frames(things, left) -> frames(things.map(step), left - 1)
 
-made : (Nat, List({x: U8, y: U8, dx: U8, dy: U8})) -> List({x: U8, y: U8, dx: U8, dy: U8})
+made :
+  (Nat, List({x: U8, y: U8, dx: U8, dy: U8})) -> List({x: U8, y: U8, dx: U8, dy: U8})
 made(16, things) -> things
-made(at, things) -> made(at + 1, things.append({x: U8.wrap(at * 13 + 20), y: U8.wrap(at * 11 + 20), dx: U8.wrap(at % 3 + 1), dy: U8.wrap(at % 2 + 1)}))
+made(at, things) -> made(
+  at + 1,
+  things.append({
+    x: U8.wrap(at * 13 + 20),
+    y: U8.wrap(at * 11 + 20),
+    dx: U8.wrap(at % 3 + 1),
+    dy: U8.wrap(at % 2 + 1),
+  }),
+)
 
 seed(True) -> 1
 seed(False) -> 0

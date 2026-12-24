@@ -1,0 +1,55 @@
+error: unknown operator `:=`
+ --> assignment_operators_of_other_languages.fn:1:7
+  |
+1 | count := 1
+  |       ^^
+  |
+  = help: write `=`: `count = 1`
+
+error: unknown operator `::`
+ --> assignment_operators_of_other_languages.fn:2:7
+  |
+2 | count :: Nat
+  |       ^^
+  |
+  = help: write one `:`: `count : Nat`
+
+error: unknown operator `::`
+ --> assignment_operators_of_other_languages.fn:3:14
+  |
+3 | color = Color::Red
+  |              ^^
+  |
+  = help: write `.`: `Color.Red`
+
+error: unknown operator `+=`
+ --> assignment_operators_of_other_languages.fn:5:5
+  |
+5 |   n += 1
+  |     ^^
+  |
+  = help: bind the name again: `n = n + 1`
+
+error: unknown operator `-=`
+ --> assignment_operators_of_other_languages.fn:9:5
+  |
+9 |   n -= 1
+  |     ^^
+  |
+  = help: bind the name again: `n = n - 1`
+
+error: unknown operator `*=`
+  --> assignment_operators_of_other_languages.fn:13:5
+   |
+13 |   n *= 2 + 3
+   |     ^^
+   |
+   = help: bind the name again: `n = n * (2 + 3)`
+
+error: unknown operator `+=`
+  --> assignment_operators_of_other_languages.fn:17:14
+   |
+17 |   person.age += 1
+   |              ^^
+   |
+   = help: bind a changed copy: `person = {age: person.age + 1, *person}`

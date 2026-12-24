@@ -1,0 +1,8 @@
+error: the compiler cannot derive `compare` for `Pair`
+ --> a_record_shows_its_fields_in_the_order_of_their_names_not_the_order_first_met.fn:2:3
+  |
+2 |   compare : (Pair, Pair) -> Order
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `Pair` contains `{aardvark: Nat, zebra: Nat}`, and a record has no order
+  = help: write a `compare` clause in the block of `Pair`: `compare(Pair(a), Pair(b)) -> (a.aardvark, a.zebra).compare((b.aardvark, b.zebra))`

@@ -1,0 +1,7 @@
+error: `v` is not in scope here
+ --> what_a_test_binds_under_an_or_is_seen_nowhere.fn:2:48
+  |
+2 | either(r, ready) -> if r is Ok(v) | ready then v else 0
+  |                                                ^ the test that binds `v` might not succeed here
+  |
+  = note: `|` keeps only the names that both sides bind

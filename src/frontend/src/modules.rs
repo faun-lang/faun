@@ -1,0 +1,1734 @@
+//! [`load_program`] loads modules from the importing package's root.
+//!
+//! Modules remain separate so their source spans stay local.
+//! The compiler exposes the target's host at the virtual path `faun.host`.
+//! Only a package's root module may declare its dependencies.
+
+#![allow(
+    clippy::too_many_lines,
+    clippy::useless_let_if_seq,
+    reason = "functions here predate the 40-line limit and are still to split"
+)]
+
+mod graph;
+mod similar;
+
+use rustc_hash::FxHashMap as HashMap;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::ast::{
+    AliasDecl, ConstraintAliasDecl, DataDecl, DataRepresentation, Dependency, Export, HeaderDecl,
+    HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
+};
+use super::diagnostic::Diagnostic;
+use super::packages::{self, DependencySpec, PackageUrl, Packages};
+use super::spelling::closest;
+use super::{Source, SourceId, Sources, Symbol, Symbols};
+pub use faun_diagnostics::ModuleId;
+use faun_diagnostics::modules::{
+    LoadError, ModuleFileError, Namespace, NotExportedCause, OtherName, cannot_read, not_a_file,
+};
+use faun_diagnostics::packages::PackageError;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeBinding {
+    pub canonical: Symbol,
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub constructors: HashMap<Symbol, Symbol>,
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub methods: HashMap<Symbol, Symbol>,
+    /// The type parameters, as declared.
+    pub parameters: Vec<Symbol>,
+    pub kind: TypeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TypeKind {
+    Data,
+    Alias,
+    Constraints,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interface {
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub values: HashMap<Symbol, Symbol>,
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub types: HashMap<Symbol, TypeBinding>,
+    /// Constructors are scoped to types, so one spelling can name several.
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub constructors: HashMap<Symbol, Vec<Symbol>>,
+    /// Modules bound by a brace-less import. A module name shares the
+    /// values' namespace, so neither can shadow the other.
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub modules: HashMap<Symbol, ModuleId>,
+}
+
+impl TypeBinding {
+    /// An alias of either kind has no constructors or methods of its own.
+    #[must_use]
+    pub fn is_alias(&self) -> bool {
+        self.kind != TypeKind::Data
+    }
+}
+
+impl Interface {
+    pub(crate) fn merge(&mut self, other: &Self) -> Result<(), Clash> {
+        merge_map(&mut self.values, &other.values)?;
+        for (&name, &module) in &other.modules {
+            let differs = self.modules.get(&name).is_some_and(|&had| had != module);
+            if differs || self.values.contains_key(&name) {
+                return Err(Clash {
+                    namespace: Namespace::Module,
+                    name,
+                });
+            }
+            self.modules.insert(name, module);
+        }
+        if let Some(&name) = self
+            .modules
+            .keys()
+            .find(|name| other.values.contains_key(name))
+        {
+            return Err(Clash {
+                namespace: Namespace::Value,
+                name,
+            });
+        }
+        for (&word, claimants) in &other.constructors {
+            for &canonical in claimants {
+                claim(&mut self.constructors, word, canonical);
+            }
+        }
+        for (&local, binding) in &other.types {
+            if let Some(previous) = self.types.get(&local)
+                && previous.canonical != binding.canonical
+            {
+                return Err(Clash {
+                    namespace: Namespace::Type,
+                    name: local,
+                });
+            }
+            self.types.insert(local, binding.clone());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Clash {
+    pub namespace: Namespace,
+    pub name: Symbol,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LoadedModule {
+    pub id: ModuleId,
+    pub path: PathBuf,
+    pub source: SourceId,
+    pub syntax: Module,
+    pub namespace: Symbol,
+    pub scope: Interface,
+    pub public: Interface,
+    pub import_sources: Vec<ImportSource>,
+}
+
+/// A module that another can certainly import from: one it already does,
+/// `faun`, or `faun.host`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportSource {
+    /// As an import writes it: `faun.combinatorics`.
+    pub path: String,
+    pub module: ModuleId,
+}
+
+impl ImportSource {
+    pub(crate) fn interface<'a>(&self, modules: &'a [LoadedModule]) -> &'a Interface {
+        &modules[self.module.index()].public
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadedProgram {
+    pub sources: Sources,
+    pub symbols: Symbols,
+    pub modules: Vec<LoadedModule>,
+    pub entry: ModuleId,
+    /// This includes the entry and its path imports within the package.
+    pub package: Vec<ModuleId>,
+    pub prelude: ModuleId,
+    /// The target's host is mounted at `faun.host`.
+    pub host: ModuleId,
+    /// Compilation trusts the host's package alone to declare what the target
+    /// provides.
+    pub target: Vec<ModuleId>,
+}
+
+impl LoadedProgram {
+    #[must_use]
+    pub fn module(&self, id: ModuleId) -> &LoadedModule {
+        &self.modules[id.index()]
+    }
+
+    /// # Panics
+    /// Panics if the module or its source is missing from this program.
+    #[must_use]
+    pub fn source(&self, id: ModuleId) -> &Source {
+        self.sources
+            .get(self.module(id).source)
+            .expect("a loaded module has a source")
+    }
+
+    /// Includes dependencies declared but never imported.
+    ///
+    /// # Errors
+    /// Reports invalid package headers.
+    pub fn declared_dependencies(&self) -> Result<Vec<DependencySpec>, Diagnostic> {
+        packages::dependencies(&self.module(self.entry).syntax, self.source(self.entry))
+    }
+
+    pub(crate) fn view(&self) -> Modules<'_> {
+        Modules {
+            symbols: &self.symbols,
+            modules: &self.modules,
+            prelude: self.prelude,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Modules<'a> {
+    pub symbols: &'a Symbols,
+    #[expect(
+        clippy::struct_field_names,
+        reason = "the modules loaded are what it is"
+    )]
+    pub modules: &'a [LoadedModule],
+    pub prelude: ModuleId,
+}
+
+impl Modules<'_> {
+    pub(crate) fn module(&self, id: ModuleId) -> &LoadedModule {
+        &self.modules[id.index()]
+    }
+}
+
+/// Each module sees the prelude, and `host` is mounted at `faun.host`.
+///
+/// # Errors
+/// Reports file, syntax, or import and declaration errors.
+pub fn load_program(
+    entry: &Path,
+    prelude: &Path,
+    host: &Path,
+) -> Result<LoadedProgram, Diagnostic> {
+    load_program_using(entry, prelude, host, Packages::default())
+}
+
+/// Supplies [`load_program`] with resolved URL dependencies.
+///
+/// # Errors
+/// Reports [`load_program`] errors and unresolved URL dependencies.
+pub fn load_program_using(
+    entry: &Path,
+    prelude: &Path,
+    host: &Path,
+    packages: Packages,
+) -> Result<LoadedProgram, Diagnostic> {
+    Loader::standard(prelude, &packages)?.load_package(entry, host, packages)
+}
+
+#[derive(Clone, Debug)]
+struct Root {
+    directory: PathBuf,
+    dependencies: HashMap<String, PathBuf>,
+    package: usize,
+}
+
+enum Loading<'a> {
+    Standard(Root),
+    Package(Root),
+    Within(&'a Root),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StandardModule {
+    module: ModuleId,
+    prelude: ModuleId,
+    path: PathBuf,
+}
+
+struct ImportPath {
+    item_index: usize,
+    span: Span,
+    parts: Vec<String>,
+    part_spans: Vec<Span>,
+}
+
+/// The index of the path part that names a module its package keeps private
+/// or does not have.
+struct NotPublic {
+    at: usize,
+    /// The module that does not export it.
+    outer: ModuleId,
+}
+
+/// A lowercase name an import binds: a module, or a value from one.
+struct ImportedName {
+    span: Span,
+    module: Option<ModuleId>,
+}
+
+struct LinkedImport {
+    item_index: usize,
+    dependency: ModuleId,
+}
+
+/// A module an import names, and what it exports.
+struct ImportedModule<'a> {
+    id: ModuleId,
+    face: &'a Interface,
+    /// All the names it has, where the importing package can export them.
+    own_package: Option<&'a Interface>,
+}
+
+#[derive(Clone, Copy)]
+struct ImportItem<'a> {
+    syntax: &'a Module,
+    index: usize,
+}
+
+impl<'a> ImportItem<'a> {
+    fn declaration(self) -> &'a ImportDecl {
+        let Item::Import(import) = &self.syntax.items[self.index] else {
+            unreachable!("recorded imports remain imports")
+        };
+        import
+    }
+
+    /// The name of an earlier import that binds what `local` does.
+    fn earlier(self, local: Name, source: &str) -> Option<Name> {
+        self.syntax
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Import(ImportDecl {
+                    imported: Imported::Names(exposures),
+                    ..
+                }) => Some(*exposures),
+                _ => None,
+            })
+            .flat_map(|exposures| &self.syntax.tree[exposures])
+            .map(|exposure| exposure.local)
+            .take_while(|earlier| earlier.0.start < local.0.start)
+            .find(|earlier| earlier.text(source) == local.text(source))
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Loader {
+    pub(crate) sources: Sources,
+    pub(crate) symbols: Symbols,
+    pending: Vec<LoadedModule>,
+    packages_of: Vec<usize>,
+    #[serde(serialize_with = "crate::sorted::map")]
+    loaded: HashMap<PathBuf, ModuleId>,
+    /// The prelude's own modules do not see its exports.
+    prelude: Option<Interface>,
+    /// The host cannot import itself.
+    host: Option<ModuleId>,
+    standard_root: Option<PathBuf>,
+    packages: usize,
+    /// The snapshot excludes URL dependencies because the entry supplies them.
+    #[serde(skip)]
+    fetched: Packages,
+    standard: Option<StandardModule>,
+}
+
+pub(crate) struct LoadedSources<'a> {
+    pub(crate) modules: &'a [LoadedModule],
+    pub(crate) sources: &'a Sources,
+    pub(crate) symbols: &'a mut Symbols,
+}
+
+impl Loader {
+    /// Load the standard package from its root, `faun.fn`. What every
+    /// module sees without an import is what its `prelude.fn` exports.
+    pub(crate) fn standard(root_path: &Path, packages: &Packages) -> Result<Self, Diagnostic> {
+        let mut loader = Self {
+            fetched: packages.only_open(),
+            ..Self::default()
+        };
+        let root = loader.package_at(root_path);
+        let module = loader.load_module(root_path, Loading::Standard(root.clone()))?;
+        let prelude_path = root_path.with_file_name("prelude.fn");
+        let prelude = loader.load_module(&prelude_path, Loading::Within(&root))?;
+        loader.prelude = Some(loader.pending[prelude.index()].public.clone());
+        loader.standard = Some(StandardModule {
+            module,
+            prelude,
+            path: root_path.to_path_buf(),
+        });
+        Ok(loader)
+    }
+
+    pub(crate) fn view(&self) -> Modules<'_> {
+        Modules {
+            symbols: &self.symbols,
+            modules: &self.pending,
+            prelude: self.prelude(),
+        }
+    }
+
+    pub(crate) fn parts(&mut self) -> LoadedSources<'_> {
+        LoadedSources {
+            modules: &self.pending,
+            sources: &self.sources,
+            symbols: &mut self.symbols,
+        }
+    }
+
+    /// Modules loaded after the library need only its interfaces.
+    pub(crate) fn forget_syntax(&mut self) {
+        for module in &mut self.pending {
+            module.syntax.items = Vec::new();
+            module.syntax.tree = Tree::default();
+        }
+    }
+
+    pub(crate) const fn prelude(&self) -> ModuleId {
+        self.standard
+            .as_ref()
+            .expect("the standard package loads first")
+            .prelude
+    }
+
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        crate::standard::built_in(path).map_or_else(
+            || {
+                path.canonicalize()
+                    .is_ok_and(|path| self.loaded.contains_key(&path))
+            },
+            |_| self.loaded.contains_key(path),
+        )
+    }
+
+    pub(crate) fn load_package(
+        mut self,
+        entry: &Path,
+        host: &Path,
+        packages: Packages,
+    ) -> Result<LoadedProgram, Diagnostic> {
+        let prelude = self.prelude();
+        let host_id = match self.host {
+            Some(host) => host,
+            None => self.load_host(host)?,
+        };
+        self.fetched = packages;
+        let root = self.package_at(entry);
+        let entry_id = self.load_module(entry, Loading::Package(root))?;
+        Ok(self.into_loaded_program(entry_id, prelude, host_id))
+    }
+
+    /// Loads the package of the target's host and mounts it at `std.host`.
+    pub(crate) fn load_host(&mut self, host: &Path) -> Result<ModuleId, Diagnostic> {
+        let root = self.package_at(host);
+        let id = self.load_module(host, Loading::Package(root))?;
+        self.host = Some(id);
+        Ok(id)
+    }
+
+    pub(crate) const fn host(&self) -> Option<ModuleId> {
+        self.host
+    }
+
+    /// The modules of the package that `module` is in.
+    pub(crate) fn modules_beside(&self, module: ModuleId) -> Vec<ModuleId> {
+        let package = self.packages_of[module.index()];
+        let modules = self.pending.iter().zip(&self.packages_of);
+        modules
+            .filter(|&(_, &of)| of == package)
+            .map(|(module, _)| module.id)
+            .collect()
+    }
+
+    fn package_at(&mut self, path: &Path) -> Root {
+        self.packages += 1;
+        Root {
+            directory: path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
+            dependencies: HashMap::default(),
+            package: self.packages,
+        }
+    }
+
+    fn into_loaded_program(
+        self,
+        entry: ModuleId,
+        prelude: ModuleId,
+        host: ModuleId,
+    ) -> LoadedProgram {
+        let package = self.modules_beside(entry);
+        let target = self.modules_beside(host);
+        LoadedProgram {
+            sources: self.sources,
+            symbols: self.symbols,
+            modules: self.pending,
+            entry,
+            package,
+            prelude,
+            host,
+            target,
+        }
+    }
+
+    fn root(
+        &self,
+        loading: Loading<'_>,
+        syntax: &Module,
+        path: &Path,
+        text: &Source,
+    ) -> Result<Root, Diagnostic> {
+        let header = syntax.items.iter().find_map(|item| match item {
+            Item::Header(header) => Some(header),
+            _ => None,
+        });
+        match (loading, header) {
+            (Loading::Within(root), None) => Ok(root.clone()),
+            (Loading::Package(root) | Loading::Standard(root), None) => Ok(root),
+            (Loading::Within(_), Some(header)) => {
+                Err(LoadError::HeaderInsidePackage.at(text, header.span))
+            }
+            (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
+                let directory = path.parent().unwrap_or_else(|| Path::new("."));
+                let mut named = HashMap::default();
+                for dependency in header_fields(header, &syntax.tree, text)? {
+                    let name = dependency.name.text(text.text()).to_owned();
+                    let written = decoded(&syntax.tree[dependency.path], text);
+                    let reject = |error: LoadError| error.at(text, dependency.span);
+                    let module = if url_scheme(&written).is_some() {
+                        PackageUrl::parse(&written).map_err(|error| {
+                            reject(LoadError::Dependency(PackageError::Url {
+                                dependency: name.clone(),
+                                error,
+                            }))
+                        })?;
+                        self.fetched
+                            .root(&written)
+                            .ok_or_else(|| {
+                                reject(LoadError::UnfetchedDependency { name: name.clone() })
+                            })?
+                            .to_path_buf()
+                    } else {
+                        module_base(directory, &crate::standard::join(directory, &written))
+                            .map_err(|error| {
+                                reject(LoadError::DependencyModule {
+                                    name: name.clone(),
+                                    error,
+                                })
+                            })?
+                    };
+                    if let Some(&first) = named.get(&name) {
+                        return Err(reject(LoadError::RepeatedDependency { name, first }));
+                    }
+                    named.insert(name.clone(), dependency.name.0);
+                    root.dependencies.insert(name, module);
+                }
+                Ok(root)
+            }
+        }
+    }
+
+    /// Each name past the first is a module the one before it exports.
+    fn exported_module(&self, root: ModuleId, path: &[String]) -> Result<ModuleId, NotPublic> {
+        let mut module = root;
+        for (at, name) in path.iter().enumerate().skip(1) {
+            module = self
+                .symbols
+                .find(name)
+                .and_then(|name| self.pending[module.index()].public.modules.get(&name))
+                .copied()
+                .ok_or(NotPublic { at, outer: module })?;
+        }
+        Ok(module)
+    }
+
+    /// Whether `path` names a module of another package. Those of a package
+    /// not loaded yet, past its root, are not known.
+    fn can_import_package(&self, root: &Root, path: &[String]) -> bool {
+        if path[0] == "faun"
+            && let Some(standard) = &self.standard
+        {
+            return path == ["faun", "host"] && self.host.is_some()
+                || self.exported_module(standard.module, path).is_ok();
+        }
+        path.len() == 1 && root.dependencies.contains_key(&path[0])
+    }
+
+    fn not_public(
+        &self,
+        root: ModuleId,
+        path: &[String],
+        &NotPublic { at, outer }: &NotPublic,
+    ) -> LoadError {
+        let package = path[..at].join(".");
+        let module = path[at].clone();
+        let directory = self.pending[root.index()].path.parent();
+        // Past the root, a public path need not be a file's path.
+        let exists = at == 1
+            && directory.is_some_and(|directory| module_path(directory, &path[1..2]).is_ok());
+        if exists {
+            return LoadError::PrivateModule { package, module };
+        }
+        let exported = &self.pending[outer.index()].public.modules;
+        let host = (package == "faun").then_some("host");
+        let names = exported.keys().map(|&name| self.symbols.text(name));
+        let similar = closest(&module, names.chain(host)).map(str::to_owned);
+        LoadError::MissingModule {
+            package,
+            module,
+            similar,
+        }
+    }
+
+    /// Standard paths use `faun/` regardless of installation location.
+    fn shown(&self, path: &Path) -> PathBuf {
+        if let Some(root) = &self.standard_root
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            return Path::new("faun").join(relative);
+        }
+        path.to_path_buf()
+    }
+
+    fn namespace(&self, path: &Path, id: ModuleId) -> String {
+        if let Some(root) = &self.standard_root
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            let mut name = relative
+                .with_extension("")
+                .to_string_lossy()
+                .replace(['/', '\\', '-'], "_");
+            if name == "faun" {
+                "root".clone_into(&mut name);
+            }
+            return format!("Mfaun_{name}");
+        }
+        format!("M{}", id.index())
+    }
+}
+
+/// The accepted language version comes from the compiler version.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct LanguageVersion {
+    major: u64,
+    minor: u64,
+}
+
+fn language_version() -> LanguageVersion {
+    let part = |text: &str| {
+        text.parse()
+            .expect("Cargo writes a version's parts as numbers")
+    };
+    LanguageVersion {
+        major: part(env!("CARGO_PKG_VERSION_MAJOR")),
+        minor: part(env!("CARGO_PKG_VERSION_MINOR")),
+    }
+}
+
+/// A header may request the installed language version or an older one.
+pub(crate) fn header_fields<'a>(
+    header: &HeaderDecl,
+    tree: &'a Tree,
+    file: &Source,
+) -> Result<Vec<&'a Dependency>, Diagnostic> {
+    let text = file.text();
+    let mut seen = HashMap::default();
+    let mut dependencies = Vec::new();
+    for field in &tree[header.fields] {
+        let name = field.name.text(text);
+        let reject = |error: LoadError| error.at(file, field.span);
+        if let Some(first) = seen.insert(name, field.name.0) {
+            return Err(reject(LoadError::RepeatedHeaderField {
+                field: name.to_owned(),
+                first,
+            }));
+        }
+        match (name, &field.value) {
+            ("faun", HeaderValue::Text(written)) => {
+                let written = decoded(&tree[*written], file);
+                let required_version = written
+                    .split_once('.')
+                    .and_then(|(major, minor)| {
+                        let number = |part: &str| {
+                            (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+                                .then(|| part.parse::<u64>().ok())
+                                .flatten()
+                        };
+                        Some(LanguageVersion {
+                            major: number(major)?,
+                            minor: number(minor)?,
+                        })
+                    })
+                    .ok_or_else(|| {
+                        reject(LoadError::NotVersion {
+                            written: written.clone(),
+                        })
+                    })?;
+                let installed = language_version();
+                if required_version > installed {
+                    let LanguageVersion { major, minor } = installed;
+                    return Err(reject(LoadError::NewerVersion {
+                        written,
+                        installed: format!("{major}.{minor}"),
+                    }));
+                }
+            }
+            ("uses", HeaderValue::Packages(packages)) => {
+                for dependency in &tree[*packages] {
+                    if dependency.name.text(text) == "faun" {
+                        return Err(LoadError::DependencyNamedAsLibrary.at(file, dependency.name.0));
+                    }
+                }
+                dependencies.extend(&tree[*packages]);
+            }
+            ("faun", HeaderValue::Packages(_)) => {
+                return Err(reject(LoadError::VersionAsPackages));
+            }
+            ("uses", HeaderValue::Text(written)) => {
+                return Err(reject(LoadError::PackagesAsText {
+                    field: name.to_owned(),
+                    written: decoded(&tree[*written], file),
+                }));
+            }
+            _ => {
+                return Err(LoadError::UnknownHeaderField {
+                    field: name.to_owned(),
+                    similar: closest(name, ["faun", "uses"]),
+                }
+                .at(file, field.name.0));
+            }
+        }
+    }
+    Ok(dependencies)
+}
+
+/// A string's text, its escapes decoded.
+pub(crate) fn decoded(parts: &[Span], file: &Source) -> String {
+    parts
+        .iter()
+        .map(|part| {
+            crate::literal::decode_text(part.text(file.text()))
+                .expect("literals were validated while parsing")
+        })
+        .collect()
+}
+
+fn import_paths(syntax: &Module, file: &Source) -> Vec<ImportPath> {
+    syntax
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            Item::Import(import) => Some(ImportPath {
+                item_index: index,
+                span: import.span,
+                parts: syntax.tree[import.path]
+                    .iter()
+                    .map(|part| part.text(file.text()).to_owned())
+                    .collect(),
+                part_spans: syntax.tree[import.path].iter().map(|part| part.0).collect(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn read_source(path: &Path, built_in: Option<&str>) -> Result<String, Diagnostic> {
+    if let Some(text) = built_in {
+        return Ok(text.to_owned());
+    }
+    // Reading a device or a pipe may block indefinitely.
+    if !path.is_file() {
+        return Err(not_a_file(path));
+    }
+    fs::read_to_string(path).map_err(|error| cannot_read(path, error))
+}
+
+fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, ModuleFileError> {
+    let joined = parts
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
+    module_base(root, &joined)
+}
+
+/// Whether a file of `package` beside its root is the module `name`, and
+/// `importer` is another module of the package.
+pub(crate) fn is_module_of(
+    package: &[ModuleId],
+    modules: &[LoadedModule],
+    importer: ModuleId,
+    name: &str,
+) -> bool {
+    // A package's root is the first of its modules to load.
+    let Some(root) = package.first() else {
+        return false;
+    };
+    let directory = modules[root.index()].path.parent();
+    package.contains(&importer)
+        && directory
+            .and_then(|directory| module_path(directory, &[name.to_owned()]).ok())
+            .is_some_and(|path| path != modules[importer.index()].path)
+}
+
+/// The scheme of `written` where it is a URL, as `https` of
+/// `https://example.com/foo`: letters, then letters, digits, `+`, `-` or
+/// `.`, before `://`.
+pub(crate) fn url_scheme(written: &str) -> Option<&str> {
+    let (scheme, _) = written.split_once("://")?;
+    let mut characters = scheme.chars();
+    let first = characters.next()?;
+    let rest_fits = characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    (first.is_ascii_alphabetic() && rest_fits).then_some(scheme)
+}
+
+/// The module at the base `joined`: `joined.fn`, or `name.fn` in the
+/// directory `joined`, where `name` is its last part, and not both. Where
+/// neither or both are there, they are named from `from`, the directory
+/// the base was written relative to.
+pub(crate) fn module_base(from: &Path, joined: &Path) -> Result<PathBuf, ModuleFileError> {
+    let flat = joined.with_extension("fn");
+    let nested = joined
+        .join(joined.file_name().unwrap_or_default())
+        .with_extension("fn");
+    let shown = |path: &Path| {
+        let relative = path.strip_prefix(from).unwrap_or(path);
+        relative.display().to_string()
+    };
+    match (
+        crate::standard::is_module(&flat),
+        crate::standard::is_module(&nested),
+    ) {
+        (true, false) => Ok(flat),
+        (false, true) => Ok(nested),
+        (true, true) => Err(ModuleFileError::Ambiguous {
+            flat: shown(&flat),
+            nested: shown(&nested),
+        }),
+        (false, false) => Err(ModuleFileError::Missing {
+            flat: shown(&flat),
+            nested: shown(&nested),
+        }),
+    }
+}
+
+fn declarations(
+    module: &Module,
+    file: &Source,
+    namespace: Symbol,
+    symbols: &mut Symbols,
+) -> Result<Interface, Diagnostic> {
+    let source = file.text();
+    let namespace = symbols.text(namespace).to_owned();
+    let mut own = Interface::default();
+    for item in &module.items {
+        match item {
+            Item::Data(data) => {
+                declare_data(&mut own, module, data, file, &namespace, symbols)?;
+            }
+            // A constraint alias shares the types' namespace, so that it is
+            // exported and imported as one is, and owns as little as an alias.
+            Item::Alias(AliasDecl {
+                name,
+                params: parameters,
+                ..
+            })
+            | Item::Constraints(ConstraintAliasDecl {
+                name, parameters, ..
+            }) => {
+                let local = symbols.intern(name.text(source));
+                if own.types.contains_key(&local) {
+                    return Err(repeated_type(module, *name, file));
+                }
+                let canonical = symbols.intern(&format!("{namespace}$${}", name.text(source)));
+                own.types.insert(
+                    local,
+                    TypeBinding {
+                        canonical,
+                        constructors: HashMap::default(),
+                        methods: HashMap::default(),
+                        parameters: parameter_names(&module.tree[*parameters], source, symbols),
+                        kind: if matches!(item, Item::Alias(_)) {
+                            TypeKind::Alias
+                        } else {
+                            TypeKind::Constraints
+                        },
+                    },
+                );
+            }
+            Item::Signature(signature) => {
+                declare_value(&mut own, signature.name, source, &namespace, symbols);
+            }
+            Item::Clause(clause) => {
+                declare_value(&mut own, clause.name, source, &namespace, symbols);
+            }
+            // An expectation is named by nothing a program can write.
+            Item::Header(_) | Item::Import(_) | Item::Exports(_) | Item::Expect(_) => {}
+            Item::Error(_) => unreachable!("a module that did not parse is not loaded"),
+        }
+    }
+    let written = module.items.iter().filter_map(|item| match item {
+        Item::Signature(signature) => Some(Written::Signature(signature.name)),
+        Item::Clause(clause) if clause.patterns.is_empty() => Some(Written::Value(clause.name)),
+        _ => None,
+    });
+    reject_repeated(written, file)?;
+    Ok(own)
+}
+
+/// What a module or a type's block writes once for each name.
+#[derive(Clone, Copy)]
+enum Written {
+    Signature(Name),
+    Value(Name),
+}
+
+fn reject_repeated(
+    written: impl Iterator<Item = Written>,
+    file: &Source,
+) -> Result<(), Diagnostic> {
+    let mut signatures = HashMap::default();
+    let mut values = HashMap::default();
+    for written in written {
+        let (name, seen) = match written {
+            Written::Signature(name) => (name, &mut signatures),
+            Written::Value(name) => (name, &mut values),
+        };
+        let spelling = name.text(file.text());
+        if let Some(first) = seen.insert(spelling, name) {
+            let name_text = spelling.to_owned();
+            let first = first.0;
+            let error = match written {
+                Written::Signature(_) => LoadError::RepeatedSignature {
+                    name: name_text,
+                    first,
+                },
+                Written::Value(_) => LoadError::RepeatedValue {
+                    name: name_text,
+                    first,
+                },
+            };
+            return Err(error.at(file, name.0));
+        }
+    }
+    Ok(())
+}
+
+fn parameter_names(parameters: &[Name], source: &str, symbols: &mut Symbols) -> Vec<Symbol> {
+    parameters
+        .iter()
+        .map(|parameter| symbols.intern(parameter.text(source)))
+        .collect()
+}
+
+fn declare_data(
+    own: &mut Interface,
+    module: &Module,
+    data: &DataDecl,
+    file: &Source,
+    namespace: &str,
+    symbols: &mut Symbols,
+) -> Result<(), Diagnostic> {
+    let tree = &module.tree;
+    let source = file.text();
+    let local = symbols.intern(data.name.text(source));
+    if own.types.contains_key(&local) {
+        return Err(repeated_type(module, data.name, file));
+    }
+    let canonical = symbols.intern(&format!("{namespace}$${}", data.name.text(source)));
+    let mut binding = TypeBinding {
+        canonical,
+        constructors: HashMap::default(),
+        methods: HashMap::default(),
+        parameters: parameter_names(&tree[data.params], source, symbols),
+        kind: TypeKind::Data,
+    };
+    match &data.representation {
+        DataRepresentation::Sum(constructors) => {
+            for constructor in &tree[*constructors] {
+                let spelling = symbols.intern(constructor.name.text(source));
+                let canonical = symbols.intern(&format!(
+                    "{namespace}$${}$${}",
+                    data.name.text(source),
+                    constructor.name.text(source)
+                ));
+                if binding.constructors.insert(spelling, canonical).is_some() {
+                    let word = constructor.name.text(source);
+                    let first = tree[*constructors]
+                        .iter()
+                        .find(|first| first.name.text(source) == word)
+                        .unwrap_or(constructor);
+                    return Err(LoadError::RepeatedConstructor {
+                        owner: data.name.text(source).to_owned(),
+                        constructor: word.to_owned(),
+                        first: first.name.0,
+                    }
+                    .at(file, constructor.name.0));
+                }
+                claim(&mut own.constructors, spelling, canonical);
+            }
+        }
+        DataRepresentation::Wrapper(representation) => {
+            intern_record_fields(tree, *representation, source, symbols);
+            let canonical = symbols.intern(&format!(
+                "{namespace}$${}$${}",
+                data.name.text(source),
+                data.name.text(source)
+            ));
+            binding.constructors.insert(local, canonical);
+            claim(&mut own.constructors, local, canonical);
+        }
+    }
+    let written = tree[data.methods].iter().filter_map(|method| match method {
+        MethodItem::Signature(signature) => Some(Written::Signature(signature.name)),
+        MethodItem::Clause(clause) if clause.patterns.is_empty() => {
+            Some(Written::Value(clause.name))
+        }
+        _ => None,
+    });
+    reject_repeated(written, file)?;
+    for method in &tree[data.methods] {
+        let method_name = match method {
+            MethodItem::Signature(signature) => signature.name,
+            MethodItem::Clause(clause) => clause.name,
+            // An example names nothing.
+            MethodItem::Expect(_) => continue,
+            MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
+        };
+        let spelling = symbols.intern(method_name.text(source));
+        let canonical = symbols.intern(&format!(
+            "{namespace}$${}.{}",
+            data.name.text(source),
+            method_name.text(source)
+        ));
+        binding.methods.insert(spelling, canonical);
+    }
+    // An ordered type's `equals` is its `compare`'s `Eq`, declared or not.
+    let compare = symbols.intern("compare");
+    let equals = symbols.intern("equals");
+    if binding.methods.contains_key(&compare) && !binding.methods.contains_key(&equals) {
+        let canonical = symbols.intern(&format!("{namespace}$${}.equals", data.name.text(source)));
+        binding.methods.insert(equals, canonical);
+    }
+    own.types.insert(local, binding);
+    Ok(())
+}
+
+fn intern_record_fields(tree: &Tree, ty: TypeId, source: &str, symbols: &mut Symbols) {
+    let each = |types: &[TypeId], symbols: &mut Symbols| {
+        for &part in types {
+            intern_record_fields(tree, part, source, symbols);
+        }
+    };
+    match tree[ty] {
+        Type::Named { arguments, .. } => each(&tree[arguments], symbols),
+        Type::Tuple { members, .. } => each(&tree[members], symbols),
+        Type::Function {
+            parameters, result, ..
+        } => {
+            each(&tree[parameters], symbols);
+            intern_record_fields(tree, result, source, symbols);
+        }
+        Type::Variants { constructors, .. } => {
+            for constructor in &tree[constructors] {
+                each(&tree[constructor.fields], symbols);
+            }
+        }
+        Type::Record { fields, .. } => {
+            for field in &tree[fields] {
+                symbols.intern(field.name.text(source));
+                intern_record_fields(tree, field.ty, source, symbols);
+            }
+        }
+        Type::Hole { .. } => {}
+    }
+}
+
+fn repeated_type(module: &Module, name: Name, file: &Source) -> Diagnostic {
+    let text = name.text(file.text());
+    let first = declared_type(module, text, file.text()).unwrap_or(name);
+    LoadError::RepeatedType {
+        name: text.to_owned(),
+        first: first.0,
+    }
+    .at(file, name.0)
+}
+
+fn declared_type(module: &Module, name: &str, source: &str) -> Option<Name> {
+    module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Data(DataDecl { name, .. })
+            | Item::Alias(AliasDecl { name, .. })
+            | Item::Constraints(ConstraintAliasDecl { name, .. }) => Some(*name),
+            _ => None,
+        })
+        .find(|declared| declared.text(source) == name)
+}
+
+fn declare_value(
+    own: &mut Interface,
+    name: Name,
+    source: &str,
+    namespace: &str,
+    symbols: &mut Symbols,
+) {
+    let local = symbols.intern(name.text(source));
+    let canonical = symbols.intern(&format!("{namespace}$${}", name.text(source)));
+    own.values.insert(local, canonical);
+}
+
+fn exports(
+    module: &Module,
+    file: &Source,
+    scope: &Interface,
+    prelude: Option<&Interface>,
+    symbols: &mut Symbols,
+) -> Result<Interface, Diagnostic> {
+    let source = file.text();
+    let declarations: Vec<&Export> = module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Exports(exports) => Some(module.tree[exports.exports].iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if declarations.is_empty() {
+        return Ok(Interface::default());
+    }
+    let mut public = Interface::default();
+    for export in declarations {
+        let local = symbols.intern(export.name.text(source));
+        if let Some(&canonical) = scope.values.get(&local) {
+            public.values.insert(local, canonical);
+        }
+        if let Some(binding) = scope.types.get(&local) {
+            if binding.is_alias() && export.constructors {
+                return Err(LoadError::ExportedAliasConstructors {
+                    name: export.name.text(source).to_owned(),
+                }
+                .at(file, export.name.0));
+            }
+            if export.constructors && !binding.is_alias() && binding.constructors.is_empty() {
+                return Err(LoadError::SealedConstructors {
+                    name: export.name.text(source).to_owned(),
+                    module: None,
+                }
+                .at(file, export.name.0));
+            }
+            let mut visible = binding.clone();
+            if !export.constructors {
+                visible.constructors.clear();
+            }
+            public.types.insert(local, visible.clone());
+            if export.constructors {
+                for (&name, &canonical) in &visible.constructors {
+                    claim(&mut public.constructors, name, canonical);
+                }
+            }
+        }
+        if let Some(&module) = scope.modules.get(&local) {
+            public.modules.insert(local, module);
+        }
+        if !scope.values.contains_key(&local)
+            && !scope.types.contains_key(&local)
+            && !scope.modules.contains_key(&local)
+        {
+            let name = export.name.text(source);
+            return Err(LoadError::UnknownExport {
+                name: name.to_owned(),
+                owner: constructor_owner(module, name, source),
+                similar: similar::exported_name(name, scope, prelude, symbols),
+            }
+            .at(file, export.name.0));
+        }
+    }
+    Ok(public)
+}
+
+/// The type of `module` that declares `constructor`.
+fn constructor_owner(module: &Module, constructor: &str, source: &str) -> Option<String> {
+    module.items.iter().find_map(|item| match item {
+        Item::Data(DataDecl {
+            name,
+            representation: DataRepresentation::Sum(constructors),
+            ..
+        }) => module.tree[*constructors]
+            .iter()
+            .any(|declared| declared.name.text(source) == constructor)
+            .then(|| name.text(source).to_owned()),
+        _ => None,
+    })
+}
+
+pub(crate) fn name_clash(
+    clash: Clash,
+    symbols: &Symbols,
+    file: &Source,
+    syntax: &Module,
+) -> Diagnostic {
+    let name = symbols.text(clash.name);
+    let namespace = clash.namespace;
+    let source = file.text();
+    let declared = syntax.items.iter().find_map(|item| {
+        let declared = match (namespace, item) {
+            (Namespace::Type, Item::Data(data)) => data.name,
+            (
+                Namespace::Type,
+                Item::Alias(AliasDecl { name, .. })
+                | Item::Constraints(ConstraintAliasDecl { name, .. }),
+            ) => *name,
+            (Namespace::Value | Namespace::Module, Item::Signature(signature)) => signature.name,
+            (Namespace::Value | Namespace::Module, Item::Clause(clause)) => clause.name,
+            _ => return None,
+        };
+        (declared.text(source) == name).then_some(declared.0)
+    });
+    let imported_module = syntax.items.iter().find_map(|item| match item {
+        Item::Import(ImportDecl {
+            imported: Imported::Module,
+            path,
+            ..
+        }) => {
+            let path = &syntax.tree[*path];
+            let last = path.last()?;
+            (last.text(source) == name).then(|| (last.0, dotted(path, source)))
+        }
+        _ => None,
+    });
+    if let Some((module, path)) = imported_module {
+        let name = name.to_owned();
+        let Some(declared) = declared else {
+            return LoadError::ModuleInPrelude { name, path }.at(file, module);
+        };
+        return LoadError::NameOfModule {
+            name,
+            other: OtherName::Declaration,
+            import: module,
+        }
+        .at(file, declared);
+    }
+    let imported = syntax.items.iter().find_map(|item| match item {
+        Item::Import(ImportDecl {
+            imported: Imported::Names(exposures),
+            path,
+            ..
+        }) => {
+            let exposure = syntax.tree[*exposures]
+                .iter()
+                .find(|exposure| exposure.local.text(source) == name)?;
+            let module = syntax.tree[*path]
+                .last()
+                .map_or("other", |part| part.text(source));
+            Some((exposure.local.0, module, exposure.constructors))
+        }
+        _ => None,
+    });
+    let name = name.to_owned();
+    let Some(declared) = declared else {
+        let (imported, ..) = imported.expect("a module declares or imports each of its names");
+        return LoadError::ImportedInPrelude { namespace, name }.at(file, imported);
+    };
+    let Some((imported, module, constructors)) = imported else {
+        return LoadError::DeclaredInPrelude { namespace, name }.at(file, declared);
+    };
+    // A rename must preserve the first letter’s case.
+    let local = if namespace == Namespace::Type {
+        format!("{}{name}", capitalised_words(module))
+    } else {
+        format!("{module}_{name}")
+    };
+    let constructors = if constructors { ".*" } else { "" };
+    let renamed = format!("{name}{constructors}: {local}");
+    LoadError::ImportedAndDeclared {
+        namespace,
+        name,
+        import: imported,
+        renamed,
+    }
+    .at(file, declared)
+}
+
+fn import_cycle(modules: &[PathBuf]) -> Diagnostic {
+    let modules = modules
+        .iter()
+        .chain(modules.first())
+        .map(|path| {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    LoadError::ImportCycle { modules }.unplaced()
+}
+
+/// Reports two imports that bind one name, where at least one binds a module.
+fn module_name_clash(
+    imports: &[LinkedImport],
+    syntax: &Module,
+    file: &Source,
+) -> Option<Diagnostic> {
+    let source = file.text();
+    let mut bound: HashMap<&str, ImportedName> = HashMap::default();
+    for import in imports {
+        let Item::Import(declaration) = &syntax.items[import.item_index] else {
+            unreachable!("recorded imports remain imports")
+        };
+        let (names, module) = match declaration.imported {
+            Imported::Module => {
+                let last = syntax.tree[declaration.path].last().copied();
+                (last.into_iter().collect(), Some(import.dependency))
+            }
+            Imported::Names(exposures) => {
+                let locals = syntax.tree[exposures].iter().map(|exposure| exposure.local);
+                (locals.collect::<Vec<_>>(), None)
+            }
+        };
+        for name in names {
+            let text = name.text(source);
+            let later = ImportedName {
+                span: name.0,
+                module,
+            };
+            let Some(earlier) = bound.get(text) else {
+                bound.insert(text, later);
+                continue;
+            };
+            if earlier.module == later.module {
+                continue;
+            }
+            // Only an imported value can be renamed where it is imported.
+            let (module, other) = if later.module.is_some() && earlier.module.is_none() {
+                (&later, earlier)
+            } else {
+                (earlier, &later)
+            };
+            let error = LoadError::NameOfModule {
+                name: text.to_owned(),
+                other: if other.module.is_some() {
+                    OtherName::Module
+                } else {
+                    OtherName::ImportedName
+                },
+                import: module.span,
+            };
+            return Some(error.at(file, other.span));
+        }
+    }
+    None
+}
+
+fn dotted(path: &[Name], source: &str) -> String {
+    let parts: Vec<_> = path.iter().map(|part| part.text(source)).collect();
+    parts.join(".")
+}
+
+fn expose_import(
+    scope: &mut Interface,
+    ImportedModule {
+        id: module,
+        face,
+        own_package,
+    }: ImportedModule<'_>,
+    item: ImportItem<'_>,
+    file: &Source,
+    symbols: &mut Symbols,
+) -> Result<(), Diagnostic> {
+    let source = file.text();
+    let import = item.declaration();
+    let tree = &item.syntax.tree;
+    let module_path = || dotted(&tree[import.path], source);
+    let exposures = match import.imported {
+        Imported::Names(exposures) => exposures,
+        Imported::Module => {
+            let last = *tree[import.path].last().expect("an import names a module");
+            let name = symbols.intern(last.text(source));
+            if scope.values.contains_key(&name) {
+                return Err(LoadError::ModuleInPrelude {
+                    name: last.text(source).to_owned(),
+                    path: module_path(),
+                }
+                .at(file, last.0));
+            }
+            scope.modules.insert(name, module);
+            return Ok(());
+        }
+    };
+    for exposure in &tree[exposures] {
+        renamed_alike(exposure, file)?;
+        let exported = symbols.intern(exposure.exported.text(source));
+        let local = symbols.intern(exposure.local.text(source));
+        let imported_twice = |namespace| {
+            let local = exposure.local;
+            let name = local.text(source).to_owned();
+            match item.earlier(local, source) {
+                Some(earlier) => LoadError::ImportedTwice {
+                    namespace,
+                    name,
+                    first: earlier.0,
+                }
+                .at(file, local.0),
+                None => LoadError::ImportedInPrelude { namespace, name }.at(file, local.0),
+            }
+        };
+        let mut found = false;
+        if let Some(&canonical) = face.values.get(&exported) {
+            if scope
+                .values
+                .insert(local, canonical)
+                .is_some_and(|previous| previous != canonical)
+            {
+                return Err(imported_twice(Namespace::Value));
+            }
+            found = true;
+        }
+        if let Some(binding) = face.types.get(&exported) {
+            // The type keeps the constructors its module exports, which
+            // `Type.Ctor` names; only `.*` also makes their bare words visible.
+            let imported = binding.clone();
+            if let Some(previous) = scope.types.get(&local)
+                && previous.canonical != imported.canonical
+            {
+                return Err(imported_twice(Namespace::Type));
+            }
+            if exposure.constructors && !imported.is_alias() && imported.constructors.is_empty() {
+                return Err(LoadError::SealedConstructors {
+                    name: exposure.exported.text(source).to_owned(),
+                    module: Some(module_path()),
+                }
+                .at(file, exposure.exported.0));
+            }
+            if exposure.constructors {
+                for (&name, &canonical) in &imported.constructors {
+                    claim(&mut scope.constructors, name, canonical);
+                }
+            }
+            scope.types.insert(local, imported);
+            found = true;
+        }
+        // A constructor exported with its type's `.*` may be selected by
+        // itself, without the type or its other constructors.
+        if !exposure.constructors
+            && let Some(claimants) = face.constructors.get(&exported)
+        {
+            for &canonical in claimants {
+                claim(&mut scope.constructors, local, canonical);
+            }
+            found = true;
+        }
+        if !found {
+            let module = module_path();
+            let has = |names: &Interface| {
+                names.values.contains_key(&exported) || names.types.contains_key(&exported)
+            };
+            // The prelude's names are in every module's scope.
+            let cause = if own_package.is_some_and(has) && !has(scope) {
+                NotExportedCause::Private
+            } else if face.modules.contains_key(&exported) {
+                NotExportedCause::Module
+            } else {
+                let similar = similar::imported_name(exposure, face, source, symbols);
+                NotExportedCause::Unknown { similar }
+            };
+            return Err(LoadError::NotExported {
+                module,
+                name: exposure.exported.text(source).to_owned(),
+                cause,
+            }
+            .at(file, exposure.exported.0));
+        }
+    }
+    Ok(())
+}
+
+/// Reject a rename that changes whether a name is capitalised: a
+/// capitalised word is a type's or a constructor's and a lowercase one a
+/// value's, so a renamed name keeps the case it was exported with.
+fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), Diagnostic> {
+    let source = file.text();
+    let exported = exposure.exported.text(source);
+    let local = exposure.local.text(source);
+    let capitalised = |name: &str| name.starts_with(|c: char| c.is_ascii_uppercase());
+    if capitalised(exported) == capitalised(local) {
+        return Ok(());
+    }
+    let mut characters = local.chars();
+    let first = characters.next().unwrap_or_default();
+    let rest = characters.as_str();
+    let first = if capitalised(exported) {
+        first.to_ascii_uppercase()
+    } else {
+        first.to_ascii_lowercase()
+    };
+    let suggested = format!("{first}{rest}");
+    let constructors = if exposure.constructors { ".*" } else { "" };
+    // The new name in the right case may be the old one, as `shape` for
+    // `Shape` is.
+    let is_rename_needless = suggested == exported;
+    let fixed = if is_rename_needless {
+        format!("{exported}{constructors}")
+    } else {
+        format!("{exported}{constructors}: {suggested}")
+    };
+    Err(LoadError::RenamedToOtherCase {
+        exported: exported.to_owned(),
+        local: local.to_owned(),
+        fixed,
+        is_rename_needless,
+    }
+    .at(file, exposure.local.0))
+}
+
+/// `words` with each word between underscores capitalised and the
+/// underscores dropped: `shapes` is `Shapes`, and `flat_shapes` is
+/// `FlatShapes`.
+fn capitalised_words(words: &str) -> String {
+    let mut joined = String::with_capacity(words.len());
+    for word in words.split('_') {
+        let mut characters = word.chars();
+        let Some(first) = characters.next() else {
+            continue;
+        };
+        joined.push(first.to_ascii_uppercase());
+        joined.push_str(characters.as_str());
+    }
+    joined
+}
+
+fn merge_map(
+    into: &mut HashMap<Symbol, Symbol>,
+    from: &HashMap<Symbol, Symbol>,
+) -> Result<(), Clash> {
+    for (&local, &canonical) in from {
+        if let Some(previous) = into.get(&local)
+            && *previous != canonical
+        {
+            return Err(Clash {
+                namespace: Namespace::Value,
+                name: local,
+            });
+        }
+        into.insert(local, canonical);
+    }
+    Ok(())
+}
+
+/// Add `canonical` to the declarations `word` may name.
+fn claim(map: &mut HashMap<Symbol, Vec<Symbol>>, word: Symbol, canonical: Symbol) {
+    let claimants = map.entry(word).or_default();
+    if !claimants.contains(&canonical) {
+        claimants.push(canonical);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::scratch::Scratch as Fixture;
+
+    impl Fixture {
+        /// A standard library that exports nothing, beside the fixture's own
+        /// package so it does not claim the fixture's namespaces.
+        fn empty_prelude(&self) -> PathBuf {
+            self.write("prelude/prelude.fn", "export {}\n");
+            self.write("prelude/faun.fn", "package {}\nexport {}\n")
+        }
+
+        /// A host exporting `Host`, beside the fixture's own package.
+        fn host(&self) -> PathBuf {
+            self.write("host/host.fn", "export {Host}\nHost : {argc: Nat}\n")
+        }
+    }
+
+    struct LocalFiles;
+
+    impl packages::Fetch for LocalFiles {
+        fn fetch(&mut self, _: &PackageUrl) -> Result<PathBuf, Diagnostic> {
+            unreachable!("the fixture uses only local files")
+        }
+    }
+
+    #[test]
+    fn reuses_the_entry_and_dependency_read_during_resolution() {
+        let fixture = Fixture::new("resolved-roots");
+        fixture.write("lib/main.fn", "export {answer}\nanswer = 42\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib/main.fn\"}}\nimport lib {answer}\n",
+        );
+        let packages = packages::resolve(&entry, &mut LocalFiles).unwrap();
+        fixture.write("main.fn", "@");
+        fixture.write("lib/main.fn", "@");
+        let loaded =
+            load_program_using(&entry, &fixture.empty_prelude(), &fixture.host(), packages)
+                .unwrap();
+        let answering = loaded.modules.iter().filter(|module| {
+            assert_eq!(module.syntax.source, module.source);
+            let source = loaded.sources.get(module.source).unwrap();
+            source.text().contains("answer")
+        });
+        assert_eq!(answering.count(), 2);
+    }
+
+    #[test]
+    fn links_a_shared_module_once() {
+        let fixture = Fixture::new("diamond");
+        let shared = fixture.write("shared.fn", "export {number}\nnumber = 42\n");
+        fixture.write(
+            "left.fn",
+            "import shared {number}\nexport {left}\nleft = number\n",
+        );
+        fixture.write(
+            "right.fn",
+            "import shared {number}\nexport {right}\nright = number\n",
+        );
+        let entry = fixture.write("main.fn", "import left {left}\nimport right {right}\n");
+        let program = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        assert_eq!(program.package.len(), 4);
+        let targets: Vec<_> = program
+            .package
+            .iter()
+            .flat_map(|&id| &program.module(id).import_sources)
+            .filter(|import| import.path == "shared")
+            .map(|import| import.module)
+            .collect();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0], targets[1]);
+        assert_eq!(
+            program.module(targets[0]).path,
+            shared.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn follows_a_reexport_instead_of_guessing_its_file_path() {
+        let fixture = Fixture::new("reexport");
+        let tools_path = fixture.write("lib/inner/tools.fn", "export {answer}\nanswer = 42\n");
+        fixture.write("lib/main.fn", "import inner.tools\nexport {tools}\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib/main\"}}\nimport lib.tools {answer}\n",
+        );
+        let program = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        let entry = program.module(program.entry);
+        let target = entry
+            .import_sources
+            .iter()
+            .find(|import| import.path == "lib.tools")
+            .unwrap();
+        assert_eq!(
+            program.module(target.module).path,
+            tools_path.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn imports_only_the_public_interface() {
+        let fixture = Fixture::new("modules");
+        fixture.write(
+            "numbers.fn",
+            "export {Nat.*}\nNat : [Zero, Succ(Nat)]\nsecret = Zero\n",
+        );
+        let entry = fixture.write("main.fn", "import numbers {Nat.*}\nid(x) -> Succ(x)\n");
+        let loaded = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        let entry = loaded.module(loaded.entry);
+        let succ = loaded.symbols.find("Succ").unwrap();
+        let secret = loaded.symbols.find("secret").unwrap();
+        assert!(entry.scope.constructors.contains_key(&succ));
+        assert!(!entry.scope.values.contains_key(&secret));
+    }
+
+    #[test]
+    fn rejects_private_imports() {
+        let fixture = Fixture::new("modules");
+        fixture.write("hidden.fn", "secret = 0\n");
+        let entry = fixture.write("main.fn", "import hidden {secret}\nmain = secret\n");
+        let error = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
+        assert!(error.message.contains("does not export `secret`"));
+    }
+
+    #[test]
+    fn locates_import_of_unreadable_module() {
+        let fixture = Fixture::new("modules");
+        fs::write(fixture.write("binary.fn", ""), [0xff]).unwrap();
+        let entry = fixture.write("main.fn", "import binary {}\n");
+        let error = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
+        assert!(error.message.starts_with("cannot read"));
+        assert!(error.location().unwrap().path.ends_with("main.fn"));
+    }
+
+    #[test]
+    fn rejects_import_cycles() {
+        let fixture = Fixture::new("modules");
+        let first = fixture.write("first.fn", "import second {}\n");
+        fixture.write("second.fn", "import first {}\n");
+        let error = load_program(&first, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
+        assert!(error.notes[0].contains("`first` imports `second`, which imports `first`"));
+        assert!(error.location().unwrap().path.ends_with("second.fn"));
+    }
+
+    #[test]
+    fn mounts_target_host() {
+        let fixture = Fixture::new("modules");
+        let host = fixture.write("target/host.fn", "export {Host}\nHost : {argc: Nat}\n");
+        let entry = fixture.write(
+            "main.fn",
+            "import faun.host {Host}\nid : Host -> Host\nid(h) -> h\n",
+        );
+        let loaded = load_program(&entry, crate::standard_path(), &host).unwrap();
+        let canonical = host.canonicalize().unwrap();
+        assert_eq!(loaded.module(loaded.host).path, canonical);
+
+        let circular = fixture.write(
+            "target/circular.fn",
+            "import faun.host {Host}\nexport {Host}\n",
+        );
+        let error = load_program(&entry, crate::standard_path(), &circular).unwrap_err();
+        assert!(error.message.contains("cannot import `faun.host`"));
+    }
+
+    #[test]
+    fn stabilizes_standard_namespaces() {
+        let fixture = Fixture::new("modules");
+        fixture.write("nat.fn", "export {Nat.*}\nNat : [Zero, Succ(Nat)]\n");
+        fixture.write("prelude.fn", "import nat {Nat.*}\nexport {Nat.*}\n");
+        let root = fixture.write(
+            "faun.fn",
+            "package {}\nimport prelude {Nat.*}\nexport {Nat.*}\n",
+        );
+        let entry = fixture.write("main.fn", "id(x) -> x\n");
+        let loaded = load_program(&entry, &root, &fixture.host()).unwrap();
+        let nat = loaded
+            .modules
+            .iter()
+            .find(|module| module.path.ends_with("nat.fn"))
+            .unwrap();
+        assert_eq!(loaded.symbols.text(nat.namespace), "Mfaun_nat");
+    }
+
+    #[test]
+    fn prefixes_type_with_module() {
+        assert_eq!(capitalised_words("shapes"), "Shapes");
+        assert_eq!(capitalised_words("flat_shapes"), "FlatShapes");
+        assert_eq!(capitalised_words("v2__io_"), "V2Io");
+    }
+}

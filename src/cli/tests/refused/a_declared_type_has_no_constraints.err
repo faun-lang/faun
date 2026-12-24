@@ -1,0 +1,7 @@
+error: type `Box` cannot have a `where`
+ --> a_declared_type_has_no_constraints.fn:1:25
+  |
+1 | Box(a) : [Box(a)] where a.zero : a
+  |                         ^^^^^^^^^^
+  |
+  = help: move its bounds to the signatures that need them

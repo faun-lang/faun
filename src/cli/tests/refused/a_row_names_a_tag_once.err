@@ -1,0 +1,7 @@
+error: this row names `Small` twice
+ --> a_row_names_a_tag_once.fn:1:28
+  |
+1 | size : [Small, Large(Nat), Small] -> Nat
+  |         -----              ^^^^^ named again here
+  |         |
+  |         first named here

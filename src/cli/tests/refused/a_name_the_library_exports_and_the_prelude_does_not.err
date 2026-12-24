@@ -1,0 +1,7 @@
+error: unknown name `close_after!`
+ --> a_name_the_library_exports_and_the_prelude_does_not.fn:1:23
+  |
+1 | first_line!(files) -> close_after!(files.open!("a.txt")?, |file| file.read_text!())
+  |                       ^^^^^^^^^^^^
+  |
+  = help: import it by name: `import faun {close_after!}`

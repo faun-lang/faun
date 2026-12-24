@@ -1,7 +1,0 @@
-error: this `*` needs a list after it
- --> a_list_copying_several_names_each_list.fn:1:23
-  |
-1 | longest(x) -> [*x, 0, *]
-  |                       ^
-  |
-  = help: write the list to copy: `[x, *list]`

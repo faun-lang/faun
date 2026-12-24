@@ -1,0 +1,10 @@
+error: `maybe!` closes or returns the `InputFile` in its first parameter on only some paths
+  --> a_file_closed_on_one_way_a_function_goes_on_and_kept_on_another.fn:20:12
+   |
+20 |   closed = file.close!()
+   |            ^^^^ closed here
+...
+23 | maybe!(_, _) -> 1
+   |                 - `maybe!` returns here
+   |
+   = help: close or return it on every path, or on none and leave it to the caller

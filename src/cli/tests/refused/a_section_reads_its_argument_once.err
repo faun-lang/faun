@@ -1,0 +1,7 @@
+error: this short lambda cannot contain `|`
+ --> a_section_reads_its_argument_once.fn:4:33
+  |
+4 | expect [3, 8].keep_if(.is_odd() | .is_even()) == [3, 8]
+  |                                 ^
+  |
+  = help: write its parameter: `|x| x.…`

@@ -1,0 +1,7 @@
+error: `sort` on a `List(_)` needs the `compare` of an unknown type
+ --> empty_lists_sorted_need_their_element_type_decided.fn:4:15
+  |
+4 | nothing(_) -> [].sort().size() == 0
+  |               ^^^^^^^^^
+  |
+  = help: give the value a type in a signature

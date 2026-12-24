@@ -1,0 +1,9 @@
+error: this value contains an `OutputFile` that is never closed
+  --> a_file_in_a_field_read_off_a_call_dropped_with_the_rest.fn:12:12
+   |
+12 |   closed = swapped(pair).a.close!()
+   |            ^^^^^^^^^^^^^
+13 |   0
+   |   - `program!` returns here
+   |
+   = help: name the value, and close every `OutputFile` in it

@@ -13,15 +13,11 @@
 #     curl -sL https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz | tar xz -C tools/input --one-top-level=tzdata
 #     faun run tools/tzdb.fn
 
-package {
-  uses: {
-    bundle: "../src/bundle"
-  }
-}
+package {uses: {bundle: "../src/bundle"}}
 
 import bundle {tzdb_source}
-import std {close_after!}
-import std.host {Host, Files, InputFile, OutputFile, OutputMode.*}
+import faun {close_after!}
+import faun.host {Host, Files, InputFile, OutputFile, OutputMode.*}
 
 main!(host) -> (
   index = text!(host.files, "tools/input/jiff-tzdb/tzname.rs")
@@ -34,30 +30,55 @@ main!(host) -> (
 
 # The IANA files whose links say which names are another's aliases.
 regions : List(Str)
-regions = ["africa", "antarctica", "asia", "australasia", "backward", "etcetera", "europe", "northamerica", "southamerica", "factory"]
+regions = [
+  "africa",
+  "antarctica",
+  "asia",
+  "australasia",
+  "backward",
+  "etcetera",
+  "europe",
+  "northamerica",
+  "southamerica",
+  "factory",
+]
 
-written! : (Host, ((Result(Str, [Unread(Str)]), Result(List(U8), [Unread(Str)])), (Result(Str, [Unread(Str)]), Result(List(Str), [Unread(Str)]))), Result(Str, [Unread(Str)])) => U8
+written! : (
+  Host,
+  (
+    (Result(Str, [Unread(Str)]), Result(List(U8), [Unread(Str)])),
+    (Result(Str, [Unread(Str)]), Result(List(Str), [Unread(Str)])),
+  ),
+  Result(Str, [Unread(Str)]),
+) => U8
 written!(host, ((Ok(index), Ok(data)), (Ok(version), Ok(links))), Ok(root)) -> (
   release = released(index)
   outcome = generated(release, version.trim(), (index, data), (links, root))
   wrote!(host, outcome)
 )
 written!(host, _, _) -> (
-  _ = host.stderr.write!("run from the library's root, with tools/input as tools/tzdb.fn says\n".to_utf8())
+  _ = host.stderr.write!(
+    "run from the library's root, with tools/input as tools/tzdb.fn says\n".to_utf8()
+  )
   1
 )
 
 # The module and the root module, or why there are none.
 generated : (Str, Str, (Str, List(U8)), (List(Str), Str)) -> Result((Str, Str), Str)
-generated(release, version, _, _) if release != version then Error("Jiff's bundle is release ${release}, the IANA files ${version}")
+generated(release, version, _, _) if release != version then
+  Error("Jiff's bundle is release ${release}, the IANA files ${version}")
 generated(release, _, (index, data), (links, root)) -> (
   entries = entries(index)
-  aliased = links.map(|line| line.split("\t").drop_if(.is_empty()).last().ok_or(""))
-  starts = distinct(entries.map(|it| it.start))
+  aliased = links.map(.split("\t").drop_if(.is_empty()).last().ok_or(""))
+  starts = distinct(entries.map(.start))
   zones = starts.map(|start| canonical(start, entries, aliased))
   kept = zones.map(|it| (it.name, data.drop(it.start).keep(it.end - it.start)))
-  aliases = entries.drop_if(|it| zones.any(|zone| zone.name == it.name)).map(|it| (it.name, canonical(it.start, entries, aliased).name))
-  (module, block) = tzdb_source(release, kept, aliases).set_error("a zone's bytes are not TZif")?
+  aliases = entries
+    .drop_if(|it| zones.any(|zone| zone.name == it.name))
+    .map(|it| (it.name, canonical(it.start, entries, aliased).name))
+  (module, block) = tzdb_source(release, kept, aliases).set_error(
+    "a zone's bytes are not TZif"
+  )?
   spliced(root, block).map(|root| (module, root))
 )
 
@@ -78,7 +99,8 @@ wrote!(host, Error(why)) -> (
 spliced : (Str, Str) -> Result(Str, Str)
 spliced(root, block) -> (
   parts = root.split(begin)
-  parts is [before, after] else return Error("src/datetime.fn has no line `${begin.trim()}`")
+  parts is [before, after]
+    else return Error("src/datetime.fn has no line `${begin.trim()}`")
   rest = after.split(end)
   rest is [_, tail] else return Error("src/datetime.fn has no line `${end.trim()}`")
   Ok("${before}${begin}${block}${end}${tail}")
@@ -95,10 +117,10 @@ Entry = {name: Str, start: Nat, end: Nat}
 
 # The index's lines `(r"America/Toronto", 1234..2345),`.
 entries : Str -> List(Entry)
-entries(text) ->
-  text.lines()
-    .keep_if(|line| line.trim().starts_with("(r\""))
-    .map(|line| entry(line.trim().drop_prefix("(r\"").drop_suffix("),").split("\", ")))
+entries(text) -> text
+  .lines()
+  .keep_if(.trim().starts_with("(r\""))
+  .map(|line| entry(line.trim().drop_prefix("(r\"").drop_suffix("),").split("\", ")))
 
 entry : List(Str) -> Entry
 entry([name, range]) -> bounded(name, range.split(".."))
@@ -114,14 +136,15 @@ bounded(name, _) -> {name, start: 0, end: 0}
 
 # The release the index names, in either a plain or raw string.
 released : Str -> Str
-released(text) ->
-  text.lines()
-    .find(|line| line.trim().starts_with("pub(super) static VERSION:"))
-    .map(|line| line.split("\"").get(1).ok_or("unknown"))
-    .ok_or("unknown")
+released(text) -> text
+  .lines()
+  .find(.trim().starts_with("pub(super) static VERSION:"))
+  .map(.split("\"").get(1).ok_or("unknown"))
+  .ok_or("unknown")
 
 expect released("pub(super) static VERSION: &str = \"2026f\";") == "2026f"
-expect released("pub(super) static VERSION: Option<&str> = Some(r\"2025b\");") == "2025b"
+expect released("pub(super) static VERSION: Option<&str> = Some(r\"2025b\");")
+  == "2025b"
 
 # The name the bytes at `start` go by: the first that is no alias, or the
 # first of all.
@@ -139,33 +162,30 @@ distinct(all) -> all.fold([], |seen, n| seen.contains(n).select(seen, seen.appen
 # Every `Link` line of the IANA files `names`, after `found`.
 region_links! : (Files, List(Str), List(Str)) => Result(List(Str), [Unread(Str)])
 region_links!(_, [], found) -> Ok(found)
-region_links!(files, [name, *rest], found) -> (
-  linked!(files, (text!(files, "tools/input/tzdata/${name}"), rest), found)
-)
+region_links!(files, [name, *rest], found) ->
+  (linked!(files, (text!(files, "tools/input/tzdata/${name}"), rest), found))
 
-linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) => Result(List(Str), [Unread(Str)])
-linked!(files, (Ok(text), rest), found) -> region_links!(files, rest, found.concat(text.lines().keep_if(|line| line.starts_with("Link"))))
+linked! : (Files, (Result(Str, [Unread(Str)]), List(Str)), List(Str)) =>
+  Result(List(Str), [Unread(Str)])
+linked!(files, (Ok(text), rest), found) ->
+  region_links!(files, rest, found.concat(text.lines().keep_if(.starts_with("Link"))))
 linked!(_, (Error(why), _), _) -> Error(why)
 
 text! : (Files, Str) => Result(Str, [Unread(Str)])
-text!(files, name) -> (
-  read!(files, name).try_map(|bytes| Str.from_utf8(bytes).set_error(Unread(name)))
-)
+text!(files, name) ->
+  (read!(files, name).try_map(|bytes| Str.from_utf8(bytes).set_error(Unread(name))))
 
 read! : (Files, Str) => Result(List(U8), [Unread(Str)])
-read!(files, name) -> (
-  whole!(files.open!(name), name)
-)
+read!(files, name) -> (whole!(files.open!(name), name))
 
 whole! : (Result(InputFile, _), Str) => Result(List(U8), [Unread(Str)])
-whole!(Ok(file), name) -> close_after!(file, |input| input.read_all!()).set_error(Unread(name))
+whole!(Ok(file), name) -> close_after!(file, .read_all!()).set_error(Unread(name))
 whole!(Error(_), name) -> Error(Unread(name))
 
 overwritten! : (Files, Str, Str) => Result({}, [Unwritten])
-overwritten!(files, name, text) -> (
-  filled!(files.open_output!(name, Overwrite), text)
-)
+overwritten!(files, name, text) -> (filled!(files.open_output!(name, Overwrite), text))
 
 filled! : (Result(OutputFile, _), Str) => Result({}, [Unwritten])
-filled!(Ok(file), text) -> close_after!(file, |output| output.write!(text.to_utf8())).set_error(Unwritten)
+filled!(Ok(file), text) ->
+  close_after!(file, .write!(text.to_utf8())).set_error(Unwritten)
 filled!(Error(_), _) -> Error(Unwritten)

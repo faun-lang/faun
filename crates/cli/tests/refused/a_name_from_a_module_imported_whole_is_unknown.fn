@@ -1,3 +1,0 @@
-import std.combinatorics
-
-ordered = permutations([1, 2], 2)

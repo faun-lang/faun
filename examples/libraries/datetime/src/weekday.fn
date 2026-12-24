@@ -12,7 +12,10 @@ Weekday : [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].(
   # The day numbered `n`, from 1 for Monday to 7 for Sunday.
   from_monday_one_offset : Nat -> Result(Weekday, [OutOfRange])
   from_monday_one_offset(0) -> Error(OutOfRange)
-  from_monday_one_offset(n) -> [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].get(n - 1).set_error(OutOfRange)
+  from_monday_one_offset(n) ->
+    [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]
+      .get(n - 1)
+      .set_error(OutOfRange)
   expect Weekday.from_monday_one_offset(7) == Ok(Sunday)
   expect Weekday.from_monday_one_offset(0) == Error(OutOfRange)
 
@@ -51,12 +54,14 @@ Weekday : [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].(
 
   # The day `days` after, round the week.
   forward : (Weekday, Nat) -> Weekday
-  forward(day, days) -> from_monday_one_offset((day.to_monday_zero_offset() + days) % 7 + 1).ok_or(day)
+  forward(day, days) ->
+    from_monday_one_offset((day.to_monday_zero_offset() + days) % 7 + 1).ok_or(day)
   expect Friday.forward(10) == Monday
 
   # How many days from `other` forward to this day, from 0 to 6.
   since : (Weekday, Weekday) -> Nat
-  since(day, other) -> (day.to_monday_one_offset() + 7 - other.to_monday_one_offset()) % 7
+  since(day, other) ->
+    (day.to_monday_one_offset() + 7 - other.to_monday_one_offset()) % 7
   expect Monday.since(Friday) == 3
 
   # How many days from this day forward to `other`, from 0 to 6.

@@ -1,0 +1,7 @@
+error: `x` is not in scope here
+ --> what_an_else_line_binds_is_not_seen_in_its_else.fn:3:29
+  |
+3 |   xs is [x, *_] else return x
+  |                             ^ the test that binds `x` might not succeed here
+  |
+  = note: the names that an `else` line tests for are in scope only on the lines below it

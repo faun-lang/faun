@@ -1,0 +1,8 @@
+error: `combinatorics` is a module, not a value
+ --> a_module_is_not_a_namespace.fn:3:11
+  |
+3 | ordered = combinatorics.permutations([1, 2], 2)
+  |           ^^^^^^^^^^^^^
+  |
+  = note: a module's names are imported one by one
+  = help: write `import faun.combinatorics {permutations}`, and call `permutations`

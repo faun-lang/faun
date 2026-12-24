@@ -1,0 +1,18 @@
+error: this number cannot be a `Str`
+ --> a_very_long_line_is_cut_around_its_marks.fn:2:9
+  |
+2 | data = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,…
+  |         ^                                                                                                                                                       - expected because this is `Str`
+  |         |
+  |         expected `Str`, found a number
+  |
+  = help: write a string: `"1"`
+
+error: `Str` has no method `add`
+ --> a_very_long_line_is_cut_around_its_marks.fn:4:8
+  |
+4 | text = "long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long lo…
+  |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this operator calls `add`
+  = help: write one string: `"…1"`

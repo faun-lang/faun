@@ -1,0 +1,7 @@
+error: constructor `Succ` is not imported
+ --> a_constructor_not_imported_passed_as_a_function.fn:2:32
+  |
+2 | raised(numbers) -> numbers.map(Succ)
+  |                                ^^^^
+  |
+  = help: import it: `import faun {Succ}`

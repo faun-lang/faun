@@ -1,0 +1,17 @@
+warning: this binding of `name` is unused
+ --> a_name_in_braces_alone_is_text.fn:2:3
+  |
+2 |   name = person.name
+  |   ^^^^
+  |
+  = note: `{name}` in a string is only text
+  = help: splice the value into the string: `${name}`
+
+warning: this binding of `name` is unused
+ --> a_name_in_braces_alone_is_text.fn:7:3
+  |
+7 |   name = person.name
+  |   ^^^^
+  |
+  = help: remove the line, or name it `_name`
+

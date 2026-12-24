@@ -1,0 +1,9 @@
+error: this `InputFile` is not closed on every path
+  --> a_file_held_where_leaves.fn:13:10
+   |
+13 |   file = files.open!("a.txt")?
+   |          ^^^^^^^^^^^^^^^^^^^^
+14 |   bytes = file.read_some!(4)?
+   |           ------------------- this `?` can return while it is open
+   |
+   = help: name the result, close the `InputFile`, then apply `?` to the result

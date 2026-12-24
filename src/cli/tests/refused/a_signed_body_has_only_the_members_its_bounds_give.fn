@@ -1,0 +1,4 @@
+import faun.host {Host}
+
+flip : a -> a
+flip(x) -> x.not()

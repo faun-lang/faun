@@ -1,0 +1,14 @@
+# A list whose elements are a recursive type with two words beside its tail
+# did not build: "a known spine of wide steps".
+
+package {}
+
+Steps : [Done, Step(Nat, Nat, Steps)]
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  count = List.repeat(Done, n).fold(0, |count, _| count + 1)
+  host.println!("${count}")
+  host.exit!(0)
+)

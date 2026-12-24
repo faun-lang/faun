@@ -1,9 +1,0 @@
-error: this numeral cannot be a `Str`
- --> a_numeral_is_not_the_type_of_a_later_branch.fn:1:24
-  |
-1 | f(n) -> if n == 0 then 1 else "some"
-  |                        ^      ------ expected because of this
-  |                        |
-  |                        expected `Str`, found a numeral
-  |
-  = help: write a string: `"1"`

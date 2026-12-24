@@ -1,0 +1,881 @@
+# Lists and operations on their elements.
+#
+# A lookup that can miss returns a `Result`. Its error tag names the cause
+# and can share a row with the caller's own errors.
+
+# Every walk down a list is a loop, so a list is as long as memory allows
+# rather than as deep as a stack goes. A walk building a list is written as
+# what it returns, `[f(head), *map(tail, f)]`, and the compiler builds that
+# front to back in a loop; one building something else calls itself last.
+
+import nat {Succ}
+import hasher {Hasher}
+import bounds {Equatable, Ordered, Printable}
+
+export {List.*}
+
+# An ordered sequence of elements of the same type. Indexes start at zero.
+List(a) : [Nil, Cons(a, List(a))].(
+  # The empty list, `[]`.
+  #
+  # See also `is_empty`.
+  empty : List(a)
+  empty = []
+  expect List.empty.is_empty()
+
+  # Returns the natural numbers from zero up to but excluding the count.
+  range : Nat -> List(Nat)
+  range(count) -> range_from(0, count)
+  expect List.range(4) == [0, 1, 2, 3]
+  expect List.range(0) == []
+
+  # Returns a list of the given length with the same value at every index.
+  repeat : (a, Nat) -> List(a)
+  repeat(value, count) -> repeat_onto(value, count, [])
+  expect List.repeat("ab", 3) == ["ab", "ab", "ab"]
+  expect List.repeat(1, 0) == []
+
+  # Returns the number of elements in the list.
+  #
+  # See also `is_empty` and `count`, which counts only matches.
+  size : List(a) -> Nat
+  size([]) -> 0
+  size([_, *tail]) -> 1 + size(tail)
+  expect [7, 8, 9].size() == 3
+  expect [].size() == 0
+
+  # Returns whether the list has no elements.
+  is_empty : List(a) -> Bool
+  is_empty([]) -> True
+  is_empty([_, *_]) -> False
+  expect [].is_empty() & ![0].is_empty()
+
+  # Returns the first element, or `Error(Empty)` when the list is empty.
+  #
+  # See also `last` and `get`.
+  first : List(a) -> Result(a, [Empty])
+  first([]) -> Error(Empty)
+  first([head, *_]) -> Ok(head)
+  expect [7, 8].first() == Ok(7)
+  expect [].first() == Error(Empty)
+
+  expect [3, 4].keep_if(|n| n > 5).first() == Error(Empty)
+
+  # Returns the last element, or `Error(Empty)` when the list is empty.
+  #
+  # See also `first`.
+  last : List(a) -> Result(a, [Empty])
+  last([]) -> Error(Empty)
+  last([*_, only]) -> Ok(only)
+  expect [7, 8].last() == Ok(8)
+  expect [7].last() == Ok(7)
+  expect [].last() == Error(Empty)
+
+  # Returns the element at an index, or `Error(OutOfBounds)` when the index is
+  # past the end.
+  #
+  # Indexes count from zero. See also `first` and `set`.
+  get : (List(a), Nat) -> Result(a, [OutOfBounds])
+  get(values, index) -> front(drop(values, index))
+  expect ["a", "b"].get(1) == Ok("b")
+  expect ["a", "b"].get(2) == Error(OutOfBounds)
+  expect [].get(0) == Error(OutOfBounds)
+
+  # Applies a function to each element.
+  #
+  # The results are in the same order as the list. See also `try_map` for a
+  # function that may fail, `flat_map` for one that returns lists, and `map2`
+  # for two lists.
+  map : (List(a), a -> b) -> List(b)
+  map([], _) -> []
+  map([head, *tail], f) -> [f(head), *map(tail, f)]
+  expect [1, 2, 3].map(|n| n * 10) == [10, 20, 30]
+  expect [].map(|n| n * 10) == []
+
+  expect [0].drop(1).map(|n| n * 10) == []
+
+  # Applies the function from left to right, stopping at the first `Error`.
+  #
+  # Returns that error or, if every call succeeds, the results in order
+  # inside `Ok`. An empty list gives `Ok([])`. See also `map` and `try_fold`.
+  try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
+  try_map(values, f) -> try_map_into(values, f, [])
+  expect ["1", "2"].try_map(U8.from_str) == Ok([1, 2])
+  expect ["1", "256", "x"].try_map(U8.from_str) == Error(TooBig)
+  expect ["1", "x", "256"].try_map(U8.from_str) == Error(Malformed)
+
+  expect ["1", "2"].try_map(Nat.from_str) == Ok([1, 2])
+  expect ["1", "x"].try_map(Nat.from_str) == Error(Malformed)
+  expect [].try_map(Nat.from_str) == Ok([])
+
+  # Applies a function to the elements at the same index in two lists.
+  #
+  # The result is as long as the shorter list, and the longer list's extra
+  # elements are ignored. See also `zip`, which pairs the elements.
+  map2 : (List(a), List(b), (a, b) -> c) -> List(c)
+  map2([head, *tail], [other, *rest], f) -> [f(head, other), *map2(tail, rest, f)]
+  map2(_, _, _) -> []
+  expect ["a", "b", "c"].map2(["1", "2"], Str.concat) == ["a1", "b2"]
+  expect [1, 2].map2([10, 20, 30], |a, b| a + b) == [11, 22]
+  expect [1].map2([], |a, b| a + b) == []
+
+  expect [1].map2([0].drop(1).map(|n| n * 2), |a, b| a + b) == []
+
+  # Maps the list from left to right and returns the final state first,
+  # followed by the list of results.
+  #
+  # The function takes the current state and an element and returns the
+  # next state and one result. See also `fold` and `running_fold`.
+  map_with_state : (List(a), s, (s, a) -> (s, b)) -> (s, List(b))
+  map_with_state([], state, _) -> (state, [])
+  map_with_state([value, *rest], state, f) -> (
+    (next, result) = f(state, value)
+    (last, results) = map_with_state(rest, next, f)
+    (last, [result, *results])
+  )
+  expect [1, 2, 3].map_with_state(0, |total, n| (total + n, total)) == (6, [0, 1, 3])
+  expect [].map_with_state(0, |total, n| (total + n, total)) == (0, [])
+
+  # Applies a function to each element and concatenates the resulting lists
+  # in order.
+  #
+  # Equivalent to `map` followed by `flatten`.
+  flat_map : (List(a), a -> List(b)) -> List(b)
+  flat_map(values, f) -> flat_map_into(values, f, [])
+  expect [1, 2].flat_map(|n| [n, n]) == [1, 1, 2, 2]
+  expect [1, 2].flat_map(|n| List.repeat(n, n)) == [1, 2, 2]
+  expect [1, 2].flat_map(|_| []) == []
+
+  # Concatenates the lists.
+  #
+  # See also `flat_map` and `join`.
+  flatten : List(List(a)) -> List(a)
+  flatten(lists) -> flatten_into(lists, [])
+  expect [[1], [], [2, 3]].flatten() == [1, 2, 3]
+  expect [].flatten() == [] & [[], []].flatten() == []
+
+  # Returns pairs of index and element, counting from zero.
+  with_index : List(a) -> List((Nat, a))
+  with_index(values) -> with_index_from(values, 0)
+  expect ["a", "b"].with_index() == [(0, "a"), (1, "b")]
+  expect [].with_index() == []
+
+  # Keeps the first `count` elements.
+  #
+  # A list shorter than the count is returned whole. See also `drop`, `split_at`
+  # and `keep_while`.
+  keep : (List(a), Nat) -> List(a)
+  keep(values, count) -> keep_into(values, count, [])
+  expect [1, 2, 3].keep(2) == [1, 2]
+  expect [1].keep(5) == [1]
+  expect [1, 2].keep(0) == []
+
+  # Drops the first `count` elements.
+  #
+  # A list shorter than the count gives `[]`. See also `keep` and `split_at`.
+  drop : (List(a), Nat) -> List(a)
+  drop(values, 0) -> values
+  drop([], _) -> []
+  drop([_, *tail], Succ(count)) -> drop(tail, count)
+  expect [1, 2, 3].drop(2) == [3]
+  expect [1].drop(5) == [] & [1, 2].drop(0) == [1, 2]
+
+  # Keeps the elements that pass the test, in order.
+  #
+  # See also `drop_if` for the rest, `partition` for both lists and
+  # `keep_while` for just the leading matches.
+  keep_if : (List(a), a -> Bool) -> List(a)
+  keep_if([], _) -> []
+  keep_if([head, *tail], test)
+    if test(head) then [head, *keep_if(tail, test)] else keep_if(tail, test)
+  expect [1, 2, 3, 4].keep_if(|n| n % 2 == 0) == [2, 4]
+  expect [1, 3].keep_if(|n| n % 2 == 0) == []
+  expect [1, 2, 5, 1].keep_if(|n| n < 3) == [1, 2, 1]
+
+  # Drops the elements that pass the test and keeps the rest in order.
+  #
+  # See also `keep_if` for the matches, `partition` for both lists and
+  # `drop_while` to drop just the leading matches.
+  drop_if : (List(a), a -> Bool) -> List(a)
+  drop_if(values, test) -> keep_if(values, |value| !test(value))
+  expect [1, 2, 5, 1].drop_if(|n| n < 3) == [5]
+  expect [1, 2].drop_if(|n| n < 3) == []
+  expect [5, 4].drop_if(|n| n < 3) == [5, 4]
+
+  expect [0].drop(1).drop_if(|n| n < 3) == []
+
+  # Returns the longest prefix whose elements pass the test.
+  #
+  # See also `drop_while`, which returns the rest, and `keep_if`, which keeps
+  # passing elements anywhere in the list.
+  keep_while : (List(a), a -> Bool) -> List(a)
+  keep_while([head, *tail], test) if test(head) then [head, *keep_while(tail, test)]
+  keep_while(_, _) -> []
+  expect [1, 2, 5, 1].keep_while(|n| n < 3) == [1, 2]
+  expect [5, 1].keep_while(|n| n < 3) == []
+  expect [1, 2].keep_while(|n| n < 3) == [1, 2]
+
+  # Returns the list without the longest prefix whose elements pass the test.
+  #
+  # See also `keep_while` for that prefix and `drop_if` to drop matches
+  # anywhere in the list.
+  drop_while : (List(a), a -> Bool) -> List(a)
+  drop_while([head, *tail], test) if test(head) then drop_while(tail, test)
+  drop_while(values, _) -> values
+  expect [1, 2, 5, 1].drop_while(|n| n < 3) == [5, 1]
+  expect [1, 2].drop_while(|n| n < 3) == []
+  expect [5, 1].drop_while(|n| n < 3) == [5, 1]
+
+  # Splits the elements into those that pass the test and those that fail.
+  #
+  # Each part keeps the order of the list. See also `keep_if` and `drop_if`.
+  partition : (List(a), a -> Bool) -> (List(a), List(a))
+  partition(values, test) -> partition_into(values, test, [], [])
+  expect [1, 2, 3, 4].partition(|n| n % 2 == 0) == ([2, 4], [1, 3])
+  expect [].partition(|n| n % 2 == 0) == ([], [])
+
+  expect [0].drop(1).partition(|n| n % 2 == 0) == ([], [])
+
+  # Returns whether some element equals the value.
+  #
+  # See also `any` and `find`.
+  contains : (List(a), a) -> Bool where Equatable(a)
+  contains(values, wanted) -> values.any(|value| value == wanted)
+  expect ["a", "b"].contains("b")
+  expect !["a", "b"].contains("c")
+
+  # Returns the first element that passes the test, or `Error(Missing)` when none
+  # does.
+  #
+  # See also `find_index`, `any` and `contains`.
+  find : (List(a), a -> Bool) -> Result(a, [Missing])
+  find([], _) -> Error(Missing)
+  find([head, *tail], test) -> if test(head) then Ok(head) else find(tail, test)
+  expect [3, 8, 12].find(|n| n > 5) == Ok(8)
+  expect [3].find(|n| n > 5) == Error(Missing)
+
+  # Returns the index of the first element that passes the test, or
+  # `Error(Missing)` when none does.
+  #
+  # Indexes count from zero. See also `find` and `bisect`.
+  find_index : (List(a), a -> Bool) -> Result(Nat, [Missing])
+  find_index(values, test) -> find_index_from(values, test, 0)
+  expect ["a", "b"].find_index(|s| s == "b") == Ok(1)
+  expect ["a"].find_index(|s| s == "b") == Error(Missing)
+
+  # Returns whether some element passes the test.
+  #
+  # An empty list gives `False`. See also `all`, `find` and `contains`.
+  any : (List(a), a -> Bool) -> Bool
+  any([], _) -> False
+  any([head, *tail], test) -> if test(head) then True else any(tail, test)
+  expect [1, 5, 9].any(|n| n > 8)
+  expect ![].any(|n| n > 8)
+
+  expect ![0].drop(1).any(|n| n > 8)
+
+  # Returns whether every element passes the test.
+  #
+  # An empty list gives `True`. See also `any`.
+  all : (List(a), a -> Bool) -> Bool
+  all([], _) -> True
+  all([head, *tail], test) if test(head) then all(tail, test)
+  all(_, _) -> False
+  expect [2, 4].all(|n| n % 2 == 0)
+  expect [].all(|n| n % 2 == 0)
+  expect ![2, 3].all(|n| n % 2 == 0)
+
+  expect [0].drop(1).all(|n| n % 2 == 0)
+
+  # Counts the elements that pass the test.
+  count : (List(a), a -> Bool) -> Nat
+  count(values, test) -> count_from(values, test, 0)
+  expect ["fig", "kiwi", "plum"].count(|word| word.size() == 4) == 2
+  expect [].count(|word| Str.size(word) == 4) == 0
+
+  expect ["a"].drop(1).count(|word| word.size() == 4) == 0
+
+  # Returns the list with a value added at the end.
+  #
+  # See also `prepend` and `concat`.
+  append : (List(a), a) -> List(a)
+  append(values, value) -> concat(values, [value])
+  expect [1, 2].append(3) == [1, 2, 3]
+  expect [].append(1) == [1]
+
+  # Returns the list with a value added at the front.
+  #
+  # See also `append`.
+  prepend : (List(a), a) -> List(a)
+  prepend(values, value) -> [value, *values]
+  expect [2, 3].prepend(1) == [1, 2, 3]
+  expect [].prepend(1) == [1]
+
+  # Concatenates two lists.
+  #
+  # See also `append` and `flatten`.
+  concat : (List(a), List(a)) -> List(a)
+  concat(left, right) -> reverse_into(reverse_into(left, []), right)
+  expect [1, 2].concat([3, 4]) == [1, 2, 3, 4]
+  expect [].concat([1]) == [1] & [1].concat([]) == [1]
+
+  # Concatenates the pieces, with the separator between adjacent pieces.
+  #
+  # An empty list gives the type's `empty`. Strings and lists are joined alike,
+  # by their `concat`.
+  join : (List(a), a) -> a where a.empty : a & a.concat : (a, a) -> a
+  join(pieces, separator) -> join_into(pieces, a.empty, separator, False)
+  expect ["a", "b", "c"].join(", ") == "a, b, c"
+  expect [[1], [2]].join([0]) == [1, 0, 2]
+  expect [].join("-") == ""
+
+  expect ["a"].join(", ") == "a"
+
+  # Pairs elements at the same index in two lists.
+  #
+  # The result is as long as the shorter list. Extra elements in the longer
+  # list are omitted. See also `unzip` and `map2`.
+  zip : (List(a), List(b)) -> List((a, b))
+  zip(values, other) -> map2(values, other, |value, paired| (value, paired))
+  expect [1, 2, 3].zip(["a", "b"]) == [(1, "a"), (2, "b")]
+  expect [1].zip(["a", "b"]) == [(1, "a")]
+  expect [1].zip([]) == []
+
+  expect [1].zip([0].drop(1).map(|n| n + 1)) == []
+
+  # Splits a list of pairs into the list of first elements and the list of
+  # second elements.
+  #
+  # Both lists keep the order of the pairs. Zipping them returns the original
+  # list. See also `zip`.
+  unzip : List((a, b)) -> (List(a), List(b))
+  unzip(pairs) -> unzip_into(pairs, [], [])
+  expect [(1, "a"), (2, "b")].unzip() == ([1, 2], ["a", "b"])
+  expect [].unzip() == ([], [])
+
+  # Returns the list with the element at an index replaced by a value.
+  #
+  # An index past the end gives the list unchanged. To learn whether the index
+  # is in the list, `get` it or compare it with `size` first. See also `update`,
+  # `replace` and `swap`.
+  set : (List(a), Nat, a) -> List(a)
+  set([], _, _) -> []
+  set([_, *tail], 0, value) -> [value, *tail]
+  set([head, *tail], Succ(index), value) -> [head, *set(tail, index, value)]
+  expect [1, 2, 3].set(1, 9) == [1, 9, 3]
+  expect [1].set(5, 9) == [1]
+
+  # Returns the element at the index and the list with the supplied value
+  # in its place.
+  #
+  # An index past the end gives the supplied value and the unchanged list.
+  # Each element occurs exactly once across the two outputs, so this also
+  # works for lists of resources such as open files. See also `set` and `swap`.
+  replace : (List(a), Nat, a) -> (a, List(a))
+  replace([], _, value) -> (value, [])
+  replace([found, *tail], 0, value) -> (found, [value, *tail])
+  replace([head, *tail], Succ(index), value) -> (
+    (found, rest) = replace(tail, index, value)
+    (found, [head, *rest])
+  )
+  expect [1, 2, 3].replace(1, 9) == (2, [1, 9, 3])
+  expect [1].replace(5, 9) == (9, [1])
+  expect [].replace(0, 9) == (9, [])
+
+  # Returns the list with a function applied to the element at the given index.
+  #
+  # An index past the end gives the list unchanged. As with `replace`, the
+  # element can be a resource such as an open file.
+  update : (List(a), Nat, a -> a) -> List(a)
+  update(values, index, change) -> drop(values, index) is (
+    [found, *_] then set(values, index, change(found))
+    [] then values
+  )
+  expect [1, 2, 3].update(0, |n| n * 10) == [10, 2, 3]
+  expect [1, 2, 3].update(3, |n| n + 1) == [1, 2, 3]
+  expect [[1], [2]].update(1, .append(3)) == [[1], [2, 3]]
+
+  # Returns the list with the elements at two indexes exchanged.
+  #
+  # The list is unchanged if either index is past the end or the indexes
+  # are equal. See also `replace`.
+  swap : (List(a), Nat, Nat) -> List(a)
+  swap(values, i, j) -> drop(values, i) is (
+    [found, *_] then drop(values, j) is (
+      [other, *_] then set(values, i, other).set(j, found)
+      [] then values
+    )
+    [] then values
+  )
+  expect [1, 2, 3].swap(2, 0) == [3, 2, 1]
+  expect [1, 2].swap(1, 1) == [1, 2]
+  expect [1, 2].swap(0, 2) == [1, 2]
+
+  expect [1, 2, 3].swap(0, 2) == [3, 2, 1]
+  expect [1, 2, 3].swap(0, 1) == [2, 1, 3]
+  expect [1, 2].swap(2, 0) == [1, 2]
+  expect [1, 2].swap(2, 3) == [1, 2]
+  expect [].swap(0, 0) == []
+
+  # Splits the list at the given count into a prefix and the rest.
+  #
+  # The two parts are what `keep` and `drop` return. A count greater than the
+  # length gives the whole list and `[]`.
+  split_at : (List(a), Nat) -> (List(a), List(a))
+  split_at(values, count) -> (keep(values, count), drop(values, count))
+  expect [1, 2, 3].split_at(1) == ([1], [2, 3])
+  expect [1].split_at(5) == ([1], [])
+  expect [1, 2].split_at(0) == ([], [1, 2])
+
+  # Moves the given number of elements from the front of the list to the end.
+  #
+  # Only the amount modulo the length counts, so rotating by the length gives
+  # the list unchanged. See also `rotate_right`.
+  rotate_left : (List(a), Nat) -> List(a)
+  rotate_left(values, amount) -> (
+    (front, rest) = values.split_at(amount % values.size())
+    rest.concat(front)
+  )
+  expect [1, 2, 3, 4].rotate_left(1) == [2, 3, 4, 1]
+  expect [1, 2, 3, 4].rotate_left(5) == [2, 3, 4, 1]
+
+  expect [1, 2].rotate_left(0) == [1, 2]
+  expect [1, 2].rotate_left(2) == [1, 2]
+  expect [].rotate_left(3) == []
+
+  # Moves the given number of elements from the end of the list to the front.
+  #
+  # Only the amount modulo the length counts, so rotating by the length gives
+  # the list unchanged. See also `rotate_left`.
+  rotate_right : (List(a), Nat) -> List(a)
+  rotate_right(values, amount) ->
+    rotate_left(values, values.size() - amount % values.size())
+  expect [1, 2, 3, 4].rotate_right(1) == [4, 1, 2, 3]
+  expect [1, 2, 3, 4].rotate_right(5) == [4, 1, 2, 3]
+
+  expect [1, 2].rotate_right(0) == [1, 2]
+  expect [1, 2].rotate_right(2) == [1, 2]
+  expect [].rotate_right(3) == []
+
+  # Splits the list into consecutive blocks of the given size and a remainder.
+  #
+  # `complete` contains the full blocks in order. `remainder` contains the
+  # elements left over, or `[]` if the blocks fit exactly. A size of zero
+  # puts the whole list in `remainder`. See also `split_at` and `windows`.
+  blocks : (List(a), Nat) -> {complete: List(List(a)), remainder: List(a)}
+  blocks(values, 0) -> {complete: [], remainder: values}
+  blocks(values, size) -> blocks_from(values, size, [])
+  expect [1, 2, 3, 4, 5].blocks(2) == {complete: [[1, 2], [3, 4]], remainder: [5]}
+  expect [1, 2, 3, 4].blocks(2) == {complete: [[1, 2], [3, 4]], remainder: []}
+  expect [1, 2].blocks(0) == {complete: [], remainder: [1, 2]}
+
+  expect [1, 2].blocks(3) == {complete: [], remainder: [1, 2]}
+  expect [1, 2, 3].blocks(1) == {complete: [[1], [2], [3]], remainder: []}
+  expect [0].drop(1).blocks(2) == {complete: [], remainder: []}
+
+  # Returns every contiguous group of the given size, in order of start index.
+  #
+  # A size larger than the list gives no windows. A size of zero gives one
+  # empty window at each boundary, including both ends, for a total of
+  # `values.size() + 1`. See also `blocks` for groups that do not overlap.
+  windows : (List(a), Nat) -> List(List(a))
+  windows(values, size) ->
+    List.range(values.size() + 1 - size).map(|at| values.drop(at).keep(size))
+  expect [1, 2, 3].windows(2) == [[1, 2], [2, 3]]
+  expect [1].windows(2) == []
+  expect [1, 2].windows(0) == [[], [], []]
+
+  expect [1, 2, 3].windows(3) == [[1, 2, 3]]
+
+  # Returns the elements whose index is a multiple of the step.
+  #
+  # A non-empty list's first element is always among them. A step of zero gives
+  # the first element alone, since zero is the only multiple of zero. An empty
+  # list gives `[]`.
+  step_by : (List(a), Nat) -> List(a)
+  step_by(values, 0) -> keep(values, 1)
+  step_by([], _) -> []
+  step_by([head, *tail], step) -> [head, *step_by(drop(tail, step - 1), step)]
+  expect List.range(10).step_by(4) == [0, 4, 8]
+  expect [1, 2, 3].step_by(5) == [1]
+  expect [1, 2, 3].step_by(0) == [1]
+
+  expect ["a", "b", "c", "d"].drop(1).step_by(2) == ["b", "d"]
+  expect [1, 2, 3].step_by(1) == [1, 2, 3]
+  expect [].step_by(2) == [] & [].step_by(0) == []
+
+  # Combines the elements from left to right, starting from an initial value.
+  #
+  # The function takes the current state and an element and returns the
+  # next state. An empty list gives the initial value. See also `fold_right`,
+  # `try_fold` for a function that may fail, and `running_fold` for the
+  # state after each step.
+  fold : (List(a), b, (b, a) -> b) -> b
+  fold([], state, _) -> state
+  fold([head, *tail], state, f) -> fold(tail, f(state, head), f)
+  expect [1, 2, 3].fold(0, Int.sub) == -6
+  expect ["a", "b", "c"].fold("", |text, piece| text.concat(piece)) == "abc"
+  expect [].fold(7, |total, n| total + n) == 7
+
+  # Combines the elements from left to right and returns the final state
+  # in `Ok`, or the first `Error` in list order.
+  #
+  # The function takes the current state and an element. An empty list gives
+  # `Ok` of the initial value. See also `fold` and `try_map`.
+  try_fold : (List(a), b, (b, a) -> Result(b, e)) -> Result(b, e)
+  try_fold([], state, _) -> Ok(state)
+  try_fold([head, *tail], state, f) -> (
+    next = f(state, head)?
+    try_fold(tail, next, f)
+  )
+  expect ["1", "2"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n))
+    == Ok(3)
+  expect ["1", "x"].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n))
+    == Error(Malformed)
+  expect [].try_fold(0, |total, text| Nat.from_str(text).map(|n| total + n)) == Ok(0)
+
+  # Combines the elements from right to left, starting from an initial value.
+  #
+  # The function takes an element and the current state, in that order. An
+  # empty list gives the initial value. See also `fold`.
+  fold_right : (List(a), b, (a, b) -> b) -> b
+  # The compiler walks a list reversed onto nothing and read once from its
+  # end, so this builds no reversed copy, and a reversed range counts down.
+  fold_right(values, state, f) -> fold_back(reverse_into(values, []), state, f)
+  expect [1, 2, 3].fold_right(0, Int.sub) == 2
+  expect ["a", "b", "c"].fold_right("", |piece, text| text.concat(piece)) == "cba"
+  expect [].fold_right(7, |n, total| n + total) == 7
+
+  expect [1, 2, 3].fold_right([], |n, built| built.append(n)) == [3, 2, 1]
+  expect [0].drop(1).fold_right(7, |n, total| n + total) == 7
+
+  # Returns the state after each step of `fold`, from left to right.
+  #
+  # The result has one element per input element and excludes the initial
+  # value. An empty list gives `[]`.
+  running_fold : (List(a), b, (b, a) -> b) -> List(b)
+  running_fold([], _, _) -> []
+  running_fold([head, *tail], state, f) -> (
+    next = f(state, head)
+    [next, *running_fold(tail, next, f)]
+  )
+  expect [1, 2, 3].running_fold(0, |total, n| total + n) == [1, 3, 6]
+  expect [].running_fold(0, |total, n| total + n) == []
+
+  # Returns the sum of the elements.
+  #
+  # An empty list gives the type's `zero`.
+  sum : List(a) -> a where a.zero : a & a.add : (a, a) -> a
+  sum(values) -> values.fold(a.zero, |total, value| total + value)
+  expect [1, 2, 3].sum() == 6
+  expect [].sum() == 0
+
+  expect [0].drop(1).sum() == 0
+
+  # Returns the least element, or `Error(Empty)` when the list is empty.
+  #
+  # Ties give the first of the least elements. See also `min_on`, `max` and
+  # `sort`.
+  min : List(a) -> Result(a, [Empty]) where Ordered(a)
+  min([]) -> Error(Empty)
+  min([head, *tail]) ->
+    Ok(tail.fold(head, |least, value| (value < least).select(value, least)))
+  expect [4, 9, 2].min() == Ok(2)
+  expect List.range(0).min() == Error(Empty)
+
+  expect [3, 4].keep_if(|n| n > 5).min() == Error(Empty)
+  expect [2, 1, 1].min() == Ok(1)
+
+  # Returns the greatest element, or `Error(Empty)` when the list is empty.
+  #
+  # Ties give the first of the greatest elements. See also `max_on` and
+  # `min`.
+  max : List(a) -> Result(a, [Empty]) where Ordered(a)
+  max([]) -> Error(Empty)
+  max([head, *tail]) ->
+    Ok(tail.fold(head, |most, value| (value > most).select(value, most)))
+  expect [4, 9, 2].max() == Ok(9)
+  expect List.range(0).max() == Error(Empty)
+
+  expect [9, 2, 9].max() == Ok(9)
+  expect [3, 4].keep_if(|n| n > 5).max() == Error(Empty)
+
+  # Returns the element whose key is least, or `Error(Empty)` when the list is
+  # empty.
+  #
+  # The function computes each element's key. Ties give the first of the
+  # elements with the least key. See also `max_on` and `sort_on`.
+  min_on : (List(a), a -> k) -> Result(a, [Empty]) where Ordered(k)
+  min_on([], _) -> Error(Empty)
+  min_on([head, *tail], key) -> (
+    (least, _) = tail.fold((head, key(head)), |(least, least_key), value| (
+      value_key = key(value)
+      if value_key < least_key then (value, value_key) else (least, least_key)
+    ))
+    Ok(least)
+  )
+  expect ["kiwi", "fig", "banana"].min_on(.size()) == Ok("fig")
+  expect ["fig", "kiwi", "yam"].min_on(.size()) == Ok("fig")
+  expect [].min_on(Str.size) == Error(Empty)
+
+  # Returns the element whose key is greatest, or `Error(Empty)` when the list
+  # is empty.
+  #
+  # The function computes each element's key. Ties give the first of the
+  # elements with the greatest key. See also `min_on`.
+  max_on : (List(a), a -> k) -> Result(a, [Empty]) where Ordered(k)
+  max_on([], _) -> Error(Empty)
+  max_on([head, *tail], key) -> (
+    (most, _) = tail.fold((head, key(head)), |(most, most_key), value| (
+      value_key = key(value)
+      if value_key > most_key then (value, value_key) else (most, most_key)
+    ))
+    Ok(most)
+  )
+  expect ["kiwi", "fig", "banana"].max_on(.size()) == Ok("banana")
+  expect [3, 9, 9].with_index().max_on(|(_, value)| value) == Ok((1, 9))
+  expect [].max_on(Str.size) == Error(Empty)
+
+  # Calls an effectful function with each element, first to last.
+  #
+  # Discards every return value, including any `Error`. Use `try_each!` to
+  # stop at the first error.
+  each! : (List(a), a => b) => {}
+  each!([], _) -> {}
+  each!([item, *rest], visit!) -> (
+    visit!(item)
+    each!(rest, visit!)
+  )
+
+  # Calls an effectful function from first to last and returns the first
+  # `Error`, skipping the remaining elements.
+  #
+  # Returns `Ok({})` if every call succeeds or the list is empty. Effects
+  # that occurred before the error remain visible. See also `each!` and
+  # `try_fold`.
+  try_each! : (List(a), a => Result({}, e)) => Result({}, e)
+  try_each!([], _) -> Ok({})
+  try_each!([item, *rest], visit!) -> (
+    visit!(item)?
+    try_each!(rest, visit!)
+  )
+
+  # Returns the elements in the opposite order.
+  reverse : List(a) -> List(a)
+  reverse(values) -> reverse_into(values, [])
+  expect [1, 2, 3].reverse() == [3, 2, 1]
+  expect [].reverse() == []
+
+  # Returns the elements in ascending order by their type's `compare`.
+  #
+  # Elements that compare equal keep their order. Strings sort by byte, so
+  # ASCII capitals precede ASCII lowercase letters. See also `sort_on`.
+  sort : List(a) -> List(a) where Ordered(a)
+  sort(values) -> sort_on(values, |value| value)
+  expect [3, 1, 2].sort() == [1, 2, 3]
+  expect ["b", "B", "a"].sort() == ["B", "a", "b"]
+  expect List.range(0).sort() == []
+
+  expect [3, 4].keep_if(|n| n > 5).sort() == []
+
+  # Returns the elements in ascending order of the keys the function computes.
+  #
+  # Elements with equal keys keep their original order. For descending
+  # order, use `import faun {Reverse}` and wrap the key in `Reverse`.
+  sort_on : (List(a), a -> k) -> List(a) where Ordered(k)
+  sort_on(values, key) -> merge_sort(values, key)
+  expect ["kiwi", "fig", "banana"].sort_on(.size()) == ["fig", "kiwi", "banana"]
+  expect [(2, "b"), (1, "x"), (2, "a")].sort_on(|(key, _)| key)
+    == [(1, "x"), (2, "b"), (2, "a")]
+
+  # Uses binary search to find the first index where the test fails.
+  #
+  # All passing elements must come before all failing elements. Otherwise
+  # the result is unspecified. If every element passes, returns `size()`.
+  # On an ascending list, `<` finds the position before equal values and
+  # `<=` finds the position after them. For an arbitrary list, use
+  # `keep_while(test).size()` to count leading matches.
+  bisect : (List(a), a -> Bool) -> Nat
+  bisect(values, test) -> bisect_between(values, test, 0, values.size())
+  expect [1, 3, 3, 7].bisect(|n| n < 3) == 1
+  expect [1, 3, 3, 7].bisect(|n| n <= 3) == 3
+  expect [2, 1, 9, 7].bisect(|n| n < 5) == 2
+
+  expect [1, 3].bisect(|n| n < 9) == 2
+  expect [0].drop(1).bisect(|n| n < 5) == 0
+  expect ["a", "c", "e"].bisect(|word| word < "d") == 2
+
+  # Returns whether the lists have the same length and equal elements at each
+  # index.
+  #
+  # Elements are compared by their own `equals`. `==` and `!=` call it.
+  equals : (List(a), List(a)) -> Bool where Equatable(a)
+  equals([], []) -> True
+  equals([x, *left], [y, *right]) if x.equals(y) then equals(left, right)
+  equals(_, _) -> False
+  expect [1, 2] == [1, 2] & [1, 2] != [2, 1]
+  expect [].equals([]) & ![1].equals([1, 2])
+
+  # Returns the hasher after feeding it the list's length as a `U64` and
+  # then each element in order.
+  hash_into : (List(a), h) -> h where Hasher(h) & a.hash_into : (a, h) -> h
+  hash_into(xs, hasher) ->
+    fold(xs, hasher.write_u64(U64.wrap(size(xs))), |fed, item| item.hash_into(fed))
+
+  # Returns the list as source writes it, each element by its own `inspect`.
+  inspect : List(a) -> Str where Printable(a)
+  inspect(values) -> "[".concat(values.map(.inspect()).join(", ")).concat("]")
+  expect [1, 2, 3].inspect() == "[1, 2, 3]"
+  expect ["a"].inspect() == "[\"a\"]"
+  expect [].inspect() == "[]"
+)
+
+join_into : (List(a), a, a, Bool) -> a where a.concat : (a, a) -> a
+join_into([], joined, _, _) -> joined
+join_into([piece, *rest], joined, separator, True) ->
+  join_into(rest, joined.concat(separator).concat(piece), separator, True)
+join_into([piece, *rest], _, separator, False) ->
+  join_into(rest, piece, separator, True)
+
+reverse_into : (List(a), List(a)) -> List(a)
+reverse_into([], output) -> output
+reverse_into([head, *tail], output) -> reverse_into(tail, [head, *output])
+
+range_from : (Nat, Nat) -> List(Nat)
+range_from(_, 0) -> []
+range_from(next, Succ(left)) -> [next, *range_from(next + 1, left)]
+
+flat_map_into : (List(a), a -> List(b), List(b)) -> List(b)
+flat_map_into([], _, built) -> built
+flat_map_into([head, *tail], f, built) -> flat_map_into(tail, f, built.concat(f(head)))
+
+flatten_into : (List(List(a)), List(a)) -> List(a)
+flatten_into([], built) -> built
+flatten_into([head, *tail], built) -> flatten_into(tail, built.concat(head))
+
+count_from : (List(a), a -> Bool, Nat) -> Nat
+count_from([], _, counted) -> counted
+count_from([head, *tail], test, counted)
+  if test(head) then count_from(tail, test, counted + 1)
+  else count_from(tail, test, counted)
+
+fold_back : (List(a), b, (a, b) -> b) -> b
+fold_back([], state, _) -> state
+fold_back([head, *tail], state, f) -> fold_back(tail, f(head, state), f)
+
+blocks_from :
+  (List(a), Nat, List(List(a))) -> {complete: List(List(a)), remainder: List(a)}
+blocks_from(values, size, complete) if values.size() < size then
+  {complete, remainder: values}
+blocks_from(values, size, complete) ->
+  blocks_from(values.drop(size), size, complete.append(values.keep(size)))
+
+front : List(a) -> Result(a, [OutOfBounds])
+front([]) -> Error(OutOfBounds)
+front([head, *_]) -> Ok(head)
+
+try_map_into : (List(a), a -> Result(b, e), List(b)) -> Result(List(b), e)
+try_map_into([], _, built) -> Ok(reverse_into(built, []))
+try_map_into([head, *tail], f, built) -> (
+  converted = f(head)?
+  try_map_into(tail, f, [converted, *built])
+)
+
+bisect_between : (List(a), a -> Bool, Nat, Nat) -> Nat
+bisect_between(_, _, low, high) if low >= high then low
+bisect_between(values, test, low, high) -> (
+  middle = (low + high) / 2
+  values.get(middle) is Ok(value) & test(value)
+    else return bisect_between(values, test, low, middle)
+  bisect_between(values, test, middle + 1, high)
+)
+
+find_index_from : (List(a), a -> Bool, Nat) -> Result(Nat, [Missing])
+find_index_from([], _, _) -> Error(Missing)
+find_index_from([head, *tail], test, at)
+  if test(head) then Ok(at) else find_index_from(tail, test, at + 1)
+
+keep_into : (List(a), Nat, List(a)) -> List(a)
+keep_into([head, *tail], Succ(count), built) -> keep_into(tail, count, [head, *built])
+keep_into(_, _, built) -> reverse_into(built, [])
+
+partition_into : (List(a), a -> Bool, List(a), List(a)) -> (List(a), List(a))
+partition_into([], _, kept, left) -> (reverse_into(kept, []), reverse_into(left, []))
+partition_into([head, *tail], test, kept, left)
+  if test(head) then partition_into(tail, test, [head, *kept], left)
+  else partition_into(tail, test, kept, [head, *left])
+
+unzip_into : (List((a, b)), List(a), List(b)) -> (List(a), List(b))
+unzip_into([], firsts, seconds) -> (reverse_into(firsts, []), reverse_into(seconds, []))
+unzip_into([(first, second), *tail], firsts, seconds) ->
+  unzip_into(tail, [first, *firsts], [second, *seconds])
+
+with_index_from : (List(a), Nat) -> List((Nat, a))
+with_index_from([], _) -> []
+with_index_from([head, *tail], at) -> [(at, head), *with_index_from(tail, at + 1)]
+
+# Bottom-up merge sort between two lists of one length. Each pass merges
+# neighbouring sorted runs of `width` out of one list into the other, and the
+# two change places. No element is read from the list it is written to: a list
+# of short strings keeps them in its own buffer, and a write to it while one
+# of them is held copies the list. Sorting runs of 8 by insertion first ran 9%
+# to 13% fewer instructions on numbers, and copied such a list at every move.
+merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
+merge_sort(values, key) -> merge_runs(values, values, key, 1)
+
+merge_runs : (List(a), List(a), a -> k, Nat) -> List(a) where Ordered(k)
+merge_runs(values, _, _, width) if width >= values.size() then values
+merge_runs(values, spare, key, width) ->
+  merge_runs(merge_pass(values, spare, key, width, 0), values, key, 2 * width)
+
+merge_pass : (List(a), List(a), a -> k, Nat, Nat) -> List(a) where Ordered(k)
+merge_pass(from, into, _, _, start) if start >= from.size() then into
+merge_pass(from, into, key, width, start) -> (
+  middle = (start + width).min(from.size())
+  end = (middle + width).min(from.size())
+  merge_pass(
+    from, merge_pair(from, into, key, start, middle, middle, end), key, width, end
+  )
+)
+
+# Merges the runs from `left` to `middle` and from `right` to `end`. An
+# element goes to `left + right - middle`: a position counted beside them is a
+# number that nothing bounds. Taking the left element on a tie keeps the sort
+# stable.
+merge_pair : (List(a), List(a), a -> k, Nat, Nat, Nat, Nat) -> List(a) where Ordered(k)
+merge_pair(from, into, key, left, middle, right, end) -> (
+  from.get(left) is Ok(lower) & left < middle
+    else return copy_run(from, into, right, end, 0)
+  from.get(right) is Ok(upper) & right < end
+    else return copy_run(from, into, left, middle, end - middle)
+  if key(lower) <= key(upper) then merge_pair(
+    from, into.set(left + right - middle, lower), key, left + 1, middle, right, end
+  )
+  else merge_pair(
+    from, into.set(left + right - middle, upper), key, left, middle, right + 1, end
+  )
+)
+
+# Copies the elements from `next` to `end`, each to the place `ahead` of its
+# own.
+copy_run : (List(a), List(a), Nat, Nat, Nat) -> List(a)
+copy_run(from, into, next, end, ahead) -> (
+  from.get(next) is Ok(value) & next < end else return into
+  copy_run(from, into.set(next + ahead, value), next + 1, end, ahead)
+)
+
+repeat_onto : (a, Nat, List(a)) -> List(a)
+repeat_onto(_, 0, built) -> built
+repeat_onto(value, Succ(count), built) -> repeat_onto(value, count, [value, *built])
+
+expect ["a"].join(", ") == "a"
+  & ["", ""].join("-") == "-"
+  & ["x"].drop(1).join("-") == ""
+  & [[1], [], [2]].join([0]) == [1, 0, 0, 2]
+expect [0].drop(1).sort().is_empty()
+expect [5, 3, 9, 1, 5, 6, 2, 8, 7, 4, 0].sort() == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9]
+expect [1, 20, 3].inspect() == "[1, 20, 3]"
+  & [0].drop(1).inspect() == "[]"
+  & "${[[1], []]}" == "[[1], []]"
+expect [1, 3].bisect(|x| x < 0) == 0 & [0].drop(1).bisect(|x| x < 1) == 0
+expect [0].drop(1).update(0, |x| x + 1) == [0].drop(1)

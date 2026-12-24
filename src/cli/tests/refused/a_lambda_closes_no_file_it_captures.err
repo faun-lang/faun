@@ -1,0 +1,8 @@
+error: this lambda cannot close the `OutputFile` it captures
+ --> a_lambda_closes_no_file_it_captures.fn:7:28
+  |
+7 |       ["a", "b"].each!(|_| file.close!())
+  |                            ^^^^ closed here
+  |
+  = note: a lambda can be called any number of times
+  = help: close it after the call that takes the lambda

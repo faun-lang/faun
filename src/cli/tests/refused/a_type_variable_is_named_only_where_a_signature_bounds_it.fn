@@ -1,0 +1,3 @@
+import faun.host {Host}
+
+nought(_) -> a.zero

@@ -50,6 +50,9 @@ An export decides who may build and match a type
 A record is unordered fields: `{name: "Ada", age: 36}`. `{}` is the unit
 value.
 
+- **`{x, y: 1}` takes `x` from the name in scope,** and is `{x: x, y: 1}`. A
+  pattern has the same two forms: `{before: name, after: rest}` binds `name`
+  and `rest`.
 - **`v.name` reads a field.** A declared type's field is read where `v`'s
   type is known. Otherwise `v` is taken to be a record, but in a type's own
   block, where it is that type.
@@ -80,7 +83,7 @@ matters and a record held by a name has none.
 A tuple is two or more values by position, `(1, "a")`. It is destructured by
 a pattern, and there is no `pair.0`: a name says more than a position. Use
 one where names would say nothing, and as a sort key:
-`people.sort_on(|p| (p.surname, p.name))`. `Reverse`, from `std`, turns one
+`people.sort_on(|p| (p.surname, p.name))`. `Reverse`, from `faun`, turns one
 position around.
 
 ## What every value can do

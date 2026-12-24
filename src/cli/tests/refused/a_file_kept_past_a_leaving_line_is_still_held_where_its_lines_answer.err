@@ -1,0 +1,10 @@
+error: this `OutputFile` is never closed
+  --> a_file_kept_past_a_leaving_line_is_still_held_where_its_lines_answer.fn:7:14
+   |
+7  |   answered = files.open_output!("a.txt", Overwrite)
+   |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+10 |   0
+   |   - `opened!` returns here
+   |
+   = help: close it or return it: `_ = kept.close!()`

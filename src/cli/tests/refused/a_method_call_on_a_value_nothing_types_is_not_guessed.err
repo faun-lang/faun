@@ -1,0 +1,7 @@
+error: `toggle` is called on a value of unknown type
+ --> a_method_call_on_a_value_nothing_types_is_not_guessed.fn:9:20
+  |
+9 |   toggled = |lamp| lamp.toggle()
+  |                    ^^^^^^^^^^^^^
+  |
+  = help: give the value a type in a signature

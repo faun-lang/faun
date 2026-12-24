@@ -1,7 +1,0 @@
-error: a range starts with a whole number, a character or `_`
- --> a_range_starts_with_a_literal.fn:2:3
-  |
-2 |   m..9 -> True
-  |   ^
-  |
-  = help: write the range's ends as literals: `0..9`, `'a'..'z'`, `_..-1`

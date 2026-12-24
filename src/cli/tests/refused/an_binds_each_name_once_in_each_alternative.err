@@ -1,0 +1,9 @@
+error: this alternative names `a` twice
+ --> an_binds_each_name_once_in_each_alternative.fn:4:12
+  |
+4 | either([a, a] | [a]) -> True
+  |         -  ^ named again here
+  |         |
+  |         first named here
+  |
+  = help: give each part its own name, and compare them in a guard

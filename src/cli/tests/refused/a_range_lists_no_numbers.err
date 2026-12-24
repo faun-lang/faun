@@ -1,0 +1,7 @@
+error: `[1..10]` cannot list the numbers of a range
+ --> a_range_lists_no_numbers.fn:1:10
+  |
+1 | digits = [1..10]
+  |          ^^^^^^^
+  |
+  = help: call `List.range`: `List.range(10).map(|x| x + 1)`

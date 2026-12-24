@@ -1,0 +1,15 @@
+import faun.host {Host}
+
+report_all! : (Host, List(List(U8))) => Result({}, [])
+report_all!(host, texts) -> (
+  texts.each!(|text| (
+    host.stdout.write!(text)
+    {}
+  ))
+  Ok({})
+)
+
+main!(host) -> (
+  _ = report_all!(host, [])
+  host.exit!(0)
+)

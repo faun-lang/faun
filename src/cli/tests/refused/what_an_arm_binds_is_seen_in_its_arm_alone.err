@@ -1,0 +1,7 @@
+error: `v` is not in scope here
+ --> what_an_arm_binds_is_seen_in_its_arm_alone.fn:7:10
+  |
+7 |   base + v
+  |          ^ the test that binds `v` might not succeed here
+  |
+  = note: the names in an arm's pattern are in scope only in that arm

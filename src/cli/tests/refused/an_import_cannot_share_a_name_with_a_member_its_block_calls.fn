@@ -1,0 +1,9 @@
+import faun.combinatorics {permutations}
+
+Deck : [Deck(List(Nat))].(
+  permutations : List(Nat) -> Nat
+  permutations(cards) -> cards.size()
+
+  orders : Deck -> Nat
+  orders(Deck(cards)) -> permutations(cards)
+)

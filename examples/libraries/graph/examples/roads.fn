@@ -3,11 +3,7 @@
 # weighted by their length. Dijkstra's paths come back as nodes, and the
 # caller names them.
 
-package {
-  uses: {
-    graph: "../src/graph"
-  }
-}
+package {uses: {graph: "../src/graph"}}
 
 import graph {UnGraph, bfs, dfs, components, dijkstra}
 
@@ -19,7 +15,7 @@ towns = ["Ashby", "Bexley", "Crewe", "Dover", "Exeter", "Fenwick"]
 roads : UnGraph(Nat)
 roads = (
   lengths = [(0, 1, 7), (0, 2, 9), (0, 3, 14), (1, 2, 10), (2, 3, 2), (3, 4, 9)]
-  UnGraph.from_weighted_edges(towns.size(), lengths)
+  UnGraph.of_weighted_edges(towns.size(), lengths)
 )
 
 # The town at `node`, or its number where the caller has no name for it.

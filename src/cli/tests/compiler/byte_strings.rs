@@ -1,0 +1,414 @@
+//! Lists of bytes reach the target's routines a byte to an element, on every
+//! target, whatever Barb's ranges say of their elements. A rotation is one
+//! whose ranges are wider than a byte: its result is the sum of two parts,
+//! each bounded alone.
+
+use crate::support::emitted::{Emitted, Pattern, Stage};
+use crate::support::{Executable, MACHINES, Package, Ran, faun};
+use faun_machine::ir::block::Match;
+
+/// The fuzzer's program, as its shrinker left it: a list of rotated bytes
+/// under a condition, beside the arguments that `stop` would report.
+const FOUND: &str = r#"
+    import faun {Succ}
+
+    Fault = [Bad, Worse(Nat)]
+
+    main!(host) -> (
+      args = host.args!()
+      n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+      v125 = List.repeat(False, 0).is_empty()
+      v140 = (
+        b143 = U8.wrap(2)
+        b143.rotate_right(n)
+      )
+      v157 = v140
+      v158 = (
+        b163 = (if v125 then List.range(n).map(|x164| v157) else List.repeat(U8.wrap(0), 0)).contains(U8.wrap(0))
+        List.repeat(List.repeat(U32.wrap(0), 0), 0).find(|x166| b163).ok_or(List.repeat(U32.wrap(0), 0))
+      )
+      p4 = v158
+      host.println!("${p4}")
+      host.exit!(0)
+    )
+"#;
+
+/// Every way a list of bytes is made, each written, opened as a path and read
+/// into, beside rotated bytes: one rotated byte, a list built at run time from
+/// one, a list that holds none, an empty list, a known list, a view, and what
+/// a read filled.
+const EVERY_LIST: &str = r#"
+    import faun.host {InputFile}
+
+    main!(host) -> (
+      args = host.args!()
+      n = args.size()
+      turned = U8.wrap(65).rotate_left(n * 8)
+      built = List.range(n + 2).map(|i| turned + U8.wrap(i))
+      plain = List.range(n + 2).map(|i| U8.wrap(i + 97))
+      empty = if n > 50 then [turned] else []
+      fixed = if n > 50 then [turned] else [66, 67]
+      read = host.stdin.read_all!() is (
+        Ok(bytes) then bytes
+        Error(_) then []
+      )
+      name = Str.from_utf8(built.append(turned)).ok_or("none")
+      opened = host.files.open!(name) is (
+        Ok(file) then closed!(file)
+        Error(_) then "absent"
+      )
+      _ = host.stdout.write_some!([turned, 10])
+      _ = host.stdout.write_some!(built.append(10))
+      _ = host.stdout.write_some!(plain.append(10))
+      _ = host.stdout.write_some!(empty.append(10))
+      _ = host.stdout.write_some!(fixed.append(10))
+      _ = host.stdout.write_some!(built.drop(1).keep(2).append(10))
+      _ = host.stdout.write_some!(read.concat(built).append(10))
+      host.println!("${name} ${opened}")
+      host.exit!(0)
+    )
+
+    closed! : InputFile => Str
+    closed!(file) -> (
+      _ = file.close!()
+      "opened"
+    )
+"#;
+
+/// What a read filled, beside rotated bytes, with no routine reading bytes, so
+/// only the exit status says which byte was read.
+const READ_ONLY: &str = r"
+    main!(host) -> (
+      args = host.args!()
+      n = args.size()
+      turned = U8.wrap(2).rotate_right(n)
+      appended = if n > 5 then List.range(n).map(|_| turned) else []
+      read = host.stdin.read_all!() is (
+        Ok(bytes) then bytes.concat(appended)
+        Error(_) then appended
+      )
+      host.exit!(read.get(1).ok_or(U8.wrap(99)))
+    )
+";
+
+fn runs_everywhere(name: &str, source: &str, input: &[u8], expected: &str) {
+    let package = Package::new(name, source);
+    for target in MACHINES {
+        let Ran {
+            status,
+            stdout,
+            stderr,
+        } = faun(&["run", "--target", target], &package.entry(), &[], input);
+        assert_eq!(status, Some(0), "{target}: {stderr}");
+        assert_eq!(stdout, expected, "{target}");
+    }
+}
+
+#[test]
+fn found_rotated_bytes_beside_arguments_build_everywhere() {
+    runs_everywhere("rotated-bytes-found", FOUND, b"", "[]\n");
+}
+
+#[test]
+fn every_list_of_bytes_reaches_the_target_beside_rotated_bytes() {
+    runs_everywhere(
+        "rotated-bytes-every-list",
+        EVERY_LIST,
+        b"xy",
+        "A\nABC\nabc\n\nBC\nBC\nxyABC\nABCA absent\n",
+    );
+}
+
+#[test]
+fn read_bytes_beside_rotated_bytes_are_bytes_everywhere() {
+    let package = Package::new("rotated-bytes-read", READ_ONLY);
+    for target in MACHINES {
+        let Ran { status, stderr, .. } =
+            faun(&["run", "--target", target], &package.entry(), &[], b"AB");
+        assert_eq!(status, Some(66), "{target}: {stderr}");
+    }
+}
+
+#[test]
+fn skips_ascii_validation_only_when_every_byte_fits() {
+    let source = r#"
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          letters = List.range(input.stdin.size()).map(|n| U8.wrap(97 + n % 26))
+          bytes = letters.append(U8.wrap(127))
+          text = Str.from_ascii(bytes).ok_or("")
+          score = bytes.fold(0, |sum, x| sum + (if x < 97 then 200 if x < 128 then 1 else 300))
+          "${text.size()} ${score}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    for (byte, expected, checked) in [
+        ("127", "41 41", false),
+        ("128", "0 340", true),
+        ("0", "41 240", false),
+    ] {
+        let source = source.replace("127", byte);
+        let package = Package::new("element-bounds", &source);
+        let result = crate::support::run_counting_calls(&package.entry(), &[0; 40]);
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written.trim_end(), expected);
+        assert_eq!(
+            Emitted::of(Stage::Claims, &source).count(Pattern::Find(Match::Above)),
+            usize::from(checked)
+        );
+    }
+}
+
+#[test]
+fn a_shared_validator_still_checks_unknown_input() {
+    let source = r#"
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          letters = List.range(input.stdin.size()).map(|n| U8.wrap(97 + n % 26))
+          text = Str.from_ascii(letters).ok_or("")
+          other = Str.from_ascii(input.stdin).ok_or("")
+          "${text.size()} ${other.size()}"
+        )
+        main!(host) -> host.run_stdin!(app)
+    "#;
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Above)),
+        1
+    );
+    let package = Package::new("shared-validator", source);
+    for (byte, expected) in [(127, "40 40"), (128, "40 0")] {
+        let result = crate::support::run_counting_calls(&package.entry(), &[byte; 40]);
+        assert_eq!(result.status, 0);
+        assert_eq!(result.written.trim_end(), expected);
+        assert_eq!(result.calls_to("List.all"), 0);
+    }
+}
+
+#[test]
+fn only_unit_steps_can_skip_to_the_first_matching_byte() {
+    let source = r#"
+        index : (List(U8), Nat) -> Nat
+        index([], at) -> at
+        index(['!', *_], at) -> at
+        index([_, *rest], at) -> index(rest, at + 1)
+        main!(host) -> (
+          text = host.stdin.read_all!()
+          host.println!("${index(text.ok_or([]), 7)}")
+          host.exit!(0)
+        )
+    "#;
+    for step in [1, 2] {
+        let source = source.replace("at + 1", &format!("at + {step}"));
+        let emitted = Emitted::of(Stage::Claims, &source);
+        assert_eq!(
+            emitted.count(Pattern::Find(Match::Equal)),
+            usize::from(step == 1)
+        );
+        let program = Package::new("search", &source).compile();
+        for n in [0, 1, 7, 8, 9, 15, 16, 17, 33] {
+            let mut data = vec![b'x'; n];
+            for tail in [b"".as_slice(), b"!more!"] {
+                data.extend_from_slice(tail);
+                let result = program.run(&data);
+                assert_eq!(result.status, 0);
+                assert_eq!(result.written, format!("{}\n", 7 + n * step));
+            }
+        }
+    }
+}
+
+/// A miss that passes every other argument on unchanged, or adds one to a
+/// single counter, skips to the first match. One that changes anything else,
+/// or does anything before calling again, is a plain loop.
+#[test]
+fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
+    let source = r#"
+        after : (List(U8), Nat, Nat) -> Nat
+        after([], at, base) -> base * 1000 + at
+        after(['!', *rest], at, base) -> base * 1000 + at * 10 + rest.size()
+        after([_, *rest], at, base) -> after(MISS)
+        main!(host) -> (
+          text = host.stdin.read_all!().ok_or([])
+          host.println!("${after(text, 2, 3)} ${text.drop_while(|byte| byte != '!').size()}")
+          host.exit!(0)
+        )
+    "#;
+    let misses = [
+        ("rest, at, base", 2),
+        ("rest, at + 1, base", 2),
+        ("rest, at, base + 1", 2),
+        ("rest, at + 2, base", 1),
+        ("rest, at + 1, base + 1", 1),
+    ];
+    for (miss, searches) in misses {
+        let source = source.replace("MISS", miss);
+        assert_eq!(
+            Emitted::of(Stage::Claims, &source).count(Pattern::Find(Match::Equal)),
+            searches,
+            "{miss}"
+        );
+        runs_past_misses(&Package::new("search", &source).compile(), miss);
+    }
+}
+
+/// Runs `after`, whose miss calls `after(miss)`, on runs of misses of every
+/// length a vector meets, alone and followed by a match, and checks where
+/// each stops and what its arguments add up to.
+fn runs_past_misses(program: &Executable, miss: &str) {
+    let step = |name: &str, n: usize| {
+        [1, 2]
+            .into_iter()
+            .find(|by| miss.contains(&format!("{name} + {by}")))
+            .map_or(0, |by| by * n)
+    };
+    for n in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65] {
+        let (at, base) = (2 + step("at", n), 3 + step("base", n));
+        let mut data = vec![b'x'; n];
+        let result = program.run(&data);
+        assert_eq!(result.status, 0);
+        assert_eq!(
+            result.written,
+            format!("{} 0\n", base * 1000 + at),
+            "{miss} {n}"
+        );
+        data.extend_from_slice(b"!more");
+        let result = program.run(&data);
+        assert_eq!(result.status, 0, "{miss} {n}");
+        assert_eq!(
+            result.written,
+            format!("{} 5\n", base * 1000 + at * 10 + 4),
+            "{miss} {n}"
+        );
+    }
+}
+
+/// A search for a byte a parameter holds skips to it as a search for a
+/// literal does, where every miss passes the parameter on unchanged. One
+/// that passes another byte on is a plain loop.
+#[test]
+fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
+    let source = r#"
+        index : (List(U8), U8, Nat) -> Nat
+        index([], _, at) -> at
+        index([byte, *_], key, at) if byte == key then at
+        index([byte, *rest], key, at) -> index(rest, KEY, at + 1)
+        main!(host) -> (
+          text = host.stdin.read_all!().ok_or([])
+          text is [key, *rest] else return host.exit!(1)
+          host.println!("${index(rest, key, 7)}")
+          host.exit!(0)
+        )
+    "#;
+    for (key, searches) in [("key", 1), ("byte", 0)] {
+        let source = source.replace("KEY", key);
+        assert_eq!(
+            Emitted::of(Stage::Claims, &source).count(Pattern::Find(Match::Equal)),
+            searches,
+            "{key}"
+        );
+        let program = Package::new("search", &source).compile();
+        for n in [0, 1, 7, 8, 9, 15, 16, 17, 33] {
+            let mut data = vec![b'!'];
+            data.extend((0..n).map(|at| b'a' + u8::try_from(at % 2).unwrap()));
+            assert_eq!(
+                program.run(&data).written,
+                format!("{}\n", 7 + n),
+                "{key} {n}"
+            );
+            data.extend_from_slice(b"!!x");
+            // Passing each byte on stops at the first byte equal to the one before.
+            let stops = if key == "key" || n == 0 { 7 + n } else { 8 + n };
+            assert_eq!(
+                program.run(&data).written,
+                format!("{stops}\n"),
+                "{key} {n}"
+            );
+        }
+    }
+}
+
+/// `Str.split` searches for the separator's first byte, read from input,
+/// and keeps every piece, an empty one at either end included.
+#[test]
+fn split_searches_for_a_separator_read_from_input() {
+    let source = r#"
+        main!(host) -> (
+          bytes = host.stdin.read_all!().ok_or([])
+          bytes is [first, second, *rest] else return host.exit!(1)
+          separator = Str.from_utf8([first, second]).ok_or("")
+          text = Str.from_utf8(rest).ok_or("")
+          host.println!(text.split(separator).map(.size()).inspect())
+          host.exit!(0)
+        )
+    "#;
+    assert!(Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)) > 0);
+    let program = Package::new("split", source).compile();
+    for (input, expected) in [
+        (",,", "[0]"),
+        (",,,a,,bcd,", "[2, 4]"),
+        (",,,,x,,", "[0, 1, 0]"),
+        ("::a:b::c:::", "[3, 1, 1]"),
+        ("ab0123456789ab0123456789a", "[10, 11]"),
+    ] {
+        assert_eq!(
+            program.run(input.as_bytes()).written,
+            format!("{expected}\n"),
+            "{input}"
+        );
+    }
+}
+
+/// A search that prints each miss stays a loop of single bytes.
+#[test]
+fn misses_with_effects_do_not_skip() {
+    let source = r#"
+        echo!(host, bytes) -> bytes is (
+          [] then {}
+          ['!', *_] then {}
+          [_, *rest] then (
+            host.print!(".")
+            echo!(host, rest)
+          )
+        )
+        main!(host) -> (
+          text = host.stdin.read_all!().ok_or([])
+          echo!(host, text)
+          host.exit!(0)
+        )
+    "#;
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)),
+        0
+    );
+    let program = Package::new("echo", source).compile();
+    let result = program.run(b"abc!de");
+    assert_eq!(result.status, 0);
+    assert_eq!(result.written, "...");
+}
+
+#[test]
+fn singleton_bytes_survive_validation_and_a_decimal_suffix() {
+    let source = r#"
+        show : List(U8) -> Str
+        show([]) -> ""
+        show([byte, *rest]) -> (
+          first = Str.from_ascii([byte]).ok_or("?")
+          "${first}${rest.size()}${show(rest)}"
+        )
+        main!(host) -> (
+          bytes = host.stdin.read_all!()
+          host.print!(show(bytes.ok_or([])))
+          host.exit!(0)
+        )
+    "#;
+    let program = Package::new("singles", source).compile();
+    let input: Vec<u8> = (0..=255).collect();
+    let result = program.run(&input);
+    let mut expected = String::new();
+    for (i, &byte) in input.iter().enumerate() {
+        expected.push(if byte < 128 { char::from(byte) } else { '?' });
+        expected.push_str(&(255 - i).to_string());
+    }
+    assert_eq!(result.status, 0);
+    assert_eq!(result.written, expected);
+}

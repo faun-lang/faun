@@ -1,0 +1,7 @@
+import faun.host {Host}
+
+twice : Nat -> Nat
+twice(n) -> (
+  (a, a) = (n, n)
+  a
+)

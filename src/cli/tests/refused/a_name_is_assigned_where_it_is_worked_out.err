@@ -1,0 +1,7 @@
+error: a condition cannot bind `n` again
+ --> a_name_is_assigned_where_it_is_worked_out.fn:3:3
+  |
+3 |   n = n + 1
+  |   ^
+  |
+  = help: give the new value another name

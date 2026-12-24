@@ -1,0 +1,410 @@
+//! Unify values at branches, match arms, and function returns.
+//!
+//! Only returning paths constrain a join. If all paths have type `[]`, the join
+//! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
+//! defaulting, constrain remaining unknowns to the join type.
+
+use super::render::rigid_rest;
+use super::unify::Mismatch;
+use super::{Cause, Checker, Marks, ModuleSite};
+use super::{Ty, View};
+use crate::ast::Span;
+use crate::diagnostic::PassError;
+use crate::hir as h;
+use crate::{ModuleId, Symbol};
+use faun_diagnostics::types::{self, Choice, Conflict, Expectation, Signed};
+use faun_diagnostics::{programs, returns};
+
+#[derive(Clone, Debug)]
+pub(super) struct Join {
+    module: ModuleId,
+    span: Span,
+    kind: JoinKind,
+    pub(super) result_ty: Ty,
+    /// The first input whose type was known explains a later mismatch.
+    decided_by: Option<Span>,
+    /// The first `?` that returns to it early.
+    tried: Option<Span>,
+    /// A signature or a returning input can determine the result.
+    result: JoinResult,
+    waiting: usize,
+    phase: JoinPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinResult {
+    Unconstrained,
+    Constrained,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinPhase {
+    Collecting,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum JoinKind {
+    Branches,
+    Arms,
+    /// The value of a signed definition with no parameters.
+    Value(WrittenResult),
+    /// What a clause returns, which its signature may say.
+    Returns(Option<WrittenResult>),
+    /// The span covers the parameters too.
+    Lambda(Span),
+    /// A `main!`, whose type the host gives.
+    Main,
+    Expect,
+}
+
+/// The result type in the signature of the definition `name`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WrittenResult {
+    name: Symbol,
+    span: Span,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum JoinConstraint {
+    Unified,
+    /// A result, which may be a closed row the signature's larger row
+    /// takes.
+    Subsumed,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PendingJoinInput {
+    pub(super) join: usize,
+    module: ModuleId,
+    span: Span,
+    pub(super) ty: Ty,
+    constraint: JoinConstraint,
+}
+
+pub(super) fn is_never(ty: &Ty) -> bool {
+    matches!(ty.view(), View::Variants(tags, None) if tags.is_empty())
+}
+
+/// A pending call may diverge. A constructor or tag application constructs a
+/// value.
+pub(super) fn may_diverge(expression: &h::Expr) -> bool {
+    match &expression.kind {
+        h::ExprKind::Call(head, _) => {
+            !matches!(head.kind, h::ExprKind::Constructor(_) | h::ExprKind::Tag(_))
+        }
+        h::ExprKind::Method(..)
+        | h::ExprKind::Member(..)
+        | h::ExprKind::Associated(..)
+        | h::ExprKind::Hole
+        | h::ExprKind::Try(_)
+        | h::ExprKind::If(..)
+        | h::ExprKind::Match(..) => true,
+        h::ExprKind::Block(body) => may_diverge(&body.result),
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum JoinResolution {
+    Known,
+    Flush,
+}
+
+impl Checker<'_> {
+    /// A result fixed by a signature counts as a returning input.
+    pub(super) fn join(
+        &mut self,
+        module: ModuleId,
+        span: Span,
+        kind: JoinKind,
+        result_ty: Ty,
+    ) -> usize {
+        let result = if matches!(self.env.infer.resolve(result_ty).view(), View::Var(_)) {
+            JoinResult::Unconstrained
+        } else {
+            JoinResult::Constrained
+        };
+        self.work.joins.push(Join {
+            module,
+            span,
+            kind,
+            result_ty,
+            decided_by: None,
+            tried: None,
+            result,
+            waiting: 0,
+            phase: JoinPhase::Collecting,
+        });
+        self.work.joins.len() - 1
+    }
+
+    pub(super) fn return_kind(&self) -> JoinKind {
+        let Some(signature) = self.work.signature else {
+            return JoinKind::Returns(None);
+        };
+        match signature.source {
+            _ if signature.result == h::Type::Hole => JoinKind::Returns(None),
+            h::SignatureSource::Written { result: span, .. } => {
+                let name = signature.name;
+                let result = WrittenResult { name, span };
+                if signature.parameters.is_empty() {
+                    JoinKind::Value(result)
+                } else {
+                    JoinKind::Returns(Some(result))
+                }
+            }
+            h::SignatureSource::Expect => JoinKind::Expect,
+            h::SignatureSource::Implied => JoinKind::Main,
+        }
+    }
+
+    pub(super) fn is_expectation(&self, join: usize) -> bool {
+        matches!(self.work.joins[join].kind, JoinKind::Expect)
+    }
+
+    pub(super) fn join_type(&self, join: usize) -> Ty {
+        self.work.joins[join].result_ty
+    }
+
+    /// An early `Error` counts as a returning input even though `?` continues
+    /// with the success value.
+    pub(super) fn record_try(&mut self, join: usize, span: Span) {
+        self.work.joins[join].result = JoinResult::Constrained;
+        self.work.joins[join].tried.get_or_insert(span);
+    }
+
+    /// Skip a diverging input and defer one that may still diverge.
+    pub(super) fn add_join_input(
+        &mut self,
+        join: usize,
+        module: ModuleId,
+        expression: &h::Expr,
+        ty: &Ty,
+        constraint: JoinConstraint,
+    ) -> Result<(), PassError> {
+        let resolved = self.env.infer.resolve(ty);
+        if is_never(&resolved) {
+            return Ok(());
+        }
+        self.record_cause(module, expression, ty, Cause::Join(join));
+        if matches!(resolved.view(), View::Var(_)) && may_diverge(expression) {
+            self.work.joins[join].waiting += 1;
+            self.work.pending_join_inputs.push(Some(PendingJoinInput {
+                join,
+                module,
+                span: expression.span,
+                ty: *ty,
+                constraint,
+            }));
+            return Ok(());
+        }
+        let input = PendingJoinInput {
+            join,
+            module,
+            span: expression.span,
+            ty: *ty,
+            constraint,
+        };
+        self.constrain_input(input, |checker, result_ty, reason| {
+            checker.mismatch_in(module, expression, ty, result_ty, reason)
+        })
+    }
+
+    pub(super) fn close_join(&mut self, join: usize) -> Result<(), PassError> {
+        self.work.joins[join].phase = JoinPhase::Closed;
+        self.finalize_join(join)
+    }
+
+    fn constrain_input(
+        &mut self,
+        input: PendingJoinInput,
+        mismatch: impl Fn(&Self, &Ty, &Mismatch) -> PassError,
+    ) -> Result<(), PassError> {
+        let PendingJoinInput { join, span, ty, .. } = input;
+        let is_known = !matches!(self.env.infer.resolve(ty).view(), View::Var(_));
+        self.work.joins[join].result = JoinResult::Constrained;
+        let result_ty = self.work.joins[join].result_ty;
+        let joined = match input.constraint {
+            JoinConstraint::Unified => self.env.infer.unify(ty, result_ty),
+            // Specialization widens the value where its types are known.
+            JoinConstraint::Subsumed => self.env.infer.subsume(ty, result_ty),
+        };
+        joined.map_err(|reason| {
+            let error = mismatch(self, &result_ty, &reason);
+            self.input_mismatch(input, error, &reason)
+        })?;
+        if is_known && self.work.joins[join].decided_by.is_none() {
+            self.work.joins[join].decided_by = Some(span);
+        }
+        Ok(())
+    }
+
+    fn input_mismatch(
+        &self,
+        PendingJoinInput {
+            join, module, ty, ..
+        }: PendingJoinInput,
+        error: PassError,
+        reason: &Mismatch,
+    ) -> PassError {
+        let Join {
+            kind,
+            ref result_ty,
+            decided_by,
+            ..
+        } = self.work.joins[join];
+        if self.gives_no_value(join) {
+            return types::because(error, Expectation::NoValue);
+        }
+        if matches!(kind, JoinKind::Main) {
+            return programs::main_returns(error.at);
+        }
+        let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
+            || !error.advice.help().is_empty()
+            || self.missing_constructor(module, &ty, result_ty).is_some();
+        let choice = match kind {
+            JoinKind::Branches => Some(Choice::If),
+            JoinKind::Arms => Some(Choice::Is),
+            JoinKind::Value(_)
+            | JoinKind::Returns(_)
+            | JoinKind::Lambda(_)
+            | JoinKind::Main
+            | JoinKind::Expect => None,
+        };
+        let error = match choice {
+            Some(_) if is_missing_tag => return error,
+            Some(choice) if decided_by.is_some() => types::between_branches(error, choice),
+            _ => error,
+        };
+        let error = self.explain(error, module, Cause::Join(join), None);
+        let written = matches!(kind, JoinKind::Value(_) | JoinKind::Returns(Some(_)));
+        if !written && !matches!(kind, JoinKind::Returns(None)) {
+            return error;
+        }
+        // A value with a parameter's `*` cannot be a written result.
+        let met_rest = matches!(
+            reason,
+            Mismatch::Conflict(Conflict::OtherRest | Conflict::NoRest)
+        );
+        let error = if written && met_rest {
+            types::infer_rest(error, rigid_rest(self.env.infer.resolve(ty)))
+        } else {
+            error
+        };
+        if is_never(&self.env.infer.resolve(result_ty)) {
+            returns::end_without_returning(error)
+        } else {
+            error
+        }
+    }
+
+    /// Whether the join is that of an `if` or an `is` that is a whole line.
+    fn gives_no_value(&self, join: usize) -> bool {
+        let module = self.work.joins[join].module;
+        let cause = self
+            .outer_span(join)
+            .and_then(|span| self.work.causes.get(&ModuleSite { module, span }));
+        matches!(cause, Some(Cause::Language(Expectation::NoValue)))
+    }
+
+    /// The expression whose own cause explains a join that no input decided.
+    pub(super) fn outer_span(&self, join: usize) -> Option<Span> {
+        match self.work.joins[join].kind {
+            JoinKind::Branches | JoinKind::Arms => Some(self.work.joins[join].span),
+            JoinKind::Lambda(span) => Some(span),
+            JoinKind::Value(_) | JoinKind::Returns(_) | JoinKind::Main | JoinKind::Expect => None,
+        }
+    }
+
+    pub(super) fn explain_join(&self, error: PassError, join: usize) -> PassError {
+        let Join {
+            module,
+            kind,
+            decided_by,
+            tried,
+            ..
+        } = self.work.joins[join];
+        if self.gives_no_value(join) {
+            return types::because(error, Expectation::NoValue);
+        }
+        match (kind, decided_by, self.outer_span(join)) {
+            (JoinKind::Main, ..) => programs::main_returns(error.at),
+            (JoinKind::Expect, ..) => types::because(error, Expectation::Expect),
+            (JoinKind::Value(WrittenResult { name, span }), ..) => {
+                let signed = Signed::Value(self.symbols.spelling(name));
+                types::because_of_type(error, ModuleSite { module, span }, signed)
+            }
+            (JoinKind::Returns(Some(WrittenResult { name, span })), ..) => {
+                let signed = Signed::Result(self.symbols.spelling(name));
+                types::because_of_type(error, ModuleSite { module, span }, signed)
+            }
+            (_, Some(span), _) => types::because_of_value(error, ModuleSite { module, span }, None),
+            (_, None, _) if let Some(span) = tried => {
+                if error.at.span == span {
+                    returns::return_result_itself(error)
+                } else {
+                    returns::because_of_question_mark(error, ModuleSite { module, span })
+                }
+            }
+            (_, None, Some(span)) => {
+                self.explain_recorded(error, ModuleSite { module, span }, None)
+            }
+            (_, None, None) => error,
+        }
+    }
+
+    /// A completed join with no returning inputs has type `[]`.
+    fn finalize_join(&mut self, join: usize) -> Result<(), PassError> {
+        let Join {
+            module,
+            span,
+            ref result_ty,
+            result,
+            waiting,
+            phase,
+            ..
+        } = self.work.joins[join];
+        if phase != JoinPhase::Closed || waiting > 0 || result == JoinResult::Constrained {
+            return Ok(());
+        }
+        let result_ty = *result_ty;
+        let never_ty = Ty::variants(Vec::new(), None);
+        self.unify_at(module, span, &never_ty, &result_ty)
+    }
+
+    /// Settle known inputs. In the final pass, constrain unresolved inputs to
+    /// the join type.
+    pub(super) fn resolve_join_inputs(
+        &mut self,
+        marks: Marks,
+        resolution: JoinResolution,
+    ) -> Result<bool, PassError> {
+        let mut progress = false;
+        loop {
+            let mut moved = false;
+            for index in marks.join_inputs..self.work.pending_join_inputs.len() {
+                let Some(input) = self.work.pending_join_inputs[index] else {
+                    continue;
+                };
+                let resolved = self.env.infer.resolve(input.ty);
+                if matches!(resolved.view(), View::Var(_)) && resolution == JoinResolution::Known {
+                    continue;
+                }
+                self.work.pending_join_inputs[index] = None;
+                self.work.joins[input.join].waiting -= 1;
+                if !is_never(&resolved) {
+                    self.constrain_input(input, |checker, result_ty, reason| {
+                        checker.mismatch(input.module, input.span, &input.ty, result_ty, reason)
+                    })?;
+                }
+                self.finalize_join(input.join)?;
+                moved = true;
+            }
+            if !moved {
+                return Ok(progress);
+            }
+            progress = true;
+        }
+    }
+}

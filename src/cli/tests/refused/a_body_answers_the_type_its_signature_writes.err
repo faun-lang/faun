@@ -1,0 +1,9 @@
+error: `next` returns the wrong type
+ --> a_body_answers_the_type_its_signature_writes.fn:4:12
+  |
+3 | next : Nat -> Str
+  |               --- expected because of this return type
+4 | next(n) -> n + 1
+  |            ^^^^^ expected `Str`, found `Nat`
+  |
+  = help: splice the value into a string: `"${n + 1}"`

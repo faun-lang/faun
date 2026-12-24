@@ -1,9 +1,0 @@
-# The search for recursion at a growing type remembered its results by the
-# address of a type, which another type could reuse: "this recursive call uses
-# `List.inspect` at a larger type".
-package {}
-
-main!(host) -> (
-  host.println!("${Map.of_list([(1, Map.of_list([((1, 2), 3)]))])}")
-  host.exit!(0)
-)

@@ -1,0 +1,7 @@
+error: unknown name `greet`
+ --> an_effect_passed_the_host_keeps_its_mark.fn:4:3
+  |
+4 |   greet(host)
+  |   ^^^^^
+  |
+  = help: did you mean `greet!`?

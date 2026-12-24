@@ -1,0 +1,258 @@
+//! The `faun-fuzz` command: generate random Faun programs, run each every
+//! way the compiler can, and write down where two ways disagree.
+
+mod campaign;
+mod compare;
+mod findings;
+mod generate;
+mod library;
+mod oracle;
+mod program;
+mod reference;
+mod rng;
+mod shrink;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use campaign::{Campaign, Known, Seeds, Summary};
+use compare::{Comparison, Measurer};
+use oracle::{Machine, Oracle};
+
+const USAGE: &str = "usage:
+  faun-fuzz run [--targets x86_64-linux,wasm32-wasi,mos6502-sim65] [--faun PATH] [--known DIR] [SEEDS]
+  faun-fuzz run --incumbent FAUN [--faun PATH] [--size N] [--factor N] [SEEDS]
+  faun-fuzz show SEED
+SEEDS: [--seed N] [--count N] [--seconds N] [--jobs N] [--findings DIR] [--work DIR]
+       [--shrink-seconds N] [--memory-mb N]";
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let outcome = match arguments.split_first() {
+        Some((command, [seed])) if command == "show" => show(seed),
+        Some((command, [source, schedule, size, fuel])) if command == "interpret" => {
+            interpret(source, schedule, size, fuel)
+        }
+        Some((command, options)) if command == "run" => Options::read(options).and_then(run),
+        _ => Err(USAGE.to_owned()),
+    };
+    outcome.unwrap_or_else(|message| {
+        eprintln!("{message}");
+        ExitCode::from(2)
+    })
+}
+
+fn show(seed: &str) -> Result<ExitCode, String> {
+    let seed = number(seed)?;
+    print!("{}", generate::generate(seed).render());
+    let sizes = campaign::sizes(seed);
+    eprintln!("sizes {} and {}", sizes.small, sizes.large);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What a run starts to evaluate one program apart from itself.
+fn interpret(source: &str, schedule: &str, size: &str, fuel: &str) -> Result<ExitCode, String> {
+    let schedule = match schedule {
+        "run" => reference::Schedule::Run,
+        "run32" => reference::Schedule::RunAt32,
+        _ => reference::Schedule::Skipped,
+    };
+    reference::interpret(source.as_ref(), schedule, number(size)?, number(fuel)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn number(text: &str) -> Result<u64, String> {
+    text.parse()
+        .map_err(|_| format!("`{text}` is not a number\n{USAGE}"))
+}
+
+/// A command's options: each a name, then its value.
+struct Options(Vec<(String, String)>);
+
+impl Options {
+    fn read(arguments: &[String]) -> Result<Self, String> {
+        let pairs = arguments.chunks(2).map(|pair| match pair {
+            [name, value] if name.starts_with("--") => Ok((name.clone(), value.clone())),
+            _ => Err(format!(
+                "`{}` is not an option with a value\n{USAGE}",
+                pair[0]
+            )),
+        });
+        pairs.collect::<Result<_, _>>().map(Self)
+    }
+
+    /// Removes the option and returns its value, if it was given.
+    fn take(&mut self, name: &str) -> Option<String> {
+        let at = self.0.iter().position(|(given, _)| given == name)?;
+        Some(self.0.remove(at).1)
+    }
+
+    fn number(&mut self, name: &str, default: u64) -> Result<u64, String> {
+        self.take(name).map_or(Ok(default), |value| number(&value))
+    }
+
+    /// The bytes one run of a generated program may hold.
+    fn memory(&mut self) -> Result<u64, String> {
+        Ok(self.number("--memory-mb", 256)? << 20)
+    }
+
+    fn path(&mut self, name: &str) -> Option<PathBuf> {
+        self.take(name).map(PathBuf::from)
+    }
+
+    fn seeds(&mut self) -> Result<Seeds, String> {
+        let scratch = std::env::temp_dir().join(format!("faun-fuzz-{}", std::process::id()));
+        Ok(Seeds {
+            first: self.number("--seed", 0)?,
+            count: self.number("--count", u64::MAX)?,
+            budget: Duration::from_secs(self.number("--seconds", 60)?),
+            jobs: usize::try_from(self.number("--jobs", 4)?)
+                .unwrap_or(1)
+                .max(1),
+            findings: self
+                .path("--findings")
+                .unwrap_or_else(|| "fuzz-findings".into()),
+            work: self.path("--work").unwrap_or(scratch),
+            shrinking: Duration::from_secs(self.number("--shrink-seconds", 120)?),
+        })
+    }
+
+    /// # Errors
+    /// Names an option the command does not have.
+    fn finish(self) -> Result<(), String> {
+        self.0.first().map_or(Ok(()), |(name, _)| {
+            Err(format!("unknown option `{name}`\n{USAGE}"))
+        })
+    }
+}
+
+/// Checks the compiler's targets against each other, or, given an
+/// incumbent, the compiler against the incumbent.
+fn run(mut options: Options) -> Result<ExitCode, String> {
+    let beside = std::env::current_exe().map_err(|error| error.to_string())?;
+    let faun = options
+        .path("--faun")
+        .unwrap_or_else(|| beside.with_file_name("faun"));
+    match options.path("--incumbent") {
+        Some(incumbent) => compare(options, &faun, &incumbent),
+        None => check(options, &faun),
+    }
+}
+
+/// A copy of the compiler at `faun` in `work`, so that a build of the
+/// checkout during a run neither removes it nor changes it.
+fn kept(faun: &Path, work: &Path, name: &str) -> Result<PathBuf, String> {
+    let copy = work.join(name);
+    std::fs::create_dir_all(work)
+        .and_then(|()| std::fs::copy(faun, &copy))
+        .map_err(|error| format!("{} cannot be copied: {error}", faun.display()))?;
+    Ok(copy)
+}
+
+fn check(mut options: Options, faun: &Path) -> Result<ExitCode, String> {
+    let machines = options.take("--targets");
+    let seeds = options.seeds()?;
+    let campaign = Campaign {
+        oracle: Oracle {
+            faun: kept(faun, &seeds.work, "faun")?,
+            machines: machines.map_or_else(|| Ok(Machine::ALL.to_vec()), |names| named(&names))?,
+            limits: reference::Limits {
+                fuel: 20_000_000,
+                output: reference::Limits::OUTPUT,
+            },
+            patience: Duration::from_mins(1),
+            held_at_exit: Some(0),
+            memory: options.memory()?,
+        },
+        seeds,
+        known: Known::read(
+            &options
+                .path("--known")
+                .unwrap_or_else(|| "src/fuzz/known".into()),
+        ),
+    };
+    options.finish()?;
+    let started = Instant::now();
+    let summary = campaign.run();
+    print!("{}", described(&summary, started.elapsed()));
+    let _ = std::fs::remove_dir_all(&campaign.seeds.work);
+    if summary.found.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("findings in {}", campaign.seeds.findings.display());
+    if summary.written == campaign::WRITTEN_AT_MOST {
+        println!("only the first {} were written", campaign::WRITTEN_AT_MOST);
+    }
+    Ok(ExitCode::FAILURE)
+}
+
+fn compare(mut options: Options, candidate: &Path, incumbent: &Path) -> Result<ExitCode, String> {
+    let seeds = options.seeds()?;
+    let comparison = Comparison {
+        candidate: kept(candidate, &seeds.work, "candidate")?,
+        incumbent: kept(incumbent, &seeds.work, "incumbent")?,
+        measurer: Measurer::find()?,
+        size: options.number("--size", 200)?,
+        factor: options.number("--factor", 2)?,
+        memory: options.memory()?,
+        seeds,
+    };
+    options.finish()?;
+    let compared = comparison.run();
+    let _ = std::fs::remove_dir_all(&comparison.seeds.work);
+    println!(
+        "{} programs, {} not measured, {} worse by over {} times: {:?}",
+        compared.programs,
+        compared.unmeasured,
+        compared.worse.len(),
+        comparison.factor,
+        compared.worse
+    );
+    Ok(if compared.worse.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn named(names: &str) -> Result<Vec<Machine>, String> {
+    names
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            Machine::ALL
+                .into_iter()
+                .find(|machine| machine.name() == name)
+                .ok_or_else(|| format!("unknown target `{name}`\n{USAGE}"))
+        })
+        .collect()
+}
+
+fn described(summary: &Summary, elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs_f64().max(0.001);
+    let mut text = format!(
+        "{} programs, {} runs compared, in {seconds:.0} s\n",
+        summary.programs, summary.compared
+    );
+    for (skip, count) in &summary.skips {
+        let _ = writeln!(text, "skipped {count}: {skip:?}");
+    }
+    for (way, seeds) in &summary.found {
+        let shown = &seeds[..seeds.len().min(8)];
+        let _ = writeln!(text, "{} programs: {way}\n  seeds {shown:?}", seeds.len());
+    }
+    for (way, seeds) in &summary.known {
+        let shown = &seeds[..seeds.len().min(8)];
+        let _ = writeln!(
+            text,
+            "{} programs, known: {way}\n  seeds {shown:?}",
+            seeds.len()
+        );
+    }
+    if summary.found.is_empty() {
+        text.push_str("no new disagreement\n");
+    }
+    text
+}

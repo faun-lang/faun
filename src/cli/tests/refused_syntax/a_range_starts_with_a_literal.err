@@ -1,0 +1,8 @@
+error: this range cannot start with `m`
+ --> a_range_starts_with_a_literal.fn:2:3
+  |
+2 |   m..9 -> True
+  |   ^
+  |
+  = note: the ends of a range are numbers, characters or `_`
+  = help: compare in a guard: `x if x >= m & x <= 9`

@@ -1,0 +1,62 @@
+error: `List(Nat)` has no method `len`
+ --> other_languages_names_of_methods.fn:2:10
+  |
+2 | a(xs) -> xs.len()
+  |          ^^^^^^^^
+  |
+  = help: did you mean `size`?
+
+error: `Str` has no method `length`
+ --> other_languages_names_of_methods.fn:5:12
+  |
+5 | b(text) -> text.length()
+  |            ^^^^^^^^^^^^^
+  |
+  = help: did you mean `size`?
+
+error: `List(Nat)` has no method `push`
+ --> other_languages_names_of_methods.fn:8:10
+  |
+8 | c(xs) -> xs.push(4)
+  |          ^^^^^^^^^^
+  |
+  = help: did you mean `append`?
+
+error: `List(Nat)` has no method `filter`
+  --> other_languages_names_of_methods.fn:11:10
+   |
+11 | h(xs) -> xs.filter(|x| x > 1)
+   |          ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: did you mean `keep_if`?
+
+error: `List(Nat)` has no method `reduce`
+  --> other_languages_names_of_methods.fn:14:10
+   |
+14 | d(xs) -> xs.reduce(0, |sum, x| sum + x)
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: did you mean `fold`?
+
+error: `List(Nat)` has no method `isEmpty`
+  --> other_languages_names_of_methods.fn:17:10
+   |
+17 | e(xs) -> xs.isEmpty()
+   |          ^^^^^^^^^^^^
+   |
+   = help: did you mean `is_empty`?
+
+error: `Nat` has no method `toString`
+  --> other_languages_names_of_methods.fn:20:9
+   |
+20 | f(n) -> n.toString()
+   |         ^^^^^^^^^^^^
+   |
+   = note: `inspect` writes a value as source does, a `Str` in quotes
+   = help: call `inspect()`, or splice the value into a string: `"${n}"`
+
+error: `Str` has no method `toUpperCase`
+  --> other_languages_names_of_methods.fn:23:12
+   |
+23 | g(text) -> text.toUpperCase()
+   |            ^^^^^^^^^^^^^^^^^^

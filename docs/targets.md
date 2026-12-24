@@ -1,7 +1,7 @@
 # Targets
 
 A target is two things: a Rust crate that turns machine IR into an
-executable, and a Faun package, `std/targets/<target>`, that says what a
+executable, and a Faun package, `library/targets/<target>`, that says what a
 program can do there.
 
 ## The Faun package
@@ -16,7 +16,7 @@ write! : (Nat, List(U8)) => Nat
 exit! : U8 => []
 ```
 
-`host.fn` is the root. What it exports is `std.host`, and its `start!` runs
+`host.fn` is the root. What it exports is `faun.host`, and its `start!` runs
 the program:
 
 ```ruby ignore
@@ -66,7 +66,7 @@ From there, copy what the target can support from a target that has it.
   target's routines, so a thin module over them, such as `streams.fn`, is
   copied to each target. A test checks that the copies agree.
 - **What two hosts share has one type on both.**
-  `crates/cli/tests/host-surface` writes the shared types down, and a test
+  `src/cli/tests/host-surface` writes the shared types down, and a test
   checks each target against them. What only one host has is a type of its
   own, so a program using it elsewhere is rejected by that type's name.
 

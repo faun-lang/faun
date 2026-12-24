@@ -1,7 +1,0 @@
-error: `300` is out of range for `U8`
- --> a_range_s_ends_are_numerals_its_type_takes.fn:2:6
-  |
-2 | byte(0..300) -> True
-  |      ^^^^^^
-  |
-  = note: `U8.from_nat(300)` is `Error(TooBig)`

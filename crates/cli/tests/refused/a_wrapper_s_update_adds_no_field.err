@@ -1,5 +1,0 @@
-error: `{held: Nat, queued: Nat}` has no field `waiting`
- --> a_wrapper_s_update_adds_no_field.fn:4:33
-  |
-4 | renamed(scheduler) -> Scheduler({waiting: 1, *scheduler})
-  |                                 ^^^^^^^^^^^^^^^^^^^^^^^^

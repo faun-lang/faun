@@ -1,0 +1,15 @@
+error: `==` cannot compare the result of `==`
+ --> a_comparison_cannot_be_compared_again.fn:1:26
+  |
+1 | compared(a, b) -> a == b == True
+  |                          ^^
+  |
+  = help: compare each pair: `a == b & b == True`, or group one: `(a == b) == True`
+
+error: `<=` cannot compare the result of `<`
+ --> a_comparison_cannot_be_compared_again.fn:3:27
+  |
+3 | ordered(a, b, c) -> a < b <= c
+  |                           ^^
+  |
+  = help: write `a < b & b <= c`

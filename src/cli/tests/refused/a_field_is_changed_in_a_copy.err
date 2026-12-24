@@ -1,0 +1,15 @@
+error: this binding cannot change `person.age`
+ --> a_field_is_changed_in_a_copy.fn:2:3
+  |
+2 |   person.age = 37
+  |   ^^^^^^^^^^
+  |
+  = help: bind a changed copy: `person = {age: 37, *person}`
+
+error: this binding cannot change `shape.corner.x`
+ --> a_field_is_changed_in_a_copy.fn:6:3
+  |
+6 |   shape.corner.x = 1
+  |   ^^^^^^^^^^^^^^
+  |
+  = help: bind a changed copy: `shape = {corner.x: 1, *shape}`

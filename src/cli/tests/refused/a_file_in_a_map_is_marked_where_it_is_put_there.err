@@ -1,0 +1,8 @@
+error: `Map.insert` cannot take an `InputFile`
+ --> a_file_in_a_map_is_marked_where_it_is_put_there.fn:6:10
+  |
+6 |   open = Map.empty.insert(1, file)
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: it uses the value more than once on some path
+  = note: a resource is closed or returned once

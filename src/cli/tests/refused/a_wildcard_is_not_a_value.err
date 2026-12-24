@@ -1,0 +1,7 @@
+error: `_` is a pattern, not a value
+ --> a_wildcard_is_not_a_value.fn:1:18
+  |
+1 | double(n) -> n * _
+  |                  ^
+  |
+  = help: name the value where it is bound, and write that name here

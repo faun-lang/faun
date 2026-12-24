@@ -1,0 +1,7 @@
+error: value `first` needs itself
+ --> a_value_cannot_need_itself_through_another.fn:2:9
+  |
+2 | first = second + 1
+  |         ^^^^^^
+  |
+  = note: `first` needs `second`, which needs `first`

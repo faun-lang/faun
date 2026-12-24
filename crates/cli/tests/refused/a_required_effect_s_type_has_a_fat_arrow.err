@@ -1,7 +1,0 @@
-error: the type of `say!` needs `=>`, not `->`
- --> a_required_effect_s_type_has_a_fat_arrow.fn:1:32
-  |
-1 | go! : a => {} where a.say! : a -> {}
-  |                                ^^
-  |
-  = note: `say!` is an effect, since its name ends in `!`

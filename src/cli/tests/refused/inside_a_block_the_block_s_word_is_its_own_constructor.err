@@ -1,0 +1,7 @@
+error: `Match.wrong` returns the wrong type
+ --> inside_a_block_the_block_s_word_is_its_own_constructor.fn:6:15
+  |
+5 |   wrong : Nat -> Parse
+  |                  ----- expected because of this return type
+6 |   wrong(n) -> Failed(n)
+  |               ^^^^^^^^^ expected `Parse`, found `Match`

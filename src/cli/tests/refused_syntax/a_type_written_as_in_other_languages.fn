@@ -1,0 +1,11 @@
+sum : List<Nat> -> Nat
+Color = Red | Green
+paint : [Red | Green] -> Nat
+first : [Red, *, Green] -> Nat
+second : [*, *] -> Nat
+third : [Red *] -> Nat
+fourth : {x: Nat, *, *} -> Nat
+fifth : a -> a where a.zero : a, Show(a)
+sixth(n) -> n
+Maybe a = Just a | Nothing
+sixth : List Nat -> Nat

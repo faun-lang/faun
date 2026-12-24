@@ -1,0 +1,15 @@
+error: the value after `*` is not a list
+ --> a_list_with_elements_after_its_rest_copies_only_a_list.fn:2:11
+  |
+2 | f(s) -> [*s, 1, 2]
+  |           ^ expected `List(_)`, found `Str`
+  |
+  = note: `*` in a list copies the elements of another list
+
+error: the value after `*` is not a list
+ --> a_list_with_elements_after_its_rest_copies_only_a_list.fn:4:23
+  |
+4 | g(xs, s) -> [*xs, 1, *s]
+  |                       ^ expected `List(_)`, found `Str`
+  |
+  = note: `*` in a list copies the elements of another list

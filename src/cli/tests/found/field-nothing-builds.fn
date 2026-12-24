@@ -1,0 +1,19 @@
+# A field of a constructor that nothing builds, of a type that nothing builds
+# then: a match on it, in code that never runs, had no arm. Seed 5175.
+
+package {}
+
+Chain : [End, Link(U16, Int, Chain)].(
+  inspect : Chain -> Str
+)
+
+Held : [None, Held(Held, List(Str), Chain, Nat)].(
+  inspect : Held -> Str
+)
+
+main!(host) -> (
+  n = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(7)
+  held = Held(None, List.repeat("", 0), End, n)
+  host.println!("${held}")
+  host.exit!(0)
+)

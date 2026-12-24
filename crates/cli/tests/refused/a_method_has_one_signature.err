@@ -1,7 +1,0 @@
-error: `size` has two signatures
- --> a_method_has_one_signature.fn:3:3
-  |
-2 |   size : Box -> Nat
-  |   ---- first written here
-3 |   size : Box -> Str
-  |   ^^^^ written again here

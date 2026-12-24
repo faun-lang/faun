@@ -1,9 +1,0 @@
-error: `leak` consumes the `OutputFile` in its first parameter on only some paths
-  --> a_file_held_through_types_reaching_each_other_is_still_held.fn:10:11
-   |
-10 |   b = MkB(a)
-   |           ^ consumed here
-11 |   0
-   |   - not consumed before `leak` returns
-   |
-   = help: consume it on every path, or on none and let the caller consume it

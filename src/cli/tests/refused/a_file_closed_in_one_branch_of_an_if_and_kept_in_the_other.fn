@@ -1,0 +1,14 @@
+import faun.host {Files, InputFile, IoError}
+
+main!(host) -> (
+  args = host.args!()
+  ran = program!(host.files, args.size())
+  host.exit!(0)
+)
+
+program! : (Files, Nat) => Result(Nat, IoError)
+program!(files, n) -> (
+  file = files.open!("a.txt")?
+  closed = if n == 0 then file.close!() else Ok({})
+  Ok(n)
+)

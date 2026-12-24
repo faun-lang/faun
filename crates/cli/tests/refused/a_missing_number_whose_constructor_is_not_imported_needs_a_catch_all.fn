@@ -1,4 +1,0 @@
-import std {Pos}
-
-size : (Int, Bool) -> Nat
-size(Pos(n), _) -> n

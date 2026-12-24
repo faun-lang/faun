@@ -1,0 +1,13 @@
+error: `List(Nat)` has no method `insert`
+ --> a_method_that_cannot_take_the_arguments_is_not_suggested.fn:2:17
+  |
+2 | inserted(xs) -> xs.insert(0, 3)
+  |                 ^^^^^^^^^^^^^^^
+
+error: `List(Nat)` has no method `contain`
+ --> a_method_that_cannot_take_the_arguments_is_not_suggested.fn:5:19
+  |
+5 | misspelled(xs) -> xs.contain(3)
+  |                   ^^^^^^^^^^^^^
+  |
+  = help: did you mean `contains`?

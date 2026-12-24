@@ -1,6 +1,6 @@
 # Kernels
 
-Small loops that `crates/cli/tests/nes.rs` builds as cartridges, runs in Mesen
+Small loops that `src/cli/tests/nes.rs` builds as cartridges, runs in Mesen
 and holds to a number of cycles, so a change to the code generator shows there
 as the kernels it sped up and the ones it slowed. `base` does nothing but
 start, and its cycles are subtracted from the others'.

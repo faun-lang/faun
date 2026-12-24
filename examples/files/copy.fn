@@ -2,14 +2,14 @@
 # another and write what was read. `close_after!` closes each, whatever using
 # it returned.
 
-import std {close_after!}
-import std.host {Files, Stdout, Chunk, IoError, OutputMode.*}
+import faun {close_after!}
+import faun.host {Files, Stdout, Chunk, IoError, OutputMode.*}
 
 copy! : (Files, Stdout) => Result(Nat, IoError)
 copy!(files, output) -> (
-  chunk = close_after!(files.open!("input.txt")?, |source| source.read_some!(4096))?
+  chunk = close_after!(files.open!("input.txt")?, .read_some!(4096))?
   target = files.open_output!("output.txt", Overwrite)?
-  close_after!(target, |file| file.write!(bytes(chunk)))?
+  close_after!(target, .write!(bytes(chunk)))?
   output.write!("copied\n".to_utf8())?
   Ok(0)
 )
@@ -27,6 +27,6 @@ bytes(End) -> []
 # Zero where it copied; otherwise what went wrong, as a status.
 status : Result(Nat, IoError) -> U8
 status(Ok(_)) -> 0
-status(Error(NotFound)) -> 2
+status(Error(Missing)) -> 2
 status(Error(Escapes)) -> 3
 status(Error(_)) -> 1

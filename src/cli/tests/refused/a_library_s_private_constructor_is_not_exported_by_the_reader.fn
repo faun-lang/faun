@@ -1,0 +1,2 @@
+bytes : Str -> List(U8)
+bytes(Str(units)) -> units

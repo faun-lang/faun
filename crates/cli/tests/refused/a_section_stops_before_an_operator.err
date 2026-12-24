@@ -1,7 +1,0 @@
-error: this section cannot contain `>=`
- --> a_section_stops_before_an_operator.fn:4:38
-  |
-4 | expect [{damage: 8}].keep_if(.damage >= 5) == [{damage: 8}]
-  |                                      ^^
-  |
-  = help: write a lambda: `|x| x.damage >= 5`

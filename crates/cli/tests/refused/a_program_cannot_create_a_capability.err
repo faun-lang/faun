@@ -1,7 +1,0 @@
-error: `Stdout` is a type, not a value
- --> a_program_cannot_create_a_capability.fn:6:21
-  |
-6 |   _ = Host({stdout: Stdout, *host})
-  |                     ^^^^^^
-  |
-  = note: a type's name is never a structural tag

@@ -1,0 +1,12 @@
+error: the argument of `x_of` has the wrong type
+ --> an_unsigned_field_read_takes_a_record_not_a_declared_type.fn:7:40
+  |
+5 | x_of(v) -> v.x
+  | -------------- function defined here
+...
+7 | main!(host) -> host.exit!(U8.wrap(x_of(Point.of(1, 2))))
+  |                                        ^^^^^^^^^^^^^^ expected `{x: _, *}`, found `Point`
+  |
+  = note: a `Point` contains a record, but it is a type of its own
+  = note: `x_of` reads the fields of a record
+  = help: give `x_of` a signature naming the type, `x_of : Point -> _`, or read the field where the type is known and pass it

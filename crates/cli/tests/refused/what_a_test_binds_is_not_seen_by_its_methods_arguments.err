@@ -1,8 +1,0 @@
-error: `v` is not in scope here
- --> what_a_test_binds_is_not_seen_by_its_methods_arguments.fn:2:30
-  |
-2 | small(r) -> (r is Ok(v)).and(v < 100)
-  |                              ^ the test that binds `v` might not succeed here
-  |
-  = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind
-  = help: join the test and its use with `&`: `r is Ok(v) & v < 100`

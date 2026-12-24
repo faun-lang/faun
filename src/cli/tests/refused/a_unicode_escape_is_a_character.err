@@ -1,0 +1,7 @@
+error: `\u{d800}` is not a character
+ --> a_unicode_escape_is_a_character.fn:1:11
+  |
+1 | letter = "\u{d800}"
+  |           ^^^^^^^^
+  |
+  = note: codes from `d800` to `dfff` are halves of a character in UTF-16

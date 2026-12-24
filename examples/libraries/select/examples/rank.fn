@@ -3,18 +3,15 @@
 # the standard's merge sort, and its inversions counted, returning the
 # median, the tenth smallest, whether both sorts agree and the inversions.
 
-package {
-  uses: {
-    select: "../src/select"
-  }
-}
+package {uses: {select: "../src/select"}}
 
 import select {median, smallest, radix_sort, inversions}
 
 # `count` naturals below 2^32, each its place times a 64-bit odd constant,
 # the top half kept.
 scattered : Nat -> List(Nat)
-scattered(count) -> List.range(count).map(|index| ((U64.wrap(index) * 0x9e3779b97f4a7c15) >> 32).to_nat())
+scattered(count) ->
+  List.range(count).map(|index| ((U64.wrap(index) * 0x9e3779b97f4a7c15) >> 32).to_nat())
 
 Tally = {median: Nat, tenth: Nat, agree: Bool, inversions: Nat}
 

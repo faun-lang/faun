@@ -1,0 +1,1071 @@
+# An IEEE 754 binary64 floating-point number.
+#
+# Arithmetic rounds to the nearest value, breaking ties to even. The total
+# order distinguishes `-0.0` from `0.0` and places the single NaN above
+# positive infinity. See `partial_compare` and `numeric_equals` for IEEE 754
+# arithmetic comparisons.
+
+import int {Pos, NegSucc}
+import float.format {
+  add_unpacked,
+  binary32,
+  binary64,
+  convert,
+  div_unpacked,
+  exponent,
+  fixed,
+  fused,
+  from_decimal,
+  integer,
+  is_eq,
+  mul_unpacked,
+  nearest,
+  observe,
+  parse,
+  precision,
+  rank,
+  round_pack,
+  rounded,
+  Rounding.*,
+  Spelled.*,
+  sqrt_unpacked,
+  text,
+  truncated,
+  unpack,
+  Unpacked.*,
+}
+
+import float.trig {accurate, coarse, fine, reduce_large, Wave.*}
+import hasher {Hasher}
+
+export {F64}
+
+F64 : U64.(
+  # Positive zero.
+  #
+  # As a value of the type it satisfies a `where a.zero : a` bound, so a list
+  # of floats sums.
+  zero : F64
+  zero = F64(0)
+  expect [1.5, 2.0].sum() == 3.5
+
+  # The nearest value to π, `3.141592653589793`.
+  pi : F64
+  pi = F64(0x400921fb54442d18)
+  expect F64.pi.to_fixed(4) == "3.1416"
+
+  # The gap between 1.0 and the next value up, `2^-52`.
+  epsilon : F64
+  epsilon = F64(0x3cb0000000000000)
+  expect 1.0 + F64.epsilon > 1.0
+  expect 1.0 + F64.epsilon / 2.0 == 1.0
+
+  # The largest finite value, `1.7976931348623157e308`.
+  largest : F64
+  largest = F64(0x7fefffffffffffff)
+  expect F64.largest * 2.0 == F64.infinity
+
+  # The smallest positive normal value, `2^-1022`.
+  #
+  # Below it are the subnormals, which have less precision. See also
+  # `is_subnormal`.
+  smallest_normal : F64
+  smallest_normal = F64(0x0010000000000000)
+  expect (F64.smallest_normal / 2.0).is_subnormal()
+
+  # The smallest positive value, the subnormal `2^-1074`.
+  #
+  # Half of it rounds to zero.
+  smallest_subnormal : F64
+  smallest_subnormal = F64(0x0000000000000001)
+  expect F64.smallest_subnormal / 2.0 == 0.0
+
+  # Positive infinity.
+  #
+  # `infinity.neg()` is negative infinity. A finite result too large for the
+  # format rounds to it, as `1.0 / 0.0` does.
+  infinity : F64
+  infinity = F64(0x7ff0000000000000)
+  expect 1.0 / 0.0 == F64.infinity
+
+  # The NaN, the value that is not a number.
+  #
+  # Every invalid operation, such as `0.0 / 0.0`, returns it, and every NaN
+  # pattern reads as it. See also `is_nan`.
+  nan : F64
+  nan = F64(0x7ff8000000000000)
+  expect 0.0 / 0.0 == F64.nan
+
+  # Parses decimal text, rounding to the nearest `F64` with ties to even.
+  # Returns `Error(Malformed)` for invalid text.
+  #
+  # Accepts an optional sign, ASCII digits and an optional decimal point.
+  # Digits on either side of the point suffice, as in `.5` and `5.`.
+  # An exponent starts with `e` or `E` followed by an optional sign and
+  # one or more digits. Spaces are invalid.
+  #
+  # Also accepts `NaN`, `Infinity`, `+Infinity` and `-Infinity`. Overflow
+  # gives an infinity with the sign of the input. See also `from_utf8`.
+  from_str : Str -> Result(F64, [Malformed])
+  from_str(text) -> from_utf8(text.to_utf8())
+  expect F64.from_str("1.5") == Ok(1.5)
+  expect F64.from_str("2.5E+2") == Ok(250.0)
+  expect F64.from_str("NaN") == Ok(F64.nan)
+  expect F64.from_str("-Infinity") == Ok(F64.infinity.neg())
+  expect F64.from_str(" 1.0") == Error(Malformed)
+
+  expect F64.from_str("x") == Error(Malformed)
+  expect F64.from_str(".5") == Ok(0.5)
+  expect F64.from_str("5.") == Ok(5.0)
+  expect F64.from_str("-NaN") == Error(Malformed)
+  expect F64.from_str("1e3") == Ok(1000.0)
+  expect F64.from_str("+1.5") == Ok(1.5)
+  expect F64.from_str("+Infinity") == Ok(F64.infinity)
+  expect F64.from_str("+-1.5") == Error(Malformed)
+  expect F64.from_str("+") == Error(Malformed)
+
+  # Rounding near precision boundaries.
+  expect F64.from_str("23.75") == Ok(23.75)
+  expect F64.from_str("9007199254740991e22") == Ok(9007199254740991.0e22)
+  expect F64.from_str("9007199254740991e-22") == Ok(9007199254740991.0e-22)
+  expect F64.from_str("9007199254740993") == Ok(9007199254740992.0)
+  expect F64.from_str("1e23") == Ok(1.0e23)
+  expect F64.from_str("1000000000000000000") == Ok(1.0e18)
+  expect F64.from_str("18446744073709551616.5") == Ok(18446744073709551616.0)
+  expect F64.from_str("0.1000000000000000055511151231257827") == Ok(0.1)
+
+  # Round trips preserve the sign of zero and the bits of finite values.
+  expect F64.from_str(F64.inspect(-0.0)).map(.to_bits()) == Ok(F64.to_bits(-0.0))
+  expect F64.from_str(F64.inspect(0.1)).map(.to_bits()) == Ok(F64.to_bits(0.1))
+  expect F64.from_str(F64.inspect(F64.epsilon)).map(.to_bits())
+    == Ok(F64.to_bits(F64.epsilon))
+  expect F64.from_str(F64.inspect(F64.smallest_subnormal)).map(.to_bits())
+    == Ok(F64.to_bits(F64.smallest_subnormal))
+  expect F64.from_str(F64.inspect(F64.largest)).map(.to_bits())
+    == Ok(F64.to_bits(F64.largest))
+  expect F64.from_str(F64.nan.inspect()).map(.is_nan()) == Ok(True)
+
+  # Parses an `F64` from UTF-8 bytes using the same rules as `from_str`.
+  # Returns `Error(Malformed)` for invalid input, including invalid UTF-8.
+  #
+  # Rounds to the nearest value with ties to even. Overflow gives an infinity.
+  from_utf8 : List(U8) -> Result(F64, [Malformed])
+  from_utf8(bytes) -> parse(bytes).map(nearest64)
+  expect F64.from_utf8("1.5".to_utf8()) == Ok(1.5)
+  expect F64.from_utf8("1e400".to_utf8()) == Ok(F64.infinity)
+  expect F64.from_utf8([49, 255]) == Error(Malformed)
+
+  expect F64.from_utf8("+1.5".to_utf8()) == Ok(1.5)
+  expect F64.from_utf8([]) == Error(Malformed)
+  expect F64.from_utf8(F64.inspect(-0.0).to_utf8()).map(.to_bits())
+    == Ok(F64.to_bits(-0.0))
+  expect F64.from_utf8(F64.inspect(0.1).to_utf8()).map(.to_bits())
+    == Ok(F64.to_bits(0.1))
+  expect F64.from_utf8(F64.inspect(F64.largest).to_utf8()).map(.to_bits())
+    == Ok(F64.to_bits(F64.largest))
+  expect F64.from_utf8(F64.infinity.inspect().to_utf8()) == Ok(F64.infinity)
+  expect F64.from_utf8(F64.infinity.neg().inspect().to_utf8()) == Ok(F64.infinity.neg())
+  expect F64.from_utf8(F64.nan.inspect().to_utf8()).map(.is_nan()) == Ok(True)
+
+  # Returns the nearest value to a natural divided by a power of ten, rounding
+  # ties to even.
+  #
+  # For example, `1.5` at an `F64` means `F64.round_of_decimal(15, 1)`.
+  # A value too large for the format becomes `infinity`, and one too small
+  # becomes `0.0`.
+  round_of_decimal : (Nat, Nat) -> F64
+  round_of_decimal(digits, scale) ->
+    wrap64(from_decimal(binary64, False, digits, scale, False, 0))
+  expect F64.round_of_decimal(15, 1) == 1.5
+  expect F64.round_of_decimal(9007199254740993, 0) == 9007199254740992.0
+  expect F64.round_of_decimal(1, 400) == 0.0
+
+  expect F64.round_of_decimal(1, 1) == 0.1
+  expect F64.round_of_decimal(25, 4) == 2.5e-3
+
+  # Converts the natural exactly, or returns `Error(Inexact)` when no `F64` equals
+  # it.
+  #
+  # Every natural up to `2^53` converts, and a larger one where the format holds
+  # it exactly. It rejects where `round_of_nat` rounds, as a word's `from_nat`
+  # rejects where its `wrap` wraps.
+  from_nat : Nat -> Result(F64, [Inexact])
+  from_nat(n) -> exact_int64(round_of_nat(n), Int.of_nat(n))
+  expect F64.from_nat(3) == Ok(3.0)
+  expect F64.from_nat(9007199254740993) == Error(Inexact)
+  expect F64.from_nat(9007199254740994) == Ok(9007199254740994.0)
+
+  # Converts the natural to the nearest value, rounding ties to even.
+  #
+  # Every natural up to `2^53` converts exactly. A natural too large for the
+  # format becomes `infinity`. Use `from_nat` for an exact conversion.
+  #
+  # A numeral with a decimal point or an exponent, such as `3.0` or `3e0`,
+  # is already a float.
+  round_of_nat : Nat -> F64
+  round_of_nat(n)
+    if n < 0x10000000000000 then sub(wrap64(n + 0x4330000000000000), two_to_52)
+    if n < 0x20000000000000 then wrap64(n + 0x4320000000000000)
+    if n < 0x10000000000000000 then add(
+      sub(wrap64(n / 0x100000000 + 0x4530000000000000), two_to_84),
+      sub(wrap64(n % 0x100000000 + 0x4330000000000000), two_to_52),
+    )
+    else wrap64(round_pack(binary64, False, n, 3225))
+  expect F64.round_of_nat(3) == 3e0
+  expect F64.round_of_nat(9007199254740993) == 9007199254740992.0
+  expect F64.round_of_nat(9007199254740995) == 9007199254740996.0
+  expect F64.round_of_nat(2.pow(1024)) == F64.infinity
+
+  expect F64.round_of_nat(4503599627370497) == 4503599627370497.0
+  expect F64.round_of_nat(18446744073709551615) == 18446744073709551616.0
+  expect F64.round_of_nat(18446744073709550591) == 18446744073709549568.0
+  expect F64.round_of_nat(18446744073709551616) == 18446744073709551616.0
+
+  # Converts the integer exactly, or returns `Error(Inexact)` when no `F64` equals
+  # it.
+  #
+  # Every integer within `2^53` of zero converts. See also `round_of_int`.
+  from_int : Int -> Result(F64, [Inexact])
+  from_int(i) -> exact_int64(round_of_int(i), i)
+  expect F64.from_int(-3) == Ok(-3.0)
+  expect F64.from_int(-9007199254740993) == Error(Inexact)
+
+  # Converts the integer to the nearest value, rounding ties to even.
+  #
+  # See also `from_int`, which rejects what it would round.
+  round_of_int : Int -> F64
+  round_of_int(Pos(n)) -> round_of_nat(n)
+  round_of_int(NegSucc(n)) -> neg(round_of_nat(n + 1))
+  expect F64.round_of_int(-3) == -3.0
+  expect F64.round_of_int(-9007199254740993) == -9007199254740992.0
+
+  # Converts the `U8` to an `F64`, exactly.
+  #
+  # Every `U8` fits in the 53 bits of precision. See also `round_of_nat`.
+  of_u8 : U8 -> F64
+  of_u8(w) -> round_of_nat(U8.to_nat(w))
+  expect F64.of_u8(7) == 7.0
+
+  # Converts the `U16` to an `F64`, exactly.
+  #
+  # Every `U16` fits in the 53 bits of precision. See also `round_of_nat`.
+  of_u16 : U16 -> F64
+  of_u16(w) -> round_of_nat(U16.to_nat(w))
+  expect F64.of_u16(7) == 7.0
+
+  # Converts the `U32` to an `F64`, exactly.
+  #
+  # Every `U32` fits in the 53 bits of precision. See also `round_of_nat`.
+  of_u32 : U32 -> F64
+  of_u32(w) -> round_of_nat(U32.to_nat(w))
+  expect F64.of_u32(7) == 7.0
+
+  # Converts the `U32` to an `F64`, which is exact, as `of_u32` is.
+  #
+  # `F32` may round a `U32`, so both floats offer `round_of_u32`, and
+  # generic code can require it of either.
+  round_of_u32 : U32 -> F64
+  round_of_u32(w) -> of_u32(w)
+  expect F64.round_of_u32(0xffffffff) == 4294967295.0
+
+  # Converts the `U64` to the nearest `F64`, rounding ties to even.
+  #
+  # A value above `2^53` may not be exact. See also `from_nat`, which rejects
+  # what it would round.
+  round_of_u64 : U64 -> F64
+  round_of_u64(w) -> round_of_nat(U64.to_nat(w))
+  expect F64.round_of_u64(7) == 7.0
+  expect F64.round_of_u64(9007199254740993) == 9007199254740992.0
+
+  # Converts the `F32` to an `F64`, exactly.
+  #
+  # Every `F32` is an `F64`: the wider format has more precision and range,
+  # and the NaN stays the NaN. See also `F32.round_of_f64`, the way back.
+  of_f32 : F32 -> F64
+  of_f32(x) ->
+    wrap64(convert(binary32, binary64, unpack(binary32, U32.to_nat(F32.to_bits(x)))))
+  expect F64.of_f32(1.5) == 1.5
+  expect F64.of_f32(0.1) == 0.10000000149011612
+  expect F64.of_f32(F32.infinity.neg()) == F64.infinity.neg()
+
+  expect F64.of_f32(F32.largest) == 3.4028234663852886e38
+  expect F64.of_f32(F32.smallest_subnormal).to_bits() == 0x36a0000000000000
+  expect F64.of_f32(-0.0) == -0.0
+  expect F64.of_f32(F32.nan) == F64.nan
+
+  # Returns the `F32` as an `F64` in an `Ok`; it never fails.
+  #
+  # It is what code generic over a conversion from `F32` asks for. See also
+  # `of_f32`, which returns the `F64` itself.
+  from_f32 : F32 -> Result(F64, [])
+  from_f32(x) -> Ok(of_f32(x))
+  expect F64.from_f32(1.5) == Ok(1.5)
+
+  # Returns whether the number is zero, `0.0` or `-0.0`.
+  is_zero : F64 -> Bool
+  is_zero(x) -> magnitude64(x) == 0
+  expect (-0.0).is_zero() & !F64.smallest_subnormal.is_zero()
+
+  # Returns whether the number is neither infinite nor the NaN.
+  is_finite : F64 -> Bool
+  is_finite(x) -> magnitude64(x) < 0x7ff0000000000000
+  expect F64.largest.is_finite() & !F64.nan.is_finite()
+
+  # Returns whether the number is positive or negative infinity.
+  is_infinite : F64 -> Bool
+  is_infinite(x) -> magnitude64(x) == 0x7ff0000000000000
+  expect F64.infinity.neg().is_infinite() & !F64.largest.is_infinite()
+
+  # Returns whether the number is the NaN.
+  is_nan : F64 -> Bool
+  is_nan(x) -> magnitude64(x) > 0x7ff0000000000000
+  expect F64.nan.is_nan() & !1.5.is_nan()
+
+  # Returns whether the number's magnitude is greater than zero and less than
+  # `smallest_normal`.
+  is_subnormal : F64 -> Bool
+  is_subnormal(x) -> magnitude64(x) > 0 & magnitude64(x) < 0x10000000000000
+  expect F64.smallest_subnormal.is_subnormal() & !F64.smallest_normal.is_subnormal()
+
+  # Returns whether the number's sign bit is set.
+  #
+  # It is set for `-0.0` and every negative value, and never for the NaN, which
+  # reads as positive.
+  sign_bit : F64 -> Bool
+  sign_bit(F64(word)) -> observe(binary64, U64.to_nat(word)) >= 0x8000000000000000
+  expect (-0.0).sign_bit()
+  expect !F64.nan.neg().sign_bit()
+
+  # Returns the number with the opposite sign.
+  #
+  # A zero changes sign, so `0.0.neg()` is `-0.0`, and each infinity becomes the
+  # other. The NaN negated is the NaN. See also `abs` and `copy_sign`.
+  neg : F64 -> F64
+  neg(F64(word)) -> F64(word.xor(0x8000000000000000))
+  expect 1.5.neg() < 0.0
+  expect 0.0.neg().sign_bit()
+  expect F64.nan.neg() == F64.nan
+
+  # Returns the number without its sign.
+  #
+  # `-0.0` gives `0.0`, either infinity gives `infinity`, and the NaN gives the
+  # NaN.
+  abs : F64 -> F64
+  abs(F64(word)) -> F64(word.and(0x7fffffffffffffff))
+  expect (-1.5).abs() == 1.5
+  expect (-0.0).abs() == 0.0
+
+  # Returns the first number's magnitude with the second number's sign.
+  #
+  # The NaN's sign reads as positive, and `-0.0`'s as negative.
+  copy_sign : (F64, F64) -> F64
+  copy_sign(F64(x), y) ->
+    F64(x.and(0x7fffffffffffffff).or(y.sign_bit().select(0x8000000000000000, 0)))
+  expect 1.5.copy_sign(-2.0) == -1.5
+  expect 1.5.copy_sign(-0.0) == -1.5
+  expect F64.copy_sign(-1.5, F64.nan) == 1.5
+
+  expect F64.copy_sign(1.5, F64.of_bits(0xfff8000000000001)) == 1.5
+  expect F64.copy_sign(1.5, F64.nan.neg()) == 1.5
+
+  # Adds the two numbers, rounding to nearest, ties to even.
+  #
+  # A result too large rounds to infinity. Infinities of opposite signs return
+  # the NaN, and a NaN operand returns the NaN.
+  add : (F64, F64) -> F64
+  add(x, y) -> wrap64(add_unpacked(binary64, unpack64(x), unpack64(y)))
+  expect 1.5 + 2.0 == 3.5
+
+  # Subtracts the second number from the first, rounding to nearest, ties to
+  # even.
+  #
+  # The standard defines it as adding the second number negated, zeros and NaN
+  # included.
+  sub : (F64, F64) -> F64
+  sub(x, y) -> add(x, neg(y))
+  expect 1.5 - 2.0 == -0.5
+
+  # Multiplies the two numbers, rounding to nearest, ties to even.
+  #
+  # Zero times infinity returns the NaN.
+  mul : (F64, F64) -> F64
+  mul(x, y) -> wrap64(mul_unpacked(binary64, unpack64(x), unpack64(y)))
+  expect 1.5 * 2.0 == 3.0
+
+  # Divides the first number by the second, rounding to nearest, ties to
+  # even.
+  #
+  # A nonzero number divided by zero returns an infinity with the sign of the
+  # quotient, and `0.0 / 0.0` returns the NaN.
+  div : (F64, F64) -> F64
+  div(x, y) -> wrap64(div_unpacked(binary64, unpack64(x), unpack64(y)))
+  expect 1.5 / 2.0 == 0.75
+
+  # Computes the square root, rounding to nearest, ties to even.
+  #
+  # Returns `NaN` for a negative number and preserves the sign of zero.
+  sqrt : F64 -> F64
+  sqrt(x) -> wrap64(sqrt_unpacked(binary64, unpack64(x)))
+  expect 2.25.sqrt() == 1.5
+  expect (-1.0).sqrt() == F64.nan
+  expect (-0.0).sqrt() == -0.0
+
+  # Multiplies the first two numbers and adds the third, rounding once.
+  #
+  # Rounds the final sum to the nearest value with ties to even. The result
+  # can be finite even when rounding the product first would overflow.
+  fma : (F64, F64, F64) -> F64
+  fma(x, y, z)
+    if is_zero(x) | is_zero(y) | !is_finite(x) | !is_finite(y) then x * y + z
+    if is_zero(z) then x * y
+    if !is_finite(z) then z
+    else fused64(x, y, z)
+  expect 1.5.fma(2.0, 0.5) == 3.5
+  expect F64.largest * 2.0 - F64.largest == F64.infinity
+  expect F64.largest.fma(2.0, F64.largest.neg()) == F64.largest
+
+  # Returns the exact product minus the rounded product, rounded to the
+  # nearest representable value with ties to even.
+  #
+  # The result is `x.fma(y, -(x * y))`. An infinite or NaN input gives NaN. If
+  # the product of finite inputs overflows, the result is the opposite
+  # infinity.
+  product_error : (F64, F64) -> F64
+  # Where neither the product nor its parts overflow or underflow, the
+  # clauses compute Dekker's product, which needs no `fma`.
+  product_error(x, y)
+    if splits(field64(x), field64(y)) then dekker(x, y, x * y) else x.fma(y, -(x * y))
+  expect 3.0.product_error(0.1) == -2.7755575615628914e-17
+
+  # Computes the sine of an angle in radians, correctly rounded.
+  #
+  # The result is the nearest binary64 to the exact sine, ties to even, for
+  # every number. A zero keeps its sign, and a NaN or an infinity gives the
+  # NaN. See also `cos`.
+  sin : F64 -> F64
+  sin(x)
+    if field64(x) < 997 then x
+    if field64(x) < 1054 then sine_moderate(x)
+    if field64(x) == 2047 then nan
+    else sine_large(x)
+  expect 0.0.sin() == 0.0
+  expect F64.pi.sin() == 1.2246467991473532e-16
+  expect F64.infinity.sin() == F64.nan
+
+  expect 1.0.sin() == 0.8414709848078965
+  expect 1.0e22.sin() == -0.8522008497671888
+  expect F64.largest.sin() == 0.004961954789184062
+  expect (-0.0).sin() == -0.0
+  expect 1.0e-10.sin() == 1.0e-10
+  expect F64.smallest_subnormal.neg().sin() == F64.smallest_subnormal.neg()
+  expect F64.nan.sin() == F64.nan
+  expect F64.infinity.neg().sin() == F64.nan
+
+  # Computes the cosine of an angle in radians, correctly rounded.
+  #
+  # The result is the nearest binary64 to the exact cosine for every number.
+  # A NaN or an infinity gives the NaN. See also `sin`.
+  cos : F64 -> F64
+  cos(x)
+    if field64(x) < 996 then F64(0x3ff0000000000000)
+    if field64(x) < 1054 then cosine_moderate(x.abs())
+    if field64(x) == 2047 then nan
+    else cosine_large(x.abs())
+  expect 0.0.cos() == 1.0
+  expect F64.pi.cos() == -1.0
+  expect F64.infinity.cos() == F64.nan
+
+  expect 1.0.cos() == 0.5403023058681398
+  expect 1.0e22.cos() == 0.523214785395139
+  expect F64.largest.cos() == -0.9999876894265599
+  expect (-0.0).cos() == 1.0
+  expect 1.0e-10.cos() == 1.0
+  expect F64.nan.cos() == F64.nan
+  expect F64.infinity.neg().cos() == F64.nan
+
+  # Compares two numbers in the total order used by `==` and `<`.
+  #
+  # Negative zero comes before positive zero. NaN equals itself and comes
+  # after positive infinity. See also `partial_compare` and `numeric_equals` for
+  # IEEE 754 arithmetic comparisons.
+  compare : (F64, F64) -> Order
+  compare(F64(a), F64(b)) -> place64(a).compare(place64(b))
+  expect (-0.0).compare(0.0) == Lt
+  expect F64.infinity.compare(F64.nan) == Lt
+
+  # Compares two numbers using IEEE 754 arithmetic comparison, or returns
+  # `Error(Unordered)` if either is NaN.
+  #
+  # The two zeros compare as `Ok(Eq)`. All other ordered pairs agree with
+  # `compare`.
+  partial_compare : (F64, F64) -> Result(Order, [Unordered])
+  partial_compare(x, y)
+    if is_nan(x) | is_nan(y) then Error(Unordered)
+    if is_zero(x) & is_zero(y) then Ok(Eq)
+    else Ok(compare(x, y))
+  expect (-0.0).partial_compare(0.0) == Ok(Eq)
+  expect 1.0.partial_compare(F64.nan) == Error(Unordered)
+
+  # Returns whether two numbers are equal under IEEE 754 arithmetic
+  # comparison.
+  #
+  # The two zeros compare equal. NaN compares unequal to every value,
+  # including itself. See also `compare` for the total order used by `==`.
+  numeric_equals : (F64, F64) -> Bool
+  numeric_equals(x, y) -> is_eq(partial_compare(x, y))
+  expect (-0.0).numeric_equals(0.0)
+  expect !F64.nan.numeric_equals(F64.nan)
+
+  # Returns the smaller of two numbers in the total order.
+  #
+  # `-0.0` is smaller than `0.0`, and the NaN is larger than every other
+  # value.
+  min : (F64, F64) -> F64
+  min(a, b) -> (a <= b).select(a, b)
+  expect 1.5.min(2.0) == 1.5
+  expect 0.0.min(-0.0) == -0.0
+  expect F64.nan.min(1.5) == 1.5
+
+  # Returns the larger of two numbers in the total order.
+  #
+  # `0.0` is larger than `-0.0`, and the NaN is larger than every other
+  # value.
+  max : (F64, F64) -> F64
+  max(a, b) -> (a <= b).select(b, a)
+  expect 1.5.max(2.0) == 2.0
+  expect 0.0.max(-0.0) == 0.0
+  expect F64.nan.max(1.5) == F64.nan
+
+  # Returns the integer part, rounded toward zero, or `Error(NotFinite)` when the
+  # number is the NaN or an infinity.
+  #
+  # The integer is exact. See also `truncate`, which rounds the same way and
+  # returns an `F64`.
+  integer_part : F64 -> Result(Int, [NotFinite])
+  # It is a noun rather than `to_int`, since a `to_` conversion cannot fail, and
+  # is here rather than on `Int`, since only this module reads the fields it is
+  # computed from.
+  integer_part(F64(word)) -> integer(binary64, U64.to_nat(word), truncated64(F64(word)))
+  expect (-2.5).integer_part() == Ok(-2)
+  expect F64.nan.integer_part() == Error(NotFinite)
+
+  # Rounds the number toward zero, to an integer value.
+  #
+  # The result is still an `F64`, and NaN, infinities and zeros return
+  # themselves. See also `floor`, `ceil`, `round` and `integer_part`.
+  truncate : F64 -> F64
+  truncate(x) -> integral64(x, Toward)
+  expect (-2.5).truncate() == -2.0
+
+  # Rounds the number toward negative infinity, to the largest integer value
+  # not above it.
+  #
+  # See also `ceil` and `truncate`.
+  floor : F64 -> F64
+  floor(x) -> integral64(x, Down)
+  expect (-2.5).floor() == -3.0
+
+  # Rounds the number toward positive infinity, to the smallest integer value
+  # not below it.
+  #
+  # See also `floor` and `truncate`.
+  ceil : F64 -> F64
+  ceil(x) -> integral64(x, Up)
+  expect (-2.5).ceil() == -2.0
+
+  # Rounds the number to the nearest integer value, ties away from zero.
+  #
+  # See also `round_even`.
+  round : F64 -> F64
+  round(x) -> integral64(x, Away)
+  expect 2.5.round() == 3.0
+  expect (-2.5).round() == -3.0
+  expect 3.5.round() == 4.0
+
+  # Rounds the number to the nearest integer value, ties to even.
+  #
+  # Halfway between two integers, chooses the even one. See also `round`,
+  # which breaks ties away from zero.
+  round_even : F64 -> F64
+  round_even(x) -> integral64(x, Even)
+  expect 2.5.round_even() == 2.0
+  expect (-2.5).round_even() == -2.0
+  expect 3.5.round_even() == 4.0
+
+  # Returns the float with the given bit pattern.
+  #
+  # Every NaN pattern, of any sign or payload, reads as the NaN: no two values
+  # differ only in a NaN's bits. See also `to_bits`.
+  of_bits : U64 -> F64
+  of_bits(word) -> F64(word)
+  expect F64.of_bits(0x3ff8000000000000) == 1.5
+  expect F64.of_bits(0xfff8000000000001) == F64.nan
+
+  # Returns the float's bit pattern.
+  #
+  # Every NaN gives the same pattern, `0x7ff8000000000000`. Every other value
+  # gives its own pattern, which `of_bits` reads back as the value. See also
+  # `of_bits`.
+  to_bits : F64 -> U64
+  to_bits(F64(word)) -> U64.wrap(observe(binary64, U64.to_nat(word)))
+  expect 1.5.to_bits() == 0x3ff8000000000000
+  expect F64.of_bits(0xfff8000000000001).to_bits() == 0x7ff8000000000000
+
+  # Formats the number with the given number of digits after the point.
+  #
+  # Rounds once, breaking ties to even. A negative number that rounds to zero
+  # keeps its sign. Zero places omit the point. NaN and infinities have the
+  # same spelling as in `inspect`.
+  to_fixed : (F64, Nat) -> Str
+  to_fixed(x, places) -> Str.from_ascii(fixed(binary64, unpack64(x), places)).ok_or("")
+  expect 1.5.to_fixed(2) == "1.50"
+  expect F64.to_fixed(0.125, 2) == "0.12"
+  expect F64.to_fixed(-0.001, 2) == "-0.00"
+
+  expect F64.to_fixed(2.5, 0) == "2"
+
+  # Formats the number in scientific notation with the given number of digits
+  # after the point.
+  #
+  # Rounds once, breaking ties to even. An `e` introduces the exponent.
+  to_exponent : (F64, Nat) -> Str
+  to_exponent(x, places) ->
+    Str.from_ascii(exponent(binary64, unpack64(x), places)).ok_or("")
+  expect 1234.5.to_exponent(2) == "1.23e3"
+  expect F64.to_exponent(1234.5, 0) == "1e3"
+  expect F64.to_exponent(0.00012, 1) == "1.2e-4"
+
+  # Formats the number with the given number of significant digits.
+  #
+  # Rounds once, breaking ties to even. Keeps trailing zeros and always
+  # includes at least one digit. For `n` digits, nonzero rounded magnitudes
+  # below `0.0001` or at least `10^n` use scientific notation.
+  to_precision : (F64, Nat) -> Str
+  to_precision(x, count) ->
+    Str.from_ascii(precision(binary64, unpack64(x), count)).ok_or("")
+  expect 0.5.to_precision(3) == "0.500"
+  expect F64.to_precision(123.456, 4) == "123.5"
+  expect F64.to_precision(123456.0, 3) == "1.23e5"
+
+  # Returns the hasher after writing the number's bit pattern.
+  #
+  # All NaNs hash alike. The two zeros have different bit patterns. See also
+  # `to_bits`.
+  hash_into : (F64, h) -> h where Hasher(h)
+  hash_into(x, hasher) -> hasher.write_u64(to_bits(x))
+
+  # Returns decimal text that `from_str` reads back as the same number.
+  #
+  # For a finite number, chooses the closest decimal with the fewest
+  # significant digits that round back to the number. The text always includes
+  # a point. Nonzero magnitudes below `0.0001` or at least `1.0e16` use
+  # scientific notation.
+  #
+  # The other values read as `NaN`, `Infinity` or `-Infinity`. See also
+  # `to_fixed`, `to_exponent` and `to_precision`.
+  inspect : F64 -> Str
+  inspect(x) -> Str.from_ascii(text(binary64, unpack64(x))).ok_or("")
+  expect 1.5.inspect() == "1.5"
+  expect F64.inspect(-0.0) == "-0.0"
+  expect F64.inspect(0.00001) == "1.0e-5"
+
+  expect F64.inspect(0.1) == "0.1"
+  expect F64.inspect(1.0e16) == "1.0e16"
+  expect F64.nan.inspect() == "NaN"
+  expect F64.infinity.neg().inspect() == "-Infinity"
+)
+
+# The sine and cosine follow CORE-MATH (see `trig.fn`). A fast path in
+# double-double arithmetic gives the result with an error bound; where the
+# bound leaves the rounding open, `accurate` decides it in 128-bit fixed
+# point. CORE-MATH's exact products, `fma(a, b, -a * b)`, are
+# `product_error` here.
+
+field64 : F64 -> U64
+field64(F64(w)) -> (w >> 52) & 0x7ff
+
+is_negative64 : F64 -> Bool
+is_negative64(F64(w)) -> w >= 0x8000000000000000
+
+# The exponent field and the mantissa with its hidden bit, of a normal `x`.
+fields64 : F64 -> (Nat, U64)
+fields64(F64(w)) ->
+  (((w >> 52) & 0x7ff).to_nat(), (w & 0xfffffffffffff) | 0x10000000000000)
+
+entry64 : (List(U64), U64, Nat) -> F64
+entry64(table, index, part) -> F64(table.get(index.to_nat() * 4 + part).ok_or(0))
+
+# Whether Dekker's product of factors with exponent fields `fx` and `fy`
+# is exact: both normal, each below `2^996` so that Veltkamp's split does
+# not overflow, and the exponents summing to at least `-970`, where the
+# error is a float, and at most `1021`, where no part of the product
+# overflows. Each test wraps below its least value.
+splits : (U64, U64) -> Bool
+splits(fx, fy) -> fx - 1 <= 2017 & fy - 1 <= 2017 & fx + fy - 1076 <= 1991
+
+# `a * b - p` for the product `p` of `a` and `b`, by Veltkamp's split of
+# each factor into halves whose products are exact, where `splits` holds.
+dekker : (F64, F64, F64) -> F64
+dekker(a, b, p) -> (
+  (ah, al) = split(a)
+  (bh, bl) = split(b)
+  ((ah * bh - p) + ah * bl + al * bh) + al * bl
+)
+
+split : F64 -> (F64, F64)
+split(a) -> (
+  c = F64(0x41a0000002000000) * a
+  high = c - (c - a)
+  (high, a - high)
+)
+
+# `a + b` as a sum and its error, for `|a| >= |b|`.
+fast_two_sum : (F64, F64) -> (F64, F64)
+fast_two_sum(a, b) -> (
+  s = a + b
+  (s, b - (s - a))
+)
+
+# The double-double product `(xh + xl)(ch + cl)`, without `xl * cl`.
+mul_dd : (F64, F64, F64, F64) -> (F64, F64)
+mul_dd(xh, xl, ch, cl) -> (
+  h = xh * ch
+  (h, (xh * cl + xl * ch) + xh.product_error(ch))
+)
+
+# `x/(2pi) = (j + r)/2^15` with `|r| < 2^-13.339` for `2^-27 <= x < 2^31`,
+# with `j` an integer: returns `r` in radians and `j`.
+reduce_moderate : F64 -> (F64, U64)
+reduce_moderate(x) -> (
+  shifter = F64(0x4338000000000000)
+  F64(shifted) = F64(0x40b45f306dc9c883) * x + shifter
+  k = F64(shifted) - shifter
+  pi_high = F64(0xbf2921fb54442d18)
+  p = k * pi_high
+  rh = (x + p) + k.product_error(pi_high)
+  (rh + k * F64(0xbbc1a62633145c07), shifted - 0x4338000000000000)
+)
+
+# `x/(2pi) mod 1 = j/2^15 + r` with `0 <= r < 2^-15` for `x >= 2^31`.
+reduce_large64 : F64 -> (F64, U64)
+reduce_large64(x) -> (
+  (field, mantissa) = fields64(x)
+  (j, t) = reduce_large(field, mantissa)
+  # `t * 2^-68 - 2^-16`, exactly, with `t < 2^53`: `(t - 2^52) * 2^-68`.
+  (
+    if t >= 0x10000000000000 then scaled(t - 0x10000000000000, 0)
+    else scaled(0x10000000000000 - t, 0x8000000000000000),
+    j,
+  )
+)
+
+# `d * 2^-68` with the sign `sign`, for `d <= 2^52`, built as a pattern.
+scaled : (U64, U64) -> F64
+scaled(0, _) -> F64(0)
+scaled(d, sign) -> (
+  zeros = d.leading_zeros()
+  F64(sign | (U64.wrap(1018 - zeros) << 52) | ((d << (zeros - 11)) & 0xfffffffffffff))
+)
+
+# `sin` and `cos` of `pi j/2^14`, from the two tables: `sin` as a sum and
+# its error, and `cos` alone.
+sine_table : U64 -> (F64, F64, F64)
+sine_table(j) -> (
+  i1 = (j >> 7) & 0x7f
+  i2 = j & 0x7f
+  (s1h, s1l) = mul_dd(
+    entry64(coarse, i1, 0),
+    entry64(coarse, i1, 1),
+    entry64(fine, i2, 2),
+    entry64(fine, i2, 3),
+  )
+  (s2h, s2l) = mul_dd(
+    entry64(fine, i2, 0),
+    entry64(fine, i2, 1),
+    entry64(coarse, i1, 2),
+    entry64(coarse, i1, 3),
+  )
+  (sh, e) = fast_two_sum(s1h, s2h)
+  (
+    sh,
+    (s1l + s2l) + e,
+    entry64(coarse, i1, 2) * entry64(fine, i2, 2)
+      - entry64(coarse, i1, 0) * entry64(fine, i2, 0),
+  )
+)
+
+# `cos` of `pi j/2^14` as a sum and its error, and `sin` alone.
+cosine_table : U64 -> (F64, F64, F64)
+cosine_table(j) -> (
+  i1 = (j >> 7) & 0x7f
+  i2 = j & 0x7f
+  (c1h, c1l) = mul_dd(
+    entry64(coarse, i1, 2),
+    entry64(coarse, i1, 3),
+    entry64(fine, i2, 2),
+    entry64(fine, i2, 3),
+  )
+  (c2h, c2l) = mul_dd(
+    entry64(fine, i2, 0),
+    entry64(fine, i2, 1),
+    entry64(coarse, i1, 0),
+    entry64(coarse, i1, 1),
+  )
+  (ch, e) = fast_two_sum(c1h, -c2h)
+  (
+    ch,
+    (c1l + -c2l) + e,
+    entry64(coarse, i1, 0) * entry64(fine, i2, 2)
+      + entry64(coarse, i1, 2) * entry64(fine, i2, 0),
+  )
+)
+
+# `(-1)^negative (high + low)` rounded, where the rounding is the same at
+# `low - bound` and `low + bound`, or nothing. Rounding to nearest is
+# symmetric, so the sign is applied after it.
+settled : (F64, F64, Bool, F64) -> Result(F64, [Unsettled])
+settled(high, low, negative, bound) -> (
+  F64(below) = high + (low - bound)
+  F64(above) = high + (low + bound)
+  if below != above then Error(Unsettled)
+  else Ok(if negative then -F64(below) else F64(below))
+)
+
+# `sin x` for `2^-26 <= |x| < 2^31`.
+sine_moderate : F64 -> F64
+sine_moderate(x) -> (
+  (r, j) = reduce_moderate(x.abs())
+  r2 = r * r
+  (sh, sl, ch) = sine_table(j)
+  sine_r = r * (F64(0x3ff0000000000000) - F64(0x3fc55555553068f0) * r2)
+  cosine_r = r2 * (F64(0xbfe0000000000000) + F64(0x3fa55555553bfd30) * r2)
+  negative = is_negative64(x) != (((j >> 14) & 1) == 1)
+  or_accurate(
+    settled(sh, (sl + sh * cosine_r) + ch * sine_r, negative, F64(0x3bfde00000000000)),
+    x,
+    sine_accurate,
+  )
+)
+
+# `sin x` for `|x| >= 2^31`.
+sine_large : F64 -> F64
+sine_large(x) -> (
+  (r, j) = reduce_large64(x.abs())
+  r2 = r * r
+  (sh, sl, ch) = sine_table(j)
+  sine_r = r * (F64(0x401921fb54442d18) - F64(0x4044abbcdb6b26d1) * r2)
+  cosine_r = r2 * (F64(0xc033bd3cc9be45de) + F64(0x40503c1eee483083) * r2)
+  negative = is_negative64(x) != (j >> 14 == 1)
+  or_accurate(
+    settled(sh, (sl + sh * cosine_r) + ch * sine_r, negative, F64(0x3c00100000000000)),
+    x,
+    sine_accurate,
+  )
+)
+
+or_accurate : (Result(F64, [Unsettled]), F64, F64 -> F64) -> F64
+or_accurate(Ok(y), _, _) -> y
+or_accurate(Error(Unsettled), x, accurate_path) -> accurate_path(x)
+
+sine_accurate : F64 -> F64
+sine_accurate(x) if field64(x) < 1007 then sine_small(x) else (
+  (field, mantissa) = fields64(x)
+  F64(accurate(Sine, field, mantissa, is_negative64(x)))
+)
+
+# `sin x` for `2^-26 <= |x| < 2^-16`, to `2^-112.7` relative.
+sine_small : F64 -> F64
+sine_small(x) -> (
+  x2h = x * x
+  x2l = x.product_error(x)
+  (h1, l1) = fast_two_sum(
+    F64(0xbfc5555555555555), F64(0x3f81111111108480) * x2h + F64(0xbc655554b00de7e8)
+  )
+  (h2, l2) = mul_dd(h1, l1, x2h, x2l)
+  (h3, l3) = mul_dd(h2, l2, x, F64(0))
+  (h, t) = fast_two_sum(x, h3)
+  h + (l3 + t)
+)
+
+# `cos x` for `2^-27 <= x < 2^31`.
+cosine_moderate : F64 -> F64
+cosine_moderate(x) -> (
+  (r, j) = reduce_moderate(x)
+  r2 = r * r
+  (ch, cl, sh) = cosine_table(j)
+  sine_r = r * (F64(0x3ff0000000000000) - F64(0x3fc55555553068f0) * r2)
+  cosine_r = r2 * (F64(0xbfe0000000000000) + F64(0x3fa55555553bfd30) * r2)
+  or_accurate(
+    settled(
+      ch,
+      (cl + ch * cosine_r) - sh * sine_r,
+      ((j >> 14) & 1) == 1,
+      F64(0x3bfde00000000000),
+    ),
+    x,
+    cosine_accurate,
+  )
+)
+
+# `cos x` for `x >= 2^31`.
+cosine_large : F64 -> F64
+cosine_large(x) -> (
+  (r, j) = reduce_large64(x)
+  r2 = r * r
+  (ch, cl, sh) = cosine_table(j)
+  sine_r = r * (F64(0x401921fb54442d18) - F64(0x4044abbcdb6b26d1) * r2)
+  cosine_r = r2 * (F64(0xc033bd3cc9be45de) + F64(0x40503c1eee483083) * r2)
+  or_accurate(
+    settled(
+      ch, (cl + ch * cosine_r) - sh * sine_r, j >> 14 == 1, F64(0x3c00100000000000)
+    ),
+    x,
+    cosine_accurate,
+  )
+)
+
+cosine_accurate : F64 -> F64
+cosine_accurate(x) -> (
+  (field, mantissa) = fields64(x)
+  F64(accurate(Cosine, field, mantissa, False))
+)
+
+# This is the smallest magnitude with unit spacing.
+two_to_52 : F64
+two_to_52 = F64(0x4330000000000000)
+
+# The spacing at this magnitude is `2^32`, so a word's high half added to its
+# pattern is exact, as its low half is at `two_to_52`.
+two_to_84 : F64
+two_to_84 = F64(0x4530000000000000)
+
+fused64 : (F64, F64, F64) -> F64
+fused64(F64(x), F64(y), F64(z)) -> F64(fused(binary64, x, y, z))
+
+wrap64 : Nat -> F64
+wrap64(pattern) -> F64(U64.wrap(pattern))
+
+# Clinger's fast path, from "How to read floating point numbers accurately"
+# (1990): digits below `2^53` and a power of ten up to `10^22` are both
+# exact, so their product or quotient, rounded once, is the nearest value.
+nearest64 : Spelled -> F64
+nearest64(Times(negative, digits, power)) if digits < 0x20000000000000 & power < 23 then
+  signed64(negative, F64.round_of_nat(digits) * ten_to(power))
+nearest64(Over(negative, digits, power)) if digits < 0x20000000000000 & power < 23 then
+  signed64(negative, F64.round_of_nat(digits) / ten_to(power))
+nearest64(spelled) -> exactly64(spelled)
+expect agree64([
+  Times(False, 9007199254740991, 0),
+  Times(False, 9007199254740992, 0),
+  Times(False, 9007199254740993, 0),
+])
+expect agree64([
+  Times(True, 9007199254740991, 22),
+  Times(False, 9007199254740992, 22),
+  Times(False, 9007199254740993, 22),
+])
+expect agree64([
+  Over(False, 9007199254740991, 22),
+  Over(True, 9007199254740992, 22),
+  Over(False, 9007199254740993, 22),
+])
+expect agree64([
+  Times(False, 1, 22),
+  Times(False, 1, 23),
+  Times(False, 9007199254740991, 23),
+  Times(False, 7, 400),
+])
+expect agree64([
+  Over(False, 1, 22),
+  Over(False, 1, 23),
+  Over(False, 9007199254740991, 23),
+  Over(False, 7, 400),
+])
+expect agree64([
+  Over(False, 1, 1),
+  Over(False, 3, 1),
+  Over(True, 7, 3),
+  Over(False, 1, 2),
+  Over(False, 123457, 9),
+])
+expect agree64([
+  Over(False, 5, 1),
+  Over(False, 2375, 2),
+  Over(True, 15, 1),
+  Times(False, 12345, 6),
+  Times(True, 3, 22),
+])
+expect agree64([
+  Times(False, 0, 0),
+  Times(True, 0, 22),
+  Times(True, 0, 23),
+  Over(True, 0, 5),
+  Over(True, 0, 400),
+])
+expect agree64([NotNumber, Infinite(False), Infinite(True)])
+
+# Whether the fast path returns the pattern that the exact rounding does.
+agree64 : List(Spelled) -> Bool
+agree64(cases) ->
+  cases.all(|spelled| nearest64(spelled).to_bits() == exactly64(spelled).to_bits())
+
+exactly64 : Spelled -> F64
+exactly64(spelled) -> wrap64(nearest(binary64, spelled))
+
+signed64 : (Bool, F64) -> F64
+signed64(negative, x) -> if negative then F64.neg(x) else x
+
+ten_to : Nat -> F64
+ten_to(power) -> powers_of_ten.get(power).ok_or(1.0)
+
+powers_of_ten : List(F64)
+powers_of_ten = [
+  1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+  1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21,
+  1.0e22,
+]
+
+unpack64 : F64 -> Unpacked
+unpack64(F64(word)) -> unpack(binary64, U64.to_nat(word))
+
+integral64 : (F64, Rounding) -> F64
+integral64(x, rule) -> rounded64(unpack64(x), rule, x)
+
+rounded64 : (Unpacked, Rounding, F64) -> F64
+rounded64(Finite(sign, mantissa, field), rule, _) if field < 1075 then
+  wrap64(rounded(binary64, sign, mantissa, field, rule))
+rounded64(_, _, x) -> x
+
+exact_int64 : (F64, Int) -> Result(F64, [Inexact])
+exact_int64(x, i) -> if F64.integer_part(x) == Ok(i) then Ok(x) else Error(Inexact)
+
+# The magnitude of the integer part, and zero for an infinity or the NaN.
+# Barb knows this definition by its code, so a target with the instruction
+# converts in its place.
+truncated64 : F64 -> Nat
+truncated64(F64(word)) -> truncated(binary64, U64.to_nat(word))
+
+# The exponent thresholds work for all NaN payloads and signs.
+magnitude64 : F64 -> Nat
+magnitude64(F64(w)) -> U64.to_nat(w) % 0x8000000000000000
+
+# Every rank fits in a `U64`, so comparisons need only word arithmetic.
+place64 : U64 -> U64
+place64(bits) -> (
+  sign = U64.wrap(0x8000000000000000)
+  # The absolute pattern distinguishes infinities from NaNs.
+  seen =
+    if (bits & U64.wrap(0x7fffffffffffffff)) > U64.wrap(0x7ff0000000000000) then
+      U64.wrap(0x7ff8000000000000)
+    else bits
+  if seen >= sign then !seen else seen | sign
+)
+
+# The negative NaN with a payload checks that its rank is canonical.
+expect (
+  patterns = [
+    0x8000000000000000, 0, 0xbff0000000000000, 0x3ff0000000000000, 0x7ff0000000000000,
+    0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000000001, 1, 0x800fffffffffffff,
+  ]
+  patterns.map(|p| place64(U64.wrap(p)).to_nat()) == patterns.map(|p| rank(binary64, p))
+)

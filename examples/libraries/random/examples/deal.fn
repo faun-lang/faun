@@ -5,14 +5,10 @@
 # seed drives, so a run that needs repeating is the same program passed the
 # seed it printed.
 
-package {
-  uses: {
-    random: "../src/random"
-  }
-}
+package {uses: {random: "../src/random"}}
 
 import random {Pcg32}
-import std.host {Host, EntropyError}
+import faun.host {Host, EntropyError}
 
 main!(host) -> (
   status = dealt!(host, Pcg32.from_entropy!(host.entropy))
@@ -20,7 +16,7 @@ main!(host) -> (
 )
 
 dealt! : (Host, Result(Pcg32, EntropyError)) => U8
-dealt!(host, Error(EntropyUnavailable)) -> (
+dealt!(host, Error(NoEntropy)) -> (
   _ = host.stderr.write!("no entropy to seed from\n".to_utf8())
   1
 )

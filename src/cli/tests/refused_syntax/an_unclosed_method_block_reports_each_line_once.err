@@ -1,0 +1,21 @@
+error: this `(` needs a closing `)`
+ --> an_unclosed_method_block_reports_each_line_once.fn:1:24
+  |
+1 | Counter : {count: Nat}.(
+  |                        ^
+
+error: this call needs parentheses
+ --> an_unclosed_method_block_reports_each_line_once.fn:4:17
+  |
+4 | double(n) -> (n 2)
+  |                 ^
+  |
+  = help: write `n(2)`
+
+error: this call needs parentheses
+ --> an_unclosed_method_block_reports_each_line_once.fn:5:17
+  |
+5 | triple(n) -> (n 3)
+  |                 ^
+  |
+  = help: write `n(3)`

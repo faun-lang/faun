@@ -15,7 +15,8 @@ Event : [Tick, Key(U8), Message({from: Nat, text: Str})]
 
 # A text of `length` letters.
 spelled : (Nat, Nat) -> Str
-spelled(length, seed) -> Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
+spelled(length, seed) ->
+  Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
 
 # Half are ticks, three in eight keys and one in eight a message.
 event : Nat -> Event
@@ -31,7 +32,8 @@ built(n) -> List.range(n).fold([], |events, i| events.append(event(i)))
 weight : Event -> Nat
 weight(Tick) -> 1
 weight(Key(key)) -> key.to_nat()
-weight(Message({from, text})) -> from + text.size() + text.to_utf8().first().ok_or(0).to_nat()
+weight(Message({from, text})) ->
+  from + text.size() + text.to_utf8().first().ok_or(0).to_nat()
 
 mixed : (List(Event), Nat) -> Nat
 mixed(events, sum) -> events.fold(sum, |sum, event| (sum * 31 + weight(event)) % 65521)
@@ -40,7 +42,9 @@ main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
   events = built(n)
-  total = List.range(n).fold(0, |sum, i| (sum * 31 + events.get(i * 7919 % n).map(weight).ok_or(0)) % 65521)
+  total = List.range(n).fold(0, |sum, i|
+    (sum * 31 + events.get(i * 7919 % n).map(weight).ok_or(0)) % 65521
+  )
   host.println!("${events.size()} ${mixed(events, total)}")
   host.exit!(0)
 )

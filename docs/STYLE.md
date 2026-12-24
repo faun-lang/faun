@@ -154,7 +154,55 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 - **`x_unchecked`** skips a check its caller has made. Its documentation
   says what the caller must guarantee. Offer one only where the check costs
   more than the work it guards.
-- **A failure is a tag named by its cause,** `TooBig`, never text.
+
+### Error tags
+
+**Name the cause.** A library returns a tagged failure such as `Error(TooBig)`.
+Omit the operation and the word `Error` from the tag. Use the same tag and
+payload for the same cause across modules. List only failures the operation
+can report. Turn tags into messages when the program reports them.
+
+| Tag           | When to use it                                               |
+| ------------- | ------------------------------------------------------------ |
+| `Missing`     | A key, field, match, separator or path is absent.            |
+| `Empty`       | An operation such as `first` needs at least one element.     |
+| `OutOfBounds` | A position is outside the valid range.                       |
+| `Malformed`   | Input violates a format rule, as in a path with a zero byte. |
+
+**Choose the tag by what the caller asked for.** The same empty list can
+give three different errors.
+
+```ruby
+names : List(Str)
+names = []
+expect names.find(|name| name == "Ada") == Error(Missing)
+expect names.min_on(Str.size) == Error(Empty)
+expect names.get(0) == Error(OutOfBounds)
+```
+
+Use `Not` for a failed property (`NotAscii`, `NotUtf8`, `NotFinite`) and
+`No` for an unavailable resource (`NoSpace`, `NoEntropy`). Keep
+`Other(code)` for an unclassified platform error.
+
+**Let callers decide when to distinguish two misses.** With `?`, the same
+tag appears only once in the result. Use `set_error` at the lookup to say
+which one failed. Use `map_error` to keep the original cause inside a new tag.
+
+```ruby
+pick : (Map(Str, List(Nat)), Str) -> Result(Nat, [Missing])
+pick(groups, name) -> groups.get(name)?.find(|n| n > 0)
+expect pick(Map.empty, "a") == Error(Missing)
+expect pick(Map.of_list([("a", [0])]), "a") == Error(Missing)
+
+pick_with_reason : (Map(Str, List(Nat)), Str) -> Result(Nat, [UnknownGroup, NoPositiveNumber])
+pick_with_reason(groups, name) -> (
+  group = groups.get(name).set_error(UnknownGroup)?
+  group.find(|n| n > 0).set_error(NoPositiveNumber)
+)
+expect pick_with_reason(Map.empty, "a") == Error(UnknownGroup)
+expect pick_with_reason(Map.of_list([("a", [0])]), "a") == Error(NoPositiveNumber)
+expect pick_with_reason(Map.of_list([("a", [0, 2])]), "a") == Ok(2)
+```
 
 ## The shape of a library
 
@@ -179,7 +227,8 @@ A generic function requires a conversion by name, `where a.from_nat : Nat
 
 ### Method order
 
-`faun docs` uses source order for both the page and its sidebar.
+`faun docs` groups constants, functions and methods, on the page and in its
+sidebar. Each group is in source order.
 
 - **Start with the basics.** Put constructors and simple queries first,
   then common operations before specialized ones.

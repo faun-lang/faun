@@ -1,0 +1,10 @@
+# The type of the `if` was that of its first branch, which has no values: "a
+# binding's pattern cannot be unpacked".
+
+package {}
+
+main!(host) -> (
+  (a, b) = if host.args!().size() > 5 then host.exit!(3) else (1, 2)
+  host.println!("${a + b}")
+  host.exit!(0)
+)

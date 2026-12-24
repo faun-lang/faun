@@ -1,0 +1,13 @@
+import faun.host {Files, OutputMode.*}
+
+main!(host) -> (
+  ran = program!(host.files, True)
+  host.exit!(0)
+)
+
+program! : (Files, Bool) => Nat
+program!(files, ready) -> (
+  opened = files.open_output!("a.tmp", Overwrite)
+  closed = if opened is Ok(file) & ready then file.close!() else Ok({})
+  0
+)

@@ -1,4 +1,0 @@
-import std.host {Host}
-
-less : ({x: Nat}, {x: Nat}) -> Bool
-less(a, b) -> a < b

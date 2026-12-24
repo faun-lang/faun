@@ -1,0 +1,114 @@
+# Sets with members in insertion order.
+#
+# Members have the same requirements as `Map` keys. See also `SortedSet`
+# for members ordered by `compare`.
+
+import map {Map}
+import bounds {Printable, Hashable}
+
+export {Set}
+
+# A collection of distinct values in insertion order.
+#
+# Equal members must hash alike. Insertion order determines the order of
+# `to_list` and `fold` but does not affect equality. See also `SortedSet`
+# for members in ascending order.
+Set(k) : Map(k, Bool).(
+  # The empty set.
+  empty : Set(k)
+  empty = Set(Map.empty)
+  expect Set.empty.is_empty()
+
+  # Returns the set of distinct elements in order of first occurrence.
+  of_list : List(k) -> Set(k) where Hashable(k)
+  of_list(items) -> items.fold(empty, insert)
+  expect Set.of_list([2, 1, 2]).to_list() == [2, 1]
+
+  # Returns the number of members in the set.
+  size : Set(k) -> Nat
+  size(Set(members)) -> Map.size(members)
+  expect Set.of_list([3, 1, 3]).size() == 2
+
+  # Returns whether the set has no members.
+  is_empty : Set(k) -> Bool
+  is_empty(Set(members)) -> Map.is_empty(members)
+  expect !Set.of_list([1]).is_empty()
+
+  # Returns whether the value is a member.
+  contains : (Set(k), k) -> Bool where Hashable(k)
+  contains(Set(members), key) -> Map.contains(members, key)
+  expect Set.of_list([1, 2]).contains(2)
+  expect !Set.of_list([1, 2]).contains(3)
+
+  # Returns the set with the value as a member.
+  #
+  # An existing member keeps its position. A missing value goes at the end.
+  insert : (Set(k), k) -> Set(k) where Hashable(k)
+  insert(Set(members), key) -> Set(Map.insert(members, key, True))
+  expect Set.of_list([1]).insert(2).insert(1).to_list() == [1, 2]
+  expect Set.empty.insert(1).contains(1)
+
+  # Returns the set without the value.
+  #
+  # A missing value leaves the set unchanged. Inserting a removed value
+  # again puts it at the end.
+  remove : (Set(k), k) -> Set(k) where Hashable(k)
+  remove(Set(members), key) -> Set(Map.remove(members, key))
+  expect Set.of_list([1, 2]).remove(1).to_list() == [2]
+  expect Set.of_list([1]).remove(2).to_list() == [1]
+
+  # Returns the set of values in either set.
+  #
+  # Members of the first set come first, followed by those only in the
+  # second, each in insertion order. See also `intersection` and `difference`.
+  union : (Set(k), Set(k)) -> Set(k) where Hashable(k)
+  union(set, other) -> fold(other, set, insert)
+  expect Set.of_list([3, 1]).union(Set.of_list([2, 3])).to_list() == [3, 1, 2]
+  expect Set.of_list([1]).union(Set.empty) == Set.of_list([1])
+
+  expect Set.of_list([1, 2]).union(Set.of_list([2, 3])).to_list() == [1, 2, 3]
+
+  # Returns the set of values in both sets, in the first set's order.
+  intersection : (Set(k), Set(k)) -> Set(k) where Hashable(k)
+  intersection(set, other) -> of_list(to_list(set).keep_if(|key| contains(other, key)))
+  expect Set.of_list([1, 2, 3]).intersection(Set.of_list([3, 2, 4])).to_list() == [2, 3]
+  expect Set.of_list([1]).intersection(Set.of_list([2])).is_empty()
+
+  # Returns the set of values in the first set that are absent from the second.
+  #
+  # The members keep the first set's order.
+  difference : (Set(k), Set(k)) -> Set(k) where Hashable(k)
+  difference(set, other) -> fold(other, set, remove)
+  expect Set.of_list([1, 2, 3]).difference(Set.of_list([2, 4])).to_list() == [1, 3]
+  expect Set.of_list([1]).difference(Set.of_list([1])).is_empty()
+
+  # Combines the members in insertion order, starting from an initial value.
+  #
+  # The function takes the current state and a member and returns the next
+  # state. An empty set gives the initial value.
+  fold : (Set(k), a, (a, k) -> a) -> a
+  fold(set, initial, combine) -> to_list(set).fold(initial, combine)
+  expect Set.of_list(["b", "a"]).fold("", |text, key| text.concat(key)) == "ba"
+  expect Set.empty.fold(7, |total, n| total + n) == 7
+
+  # Returns the set's members, in insertion order.
+  to_list : Set(k) -> List(k)
+  to_list(Set(members)) -> Map.keys(members)
+  expect Set.of_list([3, 1, 2]).to_list() == [3, 1, 2]
+
+  # Returns whether the two sets have the same members.
+  #
+  # Insertion order does not matter.
+  equals : (Set(k), Set(k)) -> Bool where Hashable(k)
+  equals(set, other) ->
+    size(set) == size(other) & to_list(set).all(|key| contains(other, key))
+  expect Set.of_list([1, 2]) == Set.of_list([2, 1])
+  expect Set.of_list([1]) != Set.of_list([1, 2])
+
+  # Returns the `Set.of_list` call that builds the set, with its members in
+  # insertion order.
+  inspect : Set(k) -> Str where Printable(k)
+  inspect(set) -> "Set.of_list(${to_list(set)})"
+  expect "${Set.of_list([3, 1, 3])}" == "Set.of_list([3, 1])"
+  expect Set.of_list(["x"]).inspect() == "Set.of_list([\"x\"])"
+)

@@ -1,0 +1,24 @@
+error: `add` takes 2 arguments, but 1 was given
+ --> a_lambda_passes_the_rest_of_a_call_s_arguments_later.fn:5:33
+  |
+5 | raised(values, x) -> values.map(add(x))
+  |                                 ^^^--- an argument of type `Nat` is missing
+  |
+  = help: provide the argument: `add(x, …)`
+  = help: write a lambda to pass the rest later: `|y| add(x, y)`
+
+error: `add` takes 2 arguments, but 1 was given
+ --> a_lambda_passes_the_rest_of_a_call_s_arguments_later.fn:9:35
+  |
+9 | stored(values) -> values.size() + add(1)
+  |                                   ^^^--- an argument of type `Nat` is missing
+  |
+  = help: provide the argument: `add(1, …)`
+
+error: constructor `Square` takes 2 fields, but 1 was given
+  --> a_lambda_passes_the_rest_of_a_call_s_arguments_later.fn:11:12
+   |
+11 | kept(n) -> Shape.Square(n)
+   |            ^^^^^^^^^^^^--- a field of type `Nat` is missing
+   |
+   = help: provide the field: `Shape.Square(n, …)`

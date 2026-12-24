@@ -1,0 +1,40 @@
+warning: this import of `combinatorics` is unused
+ --> an_import_nothing_uses/main.fn:1:13
+  |
+1 | import faun.combinatorics
+  |             ^^^^^^^^^^^^^
+  |
+  = help: remove it
+
+warning: this import of `Color` is unused
+ --> an_import_nothing_uses/main.fn:2:16
+  |
+2 | import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+  |                ^^^^^
+  |
+  = help: remove it
+
+warning: this import of `Shape` is unused
+ --> an_import_nothing_uses/main.fn:2:25
+  |
+2 | import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+  |                         ^^^^^
+  |
+  = help: remove it
+
+warning: this import of `perimeter` is unused
+ --> an_import_nothing_uses/main.fn:2:46
+  |
+2 | import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+  |                                              ^^^^^^^^^
+  |
+  = help: remove it
+
+warning: this import of `edge` is unused
+ --> an_import_nothing_uses/main.fn:2:63
+  |
+2 | import shapes {Color.*, Shape, Size.*, area, perimeter, side: edge}
+  |                                                               ^^^^
+  |
+  = help: remove it
+

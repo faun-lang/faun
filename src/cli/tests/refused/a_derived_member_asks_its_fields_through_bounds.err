@@ -1,0 +1,7 @@
+error: type `a` has no method `equals`
+ --> a_derived_member_asks_its_fields_through_bounds.fn:2:3
+  |
+2 |   equals : (Box(a), Box(a)) -> Bool
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: add a bound to the signature's `where`: `a.equals : (a, a) -> Bool`

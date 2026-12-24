@@ -1,0 +1,10 @@
+total!(host) -> (
+  total = 0
+  [1, 2, 3].each!(|x| total = total + x)
+  host.println!("${total}")
+)
+doubled!(host) -> (
+  total = 0
+  [1, 2, 3].each!(|x| total += x * 2)
+  host.println!("${total}")
+)

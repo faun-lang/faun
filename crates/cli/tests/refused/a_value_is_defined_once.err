@@ -1,7 +1,0 @@
-error: value `limit` is defined twice
- --> a_value_is_defined_once.fn:2:1
-  |
-1 | limit = 1
-  | ----- first written here
-2 | limit = 2
-  | ^^^^^ defined again here

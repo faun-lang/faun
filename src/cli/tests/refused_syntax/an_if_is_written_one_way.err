@@ -1,0 +1,104 @@
+error: this condition needs `then`, not `->`
+ --> an_if_is_written_one_way.fn:1:35
+  |
+1 | guarded_with_an_arrow(n) if n > 3 -> "big"
+  |                                   ^^
+  |
+  = help: write `if n > 3 then "big"`
+
+error: this `if` cannot follow `else`
+ --> an_if_is_written_one_way.fn:5:3
+  |
+5 |   else if n > 3 then "medium"
+  |   ^^^^^^^
+  |
+  = help: remove the `else`: conditions are tried in order
+
+error: this `if` cannot follow `else`
+  --> an_if_is_written_one_way.fn:10:3
+   |
+10 |   else if n > 3 then "medium"
+   |   ^^^^^^^
+   |
+   = help: remove the `else`: conditions are tried in order
+
+error: this `if` needs parentheses
+  --> an_if_is_written_one_way.fn:13:13
+   |
+13 |   if a then if b then "both"
+   |             ^^
+   |
+   = help: group it: `then (if a then b else c)`
+
+error: this `if` needs parentheses
+  --> an_if_is_written_one_way.fn:17:26
+   |
+17 | condition(a, b, c) -> if if a then b else c then 1 else 2
+   |                          ^^
+   |
+   = help: group it: `(if a then b else c)`
+
+error: this `if` needs parentheses
+  --> an_if_is_written_one_way.fn:20:15
+   |
+20 |   if a return if b then 1 else 2
+   |               ^^
+   |
+   = help: group it: `return (if b then 1 else 2)`
+
+error: this early return cannot have an `else`
+  --> an_if_is_written_one_way.fn:26:3
+   |
+26 |   else return 2
+   |   ^^^^
+   |
+   = help: remove the `else`: the lines below run where the condition is false
+
+error: this condition needs `then`, not `return`
+  --> an_if_is_written_one_way.fn:29:30
+   |
+29 | returning_clause(n) if n > 3 return "big"
+   |                              ^^^^^^
+   |
+   = help: write `then`: the result is already the function's
+
+error: this `else` cannot have a `return`
+  --> an_if_is_written_one_way.fn:31:44
+   |
+31 | returning_else(n) if n > 3 then "big" else return "small"
+   |                                            ^^^^^^
+   |
+   = help: remove `return`: the result is already the function's
+
+error: this `if` cannot follow an arm's `then`
+  --> an_if_is_written_one_way.fn:34:14
+   |
+34 |   Ok(n) then if n > 3 then "big" else "small"
+   |              ^^
+   |
+   = help: remove the `then`: `pattern if n > 3 then "big" else "small"`
+
+error: this condition needs a pattern before it
+  --> an_if_is_written_one_way.fn:40:5
+   |
+40 |     if True then "more"
+   |     ^^
+   |
+   = help: write the pattern on the same line: `pattern if condition then …`
+
+error: this `if` needs an `else`
+  --> an_if_is_written_one_way.fn:45:7
+   |
+45 |   a = if p then 1
+   |       ^^
+   |
+   = help: write the value for a false condition: `if a then b else …`
+   = help: to return early, write `if condition return …` on a line above this `if`
+
+error: this condition is after the function's result
+  --> an_if_is_written_one_way.fn:51:3
+   |
+51 |   if n > 3 then "big"
+   |   ^^
+   |
+   = help: write the result that needs no condition last, after `else`

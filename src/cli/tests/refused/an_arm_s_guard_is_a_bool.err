@@ -1,0 +1,5 @@
+error: this guard is not a `Bool`
+ --> an_arm_s_guard_is_a_bool.fn:3:8
+  |
+3 |   m if m then 1
+  |        ^ expected `Bool`, found `Nat`

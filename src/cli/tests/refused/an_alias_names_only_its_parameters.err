@@ -1,0 +1,7 @@
+error: alias `Pairs` has no parameter `a`
+ --> an_alias_names_only_its_parameters.fn:3:14
+  |
+3 | Pairs = List(a)
+  |              ^
+  |
+  = help: add `a` to its parameters, or write a type in its place

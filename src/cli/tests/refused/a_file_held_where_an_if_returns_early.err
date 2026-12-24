@@ -1,0 +1,9 @@
+error: this `InputFile` is not closed on every path
+ --> a_file_held_where_an_if_returns_early.fn:7:10
+  |
+7 |   file = files.open!("a.txt")?
+  |          ^^^^^^^^^^^^^^^^^^^^
+8 |   if skip return Ok(0)
+  |           ------------ `program!` returns here
+  |
+  = help: close it or return it: `file.close!()?`

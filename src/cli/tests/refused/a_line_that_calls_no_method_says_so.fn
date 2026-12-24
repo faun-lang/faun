@@ -1,0 +1,5 @@
+grown : List(Nat) -> List(Nat)
+grown(xs) -> (
+  xs.push(4)
+  xs
+)

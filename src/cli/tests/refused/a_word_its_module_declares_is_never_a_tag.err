@@ -1,0 +1,15 @@
+error: `Low` is a constructor of `Light`, not a tag of `[Low, Other]`
+ --> a_word_its_module_declares_is_never_a_tag.fn:6:7
+  |
+6 | level(Low) -> 1
+  |       ^^^ this is a `Light`
+  |
+  = help: rename the tag, or the constructor of `Light`
+
+error: `Low` is a constructor of `Light`, not a tag of `[Low, Other]`
+  --> a_word_its_module_declares_is_never_a_tag.fn:11:9
+   |
+11 |   level(y) + n
+   |         ^ this is a `Light`
+   |
+   = help: rename the tag, or the constructor of `Light`

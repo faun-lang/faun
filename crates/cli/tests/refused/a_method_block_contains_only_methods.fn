@@ -1,3 +1,0 @@
-Box : [Box(Nat)].(
-  import std.combinatorics
-)

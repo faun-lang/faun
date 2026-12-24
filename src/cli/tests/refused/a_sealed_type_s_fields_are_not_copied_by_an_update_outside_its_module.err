@@ -1,0 +1,8 @@
+error: the fields of `Counter` are private to `counter`
+ --> a_sealed_type_s_fields_are_not_copied_by_an_update_outside_its_module/main.fn:4:19
+  |
+4 | reset(counter) -> {count: 0, *counter}
+  |                   ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `counter` exports `Counter` without its constructors
+  = help: export its constructors from `counter`: `export {Counter.*}`

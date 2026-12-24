@@ -1,0 +1,10 @@
+error: `program!` closes or returns the `OutputFile` in its first parameter on only some paths
+  --> a_file_a_test_s_rows_leave_where_it_fails.fn:17:12
+   |
+14 |   pair is ((Error(_), _) | (_, True)) else return 1
+   |                                            -------- `program!` returns here
+...
+17 |   closed = file.close!()
+   |            ^^^^ closed here
+   |
+   = help: close or return it on every path, or on none and leave it to the caller

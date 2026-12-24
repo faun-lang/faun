@@ -1,9 +1,0 @@
-error: `program!` does not consume or return the `InputFile` from `Files.open!` on every path
-  --> a_file_held_where_leaves.fn:13:10
-   |
-13 |   file = files.open!("a.txt")?
-   |          ^^^^^^^^^^^^^^^^^^^^ this `InputFile` is created here
-14 |   bytes = file.read_some!(4)?
-   |           ------------------- not consumed before this `?` returns early
-   |
-   = help: bind the result, consume the `InputFile`, then apply `?` to the result

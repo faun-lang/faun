@@ -1,0 +1,7 @@
+error: `faun.combinatorics` does not export `permutatons`
+ --> a_misspelled_import_suggests_an_export.fn:1:28
+  |
+1 | import faun.combinatorics {permutatons}
+  |                            ^^^^^^^^^^^
+  |
+  = help: did you mean `permutations`?

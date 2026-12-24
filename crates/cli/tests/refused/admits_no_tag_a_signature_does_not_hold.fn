@@ -1,8 +1,0 @@
-import std.host {Host}
-
-dog : Nat -> Result(Nat, [Blah, NotFound])
-dog(0) -> Error(Blah)
-dog(n) -> Ok(n)
-
-bar : Nat -> Result(Nat, [NotFound])
-bar(n) -> Ok(dog(n)?)

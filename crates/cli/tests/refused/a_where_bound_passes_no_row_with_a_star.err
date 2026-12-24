@@ -1,8 +1,0 @@
-error: `*` cannot be written in a value the definition gives out
- --> a_where_bound_passes_no_row_with_a_star.fn:2:36
-  |
-2 | take : a -> Nat where a.take : (a, [A, *]) -> Nat
-  |                                    ^^^^^^
-  |
-  = note: `*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on
-  = help: remove the `*`, or write `_` to let the compiler infer the type

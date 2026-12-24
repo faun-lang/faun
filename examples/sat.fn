@@ -13,7 +13,6 @@
 # the map of Australia in three colours, a variable for each region in each
 # colour.
 
-
 Literal(v) : [Yes(v), Not(v)].(
   # The opposite literal, written `-literal`.
   neg : Literal(v) -> Literal(v)
@@ -26,15 +25,16 @@ Literal(v) : [Yes(v), Not(v)].(
 # A clause holds where one of its literals does, and a formula where every
 # clause does. A model is the literals assumed to make it hold.
 Clause(v) = List(Literal(v))
+
 Formula(v) = List(Clause(v))
+
 Model(v) = List(Literal(v))
 
 # What is left to hold once `literal` does: a clause it satisfies goes, and
 # its opposite is struck from the rest.
 assume : (Formula(v), Literal(v)) -> Formula(v) where Equatable(v)
-assume(formula, literal) -> formula
-  .drop_if(.contains(literal))
-  .map(.keep_if(|other| other != -literal))
+assume(formula, literal) ->
+  formula.drop_if(.contains(literal)).map(.keep_if(|other| other != -literal))
 
 # The literal of a clause standing alone, or `first` where none does.
 pick : (Formula(v), Literal(v)) -> Literal(v)
@@ -48,8 +48,9 @@ models(formula, model) -> (
   formula is [[first, *_], *_] else return []
   if formula.any(.is_empty()) return []
   literal = pick(formula, first)
-  models(assume(formula, literal), [literal, *model])
-    .concat(models(assume(formula, -literal), [-literal, *model]))
+  models(assume(formula, literal), [literal, *model]).concat(models(
+    assume(formula, -literal), [-literal, *model]
+  ))
 )
 
 solve : Formula(v) -> Result(Model(v), [Unsat]) where Equatable(v)
@@ -81,7 +82,9 @@ regions : List(Region)
 regions = [WA, NT, SA, Q, NSW, V, T]
 
 borders : List((Region, Region))
-borders = [(WA, NT), (WA, SA), (NT, SA), (NT, Q), (SA, Q), (SA, NSW), (SA, V), (Q, NSW), (NSW, V)]
+borders = [
+  (WA, NT), (WA, SA), (NT, SA), (NT, Q), (SA, Q), (SA, NSW), (SA, V), (Q, NSW), (NSW, V)
+]
 
 colours : List(Colour)
 colours = [Red, Green, Blue]
@@ -100,7 +103,8 @@ painted_once(region, colours) -> [
 
 # Neighbours are never the same colour.
 apart : ((r, r), List(c)) -> Formula((r, c))
-apart((here, there), colours) -> colours.map(|colour| [Not((here, colour)), Not((there, colour))])
+apart((here, there), colours) ->
+  colours.map(|colour| [Not((here, colour)), Not((there, colour))])
 
 colouring : (List(r), List((r, r)), List(c)) -> Formula((r, c))
 colouring(regions, borders, colours) -> regions
@@ -116,7 +120,7 @@ legend(model) -> regions
   ))
   .join("\n")
 
-colour_of : (Model((Region, Colour)), Region) -> Result(Colour, [NotFound])
+colour_of : (Model((Region, Colour)), Region) -> Result(Colour, [Missing])
 colour_of(model, region) -> colours.find(|colour| model.contains(Yes((region, colour))))
 
 australia : Formula((Region, Colour))
@@ -125,9 +129,9 @@ australia = colouring(regions, borders, colours)
 expect solve(australia).map(|model| satisfies(model, australia)) == Ok(True)
 
 # (1 or 2) and (not 1 or 2) and (not 2 or 3): 2 and 3 must hold.
-expect solve([[Yes(1), Yes(2)], [Not(1), Yes(2)], [Not(2), Yes(3)]])
-  .map(|model| model.contains(Yes(2)) & model.contains(Yes(3))) ==
-  Ok(True)
+expect solve([[Yes(1), Yes(2)], [Not(1), Yes(2)], [Not(2), Yes(3)]]).map(|model|
+  model.contains(Yes(2)) & model.contains(Yes(3))
+) == Ok(True)
 
 expect solve([[Yes(1)], [Not(1)]]) == Error(Unsat)
 
@@ -145,8 +149,9 @@ expect models(australia, []).size() == 18
 expect solve(List.range(40).map(|n| [Yes(n), Not(n)])).is_ok()
 
 # Whether there is a model at all stops at the first too.
-expect satisfiable(australia) & satisfiable(List.range(40).map(|n| [Yes(n), Not(n)])) &
-  !satisfiable(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green]))
+expect satisfiable(australia)
+  & satisfiable(List.range(40).map(|n| [Yes(n), Not(n)]))
+  & !satisfiable(colouring([1, 2, 3], pairs([1, 2, 3]), [Red, Green]))
 
 app : {args: List(List(U8))} -> Str
 app(_) -> solve(australia).map(legend).ok_or("no colouring")

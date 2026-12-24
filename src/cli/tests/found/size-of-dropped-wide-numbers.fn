@@ -1,0 +1,10 @@
+# The constant list's length was read by decoding it as bytes, and the build
+# panicked "a byte string's elements are byte-wide naturals".
+
+package {}
+
+main!(host) -> (
+  n = host.args!().size().min(1)
+  host.println!("${[1, 1000].drop(n).size()}")
+  host.exit!(0)
+)

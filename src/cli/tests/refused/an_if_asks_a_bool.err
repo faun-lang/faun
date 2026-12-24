@@ -1,0 +1,5 @@
+error: this condition is not a `Bool`
+ --> an_if_asks_a_bool.fn:2:16
+  |
+2 | label(n) -> if n then "some" else "none"
+  |                ^ expected `Bool`, found `Nat`

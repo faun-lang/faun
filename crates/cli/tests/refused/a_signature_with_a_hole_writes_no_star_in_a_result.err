@@ -1,8 +1,0 @@
-error: `*` cannot be written in a value the definition gives out
- --> a_signature_with_a_hole_writes_no_star_in_a_result.fn:1:10
-  |
-1 | f : _ -> [A, *]
-  |          ^^^^^^
-  |
-  = note: `*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on
-  = help: remove the `*`, or write `_` to let the compiler infer the type

@@ -1,8 +1,0 @@
-error: this binding does not handle every constructor of `Result`
- --> a_binding_cannot_assume_a_lookup_finds_its_element.fn:2:3
-  |
-2 |   Ok(item) = [4, 5, 6].get(2)
-  |   ^^^^^^^^ only this pattern matches
-  |
-  = note: the missing case is `Error(_)`
-  = help: test the value: `value is … else return …`

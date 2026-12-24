@@ -1,0 +1,9 @@
+error: this `InputFile` is never closed
+  --> a_file_opened_on_a_line_of_its_own.fn:13:3
+   |
+13 |   files.open!("a.txt")
+   |   ^^^^^^^^^^^^^^^^^^^^
+14 |   Ok(0)
+   |   ----- `program!` returns here
+   |
+   = help: name the `InputFile`, then close it or return it

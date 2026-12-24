@@ -1,0 +1,100 @@
+# Sockets that wait, between two ends in one program: each line says what one
+# exchange came to.
+
+import faun.host {Address, Connections, Datagrams, Ip.*, Listeners, TcpListener}
+
+main!(host) -> (
+  host.println!("streams ${streams!(host.listeners, host.connections)}")
+  host.println!("refused ${refused!(host.listeners, host.connections)}")
+  host.println!("datagrams ${datagrams!(host.datagrams)}")
+  host.println!("version six ${six!(host.datagrams)}")
+  host.exit!(0)
+)
+
+anywhere : Address
+anywhere = {ip: Ip.loopback, port: 0}
+
+second : Duration
+second = Duration.of_seconds(1)
+
+streams! : (Listeners, Connections) => Str
+streams!(listeners, connections) -> (
+  listeners.open!(anywhere) is Ok(listener) else return "no listener"
+  listener.address!() is Ok(address) else return closed!(listener, "no address")
+  connections.open!(address, second) is Ok(client)
+    else return closed!(listener, "no connection")
+  said = listener.accept!() is (
+    Ok(server) then (
+      wrote = client.write_pieces!(["one ".to_utf8(), [], "two\n".to_utf8()])
+      ended = client.finish_writing!()
+      lines = server.fold_lines!("", |text, line| "${text}${line};")
+      replied = server.write!("three".to_utf8())
+      _ = server.close!()
+      reply = client.read_some!(100)
+      end = client.read_some!(100)
+      "${wrote} ${ended} ${lines} ${replied} ${reply.is_ok()} ${end}"
+    )
+    Error(error) then "${error}"
+  )
+  _ = client.close!()
+  closed!(listener, said)
+)
+
+closed! : (TcpListener, Str) => Str
+closed!(listener, said) -> (
+  _ = listener.close!()
+  said
+)
+
+# Nothing listens at the port of a listener that has closed.
+refused! : (Listeners, Connections) => Str
+refused!(listeners, connections) -> (
+  listeners.open!(anywhere) is Ok(listener) else return "no listener"
+  address = listener.address!()
+  _ = listener.close!()
+  address is Ok(gone) else return "no address"
+  connections.open!(gone, second) is (
+    Ok(stream) then (
+      _ = stream.close!()
+      "connected"
+    )
+    Error(error) then "${error}"
+  )
+)
+
+datagrams! : Datagrams => Str
+datagrams!(datagrams) -> (
+  datagrams.open!(anywhere) is Ok(receiver) else return "no socket"
+  datagrams.open!(anywhere) is Ok(sender) else return (
+    _ = receiver.close!()
+    "no socket"
+  )
+  receiver.address!() is Ok(to) else return (
+    _ = receiver.close!()
+    _ = sender.close!()
+    "no address"
+  )
+  sent = sender.send!(to, "hello".to_utf8())
+  emptied = sender.send!(to, [])
+  first = receiver.receive!()
+  empty = receiver.receive!()
+  from = sender.address!()
+  _ = receiver.close!()
+  _ = sender.close!()
+  "${sent} ${emptied} ${first.map(|got| got.bytes)} ${first.map(|got| got.from.port) == from.map(|address| address.port)} ${empty.map(|got| got.bytes)}"
+)
+
+six! : Datagrams => Str
+six!(datagrams) -> (
+  datagrams.open!({ip: V6(0, 1), port: 0}) is Ok(socket) else return "none"
+  said = socket.address!() is (
+    Ok(address) then (
+      _ = socket.send!(address, [6])
+      returned = socket.receive!() == Ok({from: address, bytes: [6]})
+      "${returned}"
+    )
+    Error(error) then "${error}"
+  )
+  _ = socket.close!()
+  said
+)

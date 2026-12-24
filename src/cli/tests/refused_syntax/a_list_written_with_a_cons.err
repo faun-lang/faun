@@ -1,0 +1,23 @@
+error: unknown operator `::`
+ --> a_list_written_with_a_cons.fn:1:9
+  |
+1 | first(x :: rest) -> x
+  |         ^^
+  |
+  = help: write a list with its first elements: `[x, *rest]`
+
+error: unknown operator `::`
+ --> a_list_written_with_a_cons.fn:2:22
+  |
+2 | extended(x, xs) -> x :: xs
+  |                      ^^
+  |
+  = help: write a list with its first elements: `[x, *xs]`
+
+error: unknown operator `::`
+ --> a_list_written_with_a_cons.fn:3:14
+  |
+3 | color = Color::Red
+  |              ^^
+  |
+  = help: write `.`: `Color.Red`

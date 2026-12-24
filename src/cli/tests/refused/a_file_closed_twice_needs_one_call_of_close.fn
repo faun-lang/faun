@@ -1,0 +1,14 @@
+import faun.host {Files, IoError}
+
+twice! : Files => Result(Nat, IoError)
+twice!(files) -> (
+  file = files.open!("a.txt")?
+  file.close!()?
+  file.close!()?
+  Ok(0)
+)
+
+main!(host) -> (
+  _ = twice!(host.files)
+  host.exit!(0)
+)

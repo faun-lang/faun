@@ -1,0 +1,11 @@
+error: `main!` ends without an exit
+ --> main_ends_by_leaving_rather_than_answering.fn:1:16
+  |
+1 | main!(host) -> host.println!("hi")
+  |                ^^^^^^^^^^^^^^^^^^^ nothing runs after this
+  |
+  = help: end the program with its exit status, `0` for success:
+          main!(host) -> (
+            …
+            host.exit!(0)
+          )

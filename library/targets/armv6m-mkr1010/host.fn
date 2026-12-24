@@ -1,0 +1,439 @@
+# This module provides `faun.host` for an Arduino MKR WiFi 1010. The board
+# has no operating system, so there are no streams, files or arguments: a
+# program gets the board's light, its pins and a timer, and can sleep until
+# one of them has something to say. `host.bus` is for the chip's other
+# devices, which a package can support with it.
+
+package {
+  uses: {
+    shared: "../shared",
+  },
+}
+
+import shared.types {dbg_hidden}
+import system {
+  peek8!,
+  peek16!,
+  peek32!,
+  poke8!,
+  poke16!,
+  poke32!,
+  wait_interrupt!: system_wait_interrupt!,
+  exit!: system_exit!,
+}
+
+export {Host.*, Led, Timer, Pins.*, Pin, Pull.*, Input, Output, Source.*, Bus}
+
+# A program is `start!` of its `main!`, so what `main!` takes is said here.
+start! : (Host => []) => []
+start!(main!) -> main!(Host({
+  led: Led,
+  timer: Timer,
+  pins: Pins({
+    d0: Pin({port: port_a, number: 22, line: 6}),
+    d1: Pin({port: port_a, number: 23, line: 7}),
+    d4: Pin({port: port_b, number: 10, line: 10}),
+    d5: Pin({port: port_b, number: 11, line: 11}),
+    d7: Pin({port: port_a, number: 21, line: 5}),
+    d8: Pin({port: port_a, number: 16, line: 0}),
+    a1: Pin({port: port_b, number: 2, line: 2}),
+    a2: Pin({port: port_b, number: 3, line: 3}),
+  }),
+  bus: Bus,
+}))
+
+# The capabilities this target passes to `main!`.
+Host : {
+  # The orange light beside the 5V pin.
+  led: Led,
+  timer: Timer,
+  pins: Pins,
+  # The registers of the chip's devices, for what the rest of the host leaves
+  # out.
+  bus: Bus,
+}.(
+  # Stores the exit status in memory and restarts the board in its loader.
+  exit! : (Host, U8) => []
+  exit!(_, status) -> system_exit!(status)
+
+  # Waits for a source and returns its value. If several are ready, the first
+  # in list order wins. Changes that arrive between waits count towards the
+  # next wait.
+  wait! : (Host, List(Source(c))) => c
+  wait!(_, sources) -> (
+    poke32!(line_enable, lines(sources, 0))
+    poke32!(interrupt_enable, line_interrupt)
+    start_ticks!(if sources.any(is_timed) then tick_waking else 0)
+    ready = ready!(sources, soonest(sources), 0)
+    poke32!(tick_control, 0)
+    # A line left on would keep the next sleep from sleeping.
+    poke32!(line_disable, all_lines)
+    poke32!(interrupt_pending_clear, line_interrupt)
+    ready
+  )
+)
+
+# What a program can wait for. Each carries a value of the program's own,
+# which the wait returns.
+#
+# `Changed` is ready once the input has gone from low to high or from high
+# to low since it was made one, or since a wait last returned it. `After` is
+# ready that long after the wait began, rounded up to a millisecond.
+Source(c) : [Changed(Input, c), After(Duration, c)]
+
+# The onboard light, initially off.
+Led : [Led].(
+  # Turns the light on.
+  on! : Led => {}
+  on!(_) -> (
+    poke32!(port_a + direction_set, led_pin)
+    poke32!(port_a + output_set, led_pin)
+  )
+
+  # Turns the light off.
+  off! : Led => {}
+  off!(_) -> (
+    poke32!(port_a + direction_set, led_pin)
+    poke32!(port_a + output_clear, led_pin)
+  )
+)
+
+# The board's timer, which counts milliseconds.
+Timer : [Timer].(
+  # Waits for the duration, rounded up to a millisecond.
+  sleep! : (Timer, Duration) => {}
+  sleep!(_, duration) -> pause!(milliseconds(duration))
+)
+
+# The pins a program can use, by the names printed beside them. Their
+# signals are 3.3 volts, and 5 volts on one damages the board.
+Pins : {
+  d0: Pin,
+  d1: Pin,
+  d4: Pin,
+  d5: Pin,
+  d7: Pin,
+  d8: Pin,
+  a1: Pin,
+  a2: Pin,
+}
+
+# A pin is read or driven once it is made an input or an output. Each pin
+# here has an interrupt line of its own, so any of them can be waited for
+# together.
+Pin : [Pin({port: U32, number: U32, line: U32})].(
+  # Configures the pin as an input with the given pull setting.
+  input! : (Pin, Pull) => Input
+  input!(Pin(pin), pull) -> (
+    start_lines!({})
+    poke32!(pin.port + direction_clear, bit(pin.number))
+    poke32!(pin.port + pulled_to(pull), bit(pin.number))
+    route!(pin.port + pin_functions + pin.number / 2, pin.number % 2)
+    poke8!(pin.port + pin_settings + pin.number, input_settings(pull))
+    sense!(line_senses + pin.line / 8 * 4, pin.line % 8 * 4)
+    # The pull takes a moment to move the pin, which is no change of its own.
+    pause!(1)
+    poke32!(line_changed, bit(pin.line))
+    Input(pin)
+  )
+
+  # Configures the pin as an output.
+  output! : Pin => Output
+  output!(Pin(pin)) -> (
+    poke8!(pin.port + pin_settings + pin.number, 0)
+    poke32!(pin.port + direction_set, bit(pin.number))
+    Output({port: pin.port, number: pin.number})
+  )
+)
+
+# What an input reads where nothing drives it. A switch to ground wants `Up`,
+# and reads low while it is closed.
+Pull : [Floating, Up, Down]
+
+# A pin configured for reading.
+Input : [Input({port: U32, number: U32, line: U32})].(
+  # Returns whether the input is high.
+  is_high! : Input => Bool
+  is_high!(Input(pin)) -> (peek32!(pin.port + port_levels).and(bit(pin.number)) != 0)
+)
+
+# A pin configured for writing.
+Output : [Output({port: U32, number: U32})].(
+  # Drives the pin high.
+  high! : Output => {}
+  high!(Output(pin)) -> poke32!(pin.port + output_set, bit(pin.number))
+
+  # Drives the pin low.
+  low! : Output => {}
+  low!(Output(pin)) -> poke32!(pin.port + output_clear, bit(pin.number))
+)
+
+# The registers of the chip's devices. Each is read or written once, at the
+# width asked for, and its address must be a multiple of that width.
+#
+# Devices are at 0x40000000 and above, and that bit of an address is set
+# whatever is asked for. So the program's own memory, which is below, is out
+# of reach, except to a device told to write there.
+Bus : [Bus].(
+  # Reads an 8-bit value from the given address.
+  read8! : (Bus, U32) => U8
+  read8!(_, at) -> peek8!(at.or(devices))
+
+  # Reads a 16-bit value from the given address.
+  read16! : (Bus, U32) => U16
+  read16!(_, at) -> peek16!(at.or(devices))
+
+  # Reads a 32-bit value from the given address.
+  read32! : (Bus, U32) => U32
+  read32!(_, at) -> peek32!(at.or(devices))
+
+  # Writes an 8-bit value to the given address.
+  write8! : (Bus, U32, U8) => {}
+  write8!(_, at, value) -> poke8!(at.or(devices), value)
+
+  # Writes a 16-bit value to the given address.
+  write16! : (Bus, U32, U16) => {}
+  write16!(_, at, value) -> poke16!(at.or(devices), value)
+
+  # Writes a 32-bit value to the given address.
+  write32! : (Bus, U32, U32) => {}
+  write32!(_, at, value) -> poke32!(at.or(devices), value)
+
+  # Waits for a pending interrupt. Returns immediately if one is pending. No
+  # handler runs. Read the device to identify the cause.
+  wait_interrupt! : Bus => {}
+  wait_interrupt!(_) -> system_wait_interrupt!({})
+)
+
+devices : U32
+devices = 0x40000000
+
+bit : U32 -> U32
+bit(n) -> U32.wrap(1).shift_left(n.to_nat())
+
+start_ticks! : U32 => {}
+start_ticks!(control) -> (
+  poke32!(tick_reload, cycles_per_millisecond - 1)
+  poke32!(tick_current, 0)
+  poke32!(tick_control, control)
+)
+
+# Sleep until something is pending, and return the thousandths of a second
+# that passed: none or one. Reading the counted flag clears it.
+ticked! : {} => U32
+ticked!(_) -> (
+  system_wait_interrupt!({})
+  control = peek32!(tick_control)
+  poke32!(interrupt_state, tick_pending_clear)
+  if control.and(tick_counted) == 0 then 0 else 1
+)
+
+# Rounded up, so that a wait never ends early, and no more than about 49 days.
+milliseconds : Duration -> U32
+milliseconds(duration)
+  if duration <= Duration.zero then 0
+  else
+    U32.from_nat((duration.to_nanoseconds().abs() + 999999) / 1000000).ok_or(0xFFFFFFFF)
+
+pause! : U32 => {}
+pause!(milliseconds) -> (
+  start_ticks!(tick_waking)
+  ticks!(milliseconds)
+  poke32!(tick_control, 0)
+)
+
+ticks! : U32 => {}
+ticks!(0) -> {}
+ticks!(left) -> (ticks!(left - ticked!({})))
+
+# The interrupt is marked as dealt with before the lines are read, so a
+# change after they are read is pending when the processor next sleeps.
+ready! : (List(Source(c)), U32, U32) => c
+ready!(sources, soonest, elapsed) -> (
+  poke32!(interrupt_pending_clear, line_interrupt)
+  finish!(
+    sources,
+    soonest,
+    elapsed,
+    first_ready(sources, peek32!(line_changed), elapsed >= soonest, elapsed),
+  )
+)
+
+finish! : (List(Source(c)), U32, U32, Readiness(c)) => c
+finish!(_, _, _, Ready(line, value)) -> (
+  poke32!(line_changed, line)
+  value
+)
+finish!(sources, soonest, elapsed, Waiting) ->
+  (ready!(sources, soonest, elapsed + ticked!({})))
+
+# The first time in the sources, found once rather than at every tick.
+soonest : List(Source(c)) -> U32
+soonest(sources) -> sources.fold(0xFFFFFFFF, |found, source|
+  if source is After(within, _) then found.min(milliseconds(within)) else found
+)
+
+# The first source that is ready, and the line it is done with.
+Readiness(c) : [Ready(U32, c), Waiting]
+
+first_ready : (List(Source(c)), U32, Bool, U32) -> Readiness(c)
+first_ready([], _, _, _) -> Waiting
+first_ready([Changed(Input(pin), value), *_], changed, _, _)
+  if changed.and(bit(pin.line)) != 0 then Ready(bit(pin.line), value)
+first_ready([After(within, value), *_], _, True, elapsed)
+  if elapsed >= milliseconds(within) then Ready(0, value)
+first_ready([_, *rest], changed, is_time_up, elapsed) ->
+  first_ready(rest, changed, is_time_up, elapsed)
+
+# Only a wait for a time wakes the processor to count it.
+is_timed : Source(c) -> Bool
+is_timed(After(_, _)) -> True
+is_timed(Changed(_, _)) -> False
+
+lines : (List(Source(c)), U32) -> U32
+lines([], found) -> found
+lines([Changed(Input(pin), _), *rest], found) -> lines(rest, found.or(bit(pin.line)))
+lines([After(_, _), *rest], found) -> lines(rest, found)
+
+# The clock of the interrupt controller for pins, then the controller.
+start_lines! : {} => {}
+start_lines!(_) -> (
+  poke16!(generator_users, lines_on_processor_clock)
+  settled!(generator_status)
+  poke8!(line_control, 2)
+  settled!(line_status)
+)
+
+# The top bit of a status is set while what was written takes effect.
+settled! : U32 => {}
+settled!(status) -> (if peek8!(status) >= 128 then settled!(status) else {})
+
+# Four bits say what a line is ready for, and three is a change either way.
+sense! : (U32, U32) => {}
+sense!(register, place) ->
+  (poke32!(register, peek32!(register).or(U32.wrap(3).shift_left(place.to_nat()))))
+
+# Half a byte says which device a pin is for, and none is the interrupt
+# controller.
+route! : (U32, U32) => {}
+route!(register, half) ->
+  (poke8!(register, peek8!(register).and(if half == 0 then 0xF0 else 0x0F)))
+
+pulled_to : Pull -> U32
+pulled_to(Up) -> output_set
+pulled_to(_) -> output_clear
+
+# The pin is read, passed to its interrupt line, and pulled if asked.
+input_settings : Pull -> U8
+input_settings(Floating) -> 3
+input_settings(_) -> 7
+
+# The start of the program sets the processor's clock to 8 MHz.
+cycles_per_millisecond : U32
+cycles_per_millisecond = 8000
+
+# The processor's own timer, SysTick, in the Armv6-M manual.
+tick_control : U32
+tick_control = 0xE000E010
+
+tick_reload : U32
+tick_reload = 0xE000E014
+
+tick_current : U32
+tick_current = 0xE000E018
+
+# Counting, at the processor's clock, with an interrupt at each zero.
+tick_waking : U32
+tick_waking = 7
+
+tick_counted : U32
+tick_counted = 0x10000
+
+# The processor's interrupts, in the Armv6-M manual.
+interrupt_enable : U32
+interrupt_enable = 0xE000E100
+
+interrupt_pending_clear : U32
+interrupt_pending_clear = 0xE000E280
+
+interrupt_state : U32
+interrupt_state = 0xE000ED04
+
+tick_pending_clear : U32
+tick_pending_clear = 0x2000000
+
+# The pins' interrupt, the chip's fourth.
+line_interrupt : U32
+line_interrupt = 16
+
+# The two groups of pins, in the SAM D21 datasheet's PORT chapter, and the
+# registers of each. A one written to a register ending in `set` or `clear`
+# changes that pin and leaves the others alone.
+port_a : U32
+port_a = 0x41004400
+
+port_b : U32
+port_b = 0x41004480
+
+direction_clear : U32
+direction_clear = 0x04
+
+direction_set : U32
+direction_set = 0x08
+
+output_clear : U32
+output_clear = 0x14
+
+output_set : U32
+output_set = 0x18
+
+port_levels : U32
+port_levels = 0x20
+
+pin_functions : U32
+pin_functions = 0x30
+
+pin_settings : U32
+pin_settings = 0x40
+
+# The light is on pin PA20.
+led_pin : U32
+led_pin = 0x100000
+
+# The external interrupt controller, in the datasheet's EIC chapter.
+line_control : U32
+line_control = 0x40001800
+
+line_status : U32
+line_status = 0x40001801
+
+line_disable : U32
+line_disable = 0x40001808
+
+all_lines : U32
+all_lines = 0x3FFFF
+
+line_enable : U32
+line_enable = 0x4000180C
+
+line_changed : U32
+line_changed = 0x40001810
+
+line_senses : U32
+line_senses = 0x40001818
+
+# Which clock a device uses, in the datasheet's GCLK chapter. The interrupt
+# controller, the fifth, sees a change only while it has one.
+generator_status : U32
+generator_status = 0x40000C01
+
+generator_users : U32
+generator_users = 0x40000C02
+
+lines_on_processor_clock : U16
+lines_on_processor_clock = 0x4005
+
+# What `dbg(value)` is in a build asked for with `--debug`: `value`. The
+# board has nowhere to write it.
+dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
+dbg_shown(_, value, _) -> value

@@ -1,0 +1,5 @@
+error: this guard is not a `Bool`
+ --> a_clause_s_guard_is_a_bool.fn:2:9
+  |
+2 | f(n) if n then 1
+  |         ^ expected `Bool`, found `Nat`

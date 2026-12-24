@@ -1,0 +1,24 @@
+first(xs) -> xs[0]
+copied(xs) -> [...xs]
+moved(p) -> {...p}
+point = {x = 1}
+position(pair) -> pair.0
+nested(c, macros) -> {asm.macros, *c}
+single(a) -> (a,)
+last(xs) -> xs[-1]
+part(xs) -> xs[1:3]
+name(person) -> person["name"]
+spliced(person) -> "${person["name"]}"
+ages = {"ada": 36, "alan": 41}
+names = {1: "one"}
+widened(p) -> {...p, width: 1}
+named({name, ...rest}) -> name
+renamed(p) -> {p with name = "Ada"}
+replaced(xs) -> (
+  xs[0] = 4
+  xs
+)
+inserted(ages) -> (
+  ages["ada"] = 37
+  ages
+)

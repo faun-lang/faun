@@ -1,7 +1,0 @@
-error: mismatched types
- --> main_ends_by_leaving_rather_than_answering.fn:1:16
-  |
-1 | main!(host) -> host.println!("hi")
-  |                ^^^^^^^^^^^^^^^^^^^ expected `[]`, found `{}`
-  |
-  = help: end the body with a call that never returns, such as `host.exit!(0)`

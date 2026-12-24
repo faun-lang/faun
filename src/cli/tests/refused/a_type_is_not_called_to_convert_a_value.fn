@@ -1,0 +1,9 @@
+age = Int("42")
+
+label(n) -> Str(n + 1)
+
+size = Int.parse("42")
+
+width(text) -> Int(text)
+
+shown(n) -> "${Str(n)}"

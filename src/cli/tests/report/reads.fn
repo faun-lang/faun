@@ -1,0 +1,37 @@
+import faun.host {Ip, Stdin, TcpStream}
+
+# The list is known before the read and joined to what it reads.
+gather! : (Stdin, List(U8)) => List(U8)
+gather!(input, bytes) -> input.read_some!(64) is (
+  Ok(Data(chunk)) then gather!(input, bytes.concat(chunk))
+  _ then bytes
+)
+
+# A socket's read has more errors to tell apart before its bytes are matched.
+receive! : (TcpStream, List(U8)) => List(U8)
+receive!(stream, bytes) -> stream.read_some!(64) is (
+  Ok(Data(chunk)) then receive!(stream, bytes.concat(chunk))
+  _ then (
+    _ = stream.close!()
+    bytes
+  )
+)
+
+# Nothing is joined to what each read returns.
+count! : (Stdin, Nat) => Nat
+count!(input, total) -> input.read_some!(64) is (
+  Ok(Data(chunk)) then count!(input, total + chunk.size())
+  _ then total
+)
+
+main!(host) -> (
+  bytes = gather!(host.stdin, [])
+  total = count!(host.stdin, 0)
+  host.listeners.open!({ip: Ip.loopback, port: 0}) is Ok(listener) else return host.exit!(1)
+  accepted = listener.accept!()
+  _ = listener.close!()
+  accepted is Ok(stream) else return host.exit!(1)
+  received = receive!(stream, [])
+  host.println!("${bytes.size()} ${total} ${received.size()}")
+  host.exit!(0)
+)

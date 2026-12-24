@@ -1,0 +1,8 @@
+error: `go` cannot pass the effect `say!`
+ --> a_pure_function_hands_on_no_effect.fn:6:17
+  |
+6 |   each = xs.map(say!)
+  |                 ^^^^
+  |
+  = note: `go` is pure, since its name does not end in `!`
+  = help: rename it to `go!`, and pass `say!` to an effect such as `List.each!`

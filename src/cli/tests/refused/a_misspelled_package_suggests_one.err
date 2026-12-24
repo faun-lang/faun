@@ -1,0 +1,7 @@
+error: unknown module `fawn.combinatorics`
+ --> a_misspelled_package_suggests_one.fn:1:8
+  |
+1 | import fawn.combinatorics {permutations}
+  |        ^^^^^^^^^^^^^^^^^^
+  |
+  = help: did you mean `faun.combinatorics`?

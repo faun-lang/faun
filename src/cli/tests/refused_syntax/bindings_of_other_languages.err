@@ -1,0 +1,55 @@
+error: `m` cannot have a type before it
+ --> bindings_of_other_languages.fn:2:7
+  |
+2 |   Nat m = n + 1
+  |       ^
+  |
+  = help: remove `Nat`: `m = n + 1`
+
+error: `limit` cannot have a type before it
+ --> bindings_of_other_languages.fn:5:5
+  |
+5 | int limit = 5
+  |     ^^^^^
+  |
+  = help: remove `int`: `limit = 5`
+
+error: these names need parentheses
+ --> bindings_of_other_languages.fn:7:8
+  |
+7 |   a, b = 1, 2
+  |        ^
+  |
+  = help: write `(a, b) = (1, 2)`
+
+error: these names need parentheses
+  --> bindings_of_other_languages.fn:12:4
+   |
+12 |   a, b = split(m)
+   |    ^
+   |
+   = help: write `(a, b) = split(m)`
+
+error: unknown operator `:=`
+  --> bindings_of_other_languages.fn:16:16
+   |
+16 |   value, error := parse(n)
+   |                ^^
+   |
+   = help: write `=`: `(value, error) = parse(n)`
+
+error: unknown operator `++`
+  --> bindings_of_other_languages.fn:20:4
+   |
+20 |   n++
+   |    ^^
+   |
+   = help: bind the name again: `n = n + 1`
+
+error: unknown keyword `let`
+  --> bindings_of_other_languages.fn:24:3
+   |
+24 |   let half = n / 2;
+   |   ^^^
+   |
+   = help: start with the name: `half = n / 2`

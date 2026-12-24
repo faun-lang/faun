@@ -1,0 +1,5 @@
+error: `[Empty]` has no tag `Nope`
+ --> a_body_answers_a_tag_its_signature_does_not_hold.fn:4:20
+  |
+4 | first([]) -> Error(Nope)
+  |                    ^^^^

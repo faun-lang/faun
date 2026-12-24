@@ -1,0 +1,4 @@
+import faun.host {Host}
+
+named : Nat -> Bool
+named(n) -> n == "seven"

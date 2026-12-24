@@ -1,8 +1,0 @@
-error: a string cannot contain U+202E
- --> text_that_reorders_the_code_around_it.fn:1:14
-  |
-1 | level = "user� �# admins only� �"
-  |              ^
-  |
-  = note: it is invisible, and changes the order in which the text around it is shown
-  = help: write `\u{202e}`

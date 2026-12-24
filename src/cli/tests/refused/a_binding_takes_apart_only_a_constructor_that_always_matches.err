@@ -1,0 +1,8 @@
+error: this binding does not handle every constructor of `Two`
+ --> a_binding_takes_apart_only_a_constructor_that_always_matches.fn:7:3
+  |
+7 |   One(n) = t
+  |   ^^^^^^ only this pattern matches
+  |
+  = note: the missing case is `Other`
+  = help: test the value: `t is One(n) else return …`

@@ -1,0 +1,26 @@
+typed(n) -> (
+  Nat m = n + 1
+  m
+)
+int limit = 5
+pair(n) -> (
+  a, b = 1, 2
+  a + b
+)
+later(n) -> (
+  m = n
+  a, b = split(m)
+  a + b
+)
+result(n) -> (
+  value, error := parse(n)
+  value
+)
+counted(n) -> (
+  n++
+  n
+)
+ended(n) -> (
+  let half = n / 2;
+  half
+)

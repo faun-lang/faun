@@ -12,9 +12,8 @@ export {toposort}
 # where edges iterate and no such order exists. Of the nodes ready at
 # once, the latest made ready goes first, and of those ready from the
 # start, the least.
-toposort : g -> Result(List(Nat), [Cycle]) where
-  Walkable(g, e) &
-  g.in_degree : (g, Nat) -> Nat
+toposort : g -> Result(List(Nat), [Cycle])
+  where Walkable(g, e) & g.in_degree : (g, Nat) -> Nat
 toposort(graph) -> (
   nodes = List.range(graph.node_count())
   degrees = nodes.map(|node| graph.in_degree(node))

@@ -4,8 +4,8 @@
 # returned, and arms say what reading met. Every file opened is closed
 # once, which is checked, not trusted.
 
-import std {close_after!}
-import std.host {Host, Files, OutputFile, OutputMode.*}
+import faun {close_after!}
+import faun.host {Host, Files, OutputFile, OutputMode.*}
 
 main!(host) -> (
   names = ["a.txt", "../outside.txt", "b.txt"]
@@ -16,9 +16,7 @@ main!(host) -> (
 
 # Each name that opens, written its own name and closed: how many were.
 batch! : (Files, List(Str)) => Nat
-batch!(files, names) -> (
-  writing!(opening!(files, names))
-)
+batch!(files, names) -> (writing!(opening!(files, names)))
 
 # Each of `names` that opens for writing, with its file.
 opening! : (Files, List(Str)) => List((Str, OutputFile))
@@ -37,7 +35,7 @@ opening!(files, [name, *names]) -> (
 writing! : List((Str, OutputFile)) => Nat
 writing!([]) -> 0
 writing!([(name, file), *opened]) -> (
-  wrote = close_after!(file, |output| output.write!("${name}\n".to_utf8()))
+  wrote = close_after!(file, .write!("${name}\n".to_utf8()))
   others = writing!(opened)
   if wrote.is_ok() then others + 1 else others
 )
@@ -53,6 +51,6 @@ echoed!(host, [name, *names]) -> (
 # What `name` holds, or nothing where it cannot be opened or read.
 read_back! : (Files, Str) => List(U8)
 read_back!(files, name) -> files.open!(name) is (
-  Ok(file) then close_after!(file, |input| input.read_all!()).ok_or([])
+  Ok(file) then close_after!(file, .read_all!()).ok_or([])
   Error(_) then []
 )

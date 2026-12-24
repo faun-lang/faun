@@ -14,7 +14,7 @@
 #
 # Sizes: x86_64-linux 400, wasm32-wasi 12, mos6502-sim65 4
 
-import std.host {Host, WriteError}
+import faun.host {Host, WriteError}
 
 # Inside the main cardioid or period-two bulb the orbit stays bounded.
 # Leave a margin at each boundary so points within rounding distance
@@ -70,8 +70,7 @@ drawn!(host, y, n) -> (
 
 main! : Host => []
 main!(host) -> (
-  args = host.args!()
-  args.get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+  host.args!().get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
   host.print!("P4\n${n} ${n}\n")
   _ = drawn!(host, 0, n)
   host.exit!(0)

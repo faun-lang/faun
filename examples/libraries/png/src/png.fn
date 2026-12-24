@@ -6,19 +6,26 @@
 # Encoding writes noninterlaced 8-bit samples. The filter heuristic
 # minimizes the sum of the absolute signed-byte values, as libpng does.
 
-package {
-  uses: {
-    crc: "../../crc/src/crc",
-    flate: "../../flate/src/flate"
-  }
-}
+package {uses: {crc: "../../crc/src/crc", flate: "../../flate/src/flate"}}
 
 import crc {Crc32, crc32, adler32}
 import flate {zlib_decompress, zlib_compress, Level, InflateError}
 
 export {
-  Image, Color, ImageError, decode, read_info, Info, ColorType, PngError,
-  encode, encode_with, Options, Filter, Level, InflateError
+  Image,
+  Color,
+  ImageError,
+  decode,
+  read_info,
+  Info,
+  ColorType,
+  PngError,
+  encode,
+  encode_with,
+  Options,
+  Filter,
+  Level,
+  InflateError,
 }
 
 # What each pixel of an image holds, in order, a byte each: grey; grey and
@@ -60,11 +67,13 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     if width == 0 | height == 0 return Error(ZeroSize)
     if width > widest | height > widest return Error(TooLarge)
     expected = width * height * channels(color)
-    if pixels.size() != expected return Error(WrongLength({expected, found: pixels.size()}))
+    if pixels.size() != expected return
+      Error(WrongLength({expected, found: pixels.size()}))
     Ok(Image({width, height, color, pixels}))
   )
   expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map(Image.width) == Ok(2)
-  expect Image.from_pixels(2, 1, Rgb, [255, 0, 0]) == Error(WrongLength({expected: 6, found: 3}))
+  expect Image.from_pixels(2, 1, Rgb, [255, 0, 0])
+    == Error(WrongLength({expected: 6, found: 3}))
   expect Image.from_pixels(0, 1, Grey, []) == Error(ZeroSize)
 
   # How many pixels wide the image is.
@@ -96,15 +105,20 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     per = channels(image.color)
     Ok(image.pixels.drop((y * image.width + x) * per).keep(per))
   )
-  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map(.pixel(1, 0)) == Ok(Ok([4, 5, 6]))
-  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map(.pixel(2, 0)) == Ok(Error(OutOfBounds))
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map(.pixel(1, 0))
+    == Ok(Ok([4, 5, 6]))
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map(.pixel(2, 0))
+    == Ok(Error(OutOfBounds))
 
   # The same image as red, green, blue and alpha: grey spread to all three
   # colours, and alpha 255 where there was none.
   to_rgba : Image -> Image
-  to_rgba(image) -> Image({color: Rgba, pixels: rgba_of(image.pixels, image.color, []), *image})
-  expect Image.from_pixels(1, 1, GreyAlpha, [9, 128]).map(.to_rgba().pixels()) == Ok([9, 9, 9, 128])
-  expect Image.from_pixels(1, 1, Rgb, [1, 2, 3]).map(.to_rgba().pixels()) == Ok([1, 2, 3, 255])
+  to_rgba(image) ->
+    Image({color: Rgba, pixels: rgba_of(image.pixels, image.color, []), *image})
+  expect Image.from_pixels(1, 1, GreyAlpha, [9, 128]).map(.to_rgba().pixels())
+    == Ok([9, 9, 9, 128])
+  expect Image.from_pixels(1, 1, Rgb, [1, 2, 3]).map(.to_rgba().pixels())
+    == Ok([1, 2, 3, 255])
 
   # The same image in the fewest channels that hold it exactly: grey where
   # every pixel's red, green and blue agree, and alpha only where some
@@ -115,8 +129,11 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     color = fewest(rgba.pixels, {grey: True, opaque: True})
     Image({color, pixels: rgba_to(rgba.pixels, color, []), *rgba})
   )
-  expect Image.from_pixels(2, 1, Rgba, [5, 5, 5, 255, 6, 6, 6, 255]).map(.reduced().pixels()) == Ok([5, 6])
-  expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 255]).map(.reduced().color()) == Ok(Rgb)
+  expect Image.from_pixels(2, 1, Rgba, [5, 5, 5, 255, 6, 6, 6, 255]).map(
+    .reduced().pixels()
+  ) == Ok([5, 6])
+  expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 255]).map(.reduced().color())
+    == Ok(Rgb)
   expect Image.from_pixels(1, 1, Rgb, [4, 4, 4]).map(.reduced().color()) == Ok(Grey)
 
   # Whether two images are the same size and colour, with the same pixels.
@@ -128,22 +145,28 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
 
 expect Image.from_pixels(1, 1, Grey, [3]).equals(Image.from_pixels(1, 1, Grey, [3]))
 expect Image.from_pixels(1, 1, Grey, [3]) != Image.from_pixels(1, 1, Grey, [4])
-expect Image.from_pixels(1, 1, Grey, [3]).map(Image.inspect) == Ok("Image({color: Grey, height: 1, pixels: [3], width: 1})")
+expect Image.from_pixels(1, 1, Grey, [3]).map(Image.inspect)
+  == Ok("Image({color: Grey, height: 1, pixels: [3], width: 1})")
 
 # Pixels of `color` as red, green, blue and alpha, appended to `out`.
 rgba_of : (List(U8), Color, List(U8)) -> List(U8)
 rgba_of(pixels, Rgba, _) -> pixels
-rgba_of([red, green, blue, *rest], Rgb, out) -> rgba_of(rest, Rgb, out.append(red).append(green).append(blue).append(255))
-rgba_of([level, alpha, *rest], GreyAlpha, out) -> rgba_of(rest, GreyAlpha, out.append(level).append(level).append(level).append(alpha))
-rgba_of([level, *rest], Grey, out) -> rgba_of(rest, Grey, out.append(level).append(level).append(level).append(255))
+rgba_of([red, green, blue, *rest], Rgb, out) ->
+  rgba_of(rest, Rgb, out.append(red).append(green).append(blue).append(255))
+rgba_of([level, alpha, *rest], GreyAlpha, out) ->
+  rgba_of(rest, GreyAlpha, out.append(level).append(level).append(level).append(alpha))
+rgba_of([level, *rest], Grey, out) ->
+  rgba_of(rest, Grey, out.append(level).append(level).append(level).append(255))
 rgba_of(_, _, out) -> out
 
 # Pixels of red, green, blue and alpha as `color`'s channels, appended to
 # `out`: grey keeps the red, and a colour without alpha drops it.
 rgba_to : (List(U8), Color, List(U8)) -> List(U8)
 rgba_to(pixels, Rgba, _) -> pixels
-rgba_to([red, green, blue, _, *rest], Rgb, out) -> rgba_to(rest, Rgb, out.append(red).append(green).append(blue))
-rgba_to([red, _, _, alpha, *rest], GreyAlpha, out) -> rgba_to(rest, GreyAlpha, out.append(red).append(alpha))
+rgba_to([red, green, blue, _, *rest], Rgb, out) ->
+  rgba_to(rest, Rgb, out.append(red).append(green).append(blue))
+rgba_to([red, _, _, alpha, *rest], GreyAlpha, out) ->
+  rgba_to(rest, GreyAlpha, out.append(red).append(alpha))
 rgba_to([red, _, _, _, *rest], Grey, out) -> rgba_to(rest, Grey, out.append(red))
 rgba_to(_, _, out) -> out
 
@@ -152,8 +175,9 @@ rgba_to(_, _, out) -> out
 # opaque.
 fewest : (List(U8), {grey: Bool, opaque: Bool}) -> Color
 fewest(_, {grey: False, opaque: False}) -> Rgba
-fewest([red, green, blue, alpha, *rest], {grey, opaque}) ->
-  fewest(rest, {grey: grey & red == green & green == blue, opaque: opaque & alpha == 255})
+fewest([red, green, blue, alpha, *rest], {grey, opaque}) -> fewest(rest, {
+  grey: grey & red == green & green == blue, opaque: opaque & alpha == 255
+})
 fewest(_, {grey: True, opaque: True}) -> Grey
 fewest(_, {grey: True, opaque: False}) -> GreyAlpha
 fewest(_, {grey: False, opaque: True}) -> Rgb
@@ -205,13 +229,16 @@ signature = [0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a]
 decode : List(U8) -> Result(Image, PngError)
 decode(file) -> (
   (info, after) = read_header(file)?
-  parts = chunks(file, after, {palette: [], transparency: [], data: [], seen_data: False})?
+  parts = chunks(file, after, {
+    palette: [], transparency: [], data: [], seen_data: False
+  })?
   if !parts.seen_data return Error(MissingData)
   format = format_of(info, parts.palette, parts.transparency)?
   data = zlib_decompress(parts.data).map_error(BadImageData)?
   passes = layout(info)
   raw = unfilter_passes(data, passes, bits_per_pixel(info), 0, [])?
-  pixels = if info.interlaced then interlaced_pixels(raw, info, passes, format)
+  pixels =
+    if info.interlaced then interlaced_pixels(raw, info, passes, format)
     else straight_pixels(raw, info, format)
   Ok(Image({width: info.width, height: info.height, color: format.color, pixels}))
 )
@@ -225,8 +252,8 @@ read_info(file) -> (
   (info, _) = read_header(file)?
   Ok(info)
 )
-expect read_info(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]])) ==
-  Ok({width: 2, height: 1, color_type: Rgb, depth: 8, interlaced: False})
+expect read_info(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]]))
+  == Ok({width: 2, height: 1, color_type: Rgb, depth: 8, interlaced: False})
 
 # The header, and where the chunk after IHDR starts.
 read_header : List(U8) -> Result((Info, Nat), PngError)
@@ -243,7 +270,8 @@ read_header(file) -> (
   if width == 0 | height == 0 | width > widest | height > widest return Error(BadHeader)
   if !allowed_depth(color_type, depth) return Error(BadHeader)
   # Compression, filtering and interlacing each have one or two methods.
-  if byte(file, at + 10) != 0 | byte(file, at + 11) != 0 | interlace > 1 return Error(BadHeader)
+  if byte(file, at + 10) != 0 | byte(file, at + 11) != 0 | interlace > 1 return
+    Error(BadHeader)
   Ok(({width, height, color_type, depth, interlaced: interlace == 1}, chunk.next))
 )
 
@@ -264,8 +292,8 @@ color_code(GreyAlpha) -> 4
 color_code(Rgba) -> 6
 
 allowed_depth : (ColorType, Nat) -> Bool
-allowed_depth(Grey, depth) -> depth == 1 | depth == 2 | depth == 4 | depth == 8 | depth == 16
-allowed_depth(Indexed, depth) -> depth == 1 | depth == 2 | depth == 4 | depth == 8
+allowed_depth(Grey, depth) -> depth is (1 | 2 | 4 | 8 | 16)
+allowed_depth(Indexed, depth) -> depth is (1 | 2 | 4 | 8)
 allowed_depth(_, depth) -> depth == 8 | depth == 16
 
 # A chunk: its type, where its data starts and how long it is, and where
@@ -296,12 +324,14 @@ chunks(file, at, parts) -> (
   next = chunk.next
   chunk.kind is (
     "IEND" then Ok(parts)
-    "IDAT" then chunks(file, next, {data: parts.data.concat(body), seen_data: True, *parts})
+    "IDAT" then
+      chunks(file, next, {data: parts.data.concat(body), seen_data: True, *parts})
     "PLTE" then chunks(file, next, {palette: body, *parts})
     "tRNS" then chunks(file, next, {transparency: body, *parts})
     "IHDR" then Error(BadHeader)
     # A capital first letter marks a chunk no decoder may skip.
-    _ if file.get(at + 4).ok_or(0).is_ascii_upper() then Error(UnknownCriticalChunk(chunk.kind))
+    _ if file.get(at + 4).ok_or(0).is_ascii_upper() then
+      Error(UnknownCriticalChunk(chunk.kind))
       else chunks(file, next, parts)
   )
 )
@@ -309,7 +339,9 @@ chunks(file, at, parts) -> (
 # How a pixel's samples become the image's: the file's colour type and
 # depth, the colour they become, the palette as four bytes an entry for
 # every index a byte can hold, and the samples tRNS marks transparent.
-Format = {color_type: ColorType, depth: Nat, color: Color, palette: List(U8), key: List(Nat)}
+Format = {
+  color_type: ColorType, depth: Nat, color: Color, palette: List(U8), key: List(Nat)
+}
 
 format_of : (Info, List(U8), List(U8)) -> Result(Format, PngError)
 format_of(info, palette, transparency) -> (
@@ -318,17 +350,23 @@ format_of(info, palette, transparency) -> (
   if info.color_type == Indexed & entries == 0 return Error(BadPalette)
   key = info.color_type is (
     Grey if transparency.size() >= 2 then [sample16(transparency, 0)] else []
-    Rgb if transparency.size() >= 6 then [sample16(transparency, 0), sample16(transparency, 2), sample16(transparency, 4)] else []
+    Rgb if transparency.size() >= 6 then
+      [sample16(transparency, 0), sample16(transparency, 2), sample16(transparency, 4)]
+      else []
     _ then []
   )
-  if info.color_type == Indexed & transparency.size() > entries return Error(BadTransparency)
+  if info.color_type == Indexed & transparency.size() > entries return
+    Error(BadTransparency)
   # An index past the palette reads as opaque black, as libpng reads it.
-  table = List.range(256).flat_map(|index| if index < entries then [
-    palette.get(index * 3).ok_or(0),
-    palette.get(index * 3 + 1).ok_or(0),
-    palette.get(index * 3 + 2).ok_or(0),
-    transparency.get(index).ok_or(255),
-  ] else [0, 0, 0, 255])
+  table = List.range(256).flat_map(|index|
+    if index < entries then [
+      palette.get(index * 3).ok_or(0),
+      palette.get(index * 3 + 1).ok_or(0),
+      palette.get(index * 3 + 2).ok_or(0),
+      transparency.get(index).ok_or(255),
+    ]
+    else [0, 0, 0, 255]
+  )
   # tRNS gives an image without alpha an alpha channel.
   color = info.color_type is (
     Grey if key == [] then Grey else GreyAlpha
@@ -358,11 +396,17 @@ Pass = {x: Nat, y: Nat, dx: Nat, dy: Nat, columns: Nat, rows: Nat}
 
 layout : Info -> List(Pass)
 layout(info) -> (
-  starts = if info.interlaced then [
-    (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2),
-  ] else [(0, 0, 1, 1)]
+  starts =
+    if info.interlaced then [
+      (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4),
+      (1, 0, 2, 2), (0, 1, 1, 2),
+    ]
+    else [(0, 0, 1, 1)]
   starts.map(|(x, y, dx, dy)| {
-    x, y, dx, dy,
+    x,
+    y,
+    dx,
+    dy,
     columns: span(info.width, x, dx),
     rows: span(info.height, y, dy),
   })
@@ -374,10 +418,12 @@ span(size, start, step) -> if size > start then (size - start + step - 1) / step
 
 # Every pass's rows unfiltered, one after another, each without its filter
 # byte. A pass with no columns or rows has no data at all.
-unfilter_passes : (List(U8), List(Pass), Nat, Nat, List(U8)) -> Result(List(U8), PngError)
+unfilter_passes :
+  (List(U8), List(Pass), Nat, Nat, List(U8)) -> Result(List(U8), PngError)
 unfilter_passes(_, [], _, _, raw) -> Ok(raw)
 unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
-  if pass.columns == 0 | pass.rows == 0 return unfilter_passes(data, rest, bits, at, raw)
+  if pass.columns == 0 | pass.rows == 0 return
+    unfilter_passes(data, rest, bits, at, raw)
   stride = (pass.columns * bits + 7) / 8
   # The bytes back to the same sample of the pixel before, at least one.
   back = (bits + 7) / 8
@@ -385,7 +431,10 @@ unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
   done = List.range(pass.rows).try_fold(raw, |raw, y| (
     start = at + y * (stride + 1)
     filter = byte(data, start)
-    if filter > 4 then Error(BadFilter) else Ok(unfilter_row(data.drop(start + 1).keep(stride), raw, stride, back, y == 0, filter))
+    if filter > 4 then Error(BadFilter)
+    else Ok(unfilter_row(
+      data.drop(start + 1).keep(stride), raw, stride, back, y == 0, filter
+    ))
   ))?
   unfilter_passes(data, rest, bits, at + pass.rows * (stride + 1), done)
 )
@@ -400,19 +449,27 @@ unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
 unfilter_row : (List(U8), List(U8), Nat, Nat, Bool, Nat) -> List(U8)
 unfilter_row(row, raw, _, _, True, 0) -> raw.concat(row)
 unfilter_row(row, raw, _, _, True, 2) -> raw.concat(row)
-unfilter_row(row, raw, _, back, True, 1) -> sub(row.drop(back), raw.concat(row.keep(back)), back)
-unfilter_row(row, raw, _, back, True, 4) -> sub(row.drop(back), raw.concat(row.keep(back)), back)
-unfilter_row(row, raw, _, back, True, _) -> average_first(row.drop(back), raw.concat(row.keep(back)), back)
+unfilter_row(row, raw, _, back, True, 1) ->
+  sub(row.drop(back), raw.concat(row.keep(back)), back)
+unfilter_row(row, raw, _, back, True, 4) ->
+  sub(row.drop(back), raw.concat(row.keep(back)), back)
+unfilter_row(row, raw, _, back, True, _) ->
+  average_first(row.drop(back), raw.concat(row.keep(back)), back)
 unfilter_row(row, raw, _, _, False, 0) -> raw.concat(row)
-unfilter_row(row, raw, _, back, False, 1) -> sub(row.drop(back), raw.concat(row.keep(back)), back)
-unfilter_row(row, raw, stride, _, False, 2) -> raw.concat(List.map2(row, raw.drop(raw.size() - stride), |x, b| x + b))
-unfilter_row(row, raw, stride, back, False, 3) -> average(row, raw, raw.size() - stride, back, 0)
-unfilter_row(row, raw, stride, back, False, _) -> paeth_row(row, raw, raw.size() - stride, back, 0)
+unfilter_row(row, raw, _, back, False, 1) ->
+  sub(row.drop(back), raw.concat(row.keep(back)), back)
+unfilter_row(row, raw, stride, _, False, 2) ->
+  raw.concat(List.map2(row, raw.drop(raw.size() - stride), |x, b| x + b))
+unfilter_row(row, raw, stride, back, False, 3) ->
+  average(row, raw, raw.size() - stride, back, 0)
+unfilter_row(row, raw, stride, back, False, _) ->
+  paeth_row(row, raw, raw.size() - stride, back, 0)
 
 # Each byte plus `a`.
 sub : (List(U8), List(U8), Nat) -> List(U8)
 sub([], raw, _) -> raw
-sub([x, *rest], raw, back) -> sub(rest, raw.append(x + raw.get(raw.size() - back).ok_or(0)), back)
+sub([x, *rest], raw, back) ->
+  sub(rest, raw.append(x + raw.get(raw.size() - back).ok_or(0)), back)
 
 # Each byte plus half of `a`, on a first row.
 average_first : (List(U8), List(U8), Nat) -> List(U8)
@@ -434,7 +491,9 @@ paeth_row : (List(U8), List(U8), Nat, Nat, Nat) -> List(U8)
 paeth_row([], raw, _, _, _) -> raw
 paeth_row([x, *rest], raw, above, back, column) -> (
   b = raw.get(above).ok_or(0)
-  predicted = if column < back then b else paeth(raw.get(raw.size() - back).ok_or(0), b, raw.get(above - back).ok_or(0))
+  predicted =
+    if column < back then b
+    else paeth(raw.get(raw.size() - back).ok_or(0), b, raw.get(above - back).ok_or(0))
   paeth_row(rest, raw.append(x + predicted), above + 1, back, column + 1)
 )
 
@@ -460,12 +519,16 @@ distance(x, y) -> if x > y then x - y else y - x
 # by now, so an image of 8-bit samples that tRNS adds nothing to is its
 # pixels already, and a palette's indices are looked up one by one.
 straight_pixels : (List(U8), Info, Format) -> List(U8)
-straight_pixels(raw, _, {depth: 8, color_type: Indexed, palette, color, *}) -> indexed(raw, palette, color, [])
+straight_pixels(raw, _, {depth: 8, color_type: Indexed, palette, color, *}) ->
+  indexed(raw, palette, color, [])
 straight_pixels(raw, _, {depth: 8, key: [], *}) -> raw
 straight_pixels(raw, info, format) -> (
   stride = (info.width * bits_per_pixel(info) + 7) / 8
-  List.range(info.height).fold([], |out, y| List.range(info.width).fold(out, |out, column|
-    appended(out, format.color, color_at(raw, y * stride, column, format))))
+  List.range(info.height).fold([], |out, y|
+    List.range(info.width).fold(out, |out, column|
+      appended(out, format.color, color_at(raw, y * stride, column, format))
+    )
+  )
 )
 
 # Each index's palette entry, as `color`, red, green and blue with alpha
@@ -473,8 +536,16 @@ straight_pixels(raw, info, format) -> (
 indexed : (List(U8), List(U8), Color, List(U8)) -> List(U8)
 indexed([index, *rest], palette, color, out) -> (
   at = index.to_nat() * 4
-  entry = out.append(palette.get(at).ok_or(0)).append(palette.get(at + 1).ok_or(0)).append(palette.get(at + 2).ok_or(0))
-  indexed(rest, palette, color, if color == Rgba then entry.append(palette.get(at + 3).ok_or(0)) else entry)
+  entry = out
+    .append(palette.get(at).ok_or(0))
+    .append(palette.get(at + 1).ok_or(0))
+    .append(palette.get(at + 2).ok_or(0))
+  indexed(
+    rest,
+    palette,
+    color,
+    if color == Rgba then entry.append(palette.get(at + 3).ok_or(0)) else entry,
+  )
 )
 indexed(_, _, _, out) -> out
 
@@ -484,7 +555,8 @@ appended : (List(U8), Color, (U8, U8, U8, U8)) -> List(U8)
 appended(out, Grey, (level, _, _, _)) -> out.append(level)
 appended(out, GreyAlpha, (level, _, _, alpha)) -> out.append(level).append(alpha)
 appended(out, Rgb, (red, green, blue, _)) -> out.append(red).append(green).append(blue)
-appended(out, Rgba, (red, green, blue, alpha)) -> out.append(red).append(green).append(blue).append(alpha)
+appended(out, Rgba, (red, green, blue, alpha)) ->
+  out.append(red).append(green).append(blue).append(alpha)
 
 # An interlaced image's pixels: every pass's pixels written where they
 # fall in the whole image, which starts as zero and is written in place.
@@ -497,13 +569,16 @@ interlaced_pixels(raw, info, passes, format) -> (
 scatter_passes : (List(U8), List(Pass), Nat, Nat, Format, Nat, List(U8)) -> List(U8)
 scatter_passes(_, [], _, _, _, _, out) -> out
 scatter_passes(raw, [pass, *rest], bits, width, format, at, out) -> (
-  if pass.columns == 0 | pass.rows == 0 return scatter_passes(raw, rest, bits, width, format, at, out)
+  if pass.columns == 0 | pass.rows == 0 return
+    scatter_passes(raw, rest, bits, width, format, at, out)
   stride = (pass.columns * bits + 7) / 8
   per = channels(format.color)
-  done = List.range(pass.rows).fold(out, |out, y| List.range(pass.columns).fold(out, |out, column| (
-    target = ((pass.y + y * pass.dy) * width + pass.x + column * pass.dx) * per
-    written(out, target, format.color, color_at(raw, at + y * stride, column, format))
-  )))
+  done = List.range(pass.rows).fold(out, |out, y|
+    List.range(pass.columns).fold(out, |out, column| (
+      target = ((pass.y + y * pass.dy) * width + pass.x + column * pass.dx) * per
+      written(out, target, format.color, color_at(raw, at + y * stride, column, format))
+    ))
+  )
   scatter_passes(raw, rest, bits, width, format, at + pass.rows * stride, done)
 )
 
@@ -511,9 +586,12 @@ scatter_passes(raw, [pass, *rest], bits, width, format, at, out) -> (
 # channels.
 written : (List(U8), Nat, Color, (U8, U8, U8, U8)) -> List(U8)
 written(out, at, Grey, (level, _, _, _)) -> out.set(at, level)
-written(out, at, GreyAlpha, (level, _, _, alpha)) -> out.set(at, level).set(at + 1, alpha)
-written(out, at, Rgb, (red, green, blue, _)) -> out.set(at, red).set(at + 1, green).set(at + 2, blue)
-written(out, at, Rgba, (red, green, blue, alpha)) -> out.set(at, red).set(at + 1, green).set(at + 2, blue).set(at + 3, alpha)
+written(out, at, GreyAlpha, (level, _, _, alpha)) ->
+  out.set(at, level).set(at + 1, alpha)
+written(out, at, Rgb, (red, green, blue, _)) ->
+  out.set(at, red).set(at + 1, green).set(at + 2, blue)
+written(out, at, Rgba, (red, green, blue, alpha)) ->
+  out.set(at, red).set(at + 1, green).set(at + 2, blue).set(at + 3, alpha)
 
 # The pixel at `column` of the row starting at `row`, as red, green,
 # blue and alpha.
@@ -529,16 +607,31 @@ color_at(raw, row, column, format) -> format.color_type is (
     green = sample(raw, row, column * 3 + 1, format.depth)
     blue = sample(raw, row, column * 3 + 2, format.depth)
     hidden = format.key == [red, green, blue]
-    (scaled(red, format.depth), scaled(green, format.depth), scaled(blue, format.depth), if hidden then 0 else 255)
+    (
+      scaled(red, format.depth),
+      scaled(green, format.depth),
+      scaled(blue, format.depth),
+      if hidden then 0 else 255,
+    )
   )
   Indexed then (
     entry = sample(raw, row, column, format.depth) * 4
     palette = format.palette
-    (palette.get(entry).ok_or(0), palette.get(entry + 1).ok_or(0), palette.get(entry + 2).ok_or(0), palette.get(entry + 3).ok_or(0))
+    (
+      palette.get(entry).ok_or(0),
+      palette.get(entry + 1).ok_or(0),
+      palette.get(entry + 2).ok_or(0),
+      palette.get(entry + 3).ok_or(0),
+    )
   )
   GreyAlpha then (
     level = scaled(sample(raw, row, column * 2, format.depth), format.depth)
-    (level, level, level, scaled(sample(raw, row, column * 2 + 1, format.depth), format.depth))
+    (
+      level,
+      level,
+      level,
+      scaled(sample(raw, row, column * 2 + 1, format.depth), format.depth),
+    )
   )
   Rgba then (
     scaled(sample(raw, row, column * 4, format.depth), format.depth),
@@ -557,7 +650,9 @@ sample(raw, row, index, depth) -> (
   bit = index * depth
   (byte(raw, row + bit / 8) >> (8 - depth - bit % 8)) & ((1 << depth) - 1)
 )
-expect sample([0b10110100], 0, 1, 2) == 3 & sample([0b10110100], 0, 3, 2) == 0 & sample([0x12, 0x34], 0, 0, 16) == 0x1234
+expect sample([0b10110100], 0, 1, 2) == 3
+  & sample([0b10110100], 0, 3, 2) == 0
+  & sample([0x12, 0x34], 0, 0, 16) == 0x1234
 
 # A sample as eight bits: a 16-bit one's high byte, and a narrower one
 # scaled so its largest value is 255.
@@ -573,7 +668,8 @@ byte : (List(U8), Nat) -> Nat
 byte(file, at) -> file.get(at).ok_or(0).to_nat()
 
 sample16 : (List(U8), Nat) -> Nat
-sample16(file, at) -> U16.of_be_bytes(file.get(at).ok_or(0), file.get(at + 1).ok_or(0)).to_nat()
+sample16(file, at) ->
+  U16.of_be_bytes(file.get(at).ok_or(0), file.get(at + 1).ok_or(0)).to_nat()
 
 read_word : (List(U8), Nat) -> Result(U32, [Truncated])
 read_word(file, at) -> (
@@ -588,9 +684,21 @@ built : (List(U8), List(List(U8))) -> List(U8)
 built(header, rows) -> (
   data = rows.flatten()
   length = data.size()
-  stream = [0x78, 0x01, 1, U8.wrap(length), U8.wrap(length >> 8), !U8.wrap(length), !U8.wrap(length >> 8)]
-    .concat(data).concat(word(adler32(data).to_nat()))
-  signature.concat(chunk("IHDR", header)).concat(chunk("IDAT", stream)).concat(chunk("IEND", []))
+  stream = [
+    0x78,
+    0x01,
+    1,
+    U8.wrap(length),
+    U8.wrap(length >> 8),
+    !U8.wrap(length),
+    !U8.wrap(length >> 8),
+  ]
+    .concat(data)
+    .concat(word(adler32(data).to_nat()))
+  signature
+    .concat(chunk("IHDR", header))
+    .concat(chunk("IDAT", stream))
+    .concat(chunk("IEND", []))
 )
 
 # The header of an 8-bit image `width` by `height` of colour type number
@@ -602,14 +710,18 @@ ihdr(width, height, code) -> word(width).concat(word(height)).concat([8, code, 0
 decoded : List(U8) -> Result((Color, List(U8)), PngError)
 decoded(file) -> decode(file).map(|image| (image.color(), image.pixels()))
 
-expect decoded(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]])) == Ok((Rgb, [1, 2, 3, 4, 5, 6]))
+expect decoded(built(ihdr(2, 1, 2), [[0, 1, 2, 3, 4, 5, 6]]))
+  == Ok((Rgb, [1, 2, 3, 4, 5, 6]))
 
 # Sub adds the pixel to the left; Up the row above; Average half of
 # both; Paeth the nearer.
-expect decoded(built(ihdr(2, 1, 2), [[1, 1, 2, 3, 4, 5, 6]])) == Ok((Rgb, [1, 2, 3, 5, 7, 9]))
+expect decoded(built(ihdr(2, 1, 2), [[1, 1, 2, 3, 4, 5, 6]]))
+  == Ok((Rgb, [1, 2, 3, 5, 7, 9]))
 expect decoded(built(ihdr(1, 2, 0), [[0, 10], [2, 5]])) == Ok((Grey, [10, 15]))
-expect decoded(built(ihdr(2, 2, 0), [[0, 10, 20], [3, 1, 1]])) == Ok((Grey, [10, 20, 6, 14]))
-expect decoded(built(ihdr(2, 2, 0), [[0, 10, 20], [4, 1, 1]])) == Ok((Grey, [10, 20, 11, 21]))
+expect decoded(built(ihdr(2, 2, 0), [[0, 10, 20], [3, 1, 1]]))
+  == Ok((Grey, [10, 20, 6, 14]))
+expect decoded(built(ihdr(2, 2, 0), [[0, 10, 20], [4, 1, 1]]))
+  == Ok((Grey, [10, 20, 11, 21]))
 
 # A palette becomes red, green and blue, and alpha where tRNS gives any;
 # tRNS's key becomes an alpha channel.
@@ -618,9 +730,13 @@ expect (
   palette = chunk("PLTE", [10, 20, 30, 40, 50, 60])
   plain = built(header, [[0, 1, 0]])
   with_palette = plain.keep(33).concat(palette).concat(plain.drop(33))
-  see_through = plain.keep(33).concat(palette).concat(chunk("tRNS", [128])).concat(plain.drop(33))
-  decoded(with_palette) == Ok((Rgb, [40, 50, 60, 10, 20, 30])) &
-    decoded(see_through) == Ok((Rgba, [40, 50, 60, 255, 10, 20, 30, 128]))
+  see_through = plain
+    .keep(33)
+    .concat(palette)
+    .concat(chunk("tRNS", [128]))
+    .concat(plain.drop(33))
+  decoded(with_palette) == Ok((Rgb, [40, 50, 60, 10, 20, 30]))
+    & decoded(see_through) == Ok((Rgba, [40, 50, 60, 255, 10, 20, 30, 128]))
 )
 expect (
   plain = built(ihdr(2, 1, 0), [[0, 7, 9]])
@@ -631,20 +747,26 @@ expect (
 expect decode(built(ihdr(1, 1, 0), [[5, 0]])) == Error(BadFilter)
 expect decode(built(ihdr(2, 2, 0), [[0, 1, 2]])) == Error(ShortData)
 expect decode(built(ihdr(1, 1, 3), [[0, 0]])) == Error(BadPalette)
-expect decode(built(word(1).concat(word(1)).concat([8, 1, 0, 0, 0]), [[0, 0]])) == Error(BadHeader)
-expect decode(built(word(1).concat(word(1)).concat([3, 0, 0, 0, 0]), [[0, 0]])) == Error(BadHeader)
+expect decode(built(word(1).concat(word(1)).concat([8, 1, 0, 0, 0]), [[0, 0]]))
+  == Error(BadHeader)
+expect decode(built(word(1).concat(word(1)).concat([3, 0, 0, 0, 0]), [[0, 0]]))
+  == Error(BadHeader)
 # Image data that is no zlib stream says why: a block of type 3.
 expect (
-  file = signature.concat(chunk("IHDR", ihdr(1, 1, 0))).concat(chunk("IDAT", [0x78, 0x01, 7])).concat(chunk("IEND", []))
+  file = signature
+    .concat(chunk("IHDR", ihdr(1, 1, 0)))
+    .concat(chunk("IDAT", [0x78, 0x01, 7]))
+    .concat(chunk("IEND", []))
   decode(file) == Error(BadImageData(BadBlockType))
 )
 
 # A chunk no decoder may skip, and a CRC-32 a bit off.
 expect (
   file = built(ihdr(1, 1, 0), [[0, 0]])
-  decode(file.keep(33).concat(chunk("QQQQ", [])).concat(file.drop(33))) == Error(UnknownCriticalChunk("QQQQ")) &
-    decode(file.keep(33).concat(chunk("qqQQ", [1])).concat(file.drop(33))).is_ok() &
-    decode(file.set(32, file.get(32).ok_or(0) ^ 1)) == Error(ChecksumMismatch)
+  decode(file.keep(33).concat(chunk("QQQQ", [])).concat(file.drop(33)))
+    == Error(UnknownCriticalChunk("QQQQ"))
+    & decode(file.keep(33).concat(chunk("qqQQ", [1])).concat(file.drop(33))).is_ok()
+    & decode(file.set(32, file.get(32).ok_or(0) ^ 1)) == Error(ChecksumMismatch)
 )
 
 # --- Encoding ---
@@ -665,7 +787,9 @@ Options = {level: Level, filter: Filter}
 # filtered adaptively. `decode` reads it back as `image`.
 encode : Image -> List(U8)
 encode(image) -> encode_with(image, {level: Level.default, filter: Adaptive})
-expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map(|image| decode(encode(image)) == Ok(image)) == Ok(True)
+expect Image.from_pixels(2, 1, Rgb, [255, 0, 0, 0, 0, 255]).map(|image|
+  decode(encode(image)) == Ok(image)
+) == Ok(True)
 
 # `image` as a PNG file, compressed and filtered as `options` say.
 # `decode` reads it back as `image`, however it was written.
@@ -675,10 +799,14 @@ encode_with(Image({width, height, color, pixels}), {level, filter}) -> (
   rows = filtered(pixels, width * per, per, filter)
   header = word(width).concat(word(height)).concat([8, color_code(color), 0, 0, 0])
   data = zlib_compress(rows, level)
-  signature.concat(chunk("IHDR", header)).concat(data_chunks(data, [])).concat(chunk("IEND", []))
+  signature
+    .concat(chunk("IHDR", header))
+    .concat(data_chunks(data, []))
+    .concat(chunk("IEND", []))
 )
-expect Image.from_pixels(2, 1, Grey, [0, 255])
-  .map(|image| decode(encode_with(image, {level: Level.best, filter: Paeth})) == Ok(image)) == Ok(True)
+expect Image.from_pixels(2, 1, Grey, [0, 255]).map(|image|
+  decode(encode_with(image, {level: Level.best, filter: Paeth})) == Ok(image)
+) == Ok(True)
 
 # Every row with its filter byte before it. `per` is the bytes a pixel,
 # and so how far back the byte to the left is.
@@ -687,8 +815,9 @@ expect Image.from_pixels(2, 1, Grey, [0, 255])
 # bytes `a` to their left, those above them, `b`, and those above `a`, `c`.
 # Before the first row, and left of the first pixel, there are zeros.
 filtered : (List(U8), Nat, Nat, Filter) -> List(U8)
-filtered(pixels, stride, per, filter) ->
-  filter_rows(pixels, List.repeat(0, stride), stride, per, filter, pixels.size() / stride, [])
+filtered(pixels, stride, per, filter) -> filter_rows(
+  pixels, List.repeat(0, stride), stride, per, filter, pixels.size() / stride, []
+)
 
 filter_rows : (List(U8), List(U8), Nat, Nat, Filter, Nat, List(U8)) -> List(U8)
 filter_rows(_, _, _, _, _, 0, out) -> out
@@ -713,21 +842,31 @@ filter_rows(pixels, above, stride, per, filter, rows, out) -> (
 # reads each byte and its neighbours once.
 best_filter : (List(U8), List(U8), List(U8), List(U8)) -> Nat
 best_filter(row, left, above, above_left) -> (
-  (none, sub_sum, up, average_sum, paeth_sum) = costs(row, left, above, above_left, (0, 0, 0, 0, 0))
-  [(none, 0), (sub_sum, 1), (up, 2), (average_sum, 3), (paeth_sum, 4)].min().map(|(_, kind)| kind).ok_or(0)
+  (none, sub_sum, up, average_sum, paeth_sum) = costs(
+    row, left, above, above_left, (0, 0, 0, 0, 0)
+  )
+  [(none, 0), (sub_sum, 1), (up, 2), (average_sum, 3), (paeth_sum, 4)]
+    .min()
+    .map(|(_, kind)| kind)
+    .ok_or(0)
 )
 
 Costs = (Nat, Nat, Nat, Nat, Nat)
 
 costs : (List(U8), List(U8), List(U8), List(U8), Costs) -> Costs
-costs([x, *xs], [a, *rest_a], [b, *rest_b], [c, *rest_c], (none, sub_sum, up, average_sum, paeth_sum)) ->
-  costs(xs, rest_a, rest_b, rest_c, (
-    none + signed(x),
-    sub_sum + signed(x - a),
-    up + signed(x - b),
-    average_sum + signed(x - mean(a, b)),
-    paeth_sum + signed(x - paeth(a, b, c)),
-  ))
+costs(
+  [x, *xs],
+  [a, *rest_a],
+  [b, *rest_b],
+  [c, *rest_c],
+  (none, sub_sum, up, average_sum, paeth_sum),
+) -> costs(xs, rest_a, rest_b, rest_c, (
+  none + signed(x),
+  sub_sum + signed(x - a),
+  up + signed(x - b),
+  average_sum + signed(x - mean(a, b)),
+  paeth_sum + signed(x - paeth(a, b, c)),
+))
 costs(_, _, _, _, sums) -> sums
 
 # Each byte of `x` less what filter `kind` predicts of it, appended to
@@ -761,7 +900,8 @@ signed(value) -> (
 # the 12 bytes each chunk adds are a fraction of a percent.
 data_chunks : (List(U8), List(U8)) -> List(U8)
 data_chunks([], out) -> out
-data_chunks(data, out) -> data_chunks(data.drop(65536), out.concat(chunk("IDAT", data.keep(65536))))
+data_chunks(data, out) ->
+  data_chunks(data.drop(65536), out.concat(chunk("IDAT", data.keep(65536))))
 
 # A chunk: its length, its type and body, and their CRC-32.
 chunk : (Str, List(U8)) -> List(U8)
@@ -782,8 +922,13 @@ expect word(0x112345678) == [0x12, 0x34, 0x56, 0x78]
 # and with every filter.
 expect (
   images = [
-    Image.from_pixels(3, 2, Rgba, [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 128, 10, 11, 12, 0, 9, 9, 9, 9, 200, 100, 50, 25]),
-    Image.from_pixels(3, 2, Rgb, [1, 2, 3, 4, 5, 6, 7, 8, 9, 200, 100, 50, 0, 0, 0, 255, 255, 255]),
+    Image.from_pixels(3, 2, Rgba, [
+      1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 128, 10, 11, 12, 0, 9, 9, 9, 9, 200, 100, 50,
+      25,
+    ]),
+    Image.from_pixels(3, 2, Rgb, [
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 200, 100, 50, 0, 0, 0, 255, 255, 255
+    ]),
     Image.from_pixels(2, 2, Grey, [5, 6, 7, 250]),
     Image.from_pixels(1, 2, GreyAlpha, [5, 0, 6, 9]),
   ]
@@ -791,9 +936,9 @@ expect (
   filters = [Adaptive, Unfiltered, Sub, Up, Average, Paeth]
   List.map2(images, codes, |image, code| image.map(|image| (
     file = encode(image)
-    file.get(25) == Ok(code) &
-      [Level.none, Level.fastest, Level.best].all(|level| filters.all(|filter|
-        decode(encode_with(image, {level, filter})) == Ok(image)))
+    file.get(25) == Ok(code) & [Level.none, Level.fastest, Level.best].all(|level|
+      filters.all(|filter| decode(encode_with(image, {level, filter})) == Ok(image))
+    )
   )) == Ok(True)).all(|held| held)
 )
 

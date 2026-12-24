@@ -54,9 +54,9 @@ Three rewrites exist for ranges:
 
 ## Floats
 
-`F32` and `F64` are Faun source over `U32` and `U64`, under `std/float`. The
-definition is the specification: the exact result, rounded once. It returns
-the same bits on every target and at compile time.
+`F32` and `F64` are Faun source over `U32` and `U64`, under
+`library/float`. The definition is the specification: the exact result,
+rounded once. It returns the same bits on every target and at compile time.
 
 Barb recognizes `add`, `sub`, `mul`, `div`, `sqrt`, `fma`, `floor`, `ceil`,
 `truncate` and `round_even` at both types, and `F64.product_error`, by a fingerprint of their code. A target then emits

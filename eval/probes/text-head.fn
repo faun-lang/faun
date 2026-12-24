@@ -11,7 +11,8 @@ listed(n) -> joined(List.range(n).map(|i| "${i % 1000}"), ",")
 
 joined : (List(Str), Str) -> Str
 joined([], _) -> ""
-joined([first, *rest], separator) -> rest.fold(first, |text, piece| text.concat(separator).concat(piece))
+joined([first, *rest], separator) ->
+  rest.fold(first, |text, piece| text.concat(separator).concat(piece))
 
 digest : Str -> Nat
 digest(text) -> text.to_utf8().fold(0, |h, byte| (h * 31 + byte.to_nat()) % 1000003)

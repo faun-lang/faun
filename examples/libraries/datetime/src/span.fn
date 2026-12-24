@@ -8,7 +8,12 @@
 # its months and days are. Every unit of a span has one sign, the span's.
 
 import text {fraction, some_digits, sign, fraction_nanoseconds}
-import days {nanoseconds_per_second, nanoseconds_per_minute, nanoseconds_per_hour, nanoseconds_per_day}
+import days {
+  nanoseconds_per_second,
+  nanoseconds_per_minute,
+  nanoseconds_per_hour,
+  nanoseconds_per_day,
+}
 
 export {
   Span,
@@ -21,7 +26,9 @@ export {
 
 # A unit of time, smallest first, so `Year` is the greatest: what a
 # difference is counted in, or rounded to.
-Unit : [Nanosecond, Microsecond, Millisecond, Second, Minute, Hour, Day, Week, Month, Year].(
+Unit : [
+  Nanosecond, Microsecond, Millisecond, Second, Minute, Hour, Day, Week, Month, Year
+].(
   compare : (Unit, Unit) -> Order
 
   inspect : Unit -> Str
@@ -131,8 +138,16 @@ Span : {
   # -1, 0 or 1: the sign every unit of the span has.
   signum : Span -> Int
   signum(Span(u)) -> (
-    total = u.years + u.months + u.weeks + u.days + u.hours + u.minutes +
-      u.seconds + u.milliseconds + u.microseconds + u.nanoseconds
+    total = u.years
+      + u.months
+      + u.weeks
+      + u.days
+      + u.hours
+      + u.minutes
+      + u.seconds
+      + u.milliseconds
+      + u.microseconds
+      + u.nanoseconds
     (total == 0).select(0, total.is_negative().select(-1, 1))
   )
   expect Span.zero.signum() == 0 & Span.zero.minutes(-3).signum() == -1
@@ -195,7 +210,10 @@ Span : {
     (u.seconds, Second),
     (u.milliseconds, Millisecond),
     (u.microseconds, Microsecond),
-  ].find(|(count, _)| count != 0).map(|(_, unit)| unit).ok_or(Nanosecond)
+  ]
+    .find(|(count, _)| count != 0)
+    .map(|(_, unit)| unit)
+    .ok_or(Nanosecond)
   expect Span.zero.weeks(1).seconds(3).largest_unit() == Week
 
   # Whether the span counts years, months, weeks or days, whose lengths a
@@ -213,9 +231,12 @@ Span : {
 
   # The span's hours and the units below them, exactly, in nanoseconds.
   time_nanoseconds : Span -> Int
-  time_nanoseconds(Span(u)) -> u.hours * nanoseconds_per_hour + u.minutes * nanoseconds_per_minute +
-    u.seconds * nanoseconds_per_second + u.milliseconds * 1000000 +
-    u.microseconds * 1000 + u.nanoseconds
+  time_nanoseconds(Span(u)) -> u.hours * nanoseconds_per_hour
+    + u.minutes * nanoseconds_per_minute
+    + u.seconds * nanoseconds_per_second
+    + u.milliseconds * 1000000
+    + u.microseconds * 1000
+    + u.nanoseconds
   expect Span.zero.minutes(1).milliseconds(5).time_nanoseconds() == 60005000000
 
   # The span as an exact `Duration`, where it has no calendar units, whose
@@ -233,9 +254,12 @@ Span : {
     nanoseconds = duration.to_nanoseconds()
     whole = Int.of_nat(nanoseconds.abs())
     direction = nanoseconds.is_negative().select(-1, 1)
-    Span.zero.seconds(direction * (whole / nanoseconds_per_second)).nanoseconds(direction * (whole % nanoseconds_per_second))
+    Span.zero
+      .seconds(direction * (whole / nanoseconds_per_second))
+      .nanoseconds(direction * (whole % nanoseconds_per_second))
   )
-  expect Span.of_duration(Duration.of_milliseconds(-1500)) == Span.zero.seconds(-1).nanoseconds(-500000000)
+  expect Span.of_duration(Duration.of_milliseconds(-1500))
+    == Span.zero.seconds(-1).nanoseconds(-500000000)
 
   # As ISO 8601 writes a duration, Jiff's form: `P1Y2M3DT4H5M6.5S`, a
   # `-` before a negative one, and `PT0S` for none. The units below a
@@ -243,9 +267,11 @@ Span : {
   to_iso8601 : Span -> Str
   to_iso8601(span)
     if span.is_zero() then "PT0S"
-    if span.is_negative() then "-".concat(span.negate().to_iso8601())
+    if span.is_negative() then "-${span.negate().to_iso8601()}"
   to_iso8601(Span(u)) -> (
-    below = Int.of_nat((u.milliseconds * 1000000 + u.microseconds * 1000 + u.nanoseconds).abs())
+    below = Int.of_nat(
+      (u.milliseconds * 1000000 + u.microseconds * 1000 + u.nanoseconds).abs()
+    )
     seconds = u.seconds + below / nanoseconds_per_second
     rest = (below % nanoseconds_per_second).abs()
     date = [(u.years, "Y"), (u.months, "M"), (u.weeks, "W"), (u.days, "D")]
@@ -255,8 +281,16 @@ Span : {
     mark = clock.is_empty().select("", "T")
     "P${written(date)}${mark}${clock}"
   )
-  expect Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500).to_iso8601() ==
-    "P1Y2M3DT4H5M6.5S"
+  expect Span.zero
+    .years(1)
+    .months(2)
+    .days(3)
+    .hours(4)
+    .minutes(5)
+    .seconds(6)
+    .milliseconds(500)
+    .to_iso8601()
+    == "P1Y2M3DT4H5M6.5S"
   expect Span.zero.to_iso8601() == "PT0S"
   expect Span.zero.weeks(-2).to_iso8601() == "-P2W"
   expect Span.zero.milliseconds(1500).to_iso8601() == "PT1.5S"
@@ -275,10 +309,22 @@ Span : {
     rest is [] else return Error(Malformed)
     parts = date.concat(time)
     !parts.is_empty() else return Error(Malformed)
-    Ok(parts.fold(Span.zero, |span, (unit, count)| span.plus_unit(unit, count)).times(direction))
+    Ok(
+      parts
+        .fold(Span.zero, |span, (unit, count)| span.plus_unit(unit, count))
+        .times(direction)
+    )
   )
-  expect Span.from_str("P1Y2M3DT4H5M6.5S") ==
-    Ok(Span.zero.years(1).months(2).days(3).hours(4).minutes(5).seconds(6).milliseconds(500))
+  expect Span.from_str("P1Y2M3DT4H5M6.5S") == Ok(
+    Span.zero
+      .years(1)
+      .months(2)
+      .days(3)
+      .hours(4)
+      .minutes(5)
+      .seconds(6)
+      .milliseconds(500)
+  )
   expect Span.from_str("-pt36h") == Ok(Span.zero.hours(-36))
   expect Span.from_str("PT1.5H") == Ok(Span.zero.hours(1).minutes(30))
   expect Span.from_str("P2W") == Ok(Span.zero.weeks(2))
@@ -296,8 +342,10 @@ Span : {
   plus_unit(span, Hour, count) -> span.hours(span.get_hours() + count)
   plus_unit(span, Minute, count) -> span.minutes(span.get_minutes() + count)
   plus_unit(span, Second, count) -> span.seconds(span.get_seconds() + count)
-  plus_unit(span, Millisecond, count) -> span.milliseconds(span.get_milliseconds() + count)
-  plus_unit(span, Microsecond, count) -> span.microseconds(span.get_microseconds() + count)
+  plus_unit(span, Millisecond, count) ->
+    span.milliseconds(span.get_milliseconds() + count)
+  plus_unit(span, Microsecond, count) ->
+    span.microseconds(span.get_microseconds() + count)
   plus_unit(span, Nanosecond, count) -> span.nanoseconds(span.get_nanoseconds() + count)
 )
 
@@ -311,7 +359,10 @@ resigned(span, count, put)
 
 # The counts of `parts` that are not zero, each with its designator.
 written : List((Int, Str)) -> Str
-written(parts) -> parts.keep_if(|(count, _)| count != 0).map(|(count, letter)| "${count}${letter}").join("")
+written(parts) -> parts
+  .keep_if(|(count, _)| count != 0)
+  .map(|(count, letter)| "${count}${letter}")
+  .join("")
 
 date_units : List((U8, Unit))
 date_units = [('Y', Year), ('M', Month), ('W', Week), ('D', Day)]
@@ -337,12 +388,15 @@ clock_part(bytes) -> Ok(([], bytes))
 # each unit after the one before it, as `units` lists them. A count with
 # decimals ends the list: what the decimals are worth goes to the units
 # below it, and nothing may follow.
-read_units : (List(U8), List((U8, Unit)), List((Unit, Int))) -> (List((Unit, Int)), List(U8))
+read_units :
+  (List(U8), List((U8, Unit)), List((Unit, Int))) -> (List((Unit, Int)), List(U8))
 read_units(bytes, units, read) -> (
   some_digits(bytes) is Ok((count, after_count)) else return (read.reverse(), bytes)
-  fraction_nanoseconds(after_count) is Ok((part, after_fraction)) else return (read.reverse(), bytes)
+  fraction_nanoseconds(after_count) is Ok((part, after_fraction))
+    else return (read.reverse(), bytes)
   after_fraction is [letter, *rest] else return (read.reverse(), bytes)
-  units.drop_while(|(l, _)| l != letter.to_ascii_upper()) is [(_, unit), *later] else return (read.reverse(), bytes)
+  units.drop_while(|(l, _)| l != letter.to_ascii_upper()) is [(_, unit), *later]
+    else return (read.reverse(), bytes)
   whole = [(unit, Int.of_nat(count)), *read]
   decimal = after_fraction.size() < after_count.size()
   if decimal return (whole.reverse().concat(fractional(unit, part)), rest_or_stop(rest))
@@ -391,7 +445,9 @@ balanced(largest, nanoseconds) -> (
   whole = Int.of_nat(nanoseconds.abs())
   direction = nanoseconds.is_negative().select(-1, 1)
   top = (largest < Hour).select(largest, Hour)
-  units = [Hour, Minute, Second, Millisecond, Microsecond, Nanosecond].keep_if(|unit| unit <= top)
+  units = [Hour, Minute, Second, Millisecond, Microsecond, Nanosecond].keep_if(|unit|
+    unit <= top
+  )
   (_, span) = units.fold((whole, Span.zero), |(left, span), unit| (
     size = unit_nanoseconds(unit)
     taken = left / size
@@ -405,7 +461,8 @@ expect balanced(Second, 1500000000) == Span.zero.seconds(1).milliseconds(500)
 
 # A span of calendar units alone.
 calendar_span : (Int, Int, Int, Int) -> Span
-calendar_span(years, months, weeks, days) -> Span.zero.years(years).months(months).weeks(weeks).days(days)
+calendar_span(years, months, weeks, days) ->
+  Span.zero.years(years).months(months).weeks(weeks).days(days)
 
 # The calendar units of `date` beside the time units of `time`, which
 # must share its sign or be zero.
@@ -417,5 +474,5 @@ joined(Span(date), Span(time)) -> Span({
   milliseconds: time.milliseconds,
   microseconds: time.microseconds,
   nanoseconds: time.nanoseconds,
-  *date
+  *date,
 })

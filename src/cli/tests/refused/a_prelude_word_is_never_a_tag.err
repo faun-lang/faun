@@ -1,0 +1,7 @@
+error: `Ok` is a constructor of `Result`, not a tag of `[Missing, Ok(Nat)]`
+ --> a_prelude_word_is_never_a_tag.fn:6:42
+  |
+6 | main!(host) -> host.exit!(U8.wrap(handle(Ok(2))))
+  |                                          ^^^^^ this is a `Result(_, _)`
+  |
+  = help: rename the tag, since every module imports `Result.*`

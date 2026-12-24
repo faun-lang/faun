@@ -1,8 +1,0 @@
-error: `*` cannot be written in a value the definition gives out
- --> a_callback_is_passed_a_record_with_no_star.fn:1:10
-  |
-1 | apply : ({x: Nat, *} -> Nat) -> Nat
-  |          ^^^^^^^^^^^
-  |
-  = note: `*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on
-  = help: remove the `*`, or write `_` to let the compiler infer the type

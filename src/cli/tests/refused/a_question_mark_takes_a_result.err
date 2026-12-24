@@ -1,0 +1,7 @@
+error: this value is a `Nat`, not a `Result`
+ --> a_question_mark_takes_a_result.fn:2:12
+  |
+2 | f(n) -> Ok(n?)
+  |            ^
+  |
+  = help: remove the `?`

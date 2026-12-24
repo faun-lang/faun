@@ -1,0 +1,7 @@
+import faun.host {Host}
+
+Nought(a) = where
+  a.zero : a
+
+pick : a -> a where Nought(a) & a.zero : Nat
+pick(x) -> x

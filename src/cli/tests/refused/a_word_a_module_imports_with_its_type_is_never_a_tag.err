@@ -1,0 +1,7 @@
+error: `Low` is a constructor of `Light`, not a tag of `[Low, Other]`
+ --> a_word_a_module_imports_with_its_type_is_never_a_tag/main.fn:8:41
+  |
+8 | main!(host) -> host.exit!(U8.wrap(level(Low)))
+  |                                         ^^^ this is a `Light`
+  |
+  = help: rename the tag, or import `Light` without `.*` and write `Light.Low` for the constructor

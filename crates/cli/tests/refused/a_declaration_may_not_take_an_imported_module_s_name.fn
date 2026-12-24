@@ -1,4 +1,0 @@
-import std.combinatorics
-
-combinatorics : Nat -> Nat
-combinatorics(n) -> n

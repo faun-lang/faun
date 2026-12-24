@@ -1,0 +1,6 @@
+import faun.host {Host}
+
+said : (Host, List(Str)) -> Nat
+said(host, lines) -> lines.map(|line| host.println!(line)).size()
+
+main!(host) -> host.exit!(0)

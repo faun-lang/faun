@@ -1,0 +1,247 @@
+//! `faun docs`: the standard library's website, and what a package's
+//! exports keep off its pages.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use crate::support::Package;
+
+fn faun_docs(entry: &Path, output: &Path, options: &[&str]) -> Output {
+    let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
+    Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("docs")
+        .args(options)
+        .arg(entry)
+        .arg("-o")
+        .arg(output)
+        .env("FAUN_LIBRARY", &standard)
+        .output()
+        .unwrap()
+}
+
+fn document(entry: &Path, output: &Path, options: &[&str]) {
+    let ran = faun_docs(entry, output, options);
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn documents_standard_library() {
+    let scratch = Package::empty("standard-docs");
+    let site = scratch.root().join("site");
+    let standard = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../library");
+    document(&standard.join("faun.fn"), &site, &["--deny-warnings"]);
+    let front = read(&site.join("index.html"));
+    assert!(front.contains(r#"href="List.html""#));
+    assert!(front.contains("<title>Standard library</title>"));
+    assert!(front.contains("<h1>Standard library <small>module</small></h1>"));
+    assert!(front.contains(r#"placeholder="Search the standard library""#));
+    let list = read(&site.join("List.html"));
+    assert!(list.contains("<title>List · Standard library</title>"));
+    assert!(list.contains(r#"id="map""#));
+    assert!(list.contains(r#"<pre class="examples">"#));
+    assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
+    let index = read(&site.join("search-index.js"));
+    assert!(index.contains(r#"["List.map","List.html#map","#));
+    // This one's type is on the line below its name.
+    assert!(index.contains(r#""host/Stdin.html#fold_lines!","(Stdin, s, "#));
+    assert!(index.contains("List(a) -> a where a.zero : a & a.add : (a, a) -> a"));
+    assert!(index.contains(
+        "Hashable(a) = where a.equals : (a, a) -> Bool & a.hash_into : (a, Mixer) -> Mixer"
+    ));
+    assert!(list.contains(r#"popovertarget="navigation""#));
+    let within_host = r#"<li class="within"><a href="../host/Reader.html">Reader</a></li>"#;
+    assert!(list.contains(r#"<li><a href="host/index.html">host</a></li>"#));
+    assert!(!list.contains(r#"<li class="within">"#));
+    assert!(read(&site.join("host/Host.html")).contains(within_host));
+    assert!(list.contains(r##"<h3>Constants</h3><ul class="constant"><li><a href="#empty">"##));
+    assert!(list.contains(r##"<h3>Functions</h3><ul class="function"><li><a href="#range">"##));
+    assert!(list.contains(r##"<h3>Methods</h3><ul class="method"><li><a href="#size">"##));
+    assert!(index.contains(r#"["Host.try_run_stdin!","host/Host.html#try_run_stdin!","#));
+    assert!(read(&site.join("host/index.html")).contains("x86-64 Linux"));
+    assert!(
+        !list.contains(r#"class="home""#),
+        "no home link unless asked"
+    );
+}
+
+#[test]
+fn parameters_shadow_bare_links_but_not_qualified_ones() {
+    let scratch = Package::empty("parameter-docs");
+    let entry = scratch.write(
+        "boxes.fn",
+        "export {Box}
+Box : [Box(Nat)].(
+  # The number in the box.
+  count : Box -> Nat
+  count(Box(n)) -> n
+
+  # Adds `count` to the number.
+  #
+  # See `count` and `Box.count`.
+  add : (Box, Nat) -> Nat
+  add(Box(n), count) -> n + count
+)
+",
+    );
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let page = read(&site.join("Box.html"));
+    assert!(page.contains("Adds <code>count</code>"));
+    assert!(page.contains(
+        r#"See <code>count</code> and <a href="Box.html#count"><code>Box.count</code></a>"#
+    ));
+}
+
+#[test]
+fn links_each_page_to_the_home_given() {
+    let scratch = Package::empty("home-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &["--home-url", "https://faun-lang.org/"]);
+    let link = r#"<a class="home" href="https://faun-lang.org/">faun-lang.org</a>"#;
+    assert!(read(&site.join("index.html")).contains(link));
+    assert!(read(&site.join("Box.html")).contains(link));
+}
+
+const BOXES: &str = "# Boxes.\n\nexport {Box, wrap}\n\nBox : [Box(Nat)].(\n  \
+     # The number inside.\n  get : Box -> Nat\n  get(Box(n)) -> n\n  \
+     expect wrap(3).get() == 3\n\n  # Twice what `get` returns.\n  twice : Box -> Nat\n  \
+     twice(box) -> box.get() * 2\n)\n\n# A box around `n`.\nwrap : Nat -> Box\n\
+     wrap(n) -> Box(helper(n))\n\nhelper : Nat -> Nat\nhelper(n) -> n\n";
+
+#[test]
+fn shows_only_what_the_package_exports() {
+    let scratch = Package::empty("sealed-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    assert!(
+        !site.join("host").exists(),
+        "the host is the standard library's"
+    );
+    let index = read(&site.join("index.html"));
+    assert!(index.contains(r#"id="wrap""#));
+    assert!(!index.contains(r#"id="helper""#));
+    let page = read(&site.join("Box.html"));
+    assert!(page.contains(r#"id="get""#));
+    assert!(
+        !page.contains("Box(Nat)"),
+        "a sealed type hides its constructors"
+    );
+    assert!(page.contains(r#"<a href="Box.html#get"><code>get</code></a>"#));
+}
+
+#[test]
+fn writes_every_file_its_pages_load() {
+    let scratch = Package::empty("shared-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let page = read(&site.join("index.html"));
+    let style = read(&site.join("style.css"));
+    let loaded: Vec<&str> = page
+        .split("src=\"")
+        .skip(1)
+        .chain(page.split("rel=\"stylesheet\" href=\"").skip(1))
+        .chain(style.split("url(").skip(1))
+        .filter_map(|rest| rest.split(['"', ')']).next())
+        .collect();
+    assert!(loaded.contains(&"theme.js"), "{loaded:?}");
+    assert!(
+        loaded.contains(&"fonts/iAWriterMonoS-Regular.woff2"),
+        "{loaded:?}"
+    );
+    for path in loaded {
+        assert!(site.join(path).is_file(), "{path}");
+    }
+    assert!(read(&site.join("fonts/LICENSE.md")).contains("SIL Open Font License"));
+}
+
+#[test]
+fn folds_the_source_where_it_has_no_link() {
+    let scratch = Package::empty("folded-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let page = read(&site.join("Box.html"));
+    let fold = r#"<details class="source"><summary title="Source">boxes.fn:7</summary>"#;
+    assert!(page.contains(fold), "{page}");
+    assert!(page.contains(r#"twice(box) <span class="arrow">-&gt;</span> box.get()"#));
+    assert!(!page.contains(r#"<a class="source""#));
+}
+
+#[test]
+fn links_each_definition_to_its_lines() {
+    let scratch = Package::empty("linked-docs");
+    let entry = scratch.write("boxes.fn", BOXES);
+    let site = scratch.root().join("site");
+    let url = "https://example.com/boxes/blob/v1.0.0/";
+    document(&entry, &site, &["--source-url", url]);
+    let page = read(&site.join("Box.html"));
+    let link = r#"<a class="source" href="https://example.com/boxes/blob/v1.0.0/boxes.fn#L7-L8" title="Source">boxes.fn:7</a>"#;
+    assert!(page.contains(link), "{page}");
+    assert!(
+        !page.contains(r#"<details class="source""#),
+        "the link is the one way there"
+    );
+    assert!(read(&site.join("index.html")).contains("boxes.fn#L17-L18"));
+}
+
+#[test]
+fn warns_of_public_definitions_without_comments() {
+    let scratch = Package::empty("bare-docs");
+    let entry = scratch.write(
+        "bare.fn",
+        "export {one}\n\none : Nat\none = helper\n\nhelper : Nat\nhelper = 1\n",
+    );
+    let site = scratch.root().join("site");
+    let warned = faun_docs(&entry, &site, &[]);
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(warned.status.success(), "{stderr}");
+    assert!(stderr.contains("`one` has no comment"), "{stderr}");
+    assert!(
+        !stderr.contains("`helper`"),
+        "a private definition needs none"
+    );
+    let denied = faun_docs(&entry, &site, &["--deny-warnings"]);
+    assert!(!denied.status.success());
+}
+
+#[test]
+fn shows_the_inferred_type_of_a_definition_without_a_signature() {
+    let scratch = Package::empty("inferred-docs");
+    let entry = scratch.write(
+        "inferred.fn",
+        "export {twice, largest, one}\n\n# Applies a function twice.\n\
+         twice(f, x) -> f(f(x))\n\n# Returns the larger.\n\
+         largest(a, b) -> if a.compare(b).gt() then a else b\n\n# One.\none = Nat.add(0, 1)\n",
+    );
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let index = read(&site.join("index.html"));
+    assert!(
+        index.contains(
+            r##"<code><a class="name" href="#twice">twice</a> : (a <span class="arrow">-&gt;</span> a, a) <span class="arrow">-&gt;</span> a</code>"##
+        ),
+        "{index}"
+    );
+    assert!(
+        index.contains(
+            r#"largest</a> : (a, a) <span class="arrow">-&gt;</span> a <span class="keyword">where</span> a.compare : (a, a) <span class="arrow">-&gt;</span> <span class="type">Order</span>"#
+        ),
+        "{index}"
+    );
+    assert!(
+        index.contains(r#"one</a> : <span class="type">Nat</span></code>"#),
+        "a value's type is its result's: {index}"
+    );
+}

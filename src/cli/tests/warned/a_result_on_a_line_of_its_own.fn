@@ -1,0 +1,23 @@
+import faun.host {Host, WriteError}
+
+# Printing returns nothing, so its lines are not warned of. A `dbg` is
+# exempt, and gets its own warning.
+report! : (Host, List(U8)) => Result({}, WriteError)
+report!(host, bytes) -> (
+  host.println!("writing")
+  host.print!("")
+  dbg(bytes.get(0))
+  host.stdout.write!(bytes)
+  _ = host.stdout.write!(bytes)
+  host.stdout.write!(bytes)?
+  if bytes.is_empty() then (
+    host.stderr.write!(bytes)
+    {}
+  ) else {}
+  Ok({})
+)
+
+main!(host) -> (
+  report!(host, [])
+  host.exit!(0)
+)

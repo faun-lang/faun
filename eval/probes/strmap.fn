@@ -13,7 +13,8 @@ size(i) -> 3 + i * 7 % 10
 
 # A word of `length` letters.
 spelled : (Nat, Nat) -> Str
-spelled(length, seed) -> Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
+spelled(length, seed) ->
+  Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
 
 built : Nat -> List(Str)
 built(n) -> List.range(n).fold([], |words, i| words.append(spelled(size(i), i)))
@@ -27,7 +28,7 @@ mixed(words, sum) -> words.fold(sum, |sum, word| (sum * 31 + weight(word)) % 655
 main!(host) -> (
   args = host.args!()
   n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
-  plurals = built(n).map(|word| word.concat("s"))
+  plurals = built(n).map(.concat("s"))
   host.println!("${plurals.size()} ${mixed(plurals, 0)}")
   host.exit!(0)
 )

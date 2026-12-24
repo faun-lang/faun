@@ -1,0 +1,25 @@
+error: this `)` has no opening `(`
+ --> a_bracket_has_its_partner.fn:1:19
+  |
+1 | double(n) -> n * 2)
+  |                   ^
+
+error: this `]` has no opening `[`
+ --> a_bracket_has_its_partner.fn:2:9
+  |
+2 | list = 1]
+  |         ^
+
+error: this `]` cannot close a `(`
+ --> a_bracket_has_its_partner.fn:3:20
+  |
+3 | pair(a, b) -> (a, b]
+  |                    ^
+  |
+  = help: write `)`
+
+error: this `[` needs a closing `]`
+ --> a_bracket_has_its_partner.fn:4:12
+  |
+4 | open(n) -> [n, n * 2
+  |            ^

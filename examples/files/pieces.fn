@@ -2,14 +2,14 @@
 # first bytes, so no join may change what another holds. The file's size and
 # the three are then written as pieces.
 
-import std {close_after!}
-import std.host {Files, InputFile, IoError, OutputMode.*}
+import faun {close_after!}
+import faun.host {Files, InputFile, IoError, OutputMode.*}
 
 copy! : Files => Result({}, IoError)
 copy!(files) -> (
   pieces = close_after!(files.open!("input.txt")?, read_pieces!)?
   target = files.open_output!("output.txt", Overwrite)?
-  close_after!(target, |file| file.write_pieces!(pieces))
+  close_after!(target, .write_pieces!(pieces))
 )
 
 read_pieces! : InputFile => Result(List(List(U8)), IoError)
@@ -19,7 +19,9 @@ read_pieces!(file) -> (
   file.read_some!(3)? is Data(second) else return Ok([first])
   file.read_some!(3)? is Data(third) else return Ok([first, second])
   rest = file.read_all!()?
-  Ok(["${size}".to_utf8(), first.concat(second), first.concat(third), first.concat(rest)])
+  Ok([
+    "${size}".to_utf8(), first.concat(second), first.concat(third), first.concat(rest)
+  ])
 )
 
 main!(host) -> (

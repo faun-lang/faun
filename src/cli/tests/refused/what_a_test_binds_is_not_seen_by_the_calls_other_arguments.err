@@ -1,0 +1,7 @@
+error: `v` is not in scope here
+ --> what_a_test_binds_is_not_seen_by_the_calls_other_arguments.fn:5:30
+  |
+5 | first(r) -> pick(r is Ok(v), v)
+  |                              ^ the test that binds `v` might not succeed here
+  |
+  = help: join the test and its use with `&`: `r is Ok(v) & v < 100`

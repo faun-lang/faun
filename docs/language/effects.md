@@ -74,7 +74,7 @@ when compiled. [Targets](../targets.md) says how a host is supplied, and
 
 ## Resources
 
-An `InputFile` is a resource. Whoever opens one must consume it exactly once on
+An `InputFile` is a resource. Whoever opens one must part with it exactly once on
 every path, by closing it or returning it. The checker rejects a dropped
 file, a use after closing, and a `?` that would leave one open.
 
@@ -85,12 +85,12 @@ file, a use after closing, and a `?` that would leave one open.
   the function returned, so the function can return early with `?`:
 
   ```ruby
-  import std {close_after!}
-  import std.host {Files, IoError}
+  import faun {close_after!}
+  import faun.host {Files, IoError}
 
   first_line! : (Files, Str) => Result(Str, IoError)
   first_line!(files, path) -> close_after!(files.open!(path)?, |file| (
-    lines = file.read_lines!().set_error(Malformed)?
+    lines = file.read_lines!()?
     lines.first().set_error(Malformed)
   ))
   ```

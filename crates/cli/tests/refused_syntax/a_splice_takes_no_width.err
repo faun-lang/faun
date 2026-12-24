@@ -1,7 +1,0 @@
-error: a splice takes no width
- --> a_splice_takes_no_width.fn:5:28
-  |
-5 | row(name, count) -> "${name:<12}${count}"
-  |                            ^
-  |
-  = help: pad its text outside the string: `"${name}".pad_end(12)`

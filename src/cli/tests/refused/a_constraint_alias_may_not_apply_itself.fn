@@ -1,0 +1,4 @@
+import faun.host {Host}
+
+Forever(a) = where
+Forever(a)

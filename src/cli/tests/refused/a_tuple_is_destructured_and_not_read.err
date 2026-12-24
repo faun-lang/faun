@@ -1,0 +1,13 @@
+error: `(Nat, Str)` has no field `first`
+ --> a_tuple_is_destructured_and_not_read.fn:2:16
+  |
+2 | first(pair) -> pair.first
+  |                ^^^^^^^^^^
+  |
+  = help: destructure the tuple: `(x1, x2) = pair`
+
+error: `(Nat, Str)` has no field `name`
+ --> a_tuple_is_destructured_and_not_read.fn:5:26
+  |
+5 | name(pairs) -> pairs.map(.name)
+  |                          ^^^^^

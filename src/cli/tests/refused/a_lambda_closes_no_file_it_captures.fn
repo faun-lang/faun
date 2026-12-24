@@ -1,0 +1,12 @@
+import faun.host {OutputMode.*}
+
+main!(host) -> (
+  opened = host.files.open_output!("a.txt", Overwrite)
+  opened is (
+    Ok(file) then (
+      ["a", "b"].each!(|_| file.close!())
+      host.exit!(0)
+    )
+    Error(_) then host.exit!(1)
+  )
+)

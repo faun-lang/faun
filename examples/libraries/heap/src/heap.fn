@@ -35,7 +35,8 @@ Heap(k, v) : List((k, v)).(
 
   # `heap` holding each of `entries` too, each `(key, value)`.
   push_all : (Heap(k, v), List((k, v))) -> Heap(k, v) where Ordered(k)
-  push_all(heap, entries) -> entries.fold(heap, |grown, (key, value)| push(grown, key, value))
+  push_all(heap, entries) ->
+    entries.fold(heap, |grown, (key, value)| push(grown, key, value))
 
   # Returns the minimum entry without removing it, or `Error(Empty)`.
   peek : Heap(k, v) -> Result((k, v), [Empty])
@@ -43,7 +44,8 @@ Heap(k, v) : List((k, v)).(
 
   # Returns the minimum entry and the remaining heap, or `Error(Empty)`.
   # The order of entries with equal keys is unspecified.
-  pop : Heap(k, v) -> Result({key: k, value: v, rest: Heap(k, v)}, [Empty]) where Ordered(k)
+  pop : Heap(k, v) -> Result({key: k, value: v, rest: Heap(k, v)}, [Empty])
+    where Ordered(k)
   pop(Heap(entries)) -> (
     top = entries.first()?
     count = entries.size() - 1
@@ -85,9 +87,8 @@ climb(entries, 0, entry) -> entries.set(0, entry)
 climb(entries, hole, entry is (key, _)) -> (
   above = (hole - 1) / 2
   (parent_key, parent) = entries.get(above).ok_or(entry)
-  if key < parent_key
-    then climb(entries.set(hole, (parent_key, parent)), above, entry)
-    else entries.set(hole, entry)
+  if key < parent_key then climb(entries.set(hole, (parent_key, parent)), above, entry)
+  else entries.set(hole, entry)
 )
 
 # `entries`, the first `count` of them a heap but for `hole`, with `entry`
@@ -99,9 +100,9 @@ sink(entries, hole, entry is (key, _), count) -> (
   left = hole * 2 + 1
   child = cheaper(entries, left, count, entry)
   (child_key, lower) = entries.get(child).ok_or(entry)
-  if child_key < key
-    then sink(entries.set(hole, (child_key, lower)), child, entry, count)
-    else entries.set(hole, entry)
+  if child_key < key then
+    sink(entries.set(hole, (child_key, lower)), child, entry, count)
+  else entries.set(hole, entry)
 )
 
 # The index of the cheaper child: the right one only where there is one and
@@ -130,7 +131,8 @@ expect (
   heap.size() == 5 & heap.peek() == Ok((1, "a"))
 )
 # Popping every entry sorts them, whatever order they came in.
-expect Heap.of_list([(3, 'c'), (1, 'a'), (2, 'b')]).to_list() == [(1, 'a'), (2, 'b'), (3, 'c')]
+expect Heap.of_list([(3, 'c'), (1, 'a'), (2, 'b')]).to_list()
+  == [(1, 'a'), (2, 'b'), (3, 'c')]
 expect (
   keys = [9, 4, 7, 1, 8, 2, 6, 3, 5, 0, 4, 7]
   heap = Heap.of_list(keys.map(|key| (key, {})))
@@ -140,17 +142,21 @@ expect (
 # A pop leaves a heap to push onto again.
 expect (
   first = Heap.of_list([(4, 4), (2, 2), (6, 6)]).pop()
-  first.map(|{key, rest, *}| (key, rest.push(1, 1).push(5, 5).to_list())) ==
-    Ok((2, [(1, 1), (4, 4), (5, 5), (6, 6)]))
+  first.map(|{key, rest, *}| (key, rest.push(1, 1).push(5, 5).to_list()))
+    == Ok((2, [(1, 1), (4, 4), (5, 5), (6, 6)]))
 )
 # A drain sees what its visits add, cheapest first: each key below three
 # adds the next two, so the 2 that 0 adds comes out after the 1, and so
 # does the 2 that 1 adds.
 expect (
-  seen = Heap.empty.push(0, {}).drain([], |order, key, _| ([key, *order], following(key)))
+  seen = Heap.empty
+    .push(0, {})
+    .drain([], |order, key, _| ([key, *order], following(key)))
   seen.reverse() == [0, 1, 2, 2, 3, 3, 3, 4, 4]
 )
-expect Heap.of_list([(3, {}), (1, {}), (2, {})]).drain([], |order, key, _| ([key, *order], [])) == [3, 2, 1]
+expect Heap.of_list([(3, {}), (1, {}), (2, {})]).drain([], |order, key, _|
+  ([key, *order], [])
+) == [3, 2, 1]
 expect Heap.empty.push_all([(2, 'b'), (1, 'a')]).to_list() == [(1, 'a'), (2, 'b')]
 
 # The entries a key below three adds: the next two keys.

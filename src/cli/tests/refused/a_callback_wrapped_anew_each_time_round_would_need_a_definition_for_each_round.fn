@@ -1,0 +1,7 @@
+import faun {Succ}
+
+nest : (Nat, Nat -> Nat) -> Nat
+nest(0, f) -> f(0)
+nest(Succ(n), f) -> nest(n, |x| f(x) + 1)
+
+main!(host) -> host.exit!(U8.wrap(nest(3, |x| x)))

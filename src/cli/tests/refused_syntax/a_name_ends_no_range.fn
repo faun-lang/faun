@@ -1,0 +1,4 @@
+below(n) -> List.range(0..n)
+listed(n) -> [0..n]
+counted(n) -> [1..n]
+within(x, n) -> x is 0..n

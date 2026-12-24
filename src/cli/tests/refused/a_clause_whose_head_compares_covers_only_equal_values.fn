@@ -1,0 +1,4 @@
+import faun.host {Host}
+
+same : (Nat, Nat) -> Nat
+same(n, ==n) -> n

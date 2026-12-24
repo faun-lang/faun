@@ -1,0 +1,5 @@
+import faun.host {Host}
+
+describe : Result(Nat, [Missing, Invalid(Nat)]) -> Nat
+describe(Ok(n)) -> n
+describe(Error(Missing)) -> 1

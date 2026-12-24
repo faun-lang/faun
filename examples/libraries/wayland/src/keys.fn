@@ -8,11 +8,11 @@ export {usage, button}
 # on the keyboard page is.
 usage : Nat -> Nat
 usage(code)
-  if code >= 2 & code <= 10 then code + 28
-  if code >= 16 & code <= 25 then row(top_row, code - 16)
-  if code >= 30 & code <= 38 then row(home_row, code - 30)
-  if code >= 44 & code <= 50 then row(bottom_row, code - 44)
-  if code >= 59 & code <= 68 then code - 1
+  if code is 2..10 then code + 28
+  if code is 16..25 then row(top_row, code - 16)
+  if code is 30..38 then row(home_row, code - 30)
+  if code is 44..50 then row(bottom_row, code - 44)
+  if code is 59..68 then code - 1
 usage(1) -> 41
 usage(11) -> 39
 usage(12) -> 45

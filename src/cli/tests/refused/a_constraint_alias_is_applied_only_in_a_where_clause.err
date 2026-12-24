@@ -1,0 +1,7 @@
+error: `Nought` is a set of bounds, not a type
+ --> a_constraint_alias_is_applied_only_in_a_where_clause.fn:6:8
+  |
+6 | pick : Nought -> Nat
+  |        ^^^^^^
+  |
+  = help: write a type variable here, and bound it after the signature: `where Nought(a)`

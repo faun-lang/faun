@@ -1,0 +1,5 @@
+error: field `a` is a `Nat`, not a record
+ --> a_path_goes_through_records.fn:5:10
+  |
+5 | f(c) -> {a.b: 1, *c}
+  |          ^

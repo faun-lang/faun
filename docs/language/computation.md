@@ -53,7 +53,7 @@ A hang may also come earlier than it is written, in a
 - **What it finds out about a loop's result holds if the loop ends.** It may
   use that to simplify what reads the result. It may not use it in place of
   the loop: one whose result is no longer read is left out only where it can
-  be seen to end, as when each call has a shorter list or a smaller number.
+  be seen to end, because each call has a shorter list or a smaller number.
 - **Pure work may be shared, done later,** as late as its first use, or left
   out where nothing needs it.
 - **Pure work may not move past a condition that guards it.** In
@@ -80,7 +80,7 @@ There are no loops. A walk is one of three things:
 
 - **A list's own method,** `map`, `keep_if`, `any`, `find`, `zip`.
 - **A fold.** `try_fold` stops at the first `Error`. A plain `fold` also stops
-  reading in [the shapes the compiler recognizes](../../crates/barb/README.md#the-schedule),
+  reading in [the shapes the compiler recognizes](../../src/barb/README.md#the-schedule),
   which is an optimization and not a promise.
 - **A function calling itself,** with a clause for each case.
 
@@ -130,7 +130,8 @@ terminates. Faun kept that until September 2026.
 - **It was slow and large:** 2,315 lines, and 8 to 41% of checking time.
 - **The optimizer did not need it.** Where it leaves out a loop, it
   [looks for a reason that one ends](#what-the-compiler-may-assume), and
-  keeps the loop where it finds none.
+  keeps the loop where it finds none. That costs little: with no such proof
+  at all, one of the 411 images built from `eval/` would differ.
 
 The cost is that recursing on a list instead of its rest hangs when run, and
 that the compiler may not move work onto a path that did not have it. `&`

@@ -1,0 +1,9 @@
+error: this value contains an `OutputFile` that is already closed
+ --> a_record_read_whole_after_a_file_in_it_was_used_up.fn:8:15
+  |
+7 |   closed = pair.a.close!()
+  |            ------ closed here
+8 |   close_both!(pair)
+  |               ^^^^ used again here
+  |
+  = help: use its other fields one by one

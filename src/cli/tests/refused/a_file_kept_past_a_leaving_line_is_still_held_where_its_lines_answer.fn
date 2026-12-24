@@ -1,0 +1,16 @@
+import faun.host {Files, OutputMode.*}
+
+# The way the file is still held on returns at the last line, not at the
+# leaving line before it.
+opened! : Files => Nat
+opened!(files) -> (
+  answered = files.open_output!("a.txt", Overwrite)
+  answered is Ok(file) else return 1
+  kept = file
+  0
+)
+
+main!(host) -> (
+  status = opened!(host.files)
+  host.exit!(U8.wrap(status))
+)

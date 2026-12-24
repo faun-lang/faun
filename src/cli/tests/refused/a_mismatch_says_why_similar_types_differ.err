@@ -1,0 +1,18 @@
+error: this value's type would contain itself
+ --> a_mismatch_says_why_similar_types_differ.fn:1:18
+  |
+1 | nested(x) -> [x, [x]]
+  |                  ^^^ expected `_`, found `List(_)`
+  |
+  = note: `_` stands for a type that is not known yet
+
+error: the argument of `f` has the wrong type
+ --> a_mismatch_says_why_similar_types_differ.fn:7:11
+  |
+3 | f : [A(Nat), B] -> Nat
+  | ---------------------- function defined here
+...
+7 | g(r) -> f(r)
+  |           ^ expected `[A(Nat), B]`, found `[A(Nat, Nat)]`
+  |
+  = note: a tag has 2 fields in one type and 1 in the other

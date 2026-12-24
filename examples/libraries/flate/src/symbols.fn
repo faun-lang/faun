@@ -7,6 +7,7 @@ export {length_table, distance_table, fixed_literal_lengths, first_codes, revers
 # follow it, RFC 1951's table.
 length_table : List((Nat, Nat))
 length_table = [
+  # fmt: off
   (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 0),
   (11, 1), (13, 1), (15, 1), (17, 1),
   (19, 2), (23, 2), (27, 2), (31, 2),
@@ -14,11 +15,13 @@ length_table = [
   (67, 4), (83, 4), (99, 4), (115, 4),
   (131, 5), (163, 5), (195, 5), (227, 5),
   (258, 0),
+  # fmt: on
 ]
 
 # For each distance symbol, its base distance and its extra bits.
 distance_table : List((Nat, Nat))
 distance_table = [
+  # fmt: off
   (1, 0), (2, 0), (3, 0), (4, 0),
   (5, 1), (7, 1), (9, 2), (13, 2),
   (17, 3), (25, 3), (33, 4), (49, 4),
@@ -27,12 +30,15 @@ distance_table = [
   (1025, 9), (1537, 9), (2049, 10), (3073, 10),
   (4097, 11), (6145, 11), (8193, 12), (12289, 12),
   (16385, 13), (24577, 13),
+  # fmt: on
 ]
 
 # The lengths of the fixed literal and length code.
 fixed_literal_lengths : List(Nat)
-fixed_literal_lengths =
-  List.repeat(8, 144).concat(List.repeat(9, 112)).concat(List.repeat(7, 24)).concat(List.repeat(8, 8))
+fixed_literal_lengths = List.repeat(8, 144)
+  .concat(List.repeat(9, 112))
+  .concat(List.repeat(7, 24))
+  .concat(List.repeat(8, 8))
 
 # Each length's first code, as RFC 1951 counts them out.
 first_codes : (List(Nat), Nat, Nat, List(Nat)) -> List(Nat)

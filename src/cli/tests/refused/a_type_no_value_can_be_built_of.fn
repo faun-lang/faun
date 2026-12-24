@@ -1,0 +1,9 @@
+import faun.host {OutputFile}
+
+# Every node holds another, so none can be made.
+Node : {file: OutputFile, next: Node}
+
+count : Node -> Nat
+count(_) -> 0
+
+main!(host) -> host.exit!(0)

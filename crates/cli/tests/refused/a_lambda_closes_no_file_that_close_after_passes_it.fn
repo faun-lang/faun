@@ -1,7 +1,0 @@
-import std {close_after!}
-import std.host {Files, IoError}
-
-twice! : Files => Result({}, IoError)
-twice!(files) -> close_after!(files.open!("a.txt")?, |file| file.close!())
-
-main!(host) -> host.exit!(if twice!(host.files).is_ok() then 0 else 1)

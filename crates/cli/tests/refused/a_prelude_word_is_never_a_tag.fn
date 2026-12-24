@@ -1,6 +1,0 @@
-import std.host {Host}
-
-handle : [Ok(Nat), Missing] -> Nat
-handle(_) -> 1
-
-main!(host) -> host.exit!(U8.wrap(handle(Ok(2))))

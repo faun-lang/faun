@@ -1,3 +1,0 @@
-import std.host {Host}
-
-expect 3

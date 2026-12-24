@@ -1,0 +1,7 @@
+import faun.host {Host}
+
+f! : (List(Str), Host) => {}
+f!(names, host) -> names.each!(host.println!)
+
+g : List(Str) -> List(Str)
+g(names) -> names.map

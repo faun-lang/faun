@@ -1,8 +1,0 @@
-error: field `count` is private to `Counter`'s module
- --> a_sealed_type_s_field_is_not_read_outside_its_module/main.fn:4:19
-  |
-4 | count(counter) -> counter.count
-  |                   ^^^^^^^^^^^^^
-  |
-  = note: the module of `Counter` does not export its constructors, so its fields are private to that module
-  = help: use a method of `Counter`, or export the constructors: `export {Counter.*}`

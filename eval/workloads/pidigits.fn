@@ -46,7 +46,9 @@ digits(spigot, k, n) -> (
 lines : List(Int) -> List(Str)
 lines(all) -> (
   blocks = all.blocks(10)
-  rows = if blocks.remainder.is_empty() then blocks.complete else blocks.complete.append(blocks.remainder)
+  rows =
+    if blocks.remainder.is_empty() then blocks.complete
+    else blocks.complete.append(blocks.remainder)
   rows.with_index().map(|(at, row)| (
     digits = row.map(|digit| "${digit}").join("").pad_end(10)
     "${digits}\t:${at * 10 + row.size()}"

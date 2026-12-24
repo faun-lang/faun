@@ -1,0 +1,32 @@
+warning: this `dbg` writes nothing without `--debug`
+ --> a_result_on_a_line_of_its_own.fn:9:3
+  |
+9 |   dbg(bytes.get(0))
+  |   ^^^
+  |
+  = help: remove it, or pass `--debug`
+
+warning: this `Result` is ignored
+  --> a_result_on_a_line_of_its_own.fn:10:3
+   |
+10 |   host.stdout.write!(bytes)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: return its error with `?`, or discard it: `_ = host.stdout.write!(bytes)`
+
+warning: this `Result` is ignored
+  --> a_result_on_a_line_of_its_own.fn:14:5
+   |
+14 |     host.stderr.write!(bytes)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: return its error with `?`, or discard it: `_ = host.stderr.write!(bytes)`
+
+warning: this `Result` is ignored
+  --> a_result_on_a_line_of_its_own.fn:21:3
+   |
+21 |   report!(host, [])
+   |   ^^^^^^^^^^^^^^^^^
+   |
+   = help: test it, `report!(host, []) is Ok(_) else return host.exit!(1)`, or discard it: `_ = report!(host, [])`
+

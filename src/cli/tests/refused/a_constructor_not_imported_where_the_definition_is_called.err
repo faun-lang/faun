@@ -1,0 +1,7 @@
+error: constructor `Zero` is not imported
+ --> a_constructor_not_imported_where_the_definition_is_called.fn:1:6
+  |
+1 | pred(Zero) -> 0
+  |      ^^^^
+  |
+  = help: write `0`, or import it: `import faun {Zero}`

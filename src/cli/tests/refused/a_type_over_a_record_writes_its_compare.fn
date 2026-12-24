@@ -1,0 +1,8 @@
+import faun.host {Host}
+
+Item : {id: Nat, score: Nat}.(
+  inspect : Item -> Str
+)
+
+ranked : List(Item) -> List(Item)
+ranked(items) -> items.sort()

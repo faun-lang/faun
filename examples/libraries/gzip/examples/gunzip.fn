@@ -4,11 +4,7 @@
 # its comment. A file rejected says why on standard error, with status
 # one; a command line not understood gives the usage, with status two.
 
-package {
-  uses: {
-    gzip: "../src/gzip"
-  }
-}
+package {uses: {gzip: "../src/gzip"}}
 
 import gzip {members, Member}
 
@@ -48,8 +44,9 @@ main!(host) -> (
       host.exit!(1)
     )
   )
-  output = if list then found.map(|member| listing(member).to_utf8()).flatten()
-    else found.map(.data).flatten()
+  output =
+    if list then found.flat_map(|member| listing(member).to_utf8())
+    else found.flat_map(.data)
   host.exit!(if host.stdout.write!(output).is_ok() then 0 else 1)
 )
 
