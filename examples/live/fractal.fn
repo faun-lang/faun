@@ -1,0 +1,93 @@
+# The Mandelbrot set in square tiles. Each is a pure function of where it is, so any
+# processor may compute it.
+
+export {View, Tile, tiles, render, side, home, view_of}
+
+# What is seen: the point in the middle, and how wide a pixel is.
+View = {x: F64, y: F64, scale: F64, width: Nat, height: Nat}
+
+# A tile by the place of its upper left pixel.
+Tile = {view: View, left: Nat, top: Nat}
+
+side : Nat
+side = 64
+
+home : View
+home = {x: -0.6, y: 0.0, scale: 0.0042, width: 768, height: 512}
+
+# Returns the view that the text describes, as the page writes it:
+# `"-0.6 0 0.0042 768 512"`.
+view_of : Str -> Result(View, [Malformed])
+view_of(text) -> (
+  text.split(" ") is [x, y, scale, width, height] else return Error(Malformed)
+  number = |digits| F64.from_str(digits).set_error(Malformed)
+  size = |digits| (
+    pixels = Nat.from_str(digits).set_error(Malformed)?
+    if pixels > 2048 then Error(Malformed) else Ok(pixels)
+  )
+  Ok({
+    x: number(x)?,
+    y: number(y)?,
+    scale: number(scale)?,
+    width: size(width)?,
+    height: size(height)?,
+  })
+)
+expect view_of("-0.6 0.0 0.0042 768 512") == Ok(home)
+expect view_of("1 2 3") == Error(Malformed)
+expect view_of("0.0 0.0 1.0 99999 1") == Error(Malformed)
+
+# Returns the tiles that cover the view, the ones nearest to the middle first.
+tiles : View -> List(Tile)
+tiles(view) -> List.range((view.height + side - 1) / side)
+  .flat_map(|row|
+    List.range((view.width + side - 1) / side).map(|column| {
+      view, left: column * side, top: row * side
+    })
+  )
+  .sort_on(|tile| (
+    away(tile.left, view.width).pow(2) + away(tile.top, view.height).pow(2)
+  ))
+expect tiles(home).size() == 96
+
+# How far the middle of a tile is from the middle of the view.
+away : (Nat, Nat) -> Nat
+away(start, size) -> (
+  middle = start * 2 + side
+  if middle > size then middle - size else size - middle
+)
+
+most_steps : Nat
+most_steps = 2000
+
+# Returns a byte for each pixel, row by row: 0 inside the set, and outside how soon the
+# point left it.
+render : Tile -> List(U8)
+render({view, left, top}) -> List.range(side).flat_map(|row| (
+  y = view.y + place(top + row, view.height, view.scale)
+  List.range(side).map(|column|
+    shade(steps(view.x + place(left + column, view.width, view.scale), y))
+  )
+))
+expect render({view: home, left: 0, top: 0}).size() == side * side
+
+place : (Nat, Nat, F64) -> F64
+place(pixel, size, scale) ->
+  (F64.round_of_nat(pixel) - F64.round_of_nat(size) / 2.0) * scale
+
+shade : Nat -> U8
+shade(count) -> if count == most_steps then 0 else U8.wrap(count % 255 + 1)
+
+# How many steps the point takes to leave the set, at most `most_steps`.
+steps : (F64, F64) -> Nat
+steps(x, y) -> stepped(x, y, 0.0, 0.0, 0)
+expect steps(0.0, 0.0) == most_steps
+expect steps(2.0, 2.0) == 1
+
+stepped : (F64, F64, F64, F64, Nat) -> Nat
+stepped(_, _, _, _, count) if count == most_steps then count
+stepped(x, y, a, b, count) -> (
+  (aa, bb) = (a * a, b * b)
+  if aa + bb > 4.0 then count
+  else stepped(x, y, aa - bb + x, 2.0 * a * b + y, count + 1)
+)

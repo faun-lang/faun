@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A room in Faun</title>
+<link rel="stylesheet" href="live.css">
+</head>
+<body>
+<main>
+  <section class="fractal">
+    <canvas id="canvas" width="768" height="512" tabindex="0"
+      aria-label="The Mandelbrot set. Click to look closer."></canvas>
+    <div class="bar">
+      <span id="drawn">Click to look closer</span>
+      <span class="buttons">
+        <button id="out">Zoom out</button>
+        <button id="home">Start over</button>
+      </span>
+    </div>
+  </section>
+  <section class="talk">
+    <header>
+      <h1>A room in Faun</h1>
+      <p id="link" class="off">Not connected</p>
+    </header>
+    <ol id="said" aria-live="polite"></ol>
+    <form id="form">
+      <input id="text" autocomplete="off" maxlength="500" placeholder="Say something" aria-label="Say something">
+      <button>Say</button>
+    </form>
+  </section>
+  <dl>
+    <div><dt>Here now</dt><dd id="people">–</dd></div>
+    <div><dt>Answers itself in</dt><dd id="pulse">–</dd></div>
+    <div><dt>Requests</dt><dd id="requests">–</dd></div>
+    <div><dt>Tiles drawn</dt><dd id="tiles">–</dd></div>
+    <div><dt>Lines on disk</dt><dd id="written">–</dd></div>
+  </dl>
+</main>
+<script src="live.js"></script>
+</body>
+</html>

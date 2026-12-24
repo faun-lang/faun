@@ -1,0 +1,48 @@
+# Has the server ask itself for a page every two seconds, and notes how long that took.
+
+import http {Request, Method.*, request_to, ClientConnection, default_limits}
+import faun.host {Host, Address, Ip, TcpStream, Shared}
+import room {Room}
+
+export {watch_pulse!}
+
+watch_pulse! : (Host, Shared(Room), U16) => Result({}, _)
+watch_pulse!(host, room, port) -> (
+  host.monotonic_clock.sleep!(Duration.of_seconds(2))?
+  started = host.monotonic_clock.now!()
+  status = host.monotonic_clock.within!(Duration.of_seconds(1), |_|
+    ask!(host, {ip: Ip.loopback, port}, request_to(Get, "/health"))
+  )
+  if status is Error(Stopped) return Error(Stopped)
+  took = host.monotonic_clock.now!().since(started)
+  pulse = if status == Ok(200) then After(took) else Silent
+  room.change!(|room| (room.with_pulse(pulse), {}))
+  watch_pulse!(host, room, port)
+)
+
+# Returns the status of the response.
+ask! : (Host, Address, Request) => Result(Nat, _)
+ask!(host, address, request) -> (
+  (connection, pieces) =
+    ClientConnection.with_limits("localhost", default_limits).send(request)?
+  server = host.connections.open!(address, Duration.of_seconds(1))?
+  status = (
+    sent = server.write_pieces!(pieces)
+    if sent is Error(error) then Error(error) else read_status!(server, connection)
+  )
+  _ = server.close!()
+  status
+)
+
+read_status! : (TcpStream, ClientConnection) => Result(Nat, _)
+read_status!(server, connection) -> server.read_some!(4096)? is (
+  End then Error(NoAnswer)
+  Data(bytes) then (
+    (heard, events) = connection.receive(bytes)
+    events is (
+      [Responded(response), *_] then Ok(response.status)
+      [] then read_status!(server, heard)
+      _ then Error(NoAnswer)
+    )
+  )
+)

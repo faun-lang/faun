@@ -1,0 +1,187 @@
+# What the page and the server tell each other over a WebSocket.
+#
+# Several things go on for each page: hearing it, telling it what happens in the room,
+# telling it once a second how the server is, and drawing what it looks at. Each is a
+# loop of its own. What they have to say goes through one queue, whose other end writes.
+
+import websocket {CloseCode, Connection, Message.*, Event.*, Unmasked.*}
+import faun.host {
+  Host, TcpStream, Shared, Instant, first!, all!, each_at_once!, with_shared!
+}
+import room {Room, Event: RoomEvent}
+import lines {name!}
+import queue {Queue, with_queue!}
+import fractal {View, Tile, tiles, render, home, view_of}
+
+export {serve_page!}
+
+# What the page looks at, with a number that grows with each look.
+Look = {number: Nat, view: View}
+
+# Serves the page until it leaves, falls behind or the server stops, and says goodbye.
+serve_page! : (Host, Shared(Room), TcpStream, List(U8)) => {}
+serve_page!(host, room, client, unread) -> (
+  name = name!(host)
+  seen = room.change!(|room| (room.add(Joined(name)), room.start()))
+  opened = Connection.server(65536)
+  with_queue!(16, |out|
+    with_shared!({number: 0, view: home}, |look|
+      first!(
+        |_| hear!({room, out, look, name}, client, opened, unread),
+        |_| all!([Write, Events, State, Fractal], |part| part is (
+          Write then write_each!(host, client, out)
+          Events then tell_events!(room, out, seen)
+          State then tell_state!(host, room, out, host.monotonic_clock.now!())
+          Fractal then draw_each!(host, room, out, look, 0)
+        )).map(|_| {}),
+      )
+    )
+  )
+  room.change!(|room| (room.add(Left(name)), {}))
+  (_, goodbye) = opened.close(CloseCode.going_away, "", Unmasked)
+  _ = host.monotonic_clock.finish_within!(Duration.of_seconds(1), |_|
+    client.write_pieces!(goodbye)
+  )
+  {}
+)
+
+Out = Queue(List(List(U8)))
+
+Page = {room: Shared(Room), out: Out, look: Shared(Look), name: Str}
+
+hear! : (Page, TcpStream, Connection(Unmasked), List(U8)) => Result({}, _)
+hear!(page, client, connection, received) -> (
+  (connection, events) = connection.receive(received)
+  connection = heard_each!(page, connection, events)?
+  if connection.is_over() return Ok({})
+  client.read_some!(4096)? is (
+    Data(bytes) then hear!(page, client, connection, bytes)
+    End then Ok({})
+  )
+)
+
+heard_each! :
+  (Page, Connection(Unmasked), List(Event)) => Result(Connection(Unmasked), _)
+heard_each!(_, connection, []) -> Ok(connection)
+heard_each!(page, connection, [event, *events]) -> (
+  if event is Received(Text(said)) then heard!(page, said) else {}
+  (connection, reply) = connection.reply(event, Unmasked)
+  if reply.is_empty() then {} else page.out.send!(reply)?
+  heard_each!(page, connection, events)
+)
+
+# The page sends `look` and a view, or `say` and what is said.
+heard! : (Page, Str) => {}
+heard!(page, message) -> message.split_once(" ") is (
+  Ok({before: "look", after}) if view_of(after) is Ok(view) then
+    page.look.change!(|look| ({number: look.number + 1, view}, {}))
+  Ok({before: "say", after}) if !after.trim().is_empty() then
+    page.room.change!(|room| (room.add(Said(page.name, after.trim())), {}))
+  _ then {}
+)
+
+write_each! : (Host, TcpStream, Out) => Result({}, _)
+write_each!(host, client, out) -> (
+  pieces = out.receive!()?
+  host.monotonic_clock.within!(Duration.of_seconds(5), |_|
+    client.write_pieces!(pieces)
+  )?
+  write_each!(host, client, out)
+)
+
+send! : (Out, Message) => Result({}, _)
+send!(out, message) -> out.send!(Connection.server(0).send(message, Unmasked)?)
+
+tell_events! : (Shared(Room), Out, Nat) => Result({}, _)
+tell_events!(room, out, seen) -> (
+  events = room.read_when!(|room| room.after(seen))?
+  events.try_each!(|event| send!(out, Text(json_event(event))))?
+  tell_events!(room, out, seen + events.size())
+)
+
+tell_state! : (Host, Shared(Room), Out, Instant) => Result({}, _)
+tell_state!(host, room, out, since) -> (
+  send!(out, Text(room.read!(json_state)))?
+  next = since.shift(Duration.of_seconds(1))
+  host.monotonic_clock.sleep_until!(next)?
+  tell_state!(host, room, out, next)
+)
+
+# Draws what the page looks at, until it looks at something else.
+draw_each! : (Host, Shared(Room), Out, Shared(Look), Nat) => Result({}, _)
+draw_each!(host, room, out, look, drawn) -> (
+  {number, view} = look.read_when!(|look| newer(look, drawn))?
+  first!(
+    |_| draw!(host, room, out, number, view),
+    |_| look.read_when!(|look| newer(look, number)).map(|_| {}),
+  )?
+  draw_each!(host, room, out, look, number)
+)
+
+newer : (Look, Nat) -> Result(Look, [NotYet])
+newer(look, number) -> if look.number > number then Ok(look) else Error(NotYet)
+
+# Computes as many tiles at once as there are processors, and sends each once it is
+# there. Meanwhile every other loop of the server goes on.
+draw! : (Host, Shared(Room), Out, Nat, View) => Result({}, _)
+draw!(host, room, out, number, view) -> (
+  cores = host.cores.count!()
+  started = host.monotonic_clock.now!()
+  (ended, _) = with_shared!(tiles(view), |left|
+    each_at_once!(cores, |_| left.change_when!(take_first), |tile| (
+      shades = host.cores.run!(tile, render)
+      room.change!(|room| (room.count(|counts| {tiles: counts.tiles + 1, *counts}), {}))
+      _ = send!(out, Binary([U8.wrap(number), *place_of(tile), *shades]))
+      {}
+    ))
+  )
+  if ended is Stopped return Error(Stopped)
+  took = milliseconds(host.monotonic_clock.now!().since(started))
+  send!(out, Text("{\"kind\":\"drawn\",\"took\":${took},\"cores\":${cores}}"))
+)
+
+take_first : List(a) -> (List(a), Result(a, [Finished]))
+take_first([]) -> ([], Error(Finished))
+take_first([first, *rest]) -> (rest, Ok(first))
+
+# The left and the top in tiles.
+place_of : Tile -> List(U8)
+place_of(tile) -> [U8.wrap(tile.left / 64), U8.wrap(tile.top / 64)]
+
+json_event : RoomEvent -> Str
+json_event(Said(name, text)) ->
+  "{\"kind\":\"said\",\"name\":${json_string(name)},\"text\":${json_string(text)}}"
+json_event(Joined(name)) -> "{\"kind\":\"joined\",\"name\":${json_string(name)}}"
+json_event(Left(name)) -> "{\"kind\":\"left\",\"name\":${json_string(name)}}"
+
+json_state : Room -> Str
+json_state(room) -> (
+  {requests, tiles, written} = room.counts()
+  pulse = room.pulse() is (
+    After(took) then milliseconds(took)
+    Unknown | Silent then "null"
+  )
+  numbers = "\"requests\":${requests},\"tiles\":${tiles},\"written\":${written}"
+  "{\"kind\":\"state\",\"people\":${room.size()},\"pulse\":${pulse},${numbers}}"
+)
+expect json_state(Room.empty)
+  == "{\"kind\":\"state\",\"people\":0,\"pulse\":null,\"requests\":0,\"tiles\":0,\"written\":0}"
+
+# To the hundredth.
+milliseconds : Duration -> Str
+milliseconds(duration) -> (
+  hundredths = duration.to_nanoseconds().abs() / 10000
+  rest = if hundredths % 100 < 10 then "0${hundredths % 100}" else "${hundredths % 100}"
+  "${hundredths / 100}.${rest}"
+)
+
+json_string : Str -> Str
+json_string(text) -> (
+  escaped = text.to_utf8().flat_map(|byte| byte is (
+    ('"' | '\\') then ['\\', byte]
+    0..31 then "\\u00${Str.hex([byte])}".to_utf8()
+    _ then [byte]
+  ))
+  Str.from_utf8(['"', *escaped, '"']).ok_or("")
+)
+expect json_string("é\"\n") == "\"é\\\"\\u000a\""

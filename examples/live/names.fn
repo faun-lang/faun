@@ -1,0 +1,54 @@
+# Names for people who have not given one, from random bytes.
+
+export {name_of}
+
+# Returns a name such as `"quiet otter"`, chosen by the first two bytes.
+name_of : List(U8) -> Str
+name_of(bytes) -> (
+  chosen = |words, at| (
+    byte = bytes.get(at).ok_or(0)
+    words.get(byte.to_nat() % words.size()).ok_or("")
+  )
+  "${chosen(manners, 0)} ${chosen(animals, 1)}"
+)
+expect name_of([0, 1]) == "quiet heron"
+
+manners : List(Str)
+manners = [
+  "quiet",
+  "brave",
+  "sleepy",
+  "curious",
+  "gentle",
+  "swift",
+  "merry",
+  "patient",
+  "clever",
+  "bold",
+  "calm",
+  "eager",
+  "lucky",
+  "noble",
+  "witty",
+  "sunny",
+]
+
+animals : List(Str)
+animals = [
+  "otter",
+  "heron",
+  "badger",
+  "lynx",
+  "marten",
+  "falcon",
+  "beaver",
+  "hare",
+  "raven",
+  "seal",
+  "fox",
+  "stoat",
+  "owl",
+  "newt",
+  "wren",
+  "elk",
+]

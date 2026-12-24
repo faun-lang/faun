@@ -1,0 +1,87 @@
+# Writes down what happens. Writing to a disk may take long, and a task that does it
+# would keep every other one waiting, so a thread has the file. A channel leads to it.
+
+import faun.host {
+  Host, OutputFile, OutputMode.*, Receiver, Sender, Worker, Shared, both!
+}
+import room {Room}
+import lines {text_of}
+
+export {keep_journal!}
+
+# Writes every event to `room.log` while `run!` runs. Returns how many were written.
+keep_journal! : (Host, Shared(Room), {} => {}) => Nat
+keep_journal!(host, room, run!) -> start_writer!(host) is (
+  Error(_) then (
+    run!({})
+    0
+  )
+  Ok((sender, worker)) then (
+    # Nothing stops the second. It ends once it has sent the last event.
+    _ = both!(
+      |_| (
+        run!({})
+        room.change!(|room| (room.finish(), {}))
+        Ok({})
+      ),
+      |_| send_events!(sender, room, 0),
+    )
+    _ = sender.close!()
+    worker.join!()
+  )
+)
+
+start_writer! : Host => Result((Sender(Str), Worker(Nat)), _)
+start_writer!(host) -> (
+  file = host.files.open_output!("room.log", Append)?
+  host.workers.channel!() is (
+    Error(_) then (
+      _ = file.close!()
+      Error(NoChannel)
+    )
+    Ok((sender, receiver)) then
+      host.workers.start!((file, receiver), write_down!) is (
+        Ok(worker) then Ok((sender, worker))
+        Error(NoRoom((file, receiver))) then (
+          _ = file.close!()
+          _ = sender.close!()
+          _ = receiver.close!()
+          Error(NoThread)
+        )
+      )
+  )
+)
+
+send_events! : (Sender(Str), Shared(Room), Nat) => Result({}, _)
+send_events!(sender, room, seen) -> room.read_when!(|room| room.after(seen)) is (
+  Ok(events) then (
+    events.try_each!(|event| sender.send!(text_of(event)))?
+    room.change!(|room|
+      (room.count(|counts| {written: counts.written + events.size(), *counts}), {})
+    )
+    send_events!(sender, room, seen + events.size())
+  )
+  Error(Over) then Ok({})
+  Error(Behind) then send_events!(sender, room, room.read!(Room.start))
+  Error(error) then Error(error)
+)
+
+# What the thread does: writes each line and waits until the disk has it.
+write_down! : ((OutputFile, Receiver(Str))) => Nat
+write_down!((file, receiver)) -> (
+  count = write_each!(file, receiver, 0)
+  _ = receiver.close!()
+  _ = file.close!()
+  count
+)
+
+write_each! : (OutputFile, Receiver(Str), Nat) => Nat
+write_each!(file, receiver, count) -> receiver.receive!() is (
+  Ok(line) then (
+    written = file.write!("${line}\n".to_utf8())
+    synced = file.sync!()
+    is_kept = written.is_ok() & synced.is_ok()
+    write_each!(file, receiver, if is_kept then count + 1 else count)
+  )
+  Error(_) then count
+)

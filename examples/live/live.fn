@@ -1,0 +1,79 @@
+# A room to talk in, from a web page, from a terminal over TCP, or from where the
+# server was started. The page also draws a fractal, on every processor.
+#
+#     cd examples/live && faun run live.fn
+#
+# Then open http://127.0.0.1:8080, run `nc 127.0.0.1 8081`, type here, or press Ctrl-C.
+
+package {
+  uses: {
+    http: "../libraries/http/src/http",
+    websocket: "../libraries/websocket/src/websocket",
+    sha1: "../libraries/sha1/src/sha1",
+  },
+}
+
+import faun.host {
+  Host,
+  Ip,
+  TcpListener,
+  Shared,
+  all!,
+  first!,
+  each_at_once!,
+  with_shared!,
+}
+import room {Room}
+import web {serve_web!}
+import lines {serve_terminal!, relay_typed!, print_events!}
+import journal {keep_journal!}
+import pulse {watch_pulse!}
+
+main!(host) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
+  started = open!(host, port)
+  started is Ok((pages, terminals)) else return (
+    if started is Error(error) then host.println!("cannot start: ${error}") else {}
+    host.exit!(1)
+  )
+  host.println!("open http://127.0.0.1:${port}, or run: nc 127.0.0.1 ${port + 1}")
+  (written, room) = with_shared!(Room.empty, |room|
+    keep_journal!(host, room, |_| live!(host, room, pages, terminals, port))
+  )
+  _ = pages.close!()
+  _ = terminals.close!()
+  host.println!("\nstopped after ${room.end()} events, ${written} of them in room.log")
+  host.exit!(0)
+)
+
+open! : (Host, U16) => Result((TcpListener, TcpListener), _)
+open!(host, port) -> (
+  pages = host.listeners.open!({ip: Ip.loopback, port})?
+  host.listeners.open!({ip: Ip.loopback, port: port + 1}) is (
+    Ok(terminals) then Ok((pages, terminals))
+    Error(error) then (
+      _ = pages.close!()
+      Error(error)
+    )
+  )
+)
+
+# Everything that goes on until Ctrl-C.
+live! : (Host, Shared(Room), TcpListener, TcpListener, U16) => {}
+live!(host, room, pages, terminals, port) -> (
+  _ = first!(
+    |_| host.stop_requests.wait!(),
+    |_| all!([Pages, Terminals, Keyboard, Screen, Pulse], |part| part is (
+      Pages then Error(each_at_once!(1000, |_| pages.accept!(), |client|
+        serve_web!(host, room, client)
+      ))
+      Terminals then Error(each_at_once!(1000, |_| terminals.accept!(), |client|
+        serve_terminal!(host, room, client)
+      ))
+      Keyboard then relay_typed!(host, room)
+      Screen then print_events!(host, room, 0)
+      Pulse then watch_pulse!(host, room, port)
+    )).map(|_| {}),
+  )
+  {}
+)

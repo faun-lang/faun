@@ -1,0 +1,84 @@
+# The room as lines of text, for a terminal.
+
+import faun.host {Host, TcpStream, Shared, first!}
+import room {Room, Event}
+import names {name_of}
+
+export {serve_terminal!, relay_typed!, print_events!, name!, text_of}
+
+# Tells the client what is said, and the room what the client says, until it leaves or
+# falls behind.
+serve_terminal! : (Host, Shared(Room), TcpStream) => {}
+serve_terminal!(host, room, client) -> (
+  name = name!(host)
+  seen = room.change!(|room| (room.add(Joined(name)), room.end()))
+  _ = first!(
+    |_| hear!(room, client, name, []),
+    |_| tell!(host, room, client, seen),
+  )
+  room.change!(|room| (room.add(Left(name)), {}))
+  _ = host.monotonic_clock.finish_within!(Duration.of_seconds(1), |_|
+    client.write!("Goodbye!\n".to_utf8())
+  )
+  _ = client.close!()
+  {}
+)
+
+name! : Host => Str
+name!(host) -> name_of(host.entropy.bytes!(2).ok_or([]))
+
+hear! : (Shared(Room), TcpStream, Str, List(U8)) => Result({}, _)
+hear!(room, client, name, unread) -> client.read_some!(4096)? is (
+  Data(bytes) then (
+    rest = say_lines!(room, name, unread.concat(bytes))
+    if rest.size() > 4096 then Error(TooLong) else hear!(room, client, name, rest)
+  )
+  End then Ok({})
+)
+
+# Says each whole line, and returns the start of the next.
+say_lines! : (Shared(Room), Str, List(U8)) => List(U8)
+say_lines!(room, name, bytes) -> bytes.find_index(|byte| byte == '\n') is (
+  Ok(end) then (
+    said = Str.from_utf8(bytes.keep(end)).ok_or("?").trim()
+    if said.is_empty() then {}
+    else room.change!(|room| (room.add(Said(name, said)), {}))
+    say_lines!(room, name, bytes.drop(end + 1))
+  )
+  Error(_) then bytes
+)
+
+tell! : (Host, Shared(Room), TcpStream, Nat) => Result({}, _)
+tell!(host, room, client, seen) -> (
+  events = room.read_when!(|room| room.after(seen))?
+  host.monotonic_clock.within!(Duration.of_seconds(5), |_|
+    client.write_pieces!(events.map(|event| "${text_of(event)}\n".to_utf8()))
+  )?
+  tell!(host, room, client, seen + events.size())
+)
+
+# Says what is typed where the server was started.
+relay_typed! : (Host, Shared(Room)) => Result({}, _)
+relay_typed!(host, room) -> relay_from!(host, room, [])
+
+relay_from! : (Host, Shared(Room), List(U8)) => Result({}, _)
+relay_from!(host, room, unread) -> host.stdin.read_some!(4096)? is (
+  Data(bytes) then
+    relay_from!(host, room, say_lines!(room, "the host", unread.concat(bytes)))
+  End then Ok({})
+)
+
+print_events! : (Host, Shared(Room), Nat) => Result({}, _)
+print_events!(host, room, seen) -> room.read_when!(|room| room.after(seen)) is (
+  Ok(events) then (
+    host.print_lines!(events.map(text_of))
+    print_events!(host, room, seen + events.size())
+  )
+  Error(Behind) then print_events!(host, room, room.read!(Room.start))
+  Error(error) then Error(error)
+)
+
+text_of : Event -> Str
+text_of(Said(name, text)) -> "${name}: ${text}"
+text_of(Joined(name)) -> "* ${name} came in"
+text_of(Left(name)) -> "* ${name} left"
