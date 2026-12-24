@@ -8,6 +8,7 @@ mod directories;
 mod examples;
 mod flate;
 mod gzip;
+mod http;
 mod lines;
 mod network;
 mod png;
