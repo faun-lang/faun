@@ -129,7 +129,8 @@ secret. What is made from a seeded set by `union`, `intersection` or
 
 **A key hashes itself into a hasher it cannot read:** `hash_into : (T, h) ->
 h where Hasher(h)`. So a key states its parts and never depends on how they
-are mixed.
+are mixed. The words a standard type writes may change between versions, so a
+`Hasher` of your own should not store digests or compare them across versions.
 
 **A type has one `equals`, one `hash_into` and one `compare`,** so every
 container agrees on its keys. To compare another way, wrap the key: the
