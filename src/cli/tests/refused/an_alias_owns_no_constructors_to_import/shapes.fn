@@ -1,0 +1,2 @@
+export {Pair}
+Pair = (Nat, Nat)

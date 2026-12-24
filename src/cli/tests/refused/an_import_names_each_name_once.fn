@@ -1,0 +1,2 @@
+import faun {max, min, max: largest}
+f(x, y) -> max(x, min(x, largest(x, y)))

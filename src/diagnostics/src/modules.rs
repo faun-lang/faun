@@ -101,8 +101,22 @@ pub enum LoadError {
         constructor: String,
         first: Span,
     },
-    ExportedAliasConstructors {
+    /// `x.*`, where `x` is not a type of its own.
+    NoConstructors {
+        named: Unconstructed,
         name: String,
+        /// The module an import names, which is `None` for an export.
+        module: Option<String>,
+    },
+    /// `C.*`, where the module an import names exports `C` with its type.
+    ConstructorAsType {
+        name: String,
+        module: String,
+    },
+    RepeatedInList {
+        list: NameList,
+        name: String,
+        first: Span,
     },
     /// `T.*`, where `T`'s module exports only `T`.
     SealedConstructors {
@@ -179,6 +193,31 @@ impl Namespace {
     }
 }
 
+/// What can be named in a list and has no constructors.
+#[derive(Clone, Copy, Debug)]
+pub enum Unconstructed {
+    Alias,
+    Value,
+    Module,
+}
+
+impl Unconstructed {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Alias => "alias",
+            Self::Value => "value",
+            Self::Module => "module",
+        }
+    }
+}
+
+/// The names between the braces of an `import` or an `export`.
+#[derive(Clone, Copy, Debug)]
+pub enum NameList {
+    Import,
+    Export,
+}
+
 /// What shares its name with an imported module.
 #[derive(Clone, Copy, Debug)]
 pub enum OtherName {
@@ -214,9 +253,9 @@ impl LoadError {
                 (*first, "first declared here".to_owned())
             }
             Self::RepeatedHeader { first } => (*first, "the first is here".to_owned()),
-            Self::RepeatedHeaderField { first, .. } | Self::RepeatedDependency { first, .. } => {
-                (*first, "first named here".to_owned())
-            }
+            Self::RepeatedHeaderField { first, .. }
+            | Self::RepeatedDependency { first, .. }
+            | Self::RepeatedInList { first, .. } => (*first, "first named here".to_owned()),
             Self::ImportedTwice { first, .. } => (*first, "first imported here".to_owned()),
             Self::NameOfModule { name, import, .. } => {
                 (*import, format!("this import binds `{name}`"))
@@ -419,14 +458,33 @@ impl From<LoadError> for Message {
             } => Self::new(format!("type `{owner}` declares `{constructor}` twice"))
                 .label("declared again here")
                 .help(RENAME_ONE),
-            E::ExportedAliasConstructors { name } => {
-                Self::new(format!("alias `{name}` has no constructors to export"))
-                    .help(format!("remove the `.*`: `export {{{name}}}`"))
+            E::NoConstructors {
+                named,
+                name,
+                module,
+            } => {
+                let noun = named.noun();
+                let verb = if module.is_some() { "import" } else { "export" };
+                Self::new(format!("{noun} `{name}` has no constructors to {verb}"))
+                    .help(without_constructors(module.as_deref(), &name))
+            }
+            E::ConstructorAsType { name, module } => {
+                Self::new(format!("`{name}` is a constructor, not a type"))
+                    .help(without_constructors(Some(&module), &name))
+            }
+            E::RepeatedInList { list, name, .. } => {
+                let list = match list {
+                    NameList::Import => "import",
+                    NameList::Export => "export",
+                };
+                Self::new(format!("this {list} names `{name}` twice"))
+                    .label("named again here")
+                    .help(REMOVE_ONE)
             }
             E::SealedConstructors { name, module: None } => Self::new(format!(
                 "this module has no constructors of `{name}` to export"
             ))
-            .help(format!("remove the `.*`: `export {{{name}}}`")),
+            .help(without_constructors(None, &name)),
             E::SealedConstructors {
                 name,
                 module: Some(module),
@@ -434,7 +492,7 @@ impl From<LoadError> for Message {
                 "{} exports `{name}` without its constructors",
                 named(&module)
             ))
-            .help(format!("remove the `.*`: `import {module} {{{name}}}`")),
+            .help(without_constructors(Some(&module), &name)),
             E::UnknownExport {
                 owner: Some(owner),
                 name,
@@ -492,6 +550,11 @@ impl From<LoadError> for Message {
             .help(format!("import it under another name: `{{{renamed}}}`")),
         }
     }
+}
+
+fn without_constructors(module: Option<&str>, name: &str) -> String {
+    let line = module.map_or_else(|| "export".to_owned(), |module| format!("import {module}"));
+    format!("remove the `.*`: `{line} {{{name}}}`")
 }
 
 /// The last part of a path, where that can name a package.

@@ -62,7 +62,9 @@ directive         = "package" "{" [ header-fields ] "}"
 header-fields     = NAME ":" ( text | "{" [ dependencies ] "}" ) [ "," [ header-fields ] ] ;
 dependencies      = NAME ":" text [ "," [ dependencies ] ] ;
 text              = STR_START { STR_TEXT } STR_END ;
-(* A type's name with `.*` names every constructor too. *)
+(* A type's name with `.*` names every constructor too. The loader checks that
+   it is a type's with constructors to give, and that no list names one thing
+   twice. *)
 exposures         = any-name [ "." "*" ] [ ":" any-name ] [ "," [ exposures ] ] ;
 exported          = any-name [ "." "*" ] [ "," [ exported ] ] ;
 any-name          = NAME | EFFECT | TYPE ;

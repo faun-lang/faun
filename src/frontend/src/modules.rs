@@ -29,7 +29,8 @@ use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
 pub use faun_diagnostics::ModuleId;
 use faun_diagnostics::modules::{
-    LoadError, ModuleFileError, Namespace, NotExportedCause, OtherName, cannot_read, not_a_file,
+    LoadError, ModuleFileError, NameList, Namespace, NotExportedCause, OtherName, Unconstructed,
+    cannot_read, not_a_file,
 };
 use faun_diagnostics::packages::PackageError;
 
@@ -1136,32 +1137,35 @@ fn exports(
     symbols: &mut Symbols,
 ) -> Result<Interface, Diagnostic> {
     let source = file.text();
-    let declarations: Vec<&Export> = module
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Exports(exports) => Some(module.tree[exports.exports].iter()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
+    let mut declarations: Vec<&Export> = Vec::new();
+    for item in &module.items {
+        if let Item::Exports(exports) = item {
+            let listed = &module.tree[exports.exports];
+            reject_repeated_in(NameList::Export, listed.iter().map(|each| each.name), file)?;
+            declarations.extend(listed);
+        }
+    }
     if declarations.is_empty() {
         return Ok(Interface::default());
     }
     let mut public = Interface::default();
     for export in declarations {
         let local = symbols.intern(export.name.text(source));
+        if export.constructors
+            && let Some(named) = unconstructed(scope, local)
+        {
+            return Err(LoadError::NoConstructors {
+                named,
+                name: export.name.text(source).to_owned(),
+                module: None,
+            }
+            .at(file, export.name.0));
+        }
         if let Some(&canonical) = scope.values.get(&local) {
             public.values.insert(local, canonical);
         }
         if let Some(binding) = scope.types.get(&local) {
-            if binding.is_alias() && export.constructors {
-                return Err(LoadError::ExportedAliasConstructors {
-                    name: export.name.text(source).to_owned(),
-                }
-                .at(file, export.name.0));
-            }
-            if export.constructors && !binding.is_alias() && binding.constructors.is_empty() {
+            if export.constructors && binding.constructors.is_empty() {
                 return Err(LoadError::SealedConstructors {
                     name: export.name.text(source).to_owned(),
                     module: None,
@@ -1196,6 +1200,40 @@ fn exports(
         }
     }
     Ok(public)
+}
+
+/// What `name` names in `scope`, where that is not a type of its own.
+fn unconstructed(scope: &Interface, name: Symbol) -> Option<Unconstructed> {
+    if scope.types.get(&name).is_some_and(TypeBinding::is_alias) {
+        Some(Unconstructed::Alias)
+    } else if scope.values.contains_key(&name) {
+        Some(Unconstructed::Value)
+    } else if scope.modules.contains_key(&name) {
+        Some(Unconstructed::Module)
+    } else {
+        None
+    }
+}
+
+fn reject_repeated_in(
+    list: NameList,
+    names: impl Iterator<Item = Name>,
+    file: &Source,
+) -> Result<(), Diagnostic> {
+    let mut seen = HashMap::default();
+    for name in names {
+        let text = name.text(file.text());
+        if let Some(first) = seen.insert(text, name.0) {
+            let name_text = text.to_owned();
+            return Err(LoadError::RepeatedInList {
+                list,
+                name: name_text,
+                first,
+            }
+            .at(file, name.0));
+        }
+    }
+    Ok(())
 }
 
 /// The type of `module` that declares `constructor`.
@@ -1407,9 +1445,14 @@ fn expose_import(
             return Ok(());
         }
     };
+    let exported = tree[exposures].iter().map(|exposure| exposure.exported);
+    reject_repeated_in(NameList::Import, exported, file)?;
     for exposure in &tree[exposures] {
         renamed_alike(exposure, file)?;
         let exported = symbols.intern(exposure.exported.text(source));
+        if exposure.constructors {
+            constructed(face, exposure, exported, &module_path(), file)?;
+        }
         let local = symbols.intern(exposure.local.text(source));
         let imported_twice = |namespace| {
             let local = exposure.local;
@@ -1444,7 +1487,7 @@ fn expose_import(
             {
                 return Err(imported_twice(Namespace::Type));
             }
-            if exposure.constructors && !imported.is_alias() && imported.constructors.is_empty() {
+            if exposure.constructors && imported.constructors.is_empty() {
                 return Err(LoadError::SealedConstructors {
                     name: exposure.exported.text(source).to_owned(),
                     module: Some(module_path()),
@@ -1492,6 +1535,35 @@ fn expose_import(
         }
     }
     Ok(())
+}
+
+/// Reject `x.*` in an import where `face` exports an `x` that is not a type
+/// of its own.
+fn constructed(
+    face: &Interface,
+    exposure: &Exposure,
+    exported: Symbol,
+    module: &str,
+    file: &Source,
+) -> Result<(), Diagnostic> {
+    let name = exposure.exported.text(file.text()).to_owned();
+    let module = module.to_owned();
+    let error = match unconstructed(face, exported) {
+        // An import does not name a module in its braces at all.
+        Some(Unconstructed::Module) => return Ok(()),
+        Some(named) => LoadError::NoConstructors {
+            named,
+            name,
+            module: Some(module),
+        },
+        None if face.types.contains_key(&exported)
+            || !face.constructors.contains_key(&exported) =>
+        {
+            return Ok(());
+        }
+        None => LoadError::ConstructorAsType { name, module },
+    };
+    Err(error.at(file, exposure.exported.0))
 }
 
 /// Reject a rename that changes what the name says of its definition: a

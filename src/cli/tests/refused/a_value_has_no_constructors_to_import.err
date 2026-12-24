@@ -1,0 +1,7 @@
+error: value `area` has no constructors to import
+ --> a_value_has_no_constructors_to_import/main.fn:1:16
+  |
+1 | import shapes {area.*}
+  |                ^^^^
+  |
+  = help: remove the `.*`: `import shapes {area}`

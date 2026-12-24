@@ -1,0 +1,7 @@
+error: alias `Pair` has no constructors to import
+ --> an_alias_owns_no_constructors_to_import/main.fn:1:16
+  |
+1 | import shapes {Pair.*}
+  |                ^^^^
+  |
+  = help: remove the `.*`: `import shapes {Pair}`

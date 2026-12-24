@@ -1,0 +1,2 @@
+export {Shape.*}
+Shape : [Circle(Nat), Square(Nat)]
