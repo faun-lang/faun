@@ -4,9 +4,9 @@
 //! frame slots, and data references become bytes only here.
 
 use super::machine::{
-    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, IndexedAddress, Inst, Lanes,
-    Memory, MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
-    StringMove, Words,
+    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, FloatTest, IndexedAddress,
+    Inst, Lanes, Memory, MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection,
+    SlotOffset, StringMove, Words,
 };
 use super::{Code, Reloc, Run};
 use barb::index::Range;
@@ -213,6 +213,20 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 left,
                 right,
             } => asm.float_bits(op, dst, left, right),
+            Inst::FloatMask {
+                test,
+                dst,
+                left,
+                right,
+                bits,
+            } => asm.float_mask(test, dst, [left, right], bits),
+            Inst::FloatBlend {
+                dst,
+                mask,
+                then,
+                otherwise,
+                bits,
+            } => asm.float_blend(dst, mask, [then, otherwise], bits),
             Inst::LoadConstant { dst, .. } => {
                 let constant = inst.constant().expect("a load reads a constant");
                 let rip =
@@ -1811,6 +1825,25 @@ impl RawEncoder {
         self.emit(&[opcode, modrm(dst, right)]);
     }
 
+    fn float_mask(&mut self, test: FloatTest, dst: Reg, [left, right]: [Reg; 2], bits: u16) {
+        self.step();
+        // `GT_OQ` and `NGT_UQ`.
+        let predicate = match test {
+            FloatTest::Above => 0x1E,
+            FloatTest::NotAbove => 0x1A,
+        };
+        self.vex_float(dst, left, None, Some(right), if bits == 64 { 3 } else { 2 });
+        self.emit(&[0xC2, modrm(dst, right), predicate]);
+    }
+
+    /// The first operand is what an element whose mask is clear becomes.
+    fn float_blend(&mut self, dst: Reg, mask: Reg, [then, otherwise]: [Reg; 2], bits: u16) {
+        self.step();
+        self.vex(3, false, dst, Some(otherwise), then);
+        let opcode = if bits == 64 { 0x4B } else { 0x4A };
+        self.emit(&[opcode, modrm(dst, then), (u8::from(mask) & 15) << 4]);
+    }
+
     /// A call has no short form, so its displacement is always full.
     fn call(&mut self) -> usize {
         self.close();
@@ -2653,6 +2686,28 @@ mod tests {
         assert_eq!(
             encoded(|a| a.float_load(single(Operation::Sub), Reg::Xmm10, Reg::Xmm9, high, 0)),
             [0xC4, 0x41, 0x32, 0x5C, 0x14, 0x24] // vsubss (%r12), %xmm9, %xmm10
+        );
+    }
+
+    #[test]
+    fn choices_of_floats_name_a_register_beyond_the_eighth_in_every_place() {
+        let mask = |test, dst, compared, bits| encoded(|a| a.float_mask(test, dst, compared, bits));
+        assert_eq!(
+            mask(FloatTest::Above, Reg::Xmm1, [Reg::Xmm2, Reg::Xmm3], 64),
+            [0xC5, 0xEB, 0xC2, 0xCB, 0x1E] // vcmpgt_oqsd %xmm3, %xmm2, %xmm1
+        );
+        assert_eq!(
+            mask(FloatTest::NotAbove, Reg::Xmm9, [Reg::Xmm10, Reg::Xmm11], 32),
+            [0xC4, 0x41, 0x2A, 0xC2, 0xCB, 0x1A] // vcmpngt_uqss %xmm11, %xmm10, %xmm9
+        );
+        let blend = |dst, mask, chosen, bits| encoded(|a| a.float_blend(dst, mask, chosen, bits));
+        assert_eq!(
+            blend(Reg::Xmm1, Reg::Xmm4, [Reg::Xmm3, Reg::Xmm2], 64),
+            [0xC4, 0xE3, 0x69, 0x4B, 0xCB, 0x40] // vblendvpd %xmm4, %xmm3, %xmm2, %xmm1
+        );
+        assert_eq!(
+            blend(Reg::Xmm9, Reg::Xmm12, [Reg::Xmm11, Reg::Xmm10], 32),
+            [0xC4, 0x43, 0x29, 0x4A, 0xCB, 0xC0] // vblendvps %xmm12, %xmm11, %xmm10, %xmm9
         );
     }
 

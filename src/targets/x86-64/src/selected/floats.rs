@@ -5,10 +5,10 @@
 use barb::float::{Float, Format, Operation};
 use barb::index::Range;
 use faun_regalloc::registers::{InstId, Terminator};
-use faun_regalloc::selection::{Draft, FloatBits, Immediate, Inst, append};
+use faun_regalloc::selection::{Bitwise, Draft, FloatBits, Immediate, Inst, append};
 
 use super::invariants::is_float;
-use super::{Extra, Opcode, Reg, VReg};
+use super::{Extra, FloatTest, Opcode, Reg, VReg};
 
 /// `xorps`, `andps` and `orps` give the same bits as their integer forms, so
 /// a negation that float arithmetic feeds stays in its register: one
@@ -48,6 +48,160 @@ pub(super) fn select_bits(draft: &mut Draft<Extra, Reg>) {
         inst.opcode = Opcode::Target(Extra::FloatBits(op));
         inst.immediate = Immediate::Bits(bits);
         inst.operands = operands;
+    }
+}
+
+/// Chooses between two floats by a comparison of floats without leaving the
+/// vector registers: the comparison writes a mask, which clears a float where
+/// the other choice is zero and otherwise blends the two. Flags would need
+/// both floats moved to general registers and the chosen one moved back.
+pub(super) fn choose(draft: &mut Draft<Extra, Reg>) {
+    let mut choices = FloatChoices::of(draft);
+    let mut chose = false;
+    for block in draft.blocks.ids() {
+        let mut instructions = std::mem::take(&mut draft.blocks[block].instructions);
+        let mut at = 0;
+        while let Some(&id) = instructions.get(at) {
+            if let Some(mask) = choices.choose(draft, id) {
+                instructions.insert(at, mask);
+                chose = true;
+                at += 1;
+            }
+            at += 1;
+        }
+        draft.blocks[block].instructions = instructions;
+    }
+    if chose {
+        drop_unread_tests(draft);
+    }
+}
+
+struct FloatChoices {
+    definitions: Vec<Option<InstId>>,
+    constants: Vec<Option<u64>>,
+    /// What float instructions write or read.
+    floats: Vec<bool>,
+}
+
+/// A comparison of two floats, `bits` wide each.
+struct FloatComparison {
+    test: FloatTest,
+    compared: [VReg; 2],
+    bits: u16,
+}
+
+impl FloatChoices {
+    fn of(draft: &Draft<Extra, Reg>) -> Self {
+        let mut definitions = vec![None; draft.widths.len()];
+        let mut floats = vec![false; draft.widths.len()];
+        for (id, inst) in draft.instructions.iter_enumerated() {
+            if let Some(result) = inst.result {
+                definitions[result.index()] = Some(id);
+                floats[result.index()] |= inst.opcode == Opcode::Float;
+            }
+            if is_float(inst.opcode) {
+                for value in &draft.operands[inst.operands.range()] {
+                    floats[value.index()] = true;
+                }
+            }
+        }
+        Self {
+            definitions,
+            constants: constants(draft),
+            floats,
+        }
+    }
+
+    /// Rewrites `id` where it chooses between floats by comparing floats, and
+    /// returns what writes the mask it then reads.
+    fn choose(&mut self, draft: &mut Draft<Extra, Reg>, id: InstId) -> Option<InstId> {
+        let inst = draft.instructions[id];
+        let (Opcode::Select, &[condition, then, otherwise]) =
+            (inst.opcode, &draft.operands[inst.operands.range()])
+        else {
+            return None;
+        };
+        let FloatComparison {
+            test,
+            compared,
+            bits,
+        } = self.comparison(draft, condition)?;
+        let chosen = inst.result?;
+        let constant = |value: VReg| self.constants[value.index()];
+        let is_float = |value: VReg| self.floats[value.index()] || constant(value).is_some();
+        if draft.widths[chosen.index()] != bits || !is_float(then) || !is_float(otherwise) {
+            return None;
+        }
+        self.floats[chosen.index()] = true;
+        let mask = VReg::at(draft.widths.len());
+        draft.widths.push(bits);
+        let clear = Extra::FloatBits(Bitwise::And);
+        let (test, opcode, operands) = match (constant(then), constant(otherwise)) {
+            (Some(0), _) => (test.inverse(), clear, &[otherwise, mask][..]),
+            (_, Some(0)) => (test, clear, &[then, mask][..]),
+            _ => (test, Extra::FloatBlend, &[mask, then, otherwise][..]),
+        };
+        draft.instructions[id] = Inst {
+            opcode: Opcode::Target(opcode),
+            operands: append(&mut draft.operands, operands),
+            immediate: Immediate::Bits(bits),
+            ..inst
+        };
+        let operands = append(&mut draft.operands, &compared);
+        Some(draft.instructions.push(Inst {
+            opcode: Opcode::Target(Extra::FloatMask(test)),
+            result: Some(mask),
+            operands,
+            immediate: Immediate::Bits(bits),
+            at: inst.at,
+        }))
+    }
+
+    /// The comparison of floats that `condition` is, or is found to fail.
+    fn comparison(
+        &self,
+        draft: &Draft<Extra, Reg>,
+        mut condition: VReg,
+    ) -> Option<FloatComparison> {
+        let mut test = FloatTest::NotAbove;
+        loop {
+            let tested = draft.instructions[self.definitions[condition.index()]?];
+            let operands = &draft.operands[tested.operands.range()];
+            match (tested.opcode, tested.immediate, operands) {
+                (Opcode::FloatNotAbove, Immediate::Bits(bits), &[left, right]) => {
+                    return Some(FloatComparison {
+                        test,
+                        compared: [left, right],
+                        bits,
+                    });
+                }
+                (Opcode::Equal, _, &[left, right]) if self.constants[right.index()] == Some(0) => {
+                    condition = left;
+                    test = test.inverse();
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// Leaves out the comparisons that only a choice read.
+fn drop_unread_tests(draft: &mut Draft<Extra, Reg>) {
+    let mut reads = draft.reads();
+    for block in &mut draft.blocks {
+        block.instructions.reverse();
+        block.instructions.retain(|&id| {
+            let inst = draft.instructions[id];
+            let unread = matches!(inst.opcode, Opcode::FloatNotAbove | Opcode::Equal)
+                && (inst.result).is_some_and(|result| reads[result.index()] == 0);
+            if unread {
+                for value in &draft.operands[inst.operands.range()] {
+                    reads[value.index()] -= 1;
+                }
+            }
+            !unread
+        });
+        block.instructions.reverse();
     }
 }
 
