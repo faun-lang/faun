@@ -122,7 +122,7 @@ Use one `--target` throughout, since it decides ranges and what survives.
 - **Why compile the whole program each time?** Specialization needs every
   call. The standard library alone is checked when the compiler is built and
   stored in it, which made an empty program's compile a fifth of the work.
-  `FAUN_STD` names a directory to read it from instead.
+  `FAUN_LIBRARY` names a directory to read it from instead.
 - **Why are floats recognized by a fingerprint?** No equation shows that
   code rounds as IEEE 754 does. So Barb knows the exact code of the library's
   float routines ([floats](ranges.md#floats)).

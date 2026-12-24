@@ -3,7 +3,7 @@
 //!
 //! Its modules are named under a root of their own, `<faun>`, which no
 //! module read from disk shares: every other path the loader holds is
-//! canonical, so absolute. Setting `FAUN_STD` to a directory reads the
+//! canonical, so absolute. Setting `FAUN_LIBRARY` to a directory reads the
 //! standard library from there instead, to work on it without rebuilding.
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
@@ -14,17 +14,17 @@ static FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/standard.rs"
 /// The root built-in modules are named under.
 const BUILT_IN: &str = "<faun>";
 
-/// The standard library's root module: built in, or `FAUN_STD`'s where set.
+/// The standard library's root module: built in, or `FAUN_LIBRARY`'s where set.
 pub(crate) fn root_module() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
-        std::env::var_os("FAUN_STD")
+        std::env::var_os("FAUN_LIBRARY")
             .map_or_else(|| PathBuf::from(BUILT_IN), PathBuf::from)
             .join("faun.fn")
     })
 }
 
-/// The built-in library's root module, whatever `FAUN_STD` says.
+/// The built-in library's root module, whatever `FAUN_LIBRARY` says.
 pub(crate) fn built_in_root() -> PathBuf {
     Path::new(BUILT_IN).join("faun.fn")
 }

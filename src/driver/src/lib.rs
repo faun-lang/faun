@@ -22,7 +22,7 @@ use faun_machine::ir;
 use faun_machine::targets::{SymbolTable, Target};
 
 /// Compiles against the standard library checked when this crate was built,
-/// rather than check it again for each program. `FAUN_STD` still selects
+/// rather than check it again for each program. `FAUN_LIBRARY` still selects
 /// sources on disk.
 pub fn load_standard() {
     static LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));

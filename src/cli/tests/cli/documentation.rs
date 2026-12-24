@@ -15,7 +15,7 @@ fn faun_docs(entry: &Path, output: &Path, options: &[&str]) -> Output {
         .arg(entry)
         .arg("-o")
         .arg(output)
-        .env("FAUN_STD", &standard)
+        .env("FAUN_LIBRARY", &standard)
         .output()
         .unwrap()
 }

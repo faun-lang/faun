@@ -118,7 +118,7 @@ fn target_expectations_hold() {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["test"])
             .arg(standard.join("targets").join(module))
-            .env("FAUN_STD", &standard)
+            .env("FAUN_LIBRARY", &standard)
             .output()
             .unwrap();
         assert!(
@@ -186,7 +186,7 @@ fn guide_package_runs() {
     let ran = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("run")
         .arg(package.entry())
-        .env("FAUN_STD", &root)
+        .env("FAUN_LIBRARY", &root)
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stderr), "");

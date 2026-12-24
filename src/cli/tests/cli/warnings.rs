@@ -114,7 +114,7 @@ fn standard_library_has_no_warnings() {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--deny-warnings", "--target", "x86_64-linux"])
         .arg(library.join("faun.fn"))
-        .env("FAUN_STD", &library)
+        .env("FAUN_LIBRARY", &library)
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
