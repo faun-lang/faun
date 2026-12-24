@@ -8,7 +8,7 @@
 use num_bigint::BigInt;
 
 use super::same_code::{has_effect, is_same};
-use super::{Found, Judged, Written};
+use super::{Found, Written};
 use crate::ast::Span;
 use crate::blessed::LiteralExpr;
 use crate::check::{Ty, View};
@@ -17,25 +17,25 @@ use crate::typed as t;
 use faun_diagnostics::diagnostic::with_article;
 use faun_diagnostics::warnings::{Always, Certainty, Warning};
 
-pub(super) fn judge(written: Written<'_>) -> Vec<Judged> {
-    let mut judged = Vec::new();
+pub(super) fn find(written: Written<'_>) -> Vec<Found> {
+    let mut found = Vec::new();
     for clause in written.clauses {
         let mut tests = Tests {
             written,
             clause,
-            judged: &mut judged,
+            found: &mut found,
         };
         for expression in clause.exprs() {
             tests.visit(expression, None);
         }
     }
-    judged
+    found
 }
 
-struct Tests<'a, 'j> {
+struct Tests<'a, 'f> {
     written: Written<'a>,
     clause: &'a t::Clause,
-    judged: &'j mut Vec<Judged>,
+    found: &'f mut Vec<Found>,
 }
 
 /// What joins tests: `&` or `|` on `Bool`.
@@ -180,23 +180,19 @@ impl<'a> Tests<'a, '_> {
     fn visit(&mut self, expression: &'a t::Expr, outer: Option<Joined>) {
         if let Some(comparison) = self.comparison(expression) {
             let found = self.decide(expression.span, &comparison);
-            self.judge(expression.span, found);
+            self.found.extend(found);
             self.visit(comparison.left, None);
             self.visit(comparison.right, None);
         } else if let Some((joined, [left, right])) = self.joined(expression) {
             if outer != Some(joined) {
                 let found = self.decide_joined(joined, expression);
-                self.judge(expression.span, found);
+                self.found.extend(found);
             }
             self.visit(left, Some(joined));
             self.visit(right, Some(joined));
         } else {
             expression.for_each_child(|child| self.visit(child, None));
         }
-    }
-
-    fn judge(&mut self, code: Span, found: Option<Found>) {
-        self.judged.push(Judged { code, found });
     }
 
     fn joined(&self, expression: &'a t::Expr) -> Option<(Joined, [&'a t::Expr; 2])> {

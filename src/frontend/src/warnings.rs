@@ -83,9 +83,6 @@ impl Warnings {
             .retain(|warning| package.contains(&warning.at.module));
         self.0
             .sort_by_key(|warning| (warning.at.module, warning.at.span));
-        // A lambda bound to a name is resolved again at each use.
-        self.0
-            .dedup_by(|again, first| again.at == first.at && again.warning == first.warning);
         let count = self.0.len();
         let mut diagnostics: Vec<_> = self
             .0

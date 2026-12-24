@@ -6,18 +6,18 @@
 //! local of its own.
 
 use super::same_code::{Comparison, Free, has_effect, is_same};
-use super::{Found, Judged, Written};
+use super::{Found, Written};
 use crate::ast::Span;
 use crate::typed as t;
 use faun_diagnostics::warnings::Warning;
 
-pub(super) fn judge(written: Written<'_>) -> Vec<Judged> {
-    let mut judged = Vec::new();
+pub(super) fn find(written: Written<'_>) -> Vec<Found> {
+    let mut found = Vec::new();
     for clause in written.clauses {
         let mut repeats = Repeats {
             written,
             clause,
-            judged: &mut judged,
+            found: &mut found,
         };
         let inside = clause.guard.iter();
         let inside = inside.chain(clause.body.bindings.iter().map(|line| &line.value));
@@ -37,9 +37,9 @@ pub(super) fn judge(written: Written<'_>) -> Vec<Judged> {
             guard: clause.guard.as_ref(),
             result: Outcome::Clause(&clause.body),
         });
-        judge_branches(written, &branches.collect::<Vec<_>>(), &mut judged);
+        find_in_branches(written, &branches.collect::<Vec<_>>(), &mut found);
     }
-    judged
+    found
 }
 
 /// Whether an expression's value is what the clause or lambda returns.
@@ -49,10 +49,10 @@ enum Place {
     Inside,
 }
 
-struct Repeats<'a, 'j> {
+struct Repeats<'a, 'f> {
     written: Written<'a>,
     clause: &'a t::Clause,
-    judged: &'j mut Vec<Judged>,
+    found: &'f mut Vec<Found>,
 }
 
 /// One of the results that the conditions after a pattern choose between.
@@ -86,7 +86,7 @@ impl<'a> Repeats<'a, '_> {
                 let is_repeated = is_same(returned(yes, place), returned(no, place))
                     && !has_effect(condition, self.clause, self.written.symbols);
                 let found = is_repeated.then(|| same_results(expression.span, yes, no));
-                self.judge(expression.span, found);
+                self.found.extend(found);
                 self.visit_condition(condition, failed);
                 self.visit(yes, place, failed);
                 let before = failed.len();
@@ -109,7 +109,7 @@ impl<'a> Repeats<'a, '_> {
                         guard: arm.guard.as_ref(),
                         result: Outcome::Arm(&arm.body),
                     });
-                    judge_branches(self.written, &branches.collect::<Vec<_>>(), self.judged);
+                    find_in_branches(self.written, &branches.collect::<Vec<_>>(), self.found);
                 }
             }
             t::ExprKind::Block(body) => {
@@ -123,15 +123,16 @@ impl<'a> Repeats<'a, '_> {
         }
     }
 
-    /// Judges each test that `&` and `|` join, and what they join.
+    /// Visits each test that `&` and `|` join, and what they join.
     fn visit_condition(&mut self, test: &'a t::Expr, failed: &mut Vec<&'a t::Expr>) {
         let first = failed.iter().find(|earlier| is_same(earlier, test));
         if let Some(first) = first {
-            let warning = Warning::FailedTest { first: first.span };
-            self.judge(test.span, Some((test.span, warning)));
+            self.found.push(Found {
+                at: test.span,
+                warning: Warning::FailedTest { first: first.span },
+            });
             return;
         }
-        self.judge(test.span, None);
         match &test.kind {
             t::ExprKind::Connective(_, left, right) => {
                 self.visit_condition(left, failed);
@@ -147,11 +148,6 @@ impl<'a> Repeats<'a, '_> {
             failed.extend(alternatives(condition, self.written));
         }
     }
-
-    fn judge(&mut self, code: Span, found: Option<(Span, Warning)>) {
-        let found = found.map(|(at, warning)| Found { at, warning });
-        self.judged.push(Judged { code, found });
-    }
 }
 
 /// What a branch returns. `return` leaves the whole clause, so it says nothing
@@ -165,7 +161,7 @@ fn returned(branch: &t::Expr, place: Place) -> &t::Expr {
 
 /// A line that returns early is an `if` whose other branch is the lines after
 /// it, in a block that has the place of the whole.
-fn same_results(whole: Span, yes: &t::Expr, no: &t::Expr) -> (Span, Warning) {
+fn same_results(whole: Span, yes: &t::Expr, no: &t::Expr) -> Found {
     let early_return = if no.span == whole {
         Some(yes)
     } else if yes.span == whole {
@@ -173,13 +169,14 @@ fn same_results(whole: Span, yes: &t::Expr, no: &t::Expr) -> (Span, Warning) {
     } else {
         None
     };
-    early_return.map_or((whole, Warning::SameBranches), |returned| {
+    let (at, warning) = early_return.map_or((whole, Warning::SameBranches), |returned| {
         let line = Span {
             start: whole.start,
             end: returned.span.end,
         };
         (line, Warning::SameEarlyReturn)
-    })
+    });
+    Found { at, warning }
 }
 
 fn alternatives<'a>(condition: &'a t::Expr, written: Written<'_>) -> Vec<&'a t::Expr> {
@@ -205,7 +202,7 @@ fn tests<'a>(condition: &'a t::Expr, found: &mut Vec<&'a t::Expr>) {
 }
 
 /// A guard has no effects.
-fn judge_branches(written: Written<'_>, branches: &[Branch<'_>], judged: &mut Vec<Judged>) {
+fn find_in_branches(written: Written<'_>, branches: &[Branch<'_>], found: &mut Vec<Found>) {
     // A pattern's `==name` is a test in the guard of each branch.
     let is_plain = |branch: &Branch<'_>| {
         let mut guard = branch.guard.iter();
@@ -214,12 +211,12 @@ fn judge_branches(written: Written<'_>, branches: &[Branch<'_>], judged: &mut Ve
     if branches.len() < 2 || !branches.iter().all(is_plain) {
         return;
     }
-    judge_guards(written, branches, judged);
-    judge_last(written, branches, judged);
+    find_failed_guards(written, branches, found);
+    find_same_results(written, branches, found);
 }
 
 /// A guard that repeats one that failed before it.
-fn judge_guards(written: Written<'_>, branches: &[Branch<'_>], judged: &mut Vec<Judged>) {
+fn find_failed_guards(written: Written<'_>, branches: &[Branch<'_>], found: &mut Vec<Found>) {
     for (at, branch) in branches.iter().enumerate() {
         let Some(guard) = branch.guard else {
             continue;
@@ -232,18 +229,16 @@ fn judge_guards(written: Written<'_>, branches: &[Branch<'_>], judged: &mut Vec<
                 let mut failed = failed.into_iter();
                 failed.find(|failed| earlier.compared(branch).exprs(failed, test))
             });
-            let warning = first.map(|first| Warning::FailedTest { first: first.span });
-            let at = test.span;
-            judged.push(Judged {
-                code: at,
-                found: warning.map(|warning| Found { at, warning }),
-            });
+            found.extend(first.map(|first| Found {
+                at: test.span,
+                warning: Warning::FailedTest { first: first.span },
+            }));
         }
     }
 }
 
 /// The last `if` and its `else`.
-fn judge_last(written: Written<'_>, branches: &[Branch<'_>], judged: &mut Vec<Judged>) {
+fn find_same_results(written: Written<'_>, branches: &[Branch<'_>], found: &mut Vec<Found>) {
     let [.., conditional, otherwise] = branches else {
         return;
     };
@@ -256,12 +251,12 @@ fn judge_last(written: Written<'_>, branches: &[Branch<'_>], judged: &mut Vec<Ju
         (Outcome::Arm(one), Outcome::Arm(other)) => comparison.exprs(one, other),
         _ => false,
     };
-    let at = keyword_before(guard.span, written.source).through(otherwise.result.end());
-    let warning = Warning::SameBranches;
-    judged.push(Judged {
-        code: at,
-        found: is_repeated.then_some(Found { at, warning }),
-    });
+    if is_repeated {
+        found.push(Found {
+            at: keyword_before(guard.span, written.source).through(otherwise.result.end()),
+            warning: Warning::SameBranches,
+        });
+    }
 }
 
 /// The `if` that a condition follows.

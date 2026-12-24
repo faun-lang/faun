@@ -1,8 +1,5 @@
 //! Warn of code that does nothing or cannot be what was meant, as its names
 //! and types prove.
-//!
-//! A lambda bound to a name is checked once for each of its uses, whose types
-//! may differ. A warning is right only where it is right of every copy.
 
 use crate::Symbols;
 use crate::ast::Span;
@@ -26,13 +23,6 @@ struct Written<'a> {
     symbols: &'a Symbols,
 }
 
-/// Code that may be pointless, and what is wrong with it if it is.
-struct Judged {
-    code: Span,
-    found: Option<Found>,
-}
-
-#[derive(PartialEq, Eq)]
 struct Found {
     at: Span,
     warning: Warning,
@@ -54,8 +44,8 @@ pub(crate) fn warn(functions: &[t::Function], cx: &mut Context) {
             prelude: &cx.prelude,
             symbols: &cx.symbols,
         };
-        let warnings = certain(decided_tests::judge(written))
-            .chain(certain(repeated_code::judge(written)))
+        let warnings = (decided_tests::find(written).into_iter())
+            .chain(repeated_code::find(written))
             .chain(own_calls::find(function.name, written));
         found.extend(warnings.map(|Found { at, warning }| {
             let at = ModuleSite { module, span: at };
@@ -70,18 +60,4 @@ pub(crate) fn warn(functions: &[t::Function], cx: &mut Context) {
 /// The compiler writes a derived member's clauses.
 const fn is_written(clause: &t::Clause) -> bool {
     clause.pattern_spans.len() == clause.patterns.len()
-}
-
-fn certain(mut judged: Vec<Judged>) -> impl Iterator<Item = Found> {
-    let doubtful: Vec<Span> = judged
-        .iter()
-        .filter(|one| one.found.is_some())
-        .filter(|one| {
-            let mut copies = judged.iter().filter(|copy| copy.code == one.code);
-            copies.any(|copy| copy.found != one.found)
-        })
-        .map(|one| one.code)
-        .collect();
-    judged.retain(|one| !doubtful.contains(&one.code));
-    judged.into_iter().filter_map(|one| one.found)
 }
