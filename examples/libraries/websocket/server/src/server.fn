@@ -13,7 +13,7 @@ import faun.host {Host, Address, WatchedTcpListener, WatchedTcpStream}
 import poller {Poller, Source, Event, Next.*, Started}
 import websocket {Message, CloseCode}
 import request {Request}
-import happening {Client, Happening.*}
+import client_event {Client, ClientEvent.*}
 import peer {
   Limits,
   default_limits,
@@ -35,7 +35,7 @@ import peer {
 }
 import parked {Parked, no_streams, park!, unpark, close_parked!}
 
-export {serve!, Limits, default_limits, Client, Happening.*, Action, Request}
+export {serve!, Limits, default_limits, Client, ClientEvent.*, Action, Request}
 
 # What a program does: send a message to a client, or disconnect one, with a code
 # and a reason.
@@ -47,7 +47,7 @@ Action = [Send(Client, Message), Disconnect(Client, CloseCode, Str)]
 #
 # A request to stop disconnects each client with `going_away`. A second one ends
 # the program. A failure to listen returns the state as it was and 1.
-serve! : (Host, Address, Limits, s, (s, Happening) => (s, List(Action))) => (s, U8)
+serve! : (Host, Address, Limits, s, (s, ClientEvent) => (s, List(Action))) => (s, U8)
 serve!(host, address, limits, state, step!) -> open!(host, address) is (
   Error(message) then (
     _ = host.stderr.write!("cannot listen: ${message}\n".to_utf8())
@@ -109,7 +109,7 @@ Room = {
   limits: Limits,
 }
 
-loop! : (Room, s, (s, Happening) => (s, List(Action))) => s
+loop! : (Room, s, (s, ClientEvent) => (s, List(Action))) => s
 loop!(room, state, step!) -> (
   if room.is_stopping
     & !room.is_accepting
@@ -133,13 +133,13 @@ loop!(room, state, step!) -> (
 
 # Passes the program each thing that happened, and does what it returns, which may
 # make more happen.
-tell! : (Room, s, (s, Happening) => (s, List(Action))) => (Room, s)
+tell! : (Room, s, (s, ClientEvent) => (s, List(Action))) => (Room, s)
 tell!(room, state, step!) -> room.news is (
   [] then (room, state)
   [Resume(client), *rest] then
     tell!(changed!({news: rest, *room}, client, resumed), state, step!)
-  [Tell(happening), *rest] then (
-    (next, actions) = step!(state, happening)
+  [Tell(event), *rest] then (
+    (next, actions) = step!(state, event)
     tell!(act!({news: rest, *room}, actions), next, step!)
   )
 )

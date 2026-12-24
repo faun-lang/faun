@@ -1,7 +1,7 @@
 import websocket {Message}
 import request {Request}
 
-export {Client, Happening.*}
+export {Client, ClientEvent.*}
 
 # A client, which equals no other of the same run.
 Client : {slot: Nat, serial: Nat}.(
@@ -19,7 +19,7 @@ Client : {slot: Nat, serial: Nat}.(
 # What a program is told: a client joined, with the request that opened its
 # connection, or sent a message, or left. Each that joins leaves once, and nothing
 # sent to it after is delivered.
-Happening : [Joined(Client, Request), Received(Client, Message), Left(Client)].(
-  equals : (Happening, Happening) -> Bool
-  inspect : Happening -> Str
+ClientEvent : [Joined(Client, Request), Received(Client, Message), Left(Client)].(
+  equals : (ClientEvent, ClientEvent) -> Bool
+  inspect : ClientEvent -> Str
 )
