@@ -1,0 +1,19 @@
+# 99 bottles of beer: sing the song, a verse to each number of bottles from
+# 99 down to none.
+
+bottles : Nat -> Str
+bottles(0) -> "no more bottles of beer"
+bottles(1) -> "1 bottle of beer"
+bottles(n) -> "${n} bottles of beer"
+
+verse : Nat -> Str
+verse(0) -> "No more bottles of beer on the wall, no more bottles of beer.
+Go to the store and buy some more, 99 bottles of beer on the wall."
+verse(n) -> "${bottles(n)} on the wall, ${bottles(n)}.
+Take one down and pass it around, ${bottles(n - 1)} on the wall.
+"
+
+main!(host) -> (
+  host.print_lines!(List.range(100).reverse().map(verse))
+  host.exit!(0)
+)

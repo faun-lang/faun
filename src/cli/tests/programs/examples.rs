@@ -1018,6 +1018,29 @@ fn fizzbuzz_counts_to_the_number_given() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
+fn bottles_count_down_to_none() {
+    let ran = support::faun(&["run"], &example("bottles.fn"), &[], b"");
+    assert_eq!(ran.status, Some(0));
+    let verses: Vec<&str> = ran.stdout.split("\n\n").collect();
+    assert_eq!(verses.len(), 100);
+    assert_eq!(
+        verses[0],
+        "99 bottles of beer on the wall, 99 bottles of beer.\n\
+         Take one down and pass it around, 98 bottles of beer on the wall."
+    );
+    assert_eq!(
+        verses[97..].join("\n\n"),
+        "2 bottles of beer on the wall, 2 bottles of beer.\n\
+         Take one down and pass it around, 1 bottle of beer on the wall.\n\n\
+         1 bottle of beer on the wall, 1 bottle of beer.\n\
+         Take one down and pass it around, no more bottles of beer on the wall.\n\n\
+         No more bottles of beer on the wall, no more bottles of beer.\n\
+         Go to the store and buy some more, 99 bottles of beer on the wall.\n"
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
 fn newton_finds_sqrt_two() {
     let Checked { failed, count } = support::test_file(&example("newton.fn"));
     assert_eq!(failed, Vec::<String>::new());
