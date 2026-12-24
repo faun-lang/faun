@@ -1,0 +1,17 @@
+error: `a.g` cannot return a function
+ --> a_bound_s_member_returns_no_function.fn:1:20
+  |
+1 | f : a -> Nat where a.g : a -> (Nat -> Nat)
+  |                    ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: a function can only be called or passed as an argument
+  = help: add its parameters to those of `a.g`, and return its result
+
+error: `a.make` cannot return a function
+ --> a_bound_s_member_returns_no_function.fn:6:32
+  |
+6 | h : a -> Nat where a.one : a & Maker(a)
+  |                                ^^^^^^^^
+  |
+  = note: a function can only be called or passed as an argument
+  = help: add its parameters to those of `a.make`, and return its result

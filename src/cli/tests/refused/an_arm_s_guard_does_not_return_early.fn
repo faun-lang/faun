@@ -1,0 +1,13 @@
+f : Nat -> Nat
+f(n) -> n is (
+  1 then 0
+  m if (
+    m is (
+      2 return 9
+      _ then True
+    )
+  ) then 1
+  _ then 2
+)
+
+main!(host) -> host.exit!(0)

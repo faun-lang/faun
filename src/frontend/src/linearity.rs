@@ -319,13 +319,14 @@ impl<'a> Facts<'a> {
         };
         let mut paths = Vec::new();
         let mut errors = Vec::new();
-        for clause in clauses {
+        for (index, clause) in clauses.iter().enumerate() {
             let parameters_site = Place {
                 module: clause.body.result.module,
                 span: clause.parameters_span,
             };
             let mut walk = Walk::new(self, known, at, parameters_site);
-            walk.clause(clause, &function.key.signature.parameters);
+            let parameters = &function.key.signature.parameters;
+            walk.clause(clause, &clauses[..index], parameters);
             walk.complete_errors();
             paths.append(&mut walk.paths);
             errors.append(&mut walk.errors);

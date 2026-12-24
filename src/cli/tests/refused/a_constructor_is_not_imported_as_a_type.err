@@ -1,0 +1,7 @@
+error: `Circle` is a constructor, not a type
+ --> a_constructor_is_not_imported_as_a_type/main.fn:1:16
+  |
+1 | import shapes {Circle.*}
+  |                ^^^^^^
+  |
+  = help: remove the `.*`: `import shapes {Circle}`

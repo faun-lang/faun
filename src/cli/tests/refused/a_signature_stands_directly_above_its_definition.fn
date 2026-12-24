@@ -1,0 +1,3 @@
+limit : Nat
+double(x) -> x + x
+limit = 100

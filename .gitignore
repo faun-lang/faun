@@ -1,5 +1,4 @@
 .env
-.direnv/
 .claude/worktrees/
 .claude/settings.local.json
 

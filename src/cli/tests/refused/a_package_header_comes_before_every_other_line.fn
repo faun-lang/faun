@@ -1,0 +1,3 @@
+# A comment may stand above it.
+import faun {max}
+package {faun: "0.1"}

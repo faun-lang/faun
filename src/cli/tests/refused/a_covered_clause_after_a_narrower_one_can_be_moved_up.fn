@@ -1,0 +1,5 @@
+f : (Bool, Result(Nat, [Gone])) -> Nat
+f(True, Ok(0)) -> 1
+f(True, _) -> 2
+f(True, Ok(_)) -> 3
+f(False, _) -> 4

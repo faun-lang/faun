@@ -90,22 +90,32 @@ impl Walk<'_, '_> {
         let Some(whole) = whole else {
             return Outcome::alike(fails);
         };
-        let unguarded = rows.iter().filter(|row| row.guard.is_none());
-        let unmatched = unguarded.map(|row| &row.pattern);
-        let leaves = self.leaves(whole);
-        if leaves.iter().all(|leaf| fails[*leaf] == State::Available)
-            && !self.facts.unmatched_carries(unmatched, value.ty)
-        {
-            for leaf in leaves {
-                fails[leaf] = State::Empty;
-            }
-        }
+        self.empty_if_unmatched(&mut fails, whole, unguarded(rows), value.ty);
         let patterns: Vec<&Pattern> = rows.iter().map(|row| &row.pattern).collect();
         let apart = self.matched(whole, value, &patterns);
         Outcome {
             on_true: self.states(),
             fails: self.extended(fails),
             apart,
+        }
+    }
+
+    /// Mark what `whole`, of type `ty`, holds as empty in `states`, if none
+    /// of it is gone and `patterns` match every value that holds a resource.
+    fn empty_if_unmatched<'p>(
+        &self,
+        states: &mut [State],
+        whole: usize,
+        patterns: impl Iterator<Item = &'p Pattern>,
+        ty: Type,
+    ) {
+        let leaves = self.leaves(whole);
+        if leaves.iter().all(|leaf| states[*leaf] == State::Available)
+            && !self.facts.unmatched_carries(patterns, ty)
+        {
+            for leaf in leaves {
+                states[leaf] = State::Empty;
+            }
         }
     }
 
@@ -308,7 +318,8 @@ impl Walk<'_, '_> {
     /// An `is` with arms: each arm walked from what was held before it, as
     /// an `if`'s branches are, its pattern taking the value apart as a
     /// test's does and its guard evaluated; every arm must consume what
-    /// the others do.
+    /// the others do. An arm after those that match every value holding a
+    /// resource holds none.
     pub(super) fn arms(&mut self, expr: &d::Expr, value: &d::Expr, arms: &[d::Arm]) -> Vec<Origin> {
         let whole = self.subject(value);
         let before = self.states();
@@ -332,6 +343,10 @@ impl Walk<'_, '_> {
             }
             if let Some(whole) = whole {
                 let patterns: Vec<&Pattern> = arm.rows.iter().map(|row| &row.pattern).collect();
+                let earlier = unguarded(arms[..at].iter().flat_map(|arm| &arm.rows));
+                let mut reached = self.states();
+                self.empty_if_unmatched(&mut reached, whole, earlier, value.ty);
+                self.set(&reached);
                 self.matched(whole, value, &patterns);
             }
             if let Some(d::GuardedPattern {
@@ -395,4 +410,12 @@ impl Walk<'_, '_> {
             by: self.gone_by(gone),
         }
     }
+}
+
+/// The patterns of the rows that no guard can decline.
+fn unguarded<'r>(
+    rows: impl IntoIterator<Item = &'r d::GuardedPattern>,
+) -> impl Iterator<Item = &'r Pattern> {
+    let certain = rows.into_iter().filter(|row| row.guard.is_none());
+    certain.map(|row| &row.pattern)
 }

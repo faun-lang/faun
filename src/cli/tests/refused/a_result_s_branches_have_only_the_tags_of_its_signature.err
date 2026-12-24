@@ -1,0 +1,22 @@
+error: `[A, B]` has no tag `C`
+ --> a_result_s_branches_have_only_the_tags_of_its_signature.fn:2:36
+  |
+1 | extra : (Result(Nat, [A, C]), Bool) -> Result(Nat, [A, B])
+  |                                        ------------------- expected because of this return type
+2 | extra(given, kept) -> if kept then given else Error(B)
+  |                                    ^^^^^
+
+error: `[A]` has no tag `B`
+ --> a_result_s_branches_have_only_the_tags_of_its_signature.fn:7:33
+  |
+4 | unsigned(given, kept) -> if kept then given else Error(B)
+  | --------------------------------------------------------- function defined here
+...
+7 | closed(given, kept) -> unsigned(given, kept)
+  |                                 ^^^^^
+
+error: `[A]` has no tag `B`
+  --> a_result_s_branches_have_only_the_tags_of_its_signature.fn:11:42
+   |
+11 |   either = if kept then given else Error(B)
+   |                                          ^

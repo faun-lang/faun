@@ -1,0 +1,19 @@
+error: this number cannot be a `Str`
+ --> a_builder_s_and_a_path_s_value_has_the_wrong_type.fn:4:17
+  |
+1 | both : (Str, Str, (Str, Str) -> {a: Str, b: Str}) -> {a: Str, b: Str}
+  | --------------------------------------------------------------------- function defined here
+...
+4 | expect both.{a: 1, b: "x"} == {a: "1", b: "x"}
+  |                 ^ expected `Str`, found a number
+  |
+  = help: write a string: `"1"`
+
+error: this number cannot be a `Str`
+ --> a_builder_s_and_a_path_s_value_has_the_wrong_type.fn:7:23
+  |
+7 | named(r) -> {id.name: 1, *r}
+  |             ---------------- expected because this is `{name: Str}`
+  |                       ^ expected `Str`, found a number
+  |
+  = help: write a string: `"1"`

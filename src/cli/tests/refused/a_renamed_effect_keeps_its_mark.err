@@ -1,0 +1,8 @@
+error: `greet!` cannot be renamed to `greet`
+ --> a_renamed_effect_keeps_its_mark/main.fn:1:27
+  |
+1 | import greetings {greet!: greet}
+  |                           ^^^^^ this needs a `!`
+  |
+  = note: `greet!` is an effect, since its name ends in `!`
+  = help: import it under its own name: `{greet!}`

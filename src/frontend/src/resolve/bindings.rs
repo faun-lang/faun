@@ -7,12 +7,30 @@ use super::{
 };
 
 impl ClauseResolver<'_> {
-    /// The names bound since `before` go out of scope with `place`.
+    /// The names bound since `before` go out of scope with `place`. Those of a
+    /// test that might not have succeeded do not go back to what they meant.
     pub(super) fn hide(&mut self, before: &HashMap<Symbol, h::LocalId>, place: HiddenPlace) {
         for name in self.bound_since(before).into_keys() {
             self.hidden.insert(name, place);
             self.tested.push(name);
+            if matches!(place, HiddenPlace::Test | HiddenPlace::Alternative) {
+                self.untested.insert(name);
+            }
         }
+    }
+
+    /// Whether `name` is that of a test which might not have succeeded here,
+    /// and not one bound since.
+    pub(super) fn is_untested(&self, name: Symbol) -> bool {
+        self.untested.contains(&name) && !self.locals.contains_key(&name)
+    }
+
+    /// The names of a test within `part` say nothing of the names after it.
+    pub(super) fn apart<T>(&mut self, part: impl FnOnce(&mut Self) -> T) -> T {
+        let untested = self.untested.clone();
+        let resolved = part(self);
+        self.untested = untested;
+        resolved
     }
 
     fn bound_since(&self, before: &HashMap<Symbol, h::LocalId>) -> HashMap<Symbol, h::LocalId> {
@@ -43,7 +61,7 @@ impl ClauseResolver<'_> {
             // Run explicit pattern equalities only after the shape matches.
             s::ExprKind::Is(tested, pattern) => {
                 self.part_compared(pattern, tree[tested].span.text(self.source))?;
-                let value = self.expr(tested)?;
+                let value = self.own_names(tested)?;
                 let comparing = self.compared.replace(Vec::new());
                 let pattern_span = tree[pattern].span();
                 let pattern = self.pattern(pattern);
@@ -77,9 +95,18 @@ impl ClauseResolver<'_> {
                 let Alternatives { left, right } = self.either(left, right)?;
                 h::ExprKind::Binary(s::BinaryOp::Or, Box::new(left), Box::new(right))
             }
-            _ => return self.expr(id),
+            _ => return self.own_names(id),
         };
         Ok(self.sites.expr(expression.span, kind))
+    }
+
+    /// A value within a condition, whose names are its own: only a test shares
+    /// its names with the one left of an `|`.
+    fn own_names(&mut self, value: s::ExprId) -> Result<h::Expr, PassError> {
+        let shared = self.alternative.take();
+        let resolved = self.expr(value);
+        self.alternative = shared;
+        resolved
     }
 
     /// An arm's guard and body share its pattern bindings.
@@ -87,7 +114,7 @@ impl ClauseResolver<'_> {
     pub(super) fn arm(&mut self, arm: s::Arm) -> Result<Vec<h::Arm>, PassError> {
         self.tree
             .branches(arm.results)
-            .map(|branch| self.arm_branch(arm.pattern, branch))
+            .map(|branch| self.apart(|resolver| resolver.arm_branch(arm.pattern, branch)))
             .collect()
     }
 
@@ -261,21 +288,24 @@ impl ClauseResolver<'_> {
         right: s::ExprId,
     ) -> Result<Alternatives, PassError> {
         let before = self.locals.clone();
+        let untested = self.untested.clone();
         let left = self.condition(left)?;
         let first = self.bound_since(&before);
+        self.hide(&before, HiddenPlace::Alternative);
         self.locals.clone_from(&before);
         let outer = self.alternative.replace(first.clone());
         let right = self.condition(right);
         self.alternative = outer;
         let right = right?;
         let second = self.bound_since(&before);
+        self.hide(&before, HiddenPlace::Alternative);
         self.locals = before;
-        for (name, local) in first.iter().chain(&second) {
-            if first.get(name) == second.get(name) {
-                self.locals.insert(*name, *local);
-            } else {
-                self.hidden.insert(*name, HiddenPlace::Alternative);
-                self.tested.push(*name);
+        for (name, local) in first {
+            if second.get(&name) == Some(&local) {
+                self.locals.insert(name, local);
+                if !untested.contains(&name) {
+                    self.untested.remove(&name);
+                }
             }
         }
         Ok(Alternatives { left, right })
@@ -318,7 +348,7 @@ impl ClauseResolver<'_> {
             };
             let scope = self.locals.clone();
             let read_before = std::mem::take(&mut self.read);
-            let resolved = self.expr(value);
+            let resolved = self.apart(|resolver| resolver.expr(value));
             let read = std::mem::replace(&mut self.read, read_before);
             self.read.extend(read.iter().copied());
             let resolved = resolved?;
@@ -413,7 +443,7 @@ impl ClauseResolver<'_> {
         let condition = self.condition(condition);
         let (kind, whole) = if let s::Statement::Else { .. } = line {
             let yes = condition.and_then(|condition| {
-                let body = self.lines(rest, Some(span))?;
+                let body = self.apart(|resolver| resolver.lines(rest, Some(span)))?;
                 let whole = span.through(body.result.span);
                 let block = self.sites.expr(whole, h::ExprKind::Block(Box::new(body)));
                 Ok((condition, block, whole))
@@ -421,12 +451,14 @@ impl ClauseResolver<'_> {
             self.hide(&before, HiddenPlace::ElseLine);
             self.locals.clone_from(&before);
             let (condition, yes, whole) = yes?;
-            let otherwise = self.expr(early_return)?;
+            let otherwise = self.apart(|resolver| resolver.expr(early_return))?;
             let kind = h::ExprKind::If(Box::new(condition), Box::new(yes), Box::new(otherwise));
             (kind, whole)
         } else {
-            let returned =
-                condition.and_then(|condition| Ok((condition, self.body(early_return, &before)?)));
+            let returned = condition.and_then(|condition| {
+                let returned = self.apart(|resolver| resolver.body(early_return, &before))?;
+                Ok((condition, returned))
+            });
             self.hide(&before, HiddenPlace::IfLine);
             self.locals.clone_from(&before);
             let (condition, returned) = returned?;
@@ -469,7 +501,7 @@ impl ClauseResolver<'_> {
         before: &HashMap<Symbol, h::LocalId>,
     ) -> Result<h::Expr, PassError> {
         let outer = std::mem::replace(&mut self.lambda, BlockNumber(self.blocks));
-        let resolved = self.body(body, before);
+        let resolved = self.apart(|resolver| resolver.body(body, before));
         self.lambda = outer;
         resolved
     }
@@ -479,7 +511,7 @@ impl ClauseResolver<'_> {
         let outer = std::mem::replace(&mut self.block, BlockNumber(self.blocks));
         self.blocks += 1;
         let locals = self.locals.clone();
-        let body = self.lines(lines, None);
+        let body = self.apart(|resolver| resolver.lines(lines, None));
         self.locals = locals;
         self.block = outer;
         body
@@ -627,7 +659,10 @@ impl ClauseResolver<'_> {
         let lambda = &self.lambdas[&local];
         let (written, scope) = (lambda.lambda, lambda.scope.clone());
         let outer = std::mem::replace(&mut self.locals, scope);
-        let mut resolved = self.expr(written);
+        let mut resolved = self.apart(|resolver| {
+            resolver.untested.clear();
+            resolver.expr(written)
+        });
         self.locals = outer;
         if let Ok(resolved) = &mut resolved {
             resolved.span = self.tree[part].span;
@@ -674,11 +709,14 @@ impl ClauseResolver<'_> {
         }
         let values = self.parts(tree[arguments].iter().copied())?;
         let outer = std::mem::replace(&mut self.locals, scope.clone());
-        let resolved = tree[parameters]
-            .iter()
-            .map(|&parameter| self.total_pattern(parameter))
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(|patterns| Ok((patterns, self.lambda_body(body, &scope)?)));
+        let resolved = self.apart(|resolver| {
+            resolver.untested.clear();
+            tree[parameters]
+                .iter()
+                .map(|&parameter| resolver.total_pattern(parameter))
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(|patterns| Ok((patterns, resolver.lambda_body(body, &scope)?)))
+        });
         self.locals = outer;
         let (patterns, result) = resolved?;
         let mut bindings = Vec::with_capacity(patterns.len());

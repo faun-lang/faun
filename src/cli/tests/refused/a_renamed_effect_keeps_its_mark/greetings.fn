@@ -1,0 +1,4 @@
+import faun.host {Host}
+export {greet!}
+greet! : Host => {}
+greet!(host) -> host.println!("hello")

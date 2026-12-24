@@ -1,0 +1,7 @@
+error: type `Pair` needs a parameter in its parentheses
+ --> an_alias_without_parameters_has_no_parentheses.fn:1:5
+  |
+1 | Pair() = (Nat, Nat)
+  |     ^^
+  |
+  = help: remove the parentheses: `Pair`

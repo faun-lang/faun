@@ -1,0 +1,8 @@
+error: this binding does not handle every tag
+ --> a_binding_destructures_only_a_row_of_one_tag.fn:3:3
+  |
+3 |   Circle(r) = shape
+  |   ^^^^^^^^^ only this pattern matches
+  |
+  = note: the missing case is `Square(_)`
+  = help: test the value: `shape is Circle(r) else return …`

@@ -18,11 +18,13 @@ definition can both begin with a name.
 - **A signature is checked,** and the body may use only what it states.
 - **`_` leaves a part to inference,** most often a result's error row:
   `parse : Str -> _`. Such a signature takes no `where`.
-- **A function is generic, a value is not.** `n = 200` has one type, which
-  its uses across the program decide.
+- **An unsigned function is generic, an unsigned value is not.** `n = 200`
+  has one type, which its uses across the program decide. A signature can
+  make a value generic: `none : List(a)`.
 - **A bound is structural.** Any type with the member meets it, and nothing
   declares that it does. In the body, `a.zero` reads a member of the type
-  `a`.
+  `a`, even where the module defines a value `a`. A member can take a
+  function but, like any definition, returns none.
 
 Everything is specialized: a definition is compiled once for each set of
 types, and a bound becomes a direct call.
@@ -40,6 +42,19 @@ Str, *}` is any record with a `name`, and the failures of two `?`s join into
 one row. `*` is the part only the caller knows, so it may be written only
 where a value comes in from the caller, never in a result.
 
+**A value returned may have fewer tags than the signature's result.** Each
+value a signed definition returns is checked against the signature on its
+own: a clause's, a guard's, a `return`'s, a `?`'s error, and each branch of
+an `if` and arm of an `is` that is the result.
+
+```ruby
+or_empty : (Result(Nat, [Missing]), Bool) -> Result(Nat, [Missing, Empty])
+or_empty(found, any) -> if any then found else Error(Empty)
+```
+
+A name has one row, so the branches of `r = if …` must agree. An unsigned
+definition's must too.
+
 ## `[]` never returns
 
 `[]`, the row with no tags, has no values. It is the result of `exit!`. Where
@@ -48,8 +63,10 @@ paths join, a path of type `[]` takes the type of the others, so `if ok then
 
 ## When nothing decides a type
 
-- **A numeral** is a `Nat`, or an `Int` if it is negated. One with a point or
-  an exponent is an `F64`.
+- **A numeral** is a `Nat`, or an `Int` if it is negated. If a method called
+  on it belongs to only one integer type, it is of that type: the `97` in
+  `97.is_ascii_letter()` is a `U8`. One with a point or an exponent is an
+  `F64`.
 - **A type only shown or compared** is `[]`, as the element of a printed
   `[]`. No value has that type, so the choice changes nothing.
 - **A type that no value has,** as the element of the `[]` in `[].size()`, is
@@ -62,7 +79,7 @@ paths join, a path of type `[]` takes the type of the others, so `if ok then
   and one `add` for each type, so no instances can conflict. Bounds can be
   inferred. The cost is that a bound states a shape and no law.
 - **Why no subtyping?** Inferred types stop being readable. Rows cover most
-  uses. The cost is no implicit widening of a declared type.
+  uses. The cost is that only a returned value's row widens.
 - **Why no higher-kinded or higher-rank types?** Inference stops being
   decidable, and here they would share only a name. The cost is that
   `traverse` is written once for each container.

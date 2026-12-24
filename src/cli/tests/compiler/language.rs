@@ -34,6 +34,30 @@ const RUNNING: &[Program] = &[
         expected: 145,
     },
     Program {
+        name: "a type variable of the signature comes before a value of its name",
+        source: "a = {zero: 90}
+
+         Meters : Nat.(
+           zero : Meters
+           zero = Meters(7)
+
+           of_nat : Nat -> Meters
+           of_nat(n) -> Meters(n)
+         )
+
+         start : (a, Nat) -> (a, a) where a.zero : a & a.of_nat : Nat -> a
+         start(_, n) -> (a.zero, a.of_nat(n))
+
+         other : b -> Nat
+         other(_) -> a.zero
+
+         main!(host) -> (
+           (Meters(zero), Meters(n)) = start(Meters(1), host.args!().size() + 1)
+           host.exit!(U8.wrap(zero * 10 + n + other(1)))
+         )",
+        expected: 162,
+    },
+    Program {
         name: "a wrapper's constructor around an update copies a value of the wrapper",
         source: "Scheduler : {queued: Nat, held: Nat}
          Boxed(a) : {value: a, count: Nat}
@@ -57,6 +81,54 @@ const RUNNING: &[Program] = &[
            host.exit!(U8.wrap(s.queued + held.held + boxed.count * 10 + boxed.value.size() + cursor.at + cursor.line.column + cursor.line.number))
          )",
         expected: 166,
+    },
+    Program {
+        name: "a wrapper's constructor copies a wrapper that a field or a method gives",
+        source: "Scheduler : {queued: Nat, held: Nat}.(
+           drained : Scheduler -> Scheduler
+           drained(scheduler) -> Scheduler({held: 0, *scheduler})
+         )
+         Machine : {scheduler: Scheduler, ticks: {low: Nat, high: Nat}}
+
+         field : {scheduler: Scheduler} -> Scheduler
+         field(machine) -> Scheduler({queued: 5, *machine.scheduler})
+
+         method : Scheduler -> Scheduler
+         method(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler.drained()})
+
+         path : {machine: Machine} -> Machine
+         path(room) -> Machine({ticks.low: 9, *room.machine})
+
+         main!(host) -> (
+           args = host.args!()
+           scheduler = Scheduler({queued: args.size(), held: 40})
+           field = field({scheduler})
+           method = method(scheduler)
+           path = path({machine: Machine({scheduler, ticks: {low: 1, high: 3}})})
+           host.exit!(U8.wrap(field.queued + field.held + method.queued * 50 + method.held + path.ticks.low + path.ticks.high))
+         )",
+        expected: 157,
+    },
+    Program {
+        name: "a value right of an `|` has names of its own, at types of their own",
+        source: "asked : (Result(Nat, [Gone]), List(Bool), Result(Bool, [Gone])) -> Nat
+         asked(r, xs, s) -> (
+           listed = if r is Ok(n) | xs.any(|n| n) then 1 else 0
+           counted = if r is Ok(n) | (
+             n = xs.is_empty()
+             n
+           ) then 2 else 0
+           denied = if r is Ok(n) | !(s is Ok(n) & n) then 4 else 0
+           listed + counted + denied
+         )
+
+         main!(host) -> (
+           args = host.args!()
+           few = asked(Error(Gone), [args.is_empty(), True], Ok(True))
+           more = asked(Error(Gone), [], Error(Gone))
+           host.exit!(U8.wrap(few * 10 + more))
+         )",
+        expected: 16,
     },
     Program {
         name: "a lambda bound to a name may name a parameter's whole and unpack it",

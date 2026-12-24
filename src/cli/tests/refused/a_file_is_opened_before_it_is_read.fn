@@ -8,3 +8,6 @@ import faun.host {Files}
 
 first! : Files => Str
 first!(files) -> files.read_text!("in.txt")
+
+grouped! : Files => Str
+grouped!(files) -> (files.read_text!("in.txt"))

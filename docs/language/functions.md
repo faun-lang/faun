@@ -13,6 +13,9 @@ size([_, *rest]) -> 1 + size(rest)
 expect size(["a", "b"]) == 2
 ```
 
+- **A definition is written in one place:** the signature, then the clauses,
+  with nothing but comments between them. Its `expect` lines come after the
+  last clause. The same holds in a type's block.
 - **A call passes every argument.** There is no currying, and there are no
   default, named or variadic arguments. A record serves:
   `columns({indent: 4, *plain})`.
@@ -153,13 +156,15 @@ to move back.
 
 ### Precedence
 
-From loosest: `|`, `&`, `is`, the comparisons, the shifts, `+` and `-`, then
-`*`, `/` and `%`, the prefixes, and calls. Pairs that programmers
+From loosest: `|` and `^`, `&`, `is`, the comparisons, the shifts, `+` and
+`-`, then `*`, `/` and `%`, the prefixes, and calls. Pairs that programmers
 remember differently have no order and need parentheses:
 
 - `^` beside `&` or `|`;
 - a shift beside arithmetic, `&`, `|`, `^` or a shift: `(hi << 8) | lo`;
-- a comparison of a comparison, `a == b == c`.
+- a comparison of a comparison, `a == b == c`;
+- an `is`, its arms included, before a tighter operator or another `is`:
+  `(size is (Small then 1 Large then 2)) + 1`.
 
 `x == 3 & y == 5` needs none, and a mask does: `(b & mask) == mask`. Without
 them it is a type error that says so. Rust's order would free masks and

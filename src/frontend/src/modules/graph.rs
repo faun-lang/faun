@@ -5,11 +5,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::lex::{Kind, lex};
+
 use super::{
     Diagnostic, ImportItem, ImportPath, ImportSource, ImportedModule, Interface, LinkedImport,
-    LoadError, LoadedModule, Loader, Loading, Module, ModuleId, Root, Source, cannot_read,
-    declarations, exports, expose_import, import_cycle, import_paths, module_name_clash,
-    module_path, name_clash, read_source, similar,
+    LoadError, LoadedModule, Loader, Loading, Module, ModuleFileError, ModuleId, Root, Source,
+    cannot_read, declarations, exports, expose_import, import_cycle, import_paths,
+    module_name_clash, module_path, name_clash, read_source, similar,
 };
 
 #[derive(Default)]
@@ -58,6 +60,40 @@ struct LinkedImports {
 struct ParsedModule {
     file: Arc<Source>,
     syntax: Module,
+}
+
+/// The file of the package's own module that `parts` names as well as a
+/// module of a dependency. `visiting` contains those importing this one,
+/// which it cannot import.
+fn module_hidden_by_dependency(
+    root: &Root,
+    parts: &[String],
+    visiting: &[PathBuf],
+) -> Option<String> {
+    let dependency = root.dependencies.get(&parts[0])?;
+    let module = match module_path(&root.directory, parts) {
+        Ok(module) => module,
+        Err(ModuleFileError::Ambiguous { flat, .. }) => return Some(flat),
+        Err(ModuleFileError::Missing { .. }) => return None,
+    };
+    let shown = module.strip_prefix(&root.directory).unwrap_or(&module);
+    let shown = shown.display().to_string();
+    let module = module.canonicalize().ok()?;
+    let dependency = dependency.canonicalize().ok()?;
+    // A dependency in a folder of this package keeps its own modules there.
+    let folder = dependency.parent()?;
+    let directory = root.directory.canonicalize().ok()?;
+    let has_folder = folder != directory && folder.starts_with(directory);
+    let is_dependency = module == dependency || has_folder && module.starts_with(folder);
+    let is_own = !is_dependency && !visiting.contains(&module) && !has_header(&module);
+    is_own.then_some(shown)
+}
+
+/// A module with a header is the root of another package, such as the next
+/// program in a folder of examples.
+fn has_header(module: &Path) -> bool {
+    let text = std::fs::read_to_string(module).unwrap_or_default();
+    lex(&text).is_ok_and(|tokens| tokens[0].kind == Kind::KwPackage)
 }
 
 impl Loader {
@@ -152,6 +188,11 @@ impl Loader {
                 .ok_or_else(|| LoadError::HostImportsItself.unplaced());
         }
         if let Some(package) = self.package_root(root, &parts[0], graph)? {
+            if let Some(module) = module_hidden_by_dependency(root, parts, &graph.visiting) {
+                let dependency = parts[0].clone();
+                let error = LoadError::ModuleOrDependency { module, dependency };
+                return Err(error.at(importer.file, import.path_span()));
+            }
             return Ok(ImportTarget::Package(package));
         }
         let module = module_path(&root.directory, parts).map_err(|error| {
@@ -160,10 +201,7 @@ impl Loader {
                 similar: similar::module(self, root, parts, importer.path),
                 error,
             }
-            .at(
-                importer.file,
-                import.part_spans[0].through(import.part_spans[parts.len() - 1]),
-            )
+            .at(importer.file, import.path_span())
         })?;
         let id = self.discover(&module, Loading::Within(root), graph)?;
         Ok(ImportTarget::Direct(id))

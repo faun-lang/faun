@@ -586,6 +586,35 @@ fn arithmetic_leaves_the_result_type_to_the_method() {
     assert_eq!(checked_message(source), Ok(()));
 }
 
+/// A member that a bound needs takes a function as a signature does.
+#[test]
+fn a_bound_s_member_takes_a_function_and_returns_none() {
+    for (member, expected) in [
+        ("m : (a, Nat -> Nat) -> a", Ok(())),
+        ("m : a -> List(Nat)", Ok(())),
+        (
+            "m : a -> (Nat -> Nat)",
+            Err("`a.m` cannot return a function"),
+        ),
+        (
+            "m : a -> List(Nat -> Nat)",
+            Err("`a.m` cannot return a value that contains a function"),
+        ),
+        (
+            "m : (a, List(Nat -> Nat)) -> a",
+            Err("`a.m` cannot take a value that contains a function"),
+        ),
+        (
+            "m : (a, Nat -> (Nat -> Nat)) -> a",
+            Err("this callback cannot return a function"),
+        ),
+    ] {
+        let source = format!("same : a -> a where a.{member}\nsame(x) -> x\n");
+        let expected = expected.map_err(str::to_owned);
+        assert_eq!(checked_message(&source), expected, "{member}");
+    }
+}
+
 const PAYLOAD: &str = "T1 : [A1(Nat), C1([Bad, Worse])]\n";
 
 /// A payload is the closed row its constructor declares, even where the

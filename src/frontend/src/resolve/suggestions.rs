@@ -43,25 +43,64 @@ impl NamedCall {
     }
 }
 
-/// The types that `module` could import, with where each is.
+/// A type that a module could import, and that a name it does not declare
+/// could mean.
+pub(super) struct ImportableType {
+    path: String,
+    chance: Chance,
+}
+
+/// How likely a name is to mean the type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chance {
+    Likely,
+    /// The program could as well have a type of its own in mind.
+    Even,
+}
+
+/// The types that `module` could import. The host's data has everyday names,
+/// such as `Entry` and `Line`, which mean it only in a module that imports
+/// from the host.
 pub(super) fn importable_types(
     module: &LoadedModule,
     modules: &[LoadedModule],
-) -> HashMap<Symbol, String> {
+    symbols: &Symbols,
+) -> HashMap<Symbol, ImportableType> {
     let mut importable = HashMap::default();
     for source in &module.import_sources {
-        for &name in source.interface(modules).types.keys() {
-            importable
-                .entry(name)
-                .or_insert_with(|| source.path.clone());
+        let types = &source.interface(modules).types;
+        let is_host = source.path == "faun.host";
+        let is_imported_from = types.values().any(|exported| {
+            let mut own = module.scope.types.values();
+            own.any(|own| own.canonical == exported.canonical)
+        });
+        for (&name, binding) in types {
+            let chance = if !is_host || has_effect(binding, symbols) {
+                Chance::Likely
+            } else if is_imported_from {
+                Chance::Even
+            } else {
+                continue;
+            };
+            importable.entry(name).or_insert_with(|| ImportableType {
+                path: source.path.clone(),
+                chance,
+            });
         }
     }
     importable
 }
 
+fn has_effect(binding: &TypeBinding, symbols: &Symbols) -> bool {
+    let mut methods = binding.methods.keys();
+    methods.any(|&method| symbols.text(method).ends_with('!'))
+}
+
+/// `name` is written with `arguments` types.
 pub(super) fn unknown_type(
     module: ModuleId,
     name: s::Name,
+    arguments: usize,
     source: &str,
     scope: &Scope,
     symbols: &Symbols,
@@ -70,17 +109,28 @@ pub(super) fn unknown_type(
     let import = symbols
         .find(&written)
         .and_then(|name| scope.importable_types.get(&name));
-    let problem = match import {
-        Some(from) => NameError::UnimportedType {
-            import: format!("import {from} {{{written}}}"),
-            name: written,
-        },
-        None => NameError::Unknown {
+    let similar = || {
+        familiar_type(&written, scope, symbols)
+            .or_else(|| similar(&written, scope.names.types.keys(), symbols))
+    };
+    let problem = if let Some(ImportableType { path, chance }) = import {
+        let import = format!("import {path} {{{written}}}");
+        let name = written;
+        match chance {
+            Chance::Likely => NameError::UnimportedType { name, import },
+            Chance::Even => NameError::UndeclaredOrUnimportedType { name, import },
+        }
+    } else if let Some(similar) = similar() {
+        NameError::Unknown {
             kind: NameKind::Type,
-            similar: familiar_type(&written, scope, symbols)
-                .or_else(|| similar(&written, scope.names.types.keys(), symbols)),
             name: written,
-        },
+            similar: Some(similar),
+        }
+    } else {
+        NameError::UndeclaredType {
+            name: written,
+            parameters: arguments,
+        }
     };
     error(module, name.0, problem)
 }
@@ -313,6 +363,11 @@ impl ClauseResolver<'_> {
         let argument = call.and_then(NamedCall::only_argument);
         let argument = argument.map(|argument| &self.tree[argument]);
         let foreign = match argument {
+            Some(argument) if written == "Str" && self.is_list_of_numbers(argument) => {
+                Some(Foreign::Bytes {
+                    value: argument.span,
+                })
+            }
             Some(_) if written == "Str" => call.and_then(|call| self.converted_to_text(call)),
             Some(argument) if matches!(argument.kind, s::ExprKind::String(_)) => has("from_str")
                 .then_some(Foreign::Parse {
@@ -465,7 +520,7 @@ impl ClauseResolver<'_> {
             )
         });
         (is_type && !is_derived)
-            .then(|| unknown_type(self.module, owner, self.source, self.scope, self.symbols))
+            .then(|| unknown_type(self.module, owner, 0, self.source, self.scope, self.symbols))
     }
 
     fn foreign(&self, written: &str, call: Option<NamedCall>) -> Option<Foreign<'static>> {
@@ -491,6 +546,16 @@ impl ClauseResolver<'_> {
             Purpose::Input if self.host_has("Stdin", "read_text!") => Foreign::Input,
             Purpose::Null | Purpose::Open | Purpose::Input => return None,
         })
+    }
+
+    fn is_list_of_numbers(&self, expression: &s::Expr) -> bool {
+        let s::ExprKind::List(elements, None) = expression.kind else {
+            return false;
+        };
+        let elements = &self.tree[elements];
+        let is_number =
+            |&element: &s::ExprId| matches!(self.tree[element].kind, s::ExprKind::Number(_));
+        !elements.is_empty() && elements.iter().all(is_number)
     }
 
     /// `str(x)`, unless it is a part of what a `${…}` contains.

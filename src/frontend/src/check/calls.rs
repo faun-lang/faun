@@ -1,12 +1,13 @@
 use super::{
-    BoundMember, BoundSite, Callee, Cause, Checker, ExpressionSite, HashSet, Mismatch, ModuleId,
-    ModuleSite, PassError, Reach, Scheme, Symbol, Ty, TypePair, View, WrittenCall, callback_counts,
-    free_scheme, free_variables, h, n, show, show_mismatch, show_pair,
+    BoundMember, BoundSite, Callee, Cause, Checker, ExpressionSite, HashSet, LEAVING_GUARD,
+    Mismatch, ModuleId, ModuleSite, PassError, Reach, Scheme, Symbol, Ty, TypePair, View,
+    WrittenCall, callback_counts, free_scheme, free_variables, h, n, show, show_mismatch,
+    show_pair,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::check::unimported::constructor_names;
-use crate::diagnostic::{HasAdvice, Message, Rewrite};
+use crate::diagnostic::{HasAdvice, Message, Rewrite, defect};
 use crate::spelling::{self, closest};
 use crate::unimported::UnimportedConstructor;
 use faun_diagnostics::calls::{
@@ -553,7 +554,7 @@ impl Checker<'_> {
         // Settle the operand first so the join sees the producer's own row.
         self.settle(marks)?;
         let Some(Some(join)) = self.work.return_joins.last().copied() else {
-            return Err(returns::guard_tries().at(module, span));
+            return Err(defect(LEAVING_GUARD).at(ModuleSite { module, span }));
         };
         // An early `Error` counts as a result input.
         self.record_try(join, span);

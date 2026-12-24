@@ -1,0 +1,8 @@
+error: `?` cannot return early from the right side of `&` or `|`
+ --> the_right_of_an_operator_does_not_leave_at_any_type.fn:2:27
+  |
+2 | masked(n, text) -> Ok(n & Nat.from_str(text)?)
+  |                           ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: on a `Bool`, this side runs only where the left does not decide
+  = help: bind the value with `?` on the line above, and use its name here

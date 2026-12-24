@@ -36,15 +36,14 @@ through a pointer.
 
 ### Running a cartridge
 
-Mesen, the emulator, is in the flake's `nes` shell and not the default
-one, being a gigabyte to fetch. `faun run` opens a cartridge in its
-window, where the first controller's keys are set; the tests that play a
-cartridge run it without one, a script holding the controller:
+[Mesen](https://github.com/nesdev-org/MesenCE), the emulator, must be on
+the path as `Mesen`. `faun run` opens a cartridge in its window, where the
+first controller's keys are set; the tests that play a cartridge run it
+without one, a script holding the controller:
 
 ```sh
-nix develop .#nes --command cargo run --release -- \
-  run --target mos6502-nes examples/nes/bricks/main.fn
-nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored all
+cargo run --release -- run --target mos6502-nes examples/nes/bricks/main.fn
+cargo test -p faun --test nes -- --include-ignored
 ```
 
 ## Where it stands

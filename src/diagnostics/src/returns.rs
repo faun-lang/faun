@@ -4,17 +4,6 @@ use crate::Span;
 use crate::diagnostic::{Advised, Message, ModuleSite, PassError, Piece, Rewrite, with_article};
 
 #[must_use]
-pub fn guard_returns() -> Message {
-    Message::new("this guard cannot return early").help("return in the clause's body")
-}
-
-#[must_use]
-pub fn guard_tries() -> Message {
-    Message::new("this guard cannot return early with `?`")
-        .help("match the `Result` in the clause's body")
-}
-
-#[must_use]
 pub fn expectation_tries() -> Message {
     Message::new("`?` cannot return early from an `expect`")
         .help("compare the whole `Result`: `result.map(f) == Ok(value)`")

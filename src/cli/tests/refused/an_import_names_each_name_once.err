@@ -1,0 +1,9 @@
+error: this import names `max` twice
+ --> an_import_names_each_name_once.fn:1:24
+  |
+1 | import faun {max, min, max: largest}
+  |              ---       ^^^ named again here
+  |              |
+  |              first named here
+  |
+  = help: remove one of them

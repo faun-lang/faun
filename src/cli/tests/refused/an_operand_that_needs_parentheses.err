@@ -6,13 +6,13 @@ error: this `is` cannot test the result of another `is`
   |
   = help: join two tests with `&`: `a is P & b is Q`
 
-error: this `==` needs parentheses around the test before it
+error: this `==` needs parentheses around the `is` before it
  --> an_operand_that_needs_parentheses.fn:2:23
   |
 2 | equal(x, y) -> x is 3 == y
   |                       ^^
   |
-  = help: group the test: `(x is 3) == y`
+  = help: group the `is`: `(x is 3) == y`
 
 error: this `if` needs parentheses
  --> an_operand_that_needs_parentheses.fn:3:19

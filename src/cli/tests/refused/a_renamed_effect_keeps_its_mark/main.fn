@@ -1,0 +1,3 @@
+import greetings {greet!: greet}
+import faun.host {Host}
+go!(host) -> greet(host)

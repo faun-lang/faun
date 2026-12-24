@@ -1,0 +1,9 @@
+error: this arm cannot run
+ --> an_arm_whose_range_is_repeated_cannot_run.fn:5:3
+  |
+4 |   ('0'..'9', _) then 1
+  |   ------------- this matches them
+5 |   ('0'..'9', Ok(_)) then 3
+  |   ^^^^^^^^^^^^^^^^^ earlier arms match all of these values
+  |
+  = help: move this arm above the one that matches them, or remove it

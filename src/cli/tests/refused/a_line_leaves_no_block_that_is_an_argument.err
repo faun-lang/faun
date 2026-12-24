@@ -1,0 +1,7 @@
+error: this line cannot return early from inside an expression
+ --> a_line_leaves_no_block_that_is_an_argument.fn:8:16
+  |
+8 |     n > 1 else return 60
+  |                ^^^^^^^^^
+  |
+  = help: bind the block's value on its own line, and use its name here

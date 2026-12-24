@@ -1,0 +1,7 @@
+letter = "abc"[0]
+
+rest = "abc"[1:]
+
+last = "abc"[-1]
+
+list = [1, 2][0]

@@ -704,6 +704,8 @@ fn convert_pattern(pattern: &t::Pattern) -> Pattern {
         },
         t::Pattern::Range(..) => Pattern::Range,
         t::Pattern::Ending(..) => Pattern::Ending,
+        // `[*rest]` is the whole list, the one list pattern of a binding.
+        t::Pattern::List(elements, Some(rest)) if elements.is_empty() => convert(rest),
         t::Pattern::List(elements, rest) => Pattern::List(
             elements.iter().map(convert).collect(),
             rest.as_deref().map(convert).map(Box::new),

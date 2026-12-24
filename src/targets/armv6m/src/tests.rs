@@ -52,7 +52,7 @@ fn run(programs: &[Program]) -> Vec<String> {
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("board.py"))
         .args(&images)
         .output()
-        .expect("python3 on the path, as in the dev shell");
+        .expect("python3 on the path");
     assert!(
         output.status.success(),
         "{}",

@@ -1,0 +1,18 @@
+ask!(host) -> (
+  host.println!("name?")
+  host.stdin.read_text!()
+)
+
+show!(text, host) -> (
+  _ = host.stdin.read_text!()
+  host.println!(text)
+)
+
+Point : {x: Nat}.(
+  shifted : (Point, Nat) -> Point
+  shifted(p, n) -> Point({x: p.x + n})
+)
+
+moved(p) -> p.x + p.shifted(1).x
+
+lost(r) -> r.name.size() + r.missing()

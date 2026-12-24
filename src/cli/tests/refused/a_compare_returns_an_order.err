@@ -1,0 +1,8 @@
+error: `compare` of `Weight` needs to return an `Order`
+ --> a_compare_returns_an_order.fn:2:33
+  |
+2 |   compare : (Weight, Weight) -> Nat
+  |                                 ^^^
+  |
+  = note: `==` and `<` read the result of `compare`
+  = help: return `Lt`, `Eq` or `Gt`, or give the method another name

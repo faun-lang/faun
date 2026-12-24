@@ -1,0 +1,7 @@
+error: this guard cannot return early
+ --> an_arm_s_guard_does_not_return_early.fn:6:9
+  |
+6 |       2 return 9
+  |         ^^^^^^^^
+  |
+  = help: return in the block after its `then`

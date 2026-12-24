@@ -1,0 +1,52 @@
+error: `limit` is not in scope here
+ --> a_name_a_test_might_not_bind_hides_the_one_outside.fn:4:36
+  |
+4 | right_of_or(r) -> r is Ok(limit) | limit > 8
+  |                                    ^^^^^ the test that binds `limit` might not succeed here
+  |
+  = note: the names in a test are in scope along `&`, and in the `then` of its `if`
+  = help: to read the `limit` from outside the test, give the one in the test another name
+
+error: `limit` is not in scope here
+ --> a_name_a_test_might_not_bind_hides_the_one_outside.fn:7:57
+  |
+7 | in_the_then(r, ready) -> if r is Ok(limit) | ready then limit else 0
+  |                                                         ^^^^^ the test that binds `limit` might not succeed here
+  |
+  = note: `|` keeps only the names that both sides bind
+  = help: to read the `limit` from outside the test, give the one in the test another name
+
+error: `limit` is not in scope here
+  --> a_name_a_test_might_not_bind_hides_the_one_outside.fn:10:48
+   |
+10 | negated(r) -> if !(r is Ok(limit)) then 0 else limit
+   |                                                ^^^^^ the test that binds `limit` might not succeed here
+   |
+   = note: the names in a test are in scope along `&`, and in the `then` of its `if`
+   = help: to read the `limit` from outside the test, give the one in the test another name
+
+error: `limit` is not in scope here
+  --> a_name_a_test_might_not_bind_hides_the_one_outside.fn:15:3
+   |
+15 |   limit
+   |   ^^^^^ the test that binds `limit` might not succeed here
+   |
+   = note: the names in a test are in scope along `&`, and in the `then` of its `if`
+   = help: to read the `limit` from outside the test, give the one in the test another name
+
+error: `limit` is not in scope here
+  --> a_name_a_test_might_not_bind_hides_the_one_outside.fn:19:43
+   |
+19 | in_an_argument(r) -> (r is Ok(limit)).and(limit > 8)
+   |                                           ^^^^^ the test that binds `limit` might not succeed here
+   |
+   = help: join the test and its use with `&`: `r is Ok(v) & v < 100`
+   = help: to read the `limit` from outside the test, give the one in the test another name
+
+error: `v` is not in scope here
+  --> a_name_a_test_might_not_bind_hides_the_one_outside.fn:22:36
+   |
+22 | no_name_outside(r) -> r is Ok(v) | v.is_zero()
+   |                                    ^ the test that binds `v` might not succeed here
+   |
+   = note: the names in a test are in scope along `&`, and in the `then` of its `if`

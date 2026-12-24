@@ -1,0 +1,4 @@
+Weight : [Weight(Nat)].(
+  compare : (Weight, Weight) -> Nat
+  compare(Weight(a), Weight(b)) -> a - b
+)

@@ -37,7 +37,7 @@ fn run_changing(milliseconds: u32, changes: &[&str], image: &Path) -> String {
         .args(changes.iter().flat_map(|change| ["--set", change]))
         .arg(image)
         .output()
-        .expect("python3 on the path, as in the dev shell");
+        .expect("python3 on the path");
     assert!(
         output.status.success(),
         "{}",

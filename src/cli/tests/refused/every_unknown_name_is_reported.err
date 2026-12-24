@@ -23,6 +23,8 @@ error: unknown type `Sting`
   |
 8 | label : Nat -> Sting
   |                ^^^^^
+  |
+  = help: declare it, such as `Sting : {name: Str}` or `Sting : [First, Second]`
 
 error: unknown name `noun`
  --> every_unknown_name_is_reported.fn:9:29

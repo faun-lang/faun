@@ -42,7 +42,7 @@ pub(crate) fn find_measurer() -> Result<(), String> {
     if found.status.success() {
         Ok(())
     } else {
-        Err("python3 has no wasmtime; run inside `nix develop .#fuzz`".into())
+        Err("python3 has no wasmtime; install the package `wasmtime`".into())
     }
 }
 
