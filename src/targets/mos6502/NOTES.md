@@ -69,11 +69,11 @@ What moved the 6502 most, for whoever works on it next:
 - **A frame at a fixed address where nothing recurs.** A function no
   cycle of calls reaches again has one call live at most, so its frame
   lies in the zero page past every frame a chain of calls to it holds,
-  and its slots are pairs. One too large keeps its most used slots there,
-  which took a sixth of the cycles from richards. In `tests/ladder.rs` that took two thirds or
+  and its slots are pairs. In `tests/ladder.rs` that took two thirds or
   more of the cycles from the rungs without a loop, and a third to a
   half of every rung's bytes. Loops gained little: their slots were
-  already copied to pairs around them.
+  already copied to pairs around them. A frame too large for that keeps
+  its most used slots there, which took a sixth of richards' cycles.
 - **A number below twice a constant divisor is divided by comparing.**
   The 6502 divides sixteen bits with a routine of some 600 cycles,
   where a remainder of a sum of two remainders, as in Fletcher's
