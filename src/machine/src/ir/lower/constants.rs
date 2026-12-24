@@ -591,7 +591,11 @@ impl Lowering<'_> {
                 let carried = self.carried(id, self.facts.expression_bounds(expr));
                 ReturnValue::Value(self.lower_static_value(b, carried, value))
             }
-            barb::Expr::Con(ctor, args) => self.construct(b, expr, ctor, args, locals).into(),
+            barb::Expr::Con(ctor, args) => {
+                let kept = self.fields_without_emptied(b, expr, ctor, args, locals);
+                let locals = kept.as_deref().unwrap_or(locals);
+                self.construct(b, expr, ctor, args, locals).into()
+            }
             barb::Expr::Call(function, args) => self.call(b, expr, function, args, locals, statics),
             barb::Expr::Match(scrutinee, arms) => {
                 // The single inhabitant needs no machine value.

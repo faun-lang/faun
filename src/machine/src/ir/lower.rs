@@ -34,6 +34,7 @@ mod byte_equality;
 mod calls;
 mod constants;
 mod construct;
+mod emptied;
 mod flow;
 mod fused;
 mod host_calls;
@@ -214,7 +215,7 @@ fn lowering<'a>(
     machine: &mut Program,
     stored: &'a super::data_layout::StoredLists,
 ) -> Lowering<'a> {
-    Lowering {
+    let mut lowering = Lowering {
         floats: routines.floats(),
         wide_not_above: routines
             .wide_float(WideFloat::NotAbove)
@@ -233,6 +234,7 @@ fn lowering<'a>(
         byte_tables: std::cell::RefCell::default(),
         stored,
         dense_tags: demand.dense_tags,
+        emptied: emptied::Emptied::default(),
         byte_owners: std::cell::RefCell::default(),
         byte_views: std::cell::RefCell::default(),
         error: std::cell::RefCell::default(),
@@ -240,7 +242,9 @@ fn lowering<'a>(
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
-    }
+    };
+    lowering.emptied = emptied::Emptied::of(&lowering);
+    lowering
 }
 
 /// A machine program holding the entry, for the target `routines` are of.
@@ -1057,6 +1061,7 @@ struct Lowering<'a> {
     byte_tables: std::cell::RefCell<BTreeMap<[u8; 256], super::DataId>>,
     stored: &'a super::data_layout::StoredLists,
     dense_tags: tagged_text::DenseTags,
+    emptied: emptied::Emptied,
     byte_views: std::cell::RefCell<BTreeMap<ValueId, stored::ViewOwner>>,
     byte_owners: std::cell::RefCell<BTreeMap<super::TypeId, FunctionId>>,
     /// Region callbacks return values, so lowering records a deferred layout
