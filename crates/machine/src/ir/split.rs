@@ -9,11 +9,12 @@
 //! Nothing is put on the heap, and a number that fits a word is untouched.
 //!
 //! A sum and a difference go word to word, carrying; a product is the
-//! schoolbook one, kept to as many words as the result is known to need; an
-//! order is decided from the most significant word down; a shift moves whole
-//! words and the bits between them. A quotient and a remainder by a divisor
-//! that fits half a word are short division, and by one that fits a 16-bit
-//! word long division; by a wider one they go through a natural and back.
+//! schoolbook one, kept to as many words as the result is known to need, and
+//! in one routine where the target asks for it; an order is decided from the most
+//! significant word down; a shift moves whole words and the bits between
+//! them. A quotient and a remainder by a divisor that fits half a word are
+//! short division, and by one that fits a 16-bit word long division; by a
+//! wider one they go through a natural and back.
 //!
 //! A routine passed or answering a number wider than a word is passed or
 //! answers it as words, the least significant first, as anything else here
@@ -30,6 +31,9 @@
 //! as 64-bit numbers on a 32-bit target would otherwise multiply and divide
 //! by the base for each. Where code is scarce, as on the 6502, the test
 //! costs more room than its time is worth.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use super::{BufferMove, BufferPosition, BufferSlice};
 use num_bigint::BigUint;
@@ -59,21 +63,24 @@ const LONGEST_DIVIDED_BY_BITS: u16 = 16;
 #[must_use]
 pub fn split(source: &Program, word_bits: u16, widest_bits: u16) -> Program {
     bind(
-        words_of(source, word_bits, widest_bits, true).unwrap_or_else(|| source.clone()),
+        words_of(source, word_bits, widest_bits, true, None).unwrap_or_else(|| source.clone()),
         word_bits,
     )
 }
 
 /// As [`split`], converting a small natural by its low word alone only
-/// where `quick`: that saves time and costs code.
+/// where `quick`: that saves time and costs code. A product that takes more
+/// than `written_products` products of words, where there is such a number,
+/// calls a routine.
 pub(crate) fn split_owned(
     source: Program,
     word_bits: u16,
     widest_bits: u16,
     quick: bool,
+    written_products: Option<usize>,
 ) -> Program {
     bind(
-        words_of(&source, word_bits, widest_bits, quick).unwrap_or(source),
+        words_of(&source, word_bits, widest_bits, quick, written_products).unwrap_or(source),
         word_bits,
     )
 }
@@ -85,7 +92,13 @@ fn bind(mut split: Program, word_bits: u16) -> Program {
     split
 }
 
-fn words_of(source: &Program, word_bits: u16, widest_bits: u16, quick: bool) -> Option<Program> {
+fn words_of(
+    source: &Program,
+    word_bits: u16,
+    widest_bits: u16,
+    quick: bool,
+    written_products: Option<usize>,
+) -> Option<Program> {
     let widths = Widths {
         word_bits,
         widest_bits,
@@ -109,6 +122,8 @@ fn words_of(source: &Program, word_bits: u16, widest_bits: u16, quick: bool) -> 
         from_word: vec![false; source.values_count()],
         naturals: vec![None; source.values_count()],
         narrowed_only: narrowed_only(source, widths),
+        written_products,
+        products: RefCell::default(),
         yields: Vec::new(),
         loops: Vec::new(),
         returns: Vec::new(),
@@ -307,6 +322,10 @@ struct Split {
     naturals: Vec<Option<ValueId>>,
     /// Which values are read only by conversions to a word or less.
     narrowed_only: Vec<bool>,
+    /// See [`Tuning::written_products`](crate::targets::Tuning).
+    written_products: Option<usize>,
+    /// The routine for a product of each number of words that calls one.
+    products: RefCell<BTreeMap<usize, FunctionId>>,
     /// The classes each enclosing `if`'s arms yield, innermost last.
     yields: Vec<Vec<Class>>,
     /// The classes each enclosing loop continues and breaks with.
@@ -931,8 +950,34 @@ impl Split {
         }
     }
 
-    /// The low `x.len()` words of `x * y`, the schoolbook way.
+    /// The low `x.len()` words of `x * y`: written where it is needed, or
+    /// from one routine for each width where it takes more products of words
+    /// than the target writes out.
     fn product(&self, b: &mut Builder, x: &[ValueId], y: &[ValueId]) -> Vec<ValueId> {
+        let n = x.len();
+        let [x_words, y_words] = [x, y].map(|words| {
+            let set = words.iter().rposition(|&v| b.known_number(v) != Some(0));
+            set.map_or(0, |last| last + 1)
+        });
+        let products: usize = (0..x_words).map(|at| y_words.min(n - at)).sum();
+        if self.written_products.is_none_or(|most| products <= most) {
+            return self.written_product(b, x, y);
+        }
+        let known = self.products.borrow().get(&n).copied();
+        let routine = known.unwrap_or_else(|| {
+            let routine =
+                b.define_routine("wide.product", &vec![W; 2 * n], &vec![W; n], |b, args| {
+                    let product = self.written_product(b, &args[..n], &args[n..]);
+                    b.ret(&product);
+                });
+            self.products.borrow_mut().insert(n, routine);
+            routine
+        });
+        b.call(routine, &[x, y].concat())
+    }
+
+    /// The low `x.len()` words of `x * y`, the schoolbook way.
+    fn written_product(&self, b: &mut Builder, x: &[ValueId], y: &[ValueId]) -> Vec<ValueId> {
         let n = x.len();
         let zero = b.constant(W, 0);
         let mut out = vec![zero; n];
@@ -1443,7 +1488,7 @@ impl Split {
         let expanded = self.widths.expanded(&classes);
         let condition = self.narrow(rebuild, condition);
         let returned = {
-            let pass = std::cell::RefCell::new(&mut *self);
+            let pass = RefCell::new(&mut *self);
             b.if_(
                 condition,
                 &expanded,

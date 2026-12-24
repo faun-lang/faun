@@ -103,6 +103,10 @@ pub struct Tuning {
     /// Widest word, in bits, read at any byte that is cheaper than joining
     /// the bytes read one by one, little-endian. Zero joins none.
     pub joined_reads: u16,
+    /// The most products of words written out for one product wider than a
+    /// word. One that takes more calls a routine, which saves code and costs
+    /// time. Without a number, every product is written out.
+    pub written_products: Option<usize>,
 }
 
 /// How to name and mark an image on disk. The suffix is added to an output

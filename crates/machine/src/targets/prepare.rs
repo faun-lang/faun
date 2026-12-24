@@ -52,7 +52,8 @@ const FITTING: &[Pass<Machine>] = &[
     ("split", |program, machine| {
         // Converting a small natural by its low word saves time and costs code.
         let quick = machine.code_space == CodeSpace::Ample;
-        ir::split_owned(program, machine.word, machine.widest, quick)
+        let written = machine.tuning.written_products;
+        ir::split_owned(program, machine.word, machine.widest, quick, written)
     }),
     ("fit", |program, machine| {
         rewritten(program, |p| ir::fit_if_needed(p, machine.budget))
