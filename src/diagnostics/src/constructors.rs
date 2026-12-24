@@ -48,7 +48,7 @@ impl Sealed<'_> {
     pub(crate) fn home(self) -> String {
         self.module.map_or_else(
             || format!("the module of `{}`", self.owner),
-            |module| format!("`{module}`"),
+            crate::modules::named,
         )
     }
 

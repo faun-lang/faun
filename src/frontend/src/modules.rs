@@ -674,6 +674,11 @@ pub(crate) fn header_fields<'a>(
                 }
             }
             ("uses", HeaderValue::Packages(packages)) => {
+                for dependency in &tree[*packages] {
+                    if dependency.name.text(text) == "faun" {
+                        return Err(LoadError::DependencyNamedAsLibrary.at(file, dependency.name.0));
+                    }
+                }
                 dependencies.extend(&tree[*packages]);
             }
             ("faun", HeaderValue::Packages(_)) => {

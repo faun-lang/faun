@@ -90,8 +90,8 @@ package {
 }
 ```
 
-- **A dependency is a path or a URL,** and the name for it is yours. Only its
-  root's exports can be imported.
+- **A dependency is a path or a URL,** and the name for it is yours, except
+  `faun`, the standard library's. Only its root's exports can be imported.
 - **`faun`** is the language version it is written for. A newer one than the
   compiler's is rejected. No change to the language has needed it yet.
 - A script needs no header.
