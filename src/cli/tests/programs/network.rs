@@ -596,17 +596,16 @@ fn websocket_keeps_nothing_of_an_answered_message() {
     );
     let payload = [7; 16_000];
     let size = u16::try_from(payload.len()).unwrap().to_be_bytes();
-    let sent = [&[0x82, 0x80 | 126], &size[..], &[0; 4], &payload].concat();
-    let clients: Vec<_> = (0..200)
-        .map(|_| {
-            let mut client = open_websocket(port);
-            client.write_all(&sent).unwrap();
-            let mut answer = vec![0; 4 + payload.len()];
-            client.read_exact(&mut answer).unwrap();
-            assert_eq!(answer[4..], payload);
-            client
-        })
-        .collect();
+    let sent = [&[0x82, 0xfe], &size[..], &[0; 4], &payload].concat();
+    let mut clients = Vec::new();
+    for _ in 0..200 {
+        let mut client = open_websocket(port);
+        client.write_all(&sent).unwrap();
+        let mut answer = vec![0; 4 + payload.len()];
+        client.read_exact(&mut answer).unwrap();
+        assert_eq!(answer[4..], payload);
+        clients.push(client);
+    }
     let status = std::fs::read_to_string(format!("/proc/{}/status", server.0.id())).unwrap();
     let resident = status
         .lines()
