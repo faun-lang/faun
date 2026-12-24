@@ -4,8 +4,8 @@
 
 use crate::facts::Recognised;
 use crate::{
-    Atom, Body, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, TypeId, calls, copy,
-    flow, parameter,
+    Atom, Body, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, TypeId, copy, flow,
+    parameter,
     scoped::{self, Origin},
     walk,
 };
@@ -27,10 +27,9 @@ pub(crate) fn lift(p: &mut Program) {
     if plans.is_empty() {
         return;
     }
-    let graph = calls::Graph::new(p);
-    let pure = graph.pure(&known);
+    let graph = p.graph();
+    let pure = graph.pure(p, &known);
     let recursive = graph.recursive();
-    drop(graph);
     for (id, body, plan) in plans {
         if pure[plan.callee.index()] && costly(p, plan.callee, &known, &recursive) {
             plan.window

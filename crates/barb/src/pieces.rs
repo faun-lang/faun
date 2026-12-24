@@ -37,13 +37,12 @@ pub(super) fn analyze(
     program: &Program,
     sequence_operation: &dyn Fn(FnId) -> Option<SequenceOperation>,
 ) -> Vec<Vec<ReturnedPiece>> {
-    let rounds = super::calls::rounds(&super::calls::graph(program));
     let mut analysis = Analysis {
         program,
         sequence_operation,
         results: vec![Origin::Never; program.functions().len()],
     };
-    for round in &rounds {
+    for round in &program.graph().rounds {
         analysis.solve(round);
     }
     analysis.results.iter().map(Origin::pieces).collect()

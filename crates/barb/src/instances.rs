@@ -558,10 +558,9 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
         sites: vec![HashMap::default(); count],
         ..Flow::default()
     };
-    let rounds = super::calls::rounds(&super::calls::graph(program));
     let policies = copy_policies(program);
     let mut within = vec![false; count];
-    for round in &rounds {
+    for round in &program.graph().rounds {
         for &id in round {
             within[id.index()] = true;
             interface(program, layouts, &mut flow, id, policies[id.index()]);
@@ -955,10 +954,7 @@ fn walk(program: &Program, flow: &Flow, most: usize) -> Option<Walks> {
 
 fn round_of(program: &Program) -> Vec<usize> {
     let mut round_of = vec![0; program.functions().len()];
-    for (at, round) in super::calls::rounds(&super::calls::graph(program))
-        .iter()
-        .enumerate()
-    {
+    for (at, round) in program.graph().rounds.iter().enumerate() {
         for &id in round {
             round_of[id.index()] = at;
         }

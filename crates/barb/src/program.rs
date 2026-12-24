@@ -2,9 +2,12 @@
 
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 use super::budget::Budget;
 use super::builder::Builder;
+use super::calls::Graph;
 use super::constant::{
     self, Constant, ConstantPool, ConstructionError, OwnedConstant, Shape, Value,
 };
@@ -68,6 +71,7 @@ pub struct Program {
     pub(super) entry: Option<FnId>,
     /// Equivalent body rewrites preserve recognition results.
     recognised: Derived<Recognised>,
+    graph: Derived<OnceCell<Rc<Graph>>>,
     floats_walked: bool,
     /// See [`super::Target::floats`].
     without_floats: bool,
@@ -327,7 +331,13 @@ impl Program {
 
     /// Replacement preserves existing expression IDs.
     pub(super) fn write(&mut self, id: ExprId, expr: Expr) {
+        self.graph.0.take();
         self.terms.write(id, expr);
+    }
+
+    /// Which definitions call which, found again only once one is rewritten.
+    pub(super) fn graph(&self) -> Rc<Graph> {
+        Rc::clone(self.graph.0.get_or_init(|| Rc::new(Graph::of(self))))
     }
 
     pub(super) fn recognised(&mut self) -> &Recognised {
@@ -407,6 +417,7 @@ impl Program {
 
     pub(super) fn redefined(&mut self) {
         self.recognised.0 = Recognised::default();
+        self.graph.0.take();
     }
 
     #[must_use]
@@ -641,7 +652,7 @@ impl Program {
         let (name, result) = (function.name, function.result);
         let spelling = format!("{}.{suffix}", self.name(name));
         let copy = self.declare_named(&spelling, &named, result);
-        self.functions[copy].variant = Some(std::rc::Rc::new(super::model::Variant {
+        self.functions[copy].variant = Some(Rc::new(super::model::Variant {
             original: name,
             reason: super::model::VariantReason::Generated,
         }));
@@ -916,7 +927,7 @@ impl Program {
             params,
             parameters: Range::of(start, function.parameters.len()),
             result,
-            variant: Some(std::rc::Rc::new(super::model::Variant {
+            variant: Some(Rc::new(super::model::Variant {
                 original: function.name,
                 reason: super::model::VariantReason::NumericLayout,
             })),
@@ -942,6 +953,7 @@ impl Program {
     }
 
     pub(super) fn replace_body(&mut self, function: FnId, body: Body) {
+        self.graph.0.take();
         self.functions[function].define(body);
     }
 

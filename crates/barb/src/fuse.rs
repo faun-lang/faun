@@ -32,7 +32,7 @@ fn apply(program: &mut Program, runs: Option<&[FnId]>) {
     let recognised = program.recognised().clone();
     let mut fusion = Fusion {
         runs,
-        pure: super::calls::pure(program, &recognised),
+        pure: program.graph().pure(program, &recognised),
         recognised,
         producers: HashMap::default(),
         consumers: HashMap::default(),

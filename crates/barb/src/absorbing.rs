@@ -20,7 +20,7 @@ use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range};
 
 pub(super) fn stop(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let pure = super::calls::pure(program, &recognised);
+    let pure = program.graph().pure(program, &recognised);
     let bodies = program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id))
