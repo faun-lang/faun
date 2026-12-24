@@ -45,7 +45,7 @@ Input : List(U8).(
   byte(Input([]), expected) -> Error(ParserExpectedByte(expected))
   byte(Input([found, *rest]), expected) if found.equals(expected) then
     Ok(Read(found, Input(rest)))
-  byte(Input([found, *]), expected) -> Error(ParserExpectedByte(expected))
+  byte(Input([_, *]), expected) -> Error(ParserExpectedByte(expected))
 
   # Reads a nonempty run of ASCII digits, leaving the next byte unread.
   # Returns `ParserExpectedNat` if no digit starts the input.
@@ -116,7 +116,7 @@ parse_all(text, parser) -> (
 
 parse_all_rest : (a, List(U8)) -> Result(a, ParserError)
 parse_all_rest(value, []) -> Ok(value)
-parse_all_rest(value, [_, *]) -> Error(ParserTrailingInput)
+parse_all_rest(_, [_, *]) -> Error(ParserTrailingInput)
 
 # `seen` records whether any digit has been consumed, so the end-of-input and
 # non-digit shapes dispatch on it; a digit extends the value and marks it seen.
@@ -133,7 +133,7 @@ parser_line_inputs([chunk, *rest]) -> parser_line_inputs(rest).prepend(Input(chu
 
 parser_inputs_read : (List(Input), Input -> Result(Read(a), ParserError)) ->
   Result(List((a, Input)), ParserError)
-parser_inputs_read([], parser) -> Ok([])
+parser_inputs_read([], _) -> Ok([])
 parser_inputs_read([input, *rest], parser) -> (
   Read(value, remaining) = parser(input)?
   Ok(parser_inputs_read(rest, parser)?.prepend((value, remaining)))
@@ -141,7 +141,7 @@ parser_inputs_read([input, *rest], parser) -> (
 
 parser_reads_read : (List((a, Input)), Input -> Result(Read(b), ParserError)) ->
   Result(List(((a, b), Input)), ParserError)
-parser_reads_read([], parser) -> Ok([])
+parser_reads_read([], _) -> Ok([])
 parser_reads_read([(value, input), *rest], parser) -> (
   Read(next, remaining) = parser(input)?
   Ok(parser_reads_read(rest, parser)?.prepend(((value, next), remaining)))
@@ -149,14 +149,14 @@ parser_reads_read([(value, input), *rest], parser) -> (
 
 parser_reads_skip : (List((a, Input)), Input -> Result(Read(b), ParserError)) ->
   Result(List((a, Input)), ParserError)
-parser_reads_skip([], parser) -> Ok([])
+parser_reads_skip([], _) -> Ok([])
 parser_reads_skip([(value, input), *rest], parser) -> (
   Read(_, remaining) = parser(input)?
   Ok(parser_reads_skip(rest, parser)?.prepend((value, remaining)))
 )
 
 parser_map_reads : (List((a, Input)), a -> b) -> List((b, Input))
-parser_map_reads([], convert) -> []
+parser_map_reads([], _) -> []
 parser_map_reads([(value, input), *rest], convert) ->
   parser_map_reads(rest, convert).prepend((convert(value), input))
 
@@ -175,7 +175,7 @@ parser_split : (List(U8), U8) -> List(List(U8))
 parser_split(bytes, separator) -> split_go(bytes, separator, [], [])
 
 split_go : (List(U8), U8, List(U8), List(List(U8))) -> List(List(U8))
-split_go([], separator, current, done) -> done.prepend(current.reverse()).reverse()
+split_go([], _, current, done) -> done.prepend(current.reverse()).reverse()
 split_go([h, *t], separator, current, done)
   if h.equals(separator) then
     split_go(t, separator, [], done.prepend(current.reverse()))
@@ -186,8 +186,8 @@ to_nat(digits) -> to_nat_go(digits, 0, False)
 
 to_nat_go : (List(U8), Nat, Bool) -> Result(Nat, [NotADigit])
 to_nat_go([], value, True) -> Ok(value)
-to_nat_go([], value, False) -> Error(NotADigit)
-to_nat_go([h, *t], value, seen)
+to_nat_go([], _, False) -> Error(NotADigit)
+to_nat_go([h, *t], value, _)
   if h.is_ascii_digit() then to_nat_go(t, value.mul(10).add(h.to_nat().sub('0')), True)
   else Error(NotADigit)
 

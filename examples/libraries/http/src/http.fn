@@ -208,7 +208,7 @@ header_added(_, _, _, _, Error(_)) -> Malformed
 # A header's lowercase name, before `colon`, and its value after it,
 # without the spaces around it.
 header_at : (List(U8), Nat, Nat, Nat) -> Result((Str, Str), [BadHeader])
-header_at(bytes, from, colon, end) if colon == from | colon >= end then Error(BadHeader)
+header_at(_, from, colon, end) if colon == from | colon >= end then Error(BadHeader)
 header_at(bytes, from, colon, end) -> (
   first = past_spaces(bytes, colon + 1, end)
   last = before_spaces(bytes, first, end)
