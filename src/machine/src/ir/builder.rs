@@ -981,7 +981,8 @@ impl Builder<'_> {
         });
     }
 
-    /// Break values must fit the declared result classes.
+    /// Break values must fit the declared result classes. The loop is known
+    /// to end unless its body calls `may_hang`.
     pub fn loop_(
         &mut self,
         initial: &[ValueId],
@@ -1020,6 +1021,11 @@ impl Builder<'_> {
 
     pub fn break_(&mut self, values: &[ValueId]) {
         self.exit(Exit::Break, values);
+    }
+
+    /// Say that the loop this is the body of is not known to end.
+    pub(super) const fn may_hang(&mut self) {
+        self.may_hang = true;
     }
 
     /// Writing `old` again here makes a loop no surer to end.

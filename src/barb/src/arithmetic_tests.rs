@@ -909,6 +909,69 @@ fn a_walk_that_never_returns_has_no_bounds() {
     assert_eq!(bounds, [Bounds::ANY; 2]);
 }
 
+/// How a definition of a count calls itself.
+#[derive(Clone, Copy, Debug)]
+enum Recursion {
+    OnRest,
+    /// Subtraction stops at zero, so this need not pass less.
+    OnDifference,
+    OnRestOfItsResult,
+    ThroughAnother,
+}
+
+/// Whether a definition calling itself so is known to return, and whether
+/// its caller is.
+fn known_to_return(recursion: Recursion) -> [bool; 2] {
+    let mut library = fixture::Library::new();
+    let (nat, zero) = (library.nat, library.zero);
+    let one = library.number(1);
+    let program = &mut library.program;
+    let walk = program.declare("walk", &[nat], nat);
+    let other = program.declare("other", &[nat], nat);
+    program.define(other, |b, args| b.call(walk, args));
+    program.define(walk, |b, args| {
+        b.match_(args[0], nat, |b, ctor, fields| {
+            if ctor == zero && !matches!(recursion, Recursion::OnDifference) {
+                return args[0];
+            }
+            match recursion {
+                Recursion::OnRest => b.call(walk, &[fields[0]]),
+                Recursion::OnDifference => {
+                    let one = b.known(one);
+                    let less = b.call(library.sub, &[args[0], one]);
+                    b.call(walk, &[less])
+                }
+                Recursion::OnRestOfItsResult => {
+                    let result = b.call(walk, &[fields[0]]);
+                    b.call(walk, &[result])
+                }
+                Recursion::ThroughAnother => b.call(other, &[fields[0]]),
+            }
+        })
+    });
+    let main = program.declare("main", &[nat], nat);
+    program.define(main, |b, args| b.call(walk, args));
+    program.set_entry(main);
+    let facts = program.analyze();
+    [walk, main].map(|id| facts.returns(id))
+}
+
+#[test]
+fn a_walk_of_a_smaller_count_each_time_returns() {
+    assert_eq!(known_to_return(Recursion::OnRest), [true; 2]);
+}
+
+#[test]
+fn a_walk_not_proven_to_pass_less_may_hang() {
+    for recursion in [
+        Recursion::OnDifference,
+        Recursion::OnRestOfItsResult,
+        Recursion::ThroughAnother,
+    ] {
+        assert_eq!(known_to_return(recursion), [false; 2], "{recursion:?}");
+    }
+}
+
 /// A call chain walked against the order its definitions are declared in
 /// carries what the deepest answers up one call each time round, so a chain
 /// longer than any fixed number of rounds still settles, rather than

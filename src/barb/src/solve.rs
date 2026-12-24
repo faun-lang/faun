@@ -91,6 +91,8 @@ pub(super) struct Solution {
     pub result_bounds: Vec<Option<Bounds>>,
     pub slots: Vec<Option<Bounds>>,
     pub omitted: Vec<Option<Check>>,
+    /// Whether a definition moves some count down at every call to itself.
+    pub counts_down: Vec<bool>,
     /// Visits are counted during widening.
     #[cfg(test)]
     pub walks: Vec<usize>,
@@ -262,17 +264,16 @@ fn finished(
         }
         record_proofs(&mut proofs, &result.found.written);
     }
-    let (parameter_bounds, result_bounds) = summaries(plan, stored, apart);
+    let summaries = summaries(plan, stored, apart);
     Some(Solution {
         terms: std::mem::take(&mut stored.terms),
         matched: std::mem::take(&mut stored.matched),
         arguments,
-        parameter_bounds,
-        result_bounds,
         slots: std::mem::take(&mut stored.fields),
         omitted: proofs.iter().map(|p| p.omitted).collect(),
         #[cfg(test)]
         walks: plan.walks.take(),
+        ..summaries
     })
 }
 
@@ -321,13 +322,9 @@ fn agree<T: Eq>(seen: &mut bool, value: &mut Option<T>, next: Option<T>) {
     }
 }
 
-/// What each definition is passed and answers: its general entry and
-/// result, and each walk apart.
-fn summaries(
-    plan: &Plan,
-    stored: &Propagation,
-    apart: Vec<SpecializedCall>,
-) -> (Vec<Option<Vec<Bounds>>>, Vec<Option<Bounds>>) {
+/// What each definition is passed and returns, by its general entry and
+/// result and each walk apart, and whether it counts down.
+fn summaries(plan: &Plan, stored: &Propagation, apart: Vec<SpecializedCall>) -> Solution {
     let mut parameter_bounds: Vec<Option<Vec<Bounds>>> = stored
         .entries
         .iter()
@@ -354,7 +351,15 @@ fn summaries(
         });
         result_bounds[at] = Some(result_bounds[at].map_or(computed, |stored| stored.or(computed)));
     }
-    (parameter_bounds, result_bounds)
+    let counts_down = (plan.loops.iter())
+        .map(|stepping| stepping.as_ref().is_some_and(Loop::counts_down))
+        .collect();
+    Solution {
+        parameter_bounds,
+        result_bounds,
+        counts_down,
+        ..Solution::default()
+    }
 }
 
 /// Walk every definition until nothing it reads grows, recursive call

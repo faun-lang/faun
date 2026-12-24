@@ -2176,6 +2176,43 @@ fn dropping_a_call_result_removes_the_store_only_that_result_reads() {
     assert_eq!(swept.globals().len(), 8);
 }
 
+/// How many calls and loops remain of one each, both unread, the loop marked
+/// as one that may hang and leaving each round by `exit`.
+fn unread_and_unproven(effects: super::Effects, exit: super::Exit) -> [usize; 2] {
+    let (mut p, main) = Program::new("main");
+    let callee = p.declare("callee", &[Class::Word], &[Class::Word]);
+    p.define(callee, |b, args| b.ret(&[args[0]]));
+    p.functions[callee].contract.effects = effects;
+    p.define(main, |b, _| {
+        let one = b.constant(Class::Word, 1);
+        b.call(callee, &[one]);
+        b.loop_(&[one], &[Class::Word], |b, state| {
+            b.may_hang();
+            b.exit_if(state[0], |b| b.break_(state));
+            b.leave(exit, state);
+        });
+        b.ret(&[one]);
+    });
+    let swept = super::prune::prune(&p);
+    validate(&swept).unwrap();
+    [
+        count(&swept, |op| matches!(op, Op::Call { .. })),
+        count(&swept, |op| matches!(op, Op::Loop { .. })),
+    ]
+}
+
+#[test]
+fn keeps_unread_calls_and_loops_that_may_hang() {
+    let kept = unread_and_unproven(super::Effects::MayHang, super::Exit::Continue);
+    assert_eq!(kept, [1, 1]);
+}
+
+#[test]
+fn drops_unread_calls_and_loops_that_end() {
+    let kept = unread_and_unproven(super::Effects::Inert, super::Exit::Break);
+    assert_eq!(kept, [0, 0]);
+}
+
 #[test]
 fn nonempty_suffix_proves_the_write_index_is_in_bounds() {
     for index in [2, 5, 8] {

@@ -25,6 +25,7 @@ pub(super) struct Ranges {
     pub result_bounds: Vec<Bounds>,
     pub fields: Vec<Bounds>,
     pub omitted: Vec<Option<super::solve::Check>>,
+    pub counts_down: Vec<bool>,
 }
 
 pub(super) fn analyze(
@@ -120,6 +121,7 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
         result_bounds: solution.result_bounds.into_iter().map(anything).collect(),
         fields: field_bounds(program, solution.slots),
         omitted: solution.omitted,
+        counts_down: solution.counts_down,
     }
 }
 

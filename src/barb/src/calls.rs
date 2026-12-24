@@ -134,6 +134,23 @@ impl<'a> Graph<'a> {
         }
         pure
     }
+
+    /// Which definitions are known to return whatever they are passed, given
+    /// those that count something down at every call to themselves. One in a
+    /// round with others is not known to, however it recurses.
+    pub(super) fn returns(&self, recognised: &Recognised, counts_down: &[bool]) -> Vec<bool> {
+        let recursive = self.recursive();
+        let mut returns = vec![false; self.calls.len()];
+        for &id in self.rounds.iter().flatten() {
+            let at = id.index();
+            returns[at] = recognised.is_recognised(id)
+                || (!recursive[at] || counts_down[at])
+                    && self.calls[at]
+                        .iter()
+                        .all(|&callee| callee == id || returns[callee.index()]);
+        }
+        returns
+    }
 }
 
 fn is_pure_routine(program: &Program, id: FnId) -> bool {
