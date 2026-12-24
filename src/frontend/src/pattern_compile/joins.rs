@@ -60,7 +60,13 @@ impl Joins {
         }
     }
 
-    fn call(&self, key: FunctionKey, site: ModuleSite, inputs: &[Subject], arity: usize) -> Row {
+    /// The call of a join, and the values its arguments read.
+    fn call(
+        &self,
+        key: FunctionKey,
+        site: ModuleSite,
+        inputs: &[Subject],
+    ) -> (Body, HashMap<LocalId, Value>) {
         let ModuleSite { module, span } = site;
         let mut locals = HashMap::default();
         let arguments = inputs
@@ -82,15 +88,11 @@ impl Joins {
             ty: key.signature.result,
             kind: ExprKind::DirectCall(key, arguments),
         };
-        Row {
-            patterns: vec![Pattern::Wild; arity],
-            guard: Vec::new(),
-            body: Body {
-                bindings: Vec::new(),
-                result: call,
-            },
-            locals,
-        }
+        let body = Body {
+            bindings: Vec::new(),
+            result: call,
+        };
+        (body, locals)
     }
 }
 
@@ -182,7 +184,7 @@ impl Compiler<'_> {
             .enumerate()
             .map(|(at, local)| (local, Value(u32::try_from(at).expect("a sane arity"))))
             .collect();
-        let body = self.compiled(rest)?;
+        let body = self.selected(rest)?;
         self.joins
             .define(join.clone(), value.site(), Decision::Body { body, locals });
         Ok(JoinContinuation { key: join, live })
@@ -276,10 +278,15 @@ impl Compiler<'_> {
             clauses.result,
         );
         let decision = self.fallthrough(clauses, rest, subjects, &inputs)?;
-        let site = rest[0].body.result.site();
+        let site = self.bodies.borrow()[rest[0].body].result.site();
         self.joins.define(key.clone(), site, decision);
-        let call = self.joins.call(key, site, &inputs, subjects.len());
-        Ok(vec![call])
+        let (call, locals) = self.joins.call(key, site, &inputs);
+        Ok(vec![Row {
+            patterns: vec![Pattern::Wild; subjects.len()],
+            guard: Vec::new(),
+            body: self.bodies.borrow_mut().add(call),
+            locals,
+        }])
     }
 
     fn fallthrough(
@@ -355,7 +362,7 @@ impl Compiler<'_> {
         rows: &[Row],
         result: Type,
     ) -> Result<Expr, StepError> {
-        let live = free_in_rows(rows);
+        let live = free_in_rows(rows, &self.bodies.borrow());
         let site = subject.site();
         let local = |entry: &LiveLocal| Expr {
             module: site.module,

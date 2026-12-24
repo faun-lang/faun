@@ -28,6 +28,7 @@ use crate::{Symbol, Symbols};
 pub(crate) struct Program {
     pub(crate) entry: Option<FunctionKey>,
     pub(crate) functions: Vec<Function>,
+    pub(crate) bodies: Bodies,
     pub(crate) data: HashMap<Symbol, Data>,
 }
 
@@ -81,6 +82,7 @@ pub(crate) enum Unpack {
 /// Compile functions even when the entry does not reach them.
 pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, PassError> {
     let joins = Joins::default();
+    let bodies = RefCell::default();
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in program.functions {
         let site = function.site;
@@ -90,6 +92,7 @@ pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, Pass
             symbols: &cx.symbols,
             run_out: RunOut::NonExhaustive,
             joins: &joins,
+            bodies: &bodies,
             name: function.key.name,
             clauses: None,
             steps: None,
@@ -100,6 +103,7 @@ pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, Pass
     Ok(Program {
         entry: program.entry,
         functions,
+        bodies: bodies.into_inner(),
         data: program.data,
     })
 }
@@ -134,7 +138,7 @@ struct Subject {
 struct Row {
     patterns: Vec<Pattern>,
     guard: Vec<Expr>,
-    body: Body,
+    body: BodyId,
     locals: HashMap<LocalId, Value>,
 }
 
@@ -148,7 +152,7 @@ struct UnnamedRows {
 #[derive(Clone, Debug)]
 pub(crate) enum Decision {
     Body {
-        body: Body,
+        body: BodyId,
         locals: HashMap<LocalId, Value>,
     },
     Match {
@@ -164,13 +168,13 @@ pub(crate) enum Decision {
     },
     Let {
         value: Value,
-        subject: Body,
+        subject: BodyId,
         locals: HashMap<LocalId, Value>,
         decision: Box<Self>,
     },
     /// A block guard's bindings must execute before its test.
     Guard {
-        condition: Body,
+        condition: BodyId,
         locals: HashMap<LocalId, Value>,
         otherwise: Box<Self>,
         matched: Box<Self>,
@@ -227,6 +231,7 @@ struct Compiler<'a> {
     symbols: &'a Symbols,
     run_out: RunOut,
     joins: &'a Joins,
+    bodies: &'a RefCell<Bodies>,
     /// The name of the function being compiled, and of its joins.
     name: Symbol,
     clauses: Option<&'a Clauses>,
@@ -240,7 +245,9 @@ struct Clauses {
     types: RefCell<HashMap<Value, Type>>,
 }
 
+mod bodies;
 mod joins;
+pub(crate) use bodies::{Bodies, BodyId};
 use joins::Joins;
 
 #[derive(Clone)]
@@ -315,17 +322,26 @@ impl Compiler<'_> {
         }
     }
 
-    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, StepError> {
+    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<BodyId, StepError> {
         let body = self.normalize_tests(body);
         let body = self.joins.hoist(body, self.symbols);
         let body = exported(body);
         let body = self.joined(body, key)?;
-        self.compiled(body)
+        self.selected(body)
     }
 
-    fn body(&self, body: d::Body) -> Result<Body, StepError> {
-        let body = self.normalize_tests(body);
-        self.compiled(self.joins.hoist(body, self.symbols))
+    fn value(&self, value: Expr) -> Result<BodyId, StepError> {
+        let body = self.normalize_tests(d::Body {
+            bindings: Vec::new(),
+            result: value,
+        });
+        self.selected(self.joins.hoist(body, self.symbols))
+    }
+
+    /// Compile a body for decisions to select.
+    fn selected(&self, body: d::Body) -> Result<BodyId, StepError> {
+        let body = self.compiled(body)?;
+        Ok(self.bodies.borrow_mut().add(body))
     }
 
     fn test(
@@ -336,20 +352,20 @@ impl Compiler<'_> {
         no: d::Body,
         result: Type,
     ) -> Result<Bound, StepError> {
-        let yes = self.compiled(yes)?;
+        let yes = self.selected(yes)?;
         let mut rows: Vec<Row> = alternatives
             .into_iter()
             .map(|d::GuardedPattern { pattern, guard }| Row {
                 patterns: vec![pattern],
                 guard: guard.into_iter().collect(),
-                body: yes.clone(),
+                body: yes,
                 locals: HashMap::default(),
             })
             .collect();
         rows.push(Row {
             patterns: vec![Pattern::Wild],
             guard: Vec::new(),
-            body: self.compiled(no)?,
+            body: self.selected(no)?,
             locals: HashMap::default(),
         });
         self.match_subject(subject, &rows, result)
@@ -362,12 +378,12 @@ impl Compiler<'_> {
             let ExprKind::Block(body) = arm.body.kind else {
                 unreachable!("a hoisted arm must have a block body")
             };
-            let body = self.compiled(*body)?;
+            let body = self.selected(*body)?;
             for d::GuardedPattern { pattern, guard } in arm.rows {
                 rows.push(Row {
                     patterns: vec![pattern],
                     guard: guard.map(guard_tests).unwrap_or_default(),
-                    body: body.clone(),
+                    body,
                     locals: HashMap::default(),
                 });
             }
@@ -522,10 +538,10 @@ impl Compiler<'_> {
         let row = Row {
             patterns: vec![pattern],
             guard: Vec::new(),
-            body: Body {
+            body: self.bodies.borrow_mut().add(Body {
                 bindings: Vec::new(),
                 result,
-            },
+            }),
             locals: HashMap::default(),
         };
         let value = self.match_subject(value, &[row], ty).or_defect_at(site)?;
@@ -733,10 +749,7 @@ impl Compiler<'_> {
         matching_rows.extend(rest);
         let matched = self.plan(&matching_rows, subjects, next)?;
         self.check_bool()?;
-        let condition = self.body(d::Body {
-            bindings: Vec::new(),
-            result: condition,
-        })?;
+        let condition = self.value(condition)?;
         Ok(Decision::Guard {
             condition,
             locals,
@@ -993,10 +1006,7 @@ impl Compiler<'_> {
             row.patterns.push(Pattern::Wild);
             below.push(row);
         }
-        let subject = self.body(d::Body {
-            bindings: Vec::new(),
-            result: subject,
-        })?;
+        let subject = self.value(subject)?;
         Ok(Decision::Let {
             value,
             subject,

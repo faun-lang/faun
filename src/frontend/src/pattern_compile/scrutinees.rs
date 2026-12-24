@@ -1,6 +1,7 @@
+use super::bodies::{Bodies, BodyId, Part, Selection};
 use super::{
-    BTreeMap, Body, Bound, Connective, Decision, Expr, ExprKind, HashSet, LiveLocal, LocalId,
-    Pattern, PreludeIds, Row, Symbols, Type, Unpack, d,
+    BTreeMap, Connective, Expr, ExprKind, HashSet, LiveLocal, LocalId, Pattern, PreludeIds, Row,
+    Symbols, Type, Unpack, d,
 };
 
 /// Lift `?` and block bindings in evaluation order.
@@ -206,7 +207,7 @@ fn free_in(body: &d::Body, own: &HashSet<LocalId>) -> Vec<LiveLocal> {
 }
 
 /// The locals the rows of a match read and do not bind.
-pub(super) fn free_in_rows(rows: &[Row]) -> Vec<LiveLocal> {
+pub(super) fn free_in_rows(rows: &[Row], bodies: &Bodies) -> Vec<LiveLocal> {
     let mut names = Names::default();
     for row in rows {
         for pattern in &row.patterns {
@@ -215,8 +216,8 @@ pub(super) fn free_in_rows(rows: &[Row]) -> Vec<LiveLocal> {
         for guard in &row.guard {
             names.expression(guard);
         }
-        names.body(&row.body);
     }
+    names.bodies(rows.iter().map(|row| row.body).collect(), bodies);
     names.free()
 }
 
@@ -254,23 +255,22 @@ impl Names {
         });
     }
 
-    fn body(&mut self, body: &Body) {
-        for binding in &body.bindings {
-            self.unpack(&binding.unpack);
-            match &binding.value {
-                Bound::Value(value) => self.expression(value),
-                Bound::If { condition, yes, no } => {
-                    self.expression(condition);
-                    self.body(yes);
-                    self.body(no);
-                }
-                Bound::Match { subject, decision } => {
-                    self.expression(subject);
-                    self.decision(decision);
-                }
+    /// Read each body once, however many paths select it.
+    fn bodies(&mut self, mut unread: Vec<BodyId>, bodies: &Bodies) {
+        let mut read = HashSet::default();
+        while let Some(id) = unread.pop() {
+            if !read.insert(id) {
+                continue;
             }
+            bodies[id].for_each_part(&mut |part| match part {
+                Part::Unpack(unpack) => self.unpack(unpack),
+                Part::Expression(expression) => self.expression(expression),
+                Part::Selection(Selection { body, locals }) => {
+                    self.bound.extend(locals.keys());
+                    unread.push(body);
+                }
+            });
         }
-        self.expression(&body.result);
     }
 
     fn unpack(&mut self, unpack: &Unpack) {
@@ -280,51 +280,6 @@ impl Names {
                 self.bound.insert(*local);
             }
             Unpack::Fields { fields, .. } => fields.iter().for_each(|field| self.unpack(field)),
-        }
-    }
-
-    fn decision(&mut self, decision: &Decision) {
-        match decision {
-            Decision::Body { body, locals } => {
-                self.bound.extend(locals.keys());
-                self.body(body);
-            }
-            Decision::Match { arms, .. } => {
-                for arm in arms {
-                    self.decision(&arm.decision);
-                }
-            }
-            Decision::Record { decision, .. } | Decision::Split { decision, .. } => {
-                self.decision(decision);
-            }
-            Decision::Let {
-                subject,
-                locals,
-                decision,
-                ..
-            } => {
-                self.bound.extend(locals.keys());
-                self.body(subject);
-                self.decision(decision);
-            }
-            Decision::Guard {
-                condition,
-                locals,
-                otherwise,
-                matched,
-            } => {
-                self.bound.extend(locals.keys());
-                self.body(condition);
-                self.decision(otherwise);
-                self.decision(matched);
-            }
-            Decision::Numeral {
-                equal, otherwise, ..
-            } => {
-                self.decision(equal);
-                self.decision(otherwise);
-            }
-            Decision::Unreachable { .. } => {}
         }
     }
 }

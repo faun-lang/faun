@@ -6,21 +6,21 @@ fn checked() -> crate::Checked {
     crate::checked_for_test(&entry)
 }
 
-fn row(pattern: Pattern, checked: &crate::Checked) -> Row {
-    let prelude = &checked.cx.prelude;
+fn zero(checked: &crate::Checked) -> Expr {
+    Expr {
+        module: checked.program.functions[0].module,
+        span: crate::ast::Span::default(),
+        ty: Type::named(checked.cx.prelude.nat, Vec::new()),
+        kind: ExprKind::Natural(0u32.into()),
+    }
+}
+
+fn row(pattern: Pattern, body: BodyId) -> Row {
     Row {
         patterns: vec![pattern],
         guard: Vec::new(),
         locals: HashMap::default(),
-        body: Body {
-            bindings: Vec::new(),
-            result: Expr {
-                module: checked.program.functions[0].module,
-                span: crate::ast::Span::default(),
-                ty: Type::named(prelude.nat, Vec::new()),
-                kind: ExprKind::Natural(0u32.into()),
-            },
-        },
+        body,
     }
 }
 
@@ -34,6 +34,7 @@ fn preserves_numeral_and_guard_decisions() {
         symbols: &checked.cx.symbols,
         run_out: RunOut::NonExhaustive,
         joins: &Joins::default(),
+        bodies: &RefCell::default(),
         name: prelude.nat,
         clauses: None,
         steps: None,
@@ -42,6 +43,7 @@ fn preserves_numeral_and_guard_decisions() {
         value: Value(0),
         ty: Type::named(prelude.nat, Vec::new()),
     }];
+    let body = compiler.value(zero(&checked)).unwrap();
     for (number, tested) in [(8u32, false), (9, true)] {
         let rows = [
             row(
@@ -49,22 +51,22 @@ fn preserves_numeral_and_guard_decisions() {
                     magnitude: number.into(),
                     sign: Sign::Nonnegative,
                 },
-                &checked,
+                body,
             ),
-            row(Pattern::Wild, &checked),
+            row(Pattern::Wild, body),
         ];
         let plan = compiler.plan(&rows, &subjects, &mut 1).unwrap();
         assert_eq!(matches!(plan, Decision::Numeral { .. }), tested);
         assert_eq!(matches!(plan, Decision::Match { .. }), !tested);
     }
-    let mut guarded = row(Pattern::Wild, &checked);
+    let mut guarded = row(Pattern::Wild, body);
     guarded.guard = vec![Expr {
         ty: Type::named(prelude.bool_, Vec::new()),
         kind: ExprKind::Construct(prelude.bool_false, Vec::new()),
-        ..guarded.body.result.clone()
+        ..zero(&checked)
     }];
     let plan = compiler
-        .plan(&[guarded, row(Pattern::Wild, &checked)], &subjects, &mut 1)
+        .plan(&[guarded, row(Pattern::Wild, body)], &subjects, &mut 1)
         .unwrap();
     let Decision::Guard {
         matched, otherwise, ..
@@ -88,6 +90,7 @@ fn orders_unpacks_and_locates_errors() {
         symbols: &checked.cx.symbols,
         run_out: RunOut::NonExhaustive,
         joins: &Joins::default(),
+        bodies: &RefCell::default(),
         name: prelude.nat,
         clauses: None,
         steps: None,
@@ -107,10 +110,10 @@ fn orders_unpacks_and_locates_errors() {
         fields.as_slice(),
         [Unpack::Ignore, Unpack::Bind(LocalId(3))]
     ));
-    let value = row(Pattern::Wild, &checked).body.result;
+    let value = zero(&checked);
     let constructor = compiler.data[&prelude.nat].constructors[0].name;
     let failure = compiler
-        .body(d::Body {
+        .selected(d::Body {
             bindings: vec![d::Binding {
                 pattern: Pattern::Constructor(constructor, Vec::new()),
                 value: value.clone(),
@@ -170,6 +173,7 @@ answer = pick(3)
     let Decision::Body { body, .. } = otherwise.as_ref() else {
         panic!("expected a fallback")
     };
+    let body = &compiled.bodies[*body];
     let ExprKind::DirectCall(key, _) = &body.result.kind else {
         panic!("expected a join call")
     };

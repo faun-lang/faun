@@ -30,7 +30,7 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
     crate::second_class::check(&specialized, &checked.program, &cx.package, &cx.symbols)?;
     let program = crate::callbacks::lower(specialized)?;
     let program = p::compile(program, cx)?;
-    lower_package_to_barb(program, cx, None)
+    lower_package_to_barb(&program, cx, None)
 }
 
 /// The Barb entry preserves the source `main!` and its host parameter.
@@ -38,7 +38,7 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Pas
 /// # Errors
 /// Reports Barb construction failures.
 pub(crate) fn lower_package_to_barb(
-    program: p::Program,
+    program: &p::Program,
     cx: &Context,
     written: Option<Definitions>,
 ) -> Result<barb::Program, PassError> {
@@ -50,7 +50,10 @@ pub(crate) struct Definition {
     pub(crate) constructors: HashMap<CtorId, Symbol>,
 }
 
-pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, PassError> {
+pub(crate) fn lower_definition(
+    program: &p::Program,
+    cx: &Context,
+) -> Result<Definition, PassError> {
     let lowered = lower(program, cx, None)?;
     let constructors = lowered
         .constructor_ids
@@ -69,17 +72,17 @@ struct Lowered {
 }
 
 fn lower(
-    program: p::Program,
+    program: &p::Program,
     cx: &Context,
     written: Option<Definitions>,
 ) -> Result<Lowered, PassError> {
-    let plan = plan::discover(&program, cx)?;
+    let plan = plan::discover(program, cx)?;
     let declared = declare(program, &plan, cx, written)?;
     Ok(define(declared))
 }
 
 struct Declared<'a> {
-    functions: Vec<p::Function>,
+    functions: &'a [p::Function],
     bindings: Bindings<'a>,
     output: barb::Program,
 }
@@ -108,6 +111,7 @@ use written::Sources;
 struct Bindings<'a> {
     cx: &'a Context,
     plan: &'a Plan,
+    bodies: &'a p::Bodies,
     type_ids: HashMap<Type, TypeId>,
     constructor_ids: HashMap<(Symbol, Type), CtorId>,
     record_constructor_ids: HashMap<Type, CtorId>,
@@ -121,7 +125,7 @@ struct Bindings<'a> {
 }
 
 fn declare<'a>(
-    program: p::Program,
+    program: &'a p::Program,
     plan: &'a Plan,
     cx: &'a Context,
     written: Option<Definitions>,
@@ -141,6 +145,7 @@ fn declare<'a>(
         cx,
         plan,
         sources: written.map(|written| Sources::new(written, cx, output.places().clone())),
+        bodies: &program.bodies,
         type_ids: HashMap::default(),
         constructor_ids: HashMap::default(),
         record_constructor_ids: HashMap::default(),
@@ -158,7 +163,7 @@ fn declare<'a>(
     bindings.declare_helpers(&mut output);
     output.set_entry(bindings.function_ids[entry]);
     Ok(Declared {
-        functions: program.functions,
+        functions: &program.functions,
         bindings,
         output,
     })
@@ -323,6 +328,7 @@ impl<'a> Bindings<'a> {
 
     const fn context(&self, result_type: Type, source: Option<Source<'a>>) -> EmitContext<'_> {
         EmitContext {
+            bodies: self.bodies,
             type_ids: &self.type_ids,
             constructor_ids: &self.constructor_ids,
             record_constructor_ids: &self.record_constructor_ids,
@@ -384,9 +390,9 @@ impl<'a> Bindings<'a> {
         }
     }
 
-    fn define_functions(&self, functions: Vec<p::Function>, output: &mut barb::Program) {
+    fn define_functions(&self, functions: &[p::Function], output: &mut barb::Program) {
         for function in functions {
-            let p::Definition::Body(decision) = function.definition else {
+            let p::Definition::Body(decision) = &function.definition else {
                 continue;
             };
             let function_id = self.function_ids[&function.key];
@@ -396,7 +402,7 @@ impl<'a> Bindings<'a> {
             });
             let context = self.context(function.key.signature.result, source);
             output.define(function_id, |builder, parameters| {
-                emit::function(&context, builder, &decision, parameters)
+                emit::function(&context, builder, decision, parameters)
             });
         }
     }
@@ -470,6 +476,7 @@ struct Source<'a> {
 }
 
 struct EmitContext<'a> {
+    bodies: &'a p::Bodies,
     type_ids: &'a HashMap<Type, TypeId>,
     constructor_ids: &'a HashMap<(Symbol, Type), CtorId>,
     record_constructor_ids: &'a HashMap<Type, CtorId>,
@@ -729,7 +736,7 @@ chosen = pick(12)
         crate::second_class::check(&specialized, &typed, &cx.package, &cx.symbols).unwrap();
         let program = crate::callbacks::lower(specialized).unwrap();
         let program = p::compile(program, &cx).unwrap();
-        let mut program = lower_package_to_barb(program, &cx, None).unwrap();
+        let mut program = lower_package_to_barb(&program, &cx, None).unwrap();
         barb::test_support::schedule(&mut program);
         let rendered = program.render();
         // The entry is the host's `start!` of `main!`, both inlined into it, and
