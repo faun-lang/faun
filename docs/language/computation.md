@@ -96,7 +96,7 @@ terminates. Faun kept that until September 2026.
   rule 3 allows. Where the compiler can tell a call's result in advance, it
   drops the call only if some count or list goes down at every step. Anything
   else is kept, though it may well end. That costs little: with no such proof
-  at all, one of the 411 images built from `eval/` would differ.
+  at all, one of the 411 images we compared would differ.
 
 The cost is that recursing on a list instead of its rest hangs when run, and
 that the compiler may not move work onto a path that did not have it. `&`

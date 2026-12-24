@@ -1,0 +1,31 @@
+# `n` sums of a small tree of numbers, each node asking `?` of both sides.
+# The error names what it could not read in a string, and never happens at
+# these sizes.
+
+package {}
+
+Fault = [Unreadable(Str), TooDeep(Str), Empty]
+
+Shape : [Leaf(Nat), Pair(Shape, Shape)].(
+  total : (Shape, Nat) -> Result(Nat, Fault)
+  total(Leaf(value), seed) ->
+    if value + seed > 1000000000 then Error(Unreadable("leaf ${value}"))
+    else Ok((value + seed) % 65521)
+  total(Pair(left, right), seed) ->
+    Ok((left.total(seed)? * 3 + right.total(seed + 1)?) % 65521)
+)
+
+# A tree of `depth` levels, its leaves numbered from `first`.
+grown : (Nat, Nat) -> Shape
+grown(0, first) -> Leaf(first)
+grown(depth, first) ->
+  Pair(grown(depth - 1, first * 2), grown(depth - 1, first * 2 + 1))
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  tree = grown(6, 1)
+  sum = List.range(n).fold(0, |sum, i| (sum + tree.total(i).ok_or(1)) % 1000000007)
+  host.println!("${sum}")
+  host.exit!(0)
+)

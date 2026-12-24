@@ -18,7 +18,6 @@ check:
 
 # Run every test, or those of the packages given
 test *packages="--workspace":
-    python3 -B eval/test_compare.py
     cargo nextest run --locked {{ packages }}
     cargo test --locked {{ packages }} --doc
 
@@ -32,8 +31,3 @@ bless:
 fuzz *args:
     cargo build --locked --release -q -p faun -p faun-fuzz
     "${CARGO_TARGET_DIR:-target}/release/faun-fuzz" run "$@"
-
-# Compare what this compiler and origin/main's build (see eval/README.md)
-[positional-arguments]
-compare *args:
-    nix develop .#eval --command python3 eval/compare.py "$@"

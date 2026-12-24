@@ -1,0 +1,19 @@
+# `n` decimal numerals read back into numbers and added up: the standard
+# library's checked parse, one numeral of 64 at a time.
+
+package {}
+
+# The numerals of 64 numbers that `n` shifts, so none is known in advance.
+numerals : Nat -> List(List(U8))
+numerals(n) -> List.range(64).map(|at| "${at * at * at * at * 1000003 + n}".to_utf8())
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  written = numerals(n)
+  total = List.range(n).fold(0, |total, at|
+    (total + Nat.from_utf8(written.get(at % 64).ok_or([])).ok_or(1)) % 65521
+  )
+  host.println!("${total}")
+  host.exit!(0)
+)

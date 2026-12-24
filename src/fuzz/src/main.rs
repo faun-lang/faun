@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use campaign::{Campaign, Known, Seeds, Summary};
-use compare::{Comparison, Measurer};
+use compare::{Comparison, find_measurer};
 use oracle::{Machine, Oracle};
 
 const USAGE: &str = "usage:
@@ -189,11 +189,11 @@ fn check(mut options: Options, faun: &Path) -> Result<ExitCode, String> {
 }
 
 fn compare(mut options: Options, candidate: &Path, incumbent: &Path) -> Result<ExitCode, String> {
+    find_measurer()?;
     let seeds = options.seeds()?;
     let comparison = Comparison {
         candidate: kept(candidate, &seeds.work, "candidate")?,
         incumbent: kept(incumbent, &seeds.work, "incumbent")?,
-        measurer: Measurer::find()?,
         size: options.number("--size", 200)?,
         factor: options.number("--factor", 2)?,
         memory: options.memory()?,

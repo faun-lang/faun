@@ -62,7 +62,12 @@ fn warning_is_yellow() {
 fn repository_has_no_warnings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut programs = Vec::new();
-    for directory in ["examples", "src/machine/tests", "eval"] {
+    for directory in [
+        "examples",
+        "src/machine/tests",
+        "src/cli/tests/probes",
+        "src/cli/tests/workloads",
+    ] {
         collect_programs(&root.join(directory), &mut programs);
     }
     assert!(programs.len() >= 300, "{}", programs.len());
