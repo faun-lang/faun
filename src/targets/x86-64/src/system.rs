@@ -9,7 +9,7 @@
 
 use barb::index::Range;
 use faun_machine::ir::block::{Block, BlockKind, Overlap};
-use faun_machine::ir::{DataId, Direction, Offset, Width};
+use faun_machine::ir::{DataId, Direction, Offset, Program, Width};
 use faun_regalloc::registers::{BlockId, Terminator, VReg};
 use faun_regalloc::selection::{Immediate, Selector, append};
 
@@ -32,6 +32,12 @@ pub(crate) trait System {
     /// # Panics
     /// Where the target keeps nothing under `id`.
     fn kept(&self, id: u8) -> DataId;
+
+    /// How far into the thread's own copy of the globals `data` lies, in a
+    /// program with threads, where it is not shared by all of them.
+    fn own_to_thread(&self, _: &Program, _: DataId) -> Option<i32> {
+        None
+    }
 
     /// The table of the addresses of the system's functions, which a
     /// [`Raw::Import`] calls through.
@@ -88,6 +94,21 @@ pub(crate) enum Raw {
     Kept(u8),
     /// Ends the program with the status in `rdi`, as the entry's return does.
     Exit,
+    /// The word of the thread's own block at the offset it holds.
+    Thread(u8),
+    /// The word at the address in its operand, which another thread may write,
+    /// read in its place among the other raw instructions.
+    LoadShared,
+    /// The word at the address in `rdi`, which the word in `rax` takes the
+    /// place of, as one step for every other thread.
+    Exchange,
+    /// Linux's `clone`, with its operands where the kernel reads them. The new
+    /// thread starts the program's entry on its own stack and never returns
+    /// here.
+    Clone,
+    /// Unmaps the `rsi` bytes at `rdi`, which hold the thread's own stack, and
+    /// ends the thread alone.
+    EndThread,
 }
 
 /// A program once selected, before registers are allocated, whose raw
@@ -354,6 +375,49 @@ impl<'s, 'a> Builder<'s, 'a> {
             .chain(args.iter().copied())
             .collect();
         self.raw(Raw::Call, &operands)
+    }
+
+    /// The word at `offset` in the thread's own block.
+    pub(crate) fn thread_word(&mut self, offset: u8) -> VReg {
+        self.raw(Raw::Thread(offset), &[])
+    }
+
+    /// Reads the word at `address`, which another thread may write, before
+    /// anything that follows.
+    pub(crate) fn load_shared(&mut self, address: VReg) -> VReg {
+        self.raw(Raw::LoadShared, &[address])
+    }
+
+    /// Writes `value` at `address` and returns the word that was there, as one
+    /// step for every other thread.
+    pub(crate) fn exchange(&mut self, address: VReg, value: VReg) -> VReg {
+        self.raw(Raw::Exchange, &[address, value])
+    }
+
+    /// Linux's `clone`, whose new thread starts at the program's entry.
+    pub(crate) fn clone_thread(&mut self, args: &[VReg; 5]) -> VReg {
+        self.raw(Raw::Clone, args)
+    }
+
+    /// Ends this thread alone and unmaps the `bytes` at `address` it runs on.
+    pub(crate) fn end_thread(&mut self, address: VReg, bytes: VReg) {
+        self.selector.emit_vregs(
+            self.block,
+            Opcode::Target(Extra::Raw(Raw::EndThread)),
+            None,
+            &[address, bytes],
+            Immediate::None,
+        );
+    }
+
+    /// The program being compiled.
+    pub(crate) const fn program(&self) -> &'a Program {
+        self.selector.source
+    }
+
+    /// The address of `data`, which is this thread's own where it is a global.
+    pub(crate) fn data(&mut self, data: DataId) -> VReg {
+        self.emit(Opcode::DataAddress, &[], Immediate::Data(data))
     }
 
     /// The address of what the system keeps under `id`.

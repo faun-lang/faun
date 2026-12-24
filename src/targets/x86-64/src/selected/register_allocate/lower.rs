@@ -16,7 +16,7 @@ use crate::selected::{
 use crate::system::ProgramUses;
 use crate::system::{FMA, Raw, System};
 use faun_machine::ir::byte_lanes::{Chunk, Step};
-use faun_machine::ir::{Direction, Line, Offset, Width};
+use faun_machine::ir::{Direction, Line, Offset, Program, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{self, CopySource, MovePlan};
 use faun_regalloc::registers::SpillSlot;
@@ -117,6 +117,7 @@ struct Compared {
 #[derive(Clone, Copy)]
 pub(super) struct Assignment<'a> {
     pub(super) chunks: &'a [Chunk],
+    pub(super) source: &'a Program,
     /// Whether each division of the source divides by a number that cannot
     /// be zero there, indexed by the value it writes.
     pub(super) nonzero_divisors: &'a [bool],
@@ -132,7 +133,7 @@ pub(super) fn lower(
     options: Options,
     system: &mut dyn System,
 ) -> Result<Allocated, String> {
-    let mut lowering = Lowering::new(assignment, system);
+    let mut lowering = Lowering::new(assignment, entry, system);
     lowering.frame_pointers = options.frame_pointers;
     lowering.level = options.level;
     lowering.run(entry)
@@ -141,6 +142,8 @@ pub(super) fn lower(
 struct Lowering<'a> {
     chunks: &'a [Chunk],
     nonzero_divisors: &'a [bool],
+    source: &'a Program,
+    entry: FunctionId,
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
@@ -180,7 +183,7 @@ struct Frame {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(assignment: Assignment<'a>, system: &'a mut dyn System) -> Self {
+    fn new(assignment: Assignment<'a>, entry: FunctionId, system: &'a mut dyn System) -> Self {
         let selected = assignment.selected;
         let mut out = Emitter::default();
         let block_labels: Vec<_> = (0..selected.blocks.len())
@@ -191,6 +194,8 @@ impl<'a> Lowering<'a> {
             selected,
             chunks: assignment.chunks,
             nonzero_divisors: assignment.nonzero_divisors,
+            source: assignment.source,
+            entry,
             liveness: assignment.liveness,
             allocation: assignment.allocation,
             order: assignment.order,
@@ -765,7 +770,11 @@ impl<'a> Lowering<'a> {
                 self.out.materialize(result()?, value);
             }
             (Opcode::DataAddress, Immediate::Data(data)) => {
-                self.out.load_data_address(result()?, data);
+                let dst = result()?;
+                match self.system.own_to_thread(self.source, data) {
+                    Some(offset) => self.out.load_thread_data_address(dst, data, offset),
+                    None => self.out.load_data_address(dst, data),
+                }
             }
             (Opcode::Target(Extra::FloatConstant), Immediate::Integer(value)) => {
                 self.out.asm.float_constant(result()?, value);
@@ -1184,6 +1193,27 @@ impl<'a> Lowering<'a> {
             Raw::Import { slot } => self.emit_import(slot, operands)?,
             Raw::Call => self.emit_c_call(),
             Raw::Kept(id) => self.out.load_data_address(result()?, self.system.kept(id)),
+            Raw::Thread(offset) => {
+                let dst = result()?;
+                self.out.asm.load_thread(dst, offset.into());
+                self.out.forget(dst);
+            }
+            Raw::LoadShared => {
+                let base = operands[0];
+                let dst = result()?;
+                self.out.asm.load_shared(dst, base);
+                self.out.forget(dst);
+            }
+            Raw::Exchange => {
+                self.out.asm.exchange_memory(Reg::Rdi, Reg::Rax);
+                self.out.forget(Reg::Rax);
+            }
+            Raw::Clone => {
+                let entry = self.function_labels[self.entry.index()]
+                    .ok_or_else(|| "the entry has no body".to_owned())?;
+                crate::linux::clone_thread(&mut self.out, entry);
+            }
+            Raw::EndThread => crate::linux::end_thread(&mut self.out),
             Raw::Exit => {
                 self.out.asm.omit_redundant_exit_narrow();
                 if let Some(epilogue) = self.exit_epilogue {

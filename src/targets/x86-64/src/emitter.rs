@@ -76,6 +76,19 @@ impl Emitter {
         }
     }
 
+    /// The address `offset` into the thread's own copy of the globals, whose
+    /// address its block starts with.
+    pub(crate) fn load_thread_data_address(&mut self, dst: Reg, data: DataId, offset: i32) {
+        if self.known[dst.index()] == Some(Known::Data(data)) {
+            return;
+        }
+        self.asm.load_thread(dst, 0);
+        if offset != 0 {
+            self.asm.add3(dst, dst, None, offset);
+        }
+        self.known[dst.index()] = Some(Known::Data(data));
+    }
+
     pub(crate) fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.asm.mov_reg(dst, src, width);
         self.known[dst.index()] = match (width, self.known[src.index()]) {

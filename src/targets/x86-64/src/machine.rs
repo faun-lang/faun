@@ -695,6 +695,24 @@ pub(crate) enum Inst {
         bits: u16,
     },
     Syscall,
+    /// A word of the thread's own block, which `fs` points at, into `dst`.
+    LoadThread {
+        dst: Reg,
+        displacement: i32,
+    },
+    /// The word at `base`, which another thread may write, into `dst`. It is
+    /// not a `Load`, since folding one into a later reader would read this
+    /// word after the words loaded in between.
+    LoadShared {
+        dst: Reg,
+        base: Reg,
+    },
+    /// Exchanges `with` and the word at `base`, as one step no other thread
+    /// sees half of, and which every other access keeps its side of.
+    ExchangeMemory {
+        base: Reg,
+        with: Reg,
+    },
     /// Leaf `eax` of the processor's identification, into `eax`, `ebx`,
     /// `ecx` and `edx`.
     Cpuid,
@@ -912,6 +930,8 @@ impl Inst {
             | Self::ShiftByCount { dst, .. }
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
+            | Self::LoadThread { dst, .. }
+            | Self::LoadShared { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
             Self::PushRegister { src }
             | Self::Divide { divisor: src, .. }
@@ -956,6 +976,7 @@ impl Inst {
             | Self::PushImmediate(_)
             | Self::MultiplyWide
             | Self::Syscall
+            | Self::ExchangeMemory { .. }
             | Self::Cpuid
             | Self::Xgetbv
             | Self::RepeatString(_)
@@ -1786,6 +1807,18 @@ impl Assembler {
         self.push(Inst::Syscall);
     }
 
+    pub(crate) fn load_thread(&mut self, dst: Reg, displacement: i32) {
+        self.push(Inst::LoadThread { dst, displacement });
+    }
+
+    pub(crate) fn load_shared(&mut self, dst: Reg, base: Reg) {
+        self.push(Inst::LoadShared { dst, base });
+    }
+
+    pub(crate) fn exchange_memory(&mut self, base: Reg, with: Reg) {
+        self.push(Inst::ExchangeMemory { base, with });
+    }
+
     pub(crate) fn cpuid(&mut self) {
         self.push(Inst::Cpuid);
     }
@@ -2459,6 +2492,22 @@ fn written_constant(insts: &[Inst], src: Reg, bits: u16) -> Option<WrittenConsta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A channel's end reads whether the other is closed and then what it
+    /// wrote. Folding the first read into its comparison would swap the two.
+    #[test]
+    fn shared_load_stays_before_later_loads() {
+        let mut builder = Assembler::default();
+        builder.load_shared(Reg::Rax, Reg::Rdi);
+        builder.load_shared(Reg::Rcx, Reg::Rsi);
+        assert!(!builder.fold_compared_load(Reg::Rax, Against::Immediate(0), 64));
+        assert_eq!(builder.finish().unwrap().instructions().len(), 2);
+
+        let mut builder = Assembler::default();
+        builder.load(MemoryWidth::Word, Reg::Rax, Reg::Rdi, 0);
+        builder.load(MemoryWidth::Word, Reg::Rcx, Reg::Rsi, 0);
+        assert!(builder.fold_compared_load(Reg::Rax, Against::Immediate(0), 64));
+    }
 
     #[test]
     fn rejects_unbound_label() {

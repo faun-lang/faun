@@ -266,6 +266,9 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 asm.emit(&[0xFF, 0xC0 | dst.low()]);
             }
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
+            Inst::LoadThread { dst, displacement } => asm.load_thread(dst, displacement),
+            Inst::LoadShared { dst, base } => asm.load_word(dst, base, 0),
+            Inst::ExchangeMemory { base, with } => asm.exchange_memory(base, with),
             Inst::Cpuid => asm.fixed(&[0x0F, 0xA2]),
             Inst::Xgetbv => asm.fixed(&[0x0F, 0x01, 0xD0]),
             Inst::RepeatString(StringMove::Copy) => asm.fixed(&[0xF3, 0xA4]),
@@ -1474,6 +1477,26 @@ impl RawEncoder {
         self.displacement(start)
     }
 
+    /// `mov dst, fs:[displacement]`.
+    fn load_thread(&mut self, dst: Reg, displacement: i32) {
+        self.step();
+        self.emit(&[0x64]);
+        self.rex(RegisterWidth::Word, Some(dst), Reg::Rax);
+        self.emit(&[0x8B, (dst.low() << 3) | 4, 0x25]);
+        self.emit(&displacement.to_le_bytes());
+    }
+
+    /// `xchg [base], with`, which the processor locks without a prefix.
+    fn exchange_memory(&mut self, base: Reg, with: Reg) {
+        assert!(
+            !matches!(base.low(), 4 | 5),
+            "a base without a displacement"
+        );
+        self.step();
+        self.rex(RegisterWidth::Word, Some(with), base);
+        self.emit(&[0x87, (with.low() << 3) | base.low()]);
+    }
+
     /// An SSE instruction `0F opcode` reading a RIP-relative address into
     /// `reg`, after its mandatory prefix.
     fn rip_operand(&mut self, prefix: &[u8], opcode: u8, reg: Reg) -> RipOperand {
@@ -1925,6 +1948,25 @@ mod tests {
         let mut instructions = Assembler::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap(), 0).bytes
+    }
+
+    #[test]
+    fn encodes_what_threads_share() {
+        // As `as` writes them: `mov rax, fs:[8]`, `mov r9, fs:[16]`,
+        // `xchg [rdi], rax`, `mov rcx, [r12]`.
+        let bytes = encoded(|asm| {
+            asm.load_thread(Reg::Rax, 8);
+            asm.load_thread(Reg::R9, 16);
+            asm.exchange_memory(Reg::Rdi, Reg::Rax);
+            asm.load_shared(Reg::Rcx, Reg::R12);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0x64, 0x48, 0x8b, 0x04, 0x25, 8, 0, 0, 0, 0x64, 0x4c, 0x8b, 0x0c, 0x25, 16, 0, 0,
+                0, 0x48, 0x87, 0x07, 0x49, 0x8b, 0x0c, 0x24,
+            ]
+        );
     }
 
     #[test]
