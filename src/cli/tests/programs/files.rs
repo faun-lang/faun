@@ -4,8 +4,12 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::fs;
+use std::io::{Read as _, Write as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::support;
 
@@ -67,6 +71,51 @@ fn printing_never_goes_into_an_opened_file() {
         fs::read_to_string(package.root().join("data.txt")).unwrap(),
         "Error(Other(9)) Error(Other(9)) data"
     );
+}
+
+/// Whoever shares a stream with a program can make it never wait. The program
+/// waits all the same.
+#[test]
+fn streams_wait_where_another_program_made_them_never_wait() {
+    let package = support::Package::new(
+        "never-waiting-streams",
+        r#"main!(host) -> (
+          first = host.stdin.read_some!(3)
+          rest = host.stdin.read_all!()
+          bytes = List.repeat('x', 2000000)
+          one = host.stdout.write!(bytes)
+          many = host.stdout.write_pieces!([bytes, bytes])
+          some = host.stdout.write_some!(['y'])
+          _ = host.stderr.write!("${first} ${rest} ${one} ${many} ${some}".to_utf8())
+          host.exit!(0)
+        )"#,
+    );
+    let program = build(&package);
+    let (mut input, theirs_in) = UnixStream::pair().unwrap();
+    let (mut output, theirs_out) = UnixStream::pair().unwrap();
+    theirs_in.set_nonblocking(true).unwrap();
+    theirs_out.set_nonblocking(true).unwrap();
+    let child = Command::new(program)
+        .stdin(Stdio::from(OwnedFd::from(theirs_in)))
+        .stdout(Stdio::from(OwnedFd::from(theirs_out)))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for part in [&b"abc"[..], b"de"] {
+        std::thread::sleep(Duration::from_millis(50));
+        input.write_all(part).unwrap();
+    }
+    drop(input);
+    std::thread::sleep(Duration::from_millis(50));
+    let mut written = Vec::new();
+    output.read_to_end(&mut written).unwrap();
+    let ended = child.wait_with_output().unwrap();
+    assert_eq!(ended.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(ended.stderr).unwrap(),
+        "Ok(Data([97, 98, 99])) Ok([100, 101]) Ok({}) Ok({}) Ok(1)"
+    );
+    assert_eq!(written.len(), 6_000_001);
 }
 
 /// A size can be past a word on a 32-bit target, and past what any list there

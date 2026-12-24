@@ -9,7 +9,7 @@ package {
 import shared.types {WindowEvent.*, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, SyncError, CloseError, RenameError, RemoveError, EntropyError, Instant, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, PresentError, dbg_hidden}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown}
+import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown}
 import files {Files.*, InputFile, OutputFile, EditFile}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
@@ -81,12 +81,11 @@ Host : {
 
   # Writes the text to standard output. Exits with status 1 on failure.
   #
-  # Use `host.stdout.write!` to handle the error yourself.
+  # Use `host.stdout.write!` to handle the error yourself. It also waits for
+  # room where another program has made standard output never wait, which is a
+  # failure here.
   print! : (Host, Str) => {}
-  print!(host, text) -> host.stdout.write!(text.to_utf8()) is (
-    Ok(_) then {}
-    Error(_) then host.exit!(1)
-  )
+  print!(_, text) -> print_from!(text, U64.zero)
 
   # Writes the text followed by a newline to standard output. Exits with
   # status 1 on failure.

@@ -79,13 +79,13 @@ fn ladder_code_size_ratchets() {
         [
             ("a constant", 7),
             ("the count", 0),
-            ("the count and a constant", 15),
-            ("the low bits of a sum", 15),
-            ("the count under a guard", 15),
-            ("the count and more", 15),
-            ("a shared intermediate", 15),
-            ("a count down", 64),
-            ("a greeting", 45),
+            ("the count and a constant", 0),
+            ("the low bits of a sum", 0),
+            ("the count under a guard", 0),
+            ("the count and more", 0),
+            ("a shared intermediate", 0),
+            ("a count down", 32),
+            ("a greeting", 116),
         ]
     );
     assert_eq!(constant, [0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);

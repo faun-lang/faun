@@ -110,8 +110,7 @@ fn reports_a_tree_that_cannot_use_a_region() {
 
 #[test]
 fn reports_constants_that_distinguish_barb_copies() {
-    let source = crate::support::game_program("fasta");
-    let text = report_file("x86_64-linux", &source, &[]);
+    let text = report("x86_64-linux", "constants");
     let (_, variants) = text.split_once("\nSpecialized functions\n").unwrap();
     assert!(
         variants.contains(r#"parameter 2 = ">ONE Homo sapiens alu\n""#),
@@ -195,7 +194,7 @@ fn distinguishes_local_storage_from_callee_and_host_effects() {
         main.contains("Mutation: reuse cell if unshared via bump"),
         "{main}"
     );
-    assert!(main.contains("Host effects: unknown via write!"), "{main}");
+    assert!(main.contains("Host effects: unknown via exit!"), "{main}");
     assert!(!main.contains("Storage:"), "{main}");
 
     let bump = only("bump");
