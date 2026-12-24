@@ -1,18 +1,22 @@
 # Documentation metadata and generated help rendering for clap.
 
-import parse {
-  ArgSpec, ResolvedShort,
-  spec_long, resolve_short
-}
+import parse {ArgSpec, ResolvedShort, spec_long, resolve_short}
 
 export {
-  HelpValue, HelpMode, HelpItem,
-  spec_metavar, help_option, help_min,
-  help_requested, render_help
+  HelpValue,
+  HelpMode,
+  HelpItem,
+  spec_metavar,
+  help_option,
+  help_min,
+  help_requested,
+  render_help,
 }
 
 HelpValue = [Flag, Named(Str)]
+
 HelpMode = [Required, Optional, Defaulted(Str)]
+
 OptionInfo = {
   long: Str, short: ResolvedShort, shape: HelpValue, mode: HelpMode, about: Str
 }
@@ -22,9 +26,8 @@ HelpItem = [Option(OptionInfo), Rest(Nat)]
 # Custom parsers have no runtime type reflection, so derive their metavar from
 # the option name while preserving the type-based NAT and STR built-ins.
 spec_metavar : ArgSpec -> Str
-spec_metavar(spec) -> Str.from_utf8(
-  spec_long(spec).to_utf8().map(.to_ascii_upper())
-).ok_or("")
+spec_metavar(spec) ->
+  Str.from_utf8(spec_long(spec).to_utf8().map(.to_ascii_upper())).ok_or("")
 
 # A spec whose short name fails to resolve documents itself long-only; the
 # scan reports the real error, so help never has to.
@@ -47,13 +50,13 @@ help_requested([_, *rest]) -> help_requested(rest)
 
 render_help : List(HelpItem) -> Str
 render_help(items) ->
-  "Options:\n${render_options(items)}  -h, --help  Print help\n"
-    .concat(render_arguments(items))
+  "Options:\n${render_options(items)}  -h, --help  Print help\n".concat(
+    render_arguments(items)
+  )
 
 render_options([]) -> ""
 render_options([Rest(_), *rest]) -> render_options(rest)
-render_options([Option(option), *rest]) ->
-  entry(option).concat(render_options(rest))
+render_options([Option(option), *rest]) -> entry(option).concat(render_options(rest))
 
 entry({long, short, shape, mode, about}) -> (
   lead = "  ${render_names(long, short, shape)}${render_value(shape)}"
@@ -61,8 +64,7 @@ entry({long, short, shape, mode, about}) -> (
 )
 
 render_names(long, LongOnly, shape) -> render_long(long, shape)
-render_names(long, Short(name), shape) ->
-  "-${name}, ${render_long(long, shape)}"
+render_names(long, Short(name), shape) -> "-${name}, ${render_long(long, shape)}"
 
 render_long(long, Flag) -> "--[no-]${long}"
 render_long(long, Named(_)) -> "--${long}"
@@ -80,8 +82,7 @@ render_about(about) -> "  ${about}"
 render_arguments([]) -> ""
 render_arguments([Option(_), *rest]) -> render_arguments(rest)
 render_arguments([Rest(n), *rest]) ->
-  "\nArguments:\n  <REST>...${render_rest_min(n)}\n"
-    .concat(render_arguments(rest))
+  "\nArguments:\n  <REST>...${render_rest_min(n)}\n".concat(render_arguments(rest))
 
 render_rest_min(0) -> ""
 render_rest_min(n) -> "  At least ${n} required"

@@ -43,7 +43,9 @@ U16 : Nat.(
   expect U16.from_utf8("65536".to_utf8()) == Error(TooBig)
   expect U16.from_utf8("65536x".to_utf8()) == Error(Malformed)
 
-  expect [0, 1, 65535].all(|value| U16.from_utf8(value.inspect().to_utf8()) == Ok(value))
+  expect [0, 1, 65535].all(|value|
+    U16.from_utf8(value.inspect().to_utf8()) == Ok(value)
+  )
   expect U16.from_utf8("65535".to_utf8()) == Ok(65535)
   expect U16.from_utf8([]) == Error(Malformed)
   expect U16.from_utf8("+".to_utf8()) == Error(Malformed)
@@ -311,9 +313,7 @@ U16 : Nat.(
   # The number of bytes fixes the width, so every input converts. See also
   # `to_le_bytes`, its inverse.
   of_le_bytes : (U8, U8) -> U16
-  of_le_bytes(a, b) ->
-    of_u8(a) |
-    shift_left(of_u8(b), 8)
+  of_le_bytes(a, b) -> of_u8(a) | shift_left(of_u8(b), 8)
   expect U16.of_le_bytes(0xcd, 0xab) == 0xabcd
 
   # Returns the word's 2 bytes, least significant first.
@@ -378,7 +378,8 @@ u16_checked([], value) -> Ok(value)
 u16_checked([byte, *rest], value) -> (
   digit = byte - '0'
   if 9 < digit return Error(Malformed)
-  if value < 6553 | (value == 6553 & digit <= 5) then u16_checked(rest, value * 10 + U16.of_u8(digit))
+  if value < 6553 | (value == 6553 & digit <= 5) then
+    u16_checked(rest, value * 10 + U16.of_u8(digit))
   if rest.all(.is_ascii_digit()) then Error(TooBig)
   else Error(Malformed)
 )

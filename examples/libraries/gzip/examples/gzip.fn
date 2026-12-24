@@ -3,11 +3,7 @@
 # where none does; `--name NAME` and `--comment TEXT` put them in the
 # header. A command line not understood gives the usage, with status two.
 
-package {
-  uses: {
-    gzip: "../src/gzip"
-  }
-}
+package {uses: {gzip: "../src/gzip"}}
 
 import gzip {Header, Level}
 
@@ -20,7 +16,8 @@ options : (List(Str), Header, Level) -> Result((Header, Level), [Usage])
 options(flags, header, level) -> flags is (
   [] then Ok((header, level))
   ["--name", name, *rest] then options(rest, header.with_name(name.to_utf8()), level)
-  ["--comment", text, *rest] then options(rest, header.with_comment(text.to_utf8()), level)
+  ["--comment", text, *rest] then
+    options(rest, header.with_comment(text.to_utf8()), level)
   [flag, *rest] then options(rest, header, level_of(flag)?)
 )
 
@@ -32,7 +29,8 @@ level_of(flag) -> flag.to_utf8() is (
 
 main!(host) -> (
   args = host.args!().drop(1).try_map(Str.from_utf8).set_error(Usage)
-  args.try_map(|flags| options(flags, Header.empty, Level.default)) is Ok((header, level)) else return (
+  args.try_map(|flags| options(flags, Header.empty, Level.default))
+    is Ok((header, level)) else return (
     _ = host.stderr.write!("${usage}\n".to_utf8())
     host.exit!(2)
   )
@@ -42,6 +40,7 @@ main!(host) -> (
 )
 
 expect options([], Header.empty, Level.default) == Ok((Header.empty, Level.default))
-expect options(["-9", "--name", "a.txt"], Header.empty, Level.default) == Ok((Header.empty.with_name("a.txt".to_utf8()), Level.best))
+expect options(["-9", "--name", "a.txt"], Header.empty, Level.default)
+  == Ok((Header.empty.with_name("a.txt".to_utf8()), Level.best))
 expect options(["--name"], Header.empty, Level.default) == Error(Usage)
 expect options(["-x"], Header.empty, Level.default) == Error(Usage)

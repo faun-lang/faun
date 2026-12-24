@@ -73,8 +73,11 @@ Date : [Date(Int, Nat, Nat)].(
   # The date, where the year is in range and the month has the day.
   new : (Int, Nat, Nat) -> Result(Date, [OutOfRange])
   new(y, m, d)
-    if y >= min_year & y <= max_year & m is 1..12 & d >= 1 & d <= month_length(y, m) then
-      Ok(Date(y, m, d))
+    if y >= min_year
+      & y <= max_year
+      & m is 1..12
+      & d >= 1
+      & d <= month_length(y, m) then Ok(Date(y, m, d))
     else Error(OutOfRange)
   expect Date.new(2024, 2, 29).is_ok()
   expect Date.new(2023, 2, 29) == Error(OutOfRange)
@@ -167,7 +170,11 @@ Date : [Date(Int, Nat, Nat)].(
   # 2024-02-29; then weeks and days are counted. Hours and smaller units
   # count as whole days of 24 hours, the rest of a day left out.
   plus : (Date, Span) -> Result(Date, [OutOfRange])
-  plus(date, span) -> shifted(date, span.calendar_months(), span.calendar_days() + quotient(span.time_nanoseconds(), nanoseconds_per_day))
+  plus(date, span) -> shifted(
+    date,
+    span.calendar_months(),
+    span.calendar_days() + quotient(span.time_nanoseconds(), nanoseconds_per_day),
+  )
   expect Date(2024, 1, 31).plus(Span.zero.months(1)) == Date.new(2024, 2, 29)
   expect Date(2023, 1, 31).plus(Span.zero.months(1)) == Date.new(2023, 2, 28)
   expect Date(2024, 2, 29).plus(Span.zero.years(1)) == Date.new(2025, 2, 28)
@@ -193,13 +200,17 @@ Date : [Date(Int, Nat, Nat)].(
   # after has no 31st and its day is the last.
   until_in : (Date, Unit, Date) -> Span
   until_in(date, largest, other)
-    if largest < Day then balanced(largest, (epoch_days(other) - epoch_days(date)) * nanoseconds_per_day)
+    if largest < Day then
+      balanced(largest, (epoch_days(other) - epoch_days(date)) * nanoseconds_per_day)
     else date_until(date, other, largest)
-  expect Date(2024, 1, 15).until_in(Year, Date(2025, 3, 20)) == Span.zero.years(1).months(2).days(5)
+  expect Date(2024, 1, 15).until_in(Year, Date(2025, 3, 20))
+    == Span.zero.years(1).months(2).days(5)
   expect Date(2024, 1, 31).until_in(Month, Date(2024, 2, 29)) == Span.zero.days(29)
   expect Date(2024, 1, 31).until_in(Month, Date(2024, 3, 31)) == Span.zero.months(2)
-  expect Date(2024, 3, 20).until_in(Year, Date(2023, 1, 15)) == Span.zero.years(-1).months(-2).days(-5)
-  expect Date(2024, 1, 1).until_in(Week, Date(2024, 1, 20)) == Span.zero.weeks(2).days(5)
+  expect Date(2024, 3, 20).until_in(Year, Date(2023, 1, 15))
+    == Span.zero.years(-1).months(-2).days(-5)
+  expect Date(2024, 1, 1).until_in(Week, Date(2024, 1, 20))
+    == Span.zero.weeks(2).days(5)
   expect Date(2024, 1, 1).until_in(Hour, Date(2024, 1, 2)) == Span.zero.hours(24)
 
   # The span from `other` to this date, in days: `until` negated.
@@ -215,7 +226,8 @@ Date : [Date(Int, Nat, Nat)].(
   # The date at a time of day, where the time is one.
   at : (Date, Nat, Nat, Nat, Nat) -> Result(DateTime, [OutOfRange])
   at(date, h, m, s, ns) -> Time.new(h, m, s, ns).map(|time| DateTime(date, time))
-  expect sample_date.at(15, 22, 45, 0).map(DateTime.to_iso8601) == Ok("2024-06-19T15:22:45")
+  expect sample_date.at(15, 22, 45, 0).map(DateTime.to_iso8601)
+    == Ok("2024-06-19T15:22:45")
 
   # The date at `time`.
   to_datetime : (Date, Time) -> DateTime
@@ -243,8 +255,10 @@ Date : [Date(Int, Nat, Nat)].(
     monday = fourth - Int.of_nat(weekday_number(fourth) - 1)
     of_epoch_days(monday + Int.of_nat((week - 1) * 7 + weekday.to_monday_zero_offset()))
   )
-  expect Date.from_iso_week_date({year: 2025, week: 1, weekday: Monday}) == Date.new(2024, 12, 30)
-  expect Date.from_iso_week_date({year: 2024, week: 53, weekday: Monday}) == Error(OutOfRange)
+  expect Date.from_iso_week_date({year: 2025, week: 1, weekday: Monday})
+    == Date.new(2024, 12, 30)
+  expect Date.from_iso_week_date({year: 2024, week: 53, weekday: Monday})
+    == Error(OutOfRange)
 
   # As ISO 8601 writes it: `2024-06-19`, and `-000005-01-01` or
   # `+010000`-style years outside 0 to 9999.
@@ -274,7 +288,8 @@ Date : [Date(Int, Nat, Nat)].(
   # The date written by a strftime `pattern`, such as `%A, %B %-d, %Y`;
   # see the README for the directives.
   format : (Date, Str) -> Result(Str, FormatError)
-  format(Date(y, m, d), pattern) -> strftime({date: OnDate(y, m, d), time: NoTime, zone: NoZone}, pattern)
+  format(Date(y, m, d), pattern) ->
+    strftime({date: OnDate(y, m, d), time: NoTime, zone: NoZone}, pattern)
   expect sample_date.format("%A, %B %-d, %Y") == Ok("Wednesday, June 19, 2024")
 )
 
@@ -319,16 +334,18 @@ expect quotient(-7, 2) == -3 & quotient(7, 2) == 3
 # before it is fitted to its month, then the days left.
 date_until : (Date, Date, Unit) -> Span
 date_until(start, end, _) if start == end then Span.zero
-date_until(start is Date(y1, m1, d1), end is Date(y2, m2, d2), largest) if largest >= Month then (
-  direction = (end > start).select(1, -1)
-  months_apart = (y2 - y1) * 12 + Int.of_nat(m2) - Int.of_nat(m1)
-  surpassed = direction * (Int.of_nat(d1) - Int.of_nat(d2)) > 0
-  months = surpassed.select(months_apart - direction, months_apart)
-  middle = shifted(start, months, 0).ok_or(start)
-  days = epoch_days(end) - epoch_days(middle)
-  if largest == Year then calendar_span(quotient(months, 12), months - quotient(months, 12) * 12, 0, days)
-  else calendar_span(0, months, 0, days)
-)
+date_until(start is Date(y1, m1, d1), end is Date(y2, m2, d2), largest)
+  if largest >= Month then (
+    direction = (end > start).select(1, -1)
+    months_apart = (y2 - y1) * 12 + Int.of_nat(m2) - Int.of_nat(m1)
+    surpassed = direction * (Int.of_nat(d1) - Int.of_nat(d2)) > 0
+    months = surpassed.select(months_apart - direction, months_apart)
+    middle = shifted(start, months, 0).ok_or(start)
+    days = epoch_days(end) - epoch_days(middle)
+    if largest == Year then
+      calendar_span(quotient(months, 12), months - quotient(months, 12) * 12, 0, days)
+    else calendar_span(0, months, 0, days)
+  )
 date_until(start, end, Week) -> (
   days = epoch_days(end) - epoch_days(start)
   calendar_span(0, 0, quotient(days, 7), days - quotient(days, 7) * 7)
@@ -383,7 +400,8 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
   # The billionths of the second past the microseconds, from 0 to 999.
   nanosecond : Time -> Nat
   nanosecond(Time(_, _, _, ns)) -> ns % 1000
-  expect Time(1, 2, 3, 123456789).microsecond() == 456 & Time(1, 2, 3, 123456789).nanosecond() == 789
+  expect Time(1, 2, 3, 123456789).microsecond() == 456
+    & Time(1, 2, 3, 123456789).nanosecond() == 789
 
   # Every nanosecond past the second, from 0 to 999999999.
   subsecond_nanoseconds : Time -> Nat
@@ -394,8 +412,12 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
   plus : (Time, Span) -> Result(Time, [OutOfRange])
   plus(time, span) -> (
     span.calendar_months() == 0 else return Error(OutOfRange)
-    total = day_nanoseconds(time) + span.calendar_days() * nanoseconds_per_day + span.time_nanoseconds()
-    (!total.is_negative() & total < nanoseconds_per_day).select(Ok(of_day_nanoseconds(total)), Error(OutOfRange))
+    total = day_nanoseconds(time)
+      + span.calendar_days() * nanoseconds_per_day
+      + span.time_nanoseconds()
+    (!total.is_negative() & total < nanoseconds_per_day).select(
+      Ok(of_day_nanoseconds(total)), Error(OutOfRange)
+    )
   )
   expect Time(10, 0, 0, 0).plus(Span.zero.minutes(90)) == Ok(Time(11, 30, 0, 0))
   expect Time(23, 0, 0, 0).plus(Span.zero.hours(1)) == Error(OutOfRange)
@@ -406,19 +428,28 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
   # The time `span` later round the clock, past midnight as often as it
   # takes: Jiff's `wrapping_add`. Years and months are left out.
   wrapping_plus : (Time, Span) -> Time
-  wrapping_plus(time, span) -> of_day_nanoseconds((day_nanoseconds(time) + span.calendar_days() * nanoseconds_per_day + span.time_nanoseconds()) % nanoseconds_per_day)
+  wrapping_plus(time, span) -> of_day_nanoseconds(
+    (
+      day_nanoseconds(time)
+      + span.calendar_days() * nanoseconds_per_day
+      + span.time_nanoseconds()
+    )
+    % nanoseconds_per_day
+  )
   expect Time(23, 0, 0, 0).wrapping_plus(Span.zero.hours(2)) == Time(1, 0, 0, 0)
   expect Time(1, 0, 0, 0).wrapping_plus(Span.zero.hours(-2)) == Time(23, 0, 0, 0)
 
   # The span from this time to `other`, in hours and smaller units.
   until : (Time, Time) -> Span
   until(time, other) -> time.until_in(Hour, other)
-  expect Time(10, 0, 0, 0).until(Time(12, 30, 0, 5)) == Span.zero.hours(2).minutes(30).nanoseconds(5)
+  expect Time(10, 0, 0, 0).until(Time(12, 30, 0, 5))
+    == Span.zero.hours(2).minutes(30).nanoseconds(5)
 
   # The span from this time to `other`, in units no greater than
   # `largest`, nor than hours.
   until_in : (Time, Unit, Time) -> Span
-  until_in(time, largest, other) -> balanced(largest, day_nanoseconds(other) - day_nanoseconds(time))
+  until_in(time, largest, other) ->
+    balanced(largest, day_nanoseconds(other) - day_nanoseconds(time))
   expect Time(10, 0, 0, 0).until_in(Minute, Time(8, 0, 0, 0)) == Span.zero.minutes(-120)
 
   since : (Time, Time) -> Span
@@ -465,7 +496,8 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
     if own is Ok(time) return Ok(time)
     if own == Error(OutOfRange) return Error(OutOfRange)
     parts = read_iso(bytes)?
-    (parts.time, parts.offset) is (AtTime(time), NoOffset | WithOffset(_)) else return Error(Malformed)
+    (parts.time, parts.offset) is (AtTime(time), NoOffset | WithOffset(_))
+      else return Error(Malformed)
     Ok(time)
   )
   expect Time.from_str("15:22") == Ok(Time(15, 22, 0, 0))
@@ -476,13 +508,15 @@ Time : [Time(Nat, Nat, Nat, Nat)].(
   expect Time.from_str("2024-06-19") == Error(Malformed)
 
   format : (Time, Str) -> Result(Str, FormatError)
-  format(Time(h, m, s, ns), pattern) -> strftime({date: NoDate, time: AtTime(h, m, s, ns), zone: NoZone}, pattern)
+  format(Time(h, m, s, ns), pattern) ->
+    strftime({date: NoDate, time: AtTime(h, m, s, ns), zone: NoZone}, pattern)
   expect Time(15, 4, 5, 0).format("%I:%M %p") == Ok("03:04 PM")
 )
 
 # How many nanoseconds after midnight a time is.
 day_nanoseconds : Time -> Int
-day_nanoseconds(Time(h, m, s, ns)) -> Int.of_nat(((h * 60 + m) * 60 + s) * 1000000000 + ns)
+day_nanoseconds(Time(h, m, s, ns)) ->
+  Int.of_nat(((h * 60 + m) * 60 + s) * 1000000000 + ns)
 
 # The time `nanoseconds` after midnight, which must be less than a day.
 of_day_nanoseconds : Int -> Time
@@ -509,7 +543,8 @@ DateTime : [DateTime(Date, Time)].(
     time = Time.new(h, mi, s, ns)?
     Ok(DateTime(date, time))
   )
-  expect DateTime.new(2024, 6, 19, 15, 22, 45, 0).map(DateTime.to_iso8601) == Ok("2024-06-19T15:22:45")
+  expect DateTime.new(2024, 6, 19, 15, 22, 45, 0).map(DateTime.to_iso8601)
+    == Ok("2024-06-19T15:22:45")
 
   # A date at a time, Jiff's `from_parts`.
   of_parts : (Date, Time) -> DateTime
@@ -571,8 +606,10 @@ DateTime : [DateTime(Date, Time)].(
     moved = shifted(date, span.calendar_months(), span.calendar_days() + carried)?
     Ok(DateTime(moved, of_day_nanoseconds(total % nanoseconds_per_day)))
   )
-  expect sample_datetime.plus(Span.zero.months(1).hours(10)).map(DateTime.to_iso8601) == Ok("2024-07-20T01:22:45")
-  expect sample_datetime.plus(Span.zero.hours(-16)).map(DateTime.to_iso8601) == Ok("2024-06-18T23:22:45")
+  expect sample_datetime.plus(Span.zero.months(1).hours(10)).map(DateTime.to_iso8601)
+    == Ok("2024-07-20T01:22:45")
+  expect sample_datetime.plus(Span.zero.hours(-16)).map(DateTime.to_iso8601)
+    == Ok("2024-06-18T23:22:45")
 
   minus : (DateTime, Span) -> Result(DateTime, [OutOfRange])
   minus(datetime, span) -> datetime.plus(span.negate())
@@ -581,7 +618,8 @@ DateTime : [DateTime(Date, Time)].(
   # units.
   until : (DateTime, DateTime) -> Span
   until(datetime, other) -> datetime.until_in(Day, other)
-  expect sample_datetime.until(DateTime(Date(2024, 6, 21), Time(1, 0, 0, 0))) == Span.zero.days(1).hours(9).minutes(37).seconds(15)
+  expect sample_datetime.until(DateTime(Date(2024, 6, 21), Time(1, 0, 0, 0)))
+    == Span.zero.days(1).hours(9).minutes(37).seconds(15)
 
   # The span from this date and time to `other` in units no greater than
   # `largest`: the dates' difference as `Date.until_in` counts it, after
@@ -602,9 +640,12 @@ DateTime : [DateTime(Date, Time)].(
     rest = borrow.select(clock + direction * nanoseconds_per_day, clock)
     joined(date_until(d1, end, largest), balanced(Hour, rest))
   )
-  expect DateTime(Date(2024, 1, 31), Time(12, 0, 0, 0)).until_in(Year, DateTime(Date(2025, 3, 1), Time(6, 0, 0, 0))) ==
-    Span.zero.years(1).days(28).hours(18)
-  expect sample_datetime.until_in(Hour, DateTime(Date(2024, 6, 18), Time(15, 22, 45, 0))) == Span.zero.hours(-24)
+  expect DateTime(Date(2024, 1, 31), Time(12, 0, 0, 0)).until_in(
+    Year, DateTime(Date(2025, 3, 1), Time(6, 0, 0, 0))
+  ) == Span.zero.years(1).days(28).hours(18)
+  expect sample_datetime.until_in(
+    Hour, DateTime(Date(2024, 6, 18), Time(15, 22, 45, 0))
+  ) == Span.zero.hours(-24)
 
   since : (DateTime, DateTime) -> Span
   since(datetime, other) -> datetime.until(other).negate()
@@ -621,8 +662,10 @@ DateTime : [DateTime(Date, Time)].(
     date = of_epoch_days(nanoseconds / nanoseconds_per_day)?
     Ok(DateTime(date, of_day_nanoseconds(nanoseconds % nanoseconds_per_day)))
   )
-  expect sample_datetime.round(Hour, 1).map(DateTime.to_iso8601) == Ok("2024-06-19T15:00:00")
-  expect sample_datetime.round(Day, 1).map(DateTime.to_iso8601) == Ok("2024-06-20T00:00:00")
+  expect sample_datetime.round(Hour, 1).map(DateTime.to_iso8601)
+    == Ok("2024-06-19T15:00:00")
+  expect sample_datetime.round(Day, 1).map(DateTime.to_iso8601)
+    == Ok("2024-06-20T00:00:00")
 
   # The offsets this civil time could be at in `tz`.
   to_ambiguous_offset : (DateTime, TimeZone) -> AmbiguousOffset
@@ -635,8 +678,10 @@ DateTime : [DateTime(Date, Time)].(
 
   # The moment this civil time is in `tz`, a gap or a fold settled as
   # `disambiguation` says: `Reject` rejects either as `Ambiguous`.
-  to_zoned_with : (DateTime, TimeZone, Disambiguation) -> Result(Zoned, [OutOfRange, Ambiguous])
-  to_zoned_with(datetime, tz, disambiguation) -> zoned_from(datetime, tz, disambiguation)
+  to_zoned_with :
+    (DateTime, TimeZone, Disambiguation) -> Result(Zoned, [OutOfRange, Ambiguous])
+  to_zoned_with(datetime, tz, disambiguation) ->
+    zoned_from(datetime, tz, disambiguation)
 
   # As ISO 8601 writes it: `2024-06-19T15:22:45`, with decimals of a
   # second where it has some.
@@ -657,7 +702,8 @@ DateTime : [DateTime(Date, Time)].(
     )
     Ok(DateTime(parts.date, time))
   )
-  expect DateTime.from_str("2024-06-19 15:22:45.5") == Ok(DateTime(sample_date, Time(15, 22, 45, 500000000)))
+  expect DateTime.from_str("2024-06-19 15:22:45.5")
+    == Ok(DateTime(sample_date, Time(15, 22, 45, 500000000)))
   expect DateTime.from_str("2024-06-19") == Ok(DateTime(sample_date, Time.midnight))
   expect DateTime.from_str("2024-06-19T15:22:45Z") == Error(Malformed)
 
@@ -673,13 +719,16 @@ sample_datetime = DateTime(sample_date, Time(15, 22, 45, 0))
 # The civil time as seconds after 1970-01-01T00:00:00, as though it were
 # UTC; the nanoseconds past them are left out.
 local_seconds : DateTime -> Int
-local_seconds(DateTime(date, Time(h, m, s, _))) -> epoch_days(date) * seconds_per_day + Int.of_nat(h * 3600 + m * 60 + s)
+local_seconds(DateTime(date, Time(h, m, s, _))) ->
+  epoch_days(date) * seconds_per_day + Int.of_nat(h * 3600 + m * 60 + s)
 
 local_nanoseconds : DateTime -> Int
-local_nanoseconds(DateTime(date, time)) -> epoch_days(date) * nanoseconds_per_day + day_nanoseconds(time)
+local_nanoseconds(DateTime(date, time)) ->
+  epoch_days(date) * nanoseconds_per_day + day_nanoseconds(time)
 
 # The moment `datetime` is in `tz`, settled as `disambiguation` says.
-zoned_from : (DateTime, TimeZone, Disambiguation) -> Result(Zoned, [OutOfRange, Ambiguous])
+zoned_from :
+  (DateTime, TimeZone, Disambiguation) -> Result(Zoned, [OutOfRange, Ambiguous])
 zoned_from(datetime, tz, disambiguation) -> (
   offset = settled(datetime.to_ambiguous_offset(tz), disambiguation)?
   zoned_at(at_offset(datetime, offset), tz)
@@ -696,7 +745,9 @@ settled(Fold(_, after), Later) -> Ok(after)
 
 # The moment a civil time is at `offset`.
 at_offset : (DateTime, Offset) -> Timestamp
-at_offset(datetime, offset) -> Timestamp.of_unix_nanoseconds(local_nanoseconds(datetime) - offset.seconds() * nanoseconds_per_second)
+at_offset(datetime, offset) -> Timestamp.of_unix_nanoseconds(
+  local_nanoseconds(datetime) - offset.seconds() * nanoseconds_per_second
+)
 
 # The civil time `timestamp` reads at `offset`, where it is in range.
 civil_at : (Timestamp, Offset) -> Result(DateTime, [OutOfRange])
@@ -719,15 +770,18 @@ zoned_at(timestamp, tz) -> (
 # An exact moment and the time zone it is read in, so its civil date and
 # time are known as well as the moment: Jiff's `Zoned`. Two are equal, and
 # ordered, by their moments alone, whatever their zones, as Jiff's are.
-Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, offset: Offset})].(
+Zoned : [Zoned({
+  timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, offset: Offset
+})].(
   compare : (Zoned, Zoned) -> Order
   compare(Zoned(a), Zoned(b)) -> a.timestamp.compare(b.timestamp)
 
   # `timestamp` read in `tz`, where its civil time there is in range.
   new : (Timestamp, TimeZone) -> Result(Zoned, [OutOfRange])
   new(timestamp, tz) -> zoned_at(timestamp, tz)
-  expect Zoned.new(Timestamp.of_unix_seconds(1718824965), TimeZone.utc).map(Zoned.to_rfc9557) ==
-    Ok("2024-06-19T19:22:45+00:00[UTC]")
+  expect Zoned.new(Timestamp.of_unix_seconds(1718824965), TimeZone.utc).map(
+    Zoned.to_rfc9557
+  ) == Ok("2024-06-19T19:22:45+00:00[UTC]")
 
   timestamp : Zoned -> Timestamp
   timestamp(Zoned(z)) -> z.timestamp
@@ -791,13 +845,17 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # units are then added to the moment exactly, so an hour is always an
   # hour.
   plus : (Zoned, Span) -> Result(Zoned, [OutOfRange])
-  plus(Zoned(z), span) if !span.has_calendar_units() then
-    zoned_at(z.timestamp.shift(Duration.of_nanoseconds(span.time_nanoseconds())), z.time_zone)
+  plus(Zoned(z), span) if !span.has_calendar_units() then zoned_at(
+    z.timestamp.shift(Duration.of_nanoseconds(span.time_nanoseconds())), z.time_zone
+  )
   plus(Zoned(z), span) -> (
     DateTime(date, time) = z.datetime
     moved = shifted(date, span.calendar_months(), span.calendar_days())?
     Zoned(landed) = DateTime(moved, time).to_zoned(z.time_zone)?
-    zoned_at(landed.timestamp.shift(Duration.of_nanoseconds(span.time_nanoseconds())), z.time_zone)
+    zoned_at(
+      landed.timestamp.shift(Duration.of_nanoseconds(span.time_nanoseconds())),
+      z.time_zone,
+    )
   )
 
   minus : (Zoned, Span) -> Result(Zoned, [OutOfRange])
@@ -814,8 +872,9 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # do not pass `other`, and the exact time left after them.
   until_in : (Zoned, Unit, Zoned) -> Span
   until_in(Zoned(a), largest, Zoned(b))
-    if largest < Day then
-      balanced(largest, b.timestamp.to_unix_nanoseconds() - a.timestamp.to_unix_nanoseconds())
+    if largest < Day then balanced(
+      largest, b.timestamp.to_unix_nanoseconds() - a.timestamp.to_unix_nanoseconds()
+    )
     else zoned_until(a, b, largest)
 
   since : (Zoned, Zoned) -> Span
@@ -834,25 +893,32 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
     next = shifted(date, 0, 1)?
     end = next.to_zoned(z.time_zone)?
     begun = z.timestamp.to_unix_nanoseconds() - start.timestamp().to_unix_nanoseconds()
-    length = end.timestamp().to_unix_nanoseconds() - start.timestamp().to_unix_nanoseconds()
+    length = end.timestamp().to_unix_nanoseconds()
+      - start.timestamp().to_unix_nanoseconds()
     Ok((begun * 2 >= length).select(end, start))
   )
   round(Zoned(z), unit, increment) -> (
     civil = z.datetime.round(unit, increment)?
     civil.to_zoned(z.time_zone)
   )
-  expect noon_before.plus(Span.zero.minutes(31)).try_map(|z| z.round(Hour, 1).set_error(OutOfRange)).map(Zoned.to_rfc9557) ==
-    Ok("2024-03-09T13:00:00-05:00[Test/Toronto]")
+  expect noon_before
+    .plus(Span.zero.minutes(31))
+    .try_map(|z| z.round(Hour, 1).set_error(OutOfRange))
+    .map(Zoned.to_rfc9557)
+    == Ok("2024-03-09T13:00:00-05:00[Test/Toronto]")
 
   # As RFC 9557 writes it, Jiff's and Temporal's form: the civil time,
   # its offset, and the zone's name in brackets,
   # `2024-03-10T03:00:00-04:00[America/Toronto]`.
   to_rfc9557 : Zoned -> Str
-  to_rfc9557(Zoned(z)) -> "${z.datetime.to_iso8601()}${z.offset.to_rfc3339()}[${z.time_zone.name()}]"
+  to_rfc9557(Zoned(z)) ->
+    "${z.datetime.to_iso8601()}${z.offset.to_rfc3339()}[${z.time_zone.name()}]"
 
   # The moment `text` writes in a zone `from_str_in` finds without a
   # database: `UTC`, or an offset such as `-05:00`.
-  from_str : Str -> Result(Zoned, [Malformed, OutOfRange, MissingTimeZone, UnknownZone(Str), OffsetConflict])
+  from_str : Str -> Result(Zoned, [
+    Malformed, OutOfRange, MissingTimeZone, UnknownZone(Str), OffsetConflict
+  ])
   from_str(text) -> Zoned.from_str_in(text, [])
 
   # The moment `text` writes, as RFC 9557 and `to_rfc9557` write it, its zone
@@ -862,7 +928,9 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
   # time, so a fold's later hour reads back as itself, and anything else
   # is rejected as an `OffsetConflict`, as Jiff rejects it. `Z` names the
   # moment exactly, whatever the zone.
-  from_str_in : (Str, List(TimeZone)) -> Result(Zoned, [Malformed, OutOfRange, MissingTimeZone, UnknownZone(Str), OffsetConflict])
+  from_str_in : (Str, List(TimeZone)) -> Result(Zoned, [
+    Malformed, OutOfRange, MissingTimeZone, UnknownZone(Str), OffsetConflict
+  ])
   from_str_in(text, zones) -> (
     parts = read_iso(text.to_utf8())?
     name = parts.zone is (
@@ -878,7 +946,8 @@ Zoned : [Zoned({timestamp: Timestamp, time_zone: TimeZone, datetime: DateTime, o
       NoOffset then datetime.to_zoned(tz)
       Zulu then zoned_at(at_offset(datetime, Offset.utc), tz)
       WithOffset(offset) then (
-        offered(datetime.to_ambiguous_offset(tz), offset) else return Error(OffsetConflict)
+        offered(datetime.to_ambiguous_offset(tz), offset)
+          else return Error(OffsetConflict)
         zoned_at(at_offset(datetime, offset), tz)
       )
     )
@@ -911,11 +980,15 @@ zoned_until(start, end, largest) -> (
   if start_nanoseconds == end_nanoseconds return Span.zero
   direction = (end_nanoseconds > start_nanoseconds).select(1, -1)
   DateTime(start_date, start_time) = start.datetime
-  DateTime(end_date, end_time) = civil_at(end.timestamp, start.time_zone.to_offset(end.timestamp)).ok_or(end.datetime)
+  DateTime(end_date, end_time) = civil_at(
+    end.timestamp, start.time_zone.to_offset(end.timestamp)
+  ).ok_or(end.datetime)
   clock = day_nanoseconds(end_time) - day_nanoseconds(start_time)
   first = (clock.is_negative() & direction == 1) | (clock > 0 & direction == -1)
   most = (direction == 1).select(2, 1)
-  (middle, rest) = corrected(start, end_date, start_time, end_nanoseconds, direction, first.select(1, 0), most)
+  (middle, rest) = corrected(
+    start, end_date, start_time, end_nanoseconds, direction, first.select(1, 0), most
+  )
   joined(date_until(start_date, middle, largest), balanced(Hour, rest))
 )
 
@@ -932,11 +1005,17 @@ corrected : (
   Nat,
 ) -> (Date, Int)
 corrected(start, end_date, time, end_nanoseconds, direction, correction, most) -> (
-  middle = shifted(end_date, 0, direction.neg() * Int.of_nat(correction)).ok_or(end_date)
-  moment = DateTime(middle, time).to_zoned(start.time_zone).map(Zoned.timestamp).ok_or(start.timestamp)
+  middle = shifted(
+    end_date, 0, direction.neg() * Int.of_nat(correction)
+  ).ok_or(end_date)
+  moment = DateTime(middle, time)
+    .to_zoned(start.time_zone)
+    .map(Zoned.timestamp)
+    .ok_or(start.timestamp)
   rest = end_nanoseconds - moment.to_unix_nanoseconds()
   passed = direction * rest.is_negative().select(-1, (rest == 0).select(0, 1)) == -1
-  if passed & correction < most then corrected(start, end_date, time, end_nanoseconds, direction, correction + 1, most)
+  if passed & correction < most then
+    corrected(start, end_date, time, end_nanoseconds, direction, correction + 1, most)
   else (middle, rest)
 )
 
@@ -968,8 +1047,10 @@ parse_timestamp(text) -> (
   )
   Ok(at_offset(DateTime(parts.date, time), offset))
 )
-expect parse_timestamp("2024-06-19T15:22:45-04:00") == Ok(Timestamp.of_unix_seconds(1718824965))
-expect parse_timestamp("1969-12-31T23:59:59.5Z") == Ok(Timestamp.of_unix_milliseconds(-500))
+expect parse_timestamp("2024-06-19T15:22:45-04:00")
+  == Ok(Timestamp.of_unix_seconds(1718824965))
+expect parse_timestamp("1969-12-31T23:59:59.5Z")
+  == Ok(Timestamp.of_unix_milliseconds(-500))
 expect parse_timestamp("2024-06-19T15:22:45") == Error(Malformed)
 
 # A moment written by a strftime `pattern` in UTC.
@@ -978,7 +1059,8 @@ format_timestamp(timestamp, pattern) -> (
   zoned = zoned_at(timestamp, TimeZone.utc).set_error(MissingField("%Y"))?
   zoned.format(pattern)
 )
-expect format_timestamp(Timestamp.of_unix_seconds(0), "%a, %d %b %Y %T GMT") == Ok("Thu, 01 Jan 1970 00:00:00 GMT")
+expect format_timestamp(Timestamp.of_unix_seconds(0), "%a, %d %b %Y %T GMT")
+  == Ok("Thu, 01 Jan 1970 00:00:00 GMT")
 
 # A moment rounded to the nearest `increment` of `unit`, up to an hour,
 # half way rounding away from the epoch, as Jiff's `HalfExpand` rounds. The increment must
@@ -988,10 +1070,14 @@ round_timestamp(timestamp, unit, increment) -> (
   size = increment_size(unit, increment, Hour)?
   nanoseconds = timestamp.to_unix_nanoseconds()
   magnitude = rounded(Int.of_nat(nanoseconds.abs()), size)
-  Ok(Timestamp.of_unix_nanoseconds(nanoseconds.is_negative().select(magnitude.neg(), magnitude)))
+  Ok(Timestamp.of_unix_nanoseconds(
+    nanoseconds.is_negative().select(magnitude.neg(), magnitude)
+  ))
 )
-expect round_timestamp(Timestamp.of_unix_milliseconds(1500), Second, 1) == Ok(Timestamp.of_unix_seconds(2))
-expect round_timestamp(Timestamp.of_unix_milliseconds(-1500), Second, 1) == Ok(Timestamp.of_unix_seconds(-2))
+expect round_timestamp(Timestamp.of_unix_milliseconds(1500), Second, 1)
+  == Ok(Timestamp.of_unix_seconds(2))
+expect round_timestamp(Timestamp.of_unix_milliseconds(-1500), Second, 1)
+  == Ok(Timestamp.of_unix_seconds(-2))
 
 # How many nanoseconds `increment` of `unit` is, where `unit` is at most
 # `top` and the increment divides the unit above it: a day only by 1, an
@@ -1005,8 +1091,14 @@ increment_size(unit, increment, top) -> (
     Millisecond | Microsecond | Nanosecond then 1000
     _ then 0
   )
-  valid = unit <= top & increment >= 1 & whole > 0 & whole % increment == 0 & (increment < whole | whole == 1)
-  valid.select(Ok(unit_nanoseconds(unit) * Int.of_nat(increment)), Error(InvalidIncrement))
+  valid = unit <= top
+    & increment >= 1
+    & whole > 0
+    & whole % increment == 0
+    & (increment < whole | whole == 1)
+  valid.select(
+    Ok(unit_nanoseconds(unit) * Int.of_nat(increment)), Error(InvalidIncrement)
+  )
 )
 
 # `n`, at least zero, rounded to the nearest multiple of `size`, half
@@ -1094,8 +1186,10 @@ read_time(bytes) -> (
   )
   (m, after_minutes) = clock_digits(after_colon, colon)?
   (has_seconds, after_second_colon) = seconds_follow(after_minutes, colon)
-  (s, after_seconds) = if has_seconds then digits(after_second_colon, 2)? else (0, after_minutes)
-  (ns, rest) = if has_seconds then fraction_nanoseconds(after_seconds)? else (0, after_seconds)
+  (s, after_seconds) =
+    if has_seconds then digits(after_second_colon, 2)? else (0, after_minutes)
+  (ns, rest) =
+    if has_seconds then fraction_nanoseconds(after_seconds)? else (0, after_seconds)
   time = Time.new(h, m, s.min(59), ns)?
   Ok((time, rest))
 )
@@ -1111,13 +1205,15 @@ seconds_follow(bytes, False) -> (starts_with_digit(bytes), bytes)
 # digits follow; zero where the time stops at its hours.
 clock_digits : (List(U8), Bool) -> Result((Nat, List(U8)), [Malformed])
 clock_digits(bytes, True) -> digits(bytes, 2)
-clock_digits(bytes, False) -> if starts_with_digit(bytes) then digits(bytes, 2) else Ok((0, bytes))
+clock_digits(bytes, False) ->
+  if starts_with_digit(bytes) then digits(bytes, 2) else Ok((0, bytes))
 
 starts_with_digit : List(U8) -> Bool
 starts_with_digit([b, *_]) -> b.is_ascii_digit()
 starts_with_digit([]) -> False
 
-offset_part : List(U8) -> Result(([NoOffset, Zulu, WithOffset(Offset)], List(U8)), [Malformed, OutOfRange])
+offset_part : List(U8) ->
+  Result(([NoOffset, Zulu, WithOffset(Offset)], List(U8)), [Malformed, OutOfRange])
 offset_part(['Z' | 'z', *rest]) -> Ok((Zulu, rest))
 offset_part(bytes is ['+' | '-', *_]) -> (
   (offset, rest) = read_offset(bytes)?
@@ -1130,7 +1226,8 @@ offset_part(bytes) -> Ok((NoOffset, bytes))
 read_annotations : List(U8) -> Result([NoZone, Named(Str)], [Malformed])
 read_annotations(bytes) -> annotations(bytes, NoZone)
 
-annotations : (List(U8), [NoZone, Named(Str)]) -> Result([NoZone, Named(Str)], [Malformed])
+annotations :
+  (List(U8), [NoZone, Named(Str)]) -> Result([NoZone, Named(Str)], [Malformed])
 annotations([], zone) -> Ok(zone)
 annotations(['[', *rest], zone) -> (
   inside = rest.keep_while(|b| b != ']')
@@ -1149,10 +1246,11 @@ annotations(_, _) -> Error(Malformed)
 # Zoned arithmetic across Toronto's changes of the clocks -------------------------
 
 toronto_at : (Nat, Nat, Nat, Nat, Disambiguation) -> Str
-toronto_at(month, day, hour, minute, disambiguation) -> DateTime(Date(2024, month, day), Time(hour, minute, 0, 0))
-  .to_zoned_with(toronto, disambiguation)
-  .map(Zoned.to_rfc9557)
-  .ok_or("refused")
+toronto_at(month, day, hour, minute, disambiguation) ->
+  DateTime(Date(2024, month, day), Time(hour, minute, 0, 0))
+    .to_zoned_with(toronto, disambiguation)
+    .map(Zoned.to_rfc9557)
+    .ok_or("refused")
 
 # 02:30 on 2024-03-10 was skipped and 01:30 on 2024-11-03 came twice.
 expect toronto_at(3, 10, 2, 30, Compatible) == "2024-03-10T03:30:00-04:00[Test/Toronto]"
@@ -1163,33 +1261,51 @@ expect toronto_at(11, 3, 1, 30, Later) == "2024-11-03T01:30:00-05:00[Test/Toront
 expect toronto_at(11, 3, 1, 30, Reject) == "refused"
 
 noon_before : Zoned
-noon_before = Zoned.from_str_in("2024-03-09T12:00-05:00[Test/Toronto]", [toronto])
-  .ok_or(Zoned.new(Timestamp.unix_epoch, TimeZone.utc).ok_or(noon_before))
+noon_before = Zoned.from_str_in(
+  "2024-03-09T12:00-05:00[Test/Toronto]", [toronto]
+).ok_or(Zoned.new(Timestamp.unix_epoch, TimeZone.utc).ok_or(noon_before))
 
 # A day keeps the time of day across the change; 24 hours do not.
-expect noon_before.plus(Span.zero.days(1)).map(Zoned.to_rfc9557) == Ok("2024-03-10T12:00:00-04:00[Test/Toronto]")
-expect noon_before.plus(Span.zero.hours(24)).map(Zoned.to_rfc9557) == Ok("2024-03-10T13:00:00-04:00[Test/Toronto]")
-expect noon_before.plus(Span.zero.days(1)).map(|later| noon_before.until(later)) == Ok(Span.zero.hours(23))
-expect noon_before.plus(Span.zero.days(1)).map(|later| noon_before.until_in(Day, later)) == Ok(Span.zero.days(1))
-expect noon_before.plus(Span.zero.months(1).hours(1)).map(|later| later.since_in(Year, noon_before)) ==
-  Ok(Span.zero.months(1).hours(1))
-expect noon_before.plus(Span.zero.days(1)).map(|later| later.until_in(Day, noon_before)) == Ok(Span.zero.days(-1))
+expect noon_before.plus(Span.zero.days(1)).map(Zoned.to_rfc9557)
+  == Ok("2024-03-10T12:00:00-04:00[Test/Toronto]")
+expect noon_before.plus(Span.zero.hours(24)).map(Zoned.to_rfc9557)
+  == Ok("2024-03-10T13:00:00-04:00[Test/Toronto]")
+expect noon_before.plus(Span.zero.days(1)).map(|later| noon_before.until(later))
+  == Ok(Span.zero.hours(23))
+expect noon_before.plus(Span.zero.days(1)).map(|later| noon_before.until_in(Day, later))
+  == Ok(Span.zero.days(1))
+expect noon_before
+  .plus(Span.zero.months(1).hours(1))
+  .map(|later| later.since_in(Year, noon_before))
+  == Ok(Span.zero.months(1).hours(1))
+expect noon_before.plus(Span.zero.days(1)).map(|later| later.until_in(Day, noon_before))
+  == Ok(Span.zero.days(-1))
 expect noon_before.format("%a %b %-d %H:%M %Z %z") == Ok("Sat Mar 9 12:00 EST -0500")
 
 # A fold's later hour reads back as itself; an offset the zone never has
 # then is rejected; `Z` names the moment.
-expect Zoned.from_str_in("2024-11-03T01:30:00-05:00[Test/Toronto]", [toronto]).map(Zoned.to_rfc9557) ==
-  Ok("2024-11-03T01:30:00-05:00[Test/Toronto]")
-expect Zoned.from_str_in("2024-07-01T12:00:00-05:00[Test/Toronto]", [toronto]) == Error(OffsetConflict)
-expect Zoned.from_str_in("2024-07-01T16:00:00Z[Test/Toronto]", [toronto]).map(Zoned.to_rfc9557) ==
-  Ok("2024-07-01T12:00:00-04:00[Test/Toronto]")
-expect Zoned.from_str_in("2024-07-01T12:00:00[Test/Toronto]", []) == Error(UnknownZone("Test/Toronto"))
+expect Zoned.from_str_in("2024-11-03T01:30:00-05:00[Test/Toronto]", [toronto]).map(
+  Zoned.to_rfc9557
+) == Ok("2024-11-03T01:30:00-05:00[Test/Toronto]")
+expect Zoned.from_str_in("2024-07-01T12:00:00-05:00[Test/Toronto]", [toronto])
+  == Error(OffsetConflict)
+expect Zoned.from_str_in("2024-07-01T16:00:00Z[Test/Toronto]", [toronto]).map(
+  Zoned.to_rfc9557
+) == Ok("2024-07-01T12:00:00-04:00[Test/Toronto]")
+expect Zoned.from_str_in("2024-07-01T12:00:00[Test/Toronto]", [])
+  == Error(UnknownZone("Test/Toronto"))
 expect Zoned.from_str("2024-07-01T12:00:00-05:00") == Error(MissingTimeZone)
-expect Zoned.from_str("2024-07-01T12:00:00-05:00[-05:00]").map(Zoned.to_rfc9557) == Ok("2024-07-01T12:00:00-05:00[-05:00]")
-expect Zoned.from_str("2024-07-01T12:00:00+00:00[UTC]").map(Zoned.timestamp) == Ok(Timestamp.of_unix_seconds(1719835200))
+expect Zoned.from_str("2024-07-01T12:00:00-05:00[-05:00]").map(Zoned.to_rfc9557)
+  == Ok("2024-07-01T12:00:00-05:00[-05:00]")
+expect Zoned.from_str("2024-07-01T12:00:00+00:00[UTC]").map(Zoned.timestamp)
+  == Ok(Timestamp.of_unix_seconds(1719835200))
 
 # 2024-03-10 was 23 hours long in Toronto, so its half was at 12:30.
-expect Zoned.from_str_in("2024-03-10T12:29:00[Test/Toronto]", [toronto]).try_map(|z| z.round(Day, 1).set_error(OutOfRange))
-  .map(Zoned.to_rfc9557) == Ok("2024-03-10T00:00:00-05:00[Test/Toronto]")
-expect Zoned.from_str_in("2024-03-10T12:30:00[Test/Toronto]", [toronto]).try_map(|z| z.round(Day, 1).set_error(OutOfRange))
-  .map(Zoned.to_rfc9557) == Ok("2024-03-11T00:00:00-04:00[Test/Toronto]")
+expect Zoned.from_str_in("2024-03-10T12:29:00[Test/Toronto]", [toronto])
+  .try_map(|z| z.round(Day, 1).set_error(OutOfRange))
+  .map(Zoned.to_rfc9557)
+  == Ok("2024-03-10T00:00:00-05:00[Test/Toronto]")
+expect Zoned.from_str_in("2024-03-10T12:30:00[Test/Toronto]", [toronto])
+  .try_map(|z| z.round(Day, 1).set_error(OutOfRange))
+  .map(Zoned.to_rfc9557)
+  == Ok("2024-03-11T00:00:00-04:00[Test/Toronto]")

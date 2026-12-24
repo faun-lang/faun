@@ -5,7 +5,9 @@
 # Each file opened is the program's to close, and is closed. Nothing to read
 # is status two.
 
-import faun.host {Files, InputFile, OutputFile, Chunk, CloseError, IoError, OutputMode.*}
+import faun.host {
+  Files, InputFile, OutputFile, Chunk, CloseError, IoError, OutputMode.*
+}
 
 main!(host) -> (
   copied = copy!(host.files)
@@ -28,7 +30,9 @@ copy!(files) -> (
   made.close!()?
   again = files.open_output!("created.txt", CreateNew)
   above = files.open!("../outside.txt")
-  long = files.open!(twice(twice(twice(twice("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))))
+  long = files.open!(twice(twice(twice(twice(
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  )))))
   refused!(again, above, long)
 )
 
@@ -50,7 +54,9 @@ write_and_close!(file, bytes) -> (
   Ok(bytes.size())
 )
 
-refused! : (Result(OutputFile, IoError), Result(InputFile, IoError), Result(InputFile, IoError)) => Result(Nat, IoError)
+refused! : (
+  Result(OutputFile, IoError), Result(InputFile, IoError), Result(InputFile, IoError)
+) => Result(Nat, IoError)
 refused!(Error(_), Error(_), Error(_)) -> Ok(0)
 refused!(again, above, long) -> (
   shut!(again)

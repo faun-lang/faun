@@ -29,5 +29,8 @@ product(a, b) -> (
   p01 = a0 * b1
   p10 = a1 * b0
   middle = ((a0 * b0) >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
-  (a1 * b1 + (p01 >> 32) + (p10 >> 32) + (middle >> 32), (middle << 32) | ((a0 * b0) & 0xffffffff))
+  (
+    a1 * b1 + (p01 >> 32) + (p10 >> 32) + (middle >> 32),
+    (middle << 32) | ((a0 * b0) & 0xffffffff),
+  )
 )

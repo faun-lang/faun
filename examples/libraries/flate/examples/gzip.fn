@@ -5,13 +5,17 @@
 # why on standard error, with status one; a command line not understood
 # gives the usage, with status two.
 
-package {
-  uses: {
-    flate: "../src/flate"
-  }
-}
+package {uses: {flate: "../src/flate"}}
 
-import flate {inflate, zlib_decompress, gzip_decompress, deflate, zlib_compress, gzip_compress, Level}
+import flate {
+  inflate,
+  zlib_decompress,
+  gzip_decompress,
+  deflate,
+  zlib_compress,
+  gzip_compress,
+  Level,
+}
 
 usage : Str
 usage = "usage: gzip [-d | -0 ... -9] [--zlib | --raw] < input > output"
@@ -24,7 +28,9 @@ Mode = [Decompress, Compress(Level)]
 command_of : List(Str) -> Result((Mode, Format), [Usage])
 command_of(flags) -> flags is (
   [] then Ok((Compress(Level.default), Gzip))
-  [flag] then mode_of(flag).map(|mode| (mode, Gzip)) | format_of(flag).map(|format| (Compress(Level.default), format))
+  [flag] then
+    mode_of(flag).map(|mode| (mode, Gzip))
+    | format_of(flag).map(|format| (Compress(Level.default), format))
   [flag, container] then (
     mode = mode_of(flag)?
     format = format_of(container)?
@@ -36,7 +42,8 @@ command_of(flags) -> flags is (
 mode_of : Str -> Result(Mode, [Usage])
 mode_of("-d") -> Ok(Decompress)
 mode_of(flag) -> flag.to_utf8() is (
-  ['-', digit] if digit.is_ascii_digit() then Ok(Compress(Level.of_nat((digit - '0').to_nat())))
+  ['-', digit] if digit.is_ascii_digit() then
+    Ok(Compress(Level.of_nat((digit - '0').to_nat())))
   _ then Error(Usage)
 )
 
@@ -76,5 +83,7 @@ expect command_of([]) == Ok((Compress(Level.default), Gzip))
 expect command_of(["-9", "--raw"]) == Ok((Compress(Level.best), Raw))
 expect command_of(["-d", "--zlib"]) == Ok((Decompress, Zlib))
 expect command_of(["--zlib"]) == Ok((Compress(Level.default), Zlib))
-expect command_of(["-0"]) == Ok((Compress(Level.none), Gzip)) & command_of(["-x"]) == Error(Usage)
-expect gzip_decompress(gzip_compress("hello".to_utf8(), Level.fastest)) == Ok("hello".to_utf8())
+expect command_of(["-0"]) == Ok((Compress(Level.none), Gzip))
+  & command_of(["-x"]) == Error(Usage)
+expect gzip_decompress(gzip_compress("hello".to_utf8(), Level.fastest))
+  == Ok("hello".to_utf8())

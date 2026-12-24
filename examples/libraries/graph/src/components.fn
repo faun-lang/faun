@@ -13,19 +13,19 @@ export {components, strong_components}
 # The nodes grouped by which edges join them, each group in increasing
 # order and the groups by their least node. A node no edge touches is its
 # own group.
-components : g -> List(List(Nat)) where
-  g.node_count : g -> Nat &
-  g.edges : g -> List((Nat, Nat, e))
-components(graph) -> graph.edges()
-  .fold(UnionFind.of_count(graph.node_count()), |sets, (one, other, _)| sets.union(one, other))
+components : g -> List(List(Nat))
+  where g.node_count : g -> Nat & g.edges : g -> List((Nat, Nat, e))
+components(graph) -> graph
+  .edges()
+  .fold(UnionFind.of_count(graph.node_count()), |sets, (one, other, _)|
+    sets.union(one, other)
+  )
   .groups()
 
 # The nodes grouped by which reach which both ways, each group in the order
 # a walk of the graph turned round enters it, and the groups so that every
 # edge between two goes from an earlier group to a later one.
-strong_components : g -> List(List(Nat)) where
-  Walkable(g, e) &
-  g.reversed : g -> g
+strong_components : g -> List(List(Nat)) where Walkable(g, e) & g.reversed : g -> g
 strong_components(graph) -> (
   left = leaving_order(graph)
   turned = graph.reversed()
@@ -46,10 +46,13 @@ leaving_order(graph) -> (
 # Every node `steps` leaves after `left`, and what was entered. Entering a
 # node not entered before follows each of its edges and then leaves it;
 # leaving it records it.
-stepping : (g, List(Step), List(Bool), List(Nat)) -> (List(Bool), List(Nat)) where Walkable(g, e)
+stepping : (g, List(Step), List(Bool), List(Nat)) -> (List(Bool), List(Nat))
+  where Walkable(g, e)
 stepping(_, [], seen, left) -> (seen, left)
-stepping(graph, [Leave(node), *steps], seen, left) -> stepping(graph, steps, seen, left.append(node))
-stepping(graph, [Enter(node), *steps], seen, left) if seen.get(node).ok_or(True) then stepping(graph, steps, seen, left)
+stepping(graph, [Leave(node), *steps], seen, left) ->
+  stepping(graph, steps, seen, left.append(node))
+stepping(graph, [Enter(node), *steps], seen, left) if seen.get(node).ok_or(True) then
+  stepping(graph, steps, seen, left)
 stepping(graph, [Enter(node), *steps], seen, left) -> (
   entering = targets(graph.edges_from(node)).map(Enter)
   stepping(graph, entering.concat([Leave(node), *steps]), seen.set(node, True), left)

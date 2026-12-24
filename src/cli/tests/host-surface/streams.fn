@@ -3,7 +3,25 @@
 # others' fails here, rather than in a program that ran on the others.
 
 import faun {close_after!}
-import faun.host {Host, Stdin, Stdout, Stderr, Files, InputFile, OutputFile, Reader, Line, Chunk, OutputMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError}
+import faun.host {
+  Host,
+  Stdin,
+  Stdout,
+  Stderr,
+  Files,
+  InputFile,
+  OutputFile,
+  Reader,
+  Line,
+  Chunk,
+  OutputMode.*,
+  IoError,
+  OpenError,
+  ReadError,
+  LinesError,
+  WriteError,
+  CloseError,
+}
 
 host_exit! : (Host, U8) => []
 host_exit!(host, status) -> host.exit!(status)
@@ -35,13 +53,17 @@ host_print_lines!(host, lines) -> host.print_lines!(lines)
 host_run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
 host_run!(host, app) -> host.run!(app)
 
-host_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => [] where Printable(a)
+host_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> a) => []
+  where Printable(a)
 host_run_stdin!(host, app) -> host.run_stdin!(app)
 
-host_try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => [] where Printable(a) & Printable(e)
+host_try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => []
+  where Printable(a) & Printable(e)
 host_try_run!(host, app) -> host.try_run!(app)
 
-host_try_run_stdin! : (Host, {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) => [] where Printable(a) & Printable(e)
+host_try_run_stdin! :
+  (Host, {args: List(List(U8)), stdin: List(U8)} -> Result(a, e)) => []
+    where Printable(a) & Printable(e)
 host_try_run_stdin!(host, app) -> host.try_run_stdin!(app)
 
 stdin_read_some! : (Stdin, Nat) => Result(Chunk, ReadError)
@@ -53,7 +75,8 @@ reader_new(input) -> Reader.new(input)
 reader_next_line! : Reader(Stdin) => (Reader(Stdin), Result(Line, ReadError))
 reader_next_line!(reader) -> reader.next_line!()
 
-reader_next_chunk! : (Reader(InputFile), Nat) => (Reader(InputFile), Result(Chunk, ReadError))
+reader_next_chunk! :
+  (Reader(InputFile), Nat) => (Reader(InputFile), Result(Chunk, ReadError))
 reader_next_chunk!(reader, count) -> reader.next_chunk!(count)
 
 reader_fold_lines! : (Reader(Stdin), Nat) => (Reader(Stdin), Result(Nat, ReadError))
@@ -149,7 +172,8 @@ input_read_lines!(file) -> file.read_lines!()
 input_fold_lines! : (InputFile, Nat) => Result(Nat, [IsADirectory, Other(Nat), NotUtf8])
 input_fold_lines!(file, count) -> file.fold_lines!(count, |n, line| n + line.size())
 
-input_each_line! : (InputFile, Stdout) => Result({}, [IsADirectory, Other(Nat), NotUtf8])
+input_each_line! :
+  (InputFile, Stdout) => Result({}, [IsADirectory, Other(Nat), NotUtf8])
 input_each_line!(file, output) -> file.each_line!(|line| (
   _ = output.write!(line.to_utf8())
   {}
@@ -158,7 +182,8 @@ input_each_line!(file, output) -> file.each_line!(|line| (
 input_map_lines! : (InputFile, Stdout) => Result({}, LinesError(ReadError, WriteError))
 input_map_lines!(file, output) -> file.map_lines!(output, |line| line)
 
-input_flat_map_lines! : (InputFile, Stdout) => Result({}, LinesError(ReadError, WriteError))
+input_flat_map_lines! :
+  (InputFile, Stdout) => Result({}, LinesError(ReadError, WriteError))
 input_flat_map_lines!(file, output) -> file.flat_map_lines!(output, |line| [line])
 
 output_write! : (OutputFile, List(U8)) => Result({}, WriteError)

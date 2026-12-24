@@ -1,8 +1,4 @@
-package {
-  uses: {
-    memoize: "../src/memoize"
-  }
-}
+package {uses: {memoize: "../src/memoize"}}
 
 import memoize {Memo}
 

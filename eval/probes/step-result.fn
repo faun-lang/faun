@@ -18,7 +18,8 @@ moved([first, *rest], onto) -> Ok((rest, [(first + 1) % 5, *onto]))
 dealt : (Nat, List(Nat), List(Nat), Nat) -> Nat
 dealt(0, from, onto, sum) -> sum + from.size() + 2 * onto.size()
 dealt(rounds, from, onto, sum) -> moved(from, onto) is (
-  Ok((rest, more)) then dealt(rounds - 1, more, rest, (sum + more.get(0).ok_or(0)) % 65521)
+  Ok((rest, more)) then
+    dealt(rounds - 1, more, rest, (sum + more.get(0).ok_or(0)) % 65521)
   Error(_) then dealt(rounds - 1, [1, 2, 3, 4, 5, 6], [], sum + 1)
 )
 

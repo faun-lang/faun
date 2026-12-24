@@ -8,7 +8,7 @@
 package {
   uses: {
     crc: "../../examples/libraries/crc/src/crc",
-    gzip: "../../examples/libraries/gzip/src/gzip"
+    gzip: "../../examples/libraries/gzip/src/gzip",
   }
 }
 

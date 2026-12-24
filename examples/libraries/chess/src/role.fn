@@ -22,7 +22,8 @@ role_letter(Bishop) -> 'b'
 role_letter(Rook) -> 'r'
 role_letter(Queen) -> 'q'
 role_letter(King) -> 'k'
-expect [Pawn, Knight, Bishop, Rook, Queen, King].map(role_letter) == ['p', 'n', 'b', 'r', 'q', 'k']
+expect [Pawn, Knight, Bishop, Rook, Queen, King].map(role_letter)
+  == ['p', 'n', 'b', 'r', 'q', 'k']
 
 # The role a letter names, in either case.
 role_of_letter : U8 -> Result(Role, [Malformed])

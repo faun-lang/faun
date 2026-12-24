@@ -1,6 +1,7 @@
 # A `Nat` wider than a word in a declared type whose other variant is a
 # list: wasm32 and the 6502 clamped it to a word, or refused the constant
 # (#341).
+
 package {}
 
 Held : [Listed(List(U16)), Counted(Nat)].(

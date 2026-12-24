@@ -17,7 +17,8 @@ export {UnionFind}
 UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
   # `count` elements, each a set of its own.
   of_count : Nat -> UnionFind
-  of_count(count) -> UnionFind({parent: List.range(count), size: List.repeat(1, count), sets: count})
+  of_count(count) ->
+    UnionFind({parent: List.range(count), size: List.repeat(1, count), sets: count})
 
   # How many elements there are, in every set together.
   size : UnionFind -> Nat
@@ -60,7 +61,9 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
     small = size.get(left).ok_or(1)
     large = size.get(right).ok_or(1)
     (child, top) = if small <= large then (left, right) else (right, left)
-    UnionFind({parent: parent.set(child, top), size: size.set(top, small + large), sets: sets - 1})
+    UnionFind({
+      parent: parent.set(child, top), size: size.set(top, small + large), sets: sets - 1
+    })
   )
 
   # Returns the size of the set containing `element`.
@@ -74,7 +77,8 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
   # Every set, each its elements in order, the sets in the order of their
   # least elements.
   groups : UnionFind -> List(List(Nat))
-  groups(forest) -> Map.grouped(List.range(forest.size()), |element| forest.root(element)).values()
+  groups(forest) ->
+    Map.grouped(List.range(forest.size()), |element| forest.root(element)).values()
 )
 
 # The root above `element`, each node passed pointed at its grandparent.
@@ -96,7 +100,9 @@ expect UnionFind.of_count(4).sets() == 4 & UnionFind.of_count(0).groups() == []
 expect UnionFind.of_count(3).groups() == [[0], [1], [2]]
 expect (
   forest = UnionFind.of_count(6).union(0, 1).union(2, 3).union(1, 3)
-  forest.sets() == 3 & forest.groups() == [[0, 1, 2, 3], [4], [5]] & forest.size_of(2) == 4
+  forest.sets() == 3
+    & forest.groups() == [[0, 1, 2, 3], [4], [5]]
+    & forest.size_of(2) == 4
 )
 expect (
   forest = UnionFind.of_count(5).union(4, 0).union(3, 4)
@@ -113,7 +119,9 @@ expect (
 # Finding halves a path: a chain of unions, each hung under the larger,
 # keeps every element within a step or two of its root once found.
 expect (
-  forest = List.range(15).fold(UnionFind.of_count(16), |forest, n| forest.union(n, n + 1))
+  forest = List.range(15).fold(UnionFind.of_count(16), |forest, n|
+    forest.union(n, n + 1)
+  )
   (root, forest) = forest.find(0)
   forest.sets() == 1 & List.range(16).all(|n| forest.root(n) == root)
 )

@@ -9,7 +9,17 @@
 
 package {}
 
-export {prefix_function, z_function, find_all, find_first, occurrences, edit_distance, text_distance, common_subsequence, scalars}
+export {
+  prefix_function,
+  z_function,
+  find_all,
+  find_first,
+  occurrences,
+  edit_distance,
+  text_distance,
+  common_subsequence,
+  scalars,
+}
 
 # For each place in `values`, how long the longest proper prefix of the
 # list up to there is that also ends there: what a matcher falls back to
@@ -51,11 +61,13 @@ occurrences(text, pattern) -> find_all(text.to_utf8(), pattern.to_utf8())
 
 # The walk down the text: `at` values read, `border` of them matching the
 # pattern's front, the places found so far last first.
-matched : (List(a), List(a), List(Nat), Nat, Nat, Nat, List(Nat)) -> List(Nat) where Equatable(a)
+matched : (List(a), List(a), List(Nat), Nat, Nat, Nat, List(Nat)) -> List(Nat)
+  where Equatable(a)
 matched([], _, _, _, _, _, found) -> found.reverse()
 matched([value, *rest], pattern, borders, length, at, border, found) -> (
   border = fallen(pattern, borders, border, value)
-  if border < length return matched(rest, pattern, borders, length, at + 1, border, found)
+  if border < length return
+    matched(rest, pattern, borders, length, at + 1, border, found)
   next = borders.get(length - 1).ok_or(0)
   matched(rest, pattern, borders, length, at + 1, next, [at + 1 - length, *found])
 )
@@ -69,7 +81,8 @@ z_function(values) -> (
   (_, _, z) = List.range(n).drop(1).fold((0, 0, [0]), |(left, right, z), at| (
     known = if at < right then (right - at).min(z.get(at - left).ok_or(0)) else 0
     length = extended(values, known, at, n)
-    if at + length > right then (at, at + length, z.append(length)) else (left, right, z.append(length))
+    if at + length > right then (at, at + length, z.append(length))
+    else (left, right, z.append(length))
   ))
   z
 )
@@ -117,7 +130,11 @@ common_subsequence(a, b) -> (
   # A row for each suffix of `a`, the whole of it first, each saying how
   # long a common subsequence it has with each suffix of `b`, shortest
   # first.
-  rows = a.reverse().fold([List.repeat(0, b.size() + 1)], |rows, x| [suffix_row(rows.first().ok_or([]), x, b.reverse()), *rows])
+  rows = a
+    .reverse()
+    .fold([List.repeat(0, b.size() + 1)], |rows, x| [
+      suffix_row(rows.first().ok_or([]), x, b.reverse()), *rows
+    ])
   traced(a, b, rows, [])
 )
 
@@ -139,11 +156,12 @@ lengths(_, _, _, _, _) -> []
 # taken, and otherwise the side whose dropping keeps the longer common
 # subsequence is dropped. `rows` begins with the row of `a` as it is.
 traced : (List(a), List(a), List(List(Nat)), List(a)) -> List(a) where Equatable(a)
-traced([x, *xs], [y, *ys], rows, found) if x == y then traced(xs, ys, rows.drop(1), [x, *found])
+traced([x, *xs], [y, *ys], rows, found) if x == y then
+  traced(xs, ys, rows.drop(1), [x, *found])
 traced(whole is [_, *xs], bs is [_, *ys], rows is [row, next, *], found)
-  if next.get(bs.size()).ok_or(0) >= row.get(ys.size()).ok_or(0)
-    then traced(xs, bs, rows.drop(1), found)
-    else traced(whole, ys, rows, found)
+  if next.get(bs.size()).ok_or(0) >= row.get(ys.size()).ok_or(0) then
+    traced(xs, bs, rows.drop(1), found)
+  else traced(whole, ys, rows, found)
 traced(_, _, _, found) -> found.reverse()
 
 # The Unicode scalars `text` writes, each a number, UTF-8 read back.
@@ -153,27 +171,42 @@ scalars(text) -> decoded(text.to_utf8())
 decoded : List(U8) -> List(Nat)
 decoded([]) -> []
 decoded([lead, *rest]) if lead < 0x80 then [lead.to_nat(), *decoded(rest)]
-decoded([lead, a, *rest]) if lead < 0xe0 then [((lead.to_nat() & 0x1f) << 6) | low(a), *decoded(rest)]
-decoded([lead, a, b, *rest]) if lead < 0xf0 then [((lead.to_nat() & 0x0f) << 12) | (low(a) << 6) | low(b), *decoded(rest)]
-decoded([lead, a, b, c, *rest]) -> [((lead.to_nat() & 0x07) << 18) | (low(a) << 12) | (low(b) << 6) | low(c), *decoded(rest)]
+decoded([lead, a, *rest]) if lead < 0xe0 then
+  [((lead.to_nat() & 0x1f) << 6) | low(a), *decoded(rest)]
+decoded([lead, a, b, *rest]) if lead < 0xf0 then
+  [((lead.to_nat() & 0x0f) << 12) | (low(a) << 6) | low(b), *decoded(rest)]
+decoded([lead, a, b, c, *rest]) -> [
+  ((lead.to_nat() & 0x07) << 18) | (low(a) << 12) | (low(b) << 6) | low(c),
+  *decoded(rest),
+]
 decoded(_) -> []
 
 # A continuation byte's six bits.
 low : U8 -> Nat
 low(byte) -> byte.to_nat() & 0x3f
 
-expect prefix_function("abacaba".to_utf8()) == [0, 0, 1, 0, 1, 2, 3] & prefix_function([0].drop(1)) == []
+expect prefix_function("abacaba".to_utf8()) == [0, 0, 1, 0, 1, 2, 3]
+  & prefix_function([0].drop(1)) == []
 expect prefix_function([1, 1, 1, 2, 1, 1]) == [0, 1, 2, 0, 1, 2]
-expect find_all([1, 1, 1, 1], [1, 1]) == [0, 1, 2] & find_all([1, 2], [3]) == [] & find_all([1, 2], [1, 2, 3]) == []
-expect occurrences("abracadabra", "abra") == [0, 7] & occurrences("aaa", "") == [0, 1, 2, 3]
+expect find_all([1, 1, 1, 1], [1, 1]) == [0, 1, 2]
+  & find_all([1, 2], [3]) == []
+  & find_all([1, 2], [1, 2, 3]) == []
+expect occurrences("abracadabra", "abra") == [0, 7]
+  & occurrences("aaa", "") == [0, 1, 2, 3]
 expect occurrences("héhé", "é") == [1, 4]
 expect find_first("needle in a haystack".split(" "), ["a", "haystack"]) == Ok(2)
 expect find_first([1, 2, 3], [3, 2]) == Error(Missing)
-expect z_function("aabxaab".to_utf8()) == [0, 1, 0, 0, 3, 1, 0] & z_function("aaaa".to_utf8()) == [0, 3, 2, 1]
-expect edit_distance("kitten".to_utf8(), "sitting".to_utf8()) == 3 & edit_distance([1, 2], [0].drop(1)) == 2
-expect edit_distance("flaw".to_utf8(), "lawn".to_utf8()) == 2 & edit_distance([0].drop(1), [7]) == 1
-expect text_distance("café", "cafe") == 1 & edit_distance("café".to_utf8(), "cafe".to_utf8()) == 2
+expect z_function("aabxaab".to_utf8()) == [0, 1, 0, 0, 3, 1, 0]
+  & z_function("aaaa".to_utf8()) == [0, 3, 2, 1]
+expect edit_distance("kitten".to_utf8(), "sitting".to_utf8()) == 3
+  & edit_distance([1, 2], [0].drop(1)) == 2
+expect edit_distance("flaw".to_utf8(), "lawn".to_utf8()) == 2
+  & edit_distance([0].drop(1), [7]) == 1
+expect text_distance("café", "cafe") == 1
+  & edit_distance("café".to_utf8(), "cafe".to_utf8()) == 2
 expect scalars("aé€🦌") == [0x61, 0xe9, 0x20ac, 0x1f98c]
 expect common_subsequence("ABCBDAB".to_utf8(), "BDCABA".to_utf8()).size() == 4
-expect common_subsequence([1, 2, 3, 4, 1], [3, 4, 1, 2, 1, 3]) == [3, 4, 1] & common_subsequence([1], [2]) == []
-expect common_subsequence("the quick fox".split(" "), "the lazy fox".split(" ")) == ["the", "fox"]
+expect common_subsequence([1, 2, 3, 4, 1], [3, 4, 1, 2, 1, 3]) == [3, 4, 1]
+  & common_subsequence([1], [2]) == []
+expect common_subsequence("the quick fox".split(" "), "the lazy fox".split(" "))
+  == ["the", "fox"]

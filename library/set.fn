@@ -100,7 +100,8 @@ Set(k) : Map(k, Bool).(
   #
   # Insertion order does not matter.
   equals : (Set(k), Set(k)) -> Bool where Hashable(k)
-  equals(set, other) -> size(set) == size(other) & to_list(set).all(|key| contains(other, key))
+  equals(set, other) ->
+    size(set) == size(other) & to_list(set).all(|key| contains(other, key))
   expect Set.of_list([1, 2]) == Set.of_list([2, 1])
   expect Set.of_list([1]) != Set.of_list([1, 2])
 

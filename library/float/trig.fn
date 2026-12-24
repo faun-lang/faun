@@ -113,9 +113,11 @@ accurate(wave, field, m, negative) -> (
   s1 = entry(sines, if i1 <= 32 then i1 else 64 - i1)
   c1 = entry(sines, if i1 <= 32 then 32 - i1 else i1 - 32)
   # `|sin z|` and `cos z` for `z = pi (i1/2^6 + i2/2^12)`.
-  sz = if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
+  sz =
+    if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
     else sub(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
-  cz = if first then sub(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
+  cz =
+    if first then sub(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
     else add(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
   sr = sine_poly(u, u2, u2h, u4)
   cr = cosine_poly(u2, u2h, u4)
@@ -123,7 +125,18 @@ accurate(wave, field, m, negative) -> (
   combine(wave, {field, m, negative, sz, cz, sr, cr, first, below, odd})
 )
 
-Parts = {field: Nat, m: U64, negative: Bool, sz: Wide, cz: Wide, sr: Wide, cr: Wide, first: Bool, below: Bool, odd: Bool}
+Parts = {
+  field: Nat,
+  m: U64,
+  negative: Bool,
+  sz: Wide,
+  cz: Wide,
+  sr: Wide,
+  cr: Wide,
+  first: Bool,
+  below: Bool,
+  odd: Bool,
+}
 
 # `sin x = sin z cos 2pi r + cos z sin 2pi r` and `cos x = cos z cos 2pi r
 # - sin z sin 2pi r`, each with its sign.
@@ -140,7 +153,8 @@ sine_sum(a, b, False, sign) -> to_pattern(sub(a, b), sign)
 
 cosine_sum : (Nat, U64, Wide, Wide, Bool, Bool) -> U64
 cosine_sum(field, m, c, s, True, sign) -> cosine_round(field, m, add(c, s), sign)
-cosine_sum(field, m, c, s, False, sign) if !less(s, c) then cosine_round(field, m, sub(s, c), !sign)
+cosine_sum(field, m, c, s, False, sign) if !less(s, c) then
+  cosine_round(field, m, sub(s, c), !sign)
 cosine_sum(field, m, c, s, False, sign) -> cosine_round(field, m, sub(c, s), sign)
 
 # The four arguments where the cosine is too close to halfway for the
@@ -148,7 +162,9 @@ cosine_sum(field, m, c, s, False, sign) -> cosine_round(field, m, sub(c, s), sig
 cosine_round : (Nat, U64, Wide, Bool) -> U64
 cosine_round(field, m, c is (_, low), sign)
   if low + 5 > 3 then to_pattern(c, sign)
-  else cosine_exception((U64.wrap(field) << 52) | (m & 0xfffffffffffff)).ok_or(to_pattern(c, sign))
+  else cosine_exception((U64.wrap(field) << 52) | (m & 0xfffffffffffff)).ok_or(
+    to_pattern(c, sign)
+  )
 
 cosine_exception : U64 -> Result(U64, [Ordinary])
 cosine_exception(0x3e88000000000009) -> Ok(0x3fefffffffffff70)

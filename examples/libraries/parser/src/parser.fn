@@ -5,15 +5,9 @@
 
 package {}
 
-export {
-  Input, Inputs, Reads, Read.*, ParserError.*, parse_all, split, to_nat
-}
+export {Input, Inputs, Reads, Read.*, ParserError.*, parse_all, split, to_nat}
 
-ParserError : [
-  ParserExpectedByte(U8),
-  ParserExpectedNat,
-  ParserTrailingInput
-].(
+ParserError : [ParserExpectedByte(U8), ParserExpectedNat, ParserTrailingInput].(
   # Describes the error in words, as `expected a natural number`.
   message : ParserError -> Str
   message(ParserExpectedByte(byte)) -> (
@@ -49,7 +43,8 @@ Input : List(U8).(
   # if it is missing or differs.
   byte : (Input, U8) -> Result(Read(U8), ParserError)
   byte(Input([]), expected) -> Error(ParserExpectedByte(expected))
-  byte(Input([found, *rest]), expected) if found.equals(expected) then Ok(Read(found, Input(rest)))
+  byte(Input([found, *rest]), expected) if found.equals(expected) then
+    Ok(Read(found, Input(rest)))
   byte(Input([found, *]), expected) -> Error(ParserExpectedByte(expected))
 
   # Reads a nonempty run of ASCII digits, leaving the next byte unread.
@@ -61,7 +56,8 @@ Input : List(U8).(
 # Chunks before their first value has been parsed.
 Inputs : List(Input).(
   # Reads a value from each chunk, keeping the remainder of each.
-  read : (Inputs, Input -> Result(Read(a), ParserError)) -> Result(Reads(a), ParserError)
+  read :
+    (Inputs, Input -> Result(Read(a), ParserError)) -> Result(Reads(a), ParserError)
   read(Inputs(inputs), parser) -> Ok(Reads(parser_inputs_read(inputs, parser)?))
 
   nat : Inputs -> Result(Reads(Nat), ParserError)
@@ -72,11 +68,13 @@ Inputs : List(Input).(
 # appends it to a left-nested tuple: `a`, then `(a b)`, then `((a b) c)`.
 Reads(a) : List((a, Input)).(
   # Reads from each chunk’s remaining bytes and pairs the old and new values.
-  read : (Reads(a), Input -> Result(Read(b), ParserError)) -> Result(Reads((a, b)), ParserError)
+  read : (Reads(a), Input -> Result(Read(b), ParserError)) ->
+    Result(Reads((a, b)), ParserError)
   read(Reads(reads), parser) -> Ok(Reads(parser_reads_read(reads, parser)?))
 
   # Reads from each remainder and discards the newly read values.
-  skip : (Reads(a), Input -> Result(Read(b), ParserError)) -> Result(Reads(a), ParserError)
+  skip :
+    (Reads(a), Input -> Result(Read(b), ParserError)) -> Result(Reads(a), ParserError)
   skip(Reads(reads), parser) -> Ok(Reads(parser_reads_skip(reads, parser)?))
 
   nat : Reads(a) -> Result(Reads((a, Nat)), ParserError)
@@ -97,7 +95,8 @@ Reads(a) : List((a, Input)).(
 
 Read(a) : [Read(a, Input)].(
   # Run a parser on this read's remainder and retain the value on the left.
-  skip : (Read(a), Input -> Result(Read(b), ParserError)) -> Result(Read(a), ParserError)
+  skip :
+    (Read(a), Input -> Result(Read(b), ParserError)) -> Result(Read(a), ParserError)
   skip(Read(value, input), parser) -> (
     Read(_, remaining) = parser(input)?
     Ok(Read(value, remaining))
@@ -132,21 +131,24 @@ parser_line_inputs([]) -> []
 parser_line_inputs([[]]) -> []
 parser_line_inputs([chunk, *rest]) -> parser_line_inputs(rest).prepend(Input(chunk))
 
-parser_inputs_read : (List(Input), Input -> Result(Read(a), ParserError)) -> Result(List((a, Input)), ParserError)
+parser_inputs_read : (List(Input), Input -> Result(Read(a), ParserError)) ->
+  Result(List((a, Input)), ParserError)
 parser_inputs_read([], parser) -> Ok([])
 parser_inputs_read([input, *rest], parser) -> (
   Read(value, remaining) = parser(input)?
   Ok(parser_inputs_read(rest, parser)?.prepend((value, remaining)))
 )
 
-parser_reads_read : (List((a, Input)), Input -> Result(Read(b), ParserError)) -> Result(List(((a, b), Input)), ParserError)
+parser_reads_read : (List((a, Input)), Input -> Result(Read(b), ParserError)) ->
+  Result(List(((a, b), Input)), ParserError)
 parser_reads_read([], parser) -> Ok([])
 parser_reads_read([(value, input), *rest], parser) -> (
   Read(next, remaining) = parser(input)?
   Ok(parser_reads_read(rest, parser)?.prepend(((value, next), remaining)))
 )
 
-parser_reads_skip : (List((a, Input)), Input -> Result(Read(b), ParserError)) -> Result(List((a, Input)), ParserError)
+parser_reads_skip : (List((a, Input)), Input -> Result(Read(b), ParserError)) ->
+  Result(List((a, Input)), ParserError)
 parser_reads_skip([], parser) -> Ok([])
 parser_reads_skip([(value, input), *rest], parser) -> (
   Read(_, remaining) = parser(input)?
@@ -160,7 +162,8 @@ parser_map_reads([(value, input), *rest], convert) ->
 
 parser_finish_reads : List((a, Input)) -> Result(List(a), ParserError)
 parser_finish_reads([]) -> Ok([])
-parser_finish_reads([(value, Input([])), *rest]) -> Ok(parser_finish_reads(rest)?.prepend(value))
+parser_finish_reads([(value, Input([])), *rest]) ->
+  Ok(parser_finish_reads(rest)?.prepend(value))
 parser_finish_reads(_) -> Error(ParserTrailingInput)
 
 # Plain conversion and splitting remain useful when a format is already
@@ -174,7 +177,8 @@ parser_split(bytes, separator) -> split_go(bytes, separator, [], [])
 split_go : (List(U8), U8, List(U8), List(List(U8))) -> List(List(U8))
 split_go([], separator, current, done) -> done.prepend(current.reverse()).reverse()
 split_go([h, *t], separator, current, done)
-  if h.equals(separator) then split_go(t, separator, [], done.prepend(current.reverse()))
+  if h.equals(separator) then
+    split_go(t, separator, [], done.prepend(current.reverse()))
   else split_go(t, separator, current.prepend(h), done)
 
 to_nat : List(U8) -> Result(Nat, [NotADigit])
@@ -194,7 +198,8 @@ parser_example_pair(input) -> (
   Ok(Read({left, right}, rest))
 )
 
-parser_example_rows : Str -> Result(List({left: Nat, middle: Nat, right: Nat}), ParserError)
+parser_example_rows :
+  Str -> Result(List({left: Nat, middle: Nat, right: Nat}), ParserError)
 parser_example_rows(text) -> Input.of_str(text)
   .lines()
   .nat()?
@@ -209,10 +214,8 @@ triple_row : (((Nat, Nat), Nat)) -> {left: Nat, middle: Nat, right: Nat}
 triple_row(((left, middle), right)) -> {left, middle, right}
 
 expect parse_all("3x14", parser_example_pair) == Ok({left: 3, right: 14})
-expect parser_example_rows("2x3x4\n1x1x10\n") == Ok([
-  {left: 2, middle: 3, right: 4},
-  {left: 1, middle: 1, right: 10}
-])
+expect parser_example_rows("2x3x4\n1x1x10\n")
+  == Ok([{left: 2, middle: 3, right: 4}, {left: 1, middle: 1, right: 10}])
 expect parser_example_rows("2x3x").is_error()
 expect parser_example_rows("2x3x4oops").is_error()
 expect parse_all("3x", parser_example_pair).is_error()

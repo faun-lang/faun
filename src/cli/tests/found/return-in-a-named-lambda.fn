@@ -1,5 +1,6 @@
 # A lambda bound to a name was called as a block, so its `return` or `?` left
 # the whole clause. The first two printed 0 and `Error(Malformed)`.
+
 package {}
 
 capped : Nat -> Nat

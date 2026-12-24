@@ -4,7 +4,25 @@
 import shared.types {OutputMode.*, OpenError, ReadError, WriteError, CloseError}
 import system {Opened.*, Stream.*}
 
-export {Handle, input, output, errors, longest_read, longest_append, outcome, opened, is_passing, path, Access.*, flags, rights, open_error, read_error, write_error, close_error}
+export {
+  Handle,
+  input,
+  output,
+  errors,
+  longest_read,
+  longest_append,
+  outcome,
+  opened,
+  is_passing,
+  path,
+  Access.*,
+  flags,
+  rights,
+  open_error,
+  read_error,
+  write_error,
+  close_error,
+}
 
 # Something open, until it is closed: what the system opened, with what is
 # made of its routines, as streams and files use it.
@@ -70,16 +88,14 @@ handled(Error(code)) -> Error(code)
 # How many bytes writing `pieces` in turn moves after `went` did: until one
 # does not go whole, or `longest_read` went, which keeps the count below an
 # error. An error is returned only where nothing went before it.
-pieces_written! : (w, List(List(U8)), Nat) => Nat where
-  w.write! : (w, List(U8)) => Nat
+pieces_written! : (w, List(List(U8)), Nat) => Nat where w.write! : (w, List(U8)) => Nat
 pieces_written!(_, [], went) -> went
 pieces_written!(_, _, went) if went >= longest_read then went
-pieces_written!(output, [piece, *rest], went) -> (
-  piece_written!(output, rest, went, piece.size(), output.write!(piece))
-)
+pieces_written!(output, [piece, *rest], went) ->
+  (piece_written!(output, rest, went, piece.size(), output.write!(piece)))
 
-piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat where
-  w.write! : (w, List(U8)) => Nat
+piece_written! : (w, List(List(U8)), Nat, Nat, Nat) => Nat
+  where w.write! : (w, List(U8)) => Nat
 piece_written!(output, rest, went, len, answer) -> outcome(answer) is (
   Error(_) if went == 0 then answer
   Error(_) then went

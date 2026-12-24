@@ -35,8 +35,10 @@ distance_table = [
 
 # The lengths of the fixed literal and length code.
 fixed_literal_lengths : List(Nat)
-fixed_literal_lengths =
-  List.repeat(8, 144).concat(List.repeat(9, 112)).concat(List.repeat(7, 24)).concat(List.repeat(8, 8))
+fixed_literal_lengths = List.repeat(8, 144)
+  .concat(List.repeat(9, 112))
+  .concat(List.repeat(7, 24))
+  .concat(List.repeat(8, 8))
 
 # Each length's first code, as RFC 1951 counts them out.
 first_codes : (List(Nat), Nat, Nat, List(Nat)) -> List(Nat)

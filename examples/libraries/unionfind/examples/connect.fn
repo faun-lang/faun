@@ -3,11 +3,7 @@
 # returning how many sets are left, how many pairs were joined already, and
 # how large zero's set is.
 
-package {
-  uses: {
-    unionfind: "../src/unionfind"
-  }
-}
+package {uses: {unionfind: "../src/unionfind"}}
 
 import unionfind {UnionFind}
 
@@ -21,14 +17,19 @@ Tally = {sets: Nat, joined: Nat, first: Nat}
 app : {args: List(List(U8))} -> Result(Tally, [Malformed])
 app({args}) -> (
   count = Nat.from_utf8(args.get(1).ok_or("100000".to_utf8()))?
-  (forest, joined) = List.range(count).fold((UnionFind.of_count(count), 0), |(forest, joined), index| (
-    (a, b) = pair(index, count)
-    (same, forest) = forest.same(a, b)
-    (forest.union(a, b), joined + same.to_nat())
-  ))
+  (forest, joined) = List.range(count).fold(
+    (UnionFind.of_count(count), 0),
+    |(forest, joined), index| (
+      (a, b) = pair(index, count)
+      (same, forest) = forest.same(a, b)
+      (forest.union(a, b), joined + same.to_nat())
+    ),
+  )
   Ok({sets: forest.sets(), joined, first: forest.size_of(0)})
 )
 
 main!(host) -> host.run!(app)
 
-expect app({args: ["connect", "10"].map(Str.to_utf8)}).map(|{sets, *}| sets > 0 & sets < 10) == Ok(True)
+expect app({args: ["connect", "10"].map(Str.to_utf8)}).map(|{sets, *}|
+  sets > 0 & sets < 10
+) == Ok(True)

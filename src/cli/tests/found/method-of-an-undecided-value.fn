@@ -4,7 +4,9 @@ width = 80
 step = 3
 
 half(x) -> (width - x) / 2
+
 after(x) -> x + step
+
 between(x, y) -> after(x) + after(y)
 
 main!(host) -> (

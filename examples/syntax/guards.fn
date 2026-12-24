@@ -24,7 +24,8 @@ token([byte, *_])
   if byte != '*' then "letter"
 token(_) -> "nothing"
 
-expect ["..", "7", "x", "*", ""].map(|text| token(text.to_utf8())) == ["any", "digit", "letter", "nothing", "nothing"]
+expect ["..", "7", "x", "*", ""].map(|text| token(text.to_utf8()))
+  == ["any", "digit", "letter", "nothing", "nothing"]
 
 # One guard may stay on its head's line. A guard reads the head's names, and
 # may call and compare.
@@ -48,9 +49,7 @@ expect label(4, 4) == 1 & label(4, 5) == 2
 # A guard over a list's head, with the rest passed on.
 count_small : List(Nat) -> Nat
 count_small([]) -> 0
-count_small([x, *rest])
-  if x < 10 then 1 + count_small(rest)
-  else count_small(rest)
+count_small([x, *rest]) if x < 10 then 1 + count_small(rest) else count_small(rest)
 
 expect count_small([1, 20, 3, 40, 5]) == 3
 
@@ -81,4 +80,7 @@ first_large(xs)
   if xs.last() is Ok(x) & x > 10 then x + 1
   else 0
 
-expect first_large([20, 1]) == 20 & first_large([5, 30]) == 31 & first_large([5]) == 0 & first_large([]) == 0
+expect first_large([20, 1]) == 20
+  & first_large([5, 30]) == 31
+  & first_large([5]) == 0
+  & first_large([]) == 0

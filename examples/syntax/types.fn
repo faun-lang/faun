@@ -2,7 +2,9 @@
 
 # An alias names a type.
 Pair = (Nat, Nat)
+
 Errors = [Missing, Invalid]
+
 Numbers = List(Nat)
 
 first : Pair -> Nat
@@ -97,9 +99,7 @@ smallest(values, fallback) -> values.min().ok_or(fallback)
 
 expect smallest([3, 9, 4], 0) == 3
 
-sum_of : List(a) -> a where
-  a.zero : a &
-  a.add : (a, a) -> a
+sum_of : List(a) -> a where a.zero : a & a.add : (a, a) -> a
 sum_of(values) -> values.sum()
 
 expect sum_of([1, 2, 3]) == 6

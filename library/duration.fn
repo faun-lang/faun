@@ -63,14 +63,16 @@ Duration : [Duration(Int)].(
   # It never overflows.
   add : (Duration, Duration) -> Duration
   add(Duration(a), Duration(b)) -> Duration(a + b)
-  expect Duration.of_seconds(1) + Duration.of_milliseconds(500) == Duration.of_milliseconds(1500)
+  expect Duration.of_seconds(1) + Duration.of_milliseconds(500)
+    == Duration.of_milliseconds(1500)
 
   # Subtracts the second length from the first.
   #
   # A longer second length gives a negative length. It never overflows.
   sub : (Duration, Duration) -> Duration
   sub(Duration(a), Duration(b)) -> Duration(a - b)
-  expect Duration.of_seconds(1) - Duration.of_milliseconds(1500) == Duration.of_milliseconds(-500)
+  expect Duration.of_seconds(1) - Duration.of_milliseconds(1500)
+    == Duration.of_milliseconds(-500)
 
   # Scales the duration by an integer factor.
   #

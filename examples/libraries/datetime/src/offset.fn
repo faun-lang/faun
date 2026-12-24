@@ -15,7 +15,6 @@ Offset : [Offset(Int)].(
 
   inspect : Offset -> Str
 
-
   # UTC's own offset, zero.
   utc : Offset
   utc = Offset(Int.zero)
@@ -92,7 +91,8 @@ read_offset(bytes) -> (
 
 # Two digits after a colon or none, where the separator so far, `Colon`,
 # `Bare` or `Unknown`, allows it; zero where no digits follow.
-offset_part : (List(U8), [Colon, Bare, Unknown]) -> Result(([Colon, Bare, Unknown], Nat, List(U8)), [Malformed])
+offset_part : (List(U8), [Colon, Bare, Unknown]) ->
+  Result(([Colon, Bare, Unknown], Nat, List(U8)), [Malformed])
 offset_part([':', *rest], Colon | Unknown) -> (
   (value, after) = digits(rest, 2)?
   Ok((Colon, value, after))

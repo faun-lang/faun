@@ -11,10 +11,9 @@ export {Player, Tally, Score, play, pairs, tournament}
 
 import throw {Throw}
 
-Player(b) = where
-  b.name : b -> Str &
-  b.open : b -> (Throw, b) &
-  b.answer : (b, Throw) -> (Throw, b)
+Player(b) =
+  where b.name :
+    b -> Str & b.open : b -> (Throw, b) & b.answer : (b, Throw) -> (Throw, b)
 
 # Who took a round, seen from the left side of the table.
 Outcome : [Left, Right, Draw]
@@ -95,7 +94,8 @@ tournament(bots, rounds) -> (
   lines = seats.map(|(place, bot)| (place, blank(bot.name())))
   fresh = Map.of_list(lines)
   standings = pairs(seats).fold(fresh, |standings, ((left, a), (right, b))|
-    settle(standings, left, right, play(a, b, rounds)))
+    settle(standings, left, right, play(a, b, rounds))
+  )
   standings.values()
 )
 
@@ -114,7 +114,7 @@ credit(score, tally) -> {
   wins: score.wins + tally.left,
   losses: score.losses + tally.right,
   draws: score.draws + tally.draws,
-  *score
+  *score,
 }
 
 expect pairs([1, 2, 3]) == [(1, 2), (1, 3), (2, 3)]

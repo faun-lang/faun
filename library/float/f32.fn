@@ -7,9 +7,31 @@
 
 import int {Pos, NegSucc}
 import float.format {
-  add_unpacked, binary32, binary64, convert, div_unpacked, exponent, fixed, fused,
-  from_decimal, integer, is_eq, mul_unpacked, nearest, observe, parse,
-  precision, rank, round_pack, rounded, Rounding.*, Spelled.*, sqrt_unpacked, text, truncated, unpack,
+  add_unpacked,
+  binary32,
+  binary64,
+  convert,
+  div_unpacked,
+  exponent,
+  fixed,
+  fused,
+  from_decimal,
+  integer,
+  is_eq,
+  mul_unpacked,
+  nearest,
+  observe,
+  parse,
+  precision,
+  rank,
+  round_pack,
+  rounded,
+  Rounding.*,
+  Spelled.*,
+  sqrt_unpacked,
+  text,
+  truncated,
+  unpack,
   Unpacked.*,
 }
 
@@ -113,9 +135,12 @@ F32 : U32.(
   # Round trips preserve the sign of zero and the bits of finite values.
   expect F32.from_str(F32.inspect(-0.0)).map(.to_bits()) == Ok(F32.to_bits(-0.0))
   expect F32.from_str(F32.inspect(0.1)).map(.to_bits()) == Ok(F32.to_bits(0.1))
-  expect F32.from_str(F32.inspect(F32.epsilon)).map(.to_bits()) == Ok(F32.to_bits(F32.epsilon))
-  expect F32.from_str(F32.inspect(F32.smallest_subnormal)).map(.to_bits()) == Ok(F32.to_bits(F32.smallest_subnormal))
-  expect F32.from_str(F32.inspect(F32.largest)).map(.to_bits()) == Ok(F32.to_bits(F32.largest))
+  expect F32.from_str(F32.inspect(F32.epsilon)).map(.to_bits())
+    == Ok(F32.to_bits(F32.epsilon))
+  expect F32.from_str(F32.inspect(F32.smallest_subnormal)).map(.to_bits())
+    == Ok(F32.to_bits(F32.smallest_subnormal))
+  expect F32.from_str(F32.inspect(F32.largest)).map(.to_bits())
+    == Ok(F32.to_bits(F32.largest))
   expect F32.from_str(F32.nan.inspect()).map(.is_nan()) == Ok(True)
 
   # Parses an `F32` from UTF-8 bytes using the same rules as `from_str`.
@@ -130,9 +155,12 @@ F32 : U32.(
 
   expect F32.from_utf8("+1.5".to_utf8()) == Ok(1.5)
   expect F32.from_utf8([]) == Error(Malformed)
-  expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(-0.0))
-  expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(0.1))
-  expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map(.to_bits()) == Ok(F32.to_bits(F32.largest))
+  expect F32.from_utf8(F32.inspect(-0.0).to_utf8()).map(.to_bits())
+    == Ok(F32.to_bits(-0.0))
+  expect F32.from_utf8(F32.inspect(0.1).to_utf8()).map(.to_bits())
+    == Ok(F32.to_bits(0.1))
+  expect F32.from_utf8(F32.inspect(F32.largest).to_utf8()).map(.to_bits())
+    == Ok(F32.to_bits(F32.largest))
   expect F32.from_utf8(F32.infinity.inspect().to_utf8()) == Ok(F32.infinity)
   expect F32.from_utf8(F32.infinity.neg().inspect().to_utf8()) == Ok(F32.infinity.neg())
   expect F32.from_utf8(F32.nan.inspect().to_utf8()).map(.is_nan()) == Ok(True)
@@ -144,7 +172,8 @@ F32 : U32.(
   # A value too large for the format becomes `infinity`, and one too small
   # becomes `0.0`.
   round_of_decimal : (Nat, Nat) -> F32
-  round_of_decimal(digits, scale) -> wrap32(from_decimal(binary32, False, digits, scale, False, 0))
+  round_of_decimal(digits, scale) ->
+    wrap32(from_decimal(binary32, False, digits, scale, False, 0))
   expect F32.round_of_decimal(15, 1) == 1.5
   expect F32.round_of_decimal(16777217, 0) == 16777216.0
   expect F32.round_of_decimal(1, 400) == 0.0
@@ -271,13 +300,13 @@ F32 : U32.(
   expect F32.round_of_f64(F64.largest) == F32.infinity
 
   expect F32.round_of_f64(0.1).to_bits() == 0x3dcccccd
-  expect F32.round_of_f64(F64.of_bits(0x3ff0000010000000)) == 1.0                       # a tie, to even
-  expect F32.round_of_f64(F64.of_bits(0x3ff0000030000000)).to_bits() == 0x3f800002      # a tie, to even
+  expect F32.round_of_f64(F64.of_bits(0x3ff0000010000000)) == 1.0  # a tie, to even
+  expect F32.round_of_f64(F64.of_bits(0x3ff0000030000000)).to_bits() == 0x3f800002  # a tie, to even
   expect F32.round_of_f64(F64.of_bits(0x47efffffefffffff)) == F32.largest
-  expect F32.round_of_f64(F64.of_bits(0x47effffff0000000)) == F32.infinity              # halfway past the largest
+  expect F32.round_of_f64(F64.of_bits(0x47effffff0000000)) == F32.infinity  # halfway past the largest
   expect F32.round_of_f64(F64.largest.neg()) == F32.infinity.neg()
   expect F32.round_of_f64(F64.of_bits(0x36a0000000000000)) == F32.smallest_subnormal
-  expect F32.round_of_f64(F64.of_bits(0x3690000000000000)) == 0.0                       # half the smallest, to even
+  expect F32.round_of_f64(F64.of_bits(0x3690000000000000)) == 0.0  # half the smallest, to even
   expect F32.round_of_f64(F64.of_bits(0x3690000000000001)) == F32.smallest_subnormal
   expect F32.round_of_f64(F64.smallest_subnormal.neg()) == -0.0
   expect F32.round_of_f64(-0.0) == -0.0
@@ -552,7 +581,8 @@ F32 : U32.(
   #
   # Rounds once, breaking ties to even. An `e` introduces the exponent.
   to_exponent : (F32, Nat) -> Str
-  to_exponent(x, places) -> Str.from_ascii(exponent(binary32, unpack32(x), places)).ok_or("")
+  to_exponent(x, places) ->
+    Str.from_ascii(exponent(binary32, unpack32(x), places)).ok_or("")
   expect F32.to_exponent(1234.5, 2) == "1.23e3"
   expect F32.to_exponent(1234.5, 0) == "1e3"
   expect F32.to_exponent(0.00012, 1) == "1.2e-4"
@@ -563,7 +593,8 @@ F32 : U32.(
   # includes at least one digit. For `n` digits, nonzero rounded magnitudes
   # below `0.0001` or at least `10^n` use scientific notation.
   to_precision : (F32, Nat) -> Str
-  to_precision(x, count) -> Str.from_ascii(precision(binary32, unpack32(x), count)).ok_or("")
+  to_precision(x, count) ->
+    Str.from_ascii(precision(binary32, unpack32(x), count)).ok_or("")
   expect F32.to_precision(0.5, 3) == "0.500"
   expect F32.to_precision(123.456, 4) == "123.5"
   expect F32.to_precision(123456.0, 3) == "1.23e5"
@@ -621,19 +652,51 @@ nearest32(Times(negative, digits, power)) if digits < 0x1000000 & power < 11 the
 nearest32(Over(negative, digits, power)) if digits < 0x1000000 & power < 11 then
   signed32(negative, F32.round_of_nat(digits) / ten_to(power))
 nearest32(spelled) -> exactly32(spelled)
-expect agree32([Times(False, 16777215, 0), Times(False, 16777216, 0), Times(False, 16777217, 0)])
-expect agree32([Times(True, 16777215, 10), Times(False, 16777216, 10), Times(False, 16777217, 10)])
-expect agree32([Over(False, 16777215, 10), Over(True, 16777216, 10), Over(False, 16777217, 10)])
-expect agree32([Times(False, 1, 10), Times(False, 1, 11), Times(False, 16777215, 11), Times(False, 7, 400)])
-expect agree32([Over(False, 1, 10), Over(False, 1, 11), Over(False, 16777215, 11), Over(False, 7, 400)])
-expect agree32([Over(False, 1, 1), Over(False, 3, 1), Over(True, 7, 3), Over(False, 1, 2), Over(False, 123457, 9)])
-expect agree32([Over(False, 5, 1), Over(False, 2375, 2), Over(True, 15, 1), Times(False, 12345, 6), Times(True, 3, 10)])
-expect agree32([Times(False, 0, 0), Times(True, 0, 10), Times(True, 0, 11), Over(True, 0, 5), Over(True, 0, 400)])
+expect agree32([
+  Times(False, 16777215, 0), Times(False, 16777216, 0), Times(False, 16777217, 0)
+])
+expect agree32([
+  Times(True, 16777215, 10), Times(False, 16777216, 10), Times(False, 16777217, 10)
+])
+expect agree32([
+  Over(False, 16777215, 10), Over(True, 16777216, 10), Over(False, 16777217, 10)
+])
+expect agree32([
+  Times(False, 1, 10),
+  Times(False, 1, 11),
+  Times(False, 16777215, 11),
+  Times(False, 7, 400),
+])
+expect agree32([
+  Over(False, 1, 10), Over(False, 1, 11), Over(False, 16777215, 11), Over(False, 7, 400)
+])
+expect agree32([
+  Over(False, 1, 1),
+  Over(False, 3, 1),
+  Over(True, 7, 3),
+  Over(False, 1, 2),
+  Over(False, 123457, 9),
+])
+expect agree32([
+  Over(False, 5, 1),
+  Over(False, 2375, 2),
+  Over(True, 15, 1),
+  Times(False, 12345, 6),
+  Times(True, 3, 10),
+])
+expect agree32([
+  Times(False, 0, 0),
+  Times(True, 0, 10),
+  Times(True, 0, 11),
+  Over(True, 0, 5),
+  Over(True, 0, 400),
+])
 expect agree32([NotNumber, Infinite(False), Infinite(True)])
 
 # Whether the fast path returns the pattern that the exact rounding does.
 agree32 : List(Spelled) -> Bool
-agree32(cases) -> cases.all(|spelled| nearest32(spelled).to_bits() == exactly32(spelled).to_bits())
+agree32(cases) ->
+  cases.all(|spelled| nearest32(spelled).to_bits() == exactly32(spelled).to_bits())
 
 exactly32 : Spelled -> F32
 exactly32(spelled) -> wrap32(nearest(binary32, spelled))
@@ -645,7 +708,9 @@ ten_to : Nat -> F32
 ten_to(power) -> powers_of_ten.get(power).ok_or(1.0)
 
 powers_of_ten : List(F32)
-powers_of_ten = [1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10]
+powers_of_ten = [
+  1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10
+]
 
 unpack32 : F32 -> Unpacked
 unpack32(F32(word)) -> unpack(binary32, U32.to_nat(word))

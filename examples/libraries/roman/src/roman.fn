@@ -38,9 +38,9 @@ RomanNumeral : Nat.(
   from_str(text) -> (
     n = read(ascii(text, U8.to_ascii_upper), numerals, 0)
     capitals = written(n, numerals)
-    if fits(n) & (text == capitals | text == ascii(capitals, U8.to_ascii_lower))
-      then Ok(RomanNumeral(n))
-      else Error(Malformed)
+    if fits(n) & (text == capitals | text == ascii(capitals, U8.to_ascii_lower)) then
+      Ok(RomanNumeral(n))
+    else Error(Malformed)
   )
 
   # The number it writes.

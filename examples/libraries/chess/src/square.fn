@@ -157,8 +157,7 @@ Square : [
   # `a1` is `(0, 0)` and `h8` `(7, 7)`.
   from_coords : (Nat, Nat) -> Result(Square, [OutOfRange])
   from_coords(file, rank)
-    if file < 8 & rank < 8 then Ok(Square.at(rank * 8 + file))
-    else Error(OutOfRange)
+    if file < 8 & rank < 8 then Ok(Square.at(rank * 8 + file)) else Error(OutOfRange)
   expect Square.from_coords(4, 3) == Ok(E4)
   expect Square.from_coords(8, 0) == Error(OutOfRange)
 
@@ -188,7 +187,8 @@ Square : [
 
   # The square's name, as `e4`.
   name : Square -> Str
-  name(square) -> Str.from_ascii(['a' + U8.wrap(file(square)), '1' + U8.wrap(rank(square))]).ok_or("")
+  name(square) ->
+    Str.from_ascii(['a' + U8.wrap(file(square)), '1' + U8.wrap(rank(square))]).ok_or("")
   expect A1.name() == "a1"
 
   equals : (Square, Square) -> Bool

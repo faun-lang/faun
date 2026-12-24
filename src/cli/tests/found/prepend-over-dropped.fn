@@ -1,9 +1,11 @@
 # A list dropped past its end and then added to at the front: before
 # 1f9b4823 the push wrote outside the list's buffer.
+
 package {}
 
 dropped : Nat -> List(Nat)
-dropped(count) -> [0].fold(List.range(count % 2), |kept, _| kept.drop(count)).prepend(count)
+dropped(count) ->
+  [0].fold(List.range(count % 2), |kept, _| kept.drop(count)).prepend(count)
 
 main!(host) -> (
   args = host.args!()
