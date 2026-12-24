@@ -23,9 +23,9 @@ bracketed(regex, line) -> (
     .find_all(line)
     .fold(([], 0), |(out, from), {start, end, *}| (
       out
-        .concat(bytes.drop(from).keep(start - from))
+        .concat(bytes.slice(from, start - from))
         .append('[')
-        .concat(bytes.drop(start).keep(end - start))
+        .concat(bytes.slice(start, end - start))
         .append(']'),
       end,
     ))

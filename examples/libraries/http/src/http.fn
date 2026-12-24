@@ -150,7 +150,7 @@ index_of(bytes, byte, from, end)
 
 # The text of the bytes from `from` to `to`.
 text_between : (List(U8), Nat, Nat) -> Result(Str, [NotUtf8])
-text_between(bytes, from, to) -> Str.from_utf8(bytes.drop(from).keep(to - from))
+text_between(bytes, from, to) -> Str.from_utf8(bytes.slice(from, to - from))
 
 # The request line, `METHOD TARGET HTTP/1.x`, ending at `line`, then the
 # headers after it, to the head's end at `at`.
@@ -213,7 +213,7 @@ header_at(bytes, from, colon, end) -> (
   first = past_spaces(bytes, colon + 1, end)
   last = before_spaces(bytes, first, end)
   pair(
-    Str.from_utf8(lowered(bytes.drop(from).keep(colon - from))),
+    Str.from_utf8(lowered(bytes.slice(from, colon - from))),
     text_between(bytes, first, last),
   )
 )

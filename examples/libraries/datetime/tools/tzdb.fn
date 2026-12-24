@@ -72,7 +72,7 @@ generated(release, _, (index, data), (links, root)) -> (
   aliased = links.map(.split("\t").drop_if(.is_empty()).last().ok_or(""))
   starts = distinct(entries.map(.start))
   zones = starts.map(|start| canonical(start, entries, aliased))
-  kept = zones.map(|it| (it.name, data.drop(it.start).keep(it.end - it.start)))
+  kept = zones.map(|it| (it.name, data.slice(it.start, it.end - it.start)))
   aliases = entries
     .drop_if(|it| zones.any(|zone| zone.name == it.name))
     .map(|it| (it.name, canonical(it.start, entries, aliased).name))

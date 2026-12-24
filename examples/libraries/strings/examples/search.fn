@@ -24,7 +24,7 @@ app({args}) -> (
   found = find_all(text, "cadbac".to_utf8()).size()
   run = (count / 1000).max(10)
   first = text.keep(run)
-  second = text.drop(run * 3).keep(run)
+  second = text.slice(run * 3, run)
   Ok({
     found,
     distance: edit_distance(first, second),

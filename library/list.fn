@@ -162,8 +162,8 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Keeps the first `count` elements.
   #
-  # A list shorter than the count is returned whole. See also `drop`, `split_at`
-  # and `keep_while`.
+  # A list shorter than the count is returned whole. See also `drop`, `slice`,
+  # `split_at` and `keep_while`.
   keep : (List(a), Nat) -> List(a)
   keep(values, count) -> keep_into(values, count, [])
   expect [1, 2, 3].keep(2) == [1, 2]
@@ -172,13 +172,24 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Drops the first `count` elements.
   #
-  # A list shorter than the count gives `[]`. See also `keep` and `split_at`.
+  # A list shorter than the count gives `[]`. See also `keep`, `slice` and
+  # `split_at`.
   drop : (List(a), Nat) -> List(a)
   drop(values, 0) -> values
   drop([], _) -> []
   drop([_, *tail], Succ(count)) -> drop(tail, count)
   expect [1, 2, 3].drop(2) == [3]
   expect [1].drop(5) == [] & [1, 2].drop(0) == [1, 2]
+
+  # Returns `count` elements from the given start index on.
+  #
+  # A list that ends sooner gives fewer, or none. It is `drop(start)`, then
+  # `keep(count)`.
+  slice : (List(a), Nat, Nat) -> List(a)
+  slice(values, start, count) -> values.drop(start).keep(count)
+  expect [1, 2, 3, 4].slice(1, 2) == [2, 3]
+  expect [1, 2, 3].slice(2, 5) == [3] & [1, 2].slice(3, 1) == []
+  expect [1, 2].slice(1, 0) == []
 
   # Keeps the elements that pass the test, in order.
   #
@@ -480,7 +491,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # `values.size() + 1`. See also `blocks` for groups that do not overlap.
   windows : (List(a), Nat) -> List(List(a))
   windows(values, size) ->
-    List.range(values.size() + 1 - size).map(|at| values.drop(at).keep(size))
+    List.range(values.size() + 1 - size).map(|at| values.slice(at, size))
   expect [1, 2, 3].windows(2) == [[1, 2], [2, 3]]
   expect [1].windows(2) == []
   expect [1, 2].windows(0) == [[], [], []]

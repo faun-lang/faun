@@ -346,7 +346,7 @@ closed(index, mask, hole, at) -> (
 expect [[6, 7, 7, 0, 6], [6, 6, 7, 0, 6]].all(|homes| (
   hasher = mixer_seeded(0)
   at_place = |place| List.range(64).keep_if(|n| home_of(digest_of(hasher, n), 7) == place)
-  keys = homes.with_index().flat_map(|(at, place)| at_place(place).drop(at).keep(1))
+  keys = homes.with_index().flat_map(|(at, place)| at_place(place).slice(at, 1))
   slots = keys.map(|n| Filled(n, n))
   index = indexed(slots, 0, List.repeat(0, 8), 7, hasher)
   wide = widened(index, List.repeat(0, 16), 15, 7 | !15)
