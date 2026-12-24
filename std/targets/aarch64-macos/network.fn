@@ -45,15 +45,15 @@ closing!(handle) -> outcome(handle.close!()).map(|_| {}).map_error(close_error)
 # The address a socket is at.
 address_of! : Handle => Result(Address, [Other(Nat)])
 address_of!(socket) -> (
-  (bytes, answer) = socket.address!([], 28)
-  outcome(answer).map(|_| address_in(bytes)).map_error(Other)
+  (bytes, result) = socket.address!([], 28)
+  outcome(result).map(|_| address_in(bytes)).map_error(Other)
 )
 
 # The address the socket is connected to.
 peer_address_of! : Handle => Result(Address, [Other(Nat)])
 peer_address_of!(socket) -> (
-  (bytes, answer) = socket.peer_address!([], 28)
-  outcome(answer).map(|_| address_in(bytes)).map_error(Other)
+  (bytes, result) = socket.peer_address!([], 28)
+  outcome(result).map(|_| address_in(bytes)).map_error(Other)
 )
 
 # A socket that `watcher` reports under `key` and whose operations never wait.
@@ -119,8 +119,8 @@ WatchedTcpListener : [WatchedTcpListener(Handle)].(
   close!(WatchedTcpListener(socket)) -> closing!(socket)
 )
 
-# The next connection, asking again where a connection was given up before it
-# was taken or a signal came first.
+# The next connection. A signal, and a client that left before it was accepted,
+# only delay it.
 accepted! : (Handle, Handle => Result(Handle, Nat)) => Result(Handle, Nat)
 accepted!(socket, accept!) -> accept!(socket) is (
   Error(code) if accepts_again(code) then accepted!(socket, accept!) else Error(code)
@@ -220,8 +220,8 @@ TcpStream : [TcpStream(Handle)].(
   read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(TcpStream(socket), count) -> (
-    (bytes, answer) = socket.read!([], count.min(longest_read))
-    filled(bytes, outcome(answer).map_error(receive_error))
+    (bytes, result) = socket.read!([], count.min(longest_read))
+    filled(bytes, outcome(result).map_error(receive_error))
   )
 
   # Writes a prefix of the bytes and returns the number written.
@@ -270,8 +270,8 @@ TcpStream : [TcpStream(Handle)].(
     w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(stream, output, step) -> flat_map_every_line!(stream, output, step)
 
-  # Tells the peer that nothing more will be written, as the end of its reads.
-  # What it sends can still be read.
+  # Ends what the peer reads, so nothing more can be written. What the peer
+  # sends can still be read.
   finish_writing! : TcpStream => Result({}, SendError)
   finish_writing!(TcpStream(socket)) -> finishing!(socket)
 
@@ -289,7 +289,9 @@ TcpStream : [TcpStream(Handle)].(
   watch_with! : (TcpStream, Watcher, U64) => Result(WatchedTcpStream, WatchError)
   watch_with!(TcpStream(socket), watcher, key) -> watching!(socket, watcher, key).map(WatchedTcpStream)
 
-  # Closes the connection.
+  # Closes the connection. If the peer sent what was not read, the system
+  # resets it, and the peer may lose the end of what was written. To be sure of
+  # that, call `finish_writing!` and read until `End` first.
   close! : TcpStream => Result({}, CloseError)
   close!(TcpStream(socket)) -> closing!(socket)
 )
@@ -379,8 +381,8 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   read_onto! : (WatchedTcpStream, List(U8), Nat) => (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
   read_onto!(WatchedTcpStream(socket), bytes, count) -> (
-    (read, answer) = socket.read!(bytes, count.min(longest_read))
-    (read, received(outcome(answer)))
+    (read, result) = socket.read!(bytes, count.min(longest_read))
+    (read, received(outcome(result)))
   )
 
   # Writes a prefix of the bytes and returns the number written, or
@@ -394,8 +396,8 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   write_some_pieces! : (WatchedTcpStream, List(List(U8))) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
   write_some_pieces!(WatchedTcpStream(socket), pieces) -> sent(outcome(socket.write_pieces!(pieces)))
 
-  # Tells the peer that nothing more will be written, as the end of its reads.
-  # What it sends can still be read.
+  # Ends what the peer reads, so nothing more can be written. What the peer
+  # sends can still be read.
   finish_writing! : WatchedTcpStream => Result({}, SendError)
   finish_writing!(WatchedTcpStream(socket)) -> finishing!(socket)
 
@@ -413,7 +415,7 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   id : WatchedTcpStream -> Nat
   id(WatchedTcpStream(socket)) -> number(socket)
 
-  # Closes the stream.
+  # Closes the connection as `TcpStream.close!` does.
   close! : WatchedTcpStream => Result({}, CloseError)
   close!(WatchedTcpStream(socket)) -> closing!(socket)
 )
@@ -504,8 +506,8 @@ WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
 datagram! : (Handle, Nat) => Result(Datagram, ReceiveDatagramError)
 datagram!(socket, longest) -> (
   room = longest.min(65535)
-  (received, answer) = socket.receive_from!([], room + 29)
-  outcome(answer) is (
+  (received, result) = socket.receive_from!([], room + 29)
+  outcome(result) is (
     Ok(filled) if filled > room + 28 then Error(TooLong) else Ok({from: address_in(received), bytes: received.drop(28)})
     Error(code) if is_passing(code) & !is_waiting(code) then datagram!(socket, longest) else Error(Other(code))
   )
@@ -521,8 +523,10 @@ Watchers : [Watchers].(
 # Reports changes to many things at once: sockets, standard input, requests to
 # stop and windows, each registered by its own `watch_with!`.
 #
-# Each change is reported once. Use what changed until it returns
-# `Error(WouldWait)` before waiting for it again.
+# Each change is reported once. The next may be reported only after an operation
+# returned `Error(WouldWait)`, or read or wrote less than was asked of it, so
+# use what changed until one does. After a change that `is_ended` or `is_urgent`, a read
+# of less than was asked for says nothing.
 Watcher : [Watcher(Queue)].(
   # Waits for changes and returns them. An empty list says only that nothing is
   # known to have changed, as after a signal or a day.
@@ -541,8 +545,9 @@ Watcher : [Watcher(Queue)].(
 
 # The capability to hear requests to stop the program, such as Ctrl-C.
 StopRequests : [StopRequests].(
-  # Has the watcher report each request under the key, in place of stopping the
-  # program, until the returned value is closed.
+  # Has the watcher report the first request under the key. No request stops the
+  # program until the returned value is closed. To be told of another, close it
+  # and watch again.
   watch_with! : (StopRequests, Watcher, U64) => Result(WatchedStopRequests, WatchError)
   watch_with!(_, Watcher(queue), key) -> watch_stops!(queue, key).map_error(Other)
 )
