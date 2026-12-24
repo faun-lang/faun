@@ -90,6 +90,12 @@ struct Carrying<'a> {
     carried: HashMap<(FnId, FnId), FnId>,
 }
 
+/// Whether `id` is the routine every target that provides it calls `name`.
+fn provided(program: &Program, id: FnId, name: &str) -> bool {
+    let provider = program.function(id).provider();
+    provider.is_some_and(|provider| program.name(provider) == name)
+}
+
 fn local(level: usize) -> Atom {
     Atom(Local::at(level))
 }
@@ -301,18 +307,19 @@ impl Carrying<'_> {
         let Expr::Call(callee, args) = program.expr(expr) else {
             return false;
         };
-        let provider = program.function(callee).provider();
-        provider.is_some_and(|name| program.name(name) == "close!")
+        provided(program, callee, "close!")
             && matches!(program.atoms(args), [handle] if read.contains(&handle.0.index()))
     }
 
-    /// Whether every effect of `id` is a target's read.
+    /// Whether every effect of `id` is a target's read, or its wait until
+    /// there is something to read, which passes time and does nothing else.
     fn only_reads(&self, id: FnId) -> bool {
         let program = &*self.fusion.program;
         self.reached(id).into_iter().all(|id| {
             self.fusion.pure[id.index()]
                 || program.function(id).body().is_some()
                 || crate::filled::filled_parameter(program, id).is_some()
+                || provided(program, id, "wait_ready!")
         })
     }
 
