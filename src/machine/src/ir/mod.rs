@@ -69,7 +69,6 @@ mod bounds;
 mod branch_bounds;
 mod builder;
 pub mod byte_lanes;
-mod called_loops;
 mod cell;
 pub mod census;
 mod chain;
@@ -120,6 +119,7 @@ mod select_compare;
 mod selects;
 mod sequence;
 mod shifts;
+mod short_calls;
 mod simplify;
 mod sink;
 mod split;
@@ -200,7 +200,6 @@ pub use split::split;
 pub(crate) use split::split_owned;
 pub use steady::steady;
 pub(crate) use steady::steady_if_needed;
-pub(crate) use unread_params::unread_params;
 pub use validate::validate;
 pub(crate) use validate::validate_between_passes;
 
@@ -221,8 +220,6 @@ mod block_tests;
 mod bounds_tests;
 #[cfg(test)]
 mod builder_tests;
-#[cfg(test)]
-mod called_loops_tests;
 #[cfg(test)]
 mod choices_tests;
 #[cfg(test)]
@@ -279,6 +276,8 @@ mod reuse_tests;
 mod rotate_tests;
 #[cfg(test)]
 mod select_tests;
+#[cfg(test)]
+mod short_calls_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]

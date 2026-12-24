@@ -208,7 +208,7 @@ fn skipping_a_write_preserves_only_an_exclusive_transfer() {
         let p = optional_append(alias);
         validate(&p).unwrap();
         let found = unique(&p, &ownership::owned_parameters(&p), &|_| true);
-        assert_eq!(found.appended.len(), usize::from(!alias));
+        assert_eq!(found.grown.len(), usize::from(!alias));
         assert!(found.owned.is_empty());
     }
 }
@@ -220,6 +220,8 @@ enum Carrying {
     /// Reads it and reserves room in it, as a reader does before it reads
     /// more: the reservation tests for other owners itself.
     ReadsAndReserves,
+    /// Pushes onto it on every iteration, which copies a shared one itself.
+    Pushes,
     Replaces,
     /// Replaces on one path, and passes it on unchanged on the other.
     ReplacesOnOnePath,
@@ -265,6 +267,7 @@ fn carried_on(
     let seven = b.constant(Class::fixed(8), 7);
     match case {
         Carrying::ReadsAndReserves => b.buffer_reserve(list, one, shape),
+        Carrying::Pushes => b.buffer_push(list, shape, &[seven]),
         Carrying::Replaces => b.buffer_replace(list, zero, shape, &[seven]),
         Carrying::ReplacesOnOnePath => {
             let ending = b.compare(Relation::Equal, left, zero);
@@ -326,12 +329,14 @@ fn carrying(case: Carrying) -> Program {
 /// A loop establishes that its buffer is unique on entry only where a
 /// write in place relies on it: in the loop, on one of its paths, or in an
 /// inner loop that the buffer is passed to. A loop that only reads its
-/// buffer and reserves room in it would copy a shared one for nothing,
+/// buffer and reserves room in it, or pushes onto it, would copy a shared
+/// one for nothing,
 /// though the program replaces in a list of that shape elsewhere.
 #[test]
 fn owns_on_entry_only_a_buffer_written_in_place() {
     for (case, in_place) in [
         (Carrying::ReadsAndReserves, 0),
+        (Carrying::Pushes, 0),
         (Carrying::Replaces, 1),
         (Carrying::ReplacesOnOnePath, 1),
         (Carrying::ReplacesInAnInnerLoop, 1),
@@ -349,6 +354,7 @@ fn owns_on_entry_only_a_buffer_written_in_place() {
         let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
         // The replacement after the loop is in a list built there.
         assert_eq!(found.replaced.len(), in_place + 1, "{case:?}");
+        assert!(found.grown.is_empty(), "{case:?}");
         let owned: Vec<_> = found
             .owned
             .iter()
@@ -707,8 +713,15 @@ fn managed_loop_replacement_requires_private_entry_and_back_edge() {
     }
 }
 
-/// `grow`, which appends one word to its list on each of two iterations.
-fn declare_grow(program: &mut Program) -> FunctionId {
+/// Which end of its list `grow` writes at.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Front,
+    Back,
+}
+
+/// `grow`, which adds one word to its list on each of two iterations.
+fn declare_grow(program: &mut Program, end: End) -> FunctionId {
     let word = Class::Word;
     let list = [Class::Buffer(BUFFERS), word, word];
     let grow = program.declare("grow", &list, &list);
@@ -721,7 +734,10 @@ fn declare_grow(program: &mut Program) -> FunctionId {
                 unreachable!("four parameters");
             };
             let sequence = BufferSlice::new(buffer, start, len);
-            let [buffer, start] = b.buffer_append(sequence, shape, &[left]);
+            let [buffer, start] = match end {
+                End::Front => b.buffer_push(sequence, shape, &[left]),
+                End::Back => b.buffer_append(sequence, shape, &[left]),
+            };
             let len = b.binary(Binary::Add, len, one);
             let left = b.binary(Binary::Sub, left, one);
             let done = b.compare(Relation::Equal, left, zero);
@@ -743,7 +759,7 @@ fn grown_twice_through_a_tail_call() -> Program {
     let (mut program, main) = test_support::program("main");
     let word = Class::Word;
     let list = [Class::Buffer(BUFFERS), word, word];
-    let grow = declare_grow(&mut program);
+    let grow = declare_grow(&mut program, End::Back);
     let forward = program.declare("forward", &list, &list);
     program.define(forward, |b, list| b.tail_call(grow, list));
     program.define(main, |b, _| {
@@ -790,11 +806,11 @@ enum Caller {
     PassesEither,
 }
 
-fn grown_by(caller: Caller) -> Program {
+fn grown_by(caller: Caller, end: End) -> Program {
     let (mut program, main) = test_support::program("main");
     let word = Class::Word;
     let list = [Class::Buffer(BUFFERS), word, word];
-    let grow = declare_grow(&mut program);
+    let grow = declare_grow(&mut program, end);
     let forward = program.declare("forward", &list, &list);
     program.define(forward, |b, list| b.tail_call(grow, list));
     program.define(main, |b, _| {
@@ -839,12 +855,19 @@ fn unshared_only_where_every_caller_gives_its_list_up() {
         (Caller::ReadsAfter, false),
         (Caller::PassesEither, false),
     ] {
-        let program = grown_by(caller);
-        validate(&program).unwrap();
-        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
-        assert_eq!(found.appended.len(), 1, "{caller:?}");
-        assert_eq!(found.owned.is_empty(), is_unshared, "{caller:?}");
-        test_support::settled(&program, |_| {});
+        for end in [End::Front, End::Back] {
+            let program = grown_by(caller, end);
+            validate(&program).unwrap();
+            let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+            // An append's loop copies a list it may share, and a push tests.
+            let (grown, owned) = match end {
+                End::Front => (is_unshared, false),
+                End::Back => (true, !is_unshared),
+            };
+            assert_eq!(found.grown.len(), usize::from(grown), "{caller:?} {end:?}");
+            assert_eq!(found.owned.len(), usize::from(owned), "{caller:?} {end:?}");
+            test_support::settled(&program, |_| {});
+        }
     }
 }
 
@@ -854,7 +877,7 @@ fn passed_down(depth: usize, is_read_after: bool) -> Program {
     let (mut program, main) = test_support::program("main");
     let word = Class::Word;
     let list = [Class::Buffer(BUFFERS), word, word];
-    let mut next = declare_grow(&mut program);
+    let mut next = declare_grow(&mut program, End::Back);
     for at in 0..depth {
         let through = program.declare(&format!("through{at}"), &list, &list);
         program.define(through, |b, list| {
