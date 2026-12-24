@@ -64,9 +64,6 @@ pub(crate) enum Command {
         output: PathBuf,
     },
     Docs(DocsCommand),
-    Fetch {
-        source: PathBuf,
-    },
 }
 
 #[derive(Clone, Debug)]
@@ -161,7 +158,6 @@ fn parser() -> OptionParser<Invocation> {
         emit().boxed(),
         bundle().boxed(),
         docs().boxed(),
-        fetch().boxed(),
     ])
     .to_options()
     .descr("The Faun compiler")
@@ -245,7 +241,7 @@ fn positional_named(command: &str, metavar: &str) -> Option<MissingArgument> {
         ("check" | "build" | "run" | "test" | "emit" | "census", "PATH") => {
             Some(MissingArgument::SourceFile)
         }
-        ("bundle" | "fetch" | "docs", "PATH") => Some(MissingArgument::RootModule),
+        ("bundle" | "docs", "PATH") => Some(MissingArgument::RootModule),
         ("emit", "STAGE") => Some(MissingArgument::Stage),
         _ => None,
     }
@@ -444,14 +440,6 @@ fn docs() -> impl Parser<Invocation> {
     .to_options()
     .descr("Write a package's documentation as a static website")
     .command("docs")
-}
-
-fn fetch() -> impl Parser<Invocation> {
-    let source = positional::<PathBuf>("PATH").help("The root module of the package");
-    without_warnings(construct!(Command::Fetch { source }))
-        .to_options()
-        .descr("Download a package's URL dependencies and print the tree of packages it uses")
-        .command("fetch")
 }
 
 fn with_warnings(command: impl Parser<Command>) -> impl Parser<Invocation> {

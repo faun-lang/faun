@@ -146,7 +146,6 @@ fn missing_argument_shows_usage() {
         (&["emit", "barb"], "`faun emit` needs a source file"),
         (&["census"], "`faun census` needs a source file"),
         (&["docs"], "`faun docs` needs a package's root module"),
-        (&["fetch"], "`faun fetch` needs a package's root module"),
     ] {
         let Ran {
             status,

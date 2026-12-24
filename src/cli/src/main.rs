@@ -93,7 +93,6 @@ fn run_command(command: Command, on_warnings: OnWarnings) -> Result<ExitCode, Di
             output,
         } => write_bundle(&source, &output, target)?,
         Command::Docs(command) => write_docs(&command, on_warnings)?,
-        Command::Fetch { source } => fetch(&source)?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -253,23 +252,4 @@ fn file_with_suffix(source: &Path) -> Option<PathBuf> {
     path.push(".fn");
     let file = PathBuf::from(path);
     (!source.exists() && file.is_file()).then_some(file)
-}
-
-fn fetch(source: &Path) -> Result<(), Diagnostic> {
-    let mut fetcher = Fetcher::new()?;
-    let packages = fetcher.resolve(source)?;
-    print_line(source.display())?;
-    for used in &packages.tree {
-        let indent = "  ".repeat(used.depth + 1);
-        let chosen = used
-            .chosen
-            .map(|version| format!(" (uses {version})"))
-            .unwrap_or_default();
-        let shown = if used.shown { " (shown above)" } else { "" };
-        print_line(format_args!(
-            "{indent}{}: {}{chosen}{shown}",
-            used.name, used.written
-        ))?;
-    }
-    print_line(format_args!("{} downloaded", fetcher.downloaded))
 }

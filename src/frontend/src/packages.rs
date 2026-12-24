@@ -254,8 +254,6 @@ pub struct Packages {
     /// Map each written URL to the chosen version's root module.
     urls: HashMap<String, PathBuf>,
     roots: HashMap<PathBuf, ParsedRoot>,
-    /// The dependency tree displayed by `faun fetch`.
-    pub tree: Vec<Use>,
 }
 
 #[derive(Clone, Debug)]
@@ -300,17 +298,6 @@ impl Packages {
     pub fn root(&self, written: &str) -> Option<&Path> {
         self.urls.get(written).map(PathBuf::as_path)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Use {
-    pub depth: usize,
-    pub name: String,
-    pub written: String,
-    /// The replacement version when resolution picked a different one.
-    pub chosen: Option<Version>,
-    /// Already displayed, so its dependencies can be omitted.
-    pub shown: bool,
 }
 
 #[derive(Debug, PartialOrd, Ord, PartialEq, Eq)]
@@ -358,28 +345,16 @@ pub fn resolve_open(
             mentions: BTreeMap::new(),
             urls: HashMap::default(),
             visited: HashSet::default(),
-            tree: Vec::new(),
         };
         walk.package(
             entry,
             &mut vec![entry.display().to_string()],
-            0,
             PackagePosition::Entry,
         )?;
-        let Walk {
-            mentions,
-            urls,
-            tree,
-            ..
-        } = walk;
+        let Walk { mentions, urls, .. } = walk;
         let next = choose(mentions)?;
         if next == chosen {
-            return Ok(Packages {
-                open,
-                urls,
-                roots,
-                tree,
-            });
+            return Ok(Packages { open, urls, roots });
         }
         chosen = next;
     }
@@ -473,7 +448,6 @@ struct Walk<'a> {
     mentions: BTreeMap<Group, Vec<Mention>>,
     urls: HashMap<String, PathBuf>,
     visited: HashSet<PathBuf>,
-    tree: Vec<Use>,
 }
 
 impl Walk<'_> {
@@ -501,7 +475,6 @@ impl Walk<'_> {
         &mut self,
         root: &Path,
         chain: &mut Vec<String>,
-        depth: usize,
         position: PackagePosition,
     ) -> Result<(), Diagnostic> {
         let directory = root.parent().unwrap_or_else(|| Path::new("."));
@@ -511,7 +484,7 @@ impl Walk<'_> {
             location: at,
         } in self.dependencies(root)?
         {
-            let SelectedModule { module, chosen } = if PackageUrl::is_url(&written) {
+            let module = if PackageUrl::is_url(&written) {
                 let origin = Origin {
                     chain: [&chain[..], std::slice::from_ref(&name)].concat(),
                     position,
@@ -523,20 +496,12 @@ impl Walk<'_> {
                 let Ok(module) = module_base(directory, &directory.join(&written)) else {
                     continue;
                 };
-                SelectedModule::from(module)
+                module
             };
             let identity = module.canonicalize().unwrap_or_else(|_| module.clone());
-            let shown = !self.visited.insert(identity);
-            self.tree.push(Use {
-                depth,
-                name: name.clone(),
-                written,
-                chosen,
-                shown,
-            });
-            if !shown {
+            if self.visited.insert(identity) {
                 chain.push(name);
-                self.package(&module, chain, depth + 1, PackagePosition::Dependency)
+                self.package(&module, chain, PackagePosition::Dependency)
                     .map_err(|diagnostic| diagnostic.or_at_location(at))?;
                 chain.pop();
             }
@@ -545,27 +510,8 @@ impl Walk<'_> {
     }
 }
 
-struct SelectedModule {
-    module: PathBuf,
-    chosen: Option<Version>,
-}
-
-impl From<PathBuf> for SelectedModule {
-    fn from(module: PathBuf) -> Self {
-        Self {
-            module,
-            chosen: None,
-        }
-    }
-}
-
 impl Walk<'_> {
-    fn url(
-        &mut self,
-        name: &str,
-        written: &str,
-        origin: Origin,
-    ) -> Result<SelectedModule, Diagnostic> {
+    fn url(&mut self, name: &str, written: &str, origin: Origin) -> Result<PathBuf, Diagnostic> {
         let url = PackageUrl::parse(written).map_err(|error| {
             Message::from(PackageError::Url {
                 dependency: name.to_owned(),
@@ -582,10 +528,10 @@ impl Walk<'_> {
             .clone();
         let location = origin.location.clone();
         if let Some(group) = group {
-            self.mentions.entry(group).or_default().push(Mention {
-                url: url.clone(),
-                origin,
-            });
+            self.mentions
+                .entry(group)
+                .or_default()
+                .push(Mention { url, origin });
         }
         let directory = self
             .fetch
@@ -593,10 +539,7 @@ impl Walk<'_> {
             .map_err(|diagnostic| diagnostic.or_at_location(location))?;
         let module = directory.join("main.fn");
         self.urls.insert(written.to_owned(), module.clone());
-        let chosen = (used.version != url.version)
-            .then_some(used.version)
-            .flatten();
-        Ok(SelectedModule { module, chosen })
+        Ok(module)
     }
 }
 
@@ -749,19 +692,8 @@ mod tests {
         let packages = resolve(&entry, &mut world).unwrap();
         assert_eq!(packages.root(&old), packages.root(&new));
         assert_ne!(packages.root(&new), packages.root(&next));
-        let chosen: Vec<_> = packages
-            .tree
-            .iter()
-            .filter_map(|used| used.chosen)
-            .collect();
-        assert_eq!(
-            chosen,
-            [Version {
-                major: 1,
-                minor: 4,
-                patch: 1
-            }]
-        );
+        let chosen = packages.root(&old).unwrap().parent().unwrap();
+        assert!(chosen.ends_with("lib-1.4.1-2"), "{}", chosen.display());
     }
 
     #[test]

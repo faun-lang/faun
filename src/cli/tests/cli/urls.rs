@@ -135,9 +135,6 @@ fn fetches_served_bundle() {
         cached.join("LICENSE").is_file(),
         "the library's license travels with it"
     );
-    let used = scratch.faun(&["fetch", entry]);
-    let used = String::from_utf8_lossy(&used.stdout);
-    assert!(used.contains(&format!("shapes: {url}")), "{used}");
     // Once cached, the package needs no server.
     fs::remove_dir_all(scratch.root().join("served")).unwrap();
     let offline = scratch.faun(&["check", entry]);

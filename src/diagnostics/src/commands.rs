@@ -252,7 +252,7 @@ pub fn no_cache_directory() -> Diagnostic {
 #[must_use]
 pub fn not_downloaded(url: &str) -> Diagnostic {
     Diagnostic::new(format!("package `{url}` is not downloaded"))
-        .help("run `faun fetch` to download it")
+        .help("run `faun check` to download it")
 }
 
 #[must_use]
