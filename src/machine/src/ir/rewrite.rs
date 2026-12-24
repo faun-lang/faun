@@ -493,13 +493,15 @@ impl Replacements {
     }
 
     /// Apply these after taking out each instruction that `dropped` marks,
-    /// and no other, and every value nothing is left to write.
+    /// and no other. The values it wrote stay until [`drop_unwritten`].
     pub(super) fn apply_without(self, program: &mut Program, dropped: &[bool]) {
         if dropped.contains(&true) {
             compact(program, dropped);
         }
-        let names = self.names(program);
-        renumber(program, &names);
+        if !self.0.is_empty() {
+            let names = self.names(program);
+            rename(program, &names);
+        }
     }
 
     /// What each value is called now. One kept in place of another may have
@@ -543,9 +545,12 @@ fn rename(program: &mut Program, names: &[ValueId]) {
 /// Number again, in the order they were, the values that a parameter or an
 /// instruction of `program` still writes, and hold no other: what asks for
 /// every value, as a target does of their classes, is not told of one that
-/// is gone. Each value is read as what `names` calls it.
-fn renumber(program: &mut Program, names: &[ValueId]) {
+/// is gone.
+pub(crate) fn drop_unwritten(program: &mut Program) {
     let written = written(program);
+    if !written.contains(&false) {
+        return;
+    }
     let mut kept = 0;
     let places: Vec<Option<ValueId>> = (written.iter())
         .map(|&written| {
@@ -554,7 +559,7 @@ fn renumber(program: &mut Program, names: &[ValueId]) {
             place
         })
         .collect();
-    let place = |value: ValueId| places[names[value.index()].index()];
+    let place = |value: ValueId| places[value.index()];
 
     store_operands_as(program, |value| {
         place(value).expect("a value something writes")
@@ -570,9 +575,7 @@ fn renumber(program: &mut Program, names: &[ValueId]) {
             *entry = place(from).map(super::program::Convertible::Converted);
         }
     }
-    program.fitted = (program.fitted.iter())
-        .filter_map(|value| places[value.index()])
-        .collect();
+    program.fitted = program.fitted.iter().copied().filter_map(place).collect();
 }
 
 /// Which values a parameter or an instruction writes.

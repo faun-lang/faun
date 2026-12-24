@@ -581,7 +581,8 @@ fn a_pruned_program_holds_only_what_it_still_writes() {
     });
     validate(&p).expect("a sound program");
     assert!(p.values_count() > 1);
-    let pruned = super::prune::prune(p);
+    let mut pruned = super::prune::prune(p);
+    super::drop_unwritten(&mut pruned);
     validate(&pruned).expect("a sound program");
     assert_eq!(pruned.values_count(), 1);
     assert_eq!(returns(&pruned), BigUint::from(7u8));

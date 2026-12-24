@@ -60,7 +60,11 @@ const FITTING: &[Pass<Machine>] = &[
     }),
     // Splitting and fitting leave work on naturals that nothing reads, which
     // legalizing would write as calls that stay.
-    ("fit-prune", |program, _| ir::prune(program)),
+    ("fit-prune", |program, _| {
+        let mut pruned = ir::prune(program);
+        ir::drop_unwritten(&mut pruned);
+        pruned
+    }),
 ];
 
 /// What the target has no instruction for, written out.

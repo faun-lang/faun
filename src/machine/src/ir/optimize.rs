@@ -263,6 +263,7 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
     if is_written_out {
         program = run(program, &machine, REDUCTION, &mut |_, _| {});
     }
+    super::drop_unwritten(&mut program);
     watch("reduce", &program);
     report_unused(&program);
     program
