@@ -1,0 +1,51 @@
+# Handoff: making Faun faster, 24 December
+
+Start here, then read the note of the area you take up. Everything on this branch is notes and scripts: merge nothing from it, and delete it when the work is done.
+
+## Goal
+Improve the compiler against faun-lang/benchmarks in compile time, memory and run time. The biggest gaps first, by general means that do less work and use what Faun's semantics allow. Fewer, simpler passes with clear interfaces. No tuning of code alignment, and never a rule that knows a benchmark. Target: 0.9x C in time, read as a mean of at most 0.90x without binary-trees (it is computed ahead of time), and no program slower than 1.11x.
+
+## Decided by the user
+- Rebinding: "`x = f(x)` gives a name its next value, in its own block. Anything else needs a new name." A full ban, and a version that looks at later reads, were turned down: the rule is to be simple, with no edge cases.
+- Arithmetic between plain numbers must be exact in its type, or it is a compile error.
+- `Nat` subtraction that stops at zero stays, as a known gotcha.
+- The warts note lands once both rules are in, brought up to date (names.md says how).
+- Endless loops: the contract is in docs/language/computation.md; contract-cases/ has the programs that test it (merge.md says what each must do).
+- No care for backward compatibility: early development.
+- No pull request until the user asks for one.
+
+## Branches (faun-lang/faun; none is to be merged without its tests)
+| branch | what it is | note |
+|---|---|---|
+| claude/magical-fermi-my52ah | our work, landed and tested | |
+| claude/wip-batch | all ready work of six agents on top of it, one test run to pass | |
+| claude/wip-merge-main | main merged into our branch, main's fix for endless loops kept | merge.md |
+| claude/wip-exact-numbers | the rule for arithmetic between numbers | names.md |
+| claude/wip-warts | known warts of the language | names.md |
+| claude/wip-rows | short lists stored as their elements: richards -17% time; camera-pipe compiles 1.64x | data.md |
+| claude/wip-allocator | go on from where the last search ended; for concordance; never built | runtime.md |
+| claude/wip-shift-bound | `x >> 8` keeps its range: 6502 products 2.2x fewer cycles | runtime.md |
+| claude/wip-loops | five more changes to loops, one commit each | loops.md |
+| claude/wip-recursion | a recursion that branches, written into itself | calls.md |
+| claude/wip-passes-small | four small safe commits, not tested | passes.md |
+| claude/wip-passes-merge | five analyses merged into two, about 525 lines fewer; right output, 1.13x the instructions | passes.md |
+| claude/wip-loops-held, -chains, -6502-product, -passes-keeps | kept as records or ideas | the same notes |
+
+In faun-lang/benchmarks: claude/magical-fermi-my52ah, and claude/wip-names, whose renames go onto main's programs by script (names.md).
+
+## How to work, from what went wrong
+- **Time decides.** Instructions misled us: richards took 5% more and 17% less time; concordance is 1.13x C in instructions and 1.78x in time. Use counts for small changes and to catch losses.
+- **Green tests do not show speed.** A build that ran concordance with 133x the instructions passed every test run on it, and primes once ran 1.5x. Before landing: full tests on the very tree, counts over the 81, and every program built both ways (tools/calls/both_ways.py), since the 81 missed a 2.8x loss in a probe.
+- **Land in batches.** Six branches with a full run each blocked everything for four hours. Combine what is ready, run once.
+- **Merge main often.** We fell 191 commits behind.
+- **Never build two checkouts into one target directory.**
+- **Say which programs a mean covers.** Means with binary-trees look better than they are.
+- Four or five agents at once, a build queue (tools/shared/heavy), and set times when everything stops for a timing run.
+
+## First steps
+1. Finish what the state below leaves open.
+2. Time all 81 with nothing else running: the compiler at 290ea64, our branch, C. This has not been done for what landed. Take cache misses with `perf stat` too.
+3. Choose the work from those times. By instructions the furthest from C were richards, towers, camera-pipe, conjugate-gradient, lz77, game-of-life, shortest-path, blake3 and scene.
+
+## State when we stopped
+(written last)

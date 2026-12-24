@@ -1,0 +1,260 @@
+diff --git a/crates/barb/src/budget.rs b/crates/barb/src/budget.rs
+index c3dc29846..8803dfd9d 100644
+--- a/crates/barb/src/budget.rs
++++ b/crates/barb/src/budget.rs
+@@ -43,8 +43,8 @@ pub(crate) struct FoldLimits {
+ impl Default for FoldLimits {
+     fn default() -> Self {
+         Self {
+-            work: 8_000_000,
+-            work_per_function: 1_000_000,
++            work: knobs()[0],
++            work_per_function: knobs()[1],
+             max_bytes: 8192,
+             max_depth: 128,
+         }
+@@ -66,8 +66,21 @@ impl fmt::Display for LimitExceeded {
+ }
+ impl std::error::Error for LimitExceeded {}
+ 
++/// EXPERIMENT: FAUN_FOLD=pass,function,share,success_free,stats
++pub(crate) fn knobs() -> [u64; 5] {
++    static K: std::sync::OnceLock<[u64; 5]> = std::sync::OnceLock::new();
++    *K.get_or_init(|| {
++        let mut k = [8_000_000, 1_000_000, 2, 0, 0];
++        if let Ok(v) = std::env::var("FAUN_FOLD") {
++            for (k, v) in k.iter_mut().zip(v.split(',')) { *k = v.parse().unwrap(); }
++        }
++        k
++    })
++}
+ #[derive(Debug)]
+ pub(crate) struct Budget {
++    pub(crate) pass: u64,
++    pub(crate) tally: [u64; 4],
+     pub(super) remaining: u64,
+     limits: FoldLimits,
+     depth: usize,
+@@ -77,6 +90,8 @@ impl Budget {
+     #[must_use]
+     pub(crate) const fn new(limits: FoldLimits) -> Self {
+         Self {
++            pass: limits.work,
++            tally: [0; 4],
+             remaining: limits.work,
+             limits,
+             depth: 0,
+@@ -97,11 +112,22 @@ impl Budget {
+ 
+     /// Evaluate with half of what is left, and keep the other half for what
+     /// comes after, however much this one takes.
+-    pub(super) fn half<T>(&mut self, evaluate: impl FnOnce(&mut Self) -> T) -> T {
+-        let kept = self.remaining / 2;
+-        self.remaining -= kept;
++    pub(super) fn half<T>(&mut self, evaluate: impl FnOnce(&mut Self) -> T, ok: impl FnOnce(&T) -> bool) -> T {
++        let [_, _, share, free, _] = knobs();
++        let before = self.remaining;
++        let given = if free == 1 { (before / share).min(self.pass) } else { before / share };
++        self.remaining = given;
+         let result = evaluate(self);
+-        self.remaining += kept;
++        let spent = given - self.remaining;
++        let good = ok(&result);
++        self.tally[usize::from(!good) * 2] += 1;
++        self.tally[usize::from(!good) * 2 + 1] += spent;
++        if good && free == 1 {
++            self.pass -= spent;
++            self.remaining = before;
++        } else {
++            self.remaining = before - spent;
++        }
+         result
+     }
+ 
+diff --git a/crates/barb/src/normalize.rs b/crates/barb/src/normalize.rs
+index 2f8af5ab4..645b9927f 100644
+--- a/crates/barb/src/normalize.rs
++++ b/crates/barb/src/normalize.rs
+@@ -282,6 +282,7 @@ fn rewrite(
+             work: allowance,
+             ..limits
+         });
++        rewrite.budget.pass = remaining;
+         let count = rewrite.program.params(id).len();
+         rewrite.written.clear();
+         rewrite.calls.clear();
+@@ -290,7 +291,11 @@ fn rewrite(
+             rewrite.sole_readers.sort_unstable();
+         }
+         let body = rewrite.body(body, &mut Locals::themselves(count), count);
+-        remaining -= allowance - rewrite.budget.remaining;
++        let pass_spent = remaining - rewrite.budget.pass;
++        remaining = remaining.saturating_sub(pass_spent + (allowance - rewrite.budget.remaining));
++        if super::budget::knobs()[4] == 1 && rewrite.budget.tally[1] + rewrite.budget.tally[3] > 20_000 {
++            eprintln!("{} {:?} ok {} work {} declined {} work {} left {}", rewrite.program.name(rewrite.program.function(id).name), limits.work, rewrite.budget.tally[0], rewrite.budget.tally[1], rewrite.budget.tally[2], rewrite.budget.tally[3], remaining);
++        }
+         if rewrite.inlining.is_some() {
+             bodies.push(FunctionBody::new(id, body));
+         } else {
+@@ -1287,7 +1292,7 @@ impl Rewrite<'_> {
+                 .collect::<Result<Vec<_>, _>>()?;
+             given_bytes = values.iter().map(OwnedConstant::encoded_len).sum();
+             evaluate(&evaluator, values, budget)
+-        });
++        }, Result::is_ok);
+         match evaluation {
+             Ok(value)
+                 if outgrows(
+@@ -1350,7 +1355,7 @@ impl Rewrite<'_> {
+                 env.push(value);
+             }
+             evaluator.expr(id, &mut env, budget).ok()
+-        })?;
++        }, Option::is_some)?;
+         let value = self.program.intern_owned(&value);
+         Some(Done(self.push(Expr::Static(value), scope)))
+     }
+diff --git a/crates/machine/src/ir/split.rs b/crates/machine/src/ir/split.rs
+index 28459db6d..55adf220a 100644
+--- a/crates/machine/src/ir/split.rs
++++ b/crates/machine/src/ir/split.rs
+@@ -9,7 +9,8 @@
+ //! Nothing is put on the heap, and a number that fits a word is untouched.
+ //!
+ //! A sum and a difference go word to word, carrying; a product is the
+-//! schoolbook one, kept to as many words as the result is known to need; an
++//! schoolbook one, kept to as many words as the result is known to need, and
++//! in one routine where code is scarce; an
+ //! order is decided from the most significant word down; a shift moves whole
+ //! words and the bits between them. A quotient and a remainder by a divisor
+ //! that fits half a word are short division, and by one that fits a 16-bit
+@@ -31,6 +32,9 @@
+ //! by the base for each. Where code is scarce, as on the 6502, the test
+ //! costs more room than its time is worth.
+ 
++use std::cell::RefCell;
++use std::collections::BTreeMap;
++
+ use super::{BufferMove, BufferPosition, BufferSlice};
+ use num_bigint::BigUint;
+ 
+@@ -50,6 +54,11 @@ const W: Class = Class::Word;
+ /// `sort` probes than it does through a natural.
+ const LONGEST_DIVIDED_BY_BITS: u16 = 16;
+ 
++/// The most products of words written out where code is scarce, enough for
++/// the 64 bits of two 32-bit numbers on a 16-bit word. A whole 64-bit product
++/// takes ten, over a thousand bytes on the 6502 each time it is written.
++const MOST_WRITTEN: usize = 4;
++
+ /// Rebuild `source` so that nothing is held wider than `widest_bits`, as
+ /// words of `word_bits`. A program with nothing wider than a word is
+ /// returned as it stands.
+@@ -109,6 +118,7 @@ fn words_of(source: &Program, word_bits: u16, widest_bits: u16, quick: bool) ->
+         from_word: vec![false; source.values_count()],
+         naturals: vec![None; source.values_count()],
+         narrowed_only: narrowed_only(source, widths),
++        products: RefCell::default(),
+         yields: Vec::new(),
+         loops: Vec::new(),
+         returns: Vec::new(),
+@@ -292,8 +302,9 @@ fn declarations(source: &Program, widths: Widths) -> Declarations {
+ 
+ struct Split {
+     widths: Widths,
+-    /// Whether a small natural is converted to and from a wide number by
+-    /// its lowest word alone, which saves time where code has room for it.
++    /// Whether code has room for what saves time: converting a small natural
++    /// to and from a wide number by its lowest word alone, and writing out
++    /// each product.
+     quick: bool,
+     /// The words each wide value of the old program is, least significant
+     /// first. The first also stands for it, for whatever copies an
+@@ -307,6 +318,8 @@ struct Split {
+     naturals: Vec<Option<ValueId>>,
+     /// Which values are read only by conversions to a word or less.
+     narrowed_only: Vec<bool>,
++    /// The routine for a product of each number of words that calls one.
++    products: RefCell<BTreeMap<usize, FunctionId>>,
+     /// The classes each enclosing `if`'s arms yield, innermost last.
+     yields: Vec<Vec<Class>>,
+     /// The classes each enclosing loop continues and breaks with.
+@@ -931,8 +944,33 @@ impl Split {
+         }
+     }
+ 
+-    /// The low `x.len()` words of `x * y`, the schoolbook way.
++    /// The low `x.len()` words of `x * y`: written where it is needed, or
++    /// from one routine for each width where code is scarce and it takes more
++    /// than [`MOST_WRITTEN`] products of words.
+     fn product(&self, b: &mut Builder, x: &[ValueId], y: &[ValueId]) -> Vec<ValueId> {
++        let n = x.len();
++        let [x_words, y_words] = [x, y].map(|words| {
++            let set = words.iter().rposition(|&v| b.known_number(v) != Some(0));
++            set.map_or(0, |last| last + 1)
++        });
++        let products: usize = (0..x_words).map(|at| y_words.min(n - at)).sum();
++        if self.quick || products <= MOST_WRITTEN {
++            return self.written_product(b, x, y);
++        }
++        let known = self.products.borrow().get(&n).copied();
++        let routine = known.unwrap_or_else(|| {
++            let routine = b.define_routine("wide.product", &vec![W; 2 * n], &vec![W; n], |b, args| {
++                let product = self.written_product(b, &args[..n], &args[n..]);
++                b.ret(&product);
++            });
++            self.products.borrow_mut().insert(n, routine);
++            routine
++        });
++        b.call(routine, &[x, y].concat())
++    }
++
++    /// The low `x.len()` words of `x * y`, the schoolbook way.
++    fn written_product(&self, b: &mut Builder, x: &[ValueId], y: &[ValueId]) -> Vec<ValueId> {
+         let n = x.len();
+         let zero = b.constant(W, 0);
+         let mut out = vec![zero; n];
+diff --git a/crates/machine/src/ir/split_tests.rs b/crates/machine/src/ir/split_tests.rs
+index b32719c87..786c35b89 100644
+--- a/crates/machine/src/ir/split_tests.rs
++++ b/crates/machine/src/ir/split_tests.rs
+@@ -1030,3 +1030,39 @@ fn reads_byte_of_natural_without_its_words() {
+         assert_eq!(run(&split, test, &case, 32), run(&p, test, &case, 64));
+     }
+ }
++
++/// Where code is scarce, wide products come from one routine: a second one
++/// adds a call, and a product of two numbers of two words needs none.
++#[test]
++fn multiplies_in_one_routine_where_code_is_scarce() {
++    let (wide, half) = (Class::fixed(64), Class::fixed(32));
++    let calls = |p: &Program, test: FunctionId, quick: bool| {
++        let split = super::split_owned(p.clone(), 16, 16, quick);
++        super::validate(&split).unwrap();
++        for x in numbers(32, 5) {
++            let args = [x.clone(), BigUint::from(0x9e37_79b9u32) ^ &x];
++            let given = split_args(&args, &[half, half], 16);
++            let answered = joined(&run(&split, test, &given, 16), &[wide], 16);
++            assert_eq!(answered, run(p, test, &args, 64), "{args:?}");
++        }
++        let body = split.function(test).body().unwrap();
++        let called = split
++            .walk_within(body)
++            .filter(|(op, _)| matches!(op, Op::Call { .. }))
++            .count();
++        (called, split.functions().len() - p.functions().len())
++    };
++    let (p, test) = program(&[half, half], &[wide], |b, args| {
++        let [x, y] = [args[0], args[1]].map(|v| b.convert(wide, v));
++        vec![b.binary(Binary::Mul, x, y)]
++    });
++    assert_eq!(calls(&p, test, false), (0, 0));
++    let (p, test) = program(&[half, half], &[wide], |b, args| {
++        let [x, y] = [args[0], args[1]].map(|v| b.convert(wide, v));
++        let square = b.binary(Binary::Mul, x, y);
++        let fourth = b.binary(Binary::Mul, square, square);
++        vec![b.binary(Binary::Mul, fourth, square)]
++    });
++    assert_eq!(calls(&p, test, false), (2, 1));
++    assert_eq!(calls(&p, test, true), (0, 0));
++}

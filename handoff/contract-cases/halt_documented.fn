@@ -1,0 +1,4 @@
+halt! : {} => []
+halt!(_) -> halt!({})
+
+main!(host) -> if host.args!().size() == 1 then halt!({}) else host.exit!(7)

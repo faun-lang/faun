@@ -1,0 +1,52 @@
+# Fasta: write a repeated DNA sequence and two random ones, sixty bases to a line.
+
+alu = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA".to_utf8()
+
+iub = "acgtBDHKMNRSVWY".to_utf8().zip([0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02])
+
+homo_sapiens = "acgt".to_utf8().zip([0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008])
+
+next_seed : Nat -> Nat
+next_seed(seed) -> (seed * 3877 + 29573) % 139968
+
+pick : (List((U8, F64)), F64) -> U8
+pick(table, fraction) -> table is (
+  [(base, _)] then base
+  [(base, probability), *rest] then (
+    left = fraction - probability
+    if left < 0.0 then base else pick(rest, left)
+  )
+  [] then 0
+)
+
+repeat : (List(U8), Nat) -> List(U8)
+repeat(sequence, n) -> List.range(n).map(|i| sequence.get(i % sequence.size()).ok_or(0))
+
+# `n` bases drawn from `table`, and the seed after them.
+random : (List((U8, F64)), Nat, Nat) -> (Nat, List(U8))
+random(table, n, seed) -> List.range(n).map_with_state(seed, |seed, _| (
+  seed = next_seed(seed)
+  (seed, pick(table, F64.round_of_nat(seed) / 139968.0))
+))
+
+lines : List(U8) -> List(U8)
+lines(bases) -> broken(bases, [])
+
+broken : (List(U8), List(U8)) -> List(U8)
+broken(bases, out) -> (
+  if bases.size() >= 60 return broken(bases.drop(60), out.concat(bases.keep(60)).append(10))
+  if bases.is_empty() then out else out.concat(bases).append(10)
+)
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(1000)
+  (seed, two) = random(iub, 3 * n, 42)
+  (_, three) = random(homo_sapiens, 5 * n, seed)
+  host.print!(">ONE Homo sapiens alu\n")
+  _ = host.stdout.write!(lines(repeat(alu, 2 * n)))
+  host.print!(">TWO IUB ambiguity codes\n")
+  _ = host.stdout.write!(lines(two))
+  host.print!(">THREE Homo sapiens frequency\n")
+  _ = host.stdout.write!(lines(three))
+  host.exit!(0)
+)

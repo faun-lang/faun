@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# heavy CMD...: run a build or test in the pinned shell, at most two at once on this 4-core machine, in order of arrival.
+# FIRST=1 heavy CMD...: the same, as if it had arrived 30 minutes earlier. Only for the tests just before land.sh.
+S=${SLOTS_HOME:-/tmp/claude-0/s/021592350813/scratchpad}
+here=$PWD
+source /tmp/claude-0/s/021592350813/scratchpad/env.sh >/dev/null 2>&1; set +eu; cd "$here"
+export CARGO_BUILD_JOBS=2 NEXTEST_TEST_THREADS=2 CARGO_PROFILE_RELEASE_INCREMENTAL=true
+unset CARGO_TARGET_DIR
+# With under 15 GB free, drop this worktree's incremental cache and superseded outputs unless cargo is using them.
+room() {
+  local d=$PWD/target/debug
+  [ "$(df --output=avail -BG "$S" | tail -1 | tr -dc 0-9)" -lt 15 ] && [ -e "$d/.cargo-lock" ] || return 0
+  [ -d "$d/incremental" ] && flock -n "$d/.cargo-lock" rm -rf "$d/incremental" && echo "heavy: disk short, cleared $d/incremental" >&2
+  case $d in "$S"/wt/*) python3 "$S/stale.py" --delete "$d/deps" >&2;; esac
+}
+# One ticket file for each waiter, locked while it waits. They are served in order of arrival, one with
+# FIRST counted 30 minutes earlier, so that nothing is overtaken for ever. A ticket nobody holds was served or abandoned, and is passed over.
+mkdir -p "$S/slots/queue"
+ticket="$S/slots/queue/1-$(( $(date +%s%N) - ${FIRST:+1800000000000}+0 ))-$$"
+exec 8>"$ticket"; flock 8
+declare -A gone
+my_turn() {
+  local t
+  for t in "$S"/slots/queue/*; do
+    [ "$t" = "$ticket" ] && return 0
+    [ -n "${gone[$t]}" ] && continue
+    flock -n "$t" true 8>&- && gone[$t]=1 || return 1
+  done
+}
+while :; do
+  if my_turn; then
+    for n in 1 2; do
+      exec 9>$S/slots/$n
+      if flock -n 9; then exec 8>&-; room; "$@" 9>&-; exit $?; fi
+    done
+    exec 9>&-
+  fi
+  sleep 1 8>&-
+done

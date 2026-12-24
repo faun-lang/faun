@@ -1,0 +1,157 @@
+# Parser combinators: work out lines of arithmetic with a parser built from combinators.
+
+Binding = {name: List(U8), value: Int}
+
+# The text a parser has left to read, and the names bound before it, the
+# latest first.
+Input = {rest: List(U8), bindings: List(Binding)}
+
+Parsed(a) = Result((a, Input), [NoMatch])
+
+# A parser cannot return a function, so an operator returns which one it is.
+Operation : [Add, Subtract, Multiply].(
+  apply : (Operation, Int, Int) -> Int
+  apply(Add, a, b) -> a + b
+  apply(Subtract, a, b) -> a - b
+  apply(Multiply, a, b) -> a * b
+)
+
+skip_spaces : Input -> Input
+skip_spaces(input) -> {rest: input.rest.drop_while(|byte| byte == ' '), *input}
+
+token : (Input, Str) -> Parsed(List(U8))
+token(input, word) -> (
+  input = skip_spaces(input)
+  bytes = word.to_utf8()
+  input.rest.keep(bytes.size()) == bytes else return Error(NoMatch)
+  Ok((bytes, {rest: input.rest.drop(bytes.size()), *input}))
+)
+
+span : (Input, U8 -> Bool) -> Parsed(List(U8))
+span(input, matches) -> (
+  input = skip_spaces(input)
+  found = input.rest.keep_while(matches)
+  !found.is_empty() else return Error(NoMatch)
+  Ok((found, {rest: input.rest.drop(found.size()), *input}))
+)
+
+number : Input -> Parsed(Int)
+number(input) -> (
+  (digits, input) = span(input, .is_ascii_digit())?
+  Ok((Int.from_utf8(digits).set_error(NoMatch)?, input))
+)
+
+name : Input -> Parsed(List(U8))
+name(input) -> span(input, .is_ascii_lower())
+
+# Functions are passed, never stored, so a combinator is passed its parsers
+# with the input and runs them then.
+
+# One parser then another, keeping the first's result, the second's, or both.
+left : (Input, Input -> Parsed(a), Input -> Parsed(b)) -> Parsed(a)
+left(input, first, second) -> (
+  (value, input) = first(input)?
+  (_, input) = second(input)?
+  Ok((value, input))
+)
+
+right : (Input, Input -> Parsed(a), Input -> Parsed(b)) -> Parsed(b)
+right(input, first, second) -> (
+  (_, input) = first(input)?
+  second(input)
+)
+
+both : (Input, Input -> Parsed(a), Input -> Parsed(b)) -> Parsed((a, b))
+both(input, first, second) -> (
+  (one, input) = first(input)?
+  (other, input) = second(input)?
+  Ok(((one, other), input))
+)
+
+choice : (Input, Input -> Parsed(a), Input -> Parsed(a)) -> Parsed(a)
+choice(input, first, second) -> first(input).or_else(|_| second(input))
+
+many : (Input, Input -> Parsed(a)) -> Parsed(List(a))
+many(input, repeated) -> Ok(gather(input, repeated, []))
+
+gather : (Input, Input -> Parsed(a), List(a)) -> (List(a), Input)
+gather(input, repeated, values) -> repeated(input) is (
+  Ok((value, rest)) then gather(rest, repeated, values.append(value))
+  Error(_) then (values, input)
+)
+
+map : (Input, Input -> Parsed(a), a -> b) -> Parsed(b)
+map(input, mapped, function) -> (
+  (value, input) = mapped(input)?
+  Ok((function(value), input))
+)
+
+# One or more operands with an operator between each two, evaluated from
+# the left, as Parsec's `chainl1`.
+chain : (Input, Input -> Parsed(Int), Input -> Parsed(Operation)) -> Parsed(Int)
+chain(input, operand, operator) -> (
+  (value, input) = operand(input)?
+  Ok(chain_rest(input, value, operand, operator))
+)
+
+chain_rest : (Input, Int, Input -> Parsed(Int), Input -> Parsed(Operation)) -> (Int, Input)
+chain_rest(input, value, operand, operator) -> both(input, operator, operand) is (
+  Ok(((operation, next), rest)) then chain_rest(rest, operation.apply(value, next), operand, operator)
+  Error(_) then (value, input)
+)
+
+# The value bound to a name.
+variable : Input -> Parsed(Int)
+variable(input) -> (
+  (found, input) = name(input)?
+  binding = input.bindings.find(|binding| binding.name == found).set_error(NoMatch)?
+  Ok((binding.value, input))
+)
+
+operation : (Input, Str, Operation) -> Parsed(Operation)
+operation(input, symbol, function) -> map(input, |input| token(input, symbol), |_| function)
+
+expression : Input -> Parsed(Int)
+expression(input) -> chain(input, term, |input| choice(input, |input| operation(input, "+", Add), |input| operation(input, "-", Subtract)))
+
+term : Input -> Parsed(Int)
+term(input) -> chain(input, factor, |input| operation(input, "*", Multiply))
+
+factor : Input -> Parsed(Int)
+factor(input) -> choice(input, number, |input| choice(input, variable, parenthesized))
+
+parenthesized : Input -> Parsed(Int)
+parenthesized(input) -> right(input, |input| token(input, "("), |input| left(input, expression, |input| token(input, ")")))
+
+# Binds a name to its value for the rest of the line.
+definition : Input -> Parsed(Int)
+definition(input) -> (
+  named = |input| right(input, |input| token(input, "let"), name)
+  valued = |input| right(input, |input| token(input, "="), expression)
+  ((found, value), input) = left(input, |input| both(input, named, valued), |input| token(input, ";"))?
+  Ok((value, {bindings: input.bindings.prepend({name: found, value: value}), *input}))
+)
+
+end : Input -> Parsed({})
+end(input) -> (
+  input = skip_spaces(input)
+  input.rest.is_empty() else return Error(NoMatch)
+  Ok(({}, input))
+)
+
+line : Input -> Parsed(Int)
+line(input) -> right(input, |input| many(input, definition), |input| left(input, expression, end))
+
+Tally = {lines: Nat, wrong: Nat, total: Int}
+
+add : (Tally, Str) -> Tally
+add({lines, wrong, total}, text) -> line({rest: text.to_utf8(), bindings: []}) is (
+  Ok((value, _)) then {lines: lines + 1, wrong, total: total + value}
+  Error(_) then {lines: lines + 1, wrong: wrong + 1, total}
+)
+
+main!(host) -> (
+  host.stdin.fold_lines!({lines: 0, wrong: 0, total: 0}, add) is Ok({lines, wrong, total}) else return host.exit!(1)
+  host.println!("lines ${lines}\nwrong ${wrong}\ntotal ${total}")
+  host.exit!(0)
+)

@@ -1,0 +1,7 @@
+stuck : Nat -> []
+stuck(n) -> stuck(n + 1)
+
+main!(host) -> (
+  if host.args!().size() == 1 return stuck(0)
+  host.exit!(7)
+)

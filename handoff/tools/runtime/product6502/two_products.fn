@@ -1,0 +1,5 @@
+main!(host) -> (
+  n = U64.wrap(host.args!().size())
+  if ((n * 0x9e3779b97f4a7c15 + 1) * 0xc6a4a7935bd1e995 + 1) * 0xc6a4a7935bd1e995 == 9 return host.exit!(1)
+  host.exit!(0)
+)

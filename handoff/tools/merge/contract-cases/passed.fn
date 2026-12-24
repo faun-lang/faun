@@ -1,0 +1,5 @@
+approve : Nat -> Nat
+approve(0) -> 7
+approve(n) -> approve(n + 2)
+
+main!(host) -> host.exit!(U8.wrap(approve(host.args!().size())))

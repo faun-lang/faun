@@ -1,0 +1,5 @@
+approve : Nat -> Bool
+approve(0) -> True
+approve(n) -> approve(n + 2)
+
+main!(host) -> if approve(host.args!().size()) then host.exit!(7) else host.exit!(7)

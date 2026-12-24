@@ -1,0 +1,10 @@
+count : (Nat, Nat) -> Nat
+count(0, seen) -> seen
+count(n, seen) -> count(n + 2, seen + 1)
+
+main!(host) -> (
+  seen = count(host.args!().size(), 0)
+  host.println!("between")
+  host.println!("${seen}")
+  host.exit!(7)
+)

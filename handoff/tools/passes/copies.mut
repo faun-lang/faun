@@ -1,0 +1,5 @@
+# each fault put into copies.rs, and the tests that then fail
+f=crates/machine/src/ir/copies.rs
+t() { echo "== $1"; git diff --stat | cat; timeout 900 cargo nextest run --locked --no-fail-fast -p faun-machine --lib 2>&1 | grep "^error\|FAIL \[\|Summary" | sort -u; git checkout -q -- crates; }
+sed -i 's/    let copies = Facts::found(&program, false).copies();/    let copies: Vec<(ValueId, RegionId, Known)> = Vec::new();/' $f; t "no copy read"
+sed -i 's/apart: stand_apart(source),/apart: { let _ = stand_apart(source); vec![false; source.values_count()] },/' $f; t "nothing stands apart"

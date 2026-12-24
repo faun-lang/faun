@@ -1,0 +1,57 @@
+# Errors that add up: price orders, and explain each that can't be.
+
+import std.host {Host}
+
+in_stock : Str -> Result(Nat, [UnknownItem(Str)])
+in_stock("apple") -> Ok(50)
+in_stock("banana") -> Ok(80)
+in_stock("cherry") -> Ok(100)
+in_stock(item) -> Error(UnknownItem(item))
+
+number : Str -> Result(Nat, [NotANumber(Str)])
+number(text) -> Nat.from_str(text).set_error(NotANumber(text))
+
+# Its errors are whatever its steps' are, and its own two.
+price : Str -> Result(Nat, _)
+price(order) -> (
+  order.split(" ") is [item, quantity, each] else return Error(Malformed)
+  stock = in_stock(item)?
+  quantity = number(quantity)?
+  each = number(each)?
+  if quantity > stock then Error(OutOfStock(item)) else Ok(quantity * each)
+)
+
+explain : [Malformed, NotANumber(Str), OutOfStock(Str), UnknownItem(Str)] -> Str
+explain(Malformed) -> "not an order"
+explain(NotANumber(text)) -> "${text} is not a number"
+explain(OutOfStock(item)) -> "not enough of ${item}"
+explain(UnknownItem(item)) -> "no such item as ${item}"
+
+Tally = {at: Nat, total: Nat, problems: List(Str)}
+
+add : (Tally, Str) -> Tally
+add({at, total, problems}, order) -> price(order) is (
+  Ok(cost) then {at: at + 1, total: total + cost, problems}
+  Error(error) then {at: at + 1, total, problems: problems.append("order ${at + 1}: ${explain(error)}")}
+)
+
+report : Tally -> List(Str)
+report({total, problems, *}) -> problems.append("total ${total}")
+
+main!(host) -> (
+  args = host.args!()
+  args.get(1).try_map(Str.from_utf8) is Ok(path) else return fail!(host, "path must be UTF-8")
+  host.files.open!(path) is Ok(file) else return fail!(host, "can't open ${path}")
+  reading = file.fold_lines!({at: 0, total: 0, problems: []}, add)
+  # The file is closed whether or not it could be read.
+  _ = file.close!()
+  reading is Ok(orders) else return fail!(host, "can't read ${path}")
+  host.print_lines!(report(orders))
+  host.exit!(0)
+)
+
+fail! : (Host, Str) => []
+fail!(host, message) -> (
+  _ = host.stderr.write!("${message}\n".to_utf8())
+  host.exit!(1)
+)

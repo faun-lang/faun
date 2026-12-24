@@ -1,0 +1,5 @@
+total : Nat -> Nat
+total(0) -> 0
+total(n) -> total(n + 2) * 0
+
+main!(host) -> if total(host.args!().size()) == 0 then host.exit!(7) else host.exit!(8)

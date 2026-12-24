@@ -1,0 +1,9 @@
+spin : Nat -> Nat
+spin(0) -> 1
+spin(n) -> spin(n + 2)
+
+main!(host) -> (
+  size = host.args!().size()
+  xs = [0, size, size]
+  if xs.map(spin).any(|x| x == 2) then host.exit!(7) else host.exit!(1)
+)

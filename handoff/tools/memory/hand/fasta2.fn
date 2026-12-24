@@ -1,0 +1,67 @@
+import std.host {Host}
+
+# Fasta: write a repeated DNA sequence and two random ones, sixty bases to a line.
+
+alu = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTCAGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCGTGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGGAGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA".to_utf8()
+
+iub = "acgtBDHKMNRSVWY".to_utf8().zip([0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02])
+
+homo_sapiens = "acgt".to_utf8().zip([0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008])
+
+next_seed : Nat -> Nat
+next_seed(seed) -> (seed * 3877 + 29573) % 139968
+
+pick : (List((U8, F64)), F64) -> U8
+pick(table, fraction) -> table is (
+  [(base, _)] then base
+  [(base, probability), *rest] then (
+    left = fraction - probability
+    if left < 0.0 then base else pick(rest, left)
+  )
+  [] then 0
+)
+
+base : (List((U8, F64)), Nat) -> (Nat, U8)
+base(table, seed) -> (
+  seed = next_seed(seed)
+  (seed, pick(table, F64.round_of_nat(seed) / 139968.0))
+)
+
+random! : (Host, List((U8, F64)), Nat, Nat, Nat, List(U8)) => Nat
+random!(host, table, left, seed, at, out) -> (
+  if left == 0 return (
+    out = if at == 0 then out else out.append(10)
+    _ = host.stdout.write!(out)
+    seed
+  )
+  (seed, letter) = base(table, seed)
+  out = out.append(letter)
+  (at, out) = if at == 59 then (0, out.append(10)) else (at + 1, out)
+  if out.size() < 65536 return random!(host, table, left - 1, seed, at, out)
+  _ = host.stdout.write!(out)
+  random!(host, table, left - 1, seed, at, out.keep(0))
+)
+
+repeat! : (Host, Nat, Nat, Nat, List(U8)) => {}
+repeat!(host, i, n, at, out) -> (
+  if i == n return (
+    _ = host.stdout.write!(if at == 0 then out else out.append(10))
+    {}
+  )
+  out = out.append(alu.get(i % alu.size()).ok_or(0))
+  (at, out) = if at == 59 then (0, out.append(10)) else (at + 1, out)
+  if out.size() < 65536 return repeat!(host, i + 1, n, at, out)
+  _ = host.stdout.write!(out)
+  repeat!(host, i + 1, n, at, out.keep(0))
+)
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(1000)
+  host.print!(">ONE Homo sapiens alu\n")
+  repeat!(host, 0, 2 * n, 0, [])
+  host.print!(">TWO IUB ambiguity codes\n")
+  seed = random!(host, iub, 3 * n, 42, 0, [])
+  host.print!(">THREE Homo sapiens frequency\n")
+  _ = random!(host, homo_sapiens, 5 * n, seed, 0, [])
+  host.exit!(0)
+)

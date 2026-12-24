@@ -1,0 +1,8 @@
+checked : Nat -> Result(Nat, [Refused])
+checked(0) -> Ok(7)
+checked(n) -> checked(n + 2)
+
+main!(host) -> checked(host.args!().size()) is (
+  Ok(code) then host.exit!(U8.wrap(code))
+  Error(_) then host.exit!(8)
+)

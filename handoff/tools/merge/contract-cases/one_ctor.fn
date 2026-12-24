@@ -1,0 +1,9 @@
+Pass : [Pass(Nat)]
+granted : Nat -> Pass
+granted(0) -> Pass(7)
+granted(n) -> granted(n + 2)
+
+main!(host) -> (
+  Pass(_) = granted(host.args!().size())
+  host.exit!(7)
+)

@@ -1,0 +1,25 @@
+blake3               C    134.8M  faun    381.3M  2.83x 
+interpreter          C    297.3M  faun    420.5M  1.41x 
+richards             C    305.8M  faun   1604.9M  5.25x 
+havlak               C     97.2M  faun     72.9M  0.75x 
+sat                  C     30.1M  faun     77.2M  2.57x 
+cd                   C     69.1M  faun     73.0M  1.06x 
+json                 C    243.4M  faun    101.3M  0.42x 
+deltablue            C    121.6M  faun    317.7M  2.61x 
+sudoku               C     76.2M  faun    132.6M  1.74x 
+save-load            C     78.6M  faun     60.2M  0.77x 
+csv-stats            C     73.4M  faun     38.0M  0.52x 
+conjugate-gradient   C     10.7M  faun     33.4M  3.12x 
+graph                C     14.0M  faun     11.1M  0.79x 
+concordance          C    122.0M  faun    137.8M  1.13x 
+datalog              C     11.0M  faun     18.8M  1.71x 
+respond              C    113.3M  faun     65.9M  0.58x 
+bedcov               C     13.3M  faun     12.8M  0.96x 
+merge-sort           C     27.9M  faun     32.3M  1.15x 
+parser-combinators   C     82.8M  faun     55.8M  0.67x 
+error-handling       C    178.8M  faun    139.7M  0.78x 
+baskets              C     35.9M  faun     40.6M  1.13x 
+group-by             C     85.4M  faun    111.0M  1.30x 
+word-frequency       C    349.9M  faun    435.1M  1.24x 
+game-of-life         C    119.3M  faun    340.5M  2.85x 
+geomean 1.263 over 24

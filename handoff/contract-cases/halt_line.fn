@@ -1,0 +1,8 @@
+spin! : Nat => {}
+spin!(0) -> {}
+spin!(n) -> spin!(n + 2)
+
+main!(host) -> (
+  spin!(host.args!().size())
+  host.exit!(7)
+)

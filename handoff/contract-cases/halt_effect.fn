@@ -1,0 +1,7 @@
+halt! : Nat => []
+halt!(n) -> halt!(n)
+
+main!(host) -> (
+  if host.args!().size() == 1 return halt!(0)
+  host.exit!(7)
+)

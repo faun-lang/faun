@@ -1,0 +1,8 @@
+approve : Nat -> Bool
+approve(0) -> True
+approve(n) -> approve(n + 2)
+
+main!(host) -> (
+  _ = approve(host.args!().size())
+  host.exit!(7)
+)

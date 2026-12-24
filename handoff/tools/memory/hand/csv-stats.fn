@@ -1,0 +1,31 @@
+# CSV stats: print the mean and standard deviation of each column of weather readings.
+
+# The readings in one column of the rows, leaving out an empty one.
+column : (List(List(Str)), Nat) -> Result(List(F64), [Malformed])
+column(rows, at) -> rows
+  .map(|fields| fields.get(at).ok_or(""))
+  .keep_if(|field| field != "")
+  .try_map(F64.from_str)
+
+describe : (Str, List(F64)) -> Str
+describe(name, values) -> (
+  count = F64.round_of_nat(values.size())
+  mean = values.sum() / count
+  sd = (values.map(|value| (value - mean) * (value - mean)).sum() / count).sqrt()
+  "${name} mean ${mean.to_fixed(3)} sd ${sd.to_fixed(3)} of ${values.size()}"
+)
+
+Seen = {names: List(Str), rows: List(List(Str)), first: Bool}
+
+add : (Seen, Str) -> Seen
+add({names, rows, first}, line) -> (
+  if first then {names: line.split(",").drop(2), rows, first: False}
+  else {names, rows: rows.append(line.split(",").drop(2)), first}
+)
+
+main!(host) -> (
+  host.stdin.fold_lines!({names: [], rows: [], first: True}, add) is Ok({names, rows, *}) else return host.exit!(1)
+  List.range(names.size()).try_map(|at| column(rows, at)) is Ok(columns) else return host.exit!(1)
+  host.print_lines!(names.zip(columns).map(|(name, values)| describe(name, values)))
+  host.exit!(0)
+)

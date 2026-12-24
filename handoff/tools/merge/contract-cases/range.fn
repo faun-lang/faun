@@ -1,0 +1,8 @@
+settled : (Nat, Nat) -> Nat
+settled(0, n) -> n
+settled(at, n) -> settled(at + 2, n)
+
+main!(host) -> (
+  size = host.args!().size()
+  if settled(size, size % 5) < 100 then host.exit!(7) else host.exit!(8)
+)
