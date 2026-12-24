@@ -142,7 +142,9 @@ The mixer reads a key's words as the coefficients of a polynomial modulo the
 prime 2^61 - 1 and evaluates it at a secret point. A word is a number, or
 eight bytes of a string, and a string or list adds one for its size. A word's
 top four bits do not fit below the prime with the rest, so a second secret
-multiplies them. The two secrets are the 64 bits of the seed, scrambled.
+multiplies them. The two secrets are the 64 bits of the seed, scrambled. The
+polynomial starts with a one before the first word, so that keys of different
+lengths differ, and the last word is added without a multiplication.
 
 - **What a secret seed guarantees.** Two different keys of up to `n` words,
   chosen without knowing the seed, have the same digest under at most `n` in
