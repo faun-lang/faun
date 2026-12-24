@@ -1,0 +1,28 @@
+export {take_line}
+
+# Takes the first line and the bytes after it, where the line ends within
+# `room` bytes. The first `searched` bytes are known to contain no line feed.
+#
+# A line feed without a carriage return is rejected, since programs that
+# disagree about it disagree about where a message ends (RFC 9112, 2.2).
+take_line : (List(U8), Nat, Nat) -> Result((List(U8), List(U8)), [Incomplete, TooLong, BareLineFeed])
+take_line(bytes, searched, room) -> (
+  window = bytes.keep(room)
+  window.drop(searched).find_index(|byte| byte == '\n') is (
+    Ok(found) then (
+      end = searched + found
+      end > 0 & window.get(end - 1) == Ok('\r') else return Error(BareLineFeed)
+      Ok((window.keep(end - 1), bytes.drop(end + 1)))
+    )
+    Error(_) if bytes.size() < room then Error(Incomplete)
+    Error(_) then Error(TooLong)
+  )
+)
+expect take_line("ab\r\ncd".to_utf8(), 0, 9) == Ok(("ab".to_utf8(), "cd".to_utf8()))
+expect take_line("ab\r".to_utf8(), 0, 9) == Error(Incomplete)
+expect take_line("ab\ncd".to_utf8(), 0, 9) == Error(BareLineFeed)
+
+expect take_line("ab\r\n".to_utf8(), 3, 4) == Ok(("ab".to_utf8(), []))
+expect take_line("ab\r\n".to_utf8(), 0, 3) == Error(TooLong)
+expect take_line("abc".to_utf8(), 0, 3) == Error(TooLong)
+expect take_line("\nab\r\n".to_utf8(), 0, 9) == Error(BareLineFeed)

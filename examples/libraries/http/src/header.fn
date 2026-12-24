@@ -1,0 +1,139 @@
+# Header fields (RFC 9110, section 5).
+
+import line {take_line}
+
+export {Header, header, members, connection_options, is_token, is_field_value, has_name, lowercase, Folding, Section, new_section, read_section, write_header, write_headers}
+
+# A name and its value.
+Header = (Str, Str)
+
+# Returns the value of the first header of the name, in any case.
+header : ({headers: List(Header), *}, Str) -> Result(Str, [Missing])
+header({headers, *}, name) -> headers.find(|(other, _)| has_name(other, name)).map(|(_, value)| value).set_error(Missing)
+expect header({headers: [("content-type", "text/html")]}, "Content-Type") == Ok("text/html")
+expect header({headers: []}, "Content-Type") == Error(Missing)
+
+has_name : (Str, Str) -> Bool
+has_name(name, other) -> name.size() == other.size() & (name == other | lowercase(name) == lowercase(other))
+expect has_name("Host", "host") & !has_name("Hose", "host")
+
+connection_options : List(Header) -> List(Str)
+connection_options(headers) -> members(headers, "connection").map(lowercase)
+expect connection_options([("Connection", "Keep-Alive, Upgrade")]) == ["keep-alive", "upgrade"]
+
+lowercase : Str -> Str
+lowercase(text) -> Str.from_utf8(text.to_utf8().map(.to_ascii_lower())).ok_or(text)
+expect lowercase("Keep-Alive") == "keep-alive"
+
+# The members of a header whose value is a comma-separated list, over every
+# line with the name, in any case.
+members : (List(Header), Str) -> List(Str)
+members(headers, name) -> headers.keep_if(|(other, _)| has_name(other, name)).flat_map(|(_, value)| value.split(",").map(.trim()))
+expect members([("connection", "close , Upgrade"), ("host", "a"), ("Connection", "x")], "connection") == ["close", "Upgrade", "x"]
+expect members([("host", "a")], "connection") == []
+
+# Whether the bytes are a token, the form of a method and of a header's name.
+is_token : List(U8) -> Bool
+is_token(bytes) -> !bytes.is_empty() & bytes.all(is_token_byte)
+expect is_token("X-Rate_Limit".to_utf8())
+expect ["", "a b", "a:", "a(b", "é", "a\t"].all(|text| !is_token(text.to_utf8()))
+
+is_token_byte : U8 -> Bool
+is_token_byte(byte) -> byte.is_ascii_letter() | byte == '-' | byte.is_ascii_digit() | token_symbols.contains(byte)
+
+token_symbols : List(U8)
+token_symbols = "!#$%&'*+.^_`|~".to_utf8()
+
+# Whether the bytes may stand in a header's value: no control character but a
+# tab, so that no value can end its own line.
+is_field_value : List(U8) -> Bool
+is_field_value(bytes) -> bytes.all(|byte| (byte >= ' ' & byte != 127) | byte == '\t')
+expect is_field_value("a \t\"é\"".to_utf8())
+expect ["a\r", "a\nb", "a\u{0}", "a\u{7f}"].all(|text| !is_field_value(text.to_utf8()))
+
+# Reads the line of one header, and gives its name in lowercase.
+read_header : List(U8) -> Result(Header, [MalformedHeader])
+read_header(line) -> (
+  colon = line.find_index(|byte| byte == ':').set_error(MalformedHeader)?
+  name = line.keep(colon)
+  value = trimmed(line.drop(colon + 1))
+  is_token(name) & is_field_value(value) else return Error(MalformedHeader)
+  Ok((text_of(name.map(.to_ascii_lower())), text_of(value)))
+)
+expect read_header("Host: example.org ".to_utf8()) == Ok(("host", "example.org"))
+expect read_header("Accept:".to_utf8()) == Ok(("accept", ""))
+expect read_header("Host : example.org".to_utf8()) == Error(MalformedHeader)
+expect read_header(" folded: x".to_utf8()) == Error(MalformedHeader)
+expect read_header("Host".to_utf8()) == Error(MalformedHeader)
+expect read_header([97, 58, 233]) == Ok(("a", "é"))
+
+trimmed : List(U8) -> List(U8)
+trimmed([' ' | '\t', *rest]) -> trimmed(rest)
+trimmed([*init, ' ' | '\t']) -> trimmed(init)
+trimmed(bytes) -> bytes
+
+# The text of the bytes, as ISO-8859-1 where they are not UTF-8, which is how
+# HTTP once read them. So no value is rejected for its encoding.
+text_of : List(U8) -> Str
+text_of(bytes) -> Str.from_utf8(bytes) is (
+  Ok(text) then text
+  Error(InvalidUtf8) then latin1(bytes)
+)
+
+latin1 : List(U8) -> Str
+latin1(bytes) -> Str.from_utf8(bytes.flat_map(|byte| if byte < 128 then [byte] else [192 | (byte >> 6), 128 | (byte & 63)])).ok_or("")
+expect latin1([99, 97, 102, 233]) == "café"
+
+# Whether a header may continue on a line that starts with a space or a tab. A
+# server rejects such a line and a client joins it (RFC 9112, 5.2).
+Folding = [RejectFolded, JoinFolded]
+
+# The headers read so far of a head or of trailers, and how many more bytes
+# there may be of them.
+Section = {headers: List(Header), room: Nat}
+
+new_section : Nat -> Section
+new_section(room) -> {headers: [], room}
+
+# Reads the lines of a section up to the empty line that ends it, and returns
+# the bytes after that. An incomplete section comes with the bytes of its last
+# line so far.
+read_section : (Section, List(U8), Nat, Folding) -> Result((List(Header), List(U8)), [Unfinished(Section, List(U8)), TooLong, MalformedHeader])
+read_section({headers, room}, bytes, searched, folding) -> take_line(bytes, searched, room) is (
+  Ok(([], rest)) then Ok((headers, rest))
+  Ok((line, rest)) then read_section({headers: add_line(headers, line, folding)?, room: room - line.size() - 2}, rest, 0, folding)
+  Error(Incomplete) then Error(Unfinished({headers, room}, bytes))
+  Error(TooLong) then Error(TooLong)
+  Error(BareLineFeed) then Error(MalformedHeader)
+)
+expect read_section(new_section(99), "A: 1\r\nB: 2\r\n\r\nbody".to_utf8(), 0, RejectFolded) == Ok(([("a", "1"), ("b", "2")], "body".to_utf8()))
+expect read_section(new_section(99), "A: 1\r\nB: ".to_utf8(), 0, RejectFolded) == Error(Unfinished({headers: [("a", "1")], room: 93}, "B: ".to_utf8()))
+expect read_section(new_section(9), "A: 1\r\nB: 2\r\n\r\n".to_utf8(), 0, RejectFolded) == Error(TooLong)
+
+add_line : (List(Header), List(U8), Folding) -> Result(List(Header), [MalformedHeader])
+add_line([*before, (name, value)], line is [' ' | '\t', *_], JoinFolded) -> (
+  is_field_value(line) else return Error(MalformedHeader)
+  Ok(before.append((name, "${value} ${text_of(trimmed(line))}")))
+)
+add_line(headers, line, _) -> Ok(headers.append(read_header(line)?))
+expect add_line([("a", "1")], "\t 2 ".to_utf8(), JoinFolded) == Ok([("a", "1 2")])
+expect add_line([("a", "1")], "\t 2 ".to_utf8(), RejectFolded) == Error(MalformedHeader)
+expect add_line([], " a: 2".to_utf8(), JoinFolded) == Error(MalformedHeader)
+
+# A program's headers as they are sent. Rejects one that would break its line,
+# such as a value with a line feed from what a client sent, and those that say
+# where the body ends, which the connection writes.
+write_headers : (List(U8), List(Header)) -> Result(List(U8), [InvalidHeader(Str)])
+write_headers(head, headers) -> headers.try_fold(head, |written, (name, value)| (
+  is_token(name.to_utf8()) & is_field_value(value.to_utf8()) & !is_framing(name) else return Error(InvalidHeader(name))
+  Ok(write_header(written, name, value))
+))
+expect write_headers([], [("A", "1"), ("B", "é")]) == Ok("A: 1\r\nB: é\r\n".to_utf8())
+expect write_headers([], [("Location", "/\r\nSet-Cookie: a=b")]) == Error(InvalidHeader("Location"))
+expect ["", "a b", "a:", "content-length", "Transfer-Encoding"].all(|name| write_headers([], [(name, "1")]) == Error(InvalidHeader(name)))
+
+write_header : (List(U8), Str, Str) -> List(U8)
+write_header(head, name, value) -> head.concat(name.to_utf8()).concat(": ".to_utf8()).concat(value.to_utf8()).concat("\r\n".to_utf8())
+
+is_framing : Str -> Bool
+is_framing(name) -> has_name(name, "content-length") | has_name(name, "transfer-encoding")

@@ -1,477 +1,55 @@
-# The HTTP/1.1 parser and encoder are independent of network I/O.
-# `serve!` keeps connections open between requests and closes idle
-# connections after ten seconds.
-# The parser rejects chunked request bodies and heads over 64 KiB.
-# It lowercases header names because HTTP compares them
-# case-insensitively.
+# HTTP/1.1: requests and responses, each side of a connection as a value, a
+# server and a client.
 
 package {
   uses: {
+    datetime: "../../datetime/src/datetime",
     poller: "../../poller/src/poller",
   },
 }
 
-import std.host {Host, Address, TcpListener, WatchedTcpStream, BindError, WatchError}
-import poller {Poller, Accept, Receive, Send, StopRequest, Event.*, Next.*}
-
-export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, param, form, request_to, serve!, bytes, text, html, json, not_found, redirect, with_header}
-
-# A request: `GET /users/42?tab=posts`, its headers by lowercase name and
-# its body. `target` is as it came; `path` is the target before any `?`,
-# `segments` its parts between `/`s and `query` the pairs after the `?`,
-# each percent-decoded, so a route matches `{method: Get, segments: ["users",
-# id], *}`.
-Request = {method: Method, target: Str, path: Str, segments: List(Str), query: List((Str, Str)), version: Str, headers: List((Str, Str)), body: List(U8)}
-
-# What a request asks: the methods HTTP defines (RFC 9110, and `PATCH`
-# from RFC 5789), and any other a server may still be asked, as WebDAV's
-# `PROPFIND` is, by its name. Methods are case-sensitive, so `get` is
-# `Other("get")`.
-Method : [Get, Head, Post, Put, Delete, Patch, Options, Connect, Trace, Other(Str)].(
-  equals : (Method, Method) -> Bool
-  inspect : Method -> Str
-)
-
-# The method `name` names.
-method_named : Str -> Method
-method_named("GET") -> Get
-method_named("HEAD") -> Head
-method_named("POST") -> Post
-method_named("PUT") -> Put
-method_named("DELETE") -> Delete
-method_named("PATCH") -> Patch
-method_named("OPTIONS") -> Options
-method_named("CONNECT") -> Connect
-method_named("TRACE") -> Trace
-method_named(name) -> Other(name)
-
-# A response: its status, its headers, its body. `Content-Length` and
-# `Connection` are written by `encode`.
-Response = {status: Nat, headers: List((Str, Str)), body: List(U8)}
-
-# A response of `body`, as `kind`.
-bytes : (Nat, Str, List(U8)) -> Response
-bytes(status, kind, body) -> {status, headers: [("Content-Type", kind)], body}
-
-# A response of plain text, of HTML, and of JSON.
-text : (Nat, Str) -> Response
-text(status, body) -> bytes(status, "text/plain; charset=utf-8", body.to_utf8())
-
-html : (Nat, Str) -> Response
-html(status, body) -> bytes(status, "text/html; charset=utf-8", body.to_utf8())
-
-json : (Nat, Str) -> Response
-json(status, body) -> bytes(status, "application/json", body.to_utf8())
-
-# Nothing at this path: `404 Not Found`.
-not_found : Response
-not_found = text(404, "not found\n")
-
-# Look elsewhere: `303 See Other`, to `location`.
-redirect : Str -> Response
-redirect(location) -> {status: 303, headers: [("Location", location)], body: []}
-
-# `response` with one more header.
-with_header : (Response, Str, Str) -> Response
-with_header(response, name, value) -> {status: response.status, headers: response.headers.append((name, value)), body: response.body}
-
-# What parsing what has arrived returns: a whole request and the bytes
-# after it, which begin the next; or that more must come first; or that
-# it is not a request this reads.
-Parsed : [Complete(Request, List(U8)), Incomplete, Malformed].(
-  equals : (Parsed, Parsed) -> Bool
-  inspect : Parsed -> Str
-)
-
-# The request at the start of `bytes`, if all of it has come.
-parse : List(U8) -> Parsed
-parse(bytes) -> head_at(bytes, end_of_head(bytes, 0))
-
-# Where the blank line ending the head starts, as an index, or zero
-# where it has not come yet; and at most 64 KiB of head is looked at.
-end_of_head : (List(U8), Nat) -> Nat
-end_of_head(bytes, at)
-  if at + 4 > bytes.size() then 0
-  if at > 65536 then 0
-  if bytes.get(at) != Ok(13) then end_of_head(bytes, at + 1)
-  if bytes.get(at + 1) == Ok(10) & bytes.get(at + 2) == Ok(13) & bytes.get(at + 3) == Ok(10) then at
-  else end_of_head(bytes, at + 1)
-
-head_at : (List(U8), Nat) -> Parsed
-head_at(bytes, 0) -> if bytes.size() > 65536 then Malformed else Incomplete
-head_at(bytes, at) -> request_line(bytes, at, line_from(bytes, 0, at))
-
-# Where the line starting at `from` ends, before `end`: the index of its
-# carriage return, or `end`.
-line_from : (List(U8), Nat, Nat) -> Nat
-line_from(bytes, from, end)
-  if from >= end then end
-  if bytes.get(from) == Ok(13) then from
-  else line_from(bytes, from + 1, end)
-
-# The first index of `byte` from `from`, before `end`, or `end`.
-index_of : (List(U8), U8, Nat, Nat) -> Nat
-index_of(bytes, byte, from, end)
-  if from >= end then end
-  if bytes.get(from) == Ok(byte) then from
-  else index_of(bytes, byte, from + 1, end)
-
-# The text of the bytes from `from` to `to`.
-text_between : (List(U8), Nat, Nat) -> Result(Str, [InvalidUtf8])
-text_between(bytes, from, to) -> Str.from_utf8(bytes.drop(from).keep(to - from))
-
-# The request line, `METHOD TARGET HTTP/1.x`, ending at `line`, then the
-# headers after it, to the head's end at `at`.
-request_line : (List(U8), Nat, Nat) -> Parsed
-request_line(bytes, at, line) -> (
-  space = index_of(bytes, 32, 0, line)
-  second = index_of(bytes, 32, space + 1, line)
-  parts = (text_between(bytes, 0, space), text_between(bytes, space + 1, second), text_between(bytes, second + 1, line))
-  started(bytes, at, line, second < line, parts)
-)
-
-started : (List(U8), Nat, Nat, Bool, (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]))) -> Parsed
-started(bytes, at, line, True, (Ok(method), Ok(target), Ok(version))) if version.starts_with("HTTP/1.") & !method.is_empty() then (
-  (path, segments, query) = located(target)
-  headed(bytes, at, line + 2, {method: method_named(method), target, path, segments, query, version, headers: [], body: []})
-)
-started(_, _, _, _, _) -> Malformed
-
-# The headers from `from`, each `name: value` on its own line, to `at`.
-headed : (List(U8), Nat, Nat, Request) -> Parsed
-headed(bytes, at, from, request) if from >= at then with_body(bytes.drop(at + 4), with_headers(request, request.headers.reverse()))
-headed(bytes, at, from, request) -> (
-  end = line_from(bytes, from, at)
-  colon = index_of(bytes, 58, from, end)
-  named = header_at(bytes, from, colon, end)
-  header_added(bytes, at, end + 2, request, named)
-)
-
-header_added : (List(U8), Nat, Nat, Request, Result((Str, Str), [BadHeader])) -> Parsed
-header_added(bytes, at, next, request, Ok(header)) -> headed(bytes, at, next, with_headers(request, request.headers.prepend(header)))
-header_added(_, _, _, _, Error(_)) -> Malformed
-
-# A header's lowercase name, before `colon`, and its value after it,
-# without the spaces around it.
-header_at : (List(U8), Nat, Nat, Nat) -> Result((Str, Str), [BadHeader])
-header_at(bytes, from, colon, end) if colon == from | colon >= end then Error(BadHeader)
-header_at(bytes, from, colon, end) -> (
-  first = past_spaces(bytes, colon + 1, end)
-  last = before_spaces(bytes, first, end)
-  pair(Str.from_utf8(lowered(bytes.drop(from).keep(colon - from))), text_between(bytes, first, last))
-)
-
-pair : (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8])) -> Result((Str, Str), [BadHeader])
-pair(Ok(name), Ok(value)) -> Ok((name, value))
-pair(_, _) -> Error(BadHeader)
-
-past_spaces : (List(U8), Nat, Nat) -> Nat
-past_spaces(bytes, at, end)
-  if at < end & (bytes.get(at) == Ok(32) | bytes.get(at) == Ok(9)) then past_spaces(bytes, at + 1, end)
-  else at
-
-before_spaces : (List(U8), Nat, Nat) -> Nat
-before_spaces(bytes, start, end)
-  if end > start & (bytes.get(end - 1) == Ok(32) | bytes.get(end - 1) == Ok(9)) then before_spaces(bytes, start, end - 1)
-  else end
-
-# Header names compare in lowercase; most come in lowercase or with only
-# their first letters raised, and a name with none raised is kept as it is.
-lowered : List(U8) -> List(U8)
-lowered(name)
-  if name.any(.is_ascii_upper()) then name.map(|byte| byte.is_ascii_upper().select(byte + 32, byte))
-  else name
-
-lowercase : Str -> Str
-lowercase(word) -> Str.from_utf8(lowered(word.to_utf8())).ok_or(word)
-
-# `request` with `headers`.
-with_headers : (Request, List((Str, Str))) -> Request
-with_headers(request, headers) -> {method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers, body: []}
-
-# A target's path, its segments and its query, each percent-decoded.
-located : Str -> (Str, List(Str), List((Str, Str)))
-located(target) -> (
-  parts = target.split_once("?").ok_or({before: target, after: ""})
-  path = parts.before
-  segments = path.split("/").drop_if(.is_empty()).map(|part| decoded(part, False))
-  (decoded(path, False), segments, pairs(parts.after))
-)
-
-# A query's `name=value` pairs, with `+` decoded as a space in each.
-pairs : Str -> List((Str, Str))
-pairs(query) -> query.split("&").drop_if(.is_empty()).map(query_pair)
-
-query_pair : Str -> (Str, Str)
-query_pair(part) -> (
-  pair = part.split_once("=").ok_or({before: part, after: ""})
-  (decoded(pair.before, True), decoded(pair.after, True))
-)
-
-# `text` with each `%XX` the byte it names, and in a query each `+` a space;
-# a `%` not followed by two hexadecimal digits is kept as it is, and bytes
-# that are not UTF-8 leave the text as it came.
-decoded : (Str, Bool) -> Str
-decoded(text, query)
-  if !text.to_utf8().any(|byte| byte == 37 | (query & byte == 43)) then text
-  else Str.from_utf8(unescaped(text.to_utf8(), 0, query, [])).ok_or(text)
-
-unescaped : (List(U8), Nat, Bool, List(U8)) -> List(U8)
-unescaped(bytes, at, query, out)
-  if at >= bytes.size() then out
-  if bytes.get(at) == Ok(43) & query then unescaped(bytes, at + 1, query, out.append(32))
-  if bytes.get(at) == Ok(37) then escaped(bytes, at, query, out, (hex(bytes.get(at + 1)), hex(bytes.get(at + 2))))
-  else unescaped(bytes, at + 1, query, out.append(bytes.get(at).ok_or(0)))
-
-escaped : (List(U8), Nat, Bool, List(U8), (Result(Nat, [Bad]), Result(Nat, [Bad]))) -> List(U8)
-escaped(bytes, at, query, out, (Ok(high), Ok(low))) -> unescaped(bytes, at + 3, query, out.append(U8.wrap(high * 16 + low)))
-escaped(bytes, at, query, out, _) -> unescaped(bytes, at + 1, query, out.append(37))
-
-hex : Result(U8, [OutOfBounds]) -> Result(Nat, [Bad])
-hex(Ok(byte))
-  if byte >= 48 & byte <= 57 then Ok(byte.to_nat() - 48)
-  if byte >= 97 & byte <= 102 then Ok(byte.to_nat() - 87)
-  if byte >= 65 & byte <= 70 then Ok(byte.to_nat() - 55)
-hex(_) -> Error(Bad)
-
-# The body its `Content-Length` says, once that much has come.
-with_body : (List(U8), Request) -> Parsed
-with_body(rest, request) -> sized(rest, request, header(request, "content-length").try_map(|text| Nat.from_str(text).set_error(Missing)), header(request, "transfer-encoding"))
-
-sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> Parsed
-sized(_, _, _, Ok(_)) -> Malformed
-sized(rest, request, Error(_), _) -> Complete(request, rest)
-sized(rest, request, Ok(length), _)
-  if rest.size() >= length then Complete({method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers: request.headers, body: rest.keep(length)}, rest.drop(length))
-  else Incomplete
-
-# The value of the first header named `name`, in lowercase.
-header : (Request, Str) -> Result(Str, [Missing])
-header(request, name) -> request.headers.find(|(key, _)| key == name).map(|(_, value)| value).set_error(Missing)
-
-# The value of the query's parameter `name`, the first where it is given
-# more than once.
-param : (Request, Str) -> Result(Str, [Missing])
-param(request, name) -> request.query.find(|(key, _)| key == name).map(|(_, value)| value).set_error(Missing)
-
-# The fields of a form sent as `application/x-www-form-urlencoded`, read
-# from the body as a query's pairs are; none where the body is not UTF-8.
-form : Request -> List((Str, Str))
-form(request) -> Str.from_utf8(request.body).map(pairs).ok_or([])
-
-# A request for `target` by `method`, with no headers or body, its path,
-# segments and query read from the target as `parse` reads them: what a
-# route is tested with.
-request_to : (Method, Str) -> Request
-request_to(method, target) -> (
-  (path, segments, query) = located(target)
-  {method, target, path, segments, query, version: "HTTP/1.1", headers: [], body: []}
-)
-
-# Whether the connection stays open after this request: HTTP/1.1 keeps it
-# unless asked to close, and HTTP/1.0 closes it unless asked to keep it.
-keeps_alive : Request -> Bool
-keeps_alive(request) -> connection(request.version, header(request, "connection").map(lowercase))
-
-connection : (Str, Result(Str, [Missing])) -> Bool
-connection(_, Ok("close")) -> False
-connection(_, Ok("keep-alive")) -> True
-connection(version, _) -> version == "HTTP/1.1"
-
-# `response` as the bytes sent: its head and its body.
-encode : (Response, Bool) -> List(U8)
-encode(response, alive) -> encoded_head(response, alive).concat(response.body)
-
-# The status line, the headers, how long the body is, whether the connection
-# stays open, and a blank line.
-encoded_head : (Response, Bool) -> List(U8)
-encoded_head(response, alive) -> (
-  head = status_line(response.status)
-  headed = response.headers.fold(head, |bytes, (name, value)| bytes.concat(name.to_utf8()).concat(separator).concat(value.to_utf8()).concat(line_end))
-  sized = headed.concat(length_name).concat(response.body.size().inspect().to_utf8())
-  sized.concat(alive.select(keep_alive_end, close_end))
-)
-
-separator : List(U8)
-separator = ": ".to_utf8()
-
-line_end : List(U8)
-line_end = "\r\n".to_utf8()
-
-length_name : List(U8)
-length_name = "Content-Length: ".to_utf8()
-
-keep_alive_end : List(U8)
-keep_alive_end = "\r\nConnection: keep-alive\r\n\r\n".to_utf8()
-
-close_end : List(U8)
-close_end = "\r\nConnection: close\r\n\r\n".to_utf8()
-
-# The status line, written out whole for the statuses servers answer most.
-status_line : Nat -> List(U8)
-status_line(200) -> "HTTP/1.1 200 OK\r\n".to_utf8()
-status_line(404) -> "HTTP/1.1 404 Not Found\r\n".to_utf8()
-status_line(status) -> "HTTP/1.1 ${status} ${reason(status)}\r\n".to_utf8()
-
-reason : Nat -> Str
-reason(200) -> "OK"
-reason(201) -> "Created"
-reason(204) -> "No Content"
-reason(301) -> "Moved Permanently"
-reason(303) -> "See Other"
-reason(304) -> "Not Modified"
-reason(400) -> "Bad Request"
-reason(404) -> "Not Found"
-reason(405) -> "Method Not Allowed"
-reason(500) -> "Internal Server Error"
-reason(_) -> "Unknown"
-
-expect (
-  parsed = parse("GET /a HTTP/1.1\r\nHost: x\r\nX-Two: b:c\r\n\r\nGET".to_utf8())
-  parsed == Complete({method: Get, target: "/a", path: "/a", segments: ["a"], query: [], version: "HTTP/1.1", headers: [("host", "x"), ("x-two", "b:c")], body: []}, "GET".to_utf8())
-)
-expect parse("GET /a HTTP/1.1\r\nHost: x\r\n".to_utf8()) == Incomplete
-expect parse("nonsense\r\n\r\n".to_utf8()) == Malformed
-expect (
-  parsed = parse("PROPFIND /d HTTP/1.1\r\n\r\n".to_utf8())
-  parsed == Complete({method: Other("PROPFIND"), target: "/d", path: "/d", segments: ["d"], query: [], version: "HTTP/1.1", headers: [], body: []}, [])
-)
-expect (
-  parsed = parse("POST /p HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcde".to_utf8())
-  parsed == Complete({method: Post, target: "/p", path: "/p", segments: ["p"], query: [], version: "HTTP/1.1", headers: [("content-length", "3")], body: "abc".to_utf8()}, "de".to_utf8())
-)
-expect parse("POST /p HTTP/1.1\r\nContent-Length: 3\r\n\r\nab".to_utf8()) == Incomplete
-expect (
-  request = {method: Get, target: "/", path: "/", segments: [], query: [], version: "HTTP/1.0", headers: [], body: []}
-  !keeps_alive(request)
-)
-expect encode({status: 200, headers: [("Content-Type", "text/plain")], body: "hi".to_utf8()}, True) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi".to_utf8()
-
-# How many bytes the first read of a request asks for, which few heads are
-# longer than, and how many each read after it does.
-first_read : Nat
-first_read = 4096
-
-next_read : Nat
-next_read = 65536
-
-# How long a connection may say nothing, or take nothing, before it is
-# closed.
-idle : Duration
-idle = Duration.of_seconds(10)
-
-# What each source the server waits for is for: taking connections; reading a
-# request; writing a response, with whether the connection stays open after it
-# and what came after the request it answers; or stopping, once the program is
-# asked to.
-Step : [Listening, Reading, Writing(Bool, List(U8)), Stopping]
-
-# Serve HTTP on `address` until the program is asked to stop: each request
-# is answered by `route!`, passed the state the previous one left. `route!`
-# may be pure, or an effect that reads a file or writes a log line for each
-# request, with what it needs to do so held in the state, as a `Files` is;
-# every connection waits while it runs, so anything slow belongs elsewhere.
-#
-# Ctrl-C, or whatever runs the program asking it to stop, ends serving
-# cleanly: every connection is closed, and what it returns is the state the
-# last request left and a status, zero, so the program may save what it
-# holds before it finishes. A second asking while it does stops it there
-# and then. A failure to listen returns the state it was passed and 1.
-serve! : (Host, Address, s, (s, Request) => (s, Response)) => (s, U8)
-serve!(host, address, app, route!) -> (
-  bound = host.listeners.open!(address)
-  started!(host, bound, Poller.open!(host.watchers, host.monotonic_clock), app, route!)
-)
-
-started! : (Host, Result(TcpListener, BindError), Result(Poller(Step), WatchError), s, (s, Request) => (s, Response)) => (s, U8)
-started!(host, Ok(bound), Ok(poller), app, route!) -> poller.watch!(bound) is (
-  (watching, Ok(listener)) then loop!(Running(watching.add!(Accept(listener, Listening)).add!(StopRequest(host.stop_requests, Stopping)), app), route!)
-  (watching, Error(error)) then (
-    _ = watching.close!()
-    failed!(host, app, "cannot wait on connections: ${error}")
-  )
-)
-started!(host, Ok(listener), Error(error), app, _) -> (
-  _ = listener.close!()
-  failed!(host, app, "cannot wait on connections: ${error}")
-)
-started!(host, Error(error), Ok(poller), app, _) -> (
-  _ = poller.close!()
-  failed!(host, app, "cannot listen: ${error}")
-)
-started!(host, Error(error), Error(_), app, _) -> failed!(host, app, "cannot listen: ${error}")
-
-failed! : (Host, s, Str) => (s, U8)
-failed!(host, app, message) -> (
-  _ = host.stderr.write!("${message}\n".to_utf8())
-  (app, 1)
-)
-
-# Where the server is after an event: waiting on its poller with the
-# program's state, or stopped with the state and a status. The loop is one
-# function calling itself last, so it runs in constant stack however long
-# it serves.
-Turn(app) : [Running(Poller(Step), app), Stopped(app, U8)]
-
-loop! : (Turn(s), (s, Request) => (s, Response)) => (s, U8)
-loop!(Stopped(app, status), _) -> (app, status)
-loop!(Running(poller, app), route!) -> (
-  next = handled!(poller.wait!(), app, route!)
-  loop!(next, route!)
-)
-
-handled! : (Next(Step), s, (s, Request) => (s, Response)) => Turn(s)
-handled!(Fired(poller, StopRequested(_, _)) | Empty(poller), app, _) -> (
-  _ = poller.close!()
-  Stopped(app, 0)
-)
-handled!(Fired(poller, Accepted(listener, accepted, _)), app, _) -> (
-  accepting = poller.add!(Accept(listener, Listening))
-  accepted is (
-    Ok(stream) then Running(accepting.add!(Receive(stream, [], first_read, idle, Reading)), app)
-    Error(_) then Running(accepting, app)
-  )
-)
-handled!(Fired(poller, Received(stream, bytes, Ok(_), _)), app, route!) -> respond!(poller, stream, bytes, app, route!)
-handled!(Fired(poller, Sent(stream, Ok(_), Writing(True, after))), app, route!) -> respond!(poller, stream, after, app, route!)
-handled!(Fired(poller, over), app, _) -> (
-  over.close!()
-  Running(poller, app)
-)
-
-# Responds to the request `bytes` begin with, once all of it has come.
-respond! : (Poller(Step), WatchedTcpStream, List(U8), s, (s, Request) => (s, Response)) => Turn(s)
-respond!(poller, stream, [], app, _) -> Running(poller.add!(Receive(stream, [], first_read, idle, Reading)), app)
-respond!(poller, stream, bytes, app, route!) -> parse(bytes) is (
-  Incomplete then Running(poller.add!(Receive(stream, bytes, next_read, idle, Reading)), app)
-  Malformed then Running(sending!(poller, stream, text(400, "bad request\n"), Writing(False, [])), app)
-  Complete(request, after) then (
-    (next, response) = route!(app, request)
-    Running(sending!(poller, stream, response, Writing(keeps_alive(request), kept(after))), next)
-  )
-)
-
-sending! : (Poller(Step), WatchedTcpStream, Response, Step) => Poller(Step)
-sending!(poller, stream, response, step) -> (
-  head = encoded_head(response, step is Writing(True, _))
-  poller.add!(Send(stream, [head, response.body], idle, step))
-)
-
-# What came after a request, held while its response is written: none is
-# an empty list of its own rather than the end of the buffer the request
-# was read into, so a connection waiting between requests holds nothing of
-# that buffer.
-kept : List(U8) -> List(U8)
-kept([]) -> []
-kept(bytes) -> bytes
-
-expect located("/users/42%20x/?tab=posts&q=a+b%21&flag") == ("/users/42 x/", ["users", "42 x"], [("tab", "posts"), ("q", "a b!"), ("flag", "")])
-expect located("/") == ("/", [], [])
-expect located("/?q=a?b=c&&=x&flag&empty=") == ("/", [], [("q", "a?b=c"), ("", "x"), ("flag", ""), ("empty", "")])
-expect located("/%3F?x%3Dy=%26") == ("/?", ["?"], [("x=y", "&")])
-expect decoded("100%", False) == "100%"
-expect request_to(Get, "/users/42?tab=posts").segments == ["users", "42"]
-expect param(request_to(Get, "/search?q=faun+lang&q=other"), "q") == Ok("faun lang")
-expect param(request_to(Get, "/search"), "q") == Error(Missing)
-expect form({method: Post, target: "/", path: "/", segments: [], query: [], version: "HTTP/1.1", headers: [], body: "name=J%C3%BCrgen&note=hi+there".to_utf8()}) == [("name", "Jürgen"), ("note", "hi there")]
-expect text(200, "hi") == {status: 200, headers: [("Content-Type", "text/plain; charset=utf-8")], body: "hi".to_utf8()}
+import client {fetch!, fetch_with!, ClientSettings, default_client_settings, FetchError}
+import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
+import header {Header, header}
+import limits {Limits, default_limits}
+import method {Method.*}
+import request {Request, request_to, param, form}
+import response {Response, bytes, text, html, json, not_found, redirect, with_header}
+import server {serve!, serve_with!, ServerSettings, default_server_settings}
+import server_connection {ServerConnection, RequestEvent, RequestFailure, rejection}
+
+export {
+  serve!,
+  serve_with!,
+  ServerSettings,
+  default_server_settings,
+  fetch!,
+  fetch_with!,
+  ClientSettings,
+  default_client_settings,
+  FetchError,
+  Request,
+  Method.*,
+  request_to,
+  param,
+  form,
+  Header,
+  header,
+  Response,
+  bytes,
+  text,
+  html,
+  json,
+  not_found,
+  redirect,
+  with_header,
+  Limits,
+  default_limits,
+  ServerConnection,
+  RequestEvent,
+  RequestFailure,
+  rejection,
+  ClientConnection,
+  ResponseEvent,
+  ResponseFailure,
+}
