@@ -11,6 +11,7 @@
 )]
 
 mod graph;
+mod order;
 mod similar;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -27,6 +28,8 @@ use super::diagnostic::Diagnostic;
 use super::packages::{self, DependencySpec, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
+use order::{Line, reject_apart};
+
 pub use faun_diagnostics::ModuleId;
 use faun_diagnostics::modules::{
     LoadError, ModuleFileError, NameList, Namespace, NotExportedCause, OtherName, Unconstructed,
@@ -923,6 +926,13 @@ fn declarations(
         _ => None,
     });
     reject_repeated(written, file)?;
+    let lines = module.items.iter().map(|item| match item {
+        Item::Signature(signature) => Line::Signature(signature.name),
+        Item::Clause(clause) => Line::Clause(clause.name),
+        Item::Expect(expect) => Line::Expect(expect.name.0),
+        _ => Line::Other,
+    });
+    reject_apart(lines, file)?;
     Ok(own)
 }
 
@@ -1037,6 +1047,13 @@ fn declare_data(
         _ => None,
     });
     reject_repeated(written, file)?;
+    let lines = tree[data.methods].iter().map(|method| match method {
+        MethodItem::Signature(signature) => Line::Signature(signature.name),
+        MethodItem::Clause(clause) => Line::Clause(clause.name),
+        MethodItem::Expect(expect) => Line::Expect(expect.name.0),
+        MethodItem::Error(_) => Line::Other,
+    });
+    reject_apart(lines, file)?;
     for method in &tree[data.methods] {
         let method_name = match method {
             MethodItem::Signature(signature) => signature.name,
@@ -1779,6 +1796,18 @@ mod tests {
         let entry = fixture.write("main.fn", "import hidden {secret}\nmain = secret\n");
         let error = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
         assert!(error.message.contains("does not export `secret`"));
+    }
+
+    #[test]
+    fn accepts_a_definition_with_comments_between_its_lines() {
+        let fixture = Fixture::new("modules");
+        let entry = fixture.write(
+            "main.fn",
+            "Bit : [Off, On].(\n  equals : (Bit, Bit) -> Bit\n  # Turns it over.\n  flip : Bit -> Bit\n  \
+             # Both ways.\n  flip(Off) -> On\n\n  flip(On) -> Off\n  expect On\n)\n\
+             id : Bit -> Bit\n# The same.\nid(On) -> On\n\nid(Off) -> Off\nexpect id(On)\n",
+        );
+        load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
     }
 
     #[test]

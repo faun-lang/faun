@@ -32,7 +32,9 @@ file              = { line } EOF ;
 
 (* A keyword's line, or a name and what follows it. After a type's name,
    and its parameters, `=` names a type; after a value's name, `=` gives
-   the value, and after a function's and its patterns, `->` its body. *)
+   the value, and after a function's and its patterns, `->` its body. The
+   loader checks that a definition's signature stands directly before its
+   clauses, and that these stand together. *)
 line              = directive
                   | "expect" expr
                   | TYPE [ call ] after-type

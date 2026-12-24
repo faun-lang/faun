@@ -13,6 +13,9 @@ size([_, *rest]) -> 1 + size(rest)
 expect size(["a", "b"]) == 2
 ```
 
+- **A definition is written in one place:** the signature, then the clauses,
+  with nothing but comments between them. Its `expect` lines come after the
+  last clause. The same holds in a type's block.
 - **A call passes every argument.** There is no currying, and there are no
   default, named or variadic arguments. A record serves:
   `columns({indent: 4, *plain})`.

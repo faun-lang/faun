@@ -96,6 +96,24 @@ pub enum LoadError {
         name: String,
         first: Span,
     },
+    /// A definition's signature and clauses are written together, with only
+    /// its examples after them.
+    SignatureBelow {
+        name: String,
+        definition: Span,
+    },
+    SignatureApart {
+        name: String,
+        definition: Span,
+    },
+    ClausesApart {
+        name: String,
+        /// The clause above.
+        before: Span,
+    },
+    ExpectInDefinition {
+        name: String,
+    },
     RepeatedConstructor {
         owner: String,
         constructor: String,
@@ -252,6 +270,10 @@ impl LoadError {
             Self::RepeatedType { first, .. } | Self::RepeatedConstructor { first, .. } => {
                 (*first, "first declared here".to_owned())
             }
+            Self::SignatureBelow { definition, .. } | Self::SignatureApart { definition, .. } => {
+                (*definition, "defined here".to_owned())
+            }
+            Self::ClausesApart { before, .. } => (*before, "the clause above it".to_owned()),
             Self::RepeatedHeader { first } => (*first, "the first is here".to_owned()),
             Self::RepeatedHeaderField { first, .. }
             | Self::RepeatedDependency { first, .. }
@@ -285,6 +307,7 @@ pub fn not_a_file(path: &Path) -> Diagnostic {
 const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
 
 const REMOVE_ONE: &str = "remove one of them";
+const SIGNATURE_PLACE: &str = "move it directly above the definition";
 const RENAME_ONE: &str = "rename or remove one of them";
 
 impl From<LoadError> for Message {
@@ -453,6 +476,23 @@ impl From<LoadError> for Message {
             E::RepeatedValue { name, .. } => Self::new(format!("value `{name}` is defined twice"))
                 .label("defined again here")
                 .help(RENAME_ONE),
+            E::SignatureBelow { name, .. } => {
+                Self::new(format!("the signature of `{name}` is below its definition"))
+                    .help(SIGNATURE_PLACE)
+            }
+            E::SignatureApart { name, .. } => Self::new(format!(
+                "the signature of `{name}` is apart from its definition"
+            ))
+            .help(SIGNATURE_PLACE),
+            E::ClausesApart { name, .. } => {
+                Self::new(format!("`{name}` has clauses in two places"))
+                    .label("this clause is apart from the others")
+                    .help("move them together, or rename one of the functions")
+            }
+            E::ExpectInDefinition { name } => Self::new(format!(
+                "this `expect` is inside the definition of `{name}`"
+            ))
+            .help(format!("move it below the last clause of `{name}`")),
             E::RepeatedConstructor {
                 owner, constructor, ..
             } => Self::new(format!("type `{owner}` declares `{constructor}` twice"))
