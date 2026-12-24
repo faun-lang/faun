@@ -348,7 +348,7 @@ expect [
 ].all(|(keys, homes)| (
   slots = keys.map(|n| Filled(n, n))
   index = indexed(slots, 0, List.repeat(0, 8), 7, 0)
-  wide = widened(index)
+  wide = widened(index, List.repeat(0, 16), 15, 7 | !15)
   keys.map(|n| home_of(digest_of(0, n), 7)) == homes
     & keys.all(|n| slot_of(0, wide, slots, n) is Found(_, _))
     & keys.with_index().all(|(gone, key)| (
@@ -431,28 +431,25 @@ added(Map({seed, slots, index, size}), place, digest, key, value) -> (
 # as they are, and the entries are placed again without reading a key.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 resized(Map({seed, slots, index, size})) if index.size() * 3 < slots.size() * 4 then (
-  if slots.size() == size return Map({seed, slots, index: widened(index), size})
-  live = slots.keep_if(is_filled)
+  none_removed = slots.size() == size
+  live = if none_removed then slots else slots.keep_if(is_filled)
   room = if size * 2 < index.size() then index.size() else index.size() * 2
-  Map({
-    seed,
-    slots: live,
-    index: indexed(live, 0, List.repeat(0, room), index_mask(room), seed),
-    size,
-  })
+  mask = index_mask(room)
+  free = List.repeat(0, room)
+  placed_again = if none_removed then
+    widened(index, free, mask, index_mask(index.size()) | !mask)
+  else indexed(live, 0, free, mask, seed)
+  Map({seed, slots: live, index: placed_again, size})
 )
 resized(map) -> map
 
-# The index with twice the places. Each entry gives one bit of its digest up to
-# the positions.
-widened : List(U64) -> List(U64)
-widened(index) -> (
-  room = index.size() * 2
-  mask = index_mask(room)
-  positions = index_mask(index.size())
-  index.fold(List.repeat(0, room), |wide, entry|
-    if entry == 0 then wide else placed(wide, mask, entry & (positions | !mask))
-  )
+# Each entry of an index placed in `wide`, of twice the places. Each gives one
+# bit of its digest up to the positions: `kept` has the others.
+widened : (List(U64), List(U64), U64, U64) -> List(U64)
+widened([], wide, _, _) -> wide
+widened([entry, *rest], wide, mask, kept) -> (
+  more = if entry == 0 then wide else placed(wide, mask, entry & kept)
+  widened(rest, more, mask, kept)
 )
 
 is_filled : Slot(k, v) -> Bool
