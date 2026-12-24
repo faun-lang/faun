@@ -73,7 +73,10 @@ redirect(location) -> {status: 303, headers: [("Location", location)], body: []}
 
 # `response` with one more header.
 with_header : (Response, Str, Str) -> Response
-with_header(response, name, value) -> {status: response.status, headers: response.headers.append((name, value)), body: response.body}
+with_header(response, name, value) -> {
+  headers: response.headers.append((name, value)),
+  *response
+}
 
 # What parsing what has arrived returns: a whole request and the bytes
 # after it, which begin the next; or that more must come first; or that
@@ -187,7 +190,7 @@ lowercase(word) -> Str.from_utf8(lowered(word.to_utf8())).ok_or(word)
 
 # `request` with `headers`.
 with_headers : (Request, List((Str, Str))) -> Request
-with_headers(request, headers) -> {method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers, body: []}
+with_headers(request, headers) -> {headers, body: [], *request}
 
 # A target's path, its segments and its query, each percent-decoded.
 located : Str -> (Str, List(Str), List((Str, Str)))
@@ -242,7 +245,7 @@ sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> P
 sized(_, _, _, Ok(_)) -> Malformed
 sized(rest, request, Error(_), _) -> Complete(request, rest)
 sized(rest, request, Ok(length), _)
-  if rest.size() >= length then Complete({method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers: request.headers, body: rest.keep(length)}, rest.drop(length))
+  if rest.size() >= length then Complete({body: rest.keep(length), *request}, rest.drop(length))
   else Incomplete
 
 # The value of the first header named `name`, in lowercase.
