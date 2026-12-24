@@ -25,18 +25,14 @@ import calls {
   sized,
   is_waiting,
   would_wait,
+  was_stopped,
   read_error,
   write_error,
   register_input!,
 }
 import network {Watcher.*}
 import tasks {
-  tasks_are_used!,
-  may_go_on!,
-  task_reads!,
-  wait_for_input!,
-  input_is_ready!,
-  read_input_now!,
+  take_turn!, wait_for_input!, is_tried!, first_pretended, performed!, returned!, Call.*
 }
 
 export {
@@ -58,7 +54,7 @@ Stdin : [Stdin].(
   # reading.
   read_some! : (Stdin, Nat) => Result(Chunk, ReadError)
   read_some!(_, 0) -> Ok(Data([]))
-  read_some!(_, count) -> if tasks_are_used!({}) then read_in_turn!(count) else (
+  read_some!(_, count) -> (
     (bytes, result) = waiting_input.read!([], count.min(longest_read))
     filled(bytes, outcome(result).map_error(read_error))
   )
@@ -131,21 +127,6 @@ Stdin : [Stdin].(
     register_input!(queue, key).map(|_| WatchedStdin).map_error(Other)
 )
 
-# What waits for input while other tasks go on. The stream is shared with other programs,
-# so it is asked first rather than never waited for.
-read_in_turn! : Nat => Result(Chunk, ReadError)
-read_in_turn!(count) -> (
-  task_reads!({})
-  may_go_on!({})?
-  if !input_is_ready!({}) then (
-    wait_for_input!({})?
-    read_in_turn!(count)
-  ) else (
-    (bytes, result) = read_input_now!(count.min(longest_read))
-    filled(bytes, outcome(result).map_error(read_error))
-  )
-)
-
 # Standard input that a watcher watches, which never waits. Call `close!` when
 # finished.
 WatchedStdin : [WatchedStdin].(
@@ -169,7 +150,7 @@ WatchedStdin : [WatchedStdin].(
   read_onto! : (WatchedStdin, List(U8), Nat) =>
     (List(U8), Result(Nat, [WouldWait, IsADirectory, Stopped, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
-  read_onto!(_, bytes, count) -> outcome(input.wait_ready!(1, 0)) is (
+  read_onto!(_, bytes, count) -> outcome(input.poll!(1, 0)) is (
     Ok(0) then (bytes, Error(WouldWait))
     _ then (
       (read, result) = input.read!(bytes, count.min(longest_read))
@@ -196,16 +177,39 @@ ready(Error(code)) -> Error(read_error(code))?
 # Standard input, as `read_everything!` reads it.
 WaitingInput : [WaitingInput].(
   read! : (WaitingInput, List(U8), Nat) => (List(U8), Nat)
-  read!(waiting, bytes, count) -> (
-    (read, result) = input.read!(bytes, count)
-    outcome(result) is (
-      Error(code) if is_waiting(code) then (
-        input.wait_ready!(to_read, forever)
-        waiting.read!(read, count)
+  read!(waiting, bytes, count) -> take_turn!({}) is (
+    Error(Stopped) then (bytes, was_stopped)
+    Ok(_) then read_in_turn!(bytes, count)
+    Error(Alone) then (
+      (read, result) = input.read!(bytes, count)
+      outcome(result) is (
+        Error(code) if is_waiting(code) then (
+          input.poll!(to_read, forever)
+          waiting.read!(read, count)
+        )
+        _ then (read, result)
       )
-      _ then (read, result)
     )
   )
+)
+
+# Reads in a task, while others go on. The stream is shared with other programs, so it is
+# asked first rather than never waited for.
+read_in_turn! : (List(U8), Nat) => (List(U8), Nat)
+read_in_turn!(bytes, count) -> (
+  is_pretended = is_tried!({})
+  is_ready =
+    if is_pretended then returned!(InputCall(0)) == 1
+    else outcome(input.poll!(to_read, 0)) != Ok(0)
+  if !is_ready then (
+    if wait_for_input!({}).is_error() then (bytes, was_stopped)
+    else read_in_turn!(bytes, count)
+  )
+  if is_pretended then (
+    (typed, result) = performed!(InputCall(count))
+    (bytes.concat(typed), result)
+  )
+  else input.read!(bytes, count)
 )
 
 waiting_input : WaitingInput
@@ -214,7 +218,7 @@ waiting_input = WaitingInput
 write_prefix! : (Stream, List(U8)) => Result(Nat, WriteError)
 write_prefix!(stream, bytes) -> outcome(stream.write!(bytes)) is (
   Error(code) if is_waiting(code) then (
-    stream.wait_ready!(to_write, forever)
+    stream.poll!(to_write, forever)
     write_prefix!(stream, bytes)
   )
   went then went.map_error(write_error)
@@ -224,7 +228,7 @@ write_some_of! : (Stream, List(List(U8))) => Result(Nat, WriteError)
 write_some_of!(_, []) -> Ok(0)
 write_some_of!(stream, pieces) -> outcome(stream.write_pieces!(pieces)) is (
   Error(code) if is_waiting(code) then (
-    stream.wait_ready!(to_write, forever)
+    stream.poll!(to_write, forever)
     write_some_of!(stream, pieces)
   )
   went then went.map_error(write_error)
@@ -239,7 +243,7 @@ write_rest!(stream, bytes, left) ->
     Ok(0) then Error(Stalled)
     Ok(went) then write_rest!(stream, bytes, left - went)
     Error(code) if is_waiting(code) then (
-      stream.wait_ready!(to_write, forever)
+      stream.poll!(to_write, forever)
       write_rest!(stream, bytes, left)
     )
     Error(code) then Error(write_error(code))
@@ -265,7 +269,7 @@ print_from!(text, at) -> text.to_utf8().drop(at.to_nat()) is (
 written! : Nat => Nat
 written!(result) if U64.wrap(result) - 1 < 18446744073709547520 then result
 written!(result) if result == would_wait then (
-  output.wait_ready!(to_write, forever)
+  output.poll!(to_write, forever)
   0
 )
 written!(_) -> exit!(1)

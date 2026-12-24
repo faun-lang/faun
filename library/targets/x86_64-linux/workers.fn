@@ -17,9 +17,8 @@ import threads {
   open_event!,
   close_event!,
   signal!,
-  wait_in_turn!,
 }
-import tasks {may_go_on!, task_reads!, task_writes!, forget_number!}
+import tasks {may_go_on!, or_alone!, wait_for_number!, forget_number!}
 import network {Watcher.*}
 
 export {
@@ -256,10 +255,7 @@ Sender(a) : [Sender(End)].(
   # the receiver is closed, and `Error(Unsent(value))` where the task was told to
   # stop.
   send! : (Sender(a), a) => Result({}, [Closed(a), Unsent(a)])
-  send!(Sender(end), value) -> (
-    task_writes!(end)
-    sending!(where_is(end), packed(value))
-  )
+  send!(Sender(end), value) -> sending!(end, packed(value))
 
   # Has the watcher report under the key when there may be room, and returns the
   # sender that never waits. Returns the sender as it was on failure.
@@ -280,15 +276,19 @@ Sender(a) : [Sender(End)].(
   )
 )
 
-sending! : (U64, List(U8)) => Result({}, [Closed(a), Unsent(a)])
-sending!(channel, message) -> (
+sending! : (End, List(U8)) => Result({}, [Closed(a), Unsent(a)])
+sending!(end, message) -> (
   if may_go_on!({}).is_error() return Error(Unsent(unpacked(message)))
-  try_send!(channel, message) is (
+  try_send!(where_is(end), message) is (
     Sent then Ok({})
     Gone then Error(Closed(unpacked(message)))
     Full then (
-      _ = wait_in_turn!(channel + room_event)
-      sending!(channel, message)
+      event = load!(where_is(end) + room_event).to_nat()
+      _ = or_alone!(wait_for_number!(event), |_| (
+        end.wait_for_room!(event)
+        {}
+      ))
+      sending!(end, message)
     )
   )
 )
@@ -318,10 +318,7 @@ Receiver(a) : [Receiver(End)].(
   # closed and every value was received. Returns `Error(Stopped)` where the task
   # was told to stop.
   receive! : Receiver(a) => Result(a, [Ended, Stopped])
-  receive!(Receiver(end)) -> (
-    task_reads!(end)
-    receiving!(where_is(end))
-  )
+  receive!(Receiver(end)) -> receiving!(end)
 
   # Has the watcher report under the key when there may be a value, and returns
   # the receiver that never waits. Returns the receiver as it was on failure.
@@ -342,15 +339,19 @@ Receiver(a) : [Receiver(End)].(
   )
 )
 
-receiving! : U64 => Result(a, [Ended, Stopped])
-receiving!(channel) -> (
+receiving! : End => Result(a, [Ended, Stopped])
+receiving!(end) -> (
   may_go_on!({})?
-  try_receive!(channel) is (
+  try_receive!(where_is(end)) is (
     Took(message) then Ok(unpacked(message))
     Gone then Error(Ended)
     Empty then (
-      wait_in_turn!(channel + message_event)?
-      receiving!(channel)
+      event = load!(where_is(end) + message_event).to_nat()
+      or_alone!(wait_for_number!(event), |_| (
+        end.wait_for_message!(event)
+        {}
+      ))?
+      receiving!(end)
     )
   )
 )

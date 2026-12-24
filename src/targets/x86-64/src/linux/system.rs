@@ -215,7 +215,14 @@ pub(crate) const ROUTINES: Routines = &[
     ("write_words_at!", system_call::<18>),
     ("connect!", system_call::<42>),
     ("shut!", system_call::<48>),
-    ("wait_ready!", wait_ready),
+    ("poll!", poll),
+    ("wait_readable!", wait_for::<POLLIN>),
+    ("wait_writable!", wait_for::<POLLOUT>),
+    ("wait_for_message!", wait_for_event),
+    ("wait_for_room!", wait_for_event),
+    ("receive_now!", receive_now),
+    ("send_now!", send_now),
+    ("send_pieces_now!", send_pieces_now),
     ("connection_error!", connection_error),
     ("address!", address::<SYS_GETSOCKNAME>),
     ("peer_address!", address::<SYS_GETPEERNAME>),
@@ -235,7 +242,7 @@ pub(crate) const ROUTINES: Routines = &[
     ("start_program!", child::start_program),
     ("wait_program!", wait_program),
     ("signal!", signal),
-    ("wait_for_any!", wait_for_any),
+    ("poll_any!", poll_any),
     ("start_thread!", threads::start_thread),
     ("restart!", threads::restart),
     ("end_thread!", threads::end),
@@ -648,12 +655,67 @@ const ADDRESS_BYTES: u64 = 28;
 /// Waits until the descriptor is ready the ways the second operand says, for
 /// at most the milliseconds of the third. A `struct pollfd` is the descriptor,
 /// then the ways in the half word after it.
-fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
+fn poll(builder: &mut Builder, args: &[VReg]) -> VReg {
     let polled = builder.local(8);
     builder.store(Width::Bits32, polled, 0, args[0]);
     builder.store(Width::Bits32, polled, 4, args[1]);
     let one = builder.word(1);
     builder.system_call(SYS_POLL, &[polled, one, args[2]])
+}
+
+const POLLIN: u64 = 1;
+const POLLOUT: u64 = 4;
+
+/// Waits until the handle is ready in one way, or a signal comes.
+fn wait_for<const WAY: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let way = builder.word(WAY);
+    let forever = builder.word(u64::MAX);
+    poll(builder, &[args[0], way, forever])
+}
+
+/// Waits until something was added to the event that the second operand is the number
+/// of, and takes that. The first says only whose event it is.
+fn wait_for_event(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let count = builder.local(8);
+    let size = builder.word(8);
+    builder.system_call(SYS_READ, &[args[1], count, size])
+}
+
+/// Fails with `EAGAIN` where a call would wait, as if the socket never did.
+const MSG_DONTWAIT: u64 = 0x40;
+const SYS_READ: u16 = 0;
+
+/// `read!` of a socket that waits, without waiting.
+fn receive_now(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(MSG_DONTWAIT);
+    let nobody = builder.word(0);
+    builder.system_call(
+        SYS_RECVFROM,
+        &[args[0], args[1], args[2], flags, nobody, nobody],
+    )
+}
+
+/// `write!` to a socket that waits, without waiting.
+fn send_now(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(MSG_DONTWAIT | MSG_NOSIGNAL);
+    let nobody = builder.word(0);
+    builder.system_call(
+        SYS_SENDTO,
+        &[args[0], args[1], args[2], flags, nobody, nobody],
+    )
+}
+
+/// `write_pieces!` to a socket that waits, without waiting.
+fn send_pieces_now(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let message = builder.local(MESSAGE_BYTES);
+    let zero = builder.word(0);
+    for at in [0, 8, 32, 40, 48] {
+        builder.store(Width::Word, message, at, zero);
+    }
+    builder.store(Width::Word, message, 16, args[1]);
+    builder.store(Width::Word, message, 24, args[2]);
+    let flags = builder.word(MSG_DONTWAIT | MSG_NOSIGNAL);
+    builder.system_call(SYS_SENDMSG, &[args[0], message, flags])
 }
 
 /// The number of the error a connection met, or zero, which reading clears.
@@ -694,13 +756,12 @@ fn send_to(builder: &mut Builder, args: &[VReg]) -> VReg {
 /// Fills the room with the sender's address, `ADDRESS_BYTES` long, then what it
 /// sent, and returns the bytes of both or `-errno`.
 fn receive_from(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let (socket, room, size) = (args[0], args[1], args[2]);
+    let (socket, flags, room, size) = (args[0], args[1], args[2], args[3]);
     let address_bytes = builder.word(ADDRESS_BYTES);
     let bytes = builder.add(room, address_bytes);
     let count = builder.subtract(size, address_bytes);
     let length = builder.local(8);
     builder.store(Width::Word, length, 0, address_bytes);
-    let flags = builder.word(0);
     let answer = builder.system_call(SYS_RECVFROM, &[socket, bytes, count, flags, room, length]);
     let filled = builder.add(answer, address_bytes);
     let failed = builder.shift_down(answer, 63);
@@ -831,7 +892,7 @@ fn signal(builder: &mut Builder, args: &[VReg]) -> VReg {
 /// the rest to be read, for at most the milliseconds of the last operand. A
 /// descriptor past any is passed over. Returns the ways each is ready, 16
 /// bits each from the least significant, or `-errno`.
-fn wait_for_any(builder: &mut Builder, args: &[VReg]) -> VReg {
+fn poll_any(builder: &mut Builder, args: &[VReg]) -> VReg {
     const POLLIN: u64 = 1;
     const POLLOUT: u64 = 4;
     let polled = builder.local(32);

@@ -33,10 +33,19 @@ export {
   open_null!,
   probe!,
   start_program!,
-  wait_for_any!,
+  poll_any!,
   End.*,
   Event.*,
   start_worker!,
+  Task.*,
+  Step.*,
+  Wrapped,
+  start_task!,
+  pause_task!,
+  resume_task!,
+  wrap,
+  unwrap,
+  key_of,
   pack,
   unpack,
   size_in_bytes,
@@ -107,13 +116,22 @@ Handle : [Handle(U32)].(
   peer_address! : (Handle, List(U8), Nat) => (List(U8), Nat)
   # Bytes sent to an address.
   send_to! : (Handle, List(U8), List(U8)) => Nat
-  # The sender's address, 28 bytes long, then what it sent.
-  receive_from! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  # The sender's address, 28 bytes long, then what it sent, received with the flags.
+  receive_from! : (Handle, Nat, List(U8), Nat) => (List(U8), Nat)
   # A connection ended the ways `shutdown` names.
   shut! : (Handle, Nat) => Nat
+  # How a socket that waits reads and writes where it need not, or fails.
+  receive_now! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  send_now! : (Handle, List(U8)) => Nat
+  send_pieces_now! : (Handle, List(List(U8))) => Nat
+  # Waits until there may be something to read or room to write. The compiler rejects a
+  # program that may call one of the routines named `wait_…!` twice at once with one
+  # resource, since each of them is told of a change by itself.
+  wait_readable! : Handle => Nat
+  wait_writable! : Handle => Nat
   # How many of the ways `poll` names it is ready, waiting some milliseconds
-  # at most.
-  wait_ready! : (Handle, Nat, Nat) => Nat
+  # at most, while nothing else goes on.
+  poll! : (Handle, Nat, Nat) => Nat
   # The bytes sent on a Unix socket, with the second handle passed beside
   # them, so that the peer opens it too.
   send_handle! : (Handle, List(U8), Handle) => Nat
@@ -131,7 +149,9 @@ Stream : [Stream(U32)].(
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
-  wait_ready! : (Stream, Nat, Nat) => Nat
+  # Waits for standard input, which everything in the program has.
+  wait_readable! : Stream => Nat
+  poll! : (Stream, Nat, Nat) => Nat
 )
 
 open! : (List(U8), Nat, Nat) => Nat
@@ -185,12 +205,16 @@ start_program! : (List(U8), List(U64), Nat, Nat, Nat, Nat, Nat) => (List(U8), Na
 # Waits until the first of four descriptors can be written or another read, for
 # some milliseconds at most. One that is no descriptor is passed over. What is
 # ready, as `poll` names it, is in 16 bits for each, the first lowest.
-wait_for_any! : (Nat, Nat, Nat, Nat, Nat) => Nat
+poll_any! : (Nat, Nat, Nat, Nat, Nat) => Nat
 
 # One end of a channel, by where the channel lies. Giving it up answers one
 # where the other end was given up before, and zero where it was not.
 End : [End(U64)].(
   release! : End => Nat
+  # Waits for the event of the number, by which the other end says that it sent
+  # something or that there is room.
+  wait_for_message! : (End, Nat) => Nat
+  wait_for_room! : (End, Nat) => Nat
 )
 
 # An `eventfd`, by its number, which the channel or worker it belongs to
@@ -226,6 +250,30 @@ unpack : (
   List(U8) -> (List(U8), List(U8)),
   (Nat, Nat) -> Nat,
 ) -> (a, List(U8))
+
+# The compiler writes the bodies of these too, for functions that take turns on one thread.
+#
+# `start_task!` calls the function with the value and returns what it returns, or `Paused`
+# at the first call of `pause_task!` in it, with what that was passed and the rest of the
+# work. `resume_task!` goes on with the rest until it pauses again, where that call of
+# `pause_task!` returns the answer. Outside a task `pause_task!` returns its second
+# argument.
+Task(answer) : [Task(answer)]
+Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
+
+start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
+pause_task! : (ask, answer) => answer
+resume_task! : (Task(answer), answer) => Step(ask, answer)
+
+# A value of any type, so that tasks that return different ones have one type. Unwrap it as
+# what it was.
+Wrapped : [Wrapped]
+wrap : a -> Wrapped
+unwrap : Wrapped -> a
+
+# Puts what a value is made of before the rest of a chain of numbers, for a value of any
+# type and also for a task, so that a test can tell whether two are the same.
+key_of : (a, chain) -> chain
 
 # What the compiler makes of these for a list of numbers, which is copied as the
 # bytes it lies in: how many those are, the bytes with them added, and how many

@@ -4,9 +4,13 @@
 //! for the same, only one would go on. So of the tasks that run at once, at most one may
 //! read a resource and at most one may write to it.
 //!
-//! A target's `tasks` module says where: a function that waits passes the resource to
-//! `task_reads!` or `task_writes!`. One function calls `task_start!` once for each of the
-//! tasks that run at once, and `task_start_each!` once for any number of them.
+//! A target's routine named `wait_…!` is how a program waits for what it passes to it.
+//! Two tasks that run at once may not call the same one with one resource.
+//!
+//! Tasks run at once where one function starts them, or has them from a call that starts
+//! them: any call that takes or returns a type with a paused task in it. A function whose
+//! type names none ends all that it starts. So a loop that starts one task each time, and
+//! passes on those before it, runs what it starts at once with what it starts next.
 //!
 //! What a function reads and writes is known by its parameters, and by where in each it
 //! lies, so that tasks may use different fields of a record. Nothing else can name the
@@ -105,16 +109,11 @@ impl Spot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Way {
-    Read,
-    Write,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Wait {
     spot: Spot,
-    way: Way,
+    /// The routine that waits.
+    routine: Symbol,
     /// The type a program knows the resource by.
     known_as: Option<Symbol>,
 }
@@ -132,6 +131,8 @@ struct Clash {
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Summary {
     waits: BTreeSet<Wait>,
+    /// The part of these that is in tasks it starts.
+    in_tasks: BTreeSet<Wait>,
     clashes: BTreeSet<Clash>,
 }
 
@@ -206,12 +207,17 @@ impl Holding {
     }
 }
 
-/// What the compiler knows by name in a target's `tasks`.
+/// What a call is to the tasks of a function.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Known {
-    Waits(Way),
+enum Role {
+    /// The routine waits for what it is passed.
+    Waits(Symbol),
+    /// Everything that it waits for, it waits for in a task.
     Starts,
-    StartsEach,
+    /// Its type has a paused task in it, so what it starts may go on after it returns, or
+    /// at once with what it is passed.
+    Holds,
+    Ends,
 }
 
 impl Facts<'_> {
@@ -220,21 +226,44 @@ impl Facts<'_> {
     /// resource in the same way.
     pub(super) fn reject_shared_by_tasks(&self, package: &[ModuleId]) -> Result<(), PassError> {
         let functions = &self.program.functions;
-        let known: Vec<Option<Known>> = functions
+        let Some(task) = self.paused_task() else {
+            return Ok(());
+        };
+        let roles: Vec<Role> = functions
             .iter()
-            .map(|function| self.known_to_tasks(function))
+            .map(|function| self.role(function, task))
             .collect();
-        if !known.contains(&Some(Known::Starts)) {
+        if !roles.contains(&Role::Starts) {
             return Ok(());
         }
+        let summaries = self.summaries(&roles);
+        // A call in the package says more than one inside what it calls.
+        let (own, others): (Vec<usize>, Vec<usize>) =
+            (0..functions.len()).partition(|&at| package.contains(&functions[at].site.module));
+        for at in own.into_iter().chain(others) {
+            let mut look = Look::new(self, &roles, &summaries);
+            look.function(&functions[at]);
+            if let Some(found) = look.found {
+                return Err(self.worded(found, at, package));
+            }
+        }
+        Ok(())
+    }
+
+    /// What each function and the tasks it starts wait for.
+    fn summaries(&self, roles: &[Role]) -> Vec<Summary> {
+        let functions = &self.program.functions;
         let callers = self.callers();
         let mut summaries = vec![Summary::default(); functions.len()];
         let mut waiting: BTreeSet<usize> = (0..functions.len()).collect();
         while let Some(at) = waiting.pop_first() {
-            let mut look = Look::new(self, &known, &summaries);
+            let mut look = Look::new(self, roles, &summaries);
             look.function(&functions[at]);
             let mut summary = look.summary;
             summary.waits.extend(summaries[at].waits.iter().cloned());
+            summary
+                .in_tasks
+                .extend(summaries[at].in_tasks.iter().cloned());
             summary
                 .clashes
                 .extend(summaries[at].clashes.iter().cloned());
@@ -244,31 +273,57 @@ impl Facts<'_> {
                 waiting.extend(&callers[at]);
             }
         }
-        // A call in the package says more than one inside what it calls.
-        let (own, others): (Vec<usize>, Vec<usize>) =
-            (0..functions.len()).partition(|&at| package.contains(&functions[at].site.module));
-        for at in own.into_iter().chain(others) {
-            let mut look = Look::new(self, &known, &summaries);
-            look.function(&functions[at]);
-            if let Some(found) = look.found {
-                return Err(self.worded(found, at, package));
-            }
-        }
-        Ok(())
+        summaries
     }
 
-    fn known_to_tasks(&self, function: &d::Function) -> Option<Known> {
-        let name = self.symbols.text(function.key.name);
-        let (_, name) = name
-            .strip_prefix("Mfaun_targets_")?
-            .split_once("_tasks$$")?;
-        match name {
-            "task_reads!" => Some(Known::Waits(Way::Read)),
-            "task_writes!" => Some(Known::Waits(Way::Write)),
-            "task_start!" => Some(Known::Starts),
-            "task_start_each!" => Some(Known::StartsEach),
-            _ => None,
+    /// The type of a paused task, which is what `resume_task!` takes.
+    fn paused_task(&self) -> Option<Type> {
+        self.program.functions.iter().find_map(|function| {
+            let provider = function.definition.provider()?;
+            (self.symbols.text(provider) == "resume_task!")
+                .then(|| function.key.signature.parameters[0])
+        })
+    }
+
+    fn role(&self, function: &d::Function, task: Type) -> Role {
+        if let Some(provider) = function.definition.provider() {
+            let waits = self.symbols.text(provider).starts_with("wait_");
+            return if waits {
+                Role::Waits(provider)
+            } else {
+                Role::Ends
+            };
         }
+        let signature = &function.key.signature;
+        if self.starts_task(function) {
+            Role::Starts
+        } else if signature
+            .parameters
+            .iter()
+            .chain([&signature.result])
+            .any(|ty| self.contains(*ty, |each| each == task))
+        {
+            Role::Holds
+        } else {
+            Role::Ends
+        }
+    }
+
+    /// Whether it is what `tasks` made of a call of `start_task!`.
+    fn starts_task(&self, function: &d::Function) -> bool {
+        let d::Definition::Body(clauses) = &function.definition else {
+            return false;
+        };
+        let [clause] = clauses.as_slice() else {
+            return false;
+        };
+        let ExprKind::DirectCall(callee, _) = &clause.body.result.kind else {
+            return false;
+        };
+        self.functions.get(callee).is_some_and(|&callee| {
+            let provider = self.program.functions[callee].definition.provider();
+            provider.is_some_and(|name| self.symbols.text(name) == crate::tasks::START)
+        })
     }
 
     fn callers(&self) -> Vec<Vec<usize>> {
@@ -295,15 +350,8 @@ impl Summary {
     /// Ends a recursion over a recursive type: a place inside another that is there says
     /// nothing more, and too many become the whole of their parameters.
     fn shorten(&mut self) {
-        if self.waits.len() > MOST {
-            self.waits = std::mem::take(&mut self.waits)
-                .into_iter()
-                .map(|wait| Wait {
-                    spot: Spot::whole(wait.spot.root),
-                    ..wait
-                })
-                .collect();
-        }
+        shorten(&mut self.waits);
+        shorten(&mut self.in_tasks);
         if self.clashes.len() > MOST {
             self.clashes = std::mem::take(&mut self.clashes)
                 .into_iter()
@@ -314,12 +362,6 @@ impl Summary {
                 })
                 .collect();
         }
-        let waits = self.waits.clone();
-        self.waits.retain(|wait| {
-            !waits
-                .iter()
-                .any(|other| other.way == wait.way && wait.spot.is_inside(&other.spot))
-        });
         let clashes = self.clashes.clone();
         self.clashes.retain(|clash| {
             !clashes.iter().any(|other| {
@@ -331,24 +373,42 @@ impl Summary {
     }
 }
 
+fn shorten(waits: &mut BTreeSet<Wait>) {
+    if waits.len() > MOST {
+        *waits = std::mem::take(waits)
+            .into_iter()
+            .map(|wait| Wait {
+                spot: Spot::whole(wait.spot.root),
+                ..wait
+            })
+            .collect();
+    }
+    let every = waits.clone();
+    waits.retain(|wait| {
+        !every
+            .iter()
+            .any(|other| other.routine == wait.routine && wait.spot.is_inside(&other.spot))
+    });
+}
+
 /// One reading of a function, with what is known of those it calls.
 struct Look<'l, 'a> {
     facts: &'l Facts<'a>,
-    known: &'l [Option<Known>],
+    roles: &'l [Role],
     summaries: &'l [Summary],
     locals: HashMap<LocalId, Held>,
     made: usize,
-    /// What each task that the function starts waits for.
-    tasks: Vec<(Place, Vec<Wait>)>,
+    /// What the tasks wait for that each call so far has started.
+    tasks: Vec<Vec<Wait>>,
     summary: Summary,
     found: Option<Found>,
 }
 
 impl<'l, 'a> Look<'l, 'a> {
-    fn new(facts: &'l Facts<'a>, known: &'l [Option<Known>], summaries: &'l [Summary]) -> Self {
+    fn new(facts: &'l Facts<'a>, roles: &'l [Role], summaries: &'l [Summary]) -> Self {
         Self {
             facts,
-            known,
+            roles,
             summaries,
             locals: HashMap::default(),
             made: 0,
@@ -374,27 +434,44 @@ impl<'l, 'a> Look<'l, 'a> {
                 self.value(guard);
             }
             self.block(&clause.body);
-            let tasks = std::mem::take(&mut self.tasks);
-            for (at, (site, waits)) in tasks.iter().enumerate() {
-                for (_, earlier) in &tasks[..at] {
-                    self.compare(*site, earlier, waits);
-                }
-            }
+            self.tasks.clear();
         }
     }
 
-    /// Two tasks that wait for these run at once.
-    fn compare(&mut self, site: Place, ones: &[Wait], others: &[Wait]) {
-        for one in ones {
-            for other in others.iter().filter(|other| other.way == one.way) {
-                self.clash(
-                    site,
-                    &one.spot,
-                    &other.spot,
-                    one.known_as.or(other.known_as),
-                );
+    /// The call starts tasks that wait for these, at once with those started before.
+    fn start(&mut self, site: Place, waits: Vec<Wait>) {
+        for earlier in 0..self.tasks.len() {
+            let clashing: Vec<(Wait, Wait)> = self.tasks[earlier]
+                .iter()
+                .flat_map(|one| waits.iter().map(move |other| (one, other)))
+                .filter(|(one, other)| one.routine == other.routine)
+                .map(|(one, other)| (one.clone(), other.clone()))
+                .collect();
+            for (one, other) in clashing {
+                let known_as = one.known_as.or(other.known_as);
+                self.clash(site, &one.spot, &other.spot, known_as);
             }
         }
+        self.tasks.push(waits);
+    }
+
+    /// Looks at expressions of which only one is evaluated, so that what one starts is not
+    /// at once with what another does.
+    fn either<'e>(
+        &mut self,
+        ways: impl Iterator<Item = &'e d::Expr>,
+        mut before: impl FnMut(&mut Self, usize),
+    ) -> Held {
+        let earlier = self.tasks.len();
+        let mut started = Vec::new();
+        let mut held = Held::default();
+        for (at, way) in ways.enumerate() {
+            before(self, at);
+            held.0.extend(self.value(way).0);
+            started.extend(self.tasks.drain(earlier..));
+        }
+        self.tasks.extend(started);
+        held
     }
 
     fn clash(&mut self, site: Place, one: &Spot, other: &Spot, known_as: Option<Symbol>) {
@@ -584,9 +661,7 @@ impl<'l, 'a> Look<'l, 'a> {
             }
             ExprKind::If(condition, yes, no) => {
                 self.value(condition);
-                let mut held = self.value(yes);
-                held.0.extend(self.value(no).0);
-                held
+                self.either([&**yes, &**no].into_iter(), |_, _| {})
             }
             ExprKind::Is(value, rows) => {
                 let held = self.value(value);
@@ -600,17 +675,14 @@ impl<'l, 'a> Look<'l, 'a> {
             }
             ExprKind::Match(value, arms) => {
                 let held = self.value(value);
-                let mut result = Held::default();
-                for arm in arms {
-                    for row in &arm.rows {
-                        self.bind(&row.pattern, value.ty, held.clone());
+                self.either(arms.iter().map(|arm| &arm.body), |look, at| {
+                    for row in &arms[at].rows {
+                        look.bind(&row.pattern, value.ty, held.clone());
                         if let Some(guard) = &row.guard {
-                            self.value(guard);
+                            look.value(guard);
                         }
                     }
-                    result.0.extend(self.value(&arm.body).0);
-                }
-                result
+                })
             }
             ExprKind::Block(block) => self.block(block),
         }
@@ -618,9 +690,9 @@ impl<'l, 'a> Look<'l, 'a> {
 
     fn call(&mut self, expr: &d::Expr, callee: usize, written: &[d::Expr], arguments: &[Held]) {
         let site = place(expr);
-        let known = self.known[callee];
-        if let Some(Known::Waits(way)) = known {
-            self.wait(way, written, arguments);
+        let role = self.roles[callee];
+        if let Role::Waits(routine) = role {
+            self.wait(routine, written, arguments);
             return;
         }
         let summaries = self.summaries;
@@ -632,32 +704,38 @@ impl<'l, 'a> Look<'l, 'a> {
                 }
             }
         }
-        let mut waits = Vec::new();
-        let mut shared = Vec::new();
-        for wait in &summary.waits {
-            // The item of each task is its own.
-            let is_item = wait.spot.root == Root::Parameter(0);
+        let waits = self.passed_waits(&summary.waits, written, arguments);
+        self.summary.waits.extend(known_to_callers(&waits));
+        let in_tasks = match role {
+            Role::Starts => waits,
+            _ => self.passed_waits(&summary.in_tasks, written, arguments),
+        };
+        self.summary.in_tasks.extend(known_to_callers(&in_tasks));
+        if matches!(role, Role::Starts | Role::Holds) {
+            self.start(site, in_tasks);
+        }
+    }
+
+    /// What a callee waits for, as its caller knows it.
+    fn passed_waits(
+        &self,
+        waits: &BTreeSet<Wait>,
+        written: &[d::Expr],
+        arguments: &[Held],
+    ) -> Vec<Wait> {
+        let mut found = Vec::new();
+        for wait in waits {
             let known_as = wait.known_as.or_else(|| match wait.spot.root {
                 Root::Parameter(at) => self.known_as(written.get(at)?.ty),
                 _ => None,
             });
-            for spot in passed(&wait.spot, arguments) {
-                let wait = Wait {
-                    spot,
-                    way: wait.way,
-                    known_as,
-                };
-                self.note(&wait);
-                if known == Some(Known::StartsEach) && !is_item {
-                    shared.push(wait.clone());
-                }
-                waits.push(wait);
-            }
+            found.extend(passed(&wait.spot, arguments).into_iter().map(|spot| Wait {
+                spot,
+                routine: wait.routine,
+                known_as,
+            }));
         }
-        self.compare(site, &shared, &shared);
-        if matches!(known, Some(Known::Starts | Known::StartsEach)) {
-            self.tasks.push((site, waits));
-        }
+        found
     }
 
     /// The name of a type of the host, which is what a program knows of what is in it.
@@ -674,27 +752,30 @@ impl<'l, 'a> Look<'l, 'a> {
 
     /// The function itself waits for what it passes, or for standard input, which is no
     /// resource.
-    fn wait(&mut self, way: Way, written: &[d::Expr], arguments: &[Held]) {
+    fn wait(&mut self, routine: Symbol, written: &[d::Expr], arguments: &[Held]) {
         let spots: Vec<Spot> = if written.iter().any(|each| self.facts.carries(each.ty)) {
             arguments.iter().cloned().flat_map(Held::spots).collect()
         } else {
             vec![Spot::whole(Root::Input)]
         };
-        for spot in spots {
-            self.note(&Wait {
+        let waits: Vec<Wait> = spots
+            .into_iter()
+            .map(|spot| Wait {
                 spot,
-                way,
+                routine,
                 known_as: None,
-            });
-        }
+            })
+            .collect();
+        self.summary.waits.extend(known_to_callers(&waits));
     }
+}
 
-    /// What it made itself no caller has.
-    fn note(&mut self, wait: &Wait) {
-        if !matches!(wait.spot.root, Root::Made(_)) {
-            self.summary.waits.insert(wait.clone());
-        }
-    }
+/// What a function made itself no caller has.
+fn known_to_callers(waits: &[Wait]) -> impl Iterator<Item = Wait> {
+    waits
+        .iter()
+        .filter(|wait| !matches!(wait.spot.root, Root::Made(_)))
+        .cloned()
 }
 
 /// What a callee's `spot` is to its caller.

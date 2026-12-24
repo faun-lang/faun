@@ -257,7 +257,7 @@ reached!(socket, deadline) -> (
 # Whether the socket has connected, once that is known, waiting some
 # milliseconds at most.
 connection! : (Handle, Nat) => Result(Result({}, ConnectError), [Unknown])
-connection!(socket, wait) -> outcome(socket.wait_ready!(writable, wait)) is (
+connection!(socket, wait) -> outcome(socket.poll!(writable, wait)) is (
   Ok(0) then Error(Unknown)
   Error(code) if is_passing(code) then Error(Unknown)
     else Ok(Error(connect_error(code)))
@@ -494,7 +494,7 @@ UdpSocket : [UdpSocket(Handle)].(
   # Waits for a datagram and returns it whole. One longer than `longest` bytes
   # is lost, as `Error(TooLong)`. None is longer than 65,527.
   receive! : (UdpSocket, Nat) => Result(Datagram, ReceiveDatagramError)
-  receive!(UdpSocket(socket), longest) -> datagram!(socket, longest)
+  receive!(UdpSocket(socket), longest) -> Ok(datagram!(socket, longest)?)
 
   # Sends the bytes to the address as one datagram.
   send! : (UdpSocket, Address, List(U8)) => Result({}, SendDatagramError)
@@ -552,7 +552,7 @@ WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
 
 # The next datagram, after the 28 bytes of its sender's address. A byte more
 # than the longest wanted is asked for, since the system cuts off a longer one.
-datagram! : (Handle, Nat) => Result(Datagram, ReceiveDatagramError)
+datagram! : (Handle, Nat) => Result(Datagram, [TooLong, Other(Nat)])
 datagram!(socket, longest) -> (
   room = longest.min(65535)
   (received, result) = socket.receive_from!([], room + 29)

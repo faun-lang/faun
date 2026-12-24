@@ -120,8 +120,19 @@ fn with_source<T>(text: &str, compile: impl FnOnce(&Path) -> T) -> T {
     compiled
 }
 
-/// What a target declares and `faun_frontend`'s `workers` gives a body.
-const WRITTEN_BY_COMPILER: [&str; 3] = ["start_worker!", "pack", "unpack"];
+/// What a target declares and the compiler gives a body: `faun_frontend`'s `workers` to
+/// those about threads, and `faun_barb`'s `pausing` to those about tasks.
+const WRITTEN_BY_COMPILER: [&str; 9] = [
+    "start_worker!",
+    "pack",
+    "unpack",
+    "start_task!",
+    "pause_task!",
+    "resume_task!",
+    "wrap",
+    "unwrap",
+    "key_of",
+];
 
 /// Checks that `table`, the names of the routines `target` performs, is
 /// exactly what the target's Faun package declares without a body and what

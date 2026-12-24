@@ -80,7 +80,7 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("listen!", checked::<106>),
     ("connect!", checked::<98>),
     ("shut!", checked::<134>),
-    ("wait_ready!", wait_ready),
+    ("poll!", poll),
     ("connection_error!", connection_error),
     ("address!", address::<SYS_GETSOCKNAME>),
     ("peer_address!", address::<SYS_GETPEERNAME>),
@@ -600,7 +600,7 @@ const ADDRESS_BYTES: u64 = 28;
 /// Waits until the descriptor is ready the ways the second operand says, for
 /// at most the milliseconds of the third. A `struct pollfd` is the descriptor,
 /// then the ways in the half word after it.
-fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
+fn poll(builder: &mut Builder, args: &[VReg]) -> VReg {
     let ways = builder.shift_up(args[1], 32);
     let word = builder.add(args[0], ways);
     let polled = builder.local(8);

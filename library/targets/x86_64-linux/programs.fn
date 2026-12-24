@@ -6,9 +6,9 @@ import shared.types {CloseError, WatchError}
 import environment {Environment.*}
 import files {InputFile.*, OutputFile.*}
 import network {Watcher.*}
-import tasks {tasks_are_used!, may_go_on!, task_reads!, wait_ready!}
+import tasks {take_turn!, wait_readable!}
 import pipes {InputPipe.*, OutputPipe.*, new_pipe!}
-import system {clock!, open_null!, probe!, start_program!, wait_for_any!}
+import system {clock!, open_null!, probe!, start_program!, poll_any!}
 import calls {
   Handle,
   number,
@@ -215,7 +215,7 @@ Process : [Process(Handle)].(
   # same at once.
   wait! : Process => Result(Status, [Stopped, Other(Nat)])
   wait!(Process(handle)) -> (
-    if tasks_are_used!({}) then wait_until_ended!(handle)? else {}
+    wait_until_ended!(handle)?
     info = ended!(handle, keep_ended + exited)?
     Ok(status(info))
   )
@@ -466,14 +466,17 @@ exited = 4
 keep_ended : Nat
 keep_ended = 16777216
 
+# Lets other tasks go on until the program has ended, where there are any.
 wait_until_ended! : Handle => Result({}, [Stopped, Other(Nat)])
-wait_until_ended!(process) -> (
-  task_reads!(process)
-  may_go_on!({})?
-  info = ended!(process, keep_ended + exited + never_waiting)?
-  if word_at(info, 16) != 0 then Ok({}) else (
-    wait_ready!(process, 1)?
-    wait_until_ended!(process)
+wait_until_ended!(process) -> take_turn!({}) is (
+  Error(Alone) then Ok({})
+  Error(Stopped) then Error(Stopped)
+  Ok(_) then (
+    info = ended!(process, keep_ended + exited + never_waiting)?
+    if word_at(info, 16) != 0 then Ok({}) else (
+      wait_readable!(process)?
+      wait_until_ended!(process)
+    )
   )
 )
 
@@ -629,7 +632,7 @@ collect!(process, output, errors, feed, progress, limits) -> (
     close_feed!(feed)
     Error(TimedOut)
   )
-  outcome(wait_for_any!(
+  outcome(poll_any!(
     fed_number(feed),
     open_number(progress.stdout, output),
     open_number(progress.stderr, errors),
@@ -664,7 +667,7 @@ collect!(process, output, errors, feed, progress, limits) -> (
   )
 )
 
-# Whether `wait_for_any!` found the descriptor at a place among the four ready.
+# Whether `poll_any!` found the descriptor at a place among the four ready.
 is_ready : (Nat, Nat) -> Bool
 is_ready(ready, place) -> ((ready >> (16 * place)) & 65535) != 0
 
@@ -688,7 +691,7 @@ largest_pipe = 1048576
 # on writing, so no more is read than the pipe could hold.
 drained! : (Handle, Collected, Nat, Nat) => Result(Collected, RunError)
 drained!(_, Ended(bytes), _, _) -> Ok(Ended(bytes))
-drained!(pipe, Open(bytes), left, longest) -> outcome(pipe.wait_ready!(1, 0)) is (
+drained!(pipe, Open(bytes), left, longest) -> outcome(pipe.poll!(1, 0)) is (
   Ok(ready) if ready > 0 & left > 0 then (
     more = more!(pipe, Open(bytes), longest)?
     drained!(pipe, more, left - (collected(more).size() - bytes.size()), longest)

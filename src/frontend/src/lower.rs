@@ -6,7 +6,7 @@ use crate::diagnostic::PassError;
 use crate::{CheckedProgram, Diagnostic, Package, Platform, WithWarnings};
 use crate::{
     Symbol, barb_lower, callbacks, host, ignored_results, linearity, pattern_compile, second_class,
-    specialize, typed, workers,
+    specialize, tasks, typed, workers,
 };
 use faun_diagnostics::literals::oversized_list;
 
@@ -85,9 +85,10 @@ fn compile_patterns(
     ignored_results::warn(&typed, &specialized, cx);
     second_class::check(&specialized, &typed, &cx.package, &cx.symbols)?;
     let callbacks::Lowered {
-        program: first_order,
+        program: mut first_order,
         passed,
     } = callbacks::lower_keeping_passed(specialized)?;
+    tasks::lower(&mut first_order, &passed, cx);
     linearity::check(
         &first_order,
         &typed,

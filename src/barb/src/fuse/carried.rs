@@ -319,7 +319,8 @@ impl Carrying<'_> {
             self.fusion.pure[id.index()]
                 || program.function(id).body().is_some()
                 || crate::filled::filled_parameter(program, id).is_some()
-                || provided(program, id, "wait_ready!")
+                || provided(program, id, "poll!")
+                || provided(program, id, "wait_readable!")
         })
     }
 

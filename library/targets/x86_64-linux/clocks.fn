@@ -2,7 +2,6 @@ import shared.types {Instant.*}
 import system {clock!}
 import calls {sleep!, outcome, is_passing}
 import tasks {
-  tasks_are_used!,
   clock_now!,
   sleep_until!: task_sleep_until!,
   within!: limited!,
@@ -36,12 +35,14 @@ MonotonicClock : [MonotonicClock].(
   # Waits until the deadline. Returns immediately if it has passed and may
   # wake later than requested. Fails with `Stopped` where the task was told to stop.
   sleep_until! : (MonotonicClock, Instant) => Result({}, [Stopped])
-  sleep_until!(_, Instant(deadline)) ->
-    if tasks_are_used!({}) then stopped_only(task_sleep_until!(deadline))
-    else (
+  sleep_until!(_, Instant(deadline)) -> task_sleep_until!(deadline) is (
+    Ok(_) then Ok({})
+    Error(Stopped) then Error(Stopped)
+    Error(Alone) then (
       sleeping!(deadline)
       Ok({})
     )
+  )
 
   # Waits at least the given duration. Returns immediately for zero or a
   # negative duration.
@@ -57,9 +58,6 @@ MonotonicClock : [MonotonicClock].(
   finish_within! : (MonotonicClock, Duration, {} => Result(a, _)) => Result(a, _)
   finish_within!(_, limit, work!) -> finished!(limit, work!)
 )
-
-stopped_only : Result({}, _) -> Result({}, [Stopped])
-stopped_only(slept) -> slept.set_error(Stopped)
 
 # Sleep until the monotonic clock reads `deadline`, asking again with the
 # same deadline where something woke the sleep sooner: since the deadline is

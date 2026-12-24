@@ -147,7 +147,7 @@ WatchedStdin : [WatchedStdin].(
   read_onto! : (WatchedStdin, List(U8), Nat) =>
     (List(U8), Result(Nat, [WouldWait, IsADirectory, Stopped, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
-  read_onto!(_, bytes, count) -> outcome(input.wait_ready!(1, 0)) is (
+  read_onto!(_, bytes, count) -> outcome(input.poll!(1, 0)) is (
     Ok(0) then (bytes, Error(WouldWait))
     _ then (
       (read, result) = input.read!(bytes, count.min(longest_read))
@@ -178,7 +178,7 @@ WaitingInput : [WaitingInput].(
     (read, result) = input.read!(bytes, count)
     outcome(result) is (
       Error(code) if is_waiting(code) then (
-        input.wait_ready!(to_read, forever)
+        input.poll!(to_read, forever)
         waiting.read!(read, count)
       )
       _ then (read, result)
@@ -192,7 +192,7 @@ waiting_input = WaitingInput
 write_prefix! : (Stream, List(U8)) => Result(Nat, WriteError)
 write_prefix!(stream, bytes) -> outcome(stream.write!(bytes)) is (
   Error(code) if is_waiting(code) then (
-    stream.wait_ready!(to_write, forever)
+    stream.poll!(to_write, forever)
     write_prefix!(stream, bytes)
   )
   went then went.map_error(write_error)
@@ -202,7 +202,7 @@ write_some_of! : (Stream, List(List(U8))) => Result(Nat, WriteError)
 write_some_of!(_, []) -> Ok(0)
 write_some_of!(stream, pieces) -> outcome(stream.write_pieces!(pieces)) is (
   Error(code) if is_waiting(code) then (
-    stream.wait_ready!(to_write, forever)
+    stream.poll!(to_write, forever)
     write_some_of!(stream, pieces)
   )
   went then went.map_error(write_error)
@@ -217,7 +217,7 @@ write_rest!(stream, bytes, left) ->
     Ok(0) then Error(Stalled)
     Ok(went) then write_rest!(stream, bytes, left - went)
     Error(code) if is_waiting(code) then (
-      stream.wait_ready!(to_write, forever)
+      stream.poll!(to_write, forever)
       write_rest!(stream, bytes, left)
     )
     Error(code) then Error(write_error(code))
@@ -243,7 +243,7 @@ print_from!(text, at) -> text.to_utf8().drop(at.to_nat()) is (
 written! : Nat => Nat
 written!(result) if U64.wrap(result) - 1 < 18446744073709547520 then result
 written!(result) if result == would_wait then (
-  output.wait_ready!(to_write, forever)
+  output.poll!(to_write, forever)
   0
 )
 written!(_) -> exit!(1)

@@ -2,6 +2,9 @@
 # between two waits is one value, so each thing that may happen next is tried from it, and
 # a state met before is left out.
 
+import system {
+  Task.*, Step.*, start_task!, resume_task!, key_of
+}
 import tasks {
   Path,
   Wait.*,
@@ -11,17 +14,13 @@ import tasks {
   Call.*,
   News.*,
   Answer.*,
-  Standing.*,
   Told.*,
-  Task,
-  Step.*,
-  task_start!,
-  task_resume!,
-  task_encode!,
+  Asking,
   packed!,
-  unpacked!,
+  unwrapped,
   Above.*,
   path_to,
+  first_pretended,
 }
 
 export {try_every_order!, World, Tried}
@@ -66,9 +65,15 @@ Seen = {
 }
 
 # A paused program and what happens to it.
-Moment = {task: Task, path: Path, seen: Seen}
+Moment = {task: Task(Answer), path: Path, seen: Seen}
 
-Tally = {known: Set(List(Nat)), states: Nat, ends: Nat}
+# What decides what a program does next, as numbers.
+Key : [End, Of(Nat, Key)].(
+  equals : (Key, Key) -> Bool
+  hash_into : (Key, h) -> h where Hasher(h)
+)
+
+Tally = {known: Set(Key), states: Nat, ends: Nat}
 
 # Runs the program in every order in which the world's answers, its time limits and its
 # tasks' turns may come, and checks each result. Stops at the first wrong one.
@@ -78,25 +83,25 @@ Tally = {known: Set(List(Nat)), states: Nat, ends: Nat}
 try_every_order! : (World, {} => r, r -> Bool) => Tried
 try_every_order!(world, program!, is_right) -> (
   start = {sockets: [], typed: Untyped, waits: [], was_stopped: False, so_far: []}
-  step = task_start!({}, |_| packed!(program!, |_| False))
+  step = start_task!({}, |_| packed!(program!, |_| False))
   going!(
     world, program!, is_right, step, start, [], {known: Set.empty, states: 0, ends: 0}
   )
 )
 
 # Goes on with one program until it waits, and then with the last of the others.
-going! : (World, {} => r, r -> Bool, Step, Seen, List(Moment), Tally) => Tried
-going!(_, program!, is_right, Done(_, any), seen, [], tally) ->
-  ended(is_right(unpacked!(any, program!)), seen, tally)
-going!(world, program!, is_right, Done(_, any), seen, [*rest, next], tally) -> (
-  tried = ended(is_right(unpacked!(any, program!)), seen, tally)
+going! : (World, {} => r, r -> Bool, Asking, Seen, List(Moment), Tally) => Tried
+going!(_, program!, is_right, Done(_, result), seen, [], tally) ->
+  ended(is_right(unwrapped(result, program!)), seen, tally)
+going!(world, program!, is_right, Done(_, result), seen, [*rest, next], tally) -> (
+  tried = ended(is_right(unwrapped(result, program!)), seen, tally)
   if tried.outcome.is_error() return tried
-  step = task_resume!(next.task, Go(next.path, Fired))
+  step = resume_task!(next.task, Go(next.path, Fired))
   going!(world, program!, is_right, step, next.seen, rest, {ends: tried.ends, *tally})
 )
 going!(world, program!, is_right, Paused(Idle(notes), task), seen, others, tally) -> (
   seen = noted(seen, notes, Top)
-  known = key!(task, seen)
+  known = key(task, seen)
   is_new = !tally.known.contains(known)
   next =
     if is_new then futures(world, seen).map(|(path, after)| {task, path, seen: after})
@@ -109,14 +114,14 @@ going!(world, program!, is_right, Paused(Idle(notes), task), seen, others, tally
   others.concat(next) is (
     [] then {states: tally.states, ends: tally.ends, outcome: Ok({})}
     [*rest, moment] then (
-      step = task_resume!(moment.task, Go(moment.path, Fired))
+      step = resume_task!(moment.task, Go(moment.path, Fired))
       going!(world, program!, is_right, step, moment.seen, rest, tally)
     )
   )
 )
 going!(world, program!, is_right, Paused(ask, task), seen, others, tally) -> (
   (answer, seen) = answered(ask, seen)
-  going!(world, program!, is_right, task_resume!(task, answer), seen, others, tally)
+  going!(world, program!, is_right, resume_task!(task, answer), seen, others, tally)
 )
 
 ended : (Bool, Seen, Tally) -> Tried
@@ -130,13 +135,13 @@ ended(is_right, seen, {states, ends, *}) -> {
 }
 
 # Everything that decides what the program does next, but not how it got here.
-key! : (Task, Seen) => List(Nat)
-key!(task, seen) ->
-  task_encode!([], (task, seen.sockets, seen.typed, seen.waits, seen.was_stopped))
+key : (Task(Answer), Seen) -> Key
+key(task, seen) ->
+  key_of((task, seen.sockets, seen.typed, seen.waits, seen.was_stopped), End)
 
 # What the program is told where it need not wait.
 answered : (Ask, Seen) -> (Answer, Seen)
-answered(Check, seen) -> (Stands(Standing(Going, 0)), seen)
+answered(Check, seen) -> (Stands({told: Going, checks: 0, most: 0}), seen)
 answered(Now, seen) -> (Time_(U64.zero), seen)
 answered(Tell(notes), seen) -> (Fine, noted(seen, notes, Top))
 answered(Depth, seen) -> (Level(0), seen)
@@ -165,19 +170,15 @@ noted(seen, Noted(note, before), above) -> (
   )
 )
 
-# The numbers of pretended sockets, which nothing real has.
-first_number : Nat
-first_number = 1000000
-
 failure : Nat -> Nat
 failure(code) -> 18446744073709551615 - (code - 1)
 
 did : (Call, Seen) -> (Answer, Seen)
 did(OpenCall, seen) -> seen.sockets.find_index(|socket| socket is Free) is (
   Ok(at) then
-    (Did([], first_number + at), {sockets: seen.sockets.set(at, Connecting), *seen})
+    (Did([], first_pretended + at), {sockets: seen.sockets.set(at, Connecting), *seen})
   Error(_) then (
-    Did([], first_number + seen.sockets.size()),
+    Did([], first_pretended + seen.sockets.size()),
     {sockets: seen.sockets.append(Connecting), *seen},
   )
 )
@@ -203,11 +204,11 @@ did(InputCall(_), seen) -> seen.typed is (
 )
 
 socket : (Seen, Nat) -> Socket
-socket(seen, number) -> seen.sockets.get(number - first_number).ok_or(Free)
+socket(seen, number) -> seen.sockets.get(number - first_pretended).ok_or(Free)
 
 with : (Seen, Nat, Socket) -> Seen
 with(seen, number, socket) ->
-  {sockets: seen.sockets.set(number - first_number, socket), *seen}
+  {sockets: seen.sockets.set(number - first_pretended, socket), *seen}
 
 # Each thing that may happen next: who is told, and the world after it.
 futures : (World, Seen) -> List((Path, Seen))

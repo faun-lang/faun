@@ -447,7 +447,7 @@ SendError = [Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)]
 
 # A failure to receive a datagram. `TooLong` is one longer than was asked for,
 # which is lost.
-ReceiveDatagramError = [TooLong, Other(Nat)]
+ReceiveDatagramError = [TooLong, Stopped, Other(Nat)]
 
 # A failure to send a datagram. `TooLong` is one longer than the network takes.
 SendDatagramError = [TooLong, Unreachable, Denied, Other(Nat)]

@@ -75,7 +75,7 @@ Handle : [Handle(U32)].(
   shut! : (Handle, Nat) => Nat
   # How many of the ways `poll` names it is ready, waiting some milliseconds
   # at most.
-  wait_ready! : (Handle, Nat, Nat) => Nat
+  poll! : (Handle, Nat, Nat) => Nat
 )
 
 # One of the streams a program starts with, which it never closes.
@@ -84,7 +84,7 @@ Stream : [Stream(U32)].(
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
   size! : Stream => Nat
-  wait_ready! : (Stream, Nat, Nat) => Nat
+  poll! : (Stream, Nat, Nat) => Nat
 )
 
 open! : (List(U8), Nat, Nat) => Nat

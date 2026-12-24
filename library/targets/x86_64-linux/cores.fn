@@ -5,7 +5,7 @@ import shared.types {WatchError}
 import system {processors!}
 import calls {outcome}
 import network {Watcher.*}
-import tasks {task_is_running!}
+import tasks {is_alone!}
 import threads {Running.*, run_apart!}
 
 export {Cores.*, Job}
@@ -50,8 +50,8 @@ Cores : [Cores].(
 
 map_parts! : (Cores, List(a), Nat, a -> b) => List(List(b))
 map_parts!(cores, items, 1, f) -> [
-  if task_is_running!({}) then cores.run!(items, |values| values.map(f))
-  else items.map(f),
+  if is_alone!({}) then items.map(f)
+  else cores.run!(items, |values| values.map(f)),
 ]
 map_parts!(cores, items, count, f) -> (
   (part, rest) = items.split_at(items.size() / count)

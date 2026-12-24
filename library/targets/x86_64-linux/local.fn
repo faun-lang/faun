@@ -101,7 +101,7 @@ LocalSocket : [LocalSocket(Handle)].(
   # Waits until there is something to read. It may return sooner.
   wait! : LocalSocket => {}
   wait!(LocalSocket(socket)) -> (
-    socket.wait_ready!(1, 86400000)
+    socket.poll!(1, 86400000)
     {}
   )
 

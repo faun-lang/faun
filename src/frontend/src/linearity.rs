@@ -35,9 +35,10 @@ use faun_diagnostics::resources::{
 };
 
 /// Whether the target routine called `name` consumes its first argument:
-/// one that closes a handle, or gives up a claim on an object of a library.
+/// one that closes a handle, gives up a claim on an object of a library, or
+/// makes a value another that has what was in it.
 fn consumes(name: &str) -> bool {
-    matches!(name, "close!" | "release!" | "pack")
+    matches!(name, "close!" | "release!" | "pack" | "wrap")
 }
 
 mod closing;
@@ -187,9 +188,7 @@ impl<'a> Facts<'a> {
             .iter()
             .map(|function| {
                 let d::Definition::External(provider) = function.definition else {
-                    // What is packed belongs to the task from then on.
-                    let name = symbols.text(function.key.name);
-                    return name.ends_with("task_pack!").then_some(0);
+                    return None;
                 };
                 consumes(symbols.text(provider)).then_some(0)
             })
@@ -434,6 +433,35 @@ impl<'a> Facts<'a> {
 
     /// Search transitively through fields. A cycle alone proves nothing, and a
     /// failed search can cache every visited type as resource-free.
+    /// Whether a value of the type has in it one of a type that `is_it` says.
+    fn contains(&self, ty: Type, is_it: impl Fn(Type) -> bool) -> bool {
+        let mut waiting = vec![ty];
+        let mut seen = HashSet::default();
+        while let Some(next) = waiting.pop() {
+            if is_it(next) {
+                return true;
+            }
+            if seen.insert(next) {
+                waiting.extend(self.within(next));
+            }
+        }
+        false
+    }
+
+    /// The types directly within one.
+    fn within(&self, ty: Type) -> Vec<Type> {
+        match ty.kind() {
+            TypeKind::Named(..) => self.fields_of_every(ty),
+            TypeKind::Function(..) => Vec::new(),
+            TypeKind::Variants(tags) => {
+                let fields = tags.iter().flat_map(|(_, fields)| fields.iter().copied());
+                fields.collect()
+            }
+            TypeKind::Record(fields) => fields.iter().map(|(_, f)| *f).collect(),
+            TypeKind::Tuple(members) => members.clone(),
+        }
+    }
+
     fn carries(&self, ty: Type) -> bool {
         if let Some(&known) = self.carries.borrow().get(&ty) {
             return known;
@@ -457,13 +485,7 @@ impl<'a> Facts<'a> {
                     found = true;
                     break;
                 }
-                TypeKind::Named(..) => waiting.extend(self.fields_of_every(next)),
-                TypeKind::Function(..) => {}
-                TypeKind::Variants(tags) => {
-                    waiting.extend(tags.iter().flat_map(|(_, fields)| fields.iter().copied()));
-                }
-                TypeKind::Record(fields) => waiting.extend(fields.iter().map(|(_, f)| *f)),
-                TypeKind::Tuple(members) => waiting.extend(members.iter().copied()),
+                _ => waiting.extend(self.within(next)),
             }
         }
         let mut known = self.carries.borrow_mut();

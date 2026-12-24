@@ -23,7 +23,7 @@ import system {
   copy_in!,
   event_fd!,
 }
-import tasks {task_is_running!, wait_for_number!, close_now!}
+import tasks {wait_for_number!, forget_number!}
 import calls {
   Queue, outcome, opened!, number, is_passing, register_event!, leave_stops_to_others!
 }
@@ -40,7 +40,6 @@ export {
   close_event!,
   signal!,
   wait!,
-  wait_in_turn!,
 }
 
 # A function running on another thread, or that has run there.
@@ -49,9 +48,11 @@ Running(r) : [Running(Handle, U64)].(
   # where it was told to stop, as the function cannot be.
   join! : Running(r) => r
   join!(Running(ended, parcel)) -> (
+    known = number(ended)
     wait_until_done!(parcel)
     wait!(parcel + ended_event)
-    close_now!(ended)
+    ended.close!()
+    forget_number!(known)
     (answer, size) = (load!(parcel + answer_at), load!(parcel + answer_size).to_nat())
     result = copied!(answer, size)
     unmap_memory!(answer, size.max(1))
@@ -70,12 +71,12 @@ Running(r) : [Running(Handle, U64)].(
 
 # Lets other tasks go on until the function has returned, where there are any.
 wait_until_done! : U64 => {}
-wait_until_done!(parcel) -> (
-  if !task_is_running!({}) return {}
-  if load!(parcel + is_done) != 0 return {}
-  _ = wait_in_turn!(parcel + ended_event)
-  wait_until_done!(parcel)
-)
+wait_until_done!(parcel) ->
+  if load!(parcel + is_done) != 0 then {}
+  else wait_for_number!(load!(parcel + ended_event).to_nat()) is (
+    Error(Alone) then {}
+    _ then wait_until_done!(parcel)
+  )
 
 # Calls the function with the value on another thread, or returns the value where
 # the system has no room for one.
@@ -278,16 +279,6 @@ wait!(event) -> (
   (_, answer) = Event(U32.wrap(load!(event).to_nat())).read!([], 8)
   if outcome(answer) is Error(code) & is_passing(code) then wait!(event) else {}
 )
-
-# Waits as `wait!` does, or in a task until something may have been added since it last
-# waited, while other tasks go on. Look for what is waited for first.
-wait_in_turn! : U64 => Result({}, [Stopped])
-wait_in_turn!(event) ->
-  if task_is_running!({}) then wait_for_number!(load!(event).to_nat(), 1)
-  else (
-    wait!(event)
-    Ok({})
-  )
 
 # The number of a new `eventfd`, above those of the standard streams.
 open_event! : {} => Result(Nat, Nat)
