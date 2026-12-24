@@ -69,7 +69,7 @@ pub(super) fn sub_borrow(
 /// The two words of `x * y`, low then high: the product at the word, which
 /// is its low word, and the high word a target multiplying two words into
 /// two answers in the same instruction. A target without one has it written
-/// as the products of halves: see [`high_of_halves`].
+/// as the products of halves: see [`mul_halves`].
 pub(super) fn mul_wide(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> WideProduct {
     // The high word first: written as halves, it evaluates the low word on
     // the way, which the product after it then is.
