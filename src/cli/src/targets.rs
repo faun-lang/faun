@@ -9,13 +9,15 @@ use faun_wasm32::Wasm32Wasi;
 use faun_x86_64::X86_64_LINUX;
 use faun_x86_64::X86_64_WINDOWS;
 
+/// In the order that documentation names them: those that run programs under
+/// an operating system, then the others.
 const TARGETS: [&dyn Target; 7] = [
     &X86_64_LINUX,
+    &Aarch64Macos,
     &X86_64_WINDOWS,
     &Wasm32Wasi,
     &Mos6502Sim65,
     &Mos6502Nes,
-    &Aarch64Macos,
     &Armv6mMkr1010,
 ];
 
@@ -35,6 +37,13 @@ pub(crate) fn named(name: &str) -> Result<&'static dyn Target, String> {
         .into_iter()
         .find(|target| target.name() == name)
         .ok_or_else(|| commands::unknown_choice(&TARGETS.map(Target::name)))
+}
+
+/// Where `target` comes in the order that documentation names them.
+pub(crate) fn place(target: &dyn Target) -> Option<usize> {
+    TARGETS
+        .iter()
+        .position(|known| known.name() == target.name())
 }
 
 /// `target` at the instruction set level named `level`, or at this

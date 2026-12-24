@@ -478,6 +478,25 @@ impl Comparison {
         self.untaken.push(condition);
         true
     }
+
+    /// Whether the flags answer the compare `inst` too, with `next`, which
+    /// reads it, changed where they say it another way.
+    ///
+    /// Where the first of two floats is not above the second, the second is
+    /// above the first unless the two are equal or unordered, which the flags
+    /// both call equal.
+    fn answers(&self, inst: Inst, next: Option<&mut Inst>) -> bool {
+        if self.instruction == inst {
+            return true;
+        }
+        let Inst::FloatCompare { left, right, bits } = inst else {
+            return false;
+        };
+        let (left, right) = (right, left);
+        self.instruction == Inst::FloatCompare { left, right, bits }
+            && self.untaken.contains(&Condition::Above)
+            && next.is_some_and(test_equal)
+    }
 }
 
 struct Registers {
@@ -487,18 +506,22 @@ struct Registers {
 
 /// Two shifts by one distance each test whether it is under the word size,
 /// and the two tests are written one after the other, with the first
-/// branch between them.
+/// branch between them. The test that one float is below another is two
+/// compares, one each way, and the flags of the first answer both.
 fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
     let labelled = landed_on(code);
     let mut kept = vec![true; code.insts().len()];
     let mut flags = None::<Comparison>;
-    for (at, &inst) in code.insts().iter().enumerate() {
+    let insts = code.insts_mut();
+    for at in 0..insts.len() {
+        let inst = insts[at];
         if labelled[at] != 0 {
             flags = None;
         }
         if compared_registers(inst).is_some() {
+            let next = insts.get_mut(at + 1).filter(|_| labelled[at + 1] == 0);
             match &flags {
-                Some(comparison) if comparison.instruction == inst => kept[at] = false,
+                Some(comparison) if comparison.answers(inst, next) => kept[at] = false,
                 _ => flags = Some(Comparison::new(inst)),
             }
             continue;
@@ -546,8 +569,30 @@ const fn compared_registers(inst: Inst) -> Option<Registers> {
             left: dst,
             right: None,
         }),
+        Inst::FloatCompare { left, right, .. } => Some(Registers {
+            left,
+            right: Some(right),
+        }),
         _ => None,
     }
+}
+
+/// Make a jump where floats are above, or are not, one where they are not
+/// equal, or are.
+const fn test_equal(inst: &mut Inst) -> bool {
+    let Inst::Jump {
+        condition: Some(condition),
+        ..
+    } = inst
+    else {
+        return false;
+    };
+    *condition = match condition {
+        Condition::Above => Condition::NotEqual,
+        Condition::NotAbove => Condition::Equal,
+        _ => return false,
+    };
+    true
 }
 
 fn has_operand(inst: Inst, reg: Reg) -> bool {
@@ -606,6 +651,7 @@ fn landed_on(code: &Code<Inst>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::RegisterWidth;
 
     fn jump(condition: Option<Condition>, target: Label) -> Inst {
         Inst::Jump { condition, target }
@@ -807,7 +853,7 @@ mod tests {
         let moved = Inst::Move {
             dst: Reg::Rax,
             src: Reg::Rcx,
-            width: crate::machine::RegisterWidth::Word,
+            width: RegisterWidth::Word,
         };
         code.push(jump(Some(Condition::Equal), other));
         code.push(Inst::XorSelf { dst: Reg::Rdi });
@@ -867,7 +913,7 @@ mod tests {
         let moved = Inst::Move {
             dst: Reg::Rax,
             src: Reg::Rcx,
-            width: crate::machine::RegisterWidth::Word,
+            width: RegisterWidth::Word,
         };
         code.push(jump(Some(Condition::Equal), run));
         code.push(jump(None, run));
@@ -943,6 +989,60 @@ mod tests {
             let kept = if written == Reg::Rax { 7 } else { 5 };
             assert_eq!(code.insts().len(), kept, "{written:?} written between");
         }
+    }
+
+    /// The jump on `last` after a compare of two floats the other way round
+    /// from one before it, if that one's flags answer it. A jump on `first`
+    /// is between them, and `between`, with a landing before it if `lands`.
+    fn reversed([first, last]: [Condition; 2], between: Inst, lands: bool) -> Option<Condition> {
+        let mut code = Code::default();
+        let label = code.label();
+        let compare = |left, right| Inst::FloatCompare {
+            left,
+            right,
+            bits: 64,
+        };
+        code.push(compare(Reg::Xmm1, Reg::Xmm2));
+        code.push(jump(Some(first), label));
+        if lands {
+            code.bind(label);
+        }
+        code.push(between);
+        code.push(compare(Reg::Xmm2, Reg::Xmm1));
+        code.push(jump(Some(last), label));
+        if !lands {
+            code.bind(label);
+        }
+        code.push(Inst::Return);
+        let dropped = drop_repeated_compares(&mut code);
+        let Inst::Jump {
+            condition: Some(condition),
+            ..
+        } = code.insts()[if dropped { 3 } else { 4 }]
+        else {
+            unreachable!("the last jump");
+        };
+        dropped.then_some(condition)
+    }
+
+    #[test]
+    fn floats_not_above_are_below_equal_or_unordered() {
+        use Condition::{Above, Below, Equal, NotAbove, NotEqual};
+        let copy = |dst| Inst::Move {
+            dst,
+            src: Reg::Xmm3,
+            width: RegisterWidth::Word,
+        };
+        let other = copy(Reg::Xmm4);
+        assert_eq!(reversed([Above; 2], other, false), Some(NotEqual));
+        assert_eq!(reversed([Above, NotAbove], other, false), Some(Equal));
+        // Above, or not known; an operand written; and a jump on a flag the
+        // first compare gives another meaning.
+        assert_eq!(reversed([NotAbove, Above], other, false), None);
+        assert_eq!(reversed([Above; 2], other, true), None);
+        assert_eq!(reversed([Above; 2], copy(Reg::Xmm1), false), None);
+        assert_eq!(reversed([Above; 2], copy(Reg::Xmm2), false), None);
+        assert_eq!(reversed([Above, Below], other, false), None);
     }
 
     #[test]

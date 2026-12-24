@@ -1,8 +1,14 @@
-# This module provides `faun.host` for an Arduino MKR WiFi 1010. The board
-# has no operating system, so there are no streams, files or arguments: a
-# program gets the board's light, its pins and a timer, and can sleep until
-# one of them has something to say. `host.bus` is for the chip's other
-# devices, which a package can support with it.
+# What a program can do outside itself. `main!` is passed a `Host`, whose
+# fields are capabilities: a function can open a file or read the time only
+# where it is passed the one for that.
+#
+# To name a type from here in a signature, import it from `faun.host`.
+#
+# On an Arduino MKR WiFi 1010, `--target armv6m-mkr1010`. The board has no
+# operating system, so there are no streams, files or arguments: a program gets
+# the board's light, its pins and a timer, and can sleep until one of them has
+# something to say. `host.bus` is for the chip's other devices, which a package
+# can support with it.
 
 package {
   uses: {
@@ -22,7 +28,20 @@ import system {
   exit!: system_exit!,
 }
 
-export {Host.*, Led, Timer, Pins.*, Pin, Pull.*, Input, Output, Source.*, Bus}
+export {
+  # The program
+  Host.*,
+  # The MKR1010
+  Led,
+  Timer,
+  Pins.*,
+  Pin,
+  Pull.*,
+  Input,
+  Output,
+  Source.*,
+  Bus,
+}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -42,7 +61,7 @@ start!(main!) -> main!(Host({
   bus: Bus,
 }))
 
-# The capabilities this target passes to `main!`.
+# What `main!` is passed: the capabilities a program has on its target.
 Host : {
   # The orange light beside the 5V pin.
   led: Led,
@@ -79,9 +98,37 @@ Host : {
 # `Changed` is ready once the input has gone from low to high or from high
 # to low since it was made one, or since a wait last returned it. `After` is
 # ready that long after the wait began, rounded up to a millisecond.
+#
+# ```faun
+# import faun.host {Host, Input, Pull.*, Source.*}
+#
+# follow! : (Host, Input) => []
+# follow!(host, switch) -> (
+#   if switch.is_high!() then host.led.off!() else host.led.on!()
+#   host.wait!([Changed(switch, {})])
+#   follow!(host, switch)
+# )
+#
+# main!(host) -> follow!(host, host.pins.d0.input!(Up))
+# ```
 Source(c) : [Changed(Input, c), After(Duration, c)]
 
 # The onboard light, initially off.
+#
+# ```faun
+# import faun.host {Host}
+#
+# blink! : Host => []
+# blink!(host) -> (
+#   host.led.on!()
+#   host.timer.sleep!(Duration.of_milliseconds(500))
+#   host.led.off!()
+#   host.timer.sleep!(Duration.of_milliseconds(500))
+#   blink!(host)
+# )
+#
+# main!(host) -> blink!(host)
+# ```
 Led : [Led].(
   # Turns the light on.
   on! : Led => {}

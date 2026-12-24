@@ -1,0 +1,22 @@
+# `far` can never be 251, so that arm says nothing of the arm before it.
+main!(host) -> (
+  n = host.args!().size() + 6
+  walked = List.range(n).fold(End, |_walked, _x| More(End, End))
+  other = List.range(n).fold(End, |_other, _x| End)
+  far = (walked is (
+    End then 0
+    More(_, _) then 500
+  ))
+  none = (other is (
+    End then 0
+    More(_, _) then 0
+  ))
+  host.println!("${none}")
+  start = List.range(n).fold(U16.wrap(0), |_start, _x| U16.wrap(0))
+  shifted = [0].fold(start, |value, _x| value >> (far is (
+    251 then far
+    _ then 746
+  )))
+  host.println!("${shifted}")
+  host.exit!(0)
+)

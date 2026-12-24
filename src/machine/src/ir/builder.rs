@@ -827,7 +827,16 @@ impl Builder<'_> {
 
     /// See [`Op::Truncate`].
     pub fn truncate(&mut self, format: barb::float::Format, value: ValueId) -> ValueId {
-        self.push_one(Op::Truncate { format, value }, Class::fixed(63))
+        self.truncate_at(Class::fixed(63), format, value)
+    }
+
+    pub(super) fn truncate_at(
+        &mut self,
+        class: Class,
+        format: barb::float::Format,
+        value: ValueId,
+    ) -> ValueId {
+        self.push_one(Op::Truncate { format, value }, class)
     }
 
     /// `value` at `class`: `value` itself where it has the class, a

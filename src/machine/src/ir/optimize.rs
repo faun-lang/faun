@@ -219,7 +219,7 @@ pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
     named(SHAPES)
         .chain(named(REDUCTION))
         .chain(ROUNDS.map(|(name, _)| name))
-        .chain(["reduce", "accumulate"])
+        .chain(["reduce", "accumulate", "signed-words"])
 }
 
 /// Rewrite a validated program: simplify lowering's shapes, share repeated
@@ -261,7 +261,15 @@ pub(crate) fn optimize_lowering(program: Program, machine: Lowered, watch: Watch
     let reduced = reduced(program, machine, &mut *watch);
     let accumulated = rewritten(reduced, super::accumulate_if_needed);
     watch("accumulate", &accumulated);
-    accumulated
+    // Last, since each branch it finds is written twice.
+    let in_words = rewritten(accumulated, |p| {
+        let fits = machine.word == Some(64);
+        let mut written = prune(fits.then(|| super::signed_words::signed_words(p))??);
+        super::drop_unwritten(&mut written);
+        Some(written)
+    });
+    watch("signed-words", &in_words);
+    in_words
 }
 
 fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {

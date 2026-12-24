@@ -1,4 +1,10 @@
-# This module provides `faun.host` on x86-64 Linux.
+# What a program can do outside itself. `main!` is passed a `Host`, whose
+# fields are capabilities: a function can open a file or read the time only
+# where it is passed the one for that.
+#
+# To name a type from here in a signature, import it from `faun.host`.
+#
+# On x86-64 Linux, `--target x86_64-linux`.
 
 package {
   uses: {
@@ -98,37 +104,36 @@ import local {LocalSocket, SharedMemory, LocalError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {
+  # The program
   Host.*,
-  both!,
-  all!,
-  first!,
-  each_at_once!,
-  with_shared!,
-  Shared,
-  try_every_order!,
-  World,
-  Tried,
-  Reader,
-  Line,
+  Environment,
+  # Streams
   Stdin,
   WatchedStdin,
   Stdout,
   Stderr,
+  Reader,
+  Line,
+  Chunk,
+  Bytes,
+  # Files and directories
   Files,
   InputFile,
   OutputFile,
+  OutputMode.*,
   EditFile,
+  EditMode.*,
   Directories,
   Directory,
   Entry,
   Kind,
   Info,
-  ListError,
-  InspectError,
-  Entropy,
+  # Time and randomness
   MonotonicClock,
   Instant,
   WallClock,
+  Entropy,
+  # Network
   Listeners,
   TcpListener,
   WatchedTcpListener,
@@ -139,35 +144,57 @@ export {
   Datagrams,
   UdpSocket,
   WatchedUdpSocket,
+  Datagram,
+  Address,
+  Ip.*,
+  # Watching
   Watchers,
   Watcher,
+  Change,
   StopRequests,
   WatchedStopRequests,
+  # Tasks
+  both!,
+  all!,
+  first!,
+  each_at_once!,
+  with_shared!,
+  Shared,
+  try_every_order!,
+  World,
+  Tried,
+  # Threads
   Workers,
   Worker,
   Sender,
   Receiver,
   WatchedSender,
   WatchedReceiver,
-  ChannelError,
   Cores,
   Job,
-  Change,
-  Ip.*,
-  Address,
-  Datagram,
-  BindError,
-  AcceptError,
-  ConnectError,
-  ReceiveError,
-  SendError,
-  ReceiveDatagramError,
-  SendDatagramError,
-  WatchError,
-  Bytes,
-  Chunk,
-  OutputMode.*,
-  EditMode.*,
+  # Other programs
+  Programs,
+  Command,
+  command,
+  shell,
+  Streams,
+  Status,
+  Process,
+  WatchedProcess,
+  RunLimits,
+  Finished,
+  InputPipe,
+  OutputPipe,
+  WatchedInputPipe,
+  WatchedOutputPipe,
+  # Windows
+  WindowEvent.*,
+  Display,
+  LocalSocket,
+  SharedMemory,
+  # Sound
+  Sound,
+  # Errors
   IoError,
   OpenError,
   ReadError,
@@ -177,31 +204,22 @@ export {
   CloseError,
   RenameError,
   RemoveError,
+  ListError,
+  InspectError,
   EntropyError,
-  Display,
-  Sound,
-  LocalSocket,
-  SharedMemory,
-  LocalError,
-  WindowEvent.*,
+  BindError,
+  AcceptError,
+  ConnectError,
+  ReceiveError,
+  SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
+  WatchError,
   PresentError,
-  Environment,
-  Programs,
-  Command,
-  command,
-  shell,
-  Streams,
-  Status,
+  ChannelError,
+  LocalError,
   StartError,
-  Process,
-  WatchedProcess,
-  RunLimits,
-  Finished,
   RunError,
-  InputPipe,
-  OutputPipe,
-  WatchedInputPipe,
-  WatchedOutputPipe,
   PipeWriteError,
 }
 
@@ -228,7 +246,15 @@ start!(main!) -> main!(Host({
   programs: Programs,
 }))
 
-# The capabilities this target passes to `main!`.
+# What `main!` is passed: the capabilities a program has on its target.
+#
+# ```faun
+# main!(host) -> (
+#   name = host.args!().get(1).try_map(Str.from_utf8).ok_or("you")
+#   host.println!("Hello, ${name}!")
+#   host.exit!(0)
+# )
+# ```
 Host : {
   stdin: Stdin,
   stdout: Stdout,

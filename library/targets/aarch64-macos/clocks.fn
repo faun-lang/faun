@@ -21,6 +21,17 @@ WallClock : [WallClock].(
 )
 
 # A clock for measuring elapsed time within a run.
+#
+# ```faun
+# main!(host) -> (
+#   clock = host.monotonic_clock
+#   start = clock.now!()
+#   _ = clock.sleep!(Duration.of_milliseconds(250))
+#   slept = clock.now!().since(start)
+#   host.println!("Slept for ${slept.to_text()}")
+#   host.exit!(0)
+# )
+# ```
 MonotonicClock : [MonotonicClock].(
   # Returns the current instant, never earlier than a previous reading.
   now! : MonotonicClock => Instant

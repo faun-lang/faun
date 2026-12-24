@@ -36,6 +36,10 @@ impl Target for Aarch64Macos {
         "aarch64-macos"
     }
 
+    fn title(&self) -> &'static str {
+        "macOS"
+    }
+
     fn word(&self) -> u16 {
         WORD_BITS
     }

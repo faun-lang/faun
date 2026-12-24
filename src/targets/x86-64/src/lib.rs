@@ -101,6 +101,13 @@ impl Target for X86_64 {
         }
     }
 
+    fn title(&self) -> &'static str {
+        match self.system {
+            OperatingSystem::Linux => "Linux",
+            OperatingSystem::Windows => "Windows",
+        }
+    }
+
     fn word(&self) -> u16 {
         WORD_BITS
     }

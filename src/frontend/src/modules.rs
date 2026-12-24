@@ -363,6 +363,8 @@ pub(crate) struct Loader {
 
 pub(crate) struct LoadedSources<'a> {
     pub(crate) modules: &'a [LoadedModule],
+    /// The host is absent while the standard package is loaded alone.
+    pub(crate) host: Option<ModuleId>,
     pub(crate) sources: &'a Sources,
     pub(crate) symbols: &'a mut Symbols,
 }
@@ -399,6 +401,7 @@ impl Loader {
     pub(crate) fn parts(&mut self) -> LoadedSources<'_> {
         LoadedSources {
             modules: &self.pending,
+            host: self.host,
             sources: &self.sources,
             symbols: &mut self.symbols,
         }

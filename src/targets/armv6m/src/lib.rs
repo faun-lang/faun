@@ -36,6 +36,10 @@ impl Target for Armv6mMkr1010 {
         "armv6m-mkr1010"
     }
 
+    fn title(&self) -> &'static str {
+        "MKR1010"
+    }
+
     fn word(&self) -> u16 {
         WORD_BITS
     }

@@ -104,29 +104,17 @@ fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(),
 
 fn write_docs(command: &args::DocsCommand, on_warnings: OnWarnings) -> Result<(), Diagnostic> {
     let args::DocsCommand {
-        target,
-        source,
+        roots,
         output,
         source_url,
         home_url,
     } = command;
-    let platform = faun_driver::platform(*target);
-    let resolved = faun_frontend::resolve_package(source, &platform, resolve_packages(source)?)?;
-    let checked = faun_frontend::check_resolved(resolved)?;
-    let inferred = docs::inferred(&checked);
-    report_warnings(
-        faun_frontend::lower_checked(checked, &platform)?,
-        on_warnings,
-    )?;
-    let program = faun_frontend::load_program(source, &platform, resolve_packages(source)?)?;
-    let sources = source_links(source, source_url.as_deref());
-    let warnings = docs::write(
-        &program,
-        &inferred,
-        output,
-        sources.as_ref(),
-        home_url.as_deref(),
-    )?;
+    let package = roots
+        .iter()
+        .map(|root| read_documented(root, on_warnings))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sources = source_links(roots, source_url.as_deref());
+    let warnings = docs::write(&package, output, sources.as_ref(), home_url.as_deref())?;
     report_warnings(
         faun_frontend::WithWarnings {
             output: (),
@@ -140,15 +128,31 @@ fn write_docs(command: &args::DocsCommand, on_warnings: OnWarnings) -> Result<()
     ))
 }
 
-fn source_links(source: &Path, url: Option<&str>) -> Option<docs::SourceLinks> {
-    let root = source
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+fn source_links(roots: &[args::DocsRoot], url: Option<&str>) -> Option<docs::SourceLinks> {
+    let directory = docs::directory_of(roots.iter().map(|root| root.source.as_path()));
     url.map_or_else(
-        || docs::SourceLinks::derived(root),
-        |url| Some(docs::SourceLinks::given(root, url)),
+        || docs::SourceLinks::derived(&directory),
+        |url| Some(docs::SourceLinks::given(&directory, url)),
     )
+}
+
+fn read_documented(
+    args::DocsRoot { target, source }: &args::DocsRoot,
+    on_warnings: OnWarnings,
+) -> Result<docs::Documented, Diagnostic> {
+    let platform = faun_driver::platform(*target);
+    let resolved = faun_frontend::resolve_package(source, &platform, resolve_packages(source)?)?;
+    let checked = faun_frontend::check_resolved(resolved)?;
+    let inferred = docs::inferred(&checked);
+    report_warnings(
+        faun_frontend::lower_checked(checked, &platform)?,
+        on_warnings,
+    )?;
+    Ok(docs::Documented {
+        target: target.title(),
+        program: faun_frontend::load_program(source, &platform, resolve_packages(source)?)?,
+        inferred,
+    })
 }
 
 fn check_package(

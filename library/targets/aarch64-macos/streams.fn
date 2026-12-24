@@ -45,6 +45,13 @@ export {
 }
 
 # The standard input stream.
+#
+# ```faun
+# main!(host) -> (
+#   shouted = host.stdin.map_lines!(host.stdout, |line| "${line}!")
+#   host.exit!(if shouted.is_ok() then 0 else 1)
+# )
+# ```
 Stdin : [Stdin].(
   # Reads up to the requested number of bytes, or returns `Ok(End)` at the
   # end of the stream. A request for zero returns `Ok(Data([]))` without

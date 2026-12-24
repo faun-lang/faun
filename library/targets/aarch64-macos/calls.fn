@@ -660,7 +660,7 @@ watch_stops!(watcher, key) -> (
 # Requests to stop that a watcher reports, in place of stopping the program,
 # until this is closed.
 WatchedStopRequests : [WatchedStopRequests].(
-  # Lets the next request stop the program.
+  # Lets the next request stop the program. Those already made are dropped.
   close! : WatchedStopRequests => {}
   close!(_) -> (
     signal_action!(2, defaulted)

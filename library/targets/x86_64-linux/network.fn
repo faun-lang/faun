@@ -286,6 +286,32 @@ registering!(socket, queue, key) -> register!(queue, socket, key) is (
 )
 
 # A socket that accepts connections. Call `close!` when finished.
+#
+# ```faun
+# import faun {close_after!}
+# import faun.host {Ip, TcpListener, TcpStream}
+#
+# answer! : TcpStream => Result({}, _)
+# answer!(stream) -> (
+#   _ = stream.read_some!(4096)?
+#   stream.write!("Hello!\n".to_utf8())
+# )
+#
+# serve! : TcpListener => Result({}, _)
+# serve!(listener) -> (
+#   _ = close_after!(listener.accept!()?, answer!)
+#   serve!(listener)
+# )
+#
+# main!(host) -> (
+#   host.listeners.open!({ip: Ip.loopback, port: 8080}) is Ok(listener)
+#     else return host.exit!(1)
+#   served = serve!(listener)
+#   _ = listener.close!()
+#   host.println!("${served}")
+#   host.exit!(1)
+# )
+# ```
 TcpListener : [TcpListener(Handle)].(
   # Waits for a connection and returns it.
   accept! : TcpListener => Result(TcpStream, AcceptError)
@@ -442,6 +468,27 @@ longest_wait = 86400000000000
 # A two-way byte stream over a TCP connection. Bytes are sent as they are
 # written, so write what goes together with one call. Call `close!` when
 # finished.
+#
+# ```faun
+# import faun {close_after!}
+# import faun.host {Address, Connections, Ip}
+#
+# ask! : (Connections, Address, Str) => Result(Str, _)
+# ask!(connections, address, question) -> (
+#   opened = connections.open!(address, Duration.of_seconds(5))?
+#   close_after!(opened, |stream| (
+#     stream.write!(question.to_utf8())?
+#     stream.finish_writing!()?
+#     stream.fold_lines!("", |reply, line| "${reply}${line}\n")
+#   ))
+# )
+#
+# main!(host) -> (
+#   reply = ask!(host.connections, {ip: Ip.loopback, port: 8080}, "Hi\n")
+#   host.println!("${reply}")
+#   host.exit!(0)
+# )
+# ```
 TcpStream : [TcpStream(Handle)].(
   # Waits for bytes and returns up to the requested number of them, or
   # `Ok(End)` when the peer finishes sending. A request for zero returns
@@ -763,6 +810,28 @@ Watchers : [Watchers].(
 # returned `Error(WouldWait)`, or read or wrote less than was asked of it, so
 # use what changed until one does. After a change that `is_ended` or `is_urgent`, a read
 # of less than was asked for says nothing.
+#
+# ```faun
+# import faun.host {Host, Watcher}
+#
+# wait_for_stop! : (Host, Watcher) => Result(Bool, _)
+# wait_for_stop!(host, watcher) -> (
+#   requests = host.stop_requests.watch_with!(watcher, 1)?
+#   deadline = host.monotonic_clock.now!().shift(Duration.of_seconds(10))
+#   changes = watcher.wait_until!(deadline)
+#   requests.close!()
+#   Ok(changes.any(|change| change.key == 1))
+# )
+#
+# main!(host) -> (
+#   host.println!("Press Ctrl-C within ten seconds")
+#   host.watchers.open!() is Ok(watcher) else return host.exit!(1)
+#   stopped = wait_for_stop!(host, watcher)
+#   _ = watcher.close!()
+#   host.println!("${stopped}")
+#   host.exit!(0)
+# )
+# ```
 Watcher : [Watcher(Queue)].(
   # Waits for changes and returns them. An empty list says only that nothing is
   # known to have changed, as after a signal or a day.

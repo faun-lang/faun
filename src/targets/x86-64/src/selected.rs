@@ -141,8 +141,23 @@ impl Machine for X86 {
 
     const NAME: &'static str = "x86";
     const WORD_BITS: u16 = WORD_BITS;
-    const ARG_REGISTERS: &'static [Reg] =
-        &[Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::Rcx, Reg::R8, Reg::R9];
+    const ARG_REGISTERS: &'static [Reg] = &[
+        Reg::Xmm7,
+        Reg::Xmm6,
+        Reg::Xmm5,
+        Reg::Xmm4,
+        Reg::Xmm3,
+        Reg::Xmm2,
+        Reg::Xmm1,
+        Reg::Xmm0,
+        Reg::Rdi,
+        Reg::Rsi,
+        Reg::Rdx,
+        Reg::Rcx,
+        Reg::R8,
+        Reg::R9,
+    ];
+    const VECTOR_ARGUMENTS: usize = 8;
     const RESULT_REGISTERS: &'static [Reg] = &RESULT_REGISTERS;
     const EXIT_REGISTER: &'static [Reg] = &EXIT_REGISTER;
     const GPRS: RegSet = GPRS;
@@ -411,7 +426,7 @@ fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
         Raw::Import { .. } => WINDOWS_ARGUMENTS.get(use_at).copied(),
         Raw::Call => match use_at {
             0 => Some(Reg::Rax),
-            _ => abi_register(use_at - 1),
+            _ => X86::argument_registers(0).get(use_at - 1).copied(),
         },
         Raw::Exit | Raw::RestartThread => Some(Reg::Rdi),
         Raw::Kept(_) | Raw::Thread(_) | Raw::LoadShared => None,
@@ -485,7 +500,9 @@ impl Placed for Inst {
                 Constraint::Tied(0)
             }
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
-            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Call | Opcode::Digits => {
+                Constraint::Fixed(X86::argument_register(self.immediate, use_at)?)
+            }
             Opcode::Block => Constraint::Fixed(block_operand(self.immediate, use_at)?),
             Opcode::Target(Extra::Raw(raw)) => {
                 raw_operand(raw, use_at).map_or(Constraint::Any, Constraint::Fixed)
@@ -511,6 +528,7 @@ impl Placed for Inst {
     fn allowed(self, role: Role, use_at: usize) -> RegSet {
         match self.opcode {
             Opcode::FloatNotAbove | Opcode::Truncate if role == Role::Use => XMMS,
+            Opcode::Call if role == Role::Use && use_at < self.immediate.float_arguments() => XMMS,
             Opcode::Target(Extra::FloatOfWhole) if role == Role::Def => XMMS,
             Opcode::Float
             | Opcode::Target(
@@ -554,18 +572,6 @@ const fn overwritten(float: barb::float::Float) -> Option<usize> {
     }
 }
 
-const fn abi_register(at: usize) -> Option<Reg> {
-    match at {
-        0 => Some(Reg::Rdi),
-        1 => Some(Reg::Rsi),
-        2 => Some(Reg::Rdx),
-        3 => Some(Reg::Rcx),
-        4 => Some(Reg::R8),
-        5 => Some(Reg::R9),
-        _ => None,
-    }
-}
-
 type Terminator = registers::Terminator<Reg>;
 type Inst = selection::Inst<Extra>;
 
@@ -576,7 +582,7 @@ const RESULT_REGISTERS: [Reg; 6] = [Reg::Rax, Reg::Rdx, Reg::Rcx, Reg::Rsi, Reg:
 
 pub(crate) const CALL_ABI: faun_machine::targets::CallAbi =
     faun_machine::targets::CallAbi::Registers {
-        arguments: X86::ARG_REGISTERS.len(),
+        arguments: X86::ARG_REGISTERS.len() - X86::VECTOR_ARGUMENTS,
         results: RESULT_REGISTERS.len(),
     };
 
@@ -1336,6 +1342,58 @@ mod tests {
         assert_eq!(
             inst.operand_spec(2).unwrap().constraint,
             Constraint::Fixed(Reg::Rsi)
+        );
+    }
+
+    /// The words passed on the stack by a function of so many floats and
+    /// words, whichever come first.
+    fn stacked(floats: usize, words: usize) -> usize {
+        let program = faun_machine::programs::abi::floats(floats, words);
+        let selected = select_plain(&program).unwrap();
+        let stacked: Vec<_> = (selected.functions.iter())
+            .map(|function| function.stack_params)
+            .filter(|&stacked| stacked > 0)
+            .collect();
+        assert!(stacked.is_empty() || stacked.len() == 2 && stacked[0] == stacked[1]);
+        stacked.first().copied().unwrap_or(0)
+    }
+
+    #[test]
+    fn floats_leave_the_general_registers_to_words() {
+        assert_eq!(stacked(8, 6), 0);
+        assert_eq!(stacked(1, 7), 1);
+        assert_eq!(stacked(9, 1), 1);
+        assert_eq!(stacked(11, 9), 6);
+    }
+
+    /// Eight bytes that only whole-number instructions read are a word.
+    #[test]
+    fn words_travel_in_general_registers() {
+        let program = faun_machine::programs::abi::function(9, 1);
+        let selected = select_plain(&program).unwrap();
+        let most = (selected.functions.iter()).map(|function| function.stack_params);
+        assert_eq!(most.max(), Some(3));
+    }
+
+    /// The vDSO, which nothing says more of than its address, takes what the
+    /// C convention does.
+    #[test]
+    fn calls_of_code_outside_the_program_pass_words() {
+        let inst = Inst {
+            opcode: Opcode::Target(Extra::Raw(Raw::Call)),
+            result: None,
+            operands: Range::of(0, 3),
+            immediate: Immediate::None,
+            at: faun_machine::ir::Line::default(),
+        };
+        let placed = [0, 1, 2].map(|at| {
+            let spec = inst.operand_spec(at).unwrap();
+            assert_eq!(spec.allowed, GPRS);
+            spec.constraint
+        });
+        assert_eq!(
+            placed,
+            [Reg::Rax, Reg::Rdi, Reg::Rsi].map(Constraint::Fixed)
         );
     }
 

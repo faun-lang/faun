@@ -84,6 +84,7 @@ mod echoes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod evaluate;
 mod fit;
+mod float_reads;
 mod frame;
 mod frame_calls;
 mod fronts;
@@ -120,12 +121,14 @@ mod selects;
 mod sequence;
 mod shifts;
 mod short_calls;
+mod signed_words;
 mod simplify;
 mod sink;
 mod split;
 mod statics;
 mod steady;
 mod steady_words;
+mod sums;
 mod tail;
 mod thread;
 mod types;
@@ -158,6 +161,7 @@ pub use data_layout::{
 };
 pub(crate) use fit::fit_if_needed;
 pub use fit::{Budget, fit};
+pub use float_reads::float_reads;
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
 pub(crate) use frame_calls::pass_in_frames;
 pub use high_products::expand_high_products;
@@ -280,6 +284,8 @@ mod select_tests;
 #[cfg(test)]
 mod short_calls_tests;
 #[cfg(test)]
+mod signed_words_tests;
+#[cfg(test)]
 mod split_tests;
 #[cfg(test)]
 mod steady_tests;
@@ -304,3 +310,5 @@ mod zero_width_tests;
 
 #[cfg(test)]
 mod float_compare_tests;
+#[cfg(test)]
+mod float_reads_tests;
