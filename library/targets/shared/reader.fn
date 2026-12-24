@@ -11,6 +11,23 @@ Line = [Line(List(U8)), End]
 # A stream with a buffer of unread bytes. Continue with the reader
 # returned by each operation. Reusing an older reader can repeat buffered
 # bytes. For resources such as files, the compiler rejects that reuse.
+#
+# ```faun
+# import faun.host {Line, Reader}
+#
+# text : Result(Line, e) -> Str
+# text(Ok(Line(bytes))) -> Str.from_utf8(bytes).ok_or("?")
+# text(_) -> "?"
+#
+# main!(host) -> (
+#   host.print!("Name: ")
+#   (reader, name) = Reader.new(host.stdin).next_line!()
+#   host.print!("Town: ")
+#   (_, town) = reader.next_line!()
+#   host.println!("Hello, ${text(name)} from ${text(town)}!")
+#   host.exit!(0)
+# )
+# ```
 Reader(r) : {input: r, unread: Unread}.(
   # Returns a reader for the stream without reading from it.
   new : r -> Reader(r)

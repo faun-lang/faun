@@ -7,6 +7,14 @@ export {Entropy.*}
 # A source of cryptographically secure random bytes. Each call draws fresh
 # bytes from the system. For repeatable sequences, use a separate
 # generator with a known seed.
+#
+# ```faun
+# main!(host) -> (
+#   host.entropy.bytes!(16) is Ok(token) else return host.exit!(1)
+#   host.println!(Str.hex(token))
+#   host.exit!(0)
+# )
+# ```
 Entropy : [Entropy].(
   # Returns the requested number of random bytes, or
   # `Error(NoEntropy)` if the generator cannot supply them.

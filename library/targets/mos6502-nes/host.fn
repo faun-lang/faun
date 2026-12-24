@@ -54,6 +54,27 @@ Host : {
 )
 
 # The picture: the sprites, their pictures and the colours.
+#
+# ```faun
+# import faun.host {Pad, Ppu}
+#
+# square : List(U8)
+# square = List.repeat(255, 16)
+#
+# play! : (Ppu, Pad, U8) => []
+# play!(ppu, pad, x) -> (
+#   ppu.sprite!(0, x, 112, 0)
+#   ppu.wait_frame!()
+#   play!(ppu, pad, if pad.read!().right() then x + 1 else x)
+# )
+#
+# main!(host) -> (
+#   host.ppu.load_sprite_tiles!(square)
+#   host.ppu.palette!(List.repeat(15, 16).concat(List.repeat(48, 16)))
+#   host.ppu.show!()
+#   play!(host.ppu, host.pad, 120)
+# )
+# ```
 Ppu : [Ppu].(
   # Loads sprite tiles starting at tile zero. Each eight-by-eight tile uses
   # sixteen bytes. The first eight give the low colour bit for each row and
