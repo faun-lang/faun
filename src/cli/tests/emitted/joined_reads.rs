@@ -42,6 +42,17 @@ main!(host) -> (
 )
 "#;
 
+/// [`WORDS`] at positions up to five apart. The next position can be more
+/// than a list is long, so only the guard bounds the sums from it.
+fn striding() -> String {
+    WORDS.replace("(bytes, at + 1, (sum", "(bytes, at + 1 + sum % 5, (sum")
+}
+
+/// [`striding`] where the guard leaves the last byte in doubt.
+fn unguarded() -> String {
+    striding().replace("at + 4 <=", "at + 3 <=")
+}
+
 fn word_reads(source: &str) -> usize {
     Emitted::of_target(Stage::Target, "x86_64-linux", source).count(Pattern::Load(Width::Bits32))
 }
@@ -49,6 +60,7 @@ fn word_reads(source: &str) -> usize {
 #[test]
 fn reads_adjacent_bytes_joined_little_endian_as_a_word() {
     assert_eq!(word_reads(WORDS), 1);
+    assert_eq!(word_reads(&striding()), 1);
 }
 
 #[test]
@@ -66,8 +78,18 @@ fn reads_bytes_joined_out_of_order_one_by_one() {
 }
 
 #[test]
+fn reads_bytes_one_by_one_where_the_last_may_be_past_the_end() {
+    assert_eq!(word_reads(&unguarded()), 0);
+}
+
+#[test]
 fn joined_words_print_alike_on_every_target() {
-    for (source, expected) in [(WORDS, "8113235"), (MATCHED, "717357234")] {
+    for (source, expected) in [
+        (WORDS, "8113235"),
+        (MATCHED, "717357234"),
+        (&striding(), "2704786"),
+        (&unguarded(), "2738678"),
+    ] {
         let package = Package::new("words", source);
         for target in MACHINES {
             let Ran {

@@ -144,7 +144,9 @@ impl Search<'_> {
             {
                 self.byte(byte, u8::try_from(by).ok()?)
             }
-            Op::Convert { value: byte } if self.keeps(byte, value) => self.byte(byte, shift),
+            Op::Convert { value: byte } if self.program.keeps_number(byte, value) => {
+                self.byte(byte, shift)
+            }
             _ => None,
         }
     }
@@ -230,7 +232,7 @@ impl Search<'_> {
                 values: Vec::new(),
                 number: i128::from(number),
             },
-            Some(Op::Convert { value: from }) if self.keeps(from, value) => {
+            Some(Op::Convert { value: from }) if self.program.keeps_number(from, value) => {
                 self.sum(from, depth - 1)
             }
             Some(Op::Binary {
@@ -256,20 +258,6 @@ impl Search<'_> {
             class @ Class::Bounded(_) => !class.wraps() || bits <= 64,
             _ => false,
         }
-    }
-
-    /// Whether `result`, converted from `value`, is the same number.
-    fn keeps(&self, value: ValueId, result: ValueId) -> bool {
-        let word = self.program.word().bits();
-        let bits = |class: Class| match class {
-            Class::Word | Class::Address => Some(word),
-            Class::Bounded(_) => class.width(),
-            Class::Natural | Class::Cell(_) | Class::Buffer(_) | Class::Frame(_) => None,
-        };
-        let (from, to) = (self.program.class(value), self.program.class(result));
-        bits(from)
-            .zip(bits(to))
-            .is_some_and(|(from, to)| from <= to)
     }
 
     /// The bytes `op` joins, where it is a join of adjacent byte reads that
