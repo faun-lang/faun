@@ -1,13 +1,25 @@
 //! The parts that a comment and a declaration are shown in, and compared by
 //! where targets differ.
 
-/// The paragraphs and lists of a comment, which blank lines separate.
+/// What marks the first line of code in a comment, and alone its last.
+pub(crate) const FENCE: &str = "```";
+
+/// The paragraphs, lists and blocks of code of a comment. A blank line ends
+/// one, except within code.
 pub(crate) fn blocks(comment: &str) -> Vec<String> {
-    comment
-        .split("\n\n")
-        .filter(|block| !block.trim().is_empty())
-        .map(str::to_owned)
-        .collect()
+    let mut blocks = Vec::new();
+    let mut open: Vec<&str> = Vec::new();
+    let mut in_code = false;
+    for line in comment.lines() {
+        if line.is_empty() && !in_code {
+            blocks.extend(joined(&mut open));
+            continue;
+        }
+        in_code ^= line.starts_with(FENCE);
+        open.push(line);
+    }
+    blocks.extend(joined(&mut open));
+    blocks
 }
 
 fn joined(lines: &mut Vec<&str>) -> Option<String> {
@@ -48,6 +60,18 @@ pub(crate) fn members(declaration: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blank_line_in_code_ends_no_block() {
+        assert_eq!(
+            blocks("One\nparagraph.\n\n```faun\na = 1\n\nb = 2\n```\n\n- A\n- list\n"),
+            [
+                "One\nparagraph.",
+                "```faun\na = 1\n\nb = 2\n```",
+                "- A\n- list"
+            ]
+        );
+    }
 
     #[test]
     fn a_member_has_the_comments_above_it() {

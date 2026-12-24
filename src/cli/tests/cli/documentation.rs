@@ -353,3 +353,27 @@ fn groups_types_under_the_comments_of_an_export_list() {
         ["Types", "Flat shapes", "Solid shapes, with a volume"]
     );
 }
+
+#[test]
+fn shows_code_in_a_comment_as_code() {
+    let scratch = Package::empty("code-docs");
+    let entry = scratch.write(
+        "greeting.fn",
+        "export {greet!}\n\nimport faun.host {Host}\n\n# Greets.\n#\n# ```faun\n\
+         # main!(host) -> (\n#   greet!(host)\n#\n#   host.exit!(0)\n# )\n# ```\n\
+         greet! : Host => {}\ngreet!(host) -> host.println!(\"Hello\")\n",
+    );
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let index = read(&site.join("index.html"));
+    let (_, code) = index
+        .split_once(r#"<p>Greets.</p><pre class="examples"><code>"#)
+        .unwrap();
+    let (code, _) = code.split_once("</code></pre>").unwrap();
+    assert!(
+        code.contains(r#"<span class="effect">greet!</span>(host)"#),
+        "{code}"
+    );
+    assert!(code.contains("(host)\n\n  host."), "{code}");
+    assert!(!index.contains("```"));
+}

@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use super::definitions::{Definition, Origin};
 use super::highlight::{escape, highlight};
-use super::parts::{blocks, members};
+use super::parts::{FENCE, blocks, members};
 use super::variants::{On, Variants, runs};
 use super::{Child, Links, PackageName, Page, PageKind};
 
@@ -364,7 +364,7 @@ impl<'a> Site<'a> {
         )
     }
 
-    /// A comment as paragraphs and lists, with its code spans linked. On
+    /// A comment as paragraphs, lists and code, with its code spans linked. On
     /// a type's page, `prefix` names the type, so a bare name finds a method.
     fn prose(
         &self,
@@ -390,7 +390,11 @@ impl<'a> Site<'a> {
     fn blocks(&self, blocks: &[String], root: &str, prefix: &str, parameters: &[String]) -> String {
         let mut html = String::new();
         for block in blocks {
-            if block.trim_start().starts_with("- ") {
+            if let Some(fenced) = block.strip_prefix(FENCE) {
+                let (_, code) = fenced.split_once('\n').unwrap_or_default();
+                let code = code.strip_suffix(FENCE).unwrap_or(code);
+                html.push_str(&self.examples(code.trim_end(), root));
+            } else if block.trim_start().starts_with("- ") {
                 html.push_str("<ul>");
                 for item in block.trim_start()[2..].split("\n- ") {
                     let _ = write!(
