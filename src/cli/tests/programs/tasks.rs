@@ -8,7 +8,7 @@ use crate::support::Package;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn at_root(name: &str) -> PathBuf {
@@ -139,9 +139,8 @@ fn until(lines: &mut impl BufRead, text: &str) -> String {
     line
 }
 
-#[test]
-fn room_serves_everyone_until_interrupted() {
-    let package = Package::empty("live-room");
+/// The room, built and started on a free port in a directory of its own.
+fn room(package: &Package) -> (Child, u16) {
     let built = package.root().join("live");
     let output = format!("--output={}", built.display());
     let example = at_root("examples/live");
@@ -152,77 +151,77 @@ fn room_serves_everyone_until_interrupted() {
     for name in ["index.html", "live.css", "live.js"] {
         std::fs::copy(example.join("site").join(name), site.join(name)).unwrap();
     }
-
     let port = two_ports();
-    let mut server = Command::new(&built)
+    let server = Command::new(&built)
         .arg(port.to_string())
         .current_dir(package.root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut typed = server.stdin.take().unwrap();
-    let page = asked(
-        port,
-        "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
-    );
-    assert!(page.contains("<title>A room in Faun</title>"), "{page}");
-    let files = asked(
-        port,
-        "GET /files HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
-    );
-    assert_eq!(files.matches("  live.").count(), 2, "{files}");
+    (server, port)
+}
 
-    let terminal = connect(port + 1);
-    let mut heard = BufReader::new(terminal.try_clone().unwrap());
-    until(&mut heard, "came in");
-    typed.write_all(b"typed here\n").unwrap();
-    assert_eq!(until(&mut heard, "typed"), "the host: typed here\n");
-
-    // The RFC's sample key and the answer it gives.
-    let mut browser = connect(port);
-    browser
+/// A page's WebSocket, after the handshake.
+fn page(port: u16) -> BufReader<TcpStream> {
+    let mut stream = connect(port);
+    // The RFC's sample key and what it is answered with.
+    stream
         .write_all(
             b"GET /live HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\
               Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
               Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
         )
         .unwrap();
-    let mut frames = BufReader::new(browser.try_clone().unwrap());
+    let mut frames = BufReader::new(stream);
     until(&mut frames, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
-    until(&mut heard, "came in");
-    browser
-        .write_all(&masked("say hello from the page"))
-        .unwrap();
-    until(&mut heard, "hello from the page");
-    // Every tile is a frame of 4,099 bytes.
-    browser
-        .write_all(&masked("look -0.6 0.0 0.0042 768 512"))
-        .unwrap();
+    frames
+}
+
+/// It is interrupted while it draws, and everyone still gets its last words.
+#[test]
+fn room_serves_everyone_until_interrupted() {
+    let package = Package::empty("live-room");
+    let (mut server, port) = room(&package);
+    let get = |path| {
+        let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        asked(port, &request)
+    };
+    assert!(get("/").contains("<title>A room in Faun</title>"));
+    assert_eq!(get("/files").matches("  live.").count(), 2);
+
+    let mut terminal = BufReader::new(connect(port + 1));
+    until(&mut terminal, "came in");
+    let mut typed = server.stdin.take().unwrap();
+    typed.write_all(b"typed here\n").unwrap();
+    assert_eq!(until(&mut terminal, "typed"), "the host: typed here\n");
+    let mut page = page(port);
+    until(&mut terminal, "came in");
+    let mut say = |text| page.get_mut().write_all(&masked(text)).unwrap();
+    say("say hello from the page");
+    until(&mut terminal, "hello from the page");
+    say("look -0.6 0.0 0.0042 768 512");
 
     let sent = Command::new("kill")
         .args(["-INT", &server.id().to_string()])
         .status()
         .unwrap();
     assert!(sent.success());
-    until(&mut heard, "Goodbye!");
+    until(&mut terminal, "Goodbye!");
     let mut rest = Vec::new();
-    frames.read_to_end(&mut rest).unwrap();
+    page.read_to_end(&mut rest).unwrap();
     assert!(
         rest.ends_with(&[0x88, 2, 0x03, 0xe9]),
         "a frame that closes"
     );
+    drop((page, terminal));
     let ended = server.wait_with_output().unwrap();
     assert!(ended.status.success());
     let printed = String::from_utf8(ended.stdout).unwrap();
     let log = std::fs::read_to_string(package.root().join("room.log")).unwrap();
     let count = log.lines().count();
-    assert!(
-        printed.ends_with(&format!(
-            "\nstopped after {count} events, {count} of them in room.log\n"
-        )),
-        "{printed}"
-    );
+    let last = format!("\nstopped after {count} events, {count} of them in room.log\n");
+    assert!(printed.ends_with(&last), "{printed}");
     assert!(log.contains("the host: typed here\n"), "{log}");
 }
 
@@ -235,43 +234,42 @@ fn masked(text: &str) -> Vec<u8> {
     frame
 }
 
+/// Runs a program that waits for what the text says, with a listener.
+fn waits_for(name: &str, tasks: &str) -> (Option<i32>, String) {
+    let source = format!(
+        "import faun.host {{Host, Ip, TcpListener, both!}}
+
+        main!(host) -> (
+          host.listeners.open!({{ip: Ip.loopback, port: 0}}) is Ok(listener)
+            else return host.exit!(1)
+          _ = {tasks}
+          _ = listener.close!()
+          host.exit!(0)
+        )
+
+        accept_one! : TcpListener => Result({{}}, _)
+        accept_one!(listener) -> (
+          stream = listener.accept!()?
+          _ = stream.close!()
+          Ok({{}})
+        )
+
+        ignore! : Host => Result({{}}, _)
+        ignore!(host) -> (
+          _ = host.monotonic_clock.sleep!(Duration.of_milliseconds(1))
+          ignore!(host)
+        )"
+    );
+    let package = Package::new(name, &source);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    (ran.status, ran.stderr)
+}
+
 /// The checker does not see either mistake, and without a word each looks like a
 /// program that hangs.
 #[test]
 fn mistake_ends_program_with_its_reason() {
-    let ends = |name, tasks: &str| {
-        let source = format!(
-            "import faun.host {{Host, Ip, TcpListener, both!}}
-
-            main!(host) -> (
-              host.listeners.open!({{ip: Ip.loopback, port: 0}}) is Ok(listener)
-                else return host.exit!(1)
-              _ = {tasks}
-              _ = listener.close!()
-              host.exit!(0)
-            )
-
-            accept_one! : TcpListener => Result({{}}, _)
-            accept_one!(listener) -> (
-              stream = listener.accept!()?
-              _ = stream.close!()
-              Ok({{}})
-            )
-
-            sleep! : (Host, Int) => Result({{}}, _)
-            sleep!(host, pause) ->
-              host.monotonic_clock.sleep!(Duration.of_milliseconds(pause))
-
-            ignore! : Host => Result({{}}, _)
-            ignore!(host) -> (
-              _ = sleep!(host, 1)
-              ignore!(host)
-            )"
-        );
-        let ran = support::faun(&["run"], &Package::new(name, &source).entry(), &[], b"");
-        (ran.status, ran.stderr)
-    };
-    let (status, stderr) = ends(
+    let (status, stderr) = waits_for(
         "tasks-share",
         "both!(|_| accept_one!(listener), |_| accept_one!(listener))",
     );
@@ -280,13 +278,11 @@ fn mistake_ends_program_with_its_reason() {
         stderr.ends_with("two tasks wait for one resource\n"),
         "{stderr}"
     );
-    let (status, stderr) = ends(
+    let (status, stderr) = waits_for(
         "task-ignores-stop",
         "both!(|_| Error(Over), |_| ignore!(host))",
     );
     assert_eq!(status, Some(253), "{stderr}");
-    assert!(
-        stderr.ends_with("a task goes on though it was told to stop\n"),
-        "{stderr}"
-    );
+    let reason = "a task goes on though it was told to stop\n";
+    assert!(stderr.ends_with(reason), "{stderr}");
 }
