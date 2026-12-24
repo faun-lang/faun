@@ -967,7 +967,11 @@ impl Simplify<'_> {
 
     /// The bounded number the new program has `value`, a natural, as a
     /// conversion of.
-    fn small_word(&self, rebuild: &rewrite::Rebuild<'_>, value: ValueId) -> Option<ValueId> {
+    pub(super) fn small_word(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        value: ValueId,
+    ) -> Option<ValueId> {
         self.small[value.index()].or_else(|| {
             self.widened_word(rebuild.source(), value)
                 .map(|from| rebuild.value(from))

@@ -604,6 +604,50 @@ fn bounded_natural_division_follows_target_policy() {
     }
 }
 
+/// Whether `quotient` of two `U64`s, `a` and `b`, calls the routines that
+/// multiply and divide naturals.
+fn quotient_calls_natural_routines(target: &str, quotient: &str) -> bool {
+    let emitted = Emitted::of_target(
+        Stage::Target,
+        target,
+        &format!(
+            "
+            main!(host) -> (
+              a = U64.wrap(host.args!().size()) * 0x9e3779b97f4a7c15
+              b = U64.wrap(host.args!().size()) * 0xbf58476d1ce4e5b9
+              host.exit!(U8.wrap({quotient}))
+            )
+            "
+        ),
+    );
+    let main = emitted.function("main!");
+    ["nat.mul", "nat.div"]
+        .into_iter()
+        .any(|routine| main.count(Pattern::CallPrefix(routine)) > 0)
+}
+
+#[test]
+fn high_half_of_a_u64_product_needs_no_natural() {
+    for target in [
+        "x86_64-linux",
+        "aarch64-macos",
+        "wasm32-wasi",
+        "mos6502-sim65",
+    ] {
+        for quotient in [
+            "a.to_nat() * b.to_nat() / 18446744073709551616",
+            "(a.to_nat() * b.to_nat()).shift_right(64)",
+        ] {
+            assert!(
+                !quotient_calls_natural_routines(target, quotient),
+                "{target}: {quotient}"
+            );
+        }
+        let sum = "(a.to_nat() + 1) * b.to_nat() / 18446744073709551616";
+        assert!(quotient_calls_natural_routines(target, sum), "{target}");
+    }
+}
+
 /// `total` walks a range, which counts what is left down beside the number
 /// it is at; `kept` counts down the same way, and reads what is left.
 fn counted_down(target: &str) -> Emitted {
