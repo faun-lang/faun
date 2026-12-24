@@ -532,6 +532,19 @@ bad(words) -> (
     }
 
     #[test]
+    fn a_tag_is_no_use_of_the_alias_with_its_name() {
+        let surveyed = Surveyor::of(
+            "Bad = [Bad(Nat)]\nbad : Nat -> Bad\nbad(at) -> Bad(at)\nalone : Bad\nalone = bad(0)\n",
+        );
+        let [declared, given, made] = surveyed.uses("Bad")[..] else {
+            panic!("three uses: {:?}", surveyed.uses("Bad"));
+        };
+        assert!(matches!(declared, Meaning::Type(_)));
+        assert_eq!(declared, given);
+        assert_eq!(given, made);
+    }
+
+    #[test]
     fn an_import_means_what_its_module_exports() {
         let shapes = "export {Tile.*, Shape.*, Card.*}
 Tile : Nat

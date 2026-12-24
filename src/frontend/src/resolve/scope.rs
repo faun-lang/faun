@@ -60,6 +60,18 @@ impl Scope {
         Some(binding)
     }
 
+    /// The type whose constructors `name` lacks. An alias names a structural
+    /// type, whose row may hold a tag of the alias's own name.
+    pub(super) fn use_data(&self, name: s::Name, spelling: Symbol) -> Option<&TypeBinding> {
+        self.used.borrow_mut().insert(spelling);
+        let binding = self.names.types.get(&spelling)?;
+        if binding.is_alias() {
+            return None;
+        }
+        self.record(|recorder| recorder.name(name, Meaning::Type(binding.canonical)));
+        Some(binding)
+    }
+
     pub(super) fn use_constructors(&self, spelling: Symbol) -> Option<&[Symbol]> {
         self.used.borrow_mut().insert(spelling);
         self.names.constructors.get(&spelling).map(Vec::as_slice)
