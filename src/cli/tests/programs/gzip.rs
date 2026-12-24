@@ -179,8 +179,7 @@ fn library_reads_header() {
         .status()
         .unwrap();
     assert!(status.success());
-    // `-N` keeps the name and time even where `GZIP_NO_TIMESTAMPS` is set,
-    // as the Nix build sandbox sets it.
+    // `-N` keeps the name and time even where `GZIP_NO_TIMESTAMPS` is set.
     let status = Command::new("gzip").arg("-N").arg(&path).status().unwrap();
     assert!(status.success());
     let file = std::fs::read(directory.join("story.txt.gz")).unwrap();

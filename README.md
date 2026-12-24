@@ -108,6 +108,16 @@ Programs need AVX2 by default. For an older x86-64 processor, build with `--leve
 
 Next, read the [language reference](docs/README.md).
 
+## Working on Faun
+
+With [just](https://just.systems) installed, `just check` runs the lints. `just test` runs the tests, and also needs:
+
+- [cargo-nextest](https://nexte.st)
+- [Wasmtime](https://wasmtime.dev)
+- `sim65`, from [cc65](https://cc65.github.io)
+- `gzip`
+- `python3` with the package `unicorn`
+
 ## Roadmap
 
 - Environment variables, name lookup and starting other programs

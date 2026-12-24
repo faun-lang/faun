@@ -7,7 +7,7 @@ AppKit, Core Graphics and the Objective-C runtime, whose functions dyld
 binds into a table in `__DATA` as it loads them.
 
 ```sh
-nix develop -c cargo build --locked --release -p faun
+cargo build --locked --release -p faun
 target/release/faun build --target aarch64-macos examples/hello.fn -o target/hello
 ```
 
