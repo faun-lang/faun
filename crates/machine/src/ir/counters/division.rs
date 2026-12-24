@@ -13,6 +13,10 @@
 //!
 //! A counter that cannot wrap never reaches a width of zero, so the column
 //! stays the counter and the row stays zero, as dividing by zero gives.
+//!
+//! The row is itself a counter then, stepped where the column starts again.
+//! A walk over a grid of three dimensions divides it in turn, as in
+//! `at / width % height`, and carries that remainder and quotient too.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -66,8 +70,17 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
 /// What a loop's counter at `at` is divided by, from before the loop.
 struct Plan {
     at: usize,
+    steps: Steps,
     from_zero: bool,
     divisor: ValueId,
+}
+
+/// When a counter steps by one.
+#[derive(Clone, Copy)]
+enum Steps {
+    EveryRound,
+    /// In a round where the test holds.
+    Under(ValueId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,9 +105,7 @@ fn find(reading: &Reading<'_>) -> Option<(Plan, Vec<(ValueId, Part)>)> {
         .chain(params)
         .collect();
     params.iter().enumerate().find_map(|(at, &counter)| {
-        if !reading.is_exact(at) || reading.stepped(at, Binary::Add) != Some(1) {
-            return None;
-        }
+        let steps = Steps::of(reading, at)?;
         let from_zero = reading.is_zero(reading.initial[at]);
         let divisor = source.walk(region).find_map(|(_, results)| {
             let (divisor, _) = part(reading, *results.first()?, counter)?;
@@ -115,11 +126,53 @@ fn find(reading: &Reading<'_>) -> Option<(Plan, Vec<(ValueId, Part)>)> {
         });
         let plan = Plan {
             at,
+            steps,
             from_zero,
             divisor,
         };
         Some((plan, parts))
     })
+}
+
+impl Steps {
+    fn of(reading: &Reading<'_>, at: usize) -> Option<Self> {
+        if !reading.is_exact(at) {
+            return None;
+        }
+        match reading.stepped(at, Binary::Add) {
+            Some(step) => (step == 1).then_some(Self::EveryRound),
+            None => stepped_under(reading, at).map(Self::Under),
+        }
+    }
+}
+
+/// The test under which a round steps parameter `at` by one, where it
+/// otherwise hands it on as it is.
+fn stepped_under(reading: &Reading<'_>, at: usize) -> Option<ValueId> {
+    let source = reading.source;
+    let param = reading.params()[at];
+    let [round] = reading.rounds.as_slice() else {
+        return None;
+    };
+    let (op, answer) = reading.definitions.result(round[at])?;
+    let Op::If {
+        condition,
+        then_region,
+        else_region,
+    } = op
+    else {
+        return None;
+    };
+    let next = source.yielded(then_region)?[answer];
+    let steps = matches!(
+        reading.definitions.op(next),
+        Some(Op::Binary { op: Binary::Add, left, right })
+            if left == param && source.constant_value(right) == Some(1)
+    );
+    (steps
+        && Reading::is_exact_number(source, next)
+        && source.yielded(else_region)?[answer] == param)
+        .then_some(condition)
 }
 
 const fn is_positive(class: Class) -> bool {
@@ -173,7 +226,11 @@ fn part(read: &Reading<'_>, value: ValueId, counter: ValueId) -> Option<(ValueId
     let Op::Binary { op, left, right } = read.definitions.op(value)? else {
         return None;
     };
-    if left != counter || !fits(value) || !fits(right) {
+    let is_counter = left == counter
+        || matches!(read.definitions.op(left), Some(Op::Convert { value })
+            if value == counter
+                && source.class(counter).fits(source.class(left), source.word()));
+    if !is_counter || !fits(value) || !fits(right) {
         return None;
     }
     match op {
@@ -215,6 +272,8 @@ struct Round {
     remainder: ValueId,
     quotient: ValueId,
     divisor: ValueId,
+    /// When its counter steps, by the test as it was.
+    steps: Steps,
 }
 
 impl Pass for Carry {
@@ -240,7 +299,21 @@ impl Pass for Carry {
             return false;
         };
         let mut values = rebuild.args(terminator.values);
-        values.extend(round.advance(b));
+        values.extend(match round.steps {
+            Steps::EveryRound => round.advance(b),
+            Steps::Under(when) => {
+                let now = [round.remainder, round.quotient];
+                b.if_(
+                    rebuild.value(when),
+                    &now.map(|part| b.class(part)),
+                    |b| {
+                        let next = round.advance(b);
+                        b.yield_(&next);
+                    },
+                    |b| b.yield_(&now),
+                )
+            }
+        });
         b.continue_(&values);
         true
     }
@@ -258,6 +331,7 @@ impl Carry {
         let previous = self.active.take();
         let Some(Plan {
             at,
+            steps,
             from_zero,
             divisor,
         }) = self.plans.remove(&body)
@@ -281,6 +355,7 @@ impl Carry {
                 remainder: values[count],
                 quotient: values[count + 1],
                 divisor,
+                steps,
             });
             rebuild.region(b, body, &values[..count], self);
         });
