@@ -172,7 +172,7 @@ Regex : {
   split(Regex(regex), text) -> (
     bytes = text.to_utf8()
     (pieces, from) = folded(text_search(regex), bytes, ([], 0), |(pieces, from), {start, end}| (
-      (pieces.append(Str.from_utf8(bytes.drop(from).keep(start - from)).ok_or("")), end)
+      pieces.append(Str.from_utf8(bytes.drop(from).keep(start - from)).ok_or("")), end
     ))
     pieces.append(Str.from_utf8(bytes.drop(from)).ok_or(""))
   )
@@ -209,7 +209,7 @@ Regex : {
 replaced : (Search, List(U8), List(U8)) -> List(U8)
 replaced(regex, bytes, with) -> (
   (out, from) = folded(regex, bytes, ([], 0), |(out, from), {start, end}| (
-    (out.concat(bytes.drop(from).keep(start - from)).concat(with), end)
+    out.concat(bytes.drop(from).keep(start - from)).concat(with), end
   ))
   out.concat(bytes.drop(from))
 )

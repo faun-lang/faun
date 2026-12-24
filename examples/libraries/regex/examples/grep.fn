@@ -22,7 +22,7 @@ bracketed : (Regex, Str) -> Str
 bracketed(regex, line) -> (
   bytes = line.to_utf8()
   (out, from) = regex.find_all(line).fold(([], 0), |(out, from), {start, end, *}| (
-    (out.concat(bytes.drop(from).keep(start - from)).append('[').concat(bytes.drop(start).keep(end - start)).append(']'), end)
+    out.concat(bytes.drop(from).keep(start - from)).append('[').concat(bytes.drop(start).keep(end - start)).append(']'), end
   ))
   Str.from_utf8(out.concat(bytes.drop(from))).ok_or(line)
 )
