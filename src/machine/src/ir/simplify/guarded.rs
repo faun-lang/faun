@@ -127,7 +127,7 @@ impl Walk<'_> {
                     right,
                 } => self.compare(relation, left, right, results[0]),
                 Op::Constant { value } => self.constants[results[0].index()] = Some(value),
-                Op::Convert { value } if self.keeps(value, results[0]) => {
+                Op::Convert { value } if program.keeps_number(value, results[0]) => {
                     self.same[results[0].index()] = self.same[value.index()];
                     self.constants[results[0].index()] = self.constants[value.index()];
                 }
@@ -250,24 +250,6 @@ impl Walk<'_> {
     fn fits(&self, value: ValueId, result: ValueId) -> bool {
         let class = self.program.class(result);
         self.program.class(value).fits(class, self.program.word())
-    }
-
-    /// Whether `result`, converted from `value`, is the same number: a
-    /// conversion keeps the low bits its class holds, so it is where those
-    /// are every bit the converted class holds. An address read as a word
-    /// is the same bits.
-    fn keeps(&self, value: ValueId, result: ValueId) -> bool {
-        let word = self.program.word().bits();
-        let bits = |class: Class| match class {
-            Class::Word | Class::Address => Some(word),
-            Class::Bounded(_) => class.width(),
-            Class::Natural | Class::Cell(_) | Class::Buffer(_) | Class::Frame(_) => None,
-        };
-        let (from, to) = (self.program.class(value), self.program.class(result));
-        to == Class::Natural
-            || bits(from)
-                .zip(bits(to))
-                .is_some_and(|(from, to)| from <= to)
     }
 
     /// Note `result` as the low bits of `value`, where both are numbers.

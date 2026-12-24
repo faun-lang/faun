@@ -240,24 +240,29 @@ fn evaluates_word_with_wider_number_at_the_wider() {
     }
 }
 
-/// A quotient or remainder is evaluated whole, so one proved narrower than
-/// its operands is read as it stands. A sum evaluated where it can wrap is
-/// truncated, and a natural is converted.
+/// What a result was proved to be holds of it as evaluated, so one narrower
+/// than its operands is read as it stands. One wider than a word, or a
+/// natural, is converted.
 #[test]
-fn reads_a_proved_quotient_without_truncating_it() {
+fn reads_a_proved_result_without_truncating_it() {
     use super::split_tests::program;
-    let arithmetic = WordWidth::new(64);
     let (wide, narrow) = (Class::fixed(40), Class::fixed(8));
-    for (op, dividend, fitted) in [
-        (barb::Operation::Div, wide, true),
-        (barb::Operation::Mod, wide, true),
-        (barb::Operation::Add, wide, false),
-        (barb::Operation::Mod, Class::Natural, false),
+    for (op, dividend, word, fitted) in [
+        (barb::Operation::Div, wide, 64, true),
+        (barb::Operation::Mod, wide, 64, true),
+        (barb::Operation::Add, wide, 64, true),
+        (barb::Operation::Mul, wide, 64, true),
+        (barb::Operation::Add, wide, 32, false),
+        (barb::Operation::Mod, Class::Natural, 64, false),
     ] {
         let (p, _) = program(&[dividend, wide], &[narrow], |b, args| {
-            vec![arithmetic.lower(b, op, narrow, args[0], args[1])]
+            vec![WordWidth::new(word).lower(b, op, narrow, args[0], args[1])]
         });
-        assert_eq!(!p.fitted.is_empty(), fitted, "{op:?} of {dividend:?}");
+        assert_eq!(
+            !p.fitted.is_empty(),
+            fitted,
+            "{op:?} of {dividend:?} in {word}"
+        );
     }
 }
 
