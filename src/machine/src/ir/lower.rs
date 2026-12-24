@@ -1464,9 +1464,15 @@ impl Lowering<'_> {
         else {
             return Vec::new();
         };
-        self.field_carried(push, usize::from(recursive == 0))
-            .map(|carried| self.classes(&carried).to_vec())
-            .unwrap_or_default()
+        let element = usize::from(recursive == 0);
+        let Some(carried) = self.field_carried(push, element) else {
+            return Vec::new();
+        };
+        let mut classes = self.classes(&carried).to_vec();
+        if self.one_tag(push, element) {
+            classes[0] = Class::fixed(0);
+        }
+        classes
     }
 
     /// Two sequence parameters with their common first elements dropped,
