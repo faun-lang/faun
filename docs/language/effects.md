@@ -64,9 +64,14 @@ main!(host) -> (
   the arguments.
 - **A program can touch only what it was passed.** A capability's
   constructor is private to the target, and importing grants nothing. A
-  library passed `Stdout` cannot open a file.
+  library passed `Stdout` cannot open a file. `host.files` reaches only what is
+  beneath the working directory, so `/etc/passwd` and `../x` are
+  `Error(Escapes)`.
 - **Pass the narrowest value:** `copy!(host.files, host.stdout)`. The cost is
   passing it down each call on the way.
+
+**A program that runs out of memory exits with status 2,** and one that runs
+out of stack with status 3 ([memory](../memory.md)).
 
 **A target omits what it cannot do,** and a program that needs it is rejected
 when compiled. [Targets](../targets.md) says how a host is supplied, and
