@@ -11,7 +11,9 @@ print(new["versions"].get("faun"),old["versions"].get("faun"),len(ne),len(oe),"d
 print("not work:",[p for p in ne if not bench.does_work(p)])
 for m in ("time",)+tuple(k for k in ("memory",) ):
   for name,e in(("new",ne),("old",oe)):
-    r=sd.kept(sd.ratios_of(m,e),e); print(m,name,{l:round(bench.programs_mean(v),4) for l,v in r.items()}, "range",bench.mean_range(r["faun"]))
+    r=sd.kept(sd.ratios_of(m,e),e)
+    if m=="memory": r={l:{p:v for p,v in f.items() if not bench.too_small(e[p])} for l,f in r.items()}
+    print(m,name,{l:round(bench.programs_mean(v),4) for l,v in r.items()}, "range",bench.mean_range(r["faun"]))
 rn=sd.ratios_of("time",ne); ro=sd.ratios_of("time",oe)
 f,g=rn["faun"],ro["faun"]
 nb=lambda r:bench.programs_mean({k:v for k,v in r.items() if k!="binary-trees"})

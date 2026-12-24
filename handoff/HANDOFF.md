@@ -8,7 +8,8 @@ Improve the compiler against faun-lang/benchmarks in compile time, memory and ru
 ## Where it stands
 All finished work is on main, up to db52411 (pull request 827). The published run of that commit, all 81 programs in 8 languages, is `results/2026-12-24-223023.json` in the benchmarks repository.
 
-- Faun takes 0.94 of C's time in the mean, where the run before had 1.03. Memory is 0.49 of C's.
+- Faun takes 0.94 of C's time in the mean, where the run before had 1.03.
+- Faun takes 1.09 times C's memory, as before (1.08). The mean is of the 46 programs in which C holds 10 MB or more. Half are at or below C, and a few are far above: csv-stats 10.3 times (670 MB against 65), group-by 3.8, reverse-complement 3.3 and conjugate-gradient 2.2. Without the first three the mean is 0.98. Nobody has looked into why yet.
 - 22 programs are over 1.11 times C, where 30 were.
 - Compiling takes about two thirds of the instructions it did before this work.
 
@@ -38,8 +39,9 @@ The furthest behind, as multiples of C's time:
 4. **richards.** Its record is split into 7 registers and packed again (about 32% of the time), its queues are copied (about 8%), and claims are taken early (about 9%, an estimate). Keeping a record of a word's size as one word builds on short lists.
 5. **Let a loop leave with a buffer it borrows.** Only a design, in the message of the empty commit on `claude/wip-agent-memory-5`. Stop if it is under 1.5% on shapes, support-ticket, access-log and error-handling.
 6. **Count the tiny allocations** of each benchmark, by the length of the list. It tells whether keeping short lists inside their handle, with the length known only as the program runs, would be worth a larger handle and a test at each read.
-7. **sat** has not been looked into.
-8. **Walks over short constant lists written out** took 16% off raytrace's instructions and about 10% off parser-combinators', but cost shapes 9%, and an earlier trial nearly doubled raytrace's compile. It needs a rule that leaves text alone.
+7. **The peak memory of csv-stats, group-by and reverse-complement.** These three alone lift the mean from 0.98 to 1.09.
+8. **sat** has not been looked into.
+9. **Walks over short constant lists written out** took 16% off raytrace's instructions and about 10% off parser-combinators', but cost shapes 9%, and an earlier trial nearly doubled raytrace's compile. It needs a rule that leaves text alone.
 
 Published binaries could be built with fat LTO and one codegen unit in release.yml, which made the compiler itself take 7% fewer instructions.
 
@@ -58,7 +60,7 @@ The programs are in `bugs/`. All four fail the same way on the compiler from bef
 - **Fuzz twice.** The second ten minutes, with new seeds, found faults that the first had not.
 - **To learn a fault's age,** use `tools/agetest.py`: it adds a test to `src/fuzz/src/reference.rs` which runs every program of a folder through each interpreter. Check out the old commit, run it, and throw the change away.
 - **A `.out` file in `src/cli/tests/found` starts with the program's argument,** and what it must print follows.
-- **The site leaves programs out of its means,** so quote what `tools/standing.py` gives only after `site_data.kept`: a language's mean leaves out what it runs 20 times faster or slower than every other.
+- **The site leaves programs out of its means,** so quote what `tools/standing.py` gives. A language's mean leaves out what it runs 20 times faster or slower than every other, and the mean of memory leaves out programs in which C holds under 10 MB.
 
 ## Tools
 Put `tools/` in a folder of its own with `bin`, `gate`, `logs`, `results` and `ir` beside the scripts. The scripts expect the worktrees `/vault/repos/.worktrees/faun/merge-main` and `/vault/repos/.worktrees/benchmarks/timing`: change these for another machine. Compilers go in `bin/faun-NAME`.
