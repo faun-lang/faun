@@ -186,8 +186,8 @@ impl Expr {
                 visit(left);
                 visit(right);
             }
-            ExprKind::Spliced(_, value) => visit(value),
-            ExprKind::Lambda(_, inner)
+            ExprKind::Spliced { value: inner, .. }
+            | ExprKind::Lambda(_, inner)
             | ExprKind::Is(inner, _)
             | ExprKind::Project(inner, _)
             | ExprKind::Try(inner)
@@ -258,7 +258,12 @@ pub enum ExprKind {
     Connective(Target, Box<Expr>, Box<Expr>),
     /// Specialization uses a `Str` splice directly and calls `inspect` on other
     /// values.
-    Spliced(Target, Box<Expr>),
+    Spliced {
+        target: Target,
+        value: Box<Expr>,
+        /// The string it is a part of.
+        string: Span,
+    },
     Project(Box<Expr>, Symbol),
     Try(Box<Expr>),
     /// See [`crate::hir::ExprKind::Return`].

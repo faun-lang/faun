@@ -558,14 +558,24 @@ impl Specializer<'_> {
                     None => self.method_call(module, span, ty, name, vec![left, right])?,
                 }
             }
-            // A `Str` splice uses the text directly.
-            t::ExprKind::Spliced(target, value) => {
+            // A `Str` splice uses the text directly. Any other's text is
+            // made for the string.
+            t::ExprKind::Spliced {
+                target,
+                value,
+                string,
+            } => {
                 let value = self.expr(module, value, substitution)?;
                 if value.ty == Type::named(self.prelude.str_, Vec::new()) {
                     return Ok(value);
                 }
                 let name = self.target_name(target, substitution)?;
-                self.method_call(module, span, ty, name, vec![value])?
+                return Ok(Expr {
+                    module,
+                    span: *string,
+                    ty,
+                    kind: self.method_call(module, span, ty, name, vec![value])?,
+                });
             }
             t::ExprKind::Project(receiver, field) => {
                 ExprKind::Project(Box::new(self.expr(module, receiver, substitution)?), *field)

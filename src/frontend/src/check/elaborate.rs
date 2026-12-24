@@ -258,7 +258,13 @@ impl Elaborator<'_> {
                                     t::ExprKind::Literal(literal),
                                 ));
                             }
-                            h::StringPart::Splice(value) => pieces.push(self.expr(value)),
+                            h::StringPart::Splice(value) => {
+                                let mut piece = self.expr(value);
+                                if let t::ExprKind::Spliced { string, .. } = &mut piece.kind {
+                                    *string = span;
+                                }
+                                pieces.push(piece);
+                            }
                         }
                     }
                     let mut pieces = pieces.into_iter();
@@ -334,7 +340,11 @@ impl Elaborator<'_> {
                         "a splice's `inspect` takes no arguments"
                     );
                     let target = self.target(site, MemberAccess::Call);
-                    t::ExprKind::Spliced(target, Box::new(self.expr(*receiver)))
+                    t::ExprKind::Spliced {
+                        target,
+                        value: Box::new(self.expr(*receiver)),
+                        string: span,
+                    }
                 }
                 h::ExprKind::Method(receiver, _, _, arguments) => {
                     let target = self.target(site, MemberAccess::Call);
