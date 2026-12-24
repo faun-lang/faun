@@ -104,6 +104,13 @@ impl Target for Mos6502 {
         }
     }
 
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Sim65 => "sim65",
+            Self::Nes => "NES",
+        }
+    }
+
     fn word(&self) -> u16 {
         WORD_BITS
     }

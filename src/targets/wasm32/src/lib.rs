@@ -38,6 +38,10 @@ impl Target for Wasm32Wasi {
         "wasm32-wasi"
     }
 
+    fn title(&self) -> &'static str {
+        "WASI"
+    }
+
     fn word(&self) -> u16 {
         WORD_BITS
     }

@@ -7,27 +7,33 @@
 //! them. Its source is a link where it has an address online, and otherwise
 //! folded on the page. The site needs no server and loads nothing from
 //! elsewhere: search reads a script, and the fonts are written beside it.
+//!
+//! A package may have a root module for each of several targets. Its pages are
+//! made for each and then merged, by name: see [`variants`].
 
 mod definitions;
 mod highlight;
 mod html;
+mod parts;
 mod source_links;
+mod variants;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use faun_diagnostics::Diagnostic;
 use faun_diagnostics::commands::{cannot_create, cannot_write};
 use faun_diagnostics::warnings::undocumented;
-use faun_frontend::ast::Item;
+use faun_frontend::ast::{Item, Span};
 use faun_frontend::check::written_scheme;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
 use faun_frontend::{CheckedProgram, ModuleId, Symbol};
 
 use definitions::{Definition, Origin, TypeDefinition};
-pub(crate) use source_links::SourceLinks;
+pub(crate) use source_links::{SourceLinks, directory_of};
+use variants::{Variants, merge};
 
 /// What a name in code or a comment links to, from the site's root.
 pub(crate) type Links = HashMap<String, String>;
@@ -51,40 +57,37 @@ pub(crate) fn inferred(checked: &CheckedProgram) -> Inferred {
         .collect()
 }
 
-/// Writes the documentation of `program`'s package into `directory`, and
-/// returns a warning for each public definition with no comment.
+/// A package as one target has it.
+pub(crate) struct Documented {
+    /// The target's title.
+    pub target: &'static str,
+    pub program: LoadedProgram,
+    pub inferred: Inferred,
+}
+
+/// Writes the documentation of a package into `directory`, and returns a
+/// warning for each public definition with no comment.
 ///
 /// # Errors
 /// Reports a file that cannot be written.
 pub(crate) fn write(
-    program: &LoadedProgram,
-    inferred: &Inferred,
+    package: &[Documented],
     directory: &Path,
     sources: Option<&SourceLinks>,
     home: Option<&str>,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
-    let package = program
-        .module(program.entry)
-        .path
-        .file_stem()
-        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    let builder = Pages {
-        program,
-        inferred,
-        sources,
-        warnings: RefCell::default(),
-    };
-    let mut pages = builder.module(program.entry, &package, "");
-    // Only the standard library's own package contains the prelude, and only
-    // there is the target's host mounted, as `faun.host`.
-    let name = if program.package.contains(&program.prelude) {
-        let host = builder.module(program.host, "host", "host/");
-        pages[0].children.push(summary("host", &host[0]));
-        pages.extend(host);
-        PackageName::STANDARD_LIBRARY
-    } else {
-        PackageName::of_root(&package)
-    };
+    let warnings = RefCell::default();
+    let mut pages: Vec<Page> = Vec::new();
+    for documented in package {
+        let builder = Pages {
+            documented,
+            sources,
+            warnings: &warnings,
+        };
+        merge(&mut pages, builder.all(), Page::is_same, Page::join);
+    }
+    let root = root_name(&package[0].program);
+    let name = package_name(&package[0].program, &root);
     let site = html::Site::new(name, &pages, home);
     for page in &pages {
         write_file(&directory.join(&page.path), site.render(page))?;
@@ -93,7 +96,29 @@ pub(crate) fn write(
     for (path, contents) in html::SHARED {
         write_file(&directory.join(path), contents)?;
     }
-    Ok(builder.warnings.into_inner())
+    Ok(warnings.into_inner().given)
+}
+
+/// The name of the root module's file.
+fn root_name(program: &LoadedProgram) -> String {
+    let path = &program.module(program.entry).path;
+    path.file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
+}
+
+/// The standard library's own package contains the prelude.
+fn is_standard_library(program: &LoadedProgram) -> bool {
+    program.package.contains(&program.prelude)
+}
+
+fn package_name<'a>(program: &LoadedProgram, root: &'a str) -> PackageName<'a> {
+    if is_standard_library(program) {
+        PackageName::STANDARD_LIBRARY
+    } else if program.entry == program.host {
+        PackageName::HOST
+    } else {
+        PackageName::of_root(root)
+    }
 }
 
 /// What the pages call the package.
@@ -108,6 +133,9 @@ impl<'a> PackageName<'a> {
         title: "Standard library",
         in_sentence: "the standard library",
     };
+
+    /// A target's host, by the name that programs import it with.
+    const HOST: Self = Self::of_root("faun.host");
 
     const fn of_root(module: &'a str) -> Self {
         Self {
@@ -124,12 +152,38 @@ pub(crate) struct Page {
     pub path: String,
     pub title: String,
     pub kind: PageKind,
-    pub comment: String,
+    pub comment: Variants<String>,
     /// A type's declaration, as its export shows it.
-    pub declaration: Option<String>,
-    pub definitions: Vec<Definition>,
+    pub declaration: Option<Variants<String>>,
+    pub definitions: Vec<Variants<Definition>>,
     /// The types and modules a module page leads to.
     pub children: Vec<Child>,
+}
+
+impl Page {
+    fn is_same(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+
+    /// Adds what the same page has on a target documented after this one's.
+    fn join(&mut self, other: Self) {
+        self.comment.extend(other.comment);
+        if let (Some(known), Some(more)) = (&mut self.declaration, other.declaration) {
+            known.extend(more);
+        }
+        merge(
+            &mut self.definitions,
+            other.definitions,
+            |a, b| a.first().name == b.first().name,
+            Variants::extend,
+        );
+        merge(
+            &mut self.children,
+            other.children,
+            |a, b| a.path == b.path && a.heading == b.heading,
+            |known, more| known.summary.extend(more.summary),
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,48 +193,82 @@ pub(crate) enum PageKind {
 }
 
 /// A page that a module page lists, with the first paragraph of its comment.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Child {
     pub name: String,
     pub path: String,
     pub kind: PageKind,
-    pub summary: String,
+    pub summary: Variants<String>,
+    /// The comment in the export list that it comes under.
+    pub heading: Option<String>,
+}
+
+/// What has been warned of. A definition that several targets share is one.
+#[derive(Default)]
+struct Warnings {
+    given: Vec<Diagnostic>,
+    places: HashSet<(PathBuf, u32)>,
 }
 
 struct Pages<'a> {
-    program: &'a LoadedProgram,
-    inferred: &'a Inferred,
+    documented: &'a Documented,
     sources: Option<&'a SourceLinks>,
-    warnings: RefCell<Vec<Diagnostic>>,
+    warnings: &'a RefCell<Warnings>,
 }
 
 impl Pages<'_> {
+    fn all(&self) -> Vec<Page> {
+        let program = self.program();
+        let mut pages = self.module(program.entry, &root_name(program), "");
+        // Only there is the target's host mounted, as `faun.host`.
+        if is_standard_library(program) {
+            let host = self.module(program.host, "host", "host/");
+            pages[0].children.push(child("host", None, &host[0]));
+            pages.extend(host);
+        }
+        pages
+    }
+
+    const fn program(&self) -> &LoadedProgram {
+        &self.documented.program
+    }
+
+    fn here<T>(&self, value: T) -> Variants<T> {
+        Variants::on(self.documented.target, value)
+    }
+
     /// The page of `id` and the pages beneath it. `directory` ends in `/`
     /// unless it is the root.
     fn module(&self, id: ModuleId, title: &str, directory: &str) -> Vec<Page> {
-        let module = self.program.module(id);
-        let source = self.program.source(id).text();
+        let module = self.program().module(id);
+        let source = self.program().source(id).text();
         let mut page = Page {
             path: format!("{directory}index.html"),
             title: title.to_owned(),
             kind: PageKind::Module,
-            comment: definitions::module_comment(source),
+            comment: self.here(definitions::module_comment(source)),
             declaration: None,
             definitions: Vec::new(),
             children: Vec::new(),
         };
         let mut beneath = Vec::new();
-        for (name, constructors) in exports(module, source) {
-            if let Some(&child) = self.find(&module.public.modules, &name) {
-                let pages = self.module(child, &name, &format!("{directory}{name}/"));
-                page.children.push(summary(&name, &pages[0]));
+        for Export {
+            name,
+            constructors,
+            heading,
+        } in exports(module, source)
+        {
+            if let Some(&exported) = self.find(&module.public.modules, &name) {
+                let pages = self.module(exported, &name, &format!("{directory}{name}/"));
+                page.children.push(child(&name, heading, &pages[0]));
                 beneath.extend(pages);
             } else if let Some(binding) = self.find(&module.public.types, &name) {
                 let type_page = self.type_page(binding.canonical, &name, directory, constructors);
-                page.children.push(summary(&name, &type_page));
+                page.children.push(child(&name, heading, &type_page));
                 beneath.push(type_page);
             } else if let Some(&canonical) = self.find(&module.public.values, &name) {
-                page.definitions.extend(self.value(canonical, &name));
+                let value = self.value(canonical, &name);
+                page.definitions.extend(value.map(|value| self.here(value)));
             }
         }
         let mut pages = vec![page];
@@ -190,8 +278,9 @@ impl Pages<'_> {
 
     fn type_page(&self, canonical: Symbol, name: &str, directory: &str, open: bool) -> Page {
         let (id, local) = self.declared(canonical);
-        let source = self.program.source(id).text();
-        let found = definitions::type_definition(&self.program.module(id).syntax, source, &local);
+        let source = self.program().source(id).text();
+        let syntax = &self.program().module(id).syntax;
+        let found = definitions::type_definition(syntax, source, &local);
         let TypeDefinition {
             comment,
             declaration,
@@ -204,7 +293,7 @@ impl Pages<'_> {
             methods: Vec::new(),
         });
         // A module mainly contains one type, so its comment describes it.
-        let comment = if comment.is_empty() && id != self.program.entry {
+        let comment = if comment.is_empty() && id != self.program().entry {
             definitions::module_comment(source)
         } else {
             comment
@@ -213,11 +302,11 @@ impl Pages<'_> {
             path: format!("{directory}{name}.html"),
             title: name.to_owned(),
             kind: PageKind::Type,
-            comment,
-            declaration: Some(if open { declaration } else { sealed }),
+            comment: self.here(comment),
+            declaration: Some(self.here(if open { declaration } else { sealed })),
             definitions: methods
                 .into_iter()
-                .map(|method| self.placed(id, &format!("{name}."), method))
+                .map(|method| self.here(self.placed(id, &format!("{name}."), method)))
                 .collect(),
             children: Vec::new(),
         }
@@ -225,8 +314,8 @@ impl Pages<'_> {
 
     fn value(&self, canonical: Symbol, name: &str) -> Option<Definition> {
         let (id, local) = self.declared(canonical);
-        let module = &self.program.module(id).syntax;
-        let found = definitions::definitions(module, self.program.source(id).text())
+        let module = &self.program().module(id).syntax;
+        let found = definitions::definitions(module, self.program().source(id).text())
             .into_iter()
             .find(|definition| definition.name == local)?;
         Some(self.placed(
@@ -241,13 +330,17 @@ impl Pages<'_> {
 
     /// `definition` with its link, warned of where it has no comment.
     fn placed(&self, id: ModuleId, prefix: &str, definition: Definition) -> Definition {
+        let file = &self.program().module(id).path;
         if definition.comment.is_empty() {
-            let warning = undocumented(&format!("{prefix}{}", definition.name))
-                .at_source(self.program.source(id), definition.name_span)
-                .into_warning();
-            self.warnings.borrow_mut().push(warning);
+            let mut warnings = self.warnings.borrow_mut();
+            let place = (file.clone(), definition.name_span.start);
+            if warnings.places.insert(place) {
+                let warning = undocumented(&format!("{prefix}{}", definition.name))
+                    .at_source(self.program().source(id), definition.name_span)
+                    .into_warning();
+                warnings.given.push(warning);
+            }
         }
-        let file = &self.program.module(id).path;
         let signature =
             (definition.signature.clone()).or_else(|| self.inferred_signature(id, &definition));
         Definition {
@@ -267,7 +360,10 @@ impl Pages<'_> {
     /// The signature the checker inferred for a definition written without
     /// one. A value's type is its result's, as its signature would write it.
     fn inferred_signature(&self, id: ModuleId, definition: &Definition) -> Option<String> {
-        let ty = self.inferred.get(&(id, definition.name_span.start))?;
+        let ty = self
+            .documented
+            .inferred
+            .get(&(id, definition.name_span.start))?;
         let after_name = definition
             .source
             .trim_start()
@@ -281,12 +377,12 @@ impl Pages<'_> {
 
     /// The module that declares a global, and its name there.
     fn declared(&self, canonical: Symbol) -> (ModuleId, String) {
-        let symbols = &self.program.symbols;
+        let symbols = &self.program().symbols;
         let local = symbols.spelling(canonical).to_owned();
         let text = symbols.text(canonical);
         let namespace = &text[..text.len() - local.len()];
         let declaring = self
-            .program
+            .program()
             .modules
             .iter()
             .find(|module| format!("{}$$", symbols.text(module.namespace)) == namespace)
@@ -299,35 +395,55 @@ impl Pages<'_> {
     where
         S: std::hash::BuildHasher,
     {
-        let symbols = &self.program.symbols;
+        let symbols = &self.program().symbols;
         bound
             .iter()
             .find_map(|(key, value)| (symbols.text(*key) == name).then_some(value))
     }
 }
 
-/// The names `module` exports, in the order its export list writes them,
-/// each with whether its constructors go with it.
-fn exports(module: &LoadedModule, source: &str) -> Vec<(String, bool)> {
-    let syntax = &module.syntax;
-    syntax
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Exports(exports) => Some(&syntax.tree[exports.exports]),
-            _ => None,
-        })
-        .flatten()
-        .map(|export| (export.name.text(source).to_owned(), export.constructors))
-        .collect()
+struct Export {
+    name: String,
+    constructors: bool,
+    heading: Option<String>,
 }
 
-fn summary(name: &str, page: &Page) -> Child {
+/// What `module` exports, in the order its export list writes it. A comment on
+/// lines of its own in the list is the heading of what follows it.
+fn exports(module: &LoadedModule, source: &str) -> Vec<Export> {
+    let syntax = &module.syntax;
+    let mut found = Vec::new();
+    for item in &syntax.items {
+        let Item::Exports(exports) = item else {
+            continue;
+        };
+        let mut heading = None;
+        let mut start = exports.span.start;
+        for export in &syntax.tree[exports.exports] {
+            let above = Span {
+                start,
+                end: export.name.0.start,
+            };
+            heading = definitions::heading(above.text(source)).or(heading);
+            start = export.name.0.end;
+            found.push(Export {
+                name: export.name.text(source).to_owned(),
+                constructors: export.constructors,
+                heading: heading.clone(),
+            });
+        }
+    }
+    found
+}
+
+fn child(name: &str, heading: Option<String>, page: &Page) -> Child {
     Child {
         name: name.to_owned(),
         path: page.path.clone(),
         kind: page.kind,
-        summary: page.comment.split("\n\n").next().unwrap_or("").to_owned(),
+        summary: (page.comment)
+            .map(|comment| comment.split("\n\n").next().unwrap_or("").to_owned()),
+        heading,
     }
 }
 

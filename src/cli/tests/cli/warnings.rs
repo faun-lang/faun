@@ -120,14 +120,25 @@ fn warnings_of(program: &Path) -> Option<String> {
 }
 
 #[test]
-fn standard_library_has_no_warnings() {
+fn standard_library_and_hosts_have_no_warnings() {
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
-    let output = Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["check", "--deny-warnings", "--target", "x86_64-linux"])
-        .arg(library.join("faun.fn"))
-        .env("FAUN_LIBRARY", &library)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{said}");
+    let mut roots = vec![("x86_64-linux".to_owned(), library.join("faun.fn"))];
+    for target in std::fs::read_dir(library.join("targets")).unwrap() {
+        let target = target.unwrap();
+        let host = target.path().join("host.fn");
+        if host.exists() {
+            roots.push((target.file_name().into_string().unwrap(), host));
+        }
+    }
+    assert!(roots.len() > 1, "each target has a host");
+    for (target, root) in roots {
+        let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+            .args(["check", "--deny-warnings", "--target", &target])
+            .arg(root)
+            .env("FAUN_LIBRARY", &library)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{target}: {said}");
+    }
 }
