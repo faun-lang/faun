@@ -9,4 +9,4 @@ calls.fn
    17    append(number)                          in place · may grow
    19  main! : Host => []                        allocates · calls host
    20    args!()                                 allocates · calls host
-   21    print_lines!(lines(halves([], count)))  in place if unshared · may grow · calls host
+   21    print_lines!(lines(halves([], count)))  allocates · calls host

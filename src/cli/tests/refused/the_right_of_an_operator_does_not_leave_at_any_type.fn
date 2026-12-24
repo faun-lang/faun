@@ -1,0 +1,4 @@
+masked : (Nat, Str) -> Result(Nat, [Malformed])
+masked(n, text) -> Ok(n & Nat.from_str(text)?)
+
+main!(host) -> host.exit!(0)

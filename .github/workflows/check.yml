@@ -1,6 +1,6 @@
-# Runs the checks and tests on every pull request, in the flake's dev shell,
-# so a change from any machine or session is checked the same way, and
-# auto-fix has a failure to fix. Runs again in the merge queue, on the pull
+# Runs the checks and tests on every pull request, so a change from any
+# machine or session is checked the same way, and auto-fix has a failure to
+# fix. Runs again in the merge queue, on the pull
 # request merged with what is ahead of it, since main requires these checks
 # there. Runs on main too, only to save the build cache: a pull request can
 # restore main's cache but not another pull request's, so without it every
@@ -25,22 +25,32 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: nix develop --command just check
+      - run: just check
 
   # Every crate's tests but the CLI's.
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      # What the README says the tests need.
+      - &tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0,nextest@0.9.151,wasmtime@51.0.0
+      - &emulators
+        run: |
+          sudo apt-get update && sudo apt-get install -y cc65
+          python3 -m pip install --break-system-packages unicorn==2.1.4
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: nix develop .#test --command just test --workspace --exclude faun
+      - run: just test --workspace --exclude faun
 
   # The CLI's tests, which compile and run programs. They take the most time
   # to run, and need none of the other crates' tests, which take the most to
@@ -49,14 +59,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
+      - *tools
+      - *emulators
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: nix develop .#test --command cargo nextest run --locked -p faun
+      - run: cargo nextest run --locked -p faun
 
-  # The cartridges the tests build, played in an emulator, which is a
-  # gigabyte the other jobs need not fetch.
+  # The cartridges the tests build, played in Mesen. It comes from nixpkgs,
+  # at a fixed revision, which has it with the libraries it needs.
   nes:
     runs-on: ubuntu-latest
     steps:
@@ -65,7 +76,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: nix develop .#nes --command cargo nextest run --locked -p faun --test nes --run-ignored all
+      - run: >
+          nix shell github:nixos/nixpkgs/458eea23fac6699754aa45b16e705cbb3ce75ef3#mesen
+          --command cargo test --locked -p faun --test nes -- --include-ignored
 
   # What the Windows target builds, run on Windows.
   windows:

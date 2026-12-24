@@ -1,0 +1,15 @@
+error: `[]` has no tag `A`
+ --> a_value_with_a_tag_is_not_one_of_the_empty_row.fn:2:9
+  |
+1 | f : Result(Nat, [A]) -> Result(Nat, [])
+  |                         --------------- expected because of this return type
+2 | f(x) -> x
+  |         ^
+
+error: `[]` has no tag `A`
+ --> a_value_with_a_tag_is_not_one_of_the_empty_row.fn:5:10
+  |
+4 | g : List([A]) -> List([])
+  |                  -------- expected because of this return type
+5 | g(xs) -> xs
+  |          ^^

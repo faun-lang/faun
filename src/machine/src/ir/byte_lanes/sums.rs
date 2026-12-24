@@ -30,19 +30,17 @@ impl Sum {
         {
             return None;
         }
-        let item = match d.op(sum)? {
-            Op::Binary {
-                op: Binary::Add,
-                left,
-                right,
-            } if left == total => right,
-            Op::Select {
-                condition,
-                then,
-                otherwise,
-            } if then == total => counted_bit(p, d, condition, total, otherwise)?,
-            _ => return None,
+        let Op::Binary {
+            op: Binary::Add,
+            left,
+            right: item,
+        } = d.op(sum)?
+        else {
+            return None;
         };
+        if left != total {
+            return None;
+        }
         Self::items(p, d, body, [index, total], end, item)
     }
 
@@ -241,40 +239,4 @@ fn address(
     }
     matches!(d.op(right),Some(Op::Shift{direction:Direction::Up,value,by:1}) if value==index)
         .then_some((base, offset))
-}
-
-fn counted_bit(
-    p: &Program,
-    d: &Definitions<'_>,
-    condition: ValueId,
-    total: ValueId,
-    increment: ValueId,
-) -> Option<ValueId> {
-    let Op::Binary {
-        op: Binary::Add,
-        left,
-        right,
-    } = d.op(increment)?
-    else {
-        return None;
-    };
-    if left != total
-        || p.constant_value(right) != Some(1)
-        || !p.class(total).fits(p.class(increment), p.word())
-    {
-        return None;
-    }
-    let condition = match d.op(condition)? {
-        Op::Convert { value } => value,
-        _ => condition,
-    };
-    let Op::Compare {
-        relation: Relation::Equal,
-        left,
-        right,
-    } = d.op(condition)?
-    else {
-        return None;
-    };
-    (p.constant_value(right) == Some(0) && p.class(left).width() == Some(1)).then_some(left)
 }

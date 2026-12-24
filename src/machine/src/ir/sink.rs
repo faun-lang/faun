@@ -17,6 +17,7 @@ struct Plan {
     reads: Vec<Reads>,
     prefix: Vec<Vec<usize>>,
     moved: Vec<bool>,
+    moves: usize,
     /// Loop bodies, which hold what they read but take nothing delayed.
     loops: Vec<bool>,
 }
@@ -25,19 +26,24 @@ struct Plan {
 /// moves it into the outermost arm that reads it.
 const ROUNDS: usize = 4;
 
-pub(super) fn sink(p: &mut Program) {
+pub(crate) fn sink(p: &mut Program) {
+    let mut bodies: Vec<_> = p.bodies().collect();
     for _ in 0..ROUNDS {
         let mut plan = Plan {
             parents: vec![None; p.regions.len()],
             reads: vec![Reads::None; p.values_count()],
             prefix: vec![vec![]; p.regions.len()],
             moved: vec![false; p.ops.len()],
+            moves: 0,
             loops: vec![false; p.regions.len()],
         };
-        for body in p.bodies() {
+        // Only what one round moved can the next move further.
+        bodies.retain(|&body| {
+            let before = plan.moves;
             plan.visit(p, body);
-        }
-        if !plan.moved.contains(&true) {
+            plan.moves > before
+        });
+        if bodies.is_empty() {
             return;
         }
         plan.apply(p);
@@ -137,6 +143,7 @@ impl Plan {
                 _ => {
                     if let Some(arm) = self.destination(p, id, at, barrier) {
                         self.moved[at] = true;
+                        self.moves += 1;
                         self.prefix[arm.index()].push(at);
                         here = arm;
                     }

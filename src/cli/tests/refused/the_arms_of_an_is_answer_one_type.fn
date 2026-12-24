@@ -1,8 +1,9 @@
-import faun.host {Host}
-
-name : Nat -> Str
-name(n) -> n is (
-  0 then "zero"
-  1 then "one"
-  _ then n
+size : Nat -> Nat
+size(n) -> (
+  name = n is (
+    0 then "zero"
+    1 then "one"
+    _ then n
+  )
+  name.size()
 )

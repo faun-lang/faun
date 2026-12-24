@@ -1,0 +1,7 @@
+error: unknown type `Entry`
+ --> a_type_named_as_the_host_s_data_is_declared_or_imported.fn:3:14
+  |
+3 | total : List(Entry) -> Nat
+  |              ^^^^^
+  |
+  = help: declare it, `Entry : …`, or import the host's: `import faun.host {Entry}`

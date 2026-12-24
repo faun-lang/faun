@@ -25,9 +25,9 @@ use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
 use faun_diagnostics::coverage::Alone;
 use faun_diagnostics::names::{
-    Comparison, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind, Tested,
+    Again, HiddenPlace, MemberKind, MemberUse, NameError, NameKind, Outside, OwnerKind, Tested,
 };
-use faun_diagnostics::warnings::{PassedOver, UnusedBinding, Warning};
+use faun_diagnostics::warnings::{UnusedBinding, Warning};
 
 /// Incremental resolution reuses globals and aliases from earlier modules.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -139,7 +139,7 @@ impl Resolution {
                     .expect("loaded module has source");
                 name_clash(clash, symbols, source, &module.syntax)
             })?;
-            let scope = Scope::new(scope, importable_types(module, modules));
+            let scope = Scope::new(scope, importable_types(module, modules, symbols));
             scopes.push(match &recording {
                 Some(recording) => {
                     let labels = recording.is_labelled.then(|| Labels::new(module.id));
@@ -854,15 +854,20 @@ fn expand_signature(
     }: ExpandedAliases<'_>,
     symbols: &mut Symbols,
 ) -> Result<(), (s::Span, NameError)> {
-    let constraints = expand_constraints(&signature.constraints, constraint_aliases, symbols)
-        .map_err(|(at, problem)| {
-            let spans = match &signature.source {
-                h::SignatureSource::Written { constraints, .. } => constraints.as_slice(),
-                h::SignatureSource::Expect | h::SignatureSource::Implied => &[],
-            };
-            (spans.get(at).copied().unwrap_or(signature.span), problem)
-        })?;
+    let spans = match &signature.source {
+        h::SignatureSource::Written { constraints, .. } => constraints.as_slice(),
+        h::SignatureSource::Expect | h::SignatureSource::Implied => &[],
+    };
+    let expanded = expand_constraints(&signature.constraints, constraint_aliases, symbols)
+        .map_err(|(at, problem)| (spans.get(at).copied().unwrap_or(signature.span), problem))?;
+    let (constraints, sources): (Vec<_>, Vec<_>) = expanded
+        .into_iter()
+        .map(|ExpandedConstraint { member, source }| (member, source))
+        .unzip();
     signature.constraints = constraints;
+    if let h::SignatureSource::Written { constraints, .. } = &mut signature.source {
+        *constraints = sources.into_iter().map(|at| constraints[at]).collect();
+    }
     if let Some(found) = handed_out_through_alias(signature, aliases, symbols) {
         return Err(found);
     }
@@ -982,16 +987,18 @@ fn expand_constraints(
     written: &[h::Constraint],
     aliases: &ConstraintAliases,
     symbols: &mut Symbols,
-) -> Result<Vec<h::Constraint>, (usize, NameError)> {
+) -> Result<Vec<ExpandedConstraint>, (usize, NameError)> {
     let mut expansion = Expansion {
         aliases,
         applications: Vec::new(),
         applied: HashSet::default(),
         expanding: Vec::new(),
         through: None,
+        source: 0,
         members: Vec::new(),
     };
     for (at, constraint) in written.iter().enumerate() {
+        expansion.source = at;
         let added = expansion.add(constraint.clone(), symbols);
         added.map_err(|problem| (at, problem))?;
     }
@@ -1010,13 +1017,22 @@ struct AppliedAlias {
     variable: Symbol,
 }
 
+/// `member` is a [`h::Constraint::Member`], and `source` the position of the
+/// written constraint it is from.
+struct ExpandedConstraint {
+    member: h::Constraint,
+    source: usize,
+}
+
 struct Expansion<'a> {
     aliases: &'a ConstraintAliases,
     applications: Vec<AliasApplication>,
     applied: HashSet<usize>,
     expanding: Vec<Symbol>,
     through: Option<AppliedAlias>,
-    members: Vec<h::Constraint>,
+    /// The position of the written constraint that is being expanded.
+    source: usize,
+    members: Vec<ExpandedConstraint>,
 }
 
 impl Expansion<'_> {
@@ -1032,15 +1048,18 @@ impl Expansion<'_> {
                 return self.apply(name, &arguments, symbols);
             }
         };
-        let earlier = self.members.iter().find_map(|required| match required {
-            h::Constraint::Member {
-                variable: other,
-                member: named,
-                ty,
-                ..
-            } if *other == variable && *named == member => Some(ty),
-            _ => None,
-        });
+        let earlier = self
+            .members
+            .iter()
+            .find_map(|required| match &required.member {
+                h::Constraint::Member {
+                    variable: other,
+                    member: named,
+                    ty,
+                    ..
+                } if *other == variable && *named == member => Some(ty),
+                _ => None,
+            });
         match earlier {
             Some(earlier) if *earlier == ty => Ok(()),
             Some(_) => Err(NameError::ConflictingBounds {
@@ -1052,11 +1071,14 @@ impl Expansion<'_> {
                     .through
                     .filter(|alias| alias.variable == variable)
                     .map(|alias| alias.name);
-                self.members.push(h::Constraint::Member {
-                    variable,
-                    member,
-                    ty,
-                    through,
+                self.members.push(ExpandedConstraint {
+                    member: h::Constraint::Member {
+                        variable,
+                        member,
+                        ty,
+                        through,
+                    },
+                    source: self.source,
                 });
                 Ok(())
             }
@@ -1385,22 +1407,23 @@ fn resolve_branch(
         warnings,
         callers,
         locals: HashMap::default(),
+        bound_at: HashMap::default(),
+        block: BlockNumber(0),
+        blocks: 1,
+        lambda: BlockNumber(0),
         next_local: 0,
         alternative: None,
-        shadowing: None,
         compared: Some(Vec::new()),
         alternatives: PatternAlternatives::Outside,
-        pattern_context: PatternContext::Ordinary,
         hidden: HashMap::default(),
         tested: Vec::new(),
+        untested: HashSet::default(),
         hidden_in_arguments: Vec::new(),
         named_call: None,
         splice: None,
-        conditional: 0,
-        binding_context: BindingContext::Outside,
-        nesting: Nesting::Clause,
+        in_parameters: false,
+        line: None,
         within: Alone::Parameters,
-        bound_at: HashMap::default(),
         bound: Vec::new(),
         read: HashSet::default(),
         lambdas: HashMap::default(),
@@ -1432,12 +1455,12 @@ impl ClauseResolver<'_> {
         name: Symbol,
     ) -> Result<ResolvedBranch, PassErrors> {
         let tree = self.tree;
-        self.binding_context = BindingContext::Parameter;
+        self.in_parameters = true;
         let patterns = tree[clause.patterns]
             .iter()
             .map(|&pattern| self.pattern(pattern))
             .collect::<Result<_, _>>()?;
-        self.binding_context = BindingContext::Outside;
+        self.in_parameters = false;
         let parameters = std::mem::take(&mut self.bound);
         let compared = self.compared.take().unwrap_or_default();
         self.mark_effects(&self.locals.clone());
@@ -1538,28 +1561,25 @@ enum PatternAlternatives {
     Inside,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PatternContext {
-    Ordinary,
-    Match,
+/// A block of lines, numbered in the order they are opened, so that a block
+/// has a greater number than those it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BlockNumber(u32);
+
+#[derive(Clone, Copy)]
+struct BoundAt {
+    span: s::Span,
+    /// The block whose lines may give the name its next value. A parameter's
+    /// is the body.
+    block: BlockNumber,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BindingContext {
-    Outside,
-    Binding,
-    Parameter,
-}
-
-/// What a name goes out of scope with, where a line binds it again.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Nesting {
-    Clause,
-    /// Of an `if` or of an `is`.
-    Branch,
-    Lambda,
-    /// A block that is a part of an expression.
-    Block,
+/// The line whose pattern is being resolved, once its value is.
+struct Line {
+    /// The locals its value reads.
+    read: HashSet<h::LocalId>,
+    /// The first local that its pattern may bind.
+    first: h::LocalId,
 }
 
 struct Alternatives {
@@ -1584,17 +1604,19 @@ struct ClauseResolver<'a> {
     warnings: &'a mut Warnings,
     callers: &'a mut Callers,
     locals: HashMap<Symbol, h::LocalId>,
+    bound_at: HashMap<h::LocalId, BoundAt>,
+    block: BlockNumber,
+    blocks: u32,
+    /// The block of the innermost lambda's body.
+    lambda: BlockNumber,
     next_local: u32,
     /// Later pattern alternatives reuse the first alternative's local IDs.
     alternative: Option<HashMap<Symbol, h::LocalId>>,
-    /// A pattern may shadow a local from its outer scope but cannot bind it
-    /// twice in the same binding.
-    shadowing: Option<HashSet<Symbol>>,
-    /// A match test may bind a name again in a condition, where a line may not.
-    pattern_context: PatternContext,
     /// The names that a test bound, and what they went out of scope with.
     hidden: HashMap<Symbol, HiddenPlace>,
     tested: Vec<Symbol>,
+    /// The names that a test bound where it is not known to have succeeded.
+    untested: HashSet<Symbol>,
     /// A test in one argument cannot introduce a local into another argument.
     hidden_in_arguments: Vec<Symbol>,
     /// The call whose function is being resolved.
@@ -1603,15 +1625,11 @@ struct ClauseResolver<'a> {
     splice: Option<s::Span>,
     compared: Option<Vec<Compared>>,
     alternatives: PatternAlternatives,
-    /// A line within a condition, or within an operand of `&` or `|`, cannot
-    /// bind a name again.
-    conditional: u32,
-    binding_context: BindingContext,
-    nesting: Nesting,
+    /// Whether the clause's parameters are being resolved.
+    in_parameters: bool,
+    line: Option<Line>,
     /// What the pattern of a line or of a lambda's parameter is written in.
     within: Alone,
-    /// Where each name was bound last.
-    bound_at: HashMap<Symbol, s::Span>,
     /// The names that the parameters bind, then those that lines bind, with `=`.
     bound: Vec<WrittenBinding>,
     read: HashSet<h::LocalId>,

@@ -1,7 +1,7 @@
 use crate::ir::block::{Block, BlockKind, Overlap, Placement, is_short};
 use crate::ir::natural::WordAccess;
 use crate::ir::packing::BUFFER;
-use crate::ir::{Class, DataId, Direction, Slot};
+use crate::ir::{Class, Direction, Slot};
 
 use super::{
     A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, Element, FunctionId,
@@ -265,8 +265,7 @@ impl Runtime {
         [fresh, at]
     }
 
-    /// A buffer of `layout` with room for `total` elements and as many
-    /// again, and at least [`MINIMUM_CAPACITY`], holding the `len` elements
+    /// A buffer of `layout` with `room`, holding the `len` elements
     /// from `start` of `object` where `placed` says, with claims to what
     /// they hold; the `total` less `len` beside them are counted as holding
     /// claims and free to write. `object` is given up.
@@ -522,12 +521,17 @@ pub(super) fn copy_run(
     });
 }
 
-/// Room for `total` elements and as many again, and at least
-/// [`MINIMUM_CAPACITY`].
-pub(super) fn room_for(b: &mut Builder<'_>, total: ValueId, element: &Packed) -> ValueId {
-    let two = number(b, 2);
-    let doubled = b.binary(Binary::Mul, total, two);
-    least_room(b, doubled, element)
+/// Room for `total` elements, `len` of them copied from a smaller buffer,
+/// and for as many again as are copied. So a sequence grown many times is
+/// copied a bounded number of times, and one written once has no spare room.
+pub(super) fn room_for(
+    b: &mut Builder<'_>,
+    len: ValueId,
+    total: ValueId,
+    element: &Packed,
+) -> ValueId {
+    let room = b.binary(Binary::Add, total, len);
+    least_room(b, room, element)
 }
 
 /// `capacity`, or what the smallest buffer has room for where that is more.
@@ -622,58 +626,6 @@ pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId 
         b.ret(&[other, capacity]);
     });
     acquire
-}
-
-/// Two independent read destinations let a stream retain a tail from the
-/// preceding read. The kernel supplies their zeroed headers and payloads.
-pub(in crate::ir) fn input_storage(p: &mut Program, capacity: u64) -> DataId {
-    let bytes = (Header::Scalar.words() * 8 + capacity).next_multiple_of(8);
-    p.global(&vec![
-        0;
-        usize::try_from(2 * bytes).expect("bounded input size")
-    ])
-}
-
-/// A slot is free when its last sequence or slice has released it. Like the
-/// scalar workspace, these objects lie outside the heap's scanned arenas.
-pub(in crate::ir) fn acquire_input(
-    b: &mut Builder<'_>,
-    storage: DataId,
-    limit: u64,
-    fresh: impl FnOnce(&mut Builder) -> ValueId,
-) -> ValueId {
-    let first = b.address_of(storage);
-    let offset = number(b, (Header::Scalar.words() * 8 + limit).next_multiple_of(8));
-    let second = byte_offset(b, first, offset);
-    let object = |b: &mut Builder, at: ValueId| {
-        let one = number(b, 1);
-        let capacity = number(b, limit);
-        b.store(Width::Word, at, Offset::Words(1), one);
-        b.store(Width::Word, at, Offset::Words(CAPACITY), capacity);
-        b.yield_(&[at]);
-    };
-    let zero = number(b, 0);
-    let refs = b.load(Width::Word, first, Offset::Words(1));
-    let free = b.compare(Relation::Equal, refs, zero);
-    b.if_(
-        free,
-        &[A],
-        |b| object(b, first),
-        |b| {
-            let refs = b.load(Width::Word, second, Offset::Words(1));
-            let free = b.compare(Relation::Equal, refs, zero);
-            let other = b.if_(
-                free,
-                &[A],
-                |b| object(b, second),
-                |b| {
-                    let room = fresh(b);
-                    b.yield_(&[room]);
-                },
-            )[0];
-            b.yield_(&[other]);
-        },
-    )[0]
 }
 
 fn allocated_stride(b: &mut Builder<'_>, stride: ValueId) -> ValueId {
@@ -1043,8 +995,7 @@ pub(super) fn define_copies(program: &mut Program, runtime: Runtime, reversed: &
 ///
 /// One nothing else holds with that room is written in place, giving up
 /// whatever claims a longer sequence left there. Otherwise its elements are
-/// copied to the end of one with as much room again, and at least
-/// [`MINIMUM_CAPACITY`], as a push would.
+/// copied to the end of one with the room [`room_for`] gives, as a push would.
 pub(super) fn define_room(
     program: &mut Program,
     id: FunctionId,
@@ -1136,9 +1087,8 @@ fn reuse_front(
 /// One nothing else holds with that room is written in place, giving up
 /// whatever claims a longer sequence left there. Otherwise its elements are
 /// moved to the front if a discarded prefix can hold them, or copied
-/// to the start of one with as much room again after, and at least
-/// [`MINIMUM_CAPACITY`], so a run of appends copies each element a bounded
-/// number of times.
+/// to the start of one with the room [`room_for`] gives, so a run of appends
+/// copies each element a bounded number of times.
 pub(super) fn define_after(
     program: &mut Program,
     id: FunctionId,
@@ -1562,7 +1512,7 @@ fn define_begin(
         let (object, total) = (args[0], args[1]);
         let room = Room {
             total,
-            capacity: room_for(b, total, layout.element.packed),
+            capacity: least_room(b, total, layout.element.packed),
         };
         let none = number(b, 0);
         let [fresh, _] = runtime.placed(b, room, none, layout, placed);
@@ -1599,7 +1549,7 @@ pub(super) fn define_grow(
         }
         let room = Room {
             total: args[3],
-            capacity: room_for(b, args[3], layout.element.packed),
+            capacity: room_for(b, sequence.len, args[3], layout.element.packed),
         };
         if placed == Placed::AtStart
             && let Some(extend) = runtime.extend

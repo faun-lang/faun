@@ -153,9 +153,8 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   div(_, Pos(0)) -> Pos(0)
   div(Pos(a), Pos(b)) -> Pos(a / b)
   div(Pos(a), NegSucc(b)) -> neg(of_nat(a / (b + 1)))
-  div(NegSucc(a), Pos(b)) -> neg(of_nat(rounded_away((a + 1) / b, (a + 1) % b)))
-  div(NegSucc(a), NegSucc(b)) ->
-    of_nat(rounded_away((a + 1) / (b + 1), (a + 1) % (b + 1)))
+  div(NegSucc(a), Pos(b)) -> NegSucc(a / b)
+  div(NegSucc(a), NegSucc(b)) -> Pos(a / (b + 1) + 1)
   expect -7 / 3 == -3
   expect 7 / -3 == -2
   expect -7 / 0 == 0
@@ -168,8 +167,8 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   mod(a, Pos(0)) -> a
   mod(Pos(a), Pos(b)) -> Pos(a % b)
   mod(Pos(a), NegSucc(b)) -> Pos(a % (b + 1))
-  mod(NegSucc(a), Pos(b)) -> folded_up((a + 1) % b, b)
-  mod(NegSucc(a), NegSucc(b)) -> folded_up((a + 1) % (b + 1), b + 1)
+  mod(NegSucc(a), Pos(b)) -> Pos(b - 1 - a % b)
+  mod(NegSucc(a), NegSucc(b)) -> Pos(b - a % (b + 1))
   expect -7 % 3 == 2
   expect 7 % -3 == 1
   expect -7 % 0 == -7
@@ -237,14 +236,6 @@ difference : (Nat, Nat) -> Int
 difference(a, 0) -> Pos(a)
 difference(0, Succ(b)) -> NegSucc(b)
 difference(Succ(a), Succ(b)) -> difference(a, b)
-
-rounded_away : (Nat, Nat) -> Nat
-rounded_away(quotient, 0) -> quotient
-rounded_away(quotient, _) -> quotient + 1
-
-folded_up : (Nat, Nat) -> Int
-folded_up(0, _) -> Pos(0)
-folded_up(r, magnitude) -> Pos(magnitude - r)
 
 expect Int.from_str("17") == Ok(17) & Int.from_str("-") == Error(Malformed)
 expect -7 / -3 == 3 & -7 % -3 == 2 & -6 / 3 == -2 & -6 % 3 == 0

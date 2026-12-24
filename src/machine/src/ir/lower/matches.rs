@@ -100,7 +100,7 @@ impl Lowering<'_> {
         }
         let is_destructured = matches!(
             self.carries[owner.index()],
-            Storage::Cell(_) | Storage::Tagged(_)
+            Storage::Cell(_) | Storage::Tagged(_) | Storage::Signed(_)
         );
         if is_destructured {
             let planned = {
@@ -118,10 +118,13 @@ impl Lowering<'_> {
                 )
             };
             // A cell says which it is where it lies; a tagged union says it
-            // in its first leaf.
-            let tag = match scrutinee {
-                LoweredValue::One(cell) => b.cell_tag(*cell),
-                LoweredValue::Flat { values, .. } => values[0],
+            // in its first leaf, or that leaf's top bit.
+            let tag = match (scrutinee, self.carries[owner.index()]) {
+                (LoweredValue::One(cell), _) => b.cell_tag(*cell),
+                (LoweredValue::Flat { values, .. }, Storage::Signed(_)) => {
+                    self.signed_tag(b, values[0])
+                }
+                (LoweredValue::Flat { values, .. }, _) => values[0],
             };
             return self.cell_tags(b, scrutinee, tag, &planned, scope);
         }
@@ -160,10 +163,13 @@ impl Lowering<'_> {
     ) -> Option<u64> {
         match (barb::type_shape(self.barb, owner), scrutinee) {
             (barb::TypeShape::Enumeration, LoweredValue::One(tag)) => b.known_number(*tag),
-            (barb::TypeShape::Sum, LoweredValue::Flat { values, .. })
-                if matches!(self.carries[owner.index()], Storage::Tagged(_)) =>
-            {
-                b.known_number(values[0])
+            (barb::TypeShape::Sum, LoweredValue::Flat { values, .. }) => {
+                let known = b.known_number(values[0]);
+                match self.carries[owner.index()] {
+                    Storage::Tagged(_) => known,
+                    Storage::Signed(_) => known.map(|word| self.known_signed_tag(word)),
+                    _ => None,
+                }
             }
             _ => None,
         }
@@ -283,7 +289,9 @@ impl Lowering<'_> {
                     self.bind_sequence_fields(b, scrutinee, arm.ctor, locals, statics);
                 } else if let Storage::Flat(_) = self.carries[owner.index()] {
                     self.bind_flat_fields(scrutinee.values(), arm.ctor, locals, statics);
-                } else if let Storage::Tagged(run) = self.carries[owner.index()] {
+                } else if let Storage::Tagged(run) | Storage::Signed(run) =
+                    self.carries[owner.index()]
+                {
                     let values = scrutinee.values();
                     self.bind_tagged_fields(b, values, arm.ctor, run, locals, statics);
                 } else if let Storage::Cell(_) = self.carries[owner.index()] {
@@ -388,6 +396,16 @@ impl Lowering<'_> {
         locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) {
+        if self.is_signed(ctor) {
+            let field = self.field_carried(ctor, 0).map(|carried| {
+                let class = self.classes(&carried)[0];
+                let number = self.signed_number(b, ctor, values[0], class);
+                LoweredValue::of(carried, &[number])
+            });
+            locals.push(field);
+            statics.push(None);
+            return;
+        }
         let slots = self.slots(ctor, run);
         let mut slots = slots.iter();
         for carried in self.fields_carried(ctor) {

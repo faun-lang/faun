@@ -8,25 +8,95 @@
 use barb::index::append_range;
 
 use super::contract::Effects;
-use super::rewrite::Declarations;
+use super::rewrite::Replacements;
 use super::{
-    Builder, DataId, Exit, FunctionId, Op, Origin, Program, RegionId, Returns, Span, Terminator,
-    ValueId, rewrite,
+    DataId, Definition, Exit, FunctionId, Op, Origin, Program, Range, Region, RegionId, Returns,
+    Span, Termination, Terminator, ValueId,
 };
 
+/// `program` without what nothing reads. The values nothing writes any more
+/// stay in its pools until [`super::drop_unwritten`].
 #[must_use]
-pub(crate) fn prune(source: &Program) -> Program {
-    let read = Read::of(source);
-    let declared = declarations(source, &read.usage.returned);
-    let mut pass = Prune {
+pub(crate) fn prune(mut program: Program) -> Program {
+    undefine_uncalled(&mut program);
+    let read = Read::of(&program);
+    let mut cut = Cut {
+        dropped: vec![false; program.ops.len()],
+        forwarded: Replacements::default(),
         read,
-        function: FunctionId::at(0),
-        yields: Vec::new(),
-        breaks: Vec::new(),
     };
-    let mut pruned = rewrite::rebuild_declared(source, declared, &mut pass);
-    pack(&mut pruned);
-    pruned
+    for id in program.functions.ids() {
+        if let Some(body) = program.functions[id].body() {
+            let kept = Kept {
+                returned: cut.read.usage.returned[id.index()].clone(),
+                ..Kept::default()
+            };
+            cut.region(&mut program, body, &kept);
+        }
+    }
+    let Cut {
+        read,
+        mut dropped,
+        forwarded,
+    } = cut;
+    for (region, &reached) in program.regions.iter_mut().zip(&read.regions) {
+        if !reached {
+            dropped[region.ops.range()].fill(true);
+            *region = Region {
+                params: Range::EMPTY,
+                ops: Range::EMPTY,
+                terminator: None,
+                termination: Termination::Unsaid,
+            };
+        }
+    }
+    sign_again(&mut program, &read.usage.returned);
+    forwarded.apply_without(&mut program, &dropped);
+    pack(&mut program);
+    program
+}
+
+/// Leave of each function that no call reaches from the entry a declaration
+/// of nothing, so that no pass works on its body. IDs stay.
+pub(crate) fn undefine_uncalled(program: &mut Program) {
+    let mut called = vec![false; program.functions.len()];
+    let mut regions = Vec::new();
+    let mut call = |id: FunctionId, regions: &mut Vec<RegionId>| {
+        if !std::mem::replace(&mut called[id.index()], true) {
+            regions.extend(program.functions[id].body());
+        }
+    };
+    call(program.entry(), &mut regions);
+    if let Some(census) = program.census {
+        call(census, &mut regions);
+    }
+    while let Some(region) = regions.pop() {
+        if let Some(Exit::TailCall(function)) =
+            program.region(region).terminator.map(|end| end.exit)
+        {
+            call(function, &mut regions);
+        }
+        for op in program.ops(region) {
+            match *op {
+                Op::Call { function, .. } => call(function, &mut regions),
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => regions.extend([then_region, else_region]),
+                Op::Loop { body, .. } => regions.push(body),
+                _ => {}
+            }
+        }
+    }
+    for (function, called) in program.functions.iter_mut().zip(called) {
+        if !called && function.body().is_some() {
+            function.definition = Definition::External;
+            function.params = Range::EMPTY;
+            function.parameters = Range::EMPTY;
+            function.returns = Returns::Values(Range::EMPTY);
+        }
+    }
 }
 
 const ALIGNED: u32 = 16;
@@ -89,7 +159,6 @@ fn within_table(program: &Program) -> std::ops::Range<usize> {
 /// Which data an instruction addresses.
 fn named(program: &Program) -> Vec<bool> {
     let mut named = vec![false; program.spans.len()];
-    // Packing follows a rebuild, so every stored operation is reachable.
     for op in &program.ops {
         if let Op::AddressOf(data) | Op::NaturalConstant(data) = *op {
             named[data.index()] = true;
@@ -121,192 +190,139 @@ fn range(span: &Span) -> (usize, usize) {
     (start, len)
 }
 
-/// Rebuild the signature pool so unused classes do not survive through old
-/// signatures.
-fn declarations(source: &Program, returned: &[Vec<bool>]) -> Declarations {
-    let mut declared = Declarations::of(source);
-    declared.signature.clear();
-    for (id, kept) in returned.iter().enumerate() {
-        let function = &mut declared.functions[FunctionId::at(id)];
-        let params = source.signature(function.params);
-        function.params = append_range(&mut declared.signature, params);
+/// Write the signature pool again, so unused classes do not survive through
+/// old signatures.
+fn sign_again(program: &mut Program, returned: &[Vec<bool>]) {
+    let source = std::mem::take(&mut program.signature);
+    let signature = &mut program.signature;
+    for (function, kept) in program.functions.iter_mut().zip(returned) {
+        function.params = append_range(signature, &source[function.params.range()]);
         let Returns::Values(returns) = function.returns else {
             continue;
         };
-        let classes: Vec<_> = source
-            .signature(returns)
-            .iter()
-            .zip(kept)
-            .filter(|&(_, &kept)| kept)
-            .map(|(&class, _)| class)
-            .collect();
-        function.returns = Returns::Values(append_range(&mut declared.signature, &classes));
+        let start = signature.len();
+        let classes = source[returns.range()].iter().zip(kept);
+        signature.extend(classes.filter(|&(_, &kept)| kept).map(|(&class, _)| class));
+        function.returns = Returns::Values(Range::of(start, signature.len() - start));
     }
-    declared
 }
 
-struct Prune {
+/// Which of the values each way out of a region carries are kept.
+#[derive(Clone, Default)]
+struct Kept {
+    returned: Vec<bool>,
+    yielded: Vec<bool>,
+    broken: Vec<bool>,
+}
+
+struct Cut {
     read: Read,
-    function: FunctionId,
-    /// Result masks are in nesting order, with the innermost last.
-    yields: Vec<Vec<bool>>,
-    breaks: Vec<Vec<bool>>,
+    /// By the position of the instruction.
+    dropped: Vec<bool>,
+    forwarded: Replacements,
 }
 
-impl rewrite::Pass for Prune {
-    fn op(
-        &mut self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        op: Op,
-        results: &[ValueId],
-    ) -> bool {
-        if !self.read.is_needed(rebuild.source(), &op, results) {
-            return true;
+impl Cut {
+    fn region(&mut self, program: &mut Program, region: RegionId, kept: &Kept) {
+        for at in program.regions[region].ops.range() {
+            self.op(program, at, kept);
+        }
+        if let Some(Terminator { exit, values, at }) = program.regions[region].terminator {
+            let kept = match exit {
+                Exit::Return => &kept.returned,
+                Exit::Yield => &kept.yielded,
+                Exit::Break => &kept.broken,
+                Exit::Continue | Exit::TailCall(_) => return,
+            };
+            let values = keep(program, values, kept);
+            program.regions[region].terminator = Some(Terminator { exit, values, at });
+        }
+    }
+
+    /// Cut the instruction at `at`, and what it holds.
+    fn op(&mut self, program: &mut Program, at: usize, kept: &Kept) {
+        let (op, run) = (program.ops[at], program.results[at]);
+        if !self.read.is_needed(program, &op, program.values(run)) {
+            self.dropped[at] = true;
+            return;
         }
         match op {
-            Op::If { .. } | Op::Loop { .. } => {
-                self.container(rebuild, b, op, results);
-                true
-            }
-            _ => self.call(rebuild, b, op, results),
-        }
-    }
-
-    fn enter(
-        &mut self,
-        _: &rewrite::Rebuild<'_>,
-        _: &mut Builder,
-        function: FunctionId,
-        params: &[ValueId],
-    ) -> Vec<ValueId> {
-        self.function = function;
-        params.to_vec()
-    }
-
-    fn exit(
-        &mut self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        terminator: Terminator,
-    ) -> bool {
-        let kept = match terminator.exit {
-            Exit::Return => &self.read.usage.returned[self.function.index()],
-            Exit::Yield => self.yields.last().expect("a yield within an if"),
-            Exit::Break => self.breaks.last().expect("a break within a loop"),
-            Exit::Continue | Exit::TailCall(_) => return false,
-        };
-        let values: Vec<_> = rebuild
-            .source()
-            .values(terminator.values)
-            .iter()
-            .zip(kept)
-            .filter(|&(_, &kept)| kept)
-            .map(|(&value, _)| rebuild.value(value))
-            .collect();
-        match terminator.exit {
-            Exit::Return => b.ret(&values),
-            Exit::Yield => b.yield_(&values),
-            Exit::Break => b.break_(&values),
-            Exit::Continue | Exit::TailCall(_) => unreachable!("copied as it is"),
-        }
-        true
-    }
-}
-
-/// A field carried unchanged through both arms already has a name.
-/// Keep the branch and its effects. Only the transfers disappear: claims
-/// are placed on what the program reads once this is done, and by then
-/// an address is all that is left of what held one.
-fn forward_shared(rebuild: &rewrite::Rebuild<'_>, op: Op, results: &[ValueId], mask: &mut [bool]) {
-    let Op::If {
-        then_region,
-        else_region,
-        ..
-    } = op
-    else {
-        return;
-    };
-    let source = rebuild.source();
-    let (Some(left), Some(right)) = (source.yielded(then_region), source.yielded(else_region))
-    else {
-        return;
-    };
-    for (at, &result) in results.iter().enumerate() {
-        let value = left[at];
-        if mask[at]
-            && value == right[at]
-            && source.class(value) == source.class(result)
-            && !matches!(
-                source.class(value),
-                super::Class::Address | super::Class::Frame(_)
-            )
-        {
-            rebuild.stands_for(result, rebuild.value(value));
-            mask[at] = false;
-        }
-    }
-}
-
-impl Prune {
-    fn container(
-        &mut self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        op: Op,
-        results: &[ValueId],
-    ) {
-        let mut mask = self.read.read_of(results);
-        forward_shared(rebuild, op, results, &mut mask);
-        let kept: Vec<_> = results
-            .iter()
-            .zip(&mask)
-            .filter_map(|(&value, &keep)| keep.then_some(value))
-            .collect();
-        let fresh = match op {
             Op::If {
-                condition,
                 then_region,
                 else_region,
+                ..
             } => {
-                self.yields.push(mask);
-                let fresh = rebuild.if_(
-                    b,
-                    rebuild.value(condition),
-                    &kept,
-                    then_region,
-                    else_region,
-                    self,
-                );
-                self.yields.pop();
-                fresh
+                let mut mask = self.read.read_of(program.values(run));
+                self.forward_shared(program, [then_region, else_region], run, &mut mask);
+                let kept = Kept {
+                    yielded: mask,
+                    ..kept.clone()
+                };
+                self.region(program, then_region, &kept);
+                self.region(program, else_region, &kept);
+                program.results[at] = keep(program, run, &kept.yielded);
             }
-            Op::Loop { initial, body } => {
-                self.breaks.push(mask);
-                let classes = rebuild.classes(&kept);
-                let fresh = b.loop_(&rebuild.args(initial), &classes, |b, params| {
-                    rebuild.region(b, body, params, self);
-                });
-                self.breaks.pop();
-                fresh
+            Op::Loop { body, .. } => {
+                let kept = Kept {
+                    returned: kept.returned.clone(),
+                    yielded: Vec::new(),
+                    broken: self.read.read_of(program.values(run)),
+                };
+                self.region(program, body, &kept);
+                program.results[at] = keep(program, run, &kept.broken);
             }
-            _ => unreachable!("only an if or a loop can contain regions"),
+            Op::Call { function, args, .. } => {
+                if self.forward(program, function, args, run).is_some() {
+                    self.dropped[at] = true;
+                } else {
+                    let kept = &self.read.usage.returned[function.index()];
+                    program.results[at] = keep(program, run, kept);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A field carried unchanged through both arms already has a name.
+    /// Keep the branch and its effects. Only the transfers disappear: claims
+    /// are placed on what the program reads once this is done, and by then
+    /// an address is all that is left of what held one.
+    fn forward_shared(
+        &mut self,
+        source: &Program,
+        [then_region, else_region]: [RegionId; 2],
+        results: Range,
+        mask: &mut [bool],
+    ) {
+        let (Some(left), Some(right)) = (source.yielded(then_region), source.yielded(else_region))
+        else {
+            return;
         };
-        for (&was, now) in kept.iter().zip(fresh) {
-            rebuild.stands_for(was, now);
+        for (at, &result) in source.values(results).iter().enumerate() {
+            let value = left[at];
+            if mask[at]
+                && value == right[at]
+                && source.class(value) == source.class(result)
+                && !matches!(
+                    source.class(value),
+                    super::Class::Address | super::Class::Frame(_)
+                )
+            {
+                self.forwarded.record(result, value);
+                mask[at] = false;
+            }
         }
     }
 
     // A loop can lose all its back edges when bounds select a base case.
     // If it only returns its initial parameters, forward those at the call.
     fn forward(
-        &self,
-        r: &rewrite::Rebuild<'_>,
+        &mut self,
+        p: &Program,
         function: FunctionId,
-        args: super::Range,
-        results: &[ValueId],
+        args: Range,
+        results: Range,
     ) -> Option<()> {
-        let p = r.source();
         let f = p.function(function);
         if p.layout.is_some() || f.contract.effects == Effects::Observable {
             return None;
@@ -324,7 +340,12 @@ impl Prune {
         }
         let params = p.values(p.region(*body).params);
         let mut pairs = vec![];
-        for (&result, returned) in results.iter().zip(p.outgoing(*body)) {
+        let (results, returned) = (p.values(results), p.outgoing(*body));
+        // The function returns no more than is read once it has been cut.
+        let is_cut = returned.len() < results.len();
+        let kept = &self.read.usage.returned[function.index()];
+        let results = (results.iter().zip(kept)).filter(|&(_, &kept)| kept || !is_cut);
+        for ((&result, _), returned) in results.zip(returned) {
             if !self.read.values[result.index()] {
                 continue;
             }
@@ -335,35 +356,22 @@ impl Prune {
             pairs.push((result, arg));
         }
         for (result, arg) in pairs {
-            r.stands_for(result, r.value(arg));
+            self.forwarded.record(result, arg);
         }
         Some(())
     }
+}
 
-    fn call(
-        &self,
-        rebuild: &rewrite::Rebuild<'_>,
-        b: &mut Builder,
-        op: Op,
-        results: &[ValueId],
-    ) -> bool {
-        let Op::Call { function, args, .. } = op else {
-            return false;
-        };
-        if self.forward(rebuild, function, args, results).is_some() {
-            return true;
-        }
-        let kept = &self.read.usage.returned[function.index()];
-        if kept.iter().all(|&kept| kept) {
-            return false;
-        }
-        let returned = b.call(function, &rebuild.args(args));
-        let old = results.iter().zip(kept).filter(|&(_, &kept)| kept);
-        for ((&was, _), now) in old.zip(returned) {
-            rebuild.stands_for(was, now);
-        }
-        true
+/// The values of `run` that `kept` marks, as a run of their own.
+fn keep(program: &mut Program, run: Range, kept: &[bool]) -> Range {
+    if kept.iter().all(|&kept| kept) {
+        return run;
     }
+    let values: Vec<_> = (program.values(run).iter().zip(kept))
+        .filter(|&(_, &kept)| kept)
+        .map(|(&value, _)| value)
+        .collect();
+    program.store_operands(&values)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -619,7 +627,8 @@ impl Read {
 
 /// A loop that no longer continues ends, whatever was known of it before.
 fn may_hang(source: &Program, body: RegionId) -> bool {
-    source.region(body).may_hang && !source.exits(body, Exit::Continue).is_empty()
+    source.region(body).termination != Termination::Ends
+        && !source.exits(body, Exit::Continue).is_empty()
 }
 
 fn leaves(source: &Program, region: RegionId) -> bool {

@@ -22,13 +22,25 @@ pub enum RegisterShifts {
 /// -- written as a loop.
 #[must_use]
 pub(crate) fn expand_shifts(
-    program: &Program,
+    program: Program,
     word_bits: u16,
     widest_bits: u16,
     register_shifts: RegisterShifts,
 ) -> Program {
+    let shifts = |op: &Op| {
+        matches!(
+            op,
+            Op::Binary {
+                op: Binary::ShiftUp | Binary::ShiftDown,
+                ..
+            }
+        )
+    };
+    if !program.ops.iter().any(shifts) {
+        return program;
+    }
     rewrite::rebuild(
-        program,
+        &program,
         &mut Expand {
             word_bits,
             widest_bits,

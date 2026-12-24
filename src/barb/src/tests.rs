@@ -296,11 +296,11 @@ fn groups_mutually_recursive_functions() {
     p.define(main, |b, args| b.call(round[0], &[args[0]]));
     p.set_entry(main);
 
-    let order = calls::callees_first(p);
+    let order = p.graph().callees_first().collect::<Vec<_>>();
     let at = |id: FnId| order.iter().position(|&value| value == id).unwrap();
     assert!(round.iter().all(|&id| at(id) < at(main)), "{order:?}");
 
-    let breakers = calls::breakers(&calls::graph(p));
+    let breakers = calls::breakers(&p.graph().calls);
     let breaker_count = round.iter().filter(|id| breakers[id.index()]).count();
     assert_eq!(breaker_count, 1, "{breakers:?}");
     assert!(!breakers[main.index()]);
@@ -320,5 +320,5 @@ fn call_graph_keeps_repeated_calls_and_resumes_after_match_arms() {
         b.call(lib.add, &[value, n])
     });
     p.set_entry(main);
-    assert_eq!(calls::graph(p)[main.index()], [lib.add, lib.sub, lib.add]);
+    assert_eq!(p.graph().calls[main.index()], [lib.add, lib.sub, lib.add]);
 }

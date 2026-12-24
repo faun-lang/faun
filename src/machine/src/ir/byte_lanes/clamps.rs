@@ -59,6 +59,27 @@ impl Map {
                 then_region,
                 else_region,
             } => return self.choice(p, k, condition, then_region, else_region, out),
+            _ => return self.chosen_limit(p, k, op, out),
+        };
+        k.insert(out, result);
+        Some(())
+    }
+
+    /// A float kept above zero by a choice of values, which a branch may have
+    /// been written as before its loop is batched.
+    fn chosen_limit(&mut self, p: &Program, k: &mut Kinds, op: Op, out: ValueId) -> Option<()> {
+        let result = match op {
+            Op::Convert { value } if self.tests_below_zero(p, k, value).is_some() => kind(k, value),
+            Op::Select {
+                condition,
+                then,
+                otherwise,
+            } if p.constant_value(then) == Some(0)
+                && self.tests_below_zero(p, k, condition) == Some(otherwise) =>
+            {
+                self.lanes.push((Lane::Positive(otherwise, 0), out));
+                Kind::Float
+            }
             _ => return self.stencil_value(p, k, op, out),
         };
         k.insert(out, result);
@@ -119,17 +140,17 @@ impl Map {
         else_region: RegionId,
         out: ValueId,
     ) -> Option<()> {
+        if let Some(value) = self.tests_below_zero(p, k, condition)
+            && yields_zero(p, then_region)
+        {
+            self.positive(p, value, else_region, out)?;
+            k.insert(out, Kind::Float);
+            return Some(());
+        }
         let Kind::Test(rel, left, right) = kind(k, condition) else {
             return None;
         };
         let result = match (kind(k, left), kind(k, right), rel) {
-            (Kind::Flipped(value), Kind::Scalar, Relation::Less)
-                if p.constant_value(right) == Some(self.walk.format?.infinity() + 1)
-                    && yields_zero(p, then_region) =>
-            {
-                self.positive(p, value, else_region, out)?;
-                Kind::Float
-            }
             (Kind::Scalar, Kind::Scalar, _) => {
                 let then = self.scalar_arm(p, k, then_region)?;
                 let otherwise = self.scalar_arm(p, k, else_region)?;
@@ -239,6 +260,17 @@ impl Map {
         self.addresses.push((*op, v));
         k.insert(v, Kind::Half(Pairing::Centers));
         Some((left, v))
+    }
+
+    /// The float that `condition` asks is at most zero.
+    fn tests_below_zero(&self, p: &Program, k: &Kinds, condition: ValueId) -> Option<ValueId> {
+        let Kind::Test(Relation::Less, left, right) = kind(k, condition) else {
+            return None;
+        };
+        let Kind::Flipped(value) = kind(k, left) else {
+            return None;
+        };
+        (p.constant_value(right) == Some(self.walk.format?.infinity() + 1)).then_some(value)
     }
 
     // Flipping the sign maps -0 through -infinity to [0, infinity].

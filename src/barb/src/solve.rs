@@ -1971,17 +1971,20 @@ fn started(layout: &Layout, entry: &Entry) -> Option<InitialState> {
                 domain.introduce(at, values[level]);
             }
         }
+        // What the bounds alone say of two values, `introduce` has found.
+        let mut related = false;
         if !entry.relations.is_empty() {
             for (at, &x) in scope.members(pack).iter().enumerate() {
                 for (other, &y) in scope.members(pack).iter().enumerate() {
                     let bound = entry.relations[entry.pair(x, y)];
                     if x != y && known(x) && known(y) && bound != UNSAID {
                         domain.assume(Constraint::difference(at, other, bound));
+                        related = true;
                     }
                 }
             }
         }
-        empty |= !domain.close();
+        empty |= related && !domain.close();
         packs.push(Rc::new(domain));
     }
     let mut state = State {

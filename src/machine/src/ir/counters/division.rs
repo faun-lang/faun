@@ -60,7 +60,7 @@ pub(super) fn carry(source: &Program) -> Option<Program> {
         return None;
     }
     let carried = rewrite::rebuild(source, &mut pass);
-    Some(crate::ir::prune::prune(&carried))
+    Some(crate::ir::prune::prune(carried))
 }
 
 /// What a loop's counter at `at` is divided by, from before the loop.

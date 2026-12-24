@@ -34,6 +34,30 @@ const RUNNING: &[Program] = &[
         expected: 145,
     },
     Program {
+        name: "a type variable of the signature comes before a value of its name",
+        source: "a = {zero: 90}
+
+         Meters : Nat.(
+           zero : Meters
+           zero = Meters(7)
+
+           of_nat : Nat -> Meters
+           of_nat(n) -> Meters(n)
+         )
+
+         start : (a, Nat) -> (a, a) where a.zero : a & a.of_nat : Nat -> a
+         start(_, n) -> (a.zero, a.of_nat(n))
+
+         other : b -> Nat
+         other(_) -> a.zero
+
+         main!(host) -> (
+           (Meters(zero), Meters(n)) = start(Meters(1), host.args!().size() + 1)
+           host.exit!(U8.wrap(zero * 10 + n + other(1)))
+         )",
+        expected: 162,
+    },
+    Program {
         name: "a wrapper's constructor around an update copies a value of the wrapper",
         source: "Scheduler : {queued: Nat, held: Nat}
          Boxed(a) : {value: a, count: Nat}
@@ -43,7 +67,7 @@ const RUNNING: &[Program] = &[
          bumped(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler})
 
          counted : (Boxed(Str), List(Nat)) -> Boxed(Str)
-         counted(boxed, xs) -> xs.fold(boxed, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
+         counted(start, xs) -> xs.fold(start, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
 
          stepped : Cursor -> Cursor
          stepped(cursor) -> Cursor({at: cursor.at + 1, line.column: cursor.line.column + 2, *cursor})
@@ -57,6 +81,54 @@ const RUNNING: &[Program] = &[
            host.exit!(U8.wrap(s.queued + held.held + boxed.count * 10 + boxed.value.size() + cursor.at + cursor.line.column + cursor.line.number))
          )",
         expected: 166,
+    },
+    Program {
+        name: "a wrapper's constructor copies a wrapper that a field or a method gives",
+        source: "Scheduler : {queued: Nat, held: Nat}.(
+           drained : Scheduler -> Scheduler
+           drained(scheduler) -> Scheduler({held: 0, *scheduler})
+         )
+         Machine : {scheduler: Scheduler, ticks: {low: Nat, high: Nat}}
+
+         field : {scheduler: Scheduler} -> Scheduler
+         field(machine) -> Scheduler({queued: 5, *machine.scheduler})
+
+         method : Scheduler -> Scheduler
+         method(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler.drained()})
+
+         path : {machine: Machine} -> Machine
+         path(room) -> Machine({ticks.low: 9, *room.machine})
+
+         main!(host) -> (
+           args = host.args!()
+           scheduler = Scheduler({queued: args.size(), held: 40})
+           field = field({scheduler})
+           method = method(scheduler)
+           path = path({machine: Machine({scheduler, ticks: {low: 1, high: 3}})})
+           host.exit!(U8.wrap(field.queued + field.held + method.queued * 50 + method.held + path.ticks.low + path.ticks.high))
+         )",
+        expected: 157,
+    },
+    Program {
+        name: "a value right of an `|` has names of its own, at types of their own",
+        source: "asked : (Result(Nat, [Gone]), List(Bool), Result(Bool, [Gone])) -> Nat
+         asked(r, xs, s) -> (
+           listed = if r is Ok(n) | xs.any(|n| n) then 1 else 0
+           counted = if r is Ok(n) | (
+             n = xs.is_empty()
+             n
+           ) then 2 else 0
+           denied = if r is Ok(n) | !(s is Ok(n) & n) then 4 else 0
+           listed + counted + denied
+         )
+
+         main!(host) -> (
+           args = host.args!()
+           few = asked(Error(Gone), [args.is_empty(), True], Ok(True))
+           more = asked(Error(Gone), [], Error(Gone))
+           host.exit!(U8.wrap(few * 10 + more))
+         )",
+        expected: 16,
     },
     Program {
         name: "a lambda bound to a name may name a parameter's whole and unpack it",
@@ -97,12 +169,32 @@ const RUNNING: &[Program] = &[
            args = host.args!()
            k = args.size() + 9
            scaled = |v| v * 2 + k
-           k = 0
+           zero = 0
            pair = |(a, b), c| a * b + c
            mapped = [1, 2].map(scaled)
-           host.exit!(U8.wrap(mapped.sum() + scaled(3) + pair((2, 3), k) + [(1, 1)].map(|p| pair(p, 4)).sum()))
+           host.exit!(U8.wrap(mapped.sum() + scaled(3) + pair((2, 3), zero) + [(1, 1)].map(|p| pair(p, 4)).sum()))
          )",
         expected: 53,
+    },
+    Program {
+        name: "arithmetic between numerals is exact, and wraps with a value the program computes",
+        source: "row = 40
+         page = row * 5
+         chunk = 64 * 1024
+         below : Int
+         below = 1 - 3 + 4
+         top : U8
+         top = 200 + 55
+         main!(host) -> (
+           args = host.args!()
+           x = U16.wrap(args.size() + 63)
+           wrapped = x * 1024
+           stopped = args.size() - 3
+           low = U8.wrap(args.size()) - 2
+           host.exit!(if wrapped == 0 & stopped == 0 & low == top & chunk == 65536 & below == 2 & U16.wrap(chunk) == 0
+             then page else 1)
+         )",
+        expected: 200,
     },
     Program {
         name: "a list built with elements and lists after its rest joins them in order",
@@ -1213,7 +1305,7 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a top-level value takes the one type its uses across the program give it",
-        source: "t = 200
+        source: "t = 70
          u = t + t
          digits = ['1', '2']
 
@@ -1224,7 +1316,7 @@ const RUNNING: &[Program] = &[
          first(bytes) -> bytes.get(0).ok_or(0)
 
          main!(host) -> host.exit!(byte(u) + byte(t) + first(digits))",
-        expected: (144 + 200 + 49) % 256,
+        expected: (140 + 70 + 49) % 256,
     },
     Program {
         name: "a field's numeral a generic definition answers takes its default where nothing types it",
@@ -1293,14 +1385,14 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a block's binding is its own, unseen by the arguments after it",
         source: "assigned(n) -> (
-           x = n
            (x = 5
-           x).add(x)
+           x).add((x = n
+           x))
          )
          called(n) -> (
-           x = n
            Nat.add((x = 5
-           x), x)
+           x), (x = n
+           x))
          )
 
          main!(host) -> host.exit!(U8.wrap(assigned(1) + called(1) * 10))",

@@ -11,6 +11,7 @@
 )]
 
 mod graph;
+mod order;
 mod similar;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -19,16 +20,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::ast::{
-    AliasDecl, ConstraintAliasDecl, DataDecl, DataRepresentation, Dependency, Export, HeaderDecl,
-    HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
+    AliasDecl, ConstraintAliasDecl, DataDecl, DataRepresentation, Dependency, Export, Exposure,
+    HeaderDecl, HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree,
+    Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
 use super::packages::{self, DependencySpec, PackageUrl, Packages};
 use super::spelling::closest;
 use super::{Source, SourceId, Sources, Symbol, Symbols};
+use order::{Line, reject_apart};
+
 pub use faun_diagnostics::ModuleId;
 use faun_diagnostics::modules::{
-    LoadError, ModuleFileError, Namespace, NotExportedCause, OtherName, cannot_read, not_a_file,
+    LoadError, ModuleFileError, NameList, Namespace, NotExportedCause, OtherName, Unconstructed,
+    cannot_read, not_a_file,
 };
 use faun_diagnostics::packages::PackageError;
 
@@ -164,6 +169,8 @@ pub struct LoadedProgram {
     /// Compilation trusts the host's package alone to declare what the target
     /// provides.
     pub target: Vec<ModuleId>,
+    /// The modules of the standard package and of those the host is made of.
+    pub library: Vec<ModuleId>,
 }
 
 impl LoadedProgram {
@@ -265,6 +272,13 @@ struct ImportPath {
     span: Span,
     parts: Vec<String>,
     part_spans: Vec<Span>,
+}
+
+impl ImportPath {
+    fn path_span(&self) -> Span {
+        let [first, last] = [0, self.part_spans.len() - 1].map(|at| self.part_spans[at]);
+        first.through(last)
+    }
 }
 
 /// The index of the path part that names a module its package keeps private
@@ -421,14 +435,37 @@ impl Loader {
         host: &Path,
         packages: Packages,
     ) -> Result<LoadedProgram, Diagnostic> {
-        self.fetched = packages;
         let prelude = self.prelude();
-        let root = self.package_at(host);
-        let host_id = self.load_module(host, Loading::Package(root))?;
-        self.host = Some(host_id);
+        let host_id = match self.host {
+            Some(host) => host,
+            None => self.load_host(host)?,
+        };
+        self.fetched = packages;
         let root = self.package_at(entry);
         let entry_id = self.load_module(entry, Loading::Package(root))?;
         Ok(self.into_loaded_program(entry_id, prelude, host_id))
+    }
+
+    /// Loads the package of the target's host and mounts it at `std.host`.
+    pub(crate) fn load_host(&mut self, host: &Path) -> Result<ModuleId, Diagnostic> {
+        let root = self.package_at(host);
+        let id = self.load_module(host, Loading::Package(root))?;
+        self.host = Some(id);
+        Ok(id)
+    }
+
+    pub(crate) const fn host(&self) -> Option<ModuleId> {
+        self.host
+    }
+
+    /// The modules of the package that `module` is in.
+    pub(crate) fn modules_beside(&self, module: ModuleId) -> Vec<ModuleId> {
+        let package = self.packages_of[module.index()];
+        let modules = self.pending.iter().zip(&self.packages_of);
+        modules
+            .filter(|&(_, &of)| of == package)
+            .map(|(module, _)| module.id)
+            .collect()
     }
 
     fn package_at(&mut self, path: &Path) -> Root {
@@ -449,16 +486,13 @@ impl Loader {
         prelude: ModuleId,
         host: ModuleId,
     ) -> LoadedProgram {
-        let modules_beside = |module: ModuleId| {
-            let package = self.packages_of[module.index()];
-            let modules = self.pending.iter().zip(&self.packages_of);
-            modules
-                .filter(|&(_, &of)| of == package)
-                .map(|(module, _)| module.id)
-                .collect()
-        };
-        let package = modules_beside(entry);
-        let target = modules_beside(host);
+        let package = self.modules_beside(entry);
+        let target = self.modules_beside(host);
+        // The packages of the library are the first loaded.
+        let first = self.packages_of[entry.index()];
+        let modules = self.pending.iter().zip(&self.packages_of);
+        let library = modules.filter(|&(_, &of)| of < first);
+        let library = library.map(|(module, _)| module.id).collect();
         LoadedProgram {
             sources: self.sources,
             symbols: self.symbols,
@@ -468,6 +502,7 @@ impl Loader {
             prelude,
             host,
             target,
+            library,
         }
     }
 
@@ -478,17 +513,17 @@ impl Loader {
         path: &Path,
         text: &Source,
     ) -> Result<Root, Diagnostic> {
-        let header = syntax.items.iter().find_map(|item| match item {
-            Item::Header(header) => Some(header),
-            _ => None,
-        });
-        match (loading, header) {
-            (Loading::Within(root), None) => Ok(root.clone()),
-            (Loading::Package(root) | Loading::Standard(root), None) => Ok(root),
-            (Loading::Within(_), Some(header)) => {
-                Err(LoadError::HeaderInsidePackage.at(text, header.span))
+        match loading {
+            Loading::Within(root) => {
+                if let Some(header) = headers(syntax).next() {
+                    return Err(LoadError::HeaderInsidePackage.at(text, header.span));
+                }
+                Ok(root.clone())
             }
-            (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
+            Loading::Package(mut root) | Loading::Standard(mut root) => {
+                let Some(header) = package_header(syntax, text)? else {
+                    return Ok(root);
+                };
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
                 let mut named = HashMap::default();
                 for dependency in header_fields(header, &syntax.tree, text)? {
@@ -623,6 +658,32 @@ fn language_version() -> LanguageVersion {
         major: part(env!("CARGO_PKG_VERSION_MAJOR")),
         minor: part(env!("CARGO_PKG_VERSION_MINOR")),
     }
+}
+
+fn headers(module: &Module) -> impl Iterator<Item = &HeaderDecl> {
+    module.items.iter().filter_map(|item| match item {
+        Item::Header(header) => Some(header),
+        _ => None,
+    })
+}
+
+/// The header of a package's root module, which is its first line.
+pub(crate) fn package_header<'a>(
+    root: &'a Module,
+    file: &Source,
+) -> Result<Option<&'a HeaderDecl>, Diagnostic> {
+    let mut headers = headers(root);
+    let Some(header) = headers.next() else {
+        return Ok(None);
+    };
+    if !matches!(root.items.first(), Some(Item::Header(_))) {
+        return Err(LoadError::HeaderNotFirst.at(file, header.span));
+    }
+    if let Some(second) = headers.next() {
+        let first = header.span;
+        return Err(LoadError::RepeatedHeader { first }.at(file, second.span));
+    }
+    Ok(Some(header))
 }
 
 /// A header may request the installed language version or an older one.
@@ -786,10 +847,10 @@ pub(crate) fn url_scheme(written: &str) -> Option<&str> {
 /// neither or both are there, they are named from `from`, the directory
 /// the base was written relative to.
 pub(crate) fn module_base(from: &Path, joined: &Path) -> Result<PathBuf, ModuleFileError> {
-    let flat = joined.with_extension("fn");
-    let nested = joined
-        .join(joined.file_name().unwrap_or_default())
-        .with_extension("fn");
+    let mut file = joined.file_name().unwrap_or_default().to_owned();
+    file.push(".fn");
+    let flat = joined.with_file_name(&file);
+    let nested = joined.join(&file);
     let shown = |path: &Path| {
         let relative = path.strip_prefix(from).unwrap_or(path);
         relative.display().to_string()
@@ -872,6 +933,13 @@ fn declarations(
         _ => None,
     });
     reject_repeated(written, file)?;
+    let lines = module.items.iter().map(|item| match item {
+        Item::Signature(signature) => Line::Signature(signature.name),
+        Item::Clause(clause) => Line::Clause(clause.name),
+        Item::Expect(expect) => Line::Expect(expect.name.0),
+        _ => Line::Other,
+    });
+    reject_apart(lines, file)?;
     Ok(own)
 }
 
@@ -986,6 +1054,13 @@ fn declare_data(
         _ => None,
     });
     reject_repeated(written, file)?;
+    let lines = tree[data.methods].iter().map(|method| match method {
+        MethodItem::Signature(signature) => Line::Signature(signature.name),
+        MethodItem::Clause(clause) => Line::Clause(clause.name),
+        MethodItem::Expect(expect) => Line::Expect(expect.name.0),
+        MethodItem::Error(_) => Line::Other,
+    });
+    reject_apart(lines, file)?;
     for method in &tree[data.methods] {
         let method_name = match method {
             MethodItem::Signature(signature) => signature.name,
@@ -1086,32 +1161,35 @@ fn exports(
     symbols: &mut Symbols,
 ) -> Result<Interface, Diagnostic> {
     let source = file.text();
-    let declarations: Vec<&Export> = module
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Exports(exports) => Some(module.tree[exports.exports].iter()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
+    let mut declarations: Vec<&Export> = Vec::new();
+    for item in &module.items {
+        if let Item::Exports(exports) = item {
+            let listed = &module.tree[exports.exports];
+            reject_repeated_in(NameList::Export, listed.iter().map(|each| each.name), file)?;
+            declarations.extend(listed);
+        }
+    }
     if declarations.is_empty() {
         return Ok(Interface::default());
     }
     let mut public = Interface::default();
     for export in declarations {
         let local = symbols.intern(export.name.text(source));
+        if export.constructors
+            && let Some(named) = unconstructed(scope, local)
+        {
+            return Err(LoadError::NoConstructors {
+                named,
+                name: export.name.text(source).to_owned(),
+                module: None,
+            }
+            .at(file, export.name.0));
+        }
         if let Some(&canonical) = scope.values.get(&local) {
             public.values.insert(local, canonical);
         }
         if let Some(binding) = scope.types.get(&local) {
-            if binding.is_alias() && export.constructors {
-                return Err(LoadError::ExportedAliasConstructors {
-                    name: export.name.text(source).to_owned(),
-                }
-                .at(file, export.name.0));
-            }
-            if export.constructors && !binding.is_alias() && binding.constructors.is_empty() {
+            if export.constructors && binding.constructors.is_empty() {
                 return Err(LoadError::SealedConstructors {
                     name: export.name.text(source).to_owned(),
                     module: None,
@@ -1146,6 +1224,40 @@ fn exports(
         }
     }
     Ok(public)
+}
+
+/// What `name` names in `scope`, where that is not a type of its own.
+fn unconstructed(scope: &Interface, name: Symbol) -> Option<Unconstructed> {
+    if scope.types.get(&name).is_some_and(TypeBinding::is_alias) {
+        Some(Unconstructed::Alias)
+    } else if scope.values.contains_key(&name) {
+        Some(Unconstructed::Value)
+    } else if scope.modules.contains_key(&name) {
+        Some(Unconstructed::Module)
+    } else {
+        None
+    }
+}
+
+fn reject_repeated_in(
+    list: NameList,
+    names: impl Iterator<Item = Name>,
+    file: &Source,
+) -> Result<(), Diagnostic> {
+    let mut seen = HashMap::default();
+    for name in names {
+        let text = name.text(file.text());
+        if let Some(first) = seen.insert(text, name.0) {
+            let name_text = text.to_owned();
+            return Err(LoadError::RepeatedInList {
+                list,
+                name: name_text,
+                first,
+            }
+            .at(file, name.0));
+        }
+    }
+    Ok(())
 }
 
 /// The type of `module` that declares `constructor`.
@@ -1234,7 +1346,7 @@ pub(crate) fn name_clash(
     let Some((imported, module, constructors)) = imported else {
         return LoadError::DeclaredInPrelude { namespace, name }.at(file, declared);
     };
-    // A rename must preserve the first letter’s case.
+    // A rename must preserve the first letter’s case and the `!`.
     let local = if namespace == Namespace::Type {
         format!("{}{name}", capitalised_words(module))
     } else {
@@ -1357,9 +1469,14 @@ fn expose_import(
             return Ok(());
         }
     };
+    let exported = tree[exposures].iter().map(|exposure| exposure.exported);
+    reject_repeated_in(NameList::Import, exported, file)?;
     for exposure in &tree[exposures] {
         renamed_alike(exposure, file)?;
         let exported = symbols.intern(exposure.exported.text(source));
+        if exposure.constructors {
+            constructed(face, exposure, exported, &module_path(), file)?;
+        }
         let local = symbols.intern(exposure.local.text(source));
         let imported_twice = |namespace| {
             let local = exposure.local;
@@ -1394,7 +1511,7 @@ fn expose_import(
             {
                 return Err(imported_twice(Namespace::Type));
             }
-            if exposure.constructors && !imported.is_alias() && imported.constructors.is_empty() {
+            if exposure.constructors && imported.constructors.is_empty() {
                 return Err(LoadError::SealedConstructors {
                     name: exposure.exported.text(source).to_owned(),
                     module: Some(module_path()),
@@ -1444,28 +1561,52 @@ fn expose_import(
     Ok(())
 }
 
-/// Reject a rename that changes whether a name is capitalised: a
-/// capitalised word is a type's or a constructor's and a lowercase one a
-/// value's, so a renamed name keeps the case it was exported with.
-fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), Diagnostic> {
+/// Reject `x.*` in an import where `face` exports an `x` that is not a type
+/// of its own.
+fn constructed(
+    face: &Interface,
+    exposure: &Exposure,
+    exported: Symbol,
+    module: &str,
+    file: &Source,
+) -> Result<(), Diagnostic> {
+    let name = exposure.exported.text(file.text()).to_owned();
+    let module = module.to_owned();
+    let error = match unconstructed(face, exported) {
+        // An import does not name a module in its braces at all.
+        Some(Unconstructed::Module) => return Ok(()),
+        Some(named) => LoadError::NoConstructors {
+            named,
+            name,
+            module: Some(module),
+        },
+        None if face.types.contains_key(&exported)
+            || !face.constructors.contains_key(&exported) =>
+        {
+            return Ok(());
+        }
+        None => LoadError::ConstructorAsType { name, module },
+    };
+    Err(error.at(file, exposure.exported.0))
+}
+
+/// Reject a rename that changes what the name says of its definition: a
+/// capitalised name is a type's or a constructor's, and one ending in `!` an
+/// effect's.
+fn renamed_alike(exposure: &Exposure, file: &Source) -> Result<(), Diagnostic> {
     let source = file.text();
-    let exported = exposure.exported.text(source);
-    let local = exposure.local.text(source);
-    let capitalised = |name: &str| name.starts_with(|c: char| c.is_ascii_uppercase());
-    if capitalised(exported) == capitalised(local) {
+    let Exposure {
+        exported, local, ..
+    } = *exposure;
+    if exported.is_capitalised(source) == local.is_capitalised(source)
+        && exported.is_effect(source) == local.is_effect(source)
+    {
         return Ok(());
     }
-    let mut characters = local.chars();
-    let first = characters.next().unwrap_or_default();
-    let rest = characters.as_str();
-    let first = if capitalised(exported) {
-        first.to_ascii_uppercase()
-    } else {
-        first.to_ascii_lowercase()
-    };
-    let suggested = format!("{first}{rest}");
+    let suggested = spelled_like(exported, local, source);
+    let exported = exported.text(source);
     let constructors = if exposure.constructors { ".*" } else { "" };
-    // The new name in the right case may be the old one, as `shape` for
+    // The new name in the right spelling may be the old one, as `shape` for
     // `Shape` is.
     let is_rename_needless = suggested == exported;
     let fixed = if is_rename_needless {
@@ -1473,13 +1614,26 @@ fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), D
     } else {
         format!("{exported}{constructors}: {suggested}")
     };
-    Err(LoadError::RenamedToOtherCase {
+    Err(LoadError::RenamedToOtherKind {
         exported: exported.to_owned(),
-        local: local.to_owned(),
+        local: local.text(source).to_owned(),
         fixed,
         is_rename_needless,
     }
     .at(file, exposure.local.0))
+}
+
+/// `local` with the first letter's case and the `!` of `exported`.
+fn spelled_like(exported: Name, local: Name, source: &str) -> String {
+    let mut characters = local.text(source).trim_end_matches('!').chars();
+    let first = characters.next().unwrap_or_default();
+    let first = if exported.is_capitalised(source) {
+        first.to_ascii_uppercase()
+    } else {
+        first.to_ascii_lowercase()
+    };
+    let mark = if exported.is_effect(source) { "!" } else { "" };
+    format!("{first}{}{mark}", characters.as_str())
 }
 
 /// `words` with each word between underscores capitalised and the
@@ -1558,7 +1712,7 @@ mod tests {
         fixture.write("lib/main.fn", "export {answer}\nanswer = 42\n");
         let entry = fixture.write(
             "main.fn",
-            "package {uses: {lib: \"lib/main.fn\"}}\nimport lib {answer}\n",
+            "package {uses: {lib: \"lib/main\"}}\nimport lib {answer}\n",
         );
         let packages = packages::resolve(&entry, &mut LocalFiles).unwrap();
         fixture.write("main.fn", "@");
@@ -1627,6 +1781,68 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_dependency_with_a_dot_in_its_path() {
+        let fixture = Fixture::new("dotted");
+        fixture.write("lib-1.fn", "export {other}\nother = 1\n");
+        let lib = fixture.write("lib-1.2.fn", "export {answer}\nanswer = 42\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib-1.2\"}}\nimport lib {answer}\n",
+        );
+        let program = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        let entry = program.module(program.entry);
+        let target = entry
+            .import_sources
+            .iter()
+            .find(|import| import.path == "lib")
+            .unwrap();
+        assert_eq!(
+            program.module(target.module).path,
+            lib.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_dependency_may_share_its_name_with_another_program() {
+        let fixture = Fixture::new("programs");
+        fixture.write("lib/zip.fn", "import parts {answer}\nexport {answer}\n");
+        fixture.write("lib/parts.fn", "export {answer}\nanswer = 42\n");
+        let program = "package {uses: {zip: \"lib/zip\"}}\nimport zip {answer}\n";
+        // Its own file, and a program beside it.
+        let zip = fixture.write("zip.fn", program);
+        let unzip = fixture.write("unzip.fn", program);
+        for entry in [zip, unzip] {
+            load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_dependency_may_be_in_a_folder_of_the_package() {
+        let fixture = Fixture::new("vendored");
+        fixture.write("lib/parts.fn", "export {answer}\nanswer = 42\n");
+        fixture.write("lib/lib.fn", "import parts\nexport {parts}\n");
+        let entry = fixture.write(
+            "main.fn",
+            "package {uses: {lib: \"lib\"}}\nimport lib.parts {answer}\n",
+        );
+        load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
+    }
+
+    #[test]
+    fn a_dependency_above_the_package_hides_no_module() {
+        let fixture = Fixture::new("hidden");
+        let exporting = "export {answer}\nanswer = 42\n";
+        fixture.write("zip.fn", exporting);
+        fixture.write("tool/zip.fn", exporting);
+        let entry = fixture.write(
+            "tool/main.fn",
+            "package {uses: {zip: \"../zip\"}}\nimport zip {answer}\n",
+        );
+        let error = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
+        assert!(error.message.contains("both a module and a dependency"));
+    }
+
+    #[test]
     fn imports_only_the_public_interface() {
         let fixture = Fixture::new("modules");
         fixture.write(
@@ -1649,6 +1865,18 @@ mod tests {
         let entry = fixture.write("main.fn", "import hidden {secret}\nmain = secret\n");
         let error = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
         assert!(error.message.contains("does not export `secret`"));
+    }
+
+    #[test]
+    fn accepts_a_definition_with_comments_between_its_lines() {
+        let fixture = Fixture::new("modules");
+        let entry = fixture.write(
+            "main.fn",
+            "Bit : [Off, On].(\n  equals : (Bit, Bit) -> Bit\n  # Turns it over.\n  flip : Bit -> Bit\n  \
+             # Both ways.\n  flip(Off) -> On\n\n  flip(On) -> Off\n  expect On\n)\n\
+             id : Bit -> Bit\n# The same.\nid(On) -> On\n\nid(Off) -> Off\nexpect id(On)\n",
+        );
+        load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap();
     }
 
     #[test]

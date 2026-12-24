@@ -1,3 +1,4 @@
+use super::suggestions::unknown_type;
 use super::{
     ModuleId, ModuleScope, ModuleSyntax, NameError, NameKind, OwnerKind, ParameterOwner, PassError,
     PassErrors, Repeated, ResolutionIds, Scope, Symbol, Symbols, TypeBinding, declared_parameters,
@@ -492,7 +493,7 @@ fn resolve_type(
                 }
             } else {
                 let binding = scope.use_type(name, spelling).ok_or_else(|| {
-                    super::suggestions::unknown_type(module, name, source, scope, symbols)
+                    unknown_type(module, name, arguments.len(), source, scope, symbols)
                 })?;
                 let parameters = || {
                     let parameters = binding.parameters.iter();

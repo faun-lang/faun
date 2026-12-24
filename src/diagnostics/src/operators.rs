@@ -62,9 +62,30 @@ pub fn operands_differ(method: &str) -> Message {
         .note(format!("`{method}` takes two different types"))
 }
 
-/// `left` and `right` are the operands.
+#[derive(Clone, Copy, Debug)]
+pub struct Operands {
+    pub left: Span,
+    pub right: Span,
+}
+
+/// `A + 3` as `A.add(A, 3)`, where the constructor `A` has the name of its
+/// type, `owner`.
 #[must_use]
-pub fn called_as_method(method: &str, left: Span, right: Span) -> Rewrite {
+pub fn called_on_type(owner: &str, method: &str, Operands { left, right }: Operands) -> Rewrite {
+    Rewrite {
+        help: "call the method".to_owned(),
+        code: vec![
+            Piece::Text(format!("{owner}.{method}(")),
+            Piece::Source(left),
+            Piece::text(", "),
+            Piece::Source(right),
+            Piece::text(")"),
+        ],
+    }
+}
+
+#[must_use]
+pub fn called_as_method(method: &str, Operands { left, right }: Operands) -> Rewrite {
     Rewrite {
         help: "call the method".to_owned(),
         code: vec![

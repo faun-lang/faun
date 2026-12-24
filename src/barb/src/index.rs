@@ -12,7 +12,9 @@ macro_rules! __index {
         $vis struct $name($at u32);
 
         impl $crate::index::Id for $name {
+            #[inline]
             fn at(index: usize) -> Self { Self::at(index) }
+            #[inline]
             fn index(self) -> usize { self.index() }
         }
 
@@ -20,11 +22,13 @@ macro_rules! __index {
             /// # Panics
             ///
             /// If the program outgrew the four billion of these it may have.
+            #[inline]
             #[must_use]
             $at fn at(index: usize) -> Self {
                 Self(u32::try_from(index).expect("a program within 4G of these"))
             }
 
+            #[inline]
             #[must_use]
             $vis fn index(self) -> usize {
                 usize::try_from(self.0).expect("an index that fits a pointer")
@@ -36,7 +40,9 @@ macro_rules! __index {
         $vis struct $name($vis u32);
 
         impl $crate::index::Id for $name {
+            #[inline]
             fn at(index: usize) -> Self { Self::at(index) }
+            #[inline]
             fn index(self) -> usize { self.index() }
         }
 
@@ -44,11 +50,13 @@ macro_rules! __index {
             /// # Panics
             ///
             /// If the program outgrew the four billion of these it may have.
+            #[inline]
             #[must_use]
             $vis fn at(index: usize) -> Self {
                 Self(u32::try_from(index).expect("a program within 4G of these"))
             }
 
+            #[inline]
             #[must_use]
             $vis fn index(self) -> usize {
                 usize::try_from(self.0).expect("an index that fits a pointer")
@@ -104,6 +112,11 @@ impl<I: Id, T> Pool<I, T> {
             entries: Vec::with_capacity(capacity),
             ..Self::default()
         }
+    }
+
+    /// Discard the entries `keep` refuses, which renumbers those after them.
+    pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.entries.retain(keep);
     }
 
     /// Validate the index before adding an entry so failure leaves storage
@@ -426,6 +439,7 @@ impl Range {
     ///
     /// If the program outgrew the four billion entries a pool may hold.
     #[must_use]
+    #[inline]
     pub fn of(start: usize, len: usize) -> Self {
         Self {
             start: u32::try_from(start).expect("a pool within 4G"),
@@ -437,6 +451,7 @@ impl Range {
     ///
     /// Never, on any machine whose pointers reach 32 bits.
     #[must_use]
+    #[inline]
     pub fn len(self) -> usize {
         usize::try_from(self.len).expect("a length that fits a pointer")
     }
@@ -455,6 +470,7 @@ impl Range {
     ///
     /// Never, on any machine whose pointers reach 32 bits.
     #[must_use]
+    #[inline]
     pub fn range(self) -> std::ops::Range<usize> {
         let start = usize::try_from(self.start).expect("an index that fits a pointer");
         start..start + self.len()

@@ -106,15 +106,17 @@ pub fn method_of_field(receiver: Span, field: &str, call: Span) -> Rewrite {
     }
 }
 
-/// `arguments` names the file, and `open` opens it on the receiver.
+/// `path` names the file, and `open` begins the call that opens it on the
+/// receiver.
 #[must_use]
-pub fn open_first(receiver: Span, open: &str, arguments: Span) -> Rewrite {
+pub fn open_first(receiver: Span, open: &str, path: Span) -> Rewrite {
     Rewrite {
         help: "open the file first, which returns a `Result`".to_owned(),
         code: vec![
             Piece::Receiver(receiver),
             Piece::text(open),
-            Piece::Source(arguments),
+            Piece::Source(path),
+            Piece::text(")"),
         ],
     }
 }
@@ -384,6 +386,17 @@ pub fn undecided(name: &str, unknown: Unknown<'_>) -> Message {
         ),
     });
     error.help("give the value a type in a signature")
+}
+
+/// The marked value is a parameter without a type. `signature` is one that
+/// gives it the type which has the method, if only one does.
+#[must_use]
+pub fn untyped_parameter(error: PassError, signature: Option<&str>) -> PassError {
+    let help = "give the parameter its type in a signature";
+    error.help(signature.map_or_else(
+        || help.to_owned(),
+        |signature| format!("{help}: `{signature}`"),
+    ))
 }
 
 #[must_use]

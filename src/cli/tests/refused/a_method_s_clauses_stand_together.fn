@@ -1,0 +1,6 @@
+Shape : [Circle(Nat), Square(Nat)].(
+  area(Circle(radius)) -> radius * radius * 3
+  corners(Circle(_)) -> 0
+  corners(Square(_)) -> 4
+  area(Square(side)) -> side * side
+)

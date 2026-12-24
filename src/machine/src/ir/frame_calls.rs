@@ -28,7 +28,7 @@
 //! call between two different functions would hand one function's block to
 //! the other, laid out for the first, so neither end of one is changed.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use barb::index::append_range;
 
@@ -86,16 +86,16 @@ pub(crate) fn pass_in_frames(
     let mut pass = FrameCalls {
         plans,
         frames,
-        tails: HashMap::new(),
+        tails: HashMap::default(),
         id: source.entry(),
         given: None,
         own: None,
-        known: Known::new(),
+        known: Known::default(),
         merges: Vec::new(),
         loops: Vec::new(),
         written: Vec::new(),
-        lazy: HashMap::new(),
-        alias: HashMap::new(),
+        lazy: HashMap::default(),
+        alias: HashMap::default(),
         regions: Vec::new(),
     };
     Some(rewrite::rebuild_declared(source, declared, &mut pass))
@@ -408,7 +408,7 @@ const MOST_STEPS: usize = 256;
 
 impl<'a> Tracer<'a> {
     fn new(source: &'a Program) -> Self {
-        let mut initial = HashMap::new();
+        let mut initial = HashMap::default();
         for op in &source.ops {
             if let Op::Loop {
                 initial: start,
@@ -446,7 +446,7 @@ impl<'a> Tracer<'a> {
         let answers = source
             .signature(source.function(id).returns.classes())
             .len();
-        let mut votes: Vec<HashMap<usize, usize>> = vec![HashMap::new(); answers];
+        let mut votes: Vec<HashMap<usize, usize>> = vec![HashMap::default(); answers];
         for region in regions(source, body) {
             let Some(Terminator {
                 exit: Exit::Return,
@@ -457,7 +457,7 @@ impl<'a> Tracer<'a> {
                 continue;
             };
             for (result, &value) in source.values(values).iter().enumerate() {
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = rustc_hash::FxHashSet::default();
                 let mut origins = Vec::new();
                 self.origin(&params, value, &mut seen, &mut origins);
                 for param in origins {
@@ -486,7 +486,7 @@ impl<'a> Tracer<'a> {
         &self,
         params: &HashMap<ValueId, usize>,
         value: ValueId,
-        seen: &mut std::collections::HashSet<ValueId>,
+        seen: &mut rustc_hash::FxHashSet<ValueId>,
         found: &mut Vec<usize>,
     ) {
         if seen.len() >= MOST_STEPS || !seen.insert(value) {
@@ -565,7 +565,7 @@ fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
 /// where it would be written and read back on each of them. One that an
 /// arm passes on stays in it, so that arm writes nothing.
 fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) -> Vec<bool> {
-    let mut answers = HashMap::new();
+    let mut answers = HashMap::default();
     for &region in regions {
         for (op, results) in source.walk(region) {
             if let Op::If {
@@ -760,7 +760,7 @@ struct FrameCalls {
     /// What each value read again stands for.
     alias: HashMap<ValueId, ValueId>,
     /// The words each loop being written writes, innermost last.
-    written: Vec<std::collections::HashSet<(ValueId, usize)>>,
+    written: Vec<rustc_hash::FxHashSet<(ValueId, usize)>>,
     /// The regions being written, innermost last.
     regions: Vec<RegionId>,
 }
@@ -785,7 +785,7 @@ const fn held(class: Class) -> bool {
 fn meet(arms: Vec<Known>) -> Known {
     let mut arms = arms.into_iter();
     let Some(mut known) = arms.next() else {
-        return Known::new();
+        return Known::default();
     };
     for arm in arms {
         known.retain(|key, value| arm.get(key) == Some(value));
@@ -1048,14 +1048,14 @@ impl FrameCalls {
         arms: [RegionId; 2],
     ) -> Vec<Option<(ValueId, usize)>> {
         let source = rebuild.source();
-        let mut holding: HashMap<ValueId, (ValueId, usize)> = HashMap::new();
+        let mut holding: HashMap<ValueId, (ValueId, usize)> = HashMap::default();
         for (&key, &value) in before {
             holding
                 .entry(value)
                 .and_modify(|home| *home = (*home).min(key))
                 .or_insert(key);
         }
-        let mut used = std::collections::HashSet::new();
+        let mut used = rustc_hash::FxHashSet::default();
         let holds = |old: ValueId| {
             rebuild
                 .standing(old)
@@ -1100,7 +1100,7 @@ impl FrameCalls {
         }
         let regions = loop_regions(source, body);
         let kept = kept_somewhere(source, &regions, params);
-        let mut used = std::collections::HashSet::new();
+        let mut used = rustc_hash::FxHashSet::default();
         for (m, &start) in initial.iter().enumerate() {
             if !held(source.class(params[m])) || !kept[m] {
                 continue;
@@ -1207,7 +1207,7 @@ impl FrameCalls {
         let depth = self.regions.len();
         let before = self.known.clone();
         self.loops.push(homes);
-        self.written.push(std::collections::HashSet::new());
+        self.written.push(rustc_hash::FxHashSet::default());
         let pass = std::cell::RefCell::new(&mut *self);
         let fresh = b.loop_(&starting, &answers, |b, new| {
             let mut pass = pass.borrow_mut();

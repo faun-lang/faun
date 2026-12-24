@@ -1,0 +1,1 @@
+cost(n) -> n is (0 then 1 _ then n) + 1

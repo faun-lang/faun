@@ -127,7 +127,7 @@ fn check_recorded(
         loaded,
         names,
         types: library,
-    } = crate::load_package(source, platform, packages)?;
+    } = crate::library::load_package(source, platform.name(), packages)?;
     let modules = loaded.modules.clone();
     let prelude = loaded.prelude;
     let main = Main::find_in(&loaded).ok().flatten();
@@ -223,7 +223,7 @@ fn local_types(recorder: &Recorder, types: &Surveyed) -> HashMap<Span, Ty> {
 struct Written<'a> {
     module: &'a LoadedModule,
     modules: &'a [LoadedModule],
-    /// The checked standard library's modules have none of their own.
+    /// Modules checked when the compiler was built have none of their own.
     syntax: &'a Module,
     source: &'a str,
     symbols: &'a Symbols,
@@ -404,14 +404,15 @@ impl Survey {
         self.context.source(id)
     }
 
-    /// None for a module of the checked standard library, whose names are not
-    /// recorded.
+    /// None for a module of the standard library or the host, checked before the
+    /// package, whose names are not recorded.
     #[must_use]
     pub fn names(&self, id: ModuleId) -> Option<&Names> {
         self.names.get(&id)
     }
 
-    /// The checked standard library keeps no syntax, so this parses it again.
+    /// The checked standard library and host keep no syntax, so this parses
+    /// theirs again.
     #[must_use]
     pub fn syntax(&self, id: ModuleId) -> Cow<'_, Module> {
         let syntax = &self.module(id).syntax;
@@ -543,9 +544,9 @@ bad(words) -> (
     }
 
     #[test]
-    fn a_shadowed_local_is_another() {
-        let surveyed = Surveyor::of("f(x) -> (\n  y = x + 1\n  x = y\n  x\n)\n");
-        let [first, read, second, last] = surveyed.uses("x")[..] else {
+    fn a_name_s_next_value_is_another_local() {
+        let surveyed = Surveyor::of("f(x) -> (\n  x = x + 1\n  x\n)\n");
+        let [first, second, read, last] = surveyed.uses("x")[..] else {
             panic!("four uses: {:?}", surveyed.uses("x"));
         };
         assert_eq!(first, read);

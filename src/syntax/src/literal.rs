@@ -14,52 +14,49 @@ use super::ast::{Numeral, NumeralKind, Span};
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 
-/// Decode raw string text, allocating only when it contains an escape.
+/// Decode raw string text, allocating only when it contains an escape or a
+/// carriage return.
+///
+/// A line break is `\n` whether the file writes it as LF, CRLF or CR, so a
+/// checkout that changes line endings does not change a program.
 ///
 /// # Errors
 ///
 /// Rejects an unknown or trailing escape, at its place in `text`.
 pub fn decode_text(text: &str) -> Result<Cow<'_, str>, SyntaxError> {
-    if !text.as_bytes().contains(&b'\\') {
+    if !text.contains(['\\', '\r']) {
         return Ok(Cow::Borrowed(text));
     }
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(character) = chars.next() {
-        if character != '\\' {
-            out.push(character);
-            continue;
-        }
-        let start = text.len() - chars.as_str().len() - 1;
-        let escape = |end: &str| Span::new(start, text.len() - end.len());
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some('t') => out.push('\t'),
-            Some('0') => out.push('\0'),
-            Some(itself @ ('\\' | '"' | '\'' | '$')) => out.push(itself),
-            Some('u') => {
-                let code = chars.as_str();
-                match unicode(&mut chars) {
-                    Ok(character) => out.push(character),
-                    Err(error) => {
-                        return Err(error.at(escape(chars.as_str()), code));
-                    }
-                }
-            }
-            Some(other) => {
-                return Err(unknown_escape(
-                    escape(chars.as_str()),
-                    other,
-                    chars.as_str(),
-                ));
-            }
-            None => {
-                return Err(malformed(escape(""), literals::unfinished_escape()));
-            }
+        match character {
+            '\\' => out.push(escape(text, &mut chars)?),
+            '\r' if chars.as_str().starts_with('\n') => {}
+            '\r' => out.push('\n'),
+            character => out.push(character),
         }
     }
     Ok(Cow::Owned(out))
+}
+
+/// Decode the escape in `text` whose `\` is the last of `chars` read.
+fn escape(text: &str, chars: &mut std::str::Chars<'_>) -> Result<char, SyntaxError> {
+    let start = text.len() - chars.as_str().len() - 1;
+    let up_to = |end: &str| Span::new(start, text.len() - end.len());
+    match chars.next() {
+        Some('n') => Ok('\n'),
+        Some('r') => Ok('\r'),
+        Some('t') => Ok('\t'),
+        Some('0') => Ok('\0'),
+        Some(itself @ ('\\' | '"' | '\'' | '$')) => Ok(itself),
+        Some('u') => {
+            let code = chars.as_str();
+            unicode(chars).map_err(|error| error.at(up_to(chars.as_str()), code))
+        }
+        Some(other) => Err(unknown_escape(up_to(chars.as_str()), other, chars.as_str())),
+        None => Err(malformed(up_to(""), literals::unfinished_escape())),
+    }
 }
 
 fn malformed(span: Span, message: Message) -> SyntaxError {
@@ -277,6 +274,16 @@ mod tests {
         let error = decode_text("a\\q").unwrap_err();
         assert_eq!(error.message.text, "unknown escape `\\q`");
         assert_eq!((error.span.start, error.span.end), (1, 3));
+    }
+
+    #[test]
+    fn a_line_break_is_the_same_in_every_file() {
+        for written in ["a\nb", "a\r\nb", "a\rb"] {
+            assert_eq!(decode_text(written).unwrap(), "a\nb", "{written:?}");
+        }
+        assert_eq!(decode_text("\r\r\n\n").unwrap(), "\n\n\n");
+        // An escape is what it says.
+        assert_eq!(decode_text("a\\r\\n\r\n").unwrap(), "a\r\n\n");
     }
 
     #[test]

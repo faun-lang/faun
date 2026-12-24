@@ -1,0 +1,21 @@
+error: `limit` is already bound
+ --> a_test_cannot_bind_a_name_again.fn:2:30
+  |
+2 | matches(r, limit) -> r is Ok(limit)
+  |            -----             ^^^^^ bound again here
+  |            |
+  |            bound here
+  |
+  = note: `limit = f(limit)` gives `limit` its next value, in its own block
+  = help: write `==limit` to compare the two, or give this value another name
+
+error: `limit` is already bound
+ --> a_test_cannot_bind_a_name_again.fn:6:11
+  |
+5 | above(r, limit) -> (
+  |          ----- bound here
+6 |   r is Ok(limit) else return 0
+  |           ^^^^^ bound again here
+  |
+  = note: `limit = f(limit)` gives `limit` its next value, in its own block
+  = help: write `==limit` to compare the two, or give this value another name

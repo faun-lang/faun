@@ -1,0 +1,7 @@
+error: type `Shape` needs a parameter in its parentheses
+ --> a_type_without_parameters_has_no_parentheses.fn:1:6
+  |
+1 | Shape() : [Circle(Nat), Square(Nat)]
+  |      ^^
+  |
+  = help: remove the parentheses: `Shape`

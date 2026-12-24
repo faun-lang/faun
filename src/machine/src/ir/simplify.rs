@@ -1,5 +1,6 @@
 //! Simplifications for shapes introduced by lowering.
 
+mod bits;
 mod division;
 mod float_order;
 mod guarded;
@@ -32,7 +33,7 @@ const WORD_FLOOR: u16 = 16;
 const LOW_DEPTH: u8 = 32;
 
 #[must_use]
-pub(super) fn simplify(source: &Program, optimization: Optimization) -> Program {
+pub(crate) fn simplify(source: &Program, optimization: Optimization) -> Program {
     simplified(source, optimization).0
 }
 
@@ -57,7 +58,7 @@ pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> O
     }
     let (program, rewritten) = simplified(source, optimization);
     Some(if rewritten {
-        simplify(&super::prune(&program), optimization)
+        simplify(&super::prune(program), optimization)
     } else {
         program
     })
@@ -92,6 +93,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         word_bits,
         constant_division_bits,
         software_division,
+        legalized: matches!(optimization, Optimization::Legalized { .. }),
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
         uses,
         spare,
@@ -117,6 +119,9 @@ struct Simplify<'a> {
     constant_division_bits: u16,
     /// See [`crate::targets::Tuning::software_division`].
     software_division: bool,
+    /// Whether the program is past every pass that reads a value's bounds off
+    /// the comparisons it is under.
+    legalized: bool,
     /// The word whose classes the program reads at: see [`Program::word`].
     word: super::WordWidth,
     /// The target's word, known from lowering on, before a layout is.
@@ -211,6 +216,20 @@ impl rewrite::Pass for Simplify<'_> {
         {
             self.ordered = true;
             rebuild.stands_for(results[0], replacement);
+            return true;
+        }
+        if self.legalized
+            && let Op::Compare {
+                relation: Relation::Less,
+                left,
+                right,
+            } = op
+            && let Some(format) = self.wrote.clamped(rebuild.source(), left, right)
+        {
+            let [value, limit] = [left, right].map(|value| rebuild.value(value));
+            let reached = b.float_not_above(format, limit, value);
+            let zero = b.constant(Class::Word, 0);
+            rebuild.stands_for(results[0], b.compare(Relation::Equal, reached, zero));
             return true;
         }
         if let Op::Compare {
@@ -435,6 +454,8 @@ impl rewrite::Pass for Simplify<'_> {
             } => {
                 self.taken(rebuild, b, condition, [then_region, else_region], results)
                     || self.interval(rebuild, b, condition, [then_region, else_region], results)
+                    || self.bits(rebuild, b, condition, [then_region, else_region], results)
+                    || self.counts(rebuild, b, condition, [then_region, else_region], results)
                     || self.lookup(rebuild, b, condition, [then_region, else_region], results)
                     || self.branching(rebuild, b, condition, [then_region, else_region], results)
             }

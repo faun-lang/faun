@@ -867,6 +867,7 @@ fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst 
         specs: Range::of(start, specs.len() - start),
         scratch: inst.operation.scratch(),
         clobbers: inst.operation.clobbers(),
+        calls: None,
     }
 }
 

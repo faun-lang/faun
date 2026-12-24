@@ -250,10 +250,10 @@ impl Reduction {
         let Kind::Call(call) = &add.term.kind else {
             return None;
         };
-        if !call
+        if call
             .recognition
             .arithmetic
-            .is_some_and(|op| op.operation == Operation::Add)
+            .is_none_or(|op| op.operation != Operation::Add)
         {
             return None;
         }

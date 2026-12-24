@@ -7,9 +7,7 @@ The pixels follow png.fn's conventions: a 16-bit sample keeps its high
 byte, a narrower one is scaled so its largest value is 255, and only tRNS
 makes a pixel transparent. Run it with pypng installed, from anywhere:
 
-    nix shell --impure --expr \
-      'with import <nixpkgs> {}; python3.withPackages (p: [p.pypng p.pillow])' \
-      -c python3 -I generate.py
+    python3 -I generate.py
 
 With Pillow there too, every 8-bit image without tRNS is checked against
 Pillow's decoding as well.

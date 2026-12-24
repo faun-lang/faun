@@ -1,0 +1,7 @@
+f : Nat -> Nat
+f(n) -> 1 + (
+  if n > 0 return 50
+  n
+)
+
+main!(host) -> host.exit!(0)

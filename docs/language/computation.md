@@ -14,17 +14,59 @@ What a Faun program means. Four rules cover it:
 The language promises meaning, not speed: nothing here or in the standard
 library's documentation is a claim about running time.
 
-## Unneeded work
+## Loops that never end
 
-A value is needed where it reaches an effect or decides a needed match. The
-compiler may skip any other pure work, even work that would never have
-returned. So a program that binds a hanging call to an unused name may print
-its next line or may hang. Do not rely on either.
+A recursion that never ends is a hang. A program may do that. It is not an
+error and not undefined: the compiler never treats one as impossible, and
+never turns one into something else.
 
-The rule permits skipping only. What the compiler knows of a result holds
-once the call has returned, so a call whose result it can tell in advance is
-skipped only where the call is known to return. An endless recursion is a
-hang, never a miscompile.
+**An effect that depends on a loop never runs unless the loop ends.** An
+effect depends on a loop in three ways, and each is sure to hold it back:
+
+- **By a test.** `if approved(x) then launch!()` launches only once
+  `approved(x)` has ended, even where the compiler can tell what it would
+  return.
+- **By a value.** An effect runs only once the values it is passed are
+  computed.
+- **By a `!` call, or one whose type is `[]`.** Neither is ever left out,
+  whether or not it does anything. To stop a program for good, write
+
+  ```ruby
+  halt! : {} => []
+  halt!(_) -> halt!({})
+  ```
+
+Coming first is not enough. A pure result holds back only what uses it: the
+compiler may compute it later than it is written, or not at all where nothing
+needs it. So `_ = approved(x)` is no guard, and a line printed after
+`total = sum(xs)` but before `total` is used may appear though the sum never
+ends. Nor is a test whose arms are the same a guard, or a pattern that always
+matches and whose fields go unread. In `xs.map(f).any(test)`, `f` may never
+run on the elements after the one that settles the result, so a hang there
+holds nothing back. Do not rely on either outcome.
+
+A hang may also come earlier than it is written:
+
+- **Before the end of the read it follows.** Pure work on the lines that
+  `read_lines!` returns may be done while they are read. A line whose work
+  never ends, or runs out of stack, may then stop the program before an error
+  further down the input is reported. Work is never done early past any other
+  effect, so a line already printed is out.
+- **In a [constant](#constants)** that only another path reads.
+
+## What the compiler may assume
+
+- **What it finds out about a loop's result holds if the loop ends.** It may
+  use that to simplify what reads the result. It may not use it in place of
+  the loop: one whose result is no longer read is left out only where it can
+  be seen to end, because each call has a shorter list or a smaller number.
+- **Pure work may be shared, done later,** as late as its first use, or left
+  out where nothing needs it.
+- **Pure work may not move past a condition that guards it.** In
+  `if n > 0 then f(n - 1)`, the condition is what makes `f` end. Nor may it
+  move ahead of an effect it follows, but for the one read above.
+- **It never assumes that a loop ends** because it has no effects, as C++
+  does. That would let the code after an endless loop run.
 
 ## Constants
 
@@ -92,10 +134,9 @@ terminates. Faun kept that until September 2026.
   carried step limits, and a limit one too small turned a hang into a wrong
   answer.
 - **It was slow and large:** 2,315 lines, and 8 to 41% of checking time.
-- **The optimizer did not need it.** Fusion and pruning only skip work, which
-  rule 3 allows. Where the compiler can tell a call's result in advance, it
-  drops the call only if some count or list goes down at every step. Anything
-  else is kept, though it may well end. That costs little: with no such proof
+- **The optimizer did not need it.** Where it leaves out a loop, it
+  [looks for a reason that one ends](#what-the-compiler-may-assume), and
+  keeps the loop where it finds none. That costs little: with no such proof
   at all, one of the 411 images we compared would differ.
 
 The cost is that recursing on a list instead of its rest hangs when run, and

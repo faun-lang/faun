@@ -202,17 +202,20 @@ impl<'a> Walked<'a> {
         let (tests, _) = tests(self.source, self.body);
         tests.into_iter().find_map(|test| {
             let Some(Op::Compare {
-                relation: Relation::Equal,
+                relation,
                 left,
                 right,
             }) = self.definitions.op(test.condition)
             else {
                 return None;
             };
-            if !test.leaves_first {
-                return None;
-            }
-            let (rounds, most) = self.ends(left, right).or_else(|| self.ends(right, left))?;
+            let (rounds, most) = match (relation, test.leaves_first) {
+                (Relation::Equal, true) => {
+                    self.ends(left, right).or_else(|| self.ends(right, left))
+                }
+                (Relation::Less, false) => self.ends(left, right),
+                _ => None,
+            }?;
             Some((rounds, most, test.staying))
         })
     }
@@ -233,9 +236,8 @@ impl<'a> Walked<'a> {
     fn steps(&self, at: usize, step: Binary) -> bool {
         let param = self.source.values(self.source.region(self.body).params)[at];
         self.rounds.iter().all(|round| {
-            let class = self.source.class(round[at]);
             // A count of those left has been found not to be zero.
-            let exact = step == Binary::Sub || matches!(class, Class::Bounded(_)) && !class.wraps();
+            let exact = step == Binary::Sub || self.exact(round[at]);
             exact
                 && matches!(
                     self.definitions.op(round[at]),
@@ -304,7 +306,8 @@ impl<'a> Walked<'a> {
                 last,
             });
         }
-        let rising = match self.definitions.op(value)? {
+        let op = self.definitions.op(value)?;
+        let rising = match op {
             Op::Convert { value, .. } => self.rising(value, rounds, follow)?,
             Op::Shift {
                 direction,
@@ -317,9 +320,16 @@ impl<'a> Walked<'a> {
             }
             _ => return None,
         };
-        let exact = self.holds(self.source.class(value), rising.high)
-            && self.holds(Class::Word, rising.last);
-        exact.then_some(rising)
+        // A conversion keeps what its class holds, whatever that drops.
+        let calculated = matches!(op, Op::Binary { .. }) && self.exact(value);
+        let exact = calculated || self.holds(self.source.class(value), rising.high);
+        (exact && self.holds(Class::Word, rising.last)).then_some(rising)
+    }
+
+    /// Whether the bounds of `value` say that calculating it drops nothing.
+    fn exact(&self, value: ValueId) -> bool {
+        let class = self.source.class(value);
+        matches!(class, Class::Bounded(_)) && !class.wraps()
     }
 
     /// What `value` is before the loop, where no round changes it and a

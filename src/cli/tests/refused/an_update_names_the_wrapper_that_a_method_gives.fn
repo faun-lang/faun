@@ -1,0 +1,11 @@
+Scheduler : {queued: Nat, held: Nat}.(
+  drained : Scheduler -> Scheduler
+  drained(scheduler) -> Scheduler({held: 0, *scheduler})
+)
+Other : {queued: Nat, held: Nat}
+
+unnamed : Scheduler -> Scheduler
+unnamed(scheduler) -> {queued: 1, *scheduler.drained()}
+
+crossed : {scheduler: Scheduler} -> Other
+crossed(machine) -> Other({queued: 1, *machine.scheduler})

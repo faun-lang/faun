@@ -3,7 +3,7 @@ use num_bigint::BigUint;
 
 use super::evaluate::{self, Evaluation, RejectHost};
 use super::{
-    FunctionId, Origin, Program,
+    Exit, FunctionId, Op, Origin, Program, RegionId, Termination, ValueId,
     natural::{Config, Heap, ReferenceCounts, WordAccess},
 };
 
@@ -148,3 +148,44 @@ pub(super) fn heap_blocks(p: &Program, globals: &[u8], config: Config) -> Vec<He
 }
 
 pub(super) use crate::programs::{BUFFERS, CELLS, program, program_with_params};
+
+/// How many loops that go round `pass` and the sweep after it leave of `p`, where
+/// every loop is marked `termination` and nothing reads what `main` returned.
+pub(super) fn left_unread(
+    mut p: Program,
+    termination: Termination,
+    pass: impl FnOnce(Program) -> Program,
+) -> usize {
+    for body in loops(&p) {
+        p.regions[body].termination = termination;
+    }
+    let main = p.function(p.entry()).body().expect("a program");
+    let number = first_number(&p, main);
+    let mut end = p.region(main).terminator.expect("main returns");
+    assert_eq!(end.exit, Exit::Return);
+    end.values = p.store_operands(&[number]);
+    p.regions[main].terminator = Some(end);
+    super::validate(&p).unwrap();
+    let swept = super::prune::prune(pass(p));
+    super::validate(&swept).unwrap();
+    let mut left = loops(&swept);
+    left.retain(|&body| !swept.exits(body, Exit::Continue).is_empty());
+    left.len()
+}
+
+fn first_number(p: &Program, region: RegionId) -> ValueId {
+    let mut numbers = p
+        .walk(region)
+        .filter(|(op, _)| matches!(op, Op::Constant { .. }))
+        .map(|(_, results)| results[0]);
+    numbers.next().expect("main counts from a number")
+}
+
+fn loops(p: &Program) -> Vec<RegionId> {
+    let main = p.function(p.entry()).body().expect("a program");
+    let bodies = p.every(main).filter_map(|op| match *op {
+        Op::Loop { body, .. } => Some(body),
+        _ => None,
+    });
+    bodies.collect()
+}

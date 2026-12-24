@@ -61,7 +61,7 @@ pub(super) fn infer(program: &Program, numeric: &Numeric) -> Vec<Option<Growth>>
         return Vec::new();
     }
     let mut found = vec![None; numeric.functions.len()];
-    for id in crate::calls::callees_first(program) {
+    for id in program.graph().callees_first() {
         if !numeric.list_elements.results[id.index()] {
             continue;
         }

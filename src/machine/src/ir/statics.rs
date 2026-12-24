@@ -17,7 +17,7 @@
 //! arena's address to each before anything else runs: a loop over the
 //! table, and nothing at all where no object holds another.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use num_bigint::BigUint;
 
@@ -112,7 +112,7 @@ impl Statics {
             .copied()
             .filter(|id| !arena_objects.seen.contains(id))
             .collect();
-        let mut places = HashMap::new();
+        let mut places = HashMap::default();
         if !plain.is_empty() {
             let ObjectLayout { bytes, offsets, .. } = lay(source, packed, header, &plain);
             pad(output, Origin::Data, word_bits);
@@ -269,10 +269,10 @@ fn lay(
         word,
         bytes: Vec::new(),
         places: Vec::new(),
-        naturals: HashMap::new(),
+        naturals: HashMap::default(),
     };
     // Where each lies first, since one may name any other.
-    let mut offsets = HashMap::new();
+    let mut offsets = HashMap::default();
     let mut end = 0u64;
     for &id in order {
         offsets.insert(id, end);

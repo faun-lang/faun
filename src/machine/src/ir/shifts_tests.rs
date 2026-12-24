@@ -17,7 +17,7 @@ fn moves_zero_width_value_any_distance() {
             let answer = b.convert(Class::Word, moved);
             b.ret(&[answer]);
         });
-        let expanded = expand_shifts(&p, 8, 8, RegisterShifts::Unavailable);
+        let expanded = expand_shifts(p.clone(), 8, 8, RegisterShifts::Unavailable);
         validate(&expanded).unwrap();
         assert_eq!(returned(&expanded, main), [BigUint::ZERO], "{op:?}");
     }
@@ -46,7 +46,7 @@ fn moves_a_place_at_a_time_below_the_least() {
         let zero = b.constant(Class::Word, 0);
         b.ret(&[zero]);
     });
-    let expanded = expand_shifts(&p, 8, 8, RegisterShifts::Unavailable);
+    let expanded = expand_shifts(p.clone(), 8, 8, RegisterShifts::Unavailable);
     validate(&expanded).unwrap();
     for places in 3..=5u8 {
         let evaluation = evaluate::evaluate(

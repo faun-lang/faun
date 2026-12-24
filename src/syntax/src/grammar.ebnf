@@ -32,7 +32,9 @@ file              = { line } EOF ;
 
 (* A keyword's line, or a name and what follows it. After a type's name,
    and its parameters, `=` names a type; after a value's name, `=` gives
-   the value, and after a function's and its patterns, `->` its body. *)
+   the value, and after a function's and its patterns, `->` its body. The
+   loader checks that a definition's signature stands directly before its
+   clauses, and that these stand together. *)
 line              = directive
                   | "expect" expr
                   | TYPE [ call ] after-type
@@ -57,11 +59,14 @@ directive         = "package" "{" [ header-fields ] "}"
                   | "import" NAME { "." NAME } [ "{" [ exposures ] "}" ]
                   | "export" "{" [ exported ] "}" ;
 (* Which names a header's fields have, and what each holds, the loader
-   decides: `faun` a string, `uses` packages. *)
+   decides: `faun` a string, `uses` packages. It also checks that a
+   header is the first line of a package's root module, and the only one. *)
 header-fields     = NAME ":" ( text | "{" [ dependencies ] "}" ) [ "," [ header-fields ] ] ;
 dependencies      = NAME ":" text [ "," [ dependencies ] ] ;
 text              = STR_START { STR_TEXT } STR_END ;
-(* A type's name with `.*` names every constructor too. *)
+(* A type's name with `.*` names every constructor too. The loader checks that
+   it is a type's with constructors to give, and that no list names one thing
+   twice. *)
 exposures         = any-name [ "." "*" ] [ ":" any-name ] [ "," [ exposures ] ] ;
 exported          = any-name [ "." "*" ] [ "," [ exported ] ] ;
 any-name          = NAME | EFFECT | TYPE ;
@@ -97,8 +102,9 @@ field-types       = NAME ":" type [ "," [ field-types ] ]
    refused after parsing unless parentheses group them: `^` beside `&` or
    `|`, `(a ^ b) & c`; a shift beside arithmetic, `&`, `|`, `^` or a shift,
    `(x << 3) | y`, where a comparison does not stand between; a comparison
-   compared, `a == b == c`; and an `is` tested again or compared. `is`
-   tests the value on its left against the pattern its operand spells. *)
+   compared, `a == b == c`; and an `is`, with arms or without, before
+   another `is` or a tighter operator, `(x is (A then 1 _ then 2)) + 1`.
+   `is` tests the value on its left against the pattern its operand spells. *)
 (* An `if` takes everything after its `else`, so it begins an expression
    and is no operand: `1 + (if c then a else b)`. *)
 expr              = guards otherwise
@@ -191,7 +197,8 @@ line-value        = line-plain [ line-tail ] ;
    `f = |x| x + 1`. *)
 line-tail         = "=" ( lambda | expr ) | "else" leave ;
 (* The only ways a body leaves: `return`'s value is any expression, a
-   block among them. *)
+   block among them. One in a block that is a part of an expression is
+   refused after parsing. *)
 leave             = "return" plain ;
 (* A built list may copy several lists among its elements, `[a, *front, b,
    *back]`; a pattern has one rest, which may have elements after it that

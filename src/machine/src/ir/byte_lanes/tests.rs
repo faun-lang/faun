@@ -1,7 +1,8 @@
 use super::*;
 use crate::ir::{
-    Layout,
+    Layout, Termination,
     evaluate::{Config, Evaluation, RejectHost, evaluate},
+    test_support::left_unread,
     validate,
 };
 
@@ -317,13 +318,11 @@ fn count_flags(count: u64, step: u64) -> Program {
             let pos = b.binary(Binary::Add, base, args[0]);
             let ptr = b.convert(Class::Address, pos);
             let flag = b.load_as(Width::Byte, ptr, Offset::Bytes(2), Class::fixed(1));
-            let zero = b.constant(W, 0);
-            let clear = b.compare(Relation::Equal, flag, zero);
-            let clear = b.convert(Class::fixed(1), clear);
-            let amount = b.constant(W, step);
-            let added = b.binary(Binary::Add, args[1], amount);
-            let total = b.select(clear, args[1], added);
             let one = b.constant(W, 1);
+            let mut total = args[1];
+            for _ in 0..step {
+                total = b.binary(Binary::Add, total, flag);
+            }
             let next = b.binary(Binary::Add, args[0], one);
             let done = b.compare(Relation::Equal, next, end);
             b.if_(
@@ -820,7 +819,7 @@ fn stencil(format: Format, width: u64, count: u64, dest: u64, kind: Stencil) -> 
                     );
                     let sum = match kind {
                         Stencil::Positive(n) => rectify(b, format, sum, n, format.sign()),
-                        Stencil::WrongSign => rectify(b, format, sum, 1, format.sign() - 1),
+                        Stencil::WrongSign => rectify(b, format, sum, 0, format.sign() - 1),
                         _ => sum,
                     };
                     let delta = b.shift(W, Direction::Up, write, shift);
@@ -915,6 +914,23 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
     }
 }
 
+/// A limit at zero that was written as a choice of values batches as its
+/// branch does.
+#[test]
+fn floating_rows_batch_a_chosen_limit() {
+    for format in [Format::Binary32, Format::Binary64] {
+        for (kind, chunks) in [(Stencil::Positive(0), 1), (Stencil::WrongSign, 0)] {
+            let p = stencil(format, 10, 15, 128, kind);
+            let p = crate::ir::choose(&p);
+            assert!(p.ops.iter().any(|op| matches!(op, Op::Select { .. })));
+            let expected = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            assert_eq!(wide.byte_chunks().len(), chunks);
+            assert_eq!(run(&wide).globals, expected.globals);
+        }
+    }
+}
+
 fn rectify(b: &mut Builder, format: Format, x: ValueId, squares: usize, sign: u64) -> ValueId {
     let class = Class::fixed(format.bits());
     let mask = b.constant(class, sign);
@@ -1002,5 +1018,173 @@ fn narrow_coordinates_and_near_writes_keep_every_element() {
             assert_eq!(wide.byte_chunks().len(), 1);
             assert_eq!(run(&wide).globals, expected.globals);
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Folded {
+    /// Each term over the round's number, both ways round.
+    Ramp {
+        start: f64,
+        total_first: bool,
+    },
+    /// Each term over a number the loop keeps.
+    Steady,
+    /// What a batch cannot work out apart: a term that reads the total, a
+    /// count that skips numbers, and a sum with nothing to wait for.
+    ReadsTotal,
+    Skips,
+    Undivided,
+}
+
+/// A fold of `count` floats in memory in a loop over an index, the round's
+/// number as a float and the total.
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the full scalar loop in execution order"
+)]
+fn float_fold(count: u64, kind: Folded) -> Program {
+    use barb::float::Operation::{Add, Div, Mul};
+    let number = Class::fixed(64);
+    let floats: Vec<u8> = (0..=count)
+        .flat_map(|at| {
+            let value = (f64::from(u32::try_from(at * 7 % 13).unwrap()) - 5.0) / 10.0;
+            value.to_bits().to_le_bytes()
+        })
+        .collect();
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&floats);
+    p.define(main, |b, _| {
+        let base = b.address_of(data);
+        let base = b.convert(W, base);
+        let zero = b.constant(W, 0);
+        let end = b.constant(W, count);
+        let float = |b: &mut Builder, operation, left, right| {
+            let format = Format::Binary64;
+            b.float(Float { format, operation }, &[left, right])
+        };
+        let start = match kind {
+            Folded::Ramp { start, .. } => start,
+            _ => 1.0,
+        };
+        let start = b.constant(number, start.to_bits());
+        let none = b.constant(number, 0);
+        let total = b.loop_(&[zero, start, none], &[number], |b, args| {
+            let &[index, round, total] = args else {
+                unreachable!("three parameters")
+            };
+            let one = b.constant(W, 1);
+            let next = b.binary(Binary::Add, index, one);
+            let bytes = b.shift(W, Direction::Up, index, 3);
+            let at = b.binary(Binary::Add, base, bytes);
+            let at = b.convert(Class::Address, at);
+            let read = b.load_as(Width::Word, at, Offset::Bytes(8), number);
+            let term = match kind {
+                Folded::Steady => float(b, Div, read, start),
+                Folded::ReadsTotal => float(b, Div, read, total),
+                Folded::Undivided => float(b, Mul, read, round),
+                Folded::Ramp { .. } | Folded::Skips => {
+                    // The round's number is read twice.
+                    let square = float(b, Mul, round, round);
+                    let mut under = float(b, Add, square, round);
+                    for _ in 0..2 {
+                        let one = b.constant(number, 1.0f64.to_bits());
+                        under = float(b, Add, under, one);
+                    }
+                    float(b, Div, read, under)
+                }
+            };
+            let step = if kind == Folded::Skips { 2.0_f64 } else { 1.0 };
+            let step = b.constant(number, step.to_bits());
+            let after = float(b, Add, round, step);
+            let sum = match kind {
+                Folded::Ramp {
+                    total_first: false, ..
+                } => float(b, Add, term, total),
+                _ => float(b, Add, total, term),
+            };
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[sum]),
+                |b| b.continue_(&[next, after, sum]),
+            );
+        });
+        let total = b.convert(W, total[0]);
+        b.ret(&[total]);
+    });
+    p
+}
+
+#[test]
+fn folds_terms_worked_out_in_lanes_in_their_order() {
+    let kinds = [
+        Folded::Ramp {
+            start: 1.0,
+            total_first: true,
+        },
+        Folded::Ramp {
+            start: 4096.0,
+            total_first: false,
+        },
+        Folded::Steady,
+    ];
+    for kind in kinds {
+        for count in [1, 32, 33, 34, 64, 65, 100] {
+            let p = float_fold(count, kind);
+            let expected = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            let [chunk] = wide.byte_chunks() else {
+                panic!("one batch");
+            };
+            // The round a batch starts at, and one for every equal constant.
+            let filled = chunk.steps.iter();
+            let filled = filled.filter(|step| matches!(step, Step::Broadcast(_)));
+            assert_eq!(filled.count(), if kind == Folded::Steady { 1 } else { 2 });
+            assert_eq!(
+                run(&wide).returned(),
+                expected.returned(),
+                "{kind:?} {count}"
+            );
+        }
+    }
+}
+
+#[test]
+fn leaves_folds_whose_terms_wait_for_one_another_or_for_nothing() {
+    let uneven = Folded::Ramp {
+        start: 0.5,
+        total_first: true,
+    };
+    for kind in [Folded::ReadsTotal, Folded::Skips, Folded::Undivided, uneven] {
+        let wide = widen(float_fold(100, kind), Batch::Sixteen);
+        assert!(wide.byte_chunks().is_empty(), "{kind:?}");
+    }
+}
+
+/// The rounds a batch leaves are the loop's own, and say what it said.
+#[test]
+fn a_batched_loop_that_may_hang_stays_unread() {
+    let ramp = Folded::Ramp {
+        start: 1.0,
+        total_first: true,
+    };
+    for (p, batch) in [
+        (sum(100, 9), Batch::Eight),
+        (count_flags(200, 1), Batch::Eight),
+        (float_fold(100, ramp), Batch::Sixteen),
+        (float_fold(100, Folded::Steady), Batch::Sixteen),
+    ] {
+        let left = |termination| {
+            left_unread(p.clone(), termination, |p| {
+                let before = p.ops.len();
+                let wide = widen(p, batch);
+                assert_ne!(wide.ops.len(), before, "nothing was batched");
+                wide
+            })
+        };
+        assert_eq!(left(Termination::MayHang), left(Termination::Ends) + 1);
     }
 }

@@ -225,10 +225,8 @@ fn two_functions_pass_each_other_lists_they_build() {
          even(n, xs) -> even(n - 1, [n % 7, *xs])
 
          main!(host) -> (
-           args = host.args!()
-           n = args.size() * STEPS
-           args = host.args!()
-           xs = List.range(args.size() * 3)
+           n = host.args!().size() * STEPS
+           xs = List.range(host.args!().size() * 3)
            host.exit!(U8.wrap((odd(n, xs) + even(n, xs)) % 97))
          )",
         steps,

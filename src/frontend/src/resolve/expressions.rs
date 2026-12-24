@@ -2,7 +2,7 @@ use super::labels::Label;
 use super::suggestions::{NamedCall, unknown_type};
 use super::uses::Meaning;
 use super::{
-    Alone, ClauseResolver, HashMap, HiddenPlace, MemberUse, NameError, Nesting, Outside, PassError,
+    Alone, ClauseResolver, HashMap, HiddenPlace, MemberUse, NameError, Outside, PassError,
     QualifiedWord, Symbol, UnimportedMember, capitalised, error, h, literal, reject_repeated_field,
     s, similar,
 };
@@ -262,28 +262,21 @@ impl ClauseResolver<'_> {
                 body,
             )?,
             // A section's dot supplies the lambda parameter used as its first
-            // receiver.
-            s::ExprKind::Section(body) => {
-                let start = usize::try_from(expression.span.start).expect("u32 fits usize");
-                let dot = s::Name(s::Span::new(start, start + 1));
-                self.lambda(
-                    |resolver| Ok(vec![resolver.pattern_written(&s::Pattern::Bind(dot))?]),
-                    body,
-                )?
-            }
-            // Restore the outer scope after resolving the block, including any
-            // rebindings.
-            s::ExprKind::Block(lines) => {
-                let saved = self.locals.clone();
-                let outer = self.nesting;
-                if outer == Nesting::Clause {
-                    self.nesting = Nesting::Block;
-                }
-                let body = self.lines(&tree[lines], None);
-                self.nesting = outer;
-                self.locals = saved;
-                h::ExprKind::Block(Box::new(body?))
-            }
+            // receiver. Nobody names it, so a section in a section binds it anew.
+            s::ExprKind::Section(body) => self.lambda(
+                |resolver| {
+                    let start = usize::try_from(expression.span.start).expect("u32 fits usize");
+                    let dot = resolver.symbols.intern(".");
+                    let local = resolver.fresh_local();
+                    resolver.locals.insert(dot, local);
+                    resolver
+                        .scope
+                        .record(|recorder| recorder.bind(local, s::Span::new(start, start + 1)));
+                    Ok(vec![h::Pattern::Bind(local)])
+                },
+                body,
+            )?,
+            s::ExprKind::Block(lines) => h::ExprKind::Block(Box::new(self.block(&tree[lines])?)),
             s::ExprKind::Paren(_) => unreachable!("a value in parentheses is read as the value"),
             s::ExprKind::Call(head, arguments) => {
                 let named_call = |name| NamedCall::of(tree, expression, name, arguments);
@@ -292,8 +285,11 @@ impl ClauseResolver<'_> {
                 } else {
                     self.named_call = named_call(tree[tree.bare(head)].span);
                     let applied = self.expr(head)?;
-                    if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
-                        && self.is_value_reference(&applied.kind)
+                    let is_empty_tag =
+                        tree[arguments].is_empty() && matches!(applied.kind, h::ExprKind::Tag(_));
+                    if is_empty_tag
+                        || matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
+                            && self.is_value_reference(&applied.kind)
                     {
                         return Err(self.called_value(tree[head].span));
                     }
@@ -393,19 +389,8 @@ impl ClauseResolver<'_> {
                 h::ExprKind::Unary(operator, Box::new(self.expr(value)?))
             }
             s::ExprKind::Try(value) => h::ExprKind::Try(Box::new(self.expr(value)?)),
-            // Only the true branch sees the condition's bindings.
             s::ExprKind::If { condition, yes, no } => {
-                let before = self.locals.clone();
-                let condition = self.condition(condition);
-                let outer = std::mem::replace(&mut self.nesting, Nesting::Branch);
-                let yes = condition.and_then(|condition| Ok((condition, self.expr(yes)?)));
-                self.hide(&before, HiddenPlace::If);
-                self.locals.clone_from(&before);
-                let no = yes.and_then(|yes| Ok((yes, self.expr(no)?)));
-                self.nesting = outer;
-                self.locals.clone_from(&before);
-                let ((condition, yes), no) = no?;
-                h::ExprKind::If(Box::new(condition), Box::new(yes), Box::new(no))
+                self.apart(|resolver| resolver.choice(condition, yes, no))?
             }
             s::ExprKind::Return(value) => h::ExprKind::Return(Box::new(self.expr(value)?)),
             s::ExprKind::Match(value, arms) => {
@@ -454,11 +439,7 @@ impl ClauseResolver<'_> {
                 right,
             } => {
                 let left = self.expr(left)?;
-                let conditional = matches!(operator, s::BinaryOp::Or);
-                self.conditional += u32::from(conditional);
-                let right = self.expr(right);
-                self.conditional -= u32::from(conditional);
-                h::ExprKind::Binary(operator, Box::new(left), Box::new(right?))
+                h::ExprKind::Binary(operator, Box::new(left), Box::new(self.expr(right)?))
             }
         };
         let site = self.sites.fresh();
@@ -475,8 +456,38 @@ impl ClauseResolver<'_> {
         })
     }
 
+    /// Only the true branch sees the condition's bindings.
+    fn choice(
+        &mut self,
+        condition: s::ExprId,
+        yes: s::ExprId,
+        no: s::ExprId,
+    ) -> Result<h::ExprKind, PassError> {
+        let before = self.locals.clone();
+        let condition = self.condition(condition);
+        let yes = condition.and_then(|condition| {
+            let yes = self.apart(|resolver| resolver.body(yes, &before))?;
+            Ok((condition, yes))
+        });
+        self.hide(&before, HiddenPlace::If);
+        self.locals.clone_from(&before);
+        let no = yes.and_then(|yes| Ok((yes, self.expr(no)?)));
+        self.locals = before;
+        let ((condition, yes), no) = no?;
+        Ok(h::ExprKind::If(
+            Box::new(condition),
+            Box::new(yes),
+            Box::new(no),
+        ))
+    }
+
     pub(super) fn name(&mut self, name: s::Name) -> Result<h::ExprKind, PassError> {
         let spelling = self.symbols.intern(name.text(self.source));
+        if self.is_untested(spelling)
+            && let Some(&place) = self.hidden.get(&spelling)
+        {
+            return Err(self.untested_name(name, spelling, place));
+        }
         if let Some(&local) = self.locals.get(&spelling) {
             if self.lambdas.contains_key(&local) {
                 self.read_local(local, name.0);
@@ -526,19 +537,7 @@ impl ClauseResolver<'_> {
             return Ok(h::ExprKind::Tag(spelling));
         }
         if let Some(&place) = self.hidden.get(&spelling) {
-            let place = if self.hidden_in_arguments.contains(&spelling) {
-                HiddenPlace::Arguments
-            } else {
-                place
-            };
-            return Err(error(
-                self.module,
-                name.0,
-                NameError::UntestedName {
-                    name: name.text(self.source).to_owned(),
-                    place,
-                },
-            ));
+            return Err(self.untested_name(name, spelling, place));
         }
         let shown = name.text(self.source).to_owned();
         let problem = if self.scope.names.modules.contains_key(&spelling) {
@@ -557,6 +556,29 @@ impl ClauseResolver<'_> {
             self.unknown_name(name)
         };
         Ok(self.report_unknown(name, problem))
+    }
+
+    /// `place` is what the name last went out of scope with.
+    fn untested_name(&self, name: s::Name, spelling: Symbol, place: HiddenPlace) -> PassError {
+        let place = if self.hidden_in_arguments.contains(&spelling) {
+            HiddenPlace::Arguments
+        } else {
+            place
+        };
+        let has_outer = self.locals.contains_key(&spelling)
+            || self.scope.names.values.contains_key(&spelling)
+            || self
+                .methods
+                .is_some_and(|own| own.methods.contains_key(&spelling));
+        error(
+            self.module,
+            name.0,
+            NameError::UntestedName {
+                name: name.text(self.source).to_owned(),
+                place,
+                has_outer,
+            },
+        )
     }
 
     fn report_unknown(&mut self, name: s::Name, problem: PassError) -> h::ExprKind {
@@ -641,7 +663,9 @@ impl ClauseResolver<'_> {
         };
         let text = name.text(self.source);
         let spelling = self.symbols.intern(text);
-        if self.locals.contains_key(&spelling) || !self.scope.names.modules.contains_key(&spelling)
+        if self.locals.contains_key(&spelling)
+            || self.type_variables.contains(text)
+            || !self.scope.names.modules.contains_key(&spelling)
         {
             return Ok(());
         }
@@ -685,8 +709,8 @@ impl ClauseResolver<'_> {
         )
     }
 
-    /// An otherwise unbound lowercase name can be the type variable in a
-    /// `where` bound.
+    /// The name in `a.zero`, where `a` is a type variable of the signature or
+    /// names nothing else.
     pub(super) fn type_variable(&self, head: s::ExprId) -> Option<s::Name> {
         let s::ExprKind::Name(name) = self.tree[self.tree.bare(head)].kind else {
             return None;
@@ -695,10 +719,15 @@ impl ClauseResolver<'_> {
         if !text.starts_with(|character: char| character.is_ascii_lowercase()) {
             return None;
         }
+        if self.type_variables.contains(text) {
+            return Some(name);
+        }
         let Some(spelling) = self.symbols.find(text) else {
             return Some(name);
         };
-        let named = self.locals.contains_key(&spelling)
+        let is_hidden = self.hidden.contains_key(&spelling) && !self.type_variables.contains(text);
+        let named = is_hidden
+            || self.locals.contains_key(&spelling)
             || self.scope.names.values.contains_key(&spelling)
             || self
                 .methods
@@ -935,7 +964,7 @@ impl ClauseResolver<'_> {
         let owner_spelling = self.symbols.intern(owner.text(self.source));
         let member_spelling = self.symbols.intern(member.text(self.source));
         let binding = self.scope.use_type(owner, owner_spelling).ok_or_else(|| {
-            unknown_type(self.module, owner, self.source, self.scope, self.symbols)
+            unknown_type(self.module, owner, 0, self.source, self.scope, self.symbols)
         })?;
         let constructor = binding.constructors.get(&member_spelling).copied();
         if let Some(constructor) = constructor {

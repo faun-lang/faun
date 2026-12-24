@@ -64,7 +64,8 @@ wrapped(is_byte, n) ->
   if is_byte then U8.wrap(n).inspect() else U16.wrap(n).inspect()
 
 again : (Nat, Nat) -> Nat
-again(a, b) -> if a > b then 1 else (
+again(a, b) -> (
+  if a > b return 1
   a = b + a
   if a > b then 2 else 3
 )

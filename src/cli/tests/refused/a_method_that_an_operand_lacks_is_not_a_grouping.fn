@@ -1,0 +1,4 @@
+expect 5.to_int() == 5 & 5.is_zero()
+
+masked : Nat -> Bool
+masked(flags) -> 0 == flags | flags.is_odd()

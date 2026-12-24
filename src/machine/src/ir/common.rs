@@ -16,6 +16,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use barb::float::Float;
+use std::cell::OnceCell;
 
 use super::{
     Binary, Class, DataId, Direction, Offset, Op, Program, RegionId, Relation, ValueId, Width,
@@ -37,7 +38,7 @@ enum Expression {
     Truncate(barb::float::Format, ValueId),
 }
 
-pub(super) fn common(mut program: Program) -> Program {
+pub(crate) fn common(mut program: Program) -> Program {
     let mut pass = Common {
         canonical: (0..program.values_count()).map(ValueId::at).collect(),
         replacements: rewrite::Replacements::default(),
@@ -104,8 +105,8 @@ struct Common {
     /// that region was last entered.
     enclosing: Vec<HashMap<Key, ValueId>>,
     /// What the ops of the region being rewritten, and of each around it,
-    /// read: the innermost last.
-    reads: Vec<HashSet<ValueId>>,
+    /// read, once something asks: the innermost last.
+    reads: Vec<OnceCell<HashSet<ValueId>>>,
     /// What it and the regions around it have calculated. What costs less
     /// than a register is here only to be known as equal.
     lasting: HashMap<Key, ValueId>,
@@ -137,7 +138,7 @@ pub(super) const fn keeps_memory(op: Op) -> bool {
 impl Common {
     fn region(&mut self, source: &Program, id: RegionId) {
         self.loads.clear();
-        self.reads.push(Self::reads(source, id));
+        self.reads.push(OnceCell::new());
         for (&op, results) in source.walk(id) {
             if !keeps_memory(op) {
                 self.loads.clear();
@@ -209,15 +210,20 @@ impl Common {
     }
 
     /// An equal calculation in a region around `region` that `region` reads.
-    fn enclosing(&self, key: &Key) -> Option<ValueId> {
+    fn enclosing(&self, source: &Program, region: RegionId, key: &Key) -> Option<ValueId> {
+        // Whatever is in a table around it is in `lasting` too.
+        if !self.lasting.contains_key(key) {
+            return None;
+        }
+        let reads = self.reads.last().expect("the region being rewritten");
         self.enclosing
             .iter()
             .rev()
             .filter_map(|table| table.get(key).copied())
             .find(|previous| {
-                self.reads
-                    .last()
-                    .is_some_and(|read| read.contains(previous))
+                reads
+                    .get_or_init(|| Self::reads(source, region))
+                    .contains(previous)
             })
     }
 
@@ -319,7 +325,7 @@ impl Common {
         let reach = Reach::of(source, op);
         let found = self.table(reach).get(&key).copied().or_else(|| {
             (reach == Reach::Nearby)
-                .then(|| self.enclosing(&key))
+                .then(|| self.enclosing(source, region, &key))
                 .flatten()
         });
         if let Some(previous) = found {
@@ -340,6 +346,7 @@ impl Common {
         if self.lasting.len() == MAX_EXPRESSIONS {
             self.lasting.clear();
             self.added.clear();
+            self.enclosing.iter_mut().for_each(HashMap::clear);
         }
         self.lasting.insert(key, result);
         self.added.push((region, key));

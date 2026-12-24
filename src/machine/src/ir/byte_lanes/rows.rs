@@ -6,8 +6,8 @@
 use rustc_hash::FxHashSet;
 
 use super::{
-    Batch, Binary, Builder, Chunk, Class, Definitions, Exit, Map, Op, Program, Rebuild, RegionId,
-    Relation, ValueId, W, Walk,
+    Batch, Beside, Binary, Builder, Chunk, Class, Definitions, Exit, Map, Op, Program, Rebuild,
+    RegionId, Relation, Target, ValueId, W, Walk,
 };
 
 pub(super) struct Row {
@@ -78,7 +78,8 @@ impl Row {
                 &[],
                 |b| b.yield_(&[]),
                 |b| {
-                    self.map.batches(r, b, chunks, dest, zero, n);
+                    let target = Target { dest, ramp: None };
+                    self.map.batches(r, b, chunks, target, zero, n);
                     let advance = |b: &mut Builder, v| {
                         let sum = b.binary_at(W, Binary::Add, v, n);
                         b.convert(b.class(v), sum)
@@ -379,10 +380,8 @@ pub(super) fn read(
     let (states, grid) = coordinates(p, defs, &pass, params)?;
     let (state, changes) = (&params[..states], &pass.updates[..states]);
     let local = locals(p, body);
-    if [pass.end, grid.width]
-        .iter()
-        .any(|v| local.contains(v) || params.contains(v) || *v == index)
-    {
+    let changes_in = |v: &ValueId| local.contains(v) || params.contains(v) || *v == index;
+    if [pass.end, grid.width].iter().any(changes_in) {
         return None;
     }
     let late = late_store(p, &pass);
@@ -412,7 +411,7 @@ pub(super) fn read(
     let &[first] = p.walk(leaf).next()?.1 else {
         return None;
     };
-    let map = Map::scan(p, batch, walk, ops, &indices)?;
+    let map = Map::scan(p, batch, walk, ops, Beside::indices(&indices))?;
     Some((first, Row { state, map, grid }))
 }
 

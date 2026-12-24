@@ -40,7 +40,6 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
-use super::calls;
 use super::facts::Recognised;
 use super::walk;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, TypeId, TypeShape, type_shape};
@@ -124,18 +123,17 @@ impl Candidates {
     /// Decline every sequence that a cycle of calls with a call outside
     /// tail position returns, or passes itself changed.
     fn decline_waiting(&mut self, program: &Program) {
-        let graph = calls::graph(program);
         let direct = Direct::of(program);
-        for round in calls::rounds(&graph) {
-            let waits = round.iter().any(|&id| waits(program, &round, id));
+        for round in &program.graph().rounds {
+            let waits = round.iter().any(|&id| waits(program, round, id));
             if !waits {
                 continue;
             }
-            for &id in &round {
+            for &id in round {
                 for ty in direct.sequences_in(program.function(id).result) {
                     self.decline(ty);
                 }
-                for ty in changed(program, &direct, &round, id) {
+                for ty in changed(program, &direct, round, id) {
                     self.decline(ty);
                 }
             }

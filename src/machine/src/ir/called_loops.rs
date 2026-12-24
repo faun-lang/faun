@@ -13,9 +13,7 @@
 use super::model::Terminator;
 use super::rewrite::{self, Pass, Rebuild};
 use super::unread_params::reshapable;
-use super::{
-    Builder, Class, Definition, Exit, FunctionId, Op, Program, Range, RegionId, Returns, ValueId,
-};
+use super::{Builder, Class, Exit, FunctionId, Op, Program, RegionId, Returns, ValueId};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// The most instructions a function written out may have, without its
@@ -40,7 +38,7 @@ pub(super) fn called_loops(source: &Program) -> Option<Program> {
             _ => called.others += 1,
         }
     }
-    let (mut sites, mut gone) = (HashSet::default(), Vec::new());
+    let mut sites = HashSet::default();
     for (id, called) in called {
         let Some(size) = written(source, id) else {
             continue;
@@ -49,22 +47,12 @@ pub(super) fn called_loops(source: &Program) -> Option<Program> {
         let only = called.others == 0;
         if size * (called.repeated.len() - usize::from(only)) <= MOST_ADDED {
             sites.extend(called.repeated);
-            gone.extend(only.then_some(id));
         }
     }
     if sites.is_empty() {
         return None;
     }
-    let mut written = rewrite::rebuild(source, &mut WriteOut { sites });
-    for id in gone {
-        // A declaration nothing calls costs nothing, and IDs stay.
-        let function = &mut written.functions[id];
-        function.definition = Definition::External;
-        function.params = Range::EMPTY;
-        function.parameters = Range::EMPTY;
-        function.returns = Returns::Values(Range::EMPTY);
-    }
-    Some(written)
+    Some(rewrite::rebuild(source, &mut WriteOut { sites }))
 }
 
 /// The calls of one function.

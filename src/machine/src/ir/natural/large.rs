@@ -85,8 +85,7 @@ impl Mapped {
     }
 
     /// Return a mapped block, claimed for `cap`, where `requested` bytes are
-    /// too many for the heap: there, a free block may be taken whole with up
-    /// to a smallest block's bytes more than asked for.
+    /// too many for the heap.
     pub(super) fn take(self, b: &mut Builder<'_>, requested: ValueId, cap: ValueId) {
         let least = number(b, self.least_requested());
         let small = lt(b, requested, least);
@@ -168,7 +167,9 @@ impl Mapped {
         self.kept
     }
 
-    const fn least_requested(self) -> u64 {
+    /// The least request that is mapped: a free block in the heap may be
+    /// taken whole with up to a smallest block's bytes more than asked for.
+    pub(super) const fn least_requested(self) -> u64 {
         LARGE_BYTES - SMALLEST_BLOCK * self.word
     }
 

@@ -33,7 +33,7 @@ pub(super) fn analyze(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Ranges {
-    let mut numeric = numeric(program, recognised, assumed, true);
+    let mut numeric = numeric(program, recognised, assumed);
     if assumed.word.is_some_and(|bits| bits >= 32) {
         numeric.growth = growth::infer(program, &numeric);
         numeric.reductions = sums::recognize(program, &numeric);
@@ -64,9 +64,7 @@ pub(super) fn fields(
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Vec<Bounds> {
-    // Layout splitting can separate a list from the accumulator in its
-    // append routine. Use numeric element bounds only after that choice.
-    let numeric = numeric(program, recognised, assumed, false);
+    let numeric = numeric(program, recognised, assumed);
     field_bounds(program, solve_fields(&numeric))
 }
 
@@ -74,7 +72,6 @@ fn numeric(
     program: &Program,
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
-    numbers: bool,
 ) -> super::numeric::Numeric {
     let mut numeric = super::numeric::extract(program, recognised, assumed);
     numeric.limit_sequences(program);
@@ -85,10 +82,8 @@ fn numeric(
     if numeric.text_lengths {
         numeric.returned_lengths =
             super::returned_lengths::infer(program, &numeric.slices, recognised);
-        numeric.list_elements = super::list_elements::ListElements::new(program, numbers);
-        if numbers {
-            numeric.all_below = super::ascii::all_below(program, &recognised.operations);
-        }
+        numeric.list_elements = super::list_elements::ListElements::new(program);
+        numeric.all_below = super::ascii::all_below(program, &recognised.operations);
     }
     numeric
 }

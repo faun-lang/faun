@@ -4,8 +4,8 @@
 use super::builder::Builder;
 use super::contract::{Contract, Effects, Frequency};
 use super::model::{
-    Class, DataId, Definition, Exit, Function, FunctionId, Op, Origin, Parameter, Range, Region,
-    RegionId, Returns, ShapeId, Span, Symbol, Terminator, ValueId,
+    Class, DataId, Definition, Exit, Function, FunctionId, Op, Origin, Parameter, Range, Reads,
+    Region, RegionId, Returns, ShapeId, Span, Symbol, Termination, Terminator, ValueId,
 };
 use barb::index::{Pool, append_range};
 use barb::places::{PlaceId, Places};
@@ -162,7 +162,7 @@ pub(super) enum Convertible {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Knowns {
     pub(super) pool: Pool<super::KnownId, super::Known>,
-    ids: std::collections::HashMap<super::Known, super::KnownId>,
+    ids: rustc_hash::FxHashMap<super::Known, super::KnownId>,
 }
 
 impl Program {
@@ -436,98 +436,14 @@ impl Program {
     ///
     /// # Panics
     /// If an operand range is out of bounds.
-    #[expect(clippy::too_many_lines, reason = "one exhaustive arm per operation")]
-    pub fn operands<'a>(&'a self, op: &'a Op) -> impl Iterator<Item = ValueId> + 'a {
-        let then = match op {
-            Op::Select { then, .. } => Some(*then),
-            _ => None,
+    pub fn operands(&self, op: &Op) -> impl Iterator<Item = ValueId> + use<'_> {
+        let mut op = *op;
+        let (inline, run) = match op.reads() {
+            Reads::Inline(values) => (values.map(Option::<&mut _>::copied), Range::EMPTY),
+            Reads::Run(run) => ([None; 3], *run),
         };
-        let (first, rest): (Option<ValueId>, &[ValueId]) = match op {
-            Op::Constant { .. }
-            | Op::NaturalConstant(_)
-            | Op::AddressOf(_)
-            | Op::Frame { .. }
-            | Op::BufferEmpty { .. }
-            | Op::Known(_) => (None, &[]),
-            Op::Cell { fields, .. }
-            | Op::BufferPush {
-                operands: fields, ..
-            }
-            | Op::BufferAppend {
-                operands: fields, ..
-            }
-            | Op::BufferReplace {
-                operands: fields, ..
-            }
-            | Op::BufferMove {
-                operands: fields, ..
-            }
-            | Op::BufferPrepend {
-                operands: fields, ..
-            }
-            | Op::BufferExtend {
-                operands: fields, ..
-            }
-            | Op::BufferConcat {
-                operands: fields, ..
-            }
-            | Op::BufferReserve {
-                operands: fields, ..
-            }
-            | Op::BufferDifference {
-                operands: fields, ..
-            }
-            | Op::BufferRepeat {
-                operands: fields, ..
-            }
-            | Op::Call { args: fields, .. }
-            | Op::Block {
-                operands: fields, ..
-            }
-            | Op::Float {
-                operands: fields, ..
-            }
-            | Op::Loop {
-                initial: fields, ..
-            } => (None, self.values(*fields)),
-            Op::CellTag { cell: value }
-            | Op::CellField { cell: value, .. }
-            | Op::BufferRoom { count: value, .. }
-            | Op::Keep { value }
-            | Op::Claim { value }
-            | Op::Release { value }
-            | Op::Load { address: value, .. }
-            | Op::Convert { value }
-            | Op::Shift { value, .. }
-            | Op::Count { value, .. }
-            | Op::Truncate { value, .. }
-            | Op::If {
-                condition: value, ..
-            } => (None, std::slice::from_ref(value)),
-            Op::Binary { left, right, .. }
-            | Op::Compare { left, right, .. }
-            | Op::BufferField {
-                buffer: left,
-                start: right,
-                ..
-            }
-            | Op::BufferAt {
-                buffer: left,
-                start: right,
-                ..
-            }
-            | Op::Store {
-                address: left,
-                value: right,
-                ..
-            }
-            | Op::Select {
-                condition: left,
-                otherwise: right,
-                ..
-            } => (Some(*left), std::slice::from_ref(right)),
-        };
-        first.into_iter().chain(then).chain(rest.iter().copied())
+        let run = self.values(run).iter().copied();
+        inline.into_iter().flatten().chain(run)
     }
 
     #[must_use]
@@ -928,7 +844,7 @@ impl Program {
         returns: &[Class],
     ) -> FunctionId {
         let classes: Vec<_> = params.iter().map(|(_, class)| *class).collect();
-        let values = self.mint(&classes);
+        let values = self.mint(classes.iter().copied());
         let ParameterRanges {
             classes: params,
             names: parameters,
@@ -937,7 +853,7 @@ impl Program {
             params: values,
             ops: Range::default(),
             terminator: None,
-            may_hang: false,
+            termination: Termination::Unsaid,
         });
         let name = self.symbol(name);
         let returns = self.sign(returns);
@@ -1105,12 +1021,12 @@ impl Program {
         Range::of(start, signature.len())
     }
 
-    pub(super) fn mint(&mut self, classes: &[Class]) -> Range {
+    pub(super) fn mint(&mut self, classes: impl Iterator<Item = Class>) -> Range {
         let start = self.operands.len();
-        for &class in classes {
+        for class in classes {
             let value = self.mint_value(class);
             self.operands.push(value);
         }
-        Range::of(start, classes.len())
+        Range::of(start, self.operands.len() - start)
     }
 }

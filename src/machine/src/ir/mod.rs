@@ -63,6 +63,7 @@ mod accumulate;
 mod agreed;
 mod append_arms;
 mod arithmetic;
+mod arm_sums;
 pub mod block;
 mod bounds;
 mod branch_bounds;
@@ -145,6 +146,7 @@ pub use choices::choose;
 pub(crate) use choices::choose_if_needed;
 pub(crate) use claims::insert as insert_claims;
 pub use claims::place as place_claims;
+pub(crate) use common::common;
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub(crate) use counters::bases::hoist_bases;
 pub use counters::counters;
@@ -173,27 +175,32 @@ pub use merge_ifs::merge_ifs;
 pub use model::{
     At, Binary, BufferMove, BufferPosition, BufferSlice, Class, ConcatFormat, DataId, Definition,
     Direction, Exit, Function, FunctionId, Holds, Known, KnownId, KnownLeaf, KnownLeaves, Line,
-    Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Terminator,
-    Type, TypeId, ValueId, Width, WordWidth,
+    Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Termination,
+    Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
 pub(crate) use optimize::{
-    Optimization, optimize_lowering, optimize_runtime, prune_runtime, settle_constants,
+    Lowered, Optimization, Pass, optimize_lowering, pass_names, report_unused, rewritten, run,
+    settle_constants, swept,
 };
 pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
-pub(crate) use prune::prune;
+pub(crate) use prune::{prune, undefine_uncalled};
 pub use remainders::remainders;
 pub(crate) use remainders::remainders_if_needed;
 pub use residue::Residue;
+pub(crate) use rewrite::drop_unwritten;
 pub use rotate::rotate;
 pub use selects::expand_selects;
 pub use shifts::RegisterShifts;
 pub(crate) use shifts::expand_shifts;
+pub(crate) use simplify::simplify;
+pub(crate) use sink::sink;
 pub use split::split;
 pub(crate) use split::split_owned;
 pub use steady::steady;
 pub(crate) use steady::steady_if_needed;
+pub(crate) use unread_params::unread_params;
 pub use validate::validate;
 pub(crate) use validate::validate_between_passes;
 
@@ -206,6 +213,8 @@ mod agreed_tests;
 mod append_arms_tests;
 #[cfg(test)]
 mod arithmetic_tests;
+#[cfg(test)]
+mod arm_sums_tests;
 #[cfg(test)]
 mod block_tests;
 #[cfg(test)]

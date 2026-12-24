@@ -1,0 +1,3 @@
+package {uses: {shapes: "vendor/shapes"}}
+import shapes {area}
+f(x) -> area(x)

@@ -1,5 +1,7 @@
-//! Build the checked standard library from the sources embedded in faun-frontend.
+//! Build the checked standard library and hosts from the sources embedded in
+//! faun-frontend.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::{env, fs};
 
@@ -8,13 +10,24 @@ const STACK: usize = 512 << 20;
 fn main() {
     // Cargo already tracks the frontend build dependency and its embedded sources.
     println!("cargo::rerun-if-changed=build.rs");
-    let snapshot = std::thread::Builder::new()
+    let snapshots = std::thread::Builder::new()
         .stack_size(STACK)
-        .spawn(faun_frontend::standard_snapshot)
+        .spawn(faun_frontend::snapshots)
         .expect("the checking thread starts")
         .join()
         .expect("checking the standard library does not panic")
         .unwrap_or_else(|error| panic!("the standard library failed to compile: {error}"));
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    fs::write(out.join("standard.snapshot"), snapshot).expect("OUT_DIR is writable");
+    let mut table = String::from("&[\n");
+    for (target, library) in snapshots {
+        let name = format!("{target}.snapshot");
+        fs::write(out.join(&name), library).expect("OUT_DIR is writable");
+        writeln!(
+            table,
+            "    Snapshot {{ target: {target:?}, library: include_bytes!({name:?}) }},"
+        )
+        .expect("writing to a string");
+    }
+    table.push(']');
+    fs::write(out.join("snapshots.rs"), table).expect("OUT_DIR is writable");
 }

@@ -392,6 +392,109 @@ fn float_sign_operations_keep_every_other_bit() {
     }
 }
 
+/// Whether the float `left` is not above `right`, as nothing is above a NaN.
+fn not_above(format: Format, left: u64, right: u64) -> bool {
+    let order = match format {
+        Format::Binary32 => {
+            let [left, right] =
+                [left, right].map(|bits| f32::from_bits(u32::try_from(bits).unwrap()));
+            left.partial_cmp(&right)
+        }
+        Format::Binary64 => f64::from_bits(left).partial_cmp(&f64::from_bits(right)),
+    };
+    order != Some(std::cmp::Ordering::Greater)
+}
+
+/// What a function of `args` chooses between: `x` and `y`, `x` and zero, zero
+/// and `x`, and `x` and what is not a float, each by `x` not above `y` and by
+/// its failing.
+const CHOICES: usize = 8;
+
+fn float_choices(b: &mut Builder, format: Format, args: &[ValueId]) {
+    let class = Class::fixed(format.bits());
+    let &[x, y, whole] = args else {
+        unreachable!("three parameters")
+    };
+    let zero = b.constant(class, 0);
+    let mut chosen = Vec::new();
+    for pair in [[x, y], [x, zero], [zero, x], [x, whole]] {
+        for fails in [false, true] {
+            let mut test = b.compare(Relation::FloatNotAbove(format), x, y);
+            if fails {
+                let nothing = b.constant(b.class(test), 0);
+                test = b.compare(Relation::Equal, test, nothing);
+            }
+            let test = b.convert(Class::fixed(1), test);
+            chosen.push(b.select_at(class, test, pair[0], pair[1]));
+        }
+    }
+    b.ret(&chosen);
+}
+
+/// Chooses by every ordered pair of patterns, NaNs and both zeros among them,
+/// and answers whether any bit of any choice was wrong.
+fn chooses_floats(format: Format) -> Program {
+    let class = Class::fixed(format.bits());
+    let (mut program, main) = Program::new("float choices");
+    let choices = program.declare("choices", &[class; 3], &[class; CHOICES]);
+    program.define(choices, |b, args| float_choices(b, format, args));
+    program.define(main, |b, _| {
+        let mut wrong = b.constant(Class::Word, 0);
+        for &x_bits in scalar_patterns(format) {
+            for (whole_bits, &y_bits) in (7..).zip(scalar_patterns(format)) {
+                let args = [x_bits, y_bits, whole_bits].map(|bits| b.constant(class, bits));
+                let results = b.call(choices, &args);
+                let holds = not_above(format, x_bits, y_bits);
+                let pairs = [
+                    [x_bits, y_bits],
+                    [x_bits, 0],
+                    [0, x_bits],
+                    [x_bits, whole_bits],
+                ];
+                let expected = pairs.into_iter().flat_map(|[then, otherwise]| {
+                    [holds, !holds].map(|test| if test { then } else { otherwise })
+                });
+                for (&result, expected) in results.iter().zip(expected) {
+                    let result = b.convert(Class::Word, result);
+                    let expected = b.constant(Class::Word, expected);
+                    let differs = b.binary(Binary::Xor, result, expected);
+                    wrong = b.binary(Binary::Or, wrong, differs);
+                }
+            }
+        }
+        let zero = b.constant(Class::Word, 0);
+        let failed = b.compare(Relation::Less, zero, wrong);
+        b.ret(&[failed]);
+    });
+    program
+}
+
+/// From x86-64-v3 a choice of floats by a comparison of floats stays in the
+/// vector registers, where a mask clears one that is chosen against zero.
+/// One of a number no float instruction reads, or below that level, is moved
+/// between general registers by flags.
+#[test]
+fn floats_are_chosen_in_vector_registers_where_the_level_has_blends() {
+    use crate::Level;
+
+    for format in [Format::Binary32, Format::Binary64] {
+        for (level, chosen) in [(Level::V1, [0, 0, 8]), (Level::V3, [6, 2, 2])] {
+            let (code, status) = super::run_at(level, &chooses_floats(format));
+            let count = |wanted: fn(&Inst) -> bool| {
+                let wanted = code.instructions().iter().filter(|inst| wanted(inst));
+                wanted.count()
+            };
+            let found = [
+                count(|inst| matches!(inst, Inst::FloatMask { .. })),
+                count(|inst| matches!(inst, Inst::FloatBlend { .. })),
+                count(|inst| matches!(inst, Inst::MoveIf { .. })),
+            ];
+            assert_eq!(found, chosen, "{format:?} {level:?}");
+            assert_eq!(status, 0, "{format:?} {level:?}");
+        }
+    }
+}
+
 /// A constant only float instructions read is loaded into a vector register,
 /// and zero by clearing one, never written to an integer register first. One
 /// read once, as an operation's second operand, is read from memory.
@@ -418,17 +521,7 @@ fn float_constants_load_into_vector_registers() {
                 0xFFF0_0000_0000_0000,
             ],
         };
-        let not_above = |left: u64, right: u64| {
-            let order = match format {
-                Format::Binary32 => {
-                    let [left, right] =
-                        [left, right].map(|bits| f32::from_bits(u32::try_from(bits).unwrap()));
-                    left.partial_cmp(&right)
-                }
-                Format::Binary64 => f64::from_bits(left).partial_cmp(&f64::from_bits(right)),
-            };
-            order != Some(std::cmp::Ordering::Greater)
-        };
+        let not_above = |left, right| not_above(format, left, right);
         let (mut program, main) = Program::new("float constants");
         let mut results = vec![class; constants.len()];
         results.extend(vec![Class::Word; constants.len() * 2]);

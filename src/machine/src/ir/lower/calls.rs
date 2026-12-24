@@ -132,6 +132,13 @@ impl Lowering<'_> {
         if let Some(result) = self.direct_byte_equality(b, expr, function, arguments, locals) {
             return ReturnValue::Value(result);
         }
+        let call = CallSite {
+            function,
+            arguments,
+        };
+        if let Some(filled) = self.repetition(b, expr, call, locals) {
+            return ReturnValue::Value(filled);
+        }
         let owned = self.arguments_with_owners(b, function, arguments, locals);
         let locals = owned.as_ref().map_or(locals, |owned| &owned.locals);
         let (results, result_class) = match &self.callees[function.index()] {
@@ -951,16 +958,56 @@ impl Lowering<'_> {
         let LoweredValue::One(len) = locals[atom.0.index()].as_ref()? else {
             return None;
         };
-        let slice = self.initial_buffer(b, list, *len);
+        let slice = self.initial_buffer(b, list, *len, None);
         Some((
             output,
             LoweredValue::list(leaves, b.list_form(slice.buffer), slice),
         ))
     }
 
-    fn initial_buffer(&self, b: &mut Builder, list: barb::TypeId, len: ValueId) -> BufferSlice {
+    /// A value repeated onto a list known to be empty: a fresh buffer filled
+    /// with it, where [`Self::repeated_byte`] finds that a fill writes it.
+    fn repetition(
+        &self,
+        b: &mut Builder,
+        expr: barb::ExprId,
+        call: CallSite,
+        locals: &Locals,
+    ) -> Option<LoweredValue> {
+        let repeated = self.facts.repeated(call.function)?;
+        let &[element, count, _] = self.barb.atoms(call.arguments) else {
+            return None;
+        };
+        let &[_, _, list] = self.barb.params(call.function) else {
+            return None;
+        };
+        let onto = self.facts.argument_bounds(expr).get(2)?;
+        let super::Storage::Seq(leaves) = self.carries[list.index()] else {
+            return None;
+        };
+        let &Some(LoweredValue::One(count)) = &locals[count.0.index()] else {
+            return None;
+        };
+        if onto.high != Some(0) || !b.class(count).fits(Class::Word, b.word()) {
+            return None;
+        }
+        let element = locals[element.0.index()].as_ref();
+        let field = self.repeated_byte(b, call.function, repeated, element)?;
+        let slice = self.initial_buffer(b, list, count, Some(field));
+        Some(LoweredValue::list(leaves, b.list_form(slice.buffer), slice))
+    }
+
+    /// A fresh buffer of `count` elements that are `field`, or with room for
+    /// as many and none in it.
+    fn initial_buffer(
+        &self,
+        b: &mut Builder,
+        list: barb::TypeId,
+        count: ValueId,
+        field: Option<ValueId>,
+    ) -> BufferSlice {
         let shape = self.sequence_shape(b, list);
-        let len = b.convert(Class::Word, len);
+        let len = b.convert(Class::Word, count);
         let ty = self.buffer(list);
         let zero = b.constant(Class::Word, 0);
         let empty = b.compare(Relation::Equal, len, zero);
@@ -972,11 +1019,14 @@ impl Lowering<'_> {
                 b.yield_(&[buffer]);
             },
             |b| {
-                let buffer = b.buffer_room(ty, len, shape);
+                let buffer = match field {
+                    Some(field) => b.buffer_repeat(ty, count, &[field], shape),
+                    None => b.buffer_room(ty, len, shape),
+                };
                 b.yield_(&[buffer]);
             },
         )[0];
-        BufferSlice::new(buffer, zero, zero)
+        BufferSlice::new(buffer, zero, if field.is_some() { len } else { zero })
     }
 
     fn fit_loop_args(

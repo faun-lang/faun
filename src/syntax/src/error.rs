@@ -33,7 +33,8 @@ listed! {
         /// `?` or an effect's call where it might be skipped: on the right
         /// of `&` or `|`, or in a guard.
         SkippedStep,
-        /// An arm that returns early where its `is` is not a line's value.
+        /// A line or an arm that returns early where its block or `is` is not
+        /// a line's value.
         ReturnInsideExpression,
         /// A clause or a value whose head cannot be one: `f() -> …`,
         /// `f(x) = …`, `f! = …`, an effect passed to a pure function.
@@ -47,6 +48,8 @@ listed! {
         /// An escape, a character or an exponent that the lexer reads and
         /// decoding rejects.
         Literal,
+        /// An expression, a pattern or a type nested past the depth limit.
+        Depth,
         /// A character in a string or a comment that reorders the text shown
         /// around it.
         ReorderedText,

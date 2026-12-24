@@ -1,9 +1,11 @@
 //! A signed number is a sign and a natural. Each family of signed numbers is
-//! bounded by what is built into it, so a small one is carried as a sign and
-//! a word while another in the same program grows without limit. A family
+//! bounded by what is built into it, so a small one is carried as one signed
+//! word while another in the same program grows without limit. A family
 //! that takes a number read from input, or one grown in a loop, stays a
 //! natural, and so does every number kept in one field of a recursive
 //! structure once any of them is.
+
+use std::collections::BTreeSet;
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
@@ -79,19 +81,19 @@ fn machine(package: &Package) -> String {
     stdout
 }
 
-/// Whether some loop carries a sign followed by a magnitude of this class.
-fn carries(machine: &str, magnitude: &str) -> bool {
-    machine
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| line.starts_with('r') && line.ends_with("):"))
-        .any(|line| {
-            let carried: Vec<&str> = line.trim_end_matches("):").split(", ").collect();
-            carried.windows(2).any(|pair| {
-                pair[0].ends_with(": 0..1")
-                    && pair[1].split_once(": ").map(|(_, class)| class) == Some(magnitude)
-            })
-        })
+/// The classes of the magnitudes that some loop carries after their sign.
+fn magnitudes(machine: &str) -> BTreeSet<&str> {
+    let mut found = BTreeSet::new();
+    let regions = machine.lines().map(str::trim_start);
+    for line in regions.filter(|line| line.starts_with('r') && line.ends_with("):")) {
+        let carried: Vec<&str> = line.trim_end_matches("):").split(", ").collect();
+        for pair in carried.windows(2) {
+            if pair[0].ends_with(": 0..1") {
+                found.extend(pair[1].split_once(": ").map(|(_, class)| class));
+            }
+        }
+    }
+    found
 }
 
 /// What `widest` returns: the square of a number read out of a chain.
@@ -122,11 +124,10 @@ fn prints(package: &Package, name: &str, alone: &str, read: &str) {
 }
 
 #[test]
-fn a_small_signed_number_is_a_sign_and_a_word_beside_a_large_one() {
+fn a_small_signed_number_is_one_word_beside_a_large_one() {
     let package = Package::new("signed-small", &leaning("Int.of_nat(n % 5) - 2"));
     let machine = machine(&package);
-    assert!(carries(&machine, "0..3"), "{machine}");
-    assert!(!carries(&machine, "natural"), "{machine}");
+    assert_eq!(magnitudes(&machine), BTreeSet::new(), "{machine}");
     prints(&package, "small", "48\n77\n", &format!("{SQUARED}\n82\n"));
 }
 
@@ -134,8 +135,7 @@ fn a_small_signed_number_is_a_sign_and_a_word_beside_a_large_one() {
 fn a_signed_number_read_from_input_has_no_bound() {
     let package = Package::new("signed-read", &leaning("read"));
     let machine = machine(&package);
-    assert!(carries(&machine, "natural"), "{machine}");
-    assert!(!carries(&machine, "0..3"), "{machine}");
+    assert_eq!(magnitudes(&machine), ["natural"].into(), "{machine}");
     prints(&package, "read", "48\n101\n", &format!("{SQUARED}\n77\n"));
 }
 
@@ -144,8 +144,7 @@ fn a_signed_number_grown_in_a_loop_has_no_bound() {
     let grown = "List.range(n).fold(1, |sum, i| Int.of_nat(i) - sum * 3)";
     let package = Package::new("signed-grown", &leaning(grown));
     let machine = machine(&package);
-    assert!(carries(&machine, "natural"), "{machine}");
-    assert!(!carries(&machine, "0..3"), "{machine}");
+    assert_eq!(magnitudes(&machine), ["natural"].into(), "{machine}");
     let read = format!("{SQUARED}\n348773027856695645092\n");
     prints(&package, "grown", "48\n75\n", &read);
 }

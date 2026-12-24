@@ -13,3 +13,11 @@ error: `Files` has no method `read_text!`
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: open the file first, which returns a `Result`: `files.open!("in.txt")`
+
+error: `Files` has no method `read_text!`
+  --> a_file_is_opened_before_it_is_read.fn:13:20
+   |
+13 | grouped!(files) -> (files.read_text!("in.txt"))
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: open the file first, which returns a `Result`: `files.open!("in.txt")`

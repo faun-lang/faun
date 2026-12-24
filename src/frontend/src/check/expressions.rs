@@ -1,18 +1,17 @@
 use super::cause::entry;
 use super::render::differ;
 use super::{
-    Cause, Checker, Coverage, CoverageRow, ExpressionSite, FieldUse, FunctionInputs,
-    JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
-    PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate, Reach, Scheme, Sign,
-    Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
-    collect_pattern_locals, h, names_a_function, show, unary_member,
+    Cause, Checker, ClauseJoin, Coverage, CoverageRow, ExpressionSite, FieldUse, FunctionInputs,
+    JoinConstraint, JoinKind, LEAVING_GUARD, MethodCall, MethodName, Mismatch, ModuleId,
+    ModuleSite, Notation, PassError, PendingBare, PendingClosing, PendingNumeral, PendingUpdate,
+    Reach, Scheme, Sign, Symbol, Ty, TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View,
+    binary_member, blessed, collect_pattern_locals, h, names_a_function, show, unary_member,
 };
 use crate::ast::Arrow;
 use crate::ast::Span;
 use crate::diagnostic::defect;
 use faun_diagnostics::operators::Prefix;
 use faun_diagnostics::records::{self, WrapperCopy};
-use faun_diagnostics::returns;
 use faun_diagnostics::types::{Alike, Expectation};
 
 struct Update<'e> {
@@ -387,6 +386,129 @@ impl Checker<'_> {
         });
     }
 
+    /// The value a definition gives. Where a signature says its type, each
+    /// branch of an `if` and each arm of an `is` that gives the value is
+    /// checked against the signature, as each clause's value is, so one may
+    /// have fewer tags than another.
+    pub(super) fn result(
+        &mut self,
+        module: ModuleId,
+        expression: &h::Expr,
+        locals: &mut Vec<Option<Scheme>>,
+        given: ClauseJoin,
+    ) -> Result<(), PassError> {
+        match self.given_result(module, expression, locals, given) {
+            Err(_) if self.survey.is_some() => Ok(()),
+            checked => checked,
+        }
+    }
+
+    fn given_result(
+        &mut self,
+        module: ModuleId,
+        expression: &h::Expr,
+        locals: &mut Vec<Option<Scheme>>,
+        ClauseJoin { join, marks }: ClauseJoin,
+    ) -> Result<(), PassError> {
+        let is_signed = self.has_written_result(join);
+        match &expression.kind {
+            h::ExprKind::Block(body) if is_signed => {
+                self.bindings(module, &body.bindings, locals)?;
+                self.result(module, &body.result, locals, ClauseJoin { join, marks })?;
+            }
+            h::ExprKind::Match(value, arms) if is_signed => {
+                self.arms(module, value, arms, locals, |checker, body, locals| {
+                    let marks = checker.marks();
+                    checker.result(module, body, locals, ClauseJoin { join, marks })
+                })?;
+            }
+            h::ExprKind::If(condition, yes, no) if is_signed => {
+                self.condition(module, condition, locals)?;
+                for branch in [yes, no] {
+                    let marks = self.marks();
+                    self.result(module, branch, locals, ClauseJoin { join, marks })?;
+                }
+            }
+            _ => {
+                let actual = self.expr(module, expression, locals)?;
+                // Settle pending operations first so subsumption can see a
+                // closed result row.
+                self.settle(marks)?;
+                let constraint = JoinConstraint::Subsumed;
+                return self.add_join_input(join, module, expression, &actual, constraint);
+            }
+        }
+        self.work.expression_types.push(TypedSite {
+            site: expression.site,
+            ty: self.join_type(join),
+        });
+        Ok(())
+    }
+
+    /// One of the values that meet at `join`.
+    fn branch(
+        &mut self,
+        module: ModuleId,
+        value: &h::Expr,
+        locals: &mut Vec<Option<Scheme>>,
+        join: usize,
+    ) -> Result<(), PassError> {
+        let ty = self.expr(module, value, locals)?;
+        self.add_join_input(join, module, value, &ty, JoinConstraint::Unified)
+    }
+
+    fn condition(
+        &mut self,
+        module: ModuleId,
+        condition: &h::Expr,
+        locals: &mut Vec<Option<Scheme>>,
+    ) -> Result<(), PassError> {
+        let ty = self.expr(module, condition, locals)?;
+        let bool_ = self.bool_type();
+        let cause = Cause::Language(Expectation::IfCondition);
+        self.expect_type(module, condition, &ty, &bool_, cause)
+    }
+
+    /// Check the patterns and guards of `arms` against `value`, and each body
+    /// with `check_body`.
+    fn arms(
+        &mut self,
+        module: ModuleId,
+        value: &h::Expr,
+        arms: &[h::Arm],
+        locals: &mut Vec<Option<Scheme>>,
+        mut check_body: impl FnMut(
+            &mut Self,
+            &h::Expr,
+            &mut Vec<Option<Scheme>>,
+        ) -> Result<(), PassError>,
+    ) -> Result<(), PassError> {
+        let tested = self.tested_value(module, value, locals)?;
+        for arm in arms {
+            self.tested_pattern(module, &arm.pattern, tested, locals, arm.pattern_span)?;
+            if let Some(guard) = &arm.guard {
+                let condition_ty = self.expr(module, guard, locals)?;
+                let bool_ = self.bool_type();
+                let cause = Cause::Language(Expectation::Guard);
+                self.expect_type(module, guard, &condition_ty, &bool_, cause)?;
+            }
+            check_body(self, &arm.body, locals)?;
+        }
+        // Exhaustive arms can close the scrutinee's row. A standalone test
+        // leaves unmatched values in scope.
+        let rows = arms
+            .iter()
+            .map(|arm| CoverageRow::for_guard(arm.pattern.clone(), arm.guard.as_ref()))
+            .collect();
+        self.work.pending_closings.push(PendingClosing {
+            module,
+            span: value.span,
+            ty: tested.ty,
+            rows,
+        });
+        Ok(())
+    }
+
     #[expect(
         clippy::cognitive_complexity,
         reason = "predates the complexity limit and is still to split"
@@ -423,6 +545,7 @@ impl Checker<'_> {
                 let super::unify::Instantiation { ty, replacements } =
                     self.env.infer.instantiated(&scheme);
                 self.oblige(module, expression.span, *global, &replacements)?;
+                self.record_held_use(*global, module, expression.span, ty);
                 Ok(ty)
             }
             h::ExprKind::Associated(..) => self.associated_call(
@@ -469,11 +592,14 @@ impl Checker<'_> {
             // Check an early return at the enclosing result join. Its
             // expression type is free because execution never continues there.
             h::ExprKind::Return(value) => {
-                let branch_ty = self.expr(module, value, locals)?;
                 let Some(Some(join)) = self.work.return_joins.last().copied() else {
-                    return Err(returns::guard_returns().at(module, expression.span));
+                    return Err(defect(LEAVING_GUARD).at(ModuleSite {
+                        module,
+                        span: expression.span,
+                    }));
                 };
-                self.add_join_input(join, module, value, &branch_ty, JoinConstraint::Subsumed)?;
+                let marks = self.marks();
+                self.result(module, value, locals, ClauseJoin { join, marks })?;
                 Ok(self.env.infer.fresh())
             }
             h::ExprKind::Is(test) => {
@@ -490,51 +616,20 @@ impl Checker<'_> {
                 Ok(self.bool_type())
             }
             h::ExprKind::Match(value, arms) => {
-                let tested = self.tested_value(module, value, locals)?;
                 let join_ty = self.env.infer.fresh();
                 let join = self.join(module, expression.span, JoinKind::Arms, join_ty);
-                for arm in arms {
-                    self.tested_pattern(module, &arm.pattern, tested, locals, arm.pattern_span)?;
-                    if let Some(guard) = &arm.guard {
-                        let condition_ty = self.expr(module, guard, locals)?;
-                        let bool_ = self.bool_type();
-                        let cause = Cause::Language(Expectation::Guard);
-                        self.expect_type(module, guard, &condition_ty, &bool_, cause)?;
-                    }
-                    let branch_ty = self.expr(module, &arm.body, locals)?;
-                    self.add_join_input(
-                        join,
-                        module,
-                        &arm.body,
-                        &branch_ty,
-                        JoinConstraint::Unified,
-                    )?;
-                }
+                self.arms(module, value, arms, locals, |checker, body, locals| {
+                    checker.branch(module, body, locals, join)
+                })?;
                 self.close_join(join)?;
-                // Exhaustive arms can close the scrutinee's row. A standalone
-                // test leaves unmatched values in scope.
-                let rows = arms
-                    .iter()
-                    .map(|arm| CoverageRow::for_guard(arm.pattern.clone(), arm.guard.as_ref()))
-                    .collect();
-                self.work.pending_closings.push(PendingClosing {
-                    module,
-                    span: value.span,
-                    ty: tested.ty,
-                    rows,
-                });
                 Ok(join_ty)
             }
             h::ExprKind::If(condition, yes, no) => {
-                let condition_ty = self.expr(module, condition, locals)?;
-                let bool_ = self.bool_type();
-                let cause = Cause::Language(Expectation::IfCondition);
-                self.expect_type(module, condition, &condition_ty, &bool_, cause)?;
+                self.condition(module, condition, locals)?;
                 let join_ty = self.env.infer.fresh();
                 let join = self.join(module, expression.span, JoinKind::Branches, join_ty);
                 for branch in [yes, no] {
-                    let branch_ty = self.expr(module, branch, locals)?;
-                    self.add_join_input(join, module, branch, &branch_ty, JoinConstraint::Unified)?;
+                    self.branch(module, branch, locals, join)?;
                 }
                 self.close_join(join)?;
                 Ok(join_ty)
@@ -644,12 +739,14 @@ impl Checker<'_> {
             h::ExprKind::Update(base, fields) => {
                 let constructor = self.work.constructed_updates.remove(&expression.site);
                 let base_ty = self.expr(module, base, locals)?;
-                // A name not known yet, such as a lambda's parameter, is
-                // checked once the call it is passed to says what it is, so
-                // a wrapper there is named as one. A path's inner update
-                // copies a field and is checked at once.
-                let waits = matches!(base.kind, h::ExprKind::Local(_))
-                    && matches!(self.env.infer.resolve(base_ty).view(), View::Var(_));
+                // A copied value not known yet, such as a lambda's parameter
+                // or a method's result, is checked once its type is, so a
+                // wrapper there is named as one. A path's inner update copies
+                // a field and is checked at once.
+                let copies_path =
+                    matches!(base.kind, h::ExprKind::Member(..)) && base.span == expression.span;
+                let waits =
+                    !copies_path && matches!(self.env.infer.resolve(base_ty).view(), View::Var(_));
                 let result = if waits || constructor.is_some() {
                     self.env.infer.fresh()
                 } else {

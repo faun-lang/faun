@@ -1,0 +1,23 @@
+error: `n` is already bound
+ --> a_block_in_an_expression_cannot_bind_a_name_again.fn:3:5
+  |
+1 | f(n) -> (
+  |   - bound here
+...
+3 |     n = 2
+  |     ^ the `n` outside this block would not change
+  |
+  = note: `n = f(n)` gives `n` its next value, in its own block
+  = help: bind the result of the whole: `n = if … then … else n`
+
+error: `total` is already bound
+  --> a_block_in_an_expression_cannot_bind_a_name_again.fn:12:5
+   |
+10 |   total = 0
+   |   ----- bound here
+...
+12 |     total = sum + pair
+   |     ^^^^^ the `total` outside this lambda would not change
+   |
+   = note: `total = f(total)` gives `total` its next value, in its own block
+   = help: carry a value from call to call with a fold: `xs.fold(0, |sum, x| sum + x)`

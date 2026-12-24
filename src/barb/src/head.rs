@@ -128,7 +128,7 @@ fn sites(program: &Program, recognised: &Recognised) -> HashMap<ExprId, Reading>
     let mut finder = Finder {
         program,
         recognised,
-        pure: super::calls::pure(program, recognised),
+        pure: program.graph().pure(program, recognised),
         sites: HashMap::default(),
     };
     for id in (0..program.functions().len()).map(FnId::at) {

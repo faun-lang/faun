@@ -4,6 +4,7 @@ use std::fmt::Display;
 use std::path::Path;
 
 use crate::diagnostic::{Advised, Diagnostic, HasAdvice, Message};
+use crate::effects::{effect_by_name, pure_by_name};
 use crate::packages::PackageError;
 use crate::{Source, Span};
 
@@ -16,6 +17,10 @@ pub enum LoadError {
     },
 
     HeaderInsidePackage,
+    HeaderNotFirst,
+    RepeatedHeader {
+        first: Span,
+    },
     UnknownHeaderField {
         field: String,
         similar: Option<&'static str>,
@@ -56,6 +61,12 @@ pub enum LoadError {
         error: ModuleFileError,
         similar: Option<String>,
     },
+    /// A path that names a module of the package and one of a dependency.
+    ModuleOrDependency {
+        /// The module's file.
+        module: String,
+        dependency: String,
+    },
     PrivateModule {
         package: String,
         module: String,
@@ -70,10 +81,11 @@ pub enum LoadError {
         name: String,
         cause: NotExportedCause,
     },
-    RenamedToOtherCase {
+    /// Between a value, an effect, and a type or a constructor.
+    RenamedToOtherKind {
         exported: String,
         local: String,
-        /// What the braces contain where the name keeps its case.
+        /// What the braces contain where the name keeps its kind.
         fixed: String,
         is_rename_needless: bool,
     },
@@ -90,13 +102,45 @@ pub enum LoadError {
         name: String,
         first: Span,
     },
+    /// A definition's signature and clauses are written together, with only
+    /// its examples after them.
+    SignatureBelow {
+        name: String,
+        definition: Span,
+    },
+    SignatureApart {
+        name: String,
+        definition: Span,
+    },
+    ClausesApart {
+        name: String,
+        /// The clause above.
+        before: Span,
+    },
+    ExpectInDefinition {
+        name: String,
+    },
     RepeatedConstructor {
         owner: String,
         constructor: String,
         first: Span,
     },
-    ExportedAliasConstructors {
+    /// `x.*`, where `x` is not a type of its own.
+    NoConstructors {
+        named: Unconstructed,
         name: String,
+        /// The module an import names, which is `None` for an export.
+        module: Option<String>,
+    },
+    /// `C.*`, where the module an import names exports `C` with its type.
+    ConstructorAsType {
+        name: String,
+        module: String,
+    },
+    RepeatedInList {
+        list: NameList,
+        name: String,
+        first: Span,
     },
     /// `T.*`, where `T`'s module exports only `T`.
     SealedConstructors {
@@ -173,6 +217,31 @@ impl Namespace {
     }
 }
 
+/// What can be named in a list and has no constructors.
+#[derive(Clone, Copy, Debug)]
+pub enum Unconstructed {
+    Alias,
+    Value,
+    Module,
+}
+
+impl Unconstructed {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Alias => "alias",
+            Self::Value => "value",
+            Self::Module => "module",
+        }
+    }
+}
+
+/// The names between the braces of an `import` or an `export`.
+#[derive(Clone, Copy, Debug)]
+pub enum NameList {
+    Import,
+    Export,
+}
+
 /// What shares its name with an imported module.
 #[derive(Clone, Copy, Debug)]
 pub enum OtherName {
@@ -207,9 +276,14 @@ impl LoadError {
             Self::RepeatedType { first, .. } | Self::RepeatedConstructor { first, .. } => {
                 (*first, "first declared here".to_owned())
             }
-            Self::RepeatedHeaderField { first, .. } | Self::RepeatedDependency { first, .. } => {
-                (*first, "first named here".to_owned())
+            Self::SignatureBelow { definition, .. } | Self::SignatureApart { definition, .. } => {
+                (*definition, "defined here".to_owned())
             }
+            Self::ClausesApart { before, .. } => (*before, "the clause above it".to_owned()),
+            Self::RepeatedHeader { first } => (*first, "the first is here".to_owned()),
+            Self::RepeatedHeaderField { first, .. }
+            | Self::RepeatedDependency { first, .. }
+            | Self::RepeatedInList { first, .. } => (*first, "first named here".to_owned()),
             Self::ImportedTwice { first, .. } => (*first, "first imported here".to_owned()),
             Self::NameOfModule { name, import, .. } => {
                 (*import, format!("this import binds `{name}`"))
@@ -239,6 +313,7 @@ pub fn not_a_file(path: &Path) -> Diagnostic {
 const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
 
 const REMOVE_ONE: &str = "remove one of them";
+const SIGNATURE_PLACE: &str = "move it directly above the definition";
 const RENAME_ONE: &str = "rename or remove one of them";
 
 impl From<LoadError> for Message {
@@ -261,6 +336,10 @@ impl From<LoadError> for Message {
             E::HeaderInsidePackage => Self::new("this module cannot have a `package` header")
                 .note("only a package's root module has one")
                 .help("move the header to the root module"),
+            E::HeaderNotFirst => Self::new("this `package` header needs to come first")
+                .help("move it above the module's imports and definitions"),
+            E::RepeatedHeader { .. } => Self::new("this module has two `package` headers")
+                .help("move its fields into the first header"),
             E::UnknownHeaderField { field, similar } => {
                 let error = Self::new(format!("unknown header field `{field}`"));
                 match similar {
@@ -305,8 +384,14 @@ impl From<LoadError> for Message {
             E::DependencyModule {
                 name,
                 error: ModuleFileError::Missing { flat, nested },
-            } => Self::new(format!("dependency `{name}` has no root module"))
-                .note(neither_exists(&flat, &nested)),
+            } => {
+                let error = Self::new(format!("dependency `{name}` has no root module"))
+                    .note(neither_exists(&flat, &nested));
+                match flat.strip_suffix(".fn.fn") {
+                    Some(module) => error.help(format!("leave out the `.fn`: `{module}`")),
+                    None => error,
+                }
+            }
             E::DependencyModule {
                 name,
                 error: ModuleFileError::Ambiguous { flat, nested },
@@ -332,6 +417,13 @@ impl From<LoadError> for Message {
             } => Self::new(format!("module `{path}` has two files"))
                 .note(both_exist(&flat, &nested))
                 .help(RENAME_ONE),
+            E::ModuleOrDependency { module, dependency } => {
+                Self::new("this import names both a module and a dependency")
+                    .note(format!(
+                        "`{module}` exists, and the header names a dependency `{dependency}`"
+                    ))
+                    .help("rename one of them")
+            }
             E::PrivateModule { package, module } => Self::new(format!(
                 "{} does not export module `{module}`",
                 named(&package)
@@ -358,25 +450,38 @@ impl From<LoadError> for Message {
                     NotExportedCause::Unknown { similar } => error.did_you_mean(similar.as_deref()),
                 }
             }
-            E::RenamedToOtherCase {
+            E::RenamedToOtherKind {
                 exported,
                 local,
                 fixed,
                 is_rename_needless,
             } => {
-                let letter = if exported.starts_with(|c: char| c.is_ascii_uppercase()) {
-                    "an uppercase"
+                let is_capitalised =
+                    |name: &str| name.starts_with(|first: char| first.is_ascii_uppercase());
+                let (label, note, kept) = if is_capitalised(&exported) != is_capitalised(&local) {
+                    let label = if is_capitalised(&exported) {
+                        "this needs an uppercase first letter"
+                    } else {
+                        "this needs a lowercase first letter"
+                    };
+                    let note = "types and constructors start with an uppercase letter, values and functions with a lowercase one";
+                    (label, note.to_owned(), "keep its first letter's case")
+                } else if exported.ends_with('!') {
+                    let note = effect_by_name(&exported);
+                    ("this needs a `!`", note, "keep its `!`")
                 } else {
-                    "a lowercase"
+                    let note = pure_by_name(&exported);
+                    ("this cannot have a `!`", note, "leave out the `!`")
+                };
+                let help = if is_rename_needless {
+                    "import it under its own name"
+                } else {
+                    kept
                 };
                 Self::new(format!("`{exported}` cannot be renamed to `{local}`"))
-                    .label(format!("this needs {letter} first letter"))
-                    .note("types and constructors start with an uppercase letter, values and functions with a lowercase one")
-                    .help(if is_rename_needless {
-                        format!("import it under its own name: `{{{fixed}}}`")
-                    } else {
-                        format!("keep its first letter's case: `{{{fixed}}}`")
-                    })
+                    .label(label)
+                    .note(note)
+                    .help(format!("{help}: `{{{fixed}}}`"))
             }
 
             E::RepeatedType { name, .. } => {
@@ -390,19 +495,55 @@ impl From<LoadError> for Message {
             E::RepeatedValue { name, .. } => Self::new(format!("value `{name}` is defined twice"))
                 .label("defined again here")
                 .help(RENAME_ONE),
+            E::SignatureBelow { name, .. } => {
+                Self::new(format!("the signature of `{name}` is below its definition"))
+                    .help(SIGNATURE_PLACE)
+            }
+            E::SignatureApart { name, .. } => Self::new(format!(
+                "the signature of `{name}` is apart from its definition"
+            ))
+            .help(SIGNATURE_PLACE),
+            E::ClausesApart { name, .. } => {
+                Self::new(format!("`{name}` has clauses in two places"))
+                    .label("this clause is apart from the others")
+                    .help("move them together, or rename one of the functions")
+            }
+            E::ExpectInDefinition { name } => Self::new(format!(
+                "this `expect` is inside the definition of `{name}`"
+            ))
+            .help(format!("move it below the last clause of `{name}`")),
             E::RepeatedConstructor {
                 owner, constructor, ..
             } => Self::new(format!("type `{owner}` declares `{constructor}` twice"))
                 .label("declared again here")
                 .help(RENAME_ONE),
-            E::ExportedAliasConstructors { name } => {
-                Self::new(format!("alias `{name}` has no constructors to export"))
-                    .help(format!("remove the `.*`: `export {{{name}}}`"))
+            E::NoConstructors {
+                named,
+                name,
+                module,
+            } => {
+                let noun = named.noun();
+                let verb = if module.is_some() { "import" } else { "export" };
+                Self::new(format!("{noun} `{name}` has no constructors to {verb}"))
+                    .help(without_constructors(module.as_deref(), &name))
+            }
+            E::ConstructorAsType { name, module } => {
+                Self::new(format!("`{name}` is a constructor, not a type"))
+                    .help(without_constructors(Some(&module), &name))
+            }
+            E::RepeatedInList { list, name, .. } => {
+                let list = match list {
+                    NameList::Import => "import",
+                    NameList::Export => "export",
+                };
+                Self::new(format!("this {list} names `{name}` twice"))
+                    .label("named again here")
+                    .help(REMOVE_ONE)
             }
             E::SealedConstructors { name, module: None } => Self::new(format!(
                 "this module has no constructors of `{name}` to export"
             ))
-            .help(format!("remove the `.*`: `export {{{name}}}`")),
+            .help(without_constructors(None, &name)),
             E::SealedConstructors {
                 name,
                 module: Some(module),
@@ -410,7 +551,7 @@ impl From<LoadError> for Message {
                 "{} exports `{name}` without its constructors",
                 named(&module)
             ))
-            .help(format!("remove the `.*`: `import {module} {{{name}}}`")),
+            .help(without_constructors(Some(&module), &name)),
             E::UnknownExport {
                 owner: Some(owner),
                 name,
@@ -468,6 +609,11 @@ impl From<LoadError> for Message {
             .help(format!("import it under another name: `{{{renamed}}}`")),
         }
     }
+}
+
+fn without_constructors(module: Option<&str>, name: &str) -> String {
+    let line = module.map_or_else(|| "export".to_owned(), |module| format!("import {module}"));
+    format!("remove the `.*`: `{line} {{{name}}}`")
 }
 
 /// The last part of a path, where that can name a package.

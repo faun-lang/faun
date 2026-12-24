@@ -193,6 +193,17 @@ pub struct Inst<X> {
     pub at: Line,
 }
 
+impl<X> Inst<X> {
+    /// The function of the program it calls.
+    #[must_use]
+    pub fn calls(&self) -> Option<Owner> {
+        match self.immediate {
+            Immediate::Function(callee) => Some(Owner::at(callee.function.index())),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Function {
     pub source: Owner,

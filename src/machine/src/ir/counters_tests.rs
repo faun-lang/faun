@@ -1023,7 +1023,7 @@ fn an_element_is_read_from_a_base_outside_the_loop() {
     let source = elements(Addressed::FromAStart);
     validate(&source).unwrap();
     let based = super::hoist_bases(&source).expect("a table and a start to sum");
-    let based = super::prune(&based);
+    let based = super::prune(based);
     validate(&based).unwrap();
     assert_eq!(returned(&source, source.entry()), [22_u8.into()]);
     assert_eq!(returned(&based, based.entry()), [22_u8.into()]);
@@ -1037,7 +1037,7 @@ fn a_multiple_of_what_is_outside_the_loop_joins_the_base() {
     let source = elements(Addressed::FromARow);
     validate(&source).unwrap();
     let based = super::hoist_bases(&source).expect("a table and a row to sum");
-    let based = super::prune(&based);
+    let based = super::prune(based);
     validate(&based).unwrap();
     assert_eq!(returned(&source, source.entry()), [30_u8.into()]);
     assert_eq!(returned(&based, based.entry()), [30_u8.into()]);
@@ -1097,7 +1097,7 @@ fn a_row_joins_the_base_before_the_loop_along_it() {
         b.ret(&result);
     });
     validate(&p).unwrap();
-    let based = super::prune(&super::hoist_bases(&p).expect("terms to sum outside"));
+    let based = super::prune(super::hoist_bases(&p).expect("terms to sum outside"));
     validate(&based).unwrap();
     assert_eq!(returned(&p, p.entry()), [44_u8.into()]);
     assert_eq!(returned(&based, based.entry()), [44_u8.into()]);

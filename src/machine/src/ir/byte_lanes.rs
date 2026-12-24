@@ -7,6 +7,7 @@
 mod bytes;
 mod clamps;
 mod floats;
+mod folds;
 mod rows;
 mod sums;
 #[cfg(test)]
@@ -58,17 +59,21 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
     let defs = p.definitions();
     let mut pass = Wide::default();
     for op in &p.ops {
-        if let Op::Loop { body, .. } = *op {
+        if let Op::Loop { body, initial } = *op {
             if let Some(map) = Map::read(&p, &defs, body, batch) {
                 pass.maps.insert(body, map);
             } else if let Some((first, row)) = rows::read(&p, &defs, body, batch) {
                 pass.rows.insert(first, row);
             } else if let Some(sum) = sums::Sum::read(&p, &defs, body) {
                 pass.sums.insert(body, sum);
+            } else if batch == Batch::Sixteen
+                && let Some(fold) = folds::Fold::read(&p, &defs, body, p.values(initial))
+            {
+                pass.folds.insert(body, fold);
             }
         }
     }
-    if pass.rows.is_empty() && pass.maps.is_empty() && pass.sums.is_empty() {
+    if pass.is_empty() {
         return p;
     }
     let mut result = rewrite::rebuild(&p, &mut pass);
@@ -81,7 +86,17 @@ struct Wide {
     rows: HashMap<ValueId, rows::Row>,
     maps: HashMap<RegionId, Map>,
     sums: HashMap<RegionId, sums::Sum>,
+    folds: HashMap<RegionId, folds::Fold>,
     chunks: Vec<Chunk>,
+}
+
+impl Wide {
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+            && self.maps.is_empty()
+            && self.sums.is_empty()
+            && self.folds.is_empty()
+    }
 }
 
 impl Pass for Wide {
@@ -105,12 +120,15 @@ impl Pass for Wide {
             r.stands_for(*out, value[0]);
             return true;
         }
-        let Some(map) = self.maps.remove(&body) else {
+        let args = r.args(initial);
+        let tail = if let Some(map) = self.maps.remove(&body) {
+            vec![map.emit(r, b, args[0], &mut self.chunks)]
+        } else if let Some(fold) = self.folds.remove(&body) {
+            fold.emit(r, b, &args, &mut self.chunks)
+        } else {
             return false;
         };
-        let start = r.args(initial)[0];
-        let tail = map.emit(r, b, start, &mut self.chunks);
-        let values = b.loop_(&[tail], &r.classes(results), |b, args| {
+        let values = b.loop_(&tail, &r.classes(results), |b, args| {
             r.region(b, body, args, self);
         });
         for (&old, new) in results.iter().zip(values) {
@@ -148,6 +166,26 @@ enum Lane {
     Chosen(Relation, [ValueId; 4]),
     Positive(ValueId, usize),
     Expand(ValueId, Pairing),
+    /// A number that grows by one from each lane to the next.
+    Ramp,
+}
+
+/// Loop parameters that advance with the index.
+#[derive(Clone, Copy, Default)]
+struct Beside<'a> {
+    /// Each by one.
+    indices: &'a [ValueId],
+    /// Floats, each by one.
+    ramps: &'a [ValueId],
+}
+
+impl<'a> Beside<'a> {
+    const fn indices(indices: &'a [ValueId]) -> Self {
+        Self {
+            indices,
+            ramps: &[],
+        }
+    }
 }
 
 struct Map {
@@ -170,10 +208,31 @@ fn word_limit(c: Class) -> u64 {
 struct Walk {
     index: ValueId,
     end: ValueId,
-    dest: ValueId,
+    /// The address written each round, or none where what is written goes
+    /// to a buffer of the batches' own.
+    dest: Option<ValueId>,
     stored: ValueId,
     offset: Offset,
     format: Option<Format>,
+}
+
+/// Where a run of batches writes, and the addresses beside it that its
+/// lanes read.
+#[derive(Clone, Copy)]
+struct Target {
+    dest: ValueId,
+    /// The numbers from zero up, where a lane is a [`Lane::Ramp`].
+    ramp: Option<ValueId>,
+}
+
+/// The rounds of a loop that batches may take.
+struct Span {
+    /// What says that they may not.
+    refused: Vec<ValueId>,
+    /// How far the last round is from the first.
+    last: ValueId,
+    /// The rounds the batches take, which leave at least one.
+    len: ValueId,
 }
 
 impl Walk {
@@ -187,10 +246,11 @@ impl Walk {
     }
 
     fn accepts(&self, kinds: &HashMap<ValueId, Kind>) -> bool {
+        let dest = self.dest.map(|dest| kinds.get(&dest));
         matches!(
-            (self.format, kinds.get(&self.dest), kinds.get(&self.stored)),
-            (None, Some(Kind::Index), Some(Kind::Bytes(0..=255)))
-                | (Some(_), Some(Kind::Scaled), Some(Kind::Float))
+            (self.format, dest, kinds.get(&self.stored)),
+            (None, Some(Some(Kind::Index)), Some(Kind::Bytes(0..=255)))
+                | (Some(_), Some(Some(Kind::Scaled)) | None, Some(Kind::Float))
         )
     }
 
@@ -220,7 +280,7 @@ impl Walk {
         Some(Self {
             index,
             end,
-            dest,
+            dest: Some(dest),
             stored,
             offset,
             format: match width {
@@ -310,7 +370,7 @@ impl Map {
             return None;
         }
         let ops = p.walk(body).take(p.ops(body).len() - 3);
-        Self::scan(p, batch, walk, ops, &[])
+        Self::scan(p, batch, walk, ops, Beside::default())
     }
 
     fn scan<'a>(
@@ -318,9 +378,9 @@ impl Map {
         batch: Batch,
         walk: Walk,
         ops: impl IntoIterator<Item = (&'a Op, &'a [ValueId])>,
-        indices: &[ValueId],
+        beside: Beside<'_>,
     ) -> Option<Self> {
-        let mut kind = walk.kinds(indices);
+        let mut kind = walk.kinds(beside.indices);
         let mut map = Self {
             batch,
             walk,
@@ -333,6 +393,10 @@ impl Map {
             paired: false,
             expands: false,
         };
+        for &ramp in beside.ramps {
+            kind.insert(ramp, Kind::Float);
+            map.lanes.push((Lane::Ramp, ramp));
+        }
         for (&op, outs) in ops {
             let [out] = *outs else { return None };
             map.stencil_op(p, &mut kind, op, out)?;
@@ -341,7 +405,7 @@ impl Map {
             matches!(op, Lane::Plain(Op::Float { .. }) | Lane::Positive(..))
         };
         if kind.contains_key(&map.walk.end)
-            || map.reads.is_empty()
+            || map.reads.is_empty() && beside.ramps.is_empty()
             || !map.walk.accepts(&kind)
             || map.walk.format.is_some() && !map.lanes.iter().any(arithmetic)
         {
@@ -432,14 +496,39 @@ impl Map {
         let class = r.source().class(self.walk.index);
         let start = b.convert(class, start);
         r.stands_for(self.walk.index, start);
+        let one = b.constant(W, 1);
+        let zero = b.constant(W, 0);
+        let Span {
+            mut refused,
+            last,
+            len,
+        } = self.span(r, b, start, self.lanes());
+        let (dest, _) = self.guard(r, b, &mut refused, last, one);
+        let refused = any(b, refused);
+        let n = b.if_(
+            refused,
+            &[W],
+            |b| b.yield_(&[zero]),
+            |b| {
+                let target = Target { dest, ramp: None };
+                self.batches(r, b, chunks, target, zero, len);
+                b.yield_(&[len]);
+            },
+        )[0];
+        let n = b.convert(class, n);
+        b.binary_at(class, Binary::Add, start, n)
+    }
+
+    /// The rounds from `start` that runs of `run` may take.
+    fn span(&self, r: &Rebuild<'_>, b: &mut Builder, start: ValueId, run: u64) -> Span {
+        let class = b.class(start);
         let end = r.value(self.walk.end);
         let one = b.constant(W, 1);
         let zero = b.constant(W, 0);
         let count = b.binary_at(W, Binary::Sub, end, start);
         // The scalar body must run at least once.
         let last = b.binary(Binary::Sub, count, one);
-        let lanes = self.lanes();
-        let mask = b.constant(W, !(lanes - 1));
+        let mask = b.constant(W, !(run - 1));
         let len = b.binary(Binary::And, last, mask);
         let mut refused = vec![
             b.compare(Relation::Less, end, start),
@@ -451,19 +540,7 @@ impl Map {
             let cap = b.constant(W, word_limit(class));
             refused.push(b.compare(Relation::Less, cap, end));
         }
-        let (dest, _) = self.guard(r, b, &mut refused, last, one);
-        let refused = any(b, refused);
-        let n = b.if_(
-            refused,
-            &[W],
-            |b| b.yield_(&[zero]),
-            |b| {
-                self.batches(r, b, chunks, dest, zero, len);
-                b.yield_(&[len]);
-            },
-        )[0];
-        let n = b.convert(class, n);
-        b.binary_at(class, Binary::Add, start, n)
+        Span { refused, last, len }
     }
 
     fn lanes(&self) -> u64 {
@@ -472,21 +549,22 @@ impl Map {
             .map_or_else(|| self.batch.bytes(), floats::lanes)
     }
 
+    /// The batches of the rounds from `from` until `n`.
     fn batches(
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
         chunks: &mut Vec<Chunk>,
-        dest: ValueId,
-        zero: ValueId,
+        target: Target,
+        from: ValueId,
         n: ValueId,
     ) {
         // Row entry and any clamp shortening already reject empty runs.
         let n = self.inputs(b, n);
         let stride = b.constant(W, self.lanes() << u32::from(self.paired));
-        b.loop_(&[zero], &[], |b, args| {
+        b.loop_(&[from], &[], |b, args| {
             let i = args[0];
-            let chunk = self.describe(r, i, dest);
+            let chunk = self.describe(r, i, target);
             chunk.emit(b);
             chunks.push(chunk);
             let next = b.binary(Binary::Add, i, stride);
@@ -534,7 +612,6 @@ impl Map {
         last
     }
 
-    // The address of each access must advance without a narrow wrap.
     // With equal strides and offsets, only a write ahead of a read
     // by less than a batch can change what that read sees in the batch.
     fn guard(
@@ -545,6 +622,22 @@ impl Map {
         last: ValueId,
         one: ValueId,
     ) -> (ValueId, ValueId) {
+        let last = self.reach(r, b, refused, last);
+        let inputs = self.inputs(b, last);
+        let dest = self.walk.dest.expect("a map has where it writes");
+        let dest = b.convert(W, r.value(dest));
+        self.overlap(r, b, refused, dest, inputs, one);
+        (dest, last)
+    }
+
+    // The address of each access must advance without a narrow wrap.
+    fn reach(
+        &self,
+        r: &Rebuild<'_>,
+        b: &mut Builder,
+        refused: &mut Vec<ValueId>,
+        last: ValueId,
+    ) -> ValueId {
         let last = self.replay(r, b, refused, last);
         let inputs = self.inputs(b, last);
         for &(at, end) in &self.bounds {
@@ -559,9 +652,7 @@ impl Map {
             let room = b.binary_at(W, Binary::Sub, end, at);
             refused.push(b.compare(Relation::Less, room, inputs));
         }
-        let dest = b.convert(W, r.value(self.walk.dest));
-        self.overlap(r, b, refused, dest, inputs, one);
-        (dest, last)
+        last
     }
 
     /// Whether a word holds an index of `class` with every element read
@@ -710,26 +801,27 @@ impl Program {
 }
 
 impl Map {
-    fn describe(&self, r: &Rebuild<'_>, index: ValueId, dest: ValueId) -> Chunk {
-        let (steps, stored) = self.steps(r);
+    fn describe(&self, r: &Rebuild<'_>, index: ValueId, target: Target) -> Chunk {
+        let (steps, stored) = self.steps(r, target.ramp);
         Chunk {
             paired: self.paired,
             format: self.walk.format,
             batch: self.batch,
             index,
-            dest,
+            dest: target.dest,
             offset: self.walk.offset,
             steps,
             stored,
         }
     }
 
-    fn steps(&self, r: &Rebuild<'_>) -> (Vec<Step>, usize) {
+    fn steps(&self, r: &Rebuild<'_>, ramp: Option<ValueId>) -> (Vec<Step>, usize) {
         let mut steps = Steps {
             rebuild: r,
             bytes: self.walk.format.is_none(),
             written: vec![],
             ids: HashMap::default(),
+            numbers: HashMap::default(),
         };
         for &(lane, out) in &self.lanes {
             let id = match lane {
@@ -742,6 +834,12 @@ impl Map {
                     let format = self.walk.format.unwrap();
                     floats::positive_steps(&mut steps.written, format, input, squares);
                     steps.written.len() - 1
+                }
+                Lane::Ramp => {
+                    let first = steps.push(Step::Broadcast(r.value(out)));
+                    let ramp = steps.push(Step::Load(ramp.expect("the numbers of a ramp")));
+                    let format = self.walk.format.expect("a ramp of floats");
+                    steps.push(Step::Float(folds::add(format), first, ramp))
                 }
                 Lane::Wrapped(value, limit) => steps.wrapped(value, limit),
                 Lane::Chosen(relation, values) => steps.chosen(relation, values),
@@ -759,6 +857,8 @@ struct Steps<'a> {
     bytes: bool,
     written: Vec<Step>,
     ids: HashMap<ValueId, usize>,
+    /// The step that fills lanes with each constant.
+    numbers: HashMap<u64, usize>,
 }
 
 impl Steps<'_> {
@@ -792,9 +892,17 @@ impl Steps<'_> {
             return id;
         }
         let constant = self.rebuild.source().constant_value(v);
-        match constant.filter(|_| self.bytes) {
-            Some(value) => self.constant(value),
-            None => self.push(Step::Broadcast(self.rebuild.value(v))),
+        if let Some(value) = constant.filter(|_| self.bytes) {
+            return self.constant(value);
         }
+        let value = self.rebuild.value(v);
+        let same = |step: &Step| matches!(*step, Step::Broadcast(other) if other == value);
+        let shared = constant.and_then(|number| self.numbers.get(&number).copied());
+        let written = shared.or_else(|| self.written.iter().position(same));
+        let written = written.unwrap_or_else(|| self.push(Step::Broadcast(value)));
+        if let Some(number) = constant {
+            self.numbers.insert(number, written);
+        }
+        written
     }
 }

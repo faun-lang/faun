@@ -14,9 +14,9 @@ use super::{
 use crate::ast::Span;
 use crate::context::Context;
 use crate::declarations as n;
-use crate::diagnostic::{PassError, defect};
+use crate::diagnostic::{Message, PassError, defect};
 use crate::hir as h;
-use crate::{ModuleId, Symbol};
+use crate::{ModuleId, Symbol, Symbols};
 use faun_diagnostics::{PassErrors, function_values, signatures};
 
 impl<'a> Checker<'a> {
@@ -173,8 +173,7 @@ impl<'a> Checker<'a> {
         signature: &h::SignatureDecl,
         owner: Option<Symbol>,
     ) -> Result<(), PassError> {
-        let name = self.symbols.text(signature.spelling);
-        if let Some(error) = misplaced_function(module, signature, name) {
+        if let Some(error) = misplaced_function(module, signature, self.symbols) {
             return Err(error);
         }
         if signature
@@ -495,31 +494,88 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// A signature can name a function only as the type of a parameter.
+/// A signature can name a function only as the type of a parameter, its own
+/// or that of a member its `where` needs.
 fn misplaced_function(
     module: ModuleId,
     signature: &h::SignatureDecl,
-    name: &str,
+    symbols: &Symbols,
 ) -> Option<PassError> {
-    let misplaced = signature.parameters.iter().position(|it| !passable(it));
-    if misplaced.is_none() && first_order(&signature.result) {
-        return None;
+    let name = symbols.text(signature.spelling);
+    let own = Misplaced::find(&signature.parameters, &signature.result);
+    if let Some(misplaced) = own {
+        let written = match &signature.source {
+            h::SignatureSource::Written {
+                parameters, result, ..
+            } => match misplaced.place {
+                Place::Parameter(at) => parameters.get(at),
+                Place::Result => Some(result),
+            },
+            h::SignatureSource::Expect | h::SignatureSource::Implied => None,
+        };
+        let span = written.copied().unwrap_or(signature.span);
+        return Some(misplaced.message(name).at(module, span));
     }
-    let span = match &signature.source {
-        h::SignatureSource::Written {
-            parameters, result, ..
-        } => misplaced.map_or(*result, |at| parameters[at]),
-        h::SignatureSource::Expect | h::SignatureSource::Implied => signature.span,
+    let (at, message) = signature
+        .constraints
+        .iter()
+        .enumerate()
+        .find_map(|(at, constraint)| {
+            let h::Constraint::Member {
+                variable,
+                member,
+                ty: h::Type::Function(parameters, _, result),
+                ..
+            } = constraint
+            else {
+                return None;
+            };
+            let misplaced = Misplaced::find(parameters, result)?;
+            let name = format!("{}.{}", symbols.text(*variable), symbols.text(*member));
+            Some((at, misplaced.message(&name)))
+        })?;
+    let written = match &signature.source {
+        h::SignatureSource::Written { constraints, .. } => constraints.get(at),
+        h::SignatureSource::Expect | h::SignatureSource::Implied => None,
     };
-    let ty = misplaced.map_or(&signature.result, |at| &signature.parameters[at]);
-    let is_function = matches!(ty, h::Type::Function(..));
-    let message = match (misplaced, is_function) {
-        (Some(_), true) => function_values::returned_by_callback(),
-        (Some(_), false) => function_values::in_parameter(name),
-        (None, true) => function_values::returned(name),
-        (None, false) => function_values::in_result(name),
-    };
+    let span = written.copied().unwrap_or(signature.span);
     Some(message.at(module, span))
+}
+
+struct Misplaced {
+    place: Place,
+    is_function: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    Parameter(usize),
+    Result,
+}
+
+impl Misplaced {
+    fn find(parameters: &[h::Type], result: &h::Type) -> Option<Self> {
+        let parameter = parameters.iter().position(|ty| !passable(ty));
+        let (place, ty) = match parameter {
+            Some(at) => (Place::Parameter(at), &parameters[at]),
+            None if first_order(result) => return None,
+            None => (Place::Result, result),
+        };
+        Some(Self {
+            place,
+            is_function: matches!(ty, h::Type::Function(..)),
+        })
+    }
+
+    /// `name` is the definition or the member that has the type.
+    fn message(&self, name: &str) -> Message {
+        match (self.place, self.is_function) {
+            (Place::Parameter(_), true) => function_values::returned_by_callback(),
+            (Place::Parameter(_), false) => function_values::in_parameter(name),
+            (Place::Result, true) => function_values::returned(name),
+            (Place::Result, false) => function_values::in_result(name),
+        }
+    }
 }
 
 fn has_open_row(ty: &h::Type) -> bool {

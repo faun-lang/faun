@@ -1,0 +1,9 @@
+error: this clause cannot run
+ --> a_covered_clause_after_a_narrower_one_can_be_moved_up.fn:4:3
+  |
+3 | f(True, _) -> 2
+  |   ------- this matches them
+4 | f(True, Ok(_)) -> 3
+  |   ^^^^^^^^^^^ earlier clauses match all of these values
+  |
+  = help: move this clause above the one that matches them, or remove it

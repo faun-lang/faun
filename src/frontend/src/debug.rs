@@ -10,14 +10,16 @@
 
 use rustc_hash::FxHashSet as HashSet;
 
+use crate::ast::Span;
 use crate::check::Ty;
 use crate::context::Context;
-use crate::diagnostic::ModuleSite;
+use crate::diagnostic::{ModuleSite, PassError};
 use crate::hir::{self as h, LocalId};
 use crate::modules::{Interface, LoadedProgram};
 use crate::platform::DebugMode;
 use crate::typed as t;
 use crate::{ModuleId, Symbol};
+use faun_diagnostics::calls;
 use faun_diagnostics::warnings::Warning;
 
 /// Bind the host's implementation before resolving calls in any module.
@@ -37,32 +39,48 @@ fn written_as(loaded: &LoadedProgram, mode: DebugMode) -> Option<Symbol> {
     } else {
         "dbg_hidden"
     };
-    crate::host::find_value(loaded, name)
+    crate::host::find_value(&loaded.view(), loaded.host, name)
 }
 
-#[derive(Clone, Copy)]
 struct DebugBinding {
     /// The host's definition that `dbg` resolved to.
     name: Symbol,
     mode: DebugMode,
+    errors: Vec<PassError>,
 }
 
-/// Hand each call of `dbg`, which resolved to `written`, where it is
-/// written, as text before what it is passed: `[path:line] value = `.
-pub(crate) fn locate(program: &mut h::Program, written: Symbol, mode: DebugMode, cx: &mut Context) {
-    let written = DebugBinding {
+impl DebugBinding {
+    fn is_named_by(&self, expression: &h::Expr) -> bool {
+        matches!(expression.kind, h::ExprKind::Global(global) if global == self.name)
+    }
+}
+
+/// Pass each call of `dbg`, which resolved to `written`, where it is
+/// written, as text before its argument: `[path:line] value = `.
+///
+/// # Errors
+/// Reports each `dbg` with no argument of its own, before the checker finds
+/// one missing that no reader wrote.
+pub(crate) fn locate(
+    program: &mut h::Program,
+    written: Symbol,
+    mode: DebugMode,
+    cx: &mut Context,
+) -> Result<(), Vec<PassError>> {
+    let mut written = DebugBinding {
         name: written,
         mode,
+        errors: Vec::new(),
     };
     for module in &mut program.modules {
         let at = module.source;
         for item in &mut module.items {
             match item {
-                h::Item::Clause(clause) => in_clause(clause, at, written, cx),
+                h::Item::Clause(clause) => in_clause(clause, at, &mut written, cx),
                 h::Item::Data(data) => {
                     for method in &mut data.methods {
                         if let h::MethodItem::Clause(clause) = method {
-                            in_clause(clause, at, written, cx);
+                            in_clause(clause, at, &mut written, cx);
                         }
                     }
                 }
@@ -70,9 +88,19 @@ pub(crate) fn locate(program: &mut h::Program, written: Symbol, mode: DebugMode,
             }
         }
     }
+    if written.errors.is_empty() {
+        Ok(())
+    } else {
+        Err(written.errors)
+    }
 }
 
-fn in_clause(clause: &mut h::Clause, module: ModuleId, written: DebugBinding, cx: &mut Context) {
+fn in_clause(
+    clause: &mut h::Clause,
+    module: ModuleId,
+    written: &mut DebugBinding,
+    cx: &mut Context,
+) {
     if let Some(guard) = &mut clause.guard {
         expr(guard, module, written, cx);
     }
@@ -81,12 +109,19 @@ fn in_clause(clause: &mut h::Clause, module: ModuleId, written: DebugBinding, cx
     }
 }
 
-fn expr(expression: &mut h::Expr, module: ModuleId, written: DebugBinding, cx: &mut Context) {
+fn expr(expression: &mut h::Expr, module: ModuleId, written: &mut DebugBinding, cx: &mut Context) {
     expression.for_each_child_mut(|inner| expr(inner, module, written, cx));
+    if let h::ExprKind::Call(_, arguments) | h::ExprKind::Method(.., arguments) = &expression.kind {
+        let passed = arguments.iter().filter(|each| written.is_named_by(each));
+        let errors: Vec<_> = passed
+            .map(|each| calls::dbg_as_callback().at(module, each.span))
+            .collect();
+        written.errors.extend(errors);
+    }
     let h::ExprKind::Call(head, arguments) = &mut expression.kind else {
         return;
     };
-    if !matches!(head.kind, h::ExprKind::Global(global) if global == written.name) {
+    if !written.is_named_by(head) {
         return;
     }
     if written.mode == DebugMode::Disabled {
@@ -97,22 +132,16 @@ fn expr(expression: &mut h::Expr, module: ModuleId, written: DebugBinding, cx: &
         cx.warnings.add(at, Warning::SilentDbg);
     }
     let [value] = arguments.as_slice() else {
+        let is_builder = cx.sites.is_build(expression.site);
+        let error = miscounted(head.span, arguments, is_builder, module);
+        written.errors.push(error);
         return;
     };
-    let location = cx.location(module, expression.span);
-    let file = location.path.file_name().map_or_else(
-        || location.path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let source = cx.source(module).text();
-    let start = usize::try_from(value.span.start).unwrap_or(source.len());
-    let end = usize::try_from(value.span.end).unwrap_or(source.len());
-    let text = source.get(start..end).unwrap_or("value");
-    let header = format!("[{file}:{}] {text} = ", location.line);
+    let header = located(expression.span, value.span, module, cx);
     let header = h::Expr {
         site: cx.sites.fresh(),
         span: value.span,
-        kind: h::ExprKind::String(vec![h::StringPart::Text(header.into_bytes())]),
+        kind: h::ExprKind::String(vec![h::StringPart::Text(header)]),
     };
     let locals = (written.mode == DebugMode::Enabled).then(|| h::Expr {
         site: cx.sites.fresh(),
@@ -121,6 +150,32 @@ fn expr(expression: &mut h::Expr, module: ModuleId, written: DebugBinding, cx: &
     });
     arguments.insert(0, header);
     arguments.extend(locals);
+}
+
+/// `[path:line] value = `, for the call at `call` of the argument at `value`.
+fn located(call: Span, value: Span, module: ModuleId, cx: &Context) -> Vec<u8> {
+    let location = cx.location(module, call);
+    let file = location.path.file_name().map_or_else(
+        || location.path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let source = cx.source(module).text();
+    let start = usize::try_from(value.start).unwrap_or(source.len());
+    let end = usize::try_from(value.end).unwrap_or(source.len());
+    let text = source.get(start..end).unwrap_or("value");
+    format!("[{file}:{}] {text} = ", location.line).into_bytes()
+}
+
+/// `dbg` at `name`, passed none or several `arguments`.
+fn miscounted(name: Span, arguments: &[h::Expr], is_builder: bool, module: ModuleId) -> PassError {
+    if is_builder {
+        return calls::miscounted_builder(Some("dbg"), 1).at(module, name);
+    }
+    let at = |span| ModuleSite { module, span };
+    let extra: Vec<_> = (arguments.iter().skip(1))
+        .map(|argument| at(argument.span))
+        .collect();
+    calls::miscounted_dbg(at(name), &extra)
 }
 
 /// A local that a `dbg` reads, and its name there.

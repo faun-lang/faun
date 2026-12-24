@@ -966,7 +966,7 @@ fn is_inner_module(path: &Path) -> bool {
 fn syntax_examples_pass() {
     let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
-    assert_eq!(count, 204);
+    assert_eq!(count, 207);
 }
 
 /// This runs as `faun test` does, since its floats are the machine's own.
@@ -1014,6 +1014,29 @@ fn fizzbuzz_counts_to_the_number_given() {
     );
     let ran = support::faun(&["run"], &example("fizzbuzz.fn"), &[], b"");
     assert_eq!((ran.status, ran.stdout.as_str()), (Some(2), ""));
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn bottles_count_down_to_none() {
+    let ran = support::faun(&["run"], &example("bottles.fn"), &[], b"");
+    assert_eq!(ran.status, Some(0));
+    let verses: Vec<&str> = ran.stdout.split("\n\n").collect();
+    assert_eq!(verses.len(), 100);
+    assert_eq!(
+        verses[0],
+        "99 bottles of beer on the wall, 99 bottles of beer.\n\
+         Take one down and pass it around, 98 bottles of beer on the wall."
+    );
+    assert_eq!(
+        verses[97..].join("\n\n"),
+        "2 bottles of beer on the wall, 2 bottles of beer.\n\
+         Take one down and pass it around, 1 bottle of beer on the wall.\n\n\
+         1 bottle of beer on the wall, 1 bottle of beer.\n\
+         Take one down and pass it around, no more bottles of beer on the wall.\n\n\
+         No more bottles of beer on the wall, no more bottles of beer.\n\
+         Go to the store and buy some more, 99 bottles of beer on the wall.\n"
+    );
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -1492,8 +1515,7 @@ fn constant_division_and_equality() {
          bytes = ['a', 'b', 'c', 'b']
 
          main!(host) -> (
-           args = host.args!()
-           count = args.size() * 300
+           count = host.args!().size() * 300
            small = List.range(count).all(|n| whole(n % 300))
            large = List.range(count).all(|n| whole(n * 1000003))
            same = List.range(count).count(|n| bytes.get(n % 5) == Ok('b'))

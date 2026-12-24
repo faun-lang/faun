@@ -1,0 +1,14 @@
+import faun.host {Host}
+
+main!(host) -> (
+  asked = host.args!().size() > 1
+  if asked then greet!(host) else {}
+  if asked then {} else greet!(host)
+  host.exit!(0)
+)
+
+greet! : Host => Nat
+greet!(host) -> (
+  host.println!("hello")
+  3
+)

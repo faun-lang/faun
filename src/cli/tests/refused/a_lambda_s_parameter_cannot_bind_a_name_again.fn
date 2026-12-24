@@ -1,0 +1,4 @@
+summed : (List(Nat), Nat) -> Nat
+summed(xs, total) -> xs.fold(total, |total, x| total + x)
+
+main!(host) -> host.exit!(U8.wrap(summed([1, 2], 0)))

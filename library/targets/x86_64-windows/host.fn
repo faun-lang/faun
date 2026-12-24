@@ -21,6 +21,7 @@ import shared.types {
   Instant,
   dbg_hidden,
 }
+import shared.lines {write_every_line!}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
 import streams {Stdin.*, Stdout.*, Stderr.*, dbg_shown}
@@ -110,7 +111,10 @@ Host : {
   # Writes each line followed by a newline to standard output. Exits with
   # status 1 on failure.
   print_lines! : (Host, List(Str)) => {}
-  print_lines!(host, lines) -> host.print!(lines.map(|line| "${line}\n").join(""))
+  print_lines!(host, lines) -> write_every_line!(host.stdout, [], lines) is (
+    Ok(_) then {}
+    Error(_) then host.exit!(1)
+  )
 
   # Runs the app with the command-line arguments, prints its result followed
   # by a newline and exits.

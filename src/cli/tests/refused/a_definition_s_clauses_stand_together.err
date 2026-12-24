@@ -1,0 +1,10 @@
+error: `size` has clauses in two places
+ --> a_definition_s_clauses_stand_together.fn:3:1
+  |
+1 | size([]) -> 0
+  | ---- the clause above it
+...
+3 | size([_, *rest]) -> 1 + size(rest)
+  | ^^^^ this clause is apart from the others
+  |
+  = help: move them together, or rename one of the functions

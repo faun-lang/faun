@@ -97,3 +97,35 @@ fn takes_no_stack_for_each_step() {
     let Ran { status, stdout, .. } = faun(&["run"], &package.entry(), &[], b"");
     assert_eq!((status, stdout.trim()), (Some(0), "1250000025000000"));
 }
+
+/// Two values to a link, so that no list is made of them. What reads the
+/// links twice still holds them after the first sum.
+#[test]
+fn takes_no_stack_for_each_link_of_a_chain() {
+    let package = Package::new(
+        "accumulated-chain",
+        r#"
+        Links : [End, Link(Nat, Nat, Links)]
+
+        linked : (Nat, Links) -> Links
+        linked(0, links) -> links
+        linked(n, links) -> linked(n - 1, Link(n, 2, links))
+
+        summed : (Links, Nat) -> Nat
+        summed(End, _) -> 0
+        summed(Link(x, y, rest), by) -> x * y * by + summed(rest, by)
+
+        main!(host) -> (
+          args = host.args!()
+          links = linked(3000000 * args.size(), End)
+          host.println!("${summed(links, 1)} ${summed(links, 10)}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    let Ran { status, stdout, .. } = faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(
+        (status, stdout.trim()),
+        (Some(0), "9000003000000 90000030000000")
+    );
+}

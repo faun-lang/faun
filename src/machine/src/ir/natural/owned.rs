@@ -8,7 +8,9 @@
 //! program's blocks over all of it, and leave no room between them for a
 //! large one.
 
-use super::heap::{Allocator, Arena, KeptHeap, Place, SizeClasses, SizeWord, claiming, coalescing};
+use super::heap::{
+    Allocator, Arena, KeptHeap, Place, SizeClasses, SizeWord, block_size, claiming, coalescing,
+};
 use super::{
     A, Binary, Builder, DataId, FunctionId, Heap, Offset, Program, ValueId, W, Width, add, address,
     declare, eq, lt, number, size64, sub,
@@ -58,6 +60,16 @@ impl Region {
         align_globals(p, word);
         let state = p.global(&vec![0; 2 * word]);
         Ok(Self { extent, state })
+    }
+
+    const fn place(self) -> Place {
+        match self.extent {
+            Extent::Globals { data, .. } => Place::Run {
+                blocks: data,
+                state: self.state,
+            },
+            Extent::Target { .. } => Place::Target,
+        }
     }
 
     fn start(self, b: &mut Builder<'_>) -> ValueId {
@@ -117,21 +129,15 @@ pub(super) fn allocator(
     heap: Heap,
     arena: Arena,
     classes: Option<SizeClasses>,
+    sweep_cells: Option<FunctionId>,
 ) -> Result<Allocator, String> {
     let region = Region::append(p, heap, arena.word)?;
-    let place = match region.extent {
-        Extent::Globals { data, .. } => Place::Run {
-            blocks: data,
-            state: region.state,
-        },
-        Extent::Target { .. } => Place::Target,
-    };
-    p.kept_heap = Some(KeptHeap::new(place, arena, classes));
+    p.kept_heap = Some(KeptHeap::new(region.place(), arena, classes));
     let search = Search {
         region,
         coalesce: coalescing(p),
         extend: extending(p, region, arena),
-        classes,
+        flush: classes.map(|classes| flushing(p, classes, sweep_cells)),
         sizes: arena.sizes(),
     };
     let claim = claiming(p, arena.word);
@@ -145,13 +151,58 @@ pub(super) fn allocator(
         region.set_next_search(b, after);
         b.ret(&[at]);
     };
-    let allocator = Allocator {
-        allocate: declare(p, "nat.allocate", &[W], &[A]),
-        search: Allocator::search(p, classes, arena.cells),
-        rover: None,
-        mapped: None,
-    };
-    Ok(allocator.define(p, arena, classes, found))
+    let allocate = declare(p, "nat.allocate", &[W], &[A]);
+    let search = (classes.is_some() && arena.cells.is_some())
+        .then(|| declare(p, "nat.search", &[W, W], &[A]));
+    p.define(allocate, |b, args| {
+        let requested = enter(b, arena, classes, args[0]);
+        let Some(search) = search else {
+            return found(b, requested, args[0]);
+        };
+        let block = b.call_one(search, &[args[0], requested]);
+        b.ret(&[block]);
+    });
+    if let Some(search) = search {
+        p.define(search, |b, args| found(b, args[1], args[0]));
+    }
+    Ok(Allocator {
+        allocate,
+        search,
+        requested: None,
+    })
+}
+
+/// Return a block for `cap` bytes from its size's list, or the answer to an
+/// unusual request, where there is one. Returns the size of the block a
+/// search is to find otherwise.
+fn enter(b: &mut Builder<'_>, arena: Arena, classes: Option<SizeClasses>, cap: ValueId) -> ValueId {
+    // A request for nothing, or one whose size wraps, comes to less than
+    // the smallest block, so no size list answers either.
+    let requested = block_size(b, cap, arena.word);
+    match classes {
+        Some(classes) => classes.take(b, requested, cap, |b| {
+            arena.answer_unusual(b, cap);
+            b.yield_(&[]);
+        }),
+        None => arena.answer_unusual(b, cap),
+    }
+    requested
+}
+
+/// `nat.flush()`: gives the runs of cells found empty and every listed block
+/// back to the search, and returns whether there was any.
+fn flushing(p: &mut Program, classes: SizeClasses, sweep_cells: Option<FunctionId>) -> FunctionId {
+    let flush = declare(p, "nat.flush", &[], &[W]);
+    p.define(flush, |b, _| {
+        let swept = match sweep_cells {
+            Some(sweep) => b.call_one(sweep, &[]),
+            None => number(b, 0),
+        };
+        let listed = classes.flush(b);
+        let given = b.binary(Binary::Or, swept, listed);
+        b.ret(&[given]);
+    });
+    flush
 }
 
 #[derive(Clone, Copy)]
@@ -159,7 +210,8 @@ struct Search {
     region: Region,
     coalesce: FunctionId,
     extend: FunctionId,
-    classes: Option<SizeClasses>,
+    /// Where there are size lists.
+    flush: Option<FunctionId>,
     sizes: SizeWord,
 }
 
@@ -205,8 +257,8 @@ impl Search {
         b.exit_unless(wrapped, |b| b.continue_(&[nil, one, used]));
         // Blocks on the size lists go back to the search first, so the lists
         // never make the heap larger.
-        if let Some(classes) = self.classes {
-            let given = classes.flush(b, nil);
+        if let Some(flush) = self.flush {
+            let given = b.call_one(flush, &[]);
             b.exit_if(given, |b| b.continue_(&[nil, one, used]));
         }
         // Short of room at the end of the run, the new block may be enough

@@ -1,0 +1,10 @@
+error: the signature of `limit` is apart from its definition
+ --> a_signature_stands_directly_above_its_definition.fn:1:1
+  |
+1 | limit : Nat
+  | ^^^^^
+...
+3 | limit = 100
+  | ----- defined here
+  |
+  = help: move it directly above the definition

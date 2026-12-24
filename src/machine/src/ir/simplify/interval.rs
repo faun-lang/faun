@@ -1,7 +1,9 @@
 //! Two comparisons rejecting either side of an inclusive range.
 //! Unsigned word subtraction puts values below the first just above the last.
 
-use super::{Binary, Builder, Class, Op, RegionId, Relation, Simplify, ValueId, Wrote, rewrite};
+use super::{
+    Binary, Builder, Class, Definitions, Op, RegionId, Relation, Simplify, ValueId, rewrite,
+};
 
 impl Simplify<'_> {
     pub(super) fn interval(
@@ -14,7 +16,7 @@ impl Simplify<'_> {
     ) -> bool {
         let &[result] = results else { return false };
         let class = rebuild.source().class(result);
-        let Some((input, low, high)) = self.wrote.interval(condition, arms) else {
+        let Some((input, low, high)) = self.wrote.definitions.interval(condition, arms) else {
             return false;
         };
         let input_class = rebuild.source().class(input);
@@ -40,8 +42,10 @@ impl Simplify<'_> {
     }
 }
 
-impl Wrote<'_> {
-    fn interval(
+impl Definitions<'_> {
+    /// The value, least and greatest number of a branch that answers whether
+    /// one is within a range.
+    pub(in crate::ir) fn interval(
         &self,
         condition: ValueId,
         [first, rest]: [RegionId; 2],

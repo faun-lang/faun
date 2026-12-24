@@ -551,7 +551,7 @@ huffman_lengths(counts, limit) -> (
   depths = depths_of(parents, 2 * m - 2, List.repeat(0, 2 * m - 1))
   per_length = depths
     .keep(m)
-    .fold(List.repeat(0, limit + 2), |counts, depth| bump(counts, depth.min(limit)))
+    .fold(List.repeat(0, limit + 2), |tally, depth| bump(tally, depth.min(limit)))
   fitted = fit(per_length, limit)
   # The rarest symbols take the longest codes.
   (_, lengths) = leaves.fold(

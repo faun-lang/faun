@@ -1,0 +1,13 @@
+extra : (Result(Nat, [A, C]), Bool) -> Result(Nat, [A, B])
+extra(given, kept) -> if kept then given else Error(B)
+
+unsigned(given, kept) -> if kept then given else Error(B)
+
+closed : (Result(Nat, [A]), Bool) -> Result(Nat, [A, B])
+closed(given, kept) -> unsigned(given, kept)
+
+bound : (Result(Nat, [A]), Bool) -> Result(Nat, [A, B])
+bound(given, kept) -> (
+  either = if kept then given else Error(B)
+  either
+)

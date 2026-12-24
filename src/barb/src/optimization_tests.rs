@@ -62,7 +62,7 @@ fn schedules() -> Vec<(&'static str, Stages)> {
         ("identities", super::normalize::identities),
         ("folding", fold),
         ("simplifying each definition", |p| {
-            for id in super::calls::callees_first(p) {
+            for id in p.graph().callees_first() {
                 super::normalize::resimplify(p, &[id]);
             }
         }),

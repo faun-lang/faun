@@ -1,0 +1,4 @@
+a = {zero: 1}
+
+f : a -> Nat
+f(_) -> a.zero

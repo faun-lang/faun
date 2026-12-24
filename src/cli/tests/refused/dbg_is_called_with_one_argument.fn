@@ -1,0 +1,9 @@
+none(n) -> n + dbg()
+
+two(n) -> dbg(n, n + 1)
+
+passed(xs) -> xs.map(dbg)
+
+to_function(x) -> run(dbg, x)
+
+run(f, x) -> f(x)

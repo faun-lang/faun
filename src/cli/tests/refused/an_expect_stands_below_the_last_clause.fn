@@ -1,0 +1,5 @@
+size : List(a) -> Nat
+size([]) -> 0
+# The empty list has no elements.
+expect size([]) == 0
+size([_, *rest]) -> 1 + size(rest)

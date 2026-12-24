@@ -59,6 +59,44 @@ fn small_tags_round_trip() {
     }
 }
 
+/// Two lists of one type in one record: `powers` grows without limit and
+/// `columns` stays below a thousand.
+const BESIDE: &str = r#"
+    Table = {powers: List(Nat), columns: List(Nat)}
+
+    pick : (Table, Nat) -> Nat
+    pick({powers, columns}, i) -> powers.get(i).ok_or(0) + columns.get(i).ok_or(0)
+
+    main!(host) -> (
+      n = 90 + host.args!().size()
+      table = {
+        powers: List.range(n).map(|i| 2.pow(i)),
+        columns: List.range(n).map(|i| i * 37 % 1000),
+      }
+      host.println!("${List.range(n).fold(0, |total, i| total + pick(table, i))}")
+      host.exit!(0)
+    )
+"#;
+
+/// The bounded list takes two bytes an element beside one of naturals, and
+/// is still built by appending to it in place.
+#[test]
+fn a_small_number_is_stored_as_one_beside_a_list_of_large_ones() {
+    let package = Package::new("element-layout-beside", BESIDE);
+    let entry = package.entry();
+    let machine = faun(&["emit", "machine"], &entry, &[], b"").stdout;
+    assert!(machine.contains("= (0..999)"), "{machine}");
+    assert!(machine.contains("= (natural)"), "{machine}");
+    assert!(!machine.contains("reverse_onto"), "{machine}");
+    let of = |n: u32| {
+        let columns: u128 = (0..u128::from(n)).map(|i| i * 37 % 1000).sum();
+        (1u128 << n) - 1 + columns
+    };
+    let Ran { status, stdout, .. } = faun(&["run"], &entry, &[], b"");
+    assert_eq!(status, Some(0));
+    assert_eq!(stdout.trim_end(), of(91).to_string());
+}
+
 /// The program waits on its input before it ends, so its peak memory can
 /// be read while it runs.
 fn write_gathering_program(
@@ -196,7 +234,7 @@ const PAIRS_APART: &str = r#"
     small(n) -> List.range(n).map(|i| i % 16)
 
     large : Nat -> List(Nat)
-    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
+    large(n) -> List.range(n).map(|i| i * n * n * n * n * n * n * n * n * n * n * n)
 
     main!(host) -> (
       args = host.args!()
@@ -205,13 +243,13 @@ const PAIRS_APART: &str = r#"
       (c, d) = List.range(n).fold((2, 1), |(c, d), i| (c * 3 + d, d * 2 + i))
       e = small(n)
       f = large(n)
-      host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.get(n / 2).ok_or(16)} ${f.fold(0, |s, x| s + x) % 1000}")
+      host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.get(n / 2).ok_or(16)} ${f.fold(0, |s, x| s + x) % 997} ${f.get(n / 2).ok_or(16) % 997}")
       host.exit!(0)
     )
 "#;
 
-/// Pairs are followed where lists are, so the program builds two separate
-/// lists too.
+/// Pairs are followed where lists of one type are laid out apart, so the
+/// program builds two such lists too.
 #[test]
 fn separate_pairs_keep_own_layout() {
     let package = Package::new("pair-layout-apart", PAIRS_APART);
@@ -220,7 +258,7 @@ fn separate_pairs_keep_own_layout() {
         written: expected,
     } = run_file(&package.entry(), &[]);
     assert_eq!(status, 0);
-    assert_eq!(expected, "7 13 727 62 276 4 81\n");
+    assert_eq!(expected, "7 13 727 62 276 4 709 455\n");
     for target in ["x86_64-linux", "wasm32-wasi"] {
         let Ran {
             status,

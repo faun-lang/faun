@@ -291,6 +291,9 @@ impl<'a> Bindings<'a> {
             {
                 output.note_definition(id, place, &parameters);
             }
+            if self.cx.library.contains(&function.site.module) {
+                output.set_in_library(id);
+            }
             if let p::Definition::External(provider) = function.definition {
                 let provider = self.cx.symbols.text(provider);
                 output.set_external_symbol(id, provider);
@@ -334,11 +337,12 @@ impl<'a> Bindings<'a> {
         }
     }
 
-    /// The self-call never returns, so its `[]` fits any result type.
     /// The split list is unknown on this path, so constant folding skips it.
     fn define_unreachables(&self, output: &mut barb::Program) {
         for id in self.unreachable_ids.values().copied() {
-            output.define(id, |builder, parameters| builder.call(id, parameters));
+            output.define(id, |builder, parameters| {
+                never_returning(builder, id, parameters)
+            });
         }
     }
 
@@ -347,6 +351,9 @@ impl<'a> Bindings<'a> {
             let id = self.widen_ids[&(from, to)];
             let context = self.context(to, None);
             output.define(id, |builder, parameters| {
+                if plan.is_empty() {
+                    return never_returning(builder, id, parameters);
+                }
                 // Both discovery and Barb enumerate the source constructors in tag order.
                 let mut cases = plan.iter();
                 builder.match_(
@@ -441,6 +448,12 @@ impl<'a> Bindings<'a> {
             within,
         }
     }
+}
+
+/// The body of a definition that no value reaches. Its call of itself never
+/// returns, so the result fits any type.
+fn never_returning(builder: &mut Builder<'_>, id: FnId, parameters: &[Atom]) -> Atom {
+    builder.call(id, parameters)
 }
 
 #[derive(Clone, Copy)]

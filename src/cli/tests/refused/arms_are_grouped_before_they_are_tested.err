@@ -1,0 +1,7 @@
+error: this `is` needs parentheses around the `is` before it
+ --> arms_are_grouped_before_they_are_tested.fn:1:49
+  |
+1 | f(n) -> n is (0 then Ok(1) _ then Error(Small)) is Ok(_)
+  |                                                 ^^
+  |
+  = help: group the `is`: `(n is (0 then Ok(1) _ then Error(Small))) is Ok(_)`

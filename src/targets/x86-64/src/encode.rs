@@ -4,9 +4,9 @@
 //! frame slots, and data references become bytes only here.
 
 use super::machine::{
-    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, IndexedAddress, Inst, Lanes,
-    Memory, MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection, SlotOffset,
-    StringMove, Words,
+    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, FloatTest, IndexedAddress,
+    Inst, Lanes, Memory, MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection,
+    SlotOffset, StringMove, Words,
 };
 use super::{Code, Reloc, Run};
 use barb::index::Range;
@@ -213,6 +213,20 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 left,
                 right,
             } => asm.float_bits(op, dst, left, right),
+            Inst::FloatMask {
+                test,
+                dst,
+                left,
+                right,
+                bits,
+            } => asm.float_mask(test, dst, [left, right], bits),
+            Inst::FloatBlend {
+                dst,
+                mask,
+                then,
+                otherwise,
+                bits,
+            } => asm.float_blend(dst, mask, [then, otherwise], bits),
             Inst::LoadConstant { dst, .. } => {
                 let constant = inst.constant().expect("a load reads a constant");
                 let rip =
@@ -1523,13 +1537,7 @@ impl RawEncoder {
             | Packed::LoadFloats(addr, disp)
             | Packed::StoreFloats(addr, disp)
             | Packed::LoadWide(addr, disp) => self.packed_memory(op, dst, src, addr, disp),
-            Packed::Broadcast(format) => {
-                // vmovq the original bits, then broadcast the low lane.
-                self.emit(&[0xc4, prefix, 0xf9, 0x6e, modrm(dst, src)]);
-                let rex = if dst.is_extended() { 0xa0 } else { 0 };
-                let opcode = if format.bits() == 64 { 0x19 } else { 0x18 };
-                self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, opcode, modrm(dst, dst)]);
-            }
+            Packed::Broadcast(format) => self.broadcast_float(format, dst, src),
             Packed::Positive(format) => self.positive(format, dst),
             Packed::Float(float, left) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
@@ -1553,6 +1561,21 @@ impl RawEncoder {
             Packed::Extend => self.packed_binary(0x60, dst, src),
             Packed::Pack => self.packed_binary(0x67, dst, src),
         }
+    }
+
+    fn broadcast_float(&mut self, format: barb::float::Format, dst: Reg, src: Reg) {
+        let high = |r: Reg| u8::from(r.is_extended());
+        let from = if src.is_xmm() {
+            src
+        } else {
+            // vmovq the original bits, then broadcast the low lane.
+            let prefix = 0xe1 ^ (high(dst) << 7) ^ (high(src) << 5);
+            self.emit(&[0xc4, prefix, 0xf9, 0x6e, modrm(dst, src)]);
+            dst
+        };
+        let prefix = 0xe2 ^ (high(dst) << 7) ^ (high(from) << 5);
+        let opcode = if format.bits() == 64 { 0x19 } else { 0x18 };
+        self.emit(&[0xc4, prefix, 0x7d, opcode, modrm(dst, from)]);
     }
 
     fn words(&mut self, op: Words, wide: bool, dst: Reg, src: Reg) {
@@ -1802,6 +1825,25 @@ impl RawEncoder {
         self.emit(&[opcode, modrm(dst, right)]);
     }
 
+    fn float_mask(&mut self, test: FloatTest, dst: Reg, [left, right]: [Reg; 2], bits: u16) {
+        self.step();
+        // `GT_OQ` and `NGT_UQ`.
+        let predicate = match test {
+            FloatTest::Above => 0x1E,
+            FloatTest::NotAbove => 0x1A,
+        };
+        self.vex_float(dst, left, None, Some(right), if bits == 64 { 3 } else { 2 });
+        self.emit(&[0xC2, modrm(dst, right), predicate]);
+    }
+
+    /// The first operand is what an element whose mask is clear becomes.
+    fn float_blend(&mut self, dst: Reg, mask: Reg, [then, otherwise]: [Reg; 2], bits: u16) {
+        self.step();
+        self.vex(3, false, dst, Some(otherwise), then);
+        let opcode = if bits == 64 { 0x4B } else { 0x4A };
+        self.emit(&[opcode, modrm(dst, then), (u8::from(mask) & 15) << 4]);
+    }
+
     /// A call has no short form, so its displacement is always full.
     fn call(&mut self) -> usize {
         self.close();
@@ -2039,6 +2081,8 @@ mod tests {
         let bytes = encoded(|a| {
             a.packed(Packed::LoadFloats(addr, 24), left, left);
             a.packed(Packed::Broadcast(Binary64), right, Reg::R10);
+            a.packed(Packed::Broadcast(Binary64), left, Reg::Xmm1);
+            a.packed(Packed::Broadcast(Binary32), Reg::Xmm1, right);
             for (operation, format) in [(Sub, Binary64), (Div, Binary32)] {
                 a.packed(
                     Packed::Float(Float { operation, format }, left),
@@ -2052,8 +2096,9 @@ mod tests {
             bytes,
             [
                 0xc4, 1, 0x7c, 0x10, 0x44, 0xcc, 0x18, 0xc4, 0x41, 0xf9, 0x6e, 0xca, 0xc4, 0x42,
-                0x7d, 0x19, 0xc9, 0xc4, 0x41, 0x3d, 0x5c, 0xc1, 0xc4, 0x41, 0x3c, 0x5e, 0xc1, 0xc4,
-                1, 0x7c, 0x11, 0x44, 0xcc, 0x18, 0xc5, 0xf8, 0x77,
+                0x7d, 0x19, 0xc9, 0xc4, 0x62, 0x7d, 0x19, 0xc1, 0xc4, 0xc2, 0x7d, 0x18, 0xc9, 0xc4,
+                0x41, 0x3d, 0x5c, 0xc1, 0xc4, 0x41, 0x3c, 0x5e, 0xc1, 0xc4, 1, 0x7c, 0x11, 0x44,
+                0xcc, 0x18, 0xc5, 0xf8, 0x77,
             ]
         );
     }
@@ -2641,6 +2686,28 @@ mod tests {
         assert_eq!(
             encoded(|a| a.float_load(single(Operation::Sub), Reg::Xmm10, Reg::Xmm9, high, 0)),
             [0xC4, 0x41, 0x32, 0x5C, 0x14, 0x24] // vsubss (%r12), %xmm9, %xmm10
+        );
+    }
+
+    #[test]
+    fn choices_of_floats_name_a_register_beyond_the_eighth_in_every_place() {
+        let mask = |test, dst, compared, bits| encoded(|a| a.float_mask(test, dst, compared, bits));
+        assert_eq!(
+            mask(FloatTest::Above, Reg::Xmm1, [Reg::Xmm2, Reg::Xmm3], 64),
+            [0xC5, 0xEB, 0xC2, 0xCB, 0x1E] // vcmpgt_oqsd %xmm3, %xmm2, %xmm1
+        );
+        assert_eq!(
+            mask(FloatTest::NotAbove, Reg::Xmm9, [Reg::Xmm10, Reg::Xmm11], 32),
+            [0xC4, 0x41, 0x2A, 0xC2, 0xCB, 0x1A] // vcmpngt_uqss %xmm11, %xmm10, %xmm9
+        );
+        let blend = |dst, mask, chosen, bits| encoded(|a| a.float_blend(dst, mask, chosen, bits));
+        assert_eq!(
+            blend(Reg::Xmm1, Reg::Xmm4, [Reg::Xmm3, Reg::Xmm2], 64),
+            [0xC4, 0xE3, 0x69, 0x4B, 0xCB, 0x40] // vblendvpd %xmm4, %xmm3, %xmm2, %xmm1
+        );
+        assert_eq!(
+            blend(Reg::Xmm9, Reg::Xmm12, [Reg::Xmm11, Reg::Xmm10], 32),
+            [0xC4, 0x43, 0x29, 0x4A, 0xCB, 0xC0] // vblendvps %xmm12, %xmm11, %xmm10, %xmm9
         );
     }
 

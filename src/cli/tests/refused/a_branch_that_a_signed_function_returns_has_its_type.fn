@@ -1,0 +1,9 @@
+label : Nat -> Str
+label(n) -> if n == 0 then "none" else n
+
+name : Nat -> Str
+name(n) -> n is (
+  0 then "zero"
+  1 then 1
+  _ then (if n > 9 then "many" else n)
+)

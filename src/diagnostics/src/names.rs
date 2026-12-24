@@ -26,6 +26,17 @@ pub enum NameError {
         name: String,
         import: String,
     },
+    /// The host exports a type of this name, which `import` names, but the
+    /// program may have one of its own in mind.
+    UndeclaredOrUnimportedType {
+        name: String,
+        import: String,
+    },
+    /// Nothing exports the type or has a similar name.
+    UndeclaredType {
+        name: String,
+        parameters: usize,
+    },
     /// `not x`, for which Faun has `!x`.
     Not,
     /// Another module exports the name, and `import` names it.
@@ -88,6 +99,8 @@ pub enum NameError {
     UntestedName {
         name: String,
         place: HiddenPlace,
+        /// Whether the name means something outside the test.
+        has_outer: bool,
     },
     CalledValue {
         written: String,
@@ -123,18 +136,10 @@ pub enum NameError {
         tested: Tested,
         within: Alone,
     },
-    RepeatedName {
+    AlreadyBound {
         name: String,
         first: Span,
-        comparison: Comparison,
-    },
-    RepeatedInAlternative {
-        name: String,
-        first: Span,
-    },
-    /// A line within a condition binds a name that the lines above it do too.
-    BoundAgainInCondition {
-        name: String,
+        again: Again,
     },
     UnevenAlternatives {
         name: String,
@@ -299,11 +304,19 @@ impl OwnerKind {
     }
 }
 
-/// Whether a pattern may test what it matches with `==name`.
+/// Where a name in scope is bound again, and not as its next value.
 #[derive(Clone, Copy, Debug)]
-pub enum Comparison {
-    Allowed,
-    Rejected,
+pub enum Again {
+    InPattern {
+        /// Whether the pattern may test what it matches with `==name`.
+        can_compare: bool,
+    },
+    /// By a line in a lambda that the name is outside of.
+    InLambda,
+    /// By a line in a branch, an arm or another block inside the name's own.
+    InBranch,
+    /// By a line whose value does not read the earlier one.
+    Unread,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -368,6 +381,23 @@ impl From<NameError> for Message {
                 .did_you_mean(similar.as_deref()),
             E::UnimportedType { name, import } => Self::new(format!("unknown type `{name}`"))
                 .help(format!("import it: `{import}`")),
+            E::UndeclaredOrUnimportedType { name, import } => {
+                Self::new(format!("unknown type `{name}`")).help(format!(
+                    "declare it, `{name} : …`, or import the host's: `{import}`"
+                ))
+            }
+            E::UndeclaredType { name, parameters } => {
+                let error = Self::new(format!("unknown type `{name}`"));
+                error.help(if parameters == 0 {
+                    format!(
+                        "declare it, such as `{name} : {{name: Str}}` or `{name} : [First, Second]`"
+                    )
+                } else {
+                    let variables: Vec<_> =
+                        ('a'..='z').take(parameters).map(String::from).collect();
+                    format!("declare it: `{name}({}) : …`", variables.join(", "))
+                })
+            }
             E::Not => Self::new("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::new(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),
@@ -451,10 +481,22 @@ impl From<NameError> for Message {
                     ))
                     .help("rename the binding, or the type variable")
             }
-            E::UntestedName { name, place } => {
-                let error = Self::new(format!("`{name}` is not in scope here"))
-                    .label(format!("the test that binds `{name}` might not succeed here"));
-                place.explain(error)
+            E::UntestedName {
+                name,
+                place,
+                has_outer,
+            } => {
+                let error = place.explain(
+                    Self::new(format!("`{name}` is not in scope here"))
+                        .label(format!("the test that binds `{name}` might not succeed here")),
+                );
+                if has_outer {
+                    error.help(format!(
+                        "to read the `{name}` from outside the test, give the one in the test another name"
+                    ))
+                } else {
+                    error
+                }
             }
             E::CalledValue { written } => {
                 value_called(&written)
@@ -515,24 +557,7 @@ impl From<NameError> for Message {
                 Tested::ListEnd => "a lambda's parameter cannot test a list's end",
             })
             .note("a test can fail, and a lambda has no other clause"),
-            E::RepeatedName {
-                name, comparison, ..
-            } => {
-                let help = match comparison {
-                    Comparison::Allowed => format!("write `=={name}` to compare the two"),
-                    Comparison::Rejected => "give each part its own name".to_owned(),
-                };
-                Self::new(format!("this pattern names `{name}` twice"))
-                    .help(help)
-            }
-            E::RepeatedInAlternative { name, .. } => {
-                Self::new(format!("this alternative names `{name}` twice"))
-                    .help("give each part its own name, and compare them in a guard")
-            }
-            E::BoundAgainInCondition { name } => {
-                Self::new(format!("a condition cannot bind `{name}` again"))
-                    .help("give the new value another name")
-            }
+            E::AlreadyBound { name, again, .. } => already_bound(&name, again),
             E::UnevenAlternatives { name } => Self::new(uneven(&name)),
             E::UngroupedAlternatives {
                 name,
@@ -701,9 +726,12 @@ impl NameError {
                 let label = format!("`{defined}` is defined here");
                 Message::from(self).at(module, span).also(module, at, label)
             }
-            Self::RepeatedName { first, .. }
-            | Self::RepeatedInAlternative { first, .. }
-            | Self::RepeatedField { first, .. }
+            Self::AlreadyBound { first, .. } => {
+                Message::from(self)
+                    .at(module, span)
+                    .also(module, first, "bound here")
+            }
+            Self::RepeatedField { first, .. }
             | Self::RepeatedTag { first, .. }
             | Self::RepeatedParameter { first, .. } => Message::from(self)
                 .label("named again here")
@@ -717,6 +745,38 @@ impl NameError {
             _ => Message::from(self).at(module, span),
         }
     }
+}
+
+fn already_bound(name: &str, again: Again) -> Message {
+    let another = "give this value another name";
+    let (label, help) = match again {
+        Again::InPattern { can_compare: true } => (
+            "bound again here".to_owned(),
+            format!("write `=={name}` to compare the two, or {another}"),
+        ),
+        Again::InPattern { can_compare: false } => {
+            ("bound again here".to_owned(), another.to_owned())
+        }
+        Again::InLambda => (
+            format!("the `{name}` outside this lambda would not change"),
+            "carry a value from call to call with a fold: `xs.fold(0, |sum, x| sum + x)`"
+                .to_owned(),
+        ),
+        Again::InBranch => (
+            format!("the `{name}` outside this block would not change"),
+            format!("bind the result of the whole: `{name} = if … then … else {name}`"),
+        ),
+        Again::Unread => (
+            format!("this line does not read the earlier `{name}`"),
+            another.to_owned(),
+        ),
+    };
+    Message::new(format!("`{name}` is already bound"))
+        .label(label)
+        .note(format!(
+            "`{name} = f({name})` gives `{name}` its next value, in its own block"
+        ))
+        .help(help)
 }
 
 fn use_import(import: &str, member: &str, used: MemberUse) -> String {
@@ -751,6 +811,10 @@ pub enum Foreign<'a> {
     },
     /// `str(x)`, where a string can be written.
     Text {
+        value: Span,
+    },
+    /// `Str([72, 105])`
+    Bytes {
         value: Span,
     },
     /// `str(x)`, alone in a splice.
@@ -806,6 +870,10 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
         Foreign::Text { value } => error.rewrite(
             "splice the value into a string",
             around("\"${", Piece::Splice(value), "}\""),
+        ),
+        Foreign::Bytes { value } => error.rewrite(
+            "decode the bytes, which returns a `Result`",
+            around("Str.from_utf8(", Piece::Source(value), ")"),
         ),
         Foreign::SplicedText { value } => error.rewrite(
             "remove the call, since a splice writes a value as text",

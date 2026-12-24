@@ -1,0 +1,12 @@
+Origin : [Origin].(
+  add : (Origin, Nat) -> Nat
+  add(_, distance) -> distance
+)
+
+Point : [Point(Nat)].(
+  add : (Point, Nat) -> Nat
+  add(Point(at), distance) -> at + distance
+)
+
+from_origin = Origin + 3
+from_point = Point(1) + 3

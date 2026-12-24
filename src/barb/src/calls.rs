@@ -62,54 +62,68 @@ pub(super) fn breakers(calls: &[Vec<FnId>]) -> Vec<bool> {
     breaker
 }
 
-/// Every definition, each after everything it calls, but for those calling
-/// each other, which come together in no particular order.
-pub(super) fn callees_first(program: &Program) -> Vec<FnId> {
-    Graph::new(program).callees_first()
+/// Which definitions call which, as [`Program::graph`] keeps it until one is
+/// rewritten.
+#[derive(Debug)]
+pub(super) struct Graph {
+    /// What each definition calls, once for each call.
+    pub(super) calls: Vec<Vec<FnId>>,
+    /// See [`rounds`].
+    pub(super) rounds: Vec<Vec<FnId>>,
 }
 
-/// Which definitions are pure: what they answer is all they do, so one
-/// whose answer nothing reads may go uncalled, and one called on a path
-/// that does not read it need not be called there. A definition is pure
-/// where it is answered as a recognized operation, or where it has a body
-/// and everything it calls is pure or in its own round. An external
-/// routine whose name ends in `!`, and anything reaching one, is not: the
-/// name of any other says that it does nothing but answer. A pure call may
-/// still fail to come back; leaving it uncalled only ever means less is done.
-pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
-    Graph::new(program).pure(recognised)
-}
-
-/// Reuse one partition while reading a fixed set of definitions. The
-/// borrow ends before any rewrite can invalidate the graph.
-pub(super) struct Graph<'a> {
-    program: &'a Program,
-    calls: Vec<Vec<FnId>>,
-    rounds: Vec<Vec<FnId>>,
-}
-
-impl<'a> Graph<'a> {
-    pub(super) fn new(program: &'a Program) -> Self {
-        let calls = graph(program);
+impl Graph {
+    pub(super) fn of(program: &Program) -> Self {
+        let calls = calls(program);
         let rounds = rounds(&calls);
-        Self {
-            program,
-            calls,
-            rounds,
-        }
+        Self { calls, rounds }
     }
 
-    pub(super) fn callees_first(self) -> Vec<FnId> {
-        self.rounds.into_iter().flatten().collect()
+    /// Every definition, each after everything it calls, but for those
+    /// calling each other, which come together in no particular order.
+    pub(super) fn callees_first(&self) -> impl Iterator<Item = FnId> + '_ {
+        self.rounds.iter().flatten().copied()
     }
 
+    /// Which definitions can call themselves again before they answer: each
+    /// in a round with others, and each calling itself.
     pub(super) fn recursive(&self) -> Vec<bool> {
-        recursive_rounds(&self.calls, &self.rounds)
+        let mut recursive = vec![false; self.calls.len()];
+        for round in &self.rounds {
+            for &id in round {
+                recursive[id.index()] = round.len() > 1 || self.calls[id.index()].contains(&id);
+            }
+        }
+        recursive
     }
 
-    pub(super) fn pure(&self, recognised: &Recognised) -> Vec<bool> {
+    /// Which definitions are pure: what they return is all they do, so a call
+    /// may be shared, made later on only the paths that read its result, or left
+    /// out where nothing does. A definition is pure where it is a recognized
+    /// operation, or where it has a body and everything it calls is pure or in
+    /// its own round. An external routine whose name ends in `!`, and anything
+    /// reaching one, is not: the name of any other says that it does nothing
+    /// but return.
+    ///
+    /// A pure call may never return. One that nothing reads is still not
+    /// needed, as no pass over Barb replaces a read of a result by what is
+    /// known of it. A definition named with `!` that reaches a recursion is not
+    /// pure, though it reaches no routine, since a program may call one to stop
+    /// there.
+    pub(super) fn pure(&self, program: &Program, recognised: &Recognised) -> Vec<bool> {
         let calls = &self.calls;
-        let program = self.program;
+        let returns = std::cell::OnceCell::new();
+        let may_stop = |id: FnId| {
+            let function = program.function(id);
+            // Fusion joins with `+` the names of definitions it found pure. A
+            // lambda's name says where it is written: "lambda in main!".
+            let name = program.name(function.name).split('+').next();
+            let name = name.unwrap_or_default();
+            function.body().is_some()
+                && name.contains('!')
+                && !name.starts_with("lambda in ")
+                && !returns.get_or_init(|| self.returns(recognised, |_| false))[id.index()]
+        };
         let mut pure = vec![false; calls.len()];
         let mut within = vec![false; calls.len()];
         // Each round comes after every round it calls into.
@@ -126,7 +140,7 @@ impl<'a> Graph<'a> {
                     && calls[id.index()]
                         .iter()
                         .all(|callee| within[callee.index()] || pure[callee.index()]))
-            });
+            }) && !round.iter().any(|&id| may_stop(id));
             for id in round {
                 within[id.index()] = false;
                 pure[id.index()] = clean;
@@ -138,13 +152,17 @@ impl<'a> Graph<'a> {
     /// Which definitions are known to return whatever they are passed, given
     /// those that count something down at every call to themselves. One in a
     /// round with others is not known to, however it recurses.
-    pub(super) fn returns(&self, recognised: &Recognised, counts_down: &[bool]) -> Vec<bool> {
+    pub(super) fn returns(
+        &self,
+        recognised: &Recognised,
+        counts_down: impl Fn(FnId) -> bool,
+    ) -> Vec<bool> {
         let recursive = self.recursive();
         let mut returns = vec![false; self.calls.len()];
         for &id in self.rounds.iter().flatten() {
             let at = id.index();
             returns[at] = recognised.is_recognised(id)
-                || (!recursive[at] || counts_down[at])
+                || (!recursive[at] || counts_down(id))
                     && self.calls[at]
                         .iter()
                         .all(|&callee| callee == id || returns[callee.index()]);
@@ -158,22 +176,6 @@ fn is_pure_routine(program: &Program, id: FnId) -> bool {
         let name = program.name(provider);
         !name.ends_with('!') && name != super::split::TOO_LONG
     })
-}
-
-/// Which definitions can call themselves again before they answer: each in
-/// a round with others, and each calling itself.
-pub(super) fn recursive_in(calls: &[Vec<FnId>]) -> Vec<bool> {
-    recursive_rounds(calls, &rounds(calls))
-}
-
-fn recursive_rounds(calls: &[Vec<FnId>], components: &[Vec<FnId>]) -> Vec<bool> {
-    let mut recursive = vec![false; calls.len()];
-    for round in components {
-        for &id in round {
-            recursive[id.index()] = round.len() > 1 || calls[id.index()].contains(&id);
-        }
-    }
-    recursive
 }
 
 /// The rounds that calls make, each after every round it calls into, given
@@ -272,7 +274,7 @@ impl<I: Id> Rounds<'_, I> {
 }
 
 /// Which definitions each one calls.
-pub(super) fn graph(program: &Program) -> Vec<Vec<FnId>> {
+fn calls(program: &Program) -> Vec<Vec<FnId>> {
     // Scan bindings in place. Only matches need a stack, shared across
     // definitions. Resume the enclosing body after visiting its arms so
     // calls (including duplicates) stay in the same order as walk::within.

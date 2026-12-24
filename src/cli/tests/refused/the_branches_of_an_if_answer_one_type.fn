@@ -1,4 +1,5 @@
-label : Nat -> Str
-label(n) -> if n == 0 then "none" else n
-
-main!(host) -> host.exit!(0)
+size : Nat -> Nat
+size(n) -> (
+  label = if n == 0 then "none" else n
+  label.size()
+)

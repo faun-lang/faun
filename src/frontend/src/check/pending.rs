@@ -14,7 +14,7 @@ use super::joins::is_never;
 use super::render::{TypePair, show, show_pair};
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
-    Bound, CallMismatch, Checker, ComponentUse, Finish, Marks, MethodImpl, MethodSource,
+    Bound, CallMismatch, Checker, ComponentUse, Finish, HeldUse, Marks, MethodImpl, MethodSource,
     NumeralOperation, PendingMethod, PendingNumeral, Places, Reach, apply_signature,
 };
 use super::{
@@ -324,6 +324,7 @@ impl Checker<'_> {
     /// What earlier components left pending waits on a top-level value, or is
     /// a bound of a generic definition, which no later component decides.
     pub(super) fn begin_component(&mut self) {
+        self.find_deciding_uses();
         let work = &mut self.work;
         let numerals = &work.pending_numerals;
         work.held_numerals
@@ -332,6 +333,52 @@ impl Checker<'_> {
             .retain(|&index| !numerals[index].resolved);
         work.component_numerals = numerals.len();
         work.component_methods = work.pending_methods.len();
+    }
+
+    pub(super) fn record_held_use(
+        &mut self,
+        value: Symbol,
+        module: ModuleId,
+        span: crate::ast::Span,
+        ty: Ty,
+    ) {
+        if !self.work.held.contains(&value) {
+            return;
+        }
+        let unknown: Vec<u32> = free_variables(self.env.infer.resolve(ty))
+            .into_iter()
+            .collect();
+        if !unknown.is_empty() {
+            let at = ModuleSite { module, span };
+            self.work.held_uses.push(HeldUse { value, at, unknown });
+        }
+    }
+
+    /// Find the use in the component just checked that decided the type of
+    /// each held value: the last made while the type was unknown.
+    fn find_deciding_uses(&mut self) {
+        let uses = std::mem::take(&mut self.work.held_uses);
+        for &value in &self.work.held {
+            let Some(scheme) = self.env.values.get(&value) else {
+                continue;
+            };
+            let unknown: Vec<u32> = free_variables(self.env.infer.resolve(scheme.ty))
+                .into_iter()
+                .collect();
+            if !unknown.is_empty() {
+                self.work.undecided.insert(value, unknown);
+                continue;
+            }
+            let Some(before) = self.work.undecided.remove(&value) else {
+                continue;
+            };
+            let shares = |used: &&HeldUse| {
+                used.value == value || used.unknown.iter().any(|it| before.contains(it))
+            };
+            if let Some(used) = uses.iter().rev().find(shares) {
+                self.work.checked.deciding_uses.insert(value, used.at);
+            }
+        }
     }
 
     /// Settle what the stretch since `marks` left pending, as `finish`
@@ -560,6 +607,7 @@ impl Checker<'_> {
         if self.work.held.is_empty() {
             return Ok(());
         }
+        self.find_deciding_uses();
         let held_methods: HashSet<usize> = self.work.held_methods.iter().copied().collect();
         // What waits on nothing held is a bound of a generic definition.
         for (index, pending) in self.work.pending_methods.iter_mut().enumerate() {

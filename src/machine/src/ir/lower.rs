@@ -39,6 +39,7 @@ mod fused;
 mod host_calls;
 mod matches;
 mod ranges;
+mod signed;
 mod stored;
 mod tagged_text;
 mod typing;
@@ -688,7 +689,8 @@ impl Storage {
             | Self::Cell(_)
             | Self::Flat(_)
             | Self::Seq(_)
-            | Self::Tagged(_) => true,
+            | Self::Tagged(_)
+            | Self::Signed(_) => true,
             Self::Erased => false,
             Self::Undemanded => panic!("a lowered type must have been demanded"),
         }
@@ -698,9 +700,10 @@ impl Storage {
         match self {
             Self::Scalar | Self::Exact => Some(Carried::One(width(bounds))),
             Self::Cell(ty) => Some(Carried::One(Class::Cell(ty))),
-            Self::Flat(leaves) | Self::Tagged(leaves) | Self::Seq(leaves) => {
-                Some(Carried::Flat(leaves))
-            }
+            Self::Flat(leaves)
+            | Self::Tagged(leaves)
+            | Self::Signed(leaves)
+            | Self::Seq(leaves) => Some(Carried::Flat(leaves)),
             Self::Erased => None,
             Self::Undemanded => panic!("a lowered type must have been demanded"),
         }
@@ -1076,7 +1079,7 @@ struct Lowering<'a> {
     /// error.
     error: std::cell::RefCell<Option<String>>,
     /// Cache results of constant calls that produced a value.
-    formed_calls: std::cell::RefCell<std::collections::HashMap<barb::FnId, Option<Rc<Formed>>>>,
+    formed_calls: std::cell::RefCell<rustc_hash::FxHashMap<barb::FnId, Option<Rc<Formed>>>>,
     looping: std::cell::RefCell<Vec<barb::ExprId>>,
     round: std::cell::RefCell<Vec<Round>>,
     onward: std::cell::RefCell<Vec<barb::ExprId>>,

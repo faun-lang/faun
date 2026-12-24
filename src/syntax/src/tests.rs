@@ -3,7 +3,7 @@
 use super::ast::{ExprId, ExprKind, Item, MethodItem, Module, Pattern, Statement};
 use super::lex;
 use super::visit::{self, Visit};
-use super::{parse, parse_lenient};
+use super::{DEEPEST, LateCheck, parse, parse_lenient};
 
 fn clause_body(source: &str) -> (Module, ExprId) {
     let module = parse(source).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
@@ -180,6 +180,88 @@ fn lenient_parse_skips_a_balanced_multiline_error_as_one_item() {
         panic!("expected one error: {:?}", module.items);
     };
     assert_eq!(span.text(source), source);
+}
+
+/// A program that nests by repeating `open` before `core` and `close` after.
+struct Nesting {
+    head: &'static str,
+    open: &'static str,
+    core: &'static str,
+    close: &'static str,
+}
+
+impl Nesting {
+    fn source(&self, levels: usize) -> String {
+        let [open, close] = [self.open, self.close].map(|part| part.repeat(levels));
+        format!("{}{open}{}{close}\n", self.head, self.core)
+    }
+}
+
+fn nestings() -> impl Iterator<Item = Nesting> {
+    let values = [
+        ("(", "x", ")"),
+        ("[", "x", "]"),
+        ("{a: ", "x", "}"),
+        ("g(", "x", ")"),
+        ("g(|x| ", "x", ")"),
+        ("xs.map(.g(", "x", "))"),
+        ("g.{a: 1, b: ", "x", "}"),
+        ("(y = ", "x", " y)"),
+        ("(if x return x ", "x", ")"),
+        ("x is (_ then ", "x", ")"),
+        ("if x then x ", "else x", ""),
+        ("x + (", "x", ")"),
+        ("!", "x", ""),
+        ("--", "x", ""),
+        ("", "x", " + x"),
+        ("", "x", " & x"),
+        ("", "x", ".g(x)"),
+        ("", "x", ".g"),
+        ("", "x", "?"),
+    ];
+    let types = [
+        ("List(", "Nat", ")"),
+        ("(Nat, ", "Nat", ")"),
+        ("[A(", "Nat", ")]"),
+        ("{a: ", "Nat", "}"),
+        ("((", "Nat", ") -> Nat)"),
+    ];
+    let with_head = |head| {
+        move |(open, core, close)| Nesting {
+            head,
+            open,
+            core,
+            close,
+        }
+    };
+    let values = values.into_iter().map(with_head("f(x) -> "));
+    values.chain(types.into_iter().map(with_head("T = ")))
+}
+
+#[test]
+fn rejects_what_nests_too_deeply() {
+    let deepest = usize::try_from(DEEPEST).expect("u32 fits usize");
+    for nesting in nestings() {
+        // No nesting here adds more than four levels at a time.
+        let source = nesting.source(deepest / 4 - 1);
+        assert!(parse(&source).is_ok(), "{}", nesting.source(1));
+        for levels in [deepest, 200 * deepest] {
+            let errors = parse(&nesting.source(levels)).unwrap_err();
+            let late = errors[0].late;
+            assert_eq!(late, Some(LateCheck::Depth), "{}", nesting.source(1));
+        }
+    }
+}
+
+/// A long chain inside another counts in full, though neither is too deep.
+#[test]
+fn counts_the_operand_before_a_chain() {
+    let chain = ".g()".repeat(600);
+    let source = format!("f(x) -> (x{chain}){chain}\n");
+    assert_eq!(parse(&source).unwrap_err()[0].late, Some(LateCheck::Depth));
+    // One beside another does not.
+    let source = format!("f(x) -> g(x{chain}, x{chain})\n");
+    assert!(parse(&source).is_ok());
 }
 
 #[test]

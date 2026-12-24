@@ -1,0 +1,12 @@
+error: `65536` is out of range for `U16`
+ --> a_product_of_numerals_fits_the_type_a_use_decides.fn:1:9
+  |
+1 | chunk = 64 * 1024
+  |         ^^^^^^^^^ this is `65536`
+...
+4 | fits(n) -> n < chunk
+  |                ----- this use makes `chunk` a `U16`
+  |
+  = note: a `U16` is from `0` to `65535`
+  = help: to wrap, write the whole in `U16.wrap(…)`
+  = help: give `chunk` a signature

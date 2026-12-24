@@ -1,8 +1,11 @@
 # Faun documentation
 
-Start with [the architecture](architecture.md) to work on the compiler, or
-with [computation](language/computation.md) to learn the language. Each
-topic has one note, which says what is true today and why.
+To learn the language, read [the tutorial](https://faun-lang.org/tutorial/).
+[The specification](https://faun-lang.org/spec/) states its rules exactly.
+Start with [the architecture](architecture.md) to work on the compiler. Each
+topic has one note, which says what is true today and why. A change to a rule
+of the language changes the specification too, which is in
+[faun-lang.org](https://github.com/faun-lang/faun-lang.org/blob/main/content/spec.md).
 
 | The language                           | Owns                                                    |
 | -------------------------------------- | ------------------------------------------------------- |
@@ -17,6 +20,7 @@ topic has one note, which says what is true today and why.
 | [Effects](language/effects.md)         | `!`, `Host`, resources, `dbg`                           |
 | [Host API](language/host.md)           | why each host contract has its shape, and what is next  |
 | [Syntax](../src/syntax/README.md)      | commas, lines and what keeps the grammar small          |
+| [Known warts](language/warts.md)       | what surprises, and has no good answer yet              |
 
 | The compiler                          | Owns                                                  |
 | ------------------------------------- | ----------------------------------------------------- |
@@ -38,7 +42,7 @@ topic has one note, which says what is true today and why.
 | ---------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------- |
 | loops, `break`, `continue`                     | a function calling itself, a fold, a list's method | [computation](language/computation.md#why-no-loops)               |
 | exceptions, panics, null                       | a `Result`, passed on with `?`                     | [data](language/data.md)                                          |
-| mutation                                       | `x = f(x)`, a new binding                          | [patterns](language/patterns.md#binding-again)                    |
+| mutation                                       | `x = f(x)`, its next value                         | [patterns](language/patterns.md#binding-again)                    |
 | pointers, lifetimes, a tracing collector       | nothing: values are counted and reused             | [memory](memory.md)                                               |
 | cyclic data                                    | indices or keys into a list or a `Map`             | [memory](memory.md#why)                                           |
 | destructors                                    | `close!`, which the checker requires               | [effects](language/effects.md#resources)                          |

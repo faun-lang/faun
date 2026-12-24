@@ -1,0 +1,7 @@
+error: `-2` is out of range for `Nat`
+ --> a_natural_difference_of_numerals_is_not_negative.fn:1:50
+  |
+1 | main!(host) -> host.exit!(U8.wrap("abc".size() + (3 - 5)))
+  |                                                  ^^^^^^^ this is `-2`
+  |
+  = help: use `Int`, which has negative numbers

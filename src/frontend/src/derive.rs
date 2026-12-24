@@ -11,7 +11,7 @@ use crate::context::Context;
 use crate::declarations as n;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
-use faun_diagnostics::definitions::{equals_and_compare, underivable};
+use faun_diagnostics::definitions::{compare_returns_order, equals_and_compare, underivable};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{Symbol, Symbols};
@@ -77,6 +77,17 @@ fn ordered(program: &mut n::Program, cx: &mut Context) -> Result<(), Diagnostic>
             let type_name = cx.symbols.spelling(owner);
             return Err(equals_and_compare(type_name)
                 .at_source(cx.source(declared.module), declared_at(declared)));
+        }
+        let declared = &program.functions[at];
+        if let Some(signature) = &declared.signature
+            && let h::SignatureSource::Written { result, .. } = signature.source
+            && !matches!(signature.result, h::Type::Hole | h::Type::Function(..))
+            && signature.result != h::Type::Named(cx.prelude.order, Vec::new())
+        {
+            let type_name = cx.symbols.spelling(owner);
+            return Err(
+                compare_returns_order(type_name).at_source(cx.source(declared.module), result)
+            );
         }
         let implied = equals_of(program, cx, at, equals);
         program.functions.push(implied);

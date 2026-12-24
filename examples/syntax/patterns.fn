@@ -103,6 +103,17 @@ near_zero(_) -> False
 
 expect near_zero(2) & !near_zero(3) & !near_zero(-1)
 
+# Ranges may overlap, and the first that matches decides. One within a range
+# above it could never run, which is an error.
+shipping : Nat -> Nat
+shipping(0..5) -> 1
+shipping(3..10) -> 2
+shipping(4..11) if False then 9
+shipping(4..12) -> 3
+shipping(_) -> 4
+
+expect [0, 5, 6, 11, 13].map(shipping) == [1, 1, 2, 3, 4]
+
 # An end may be negative, and either may be `_`, leaving that side open.
 sign : Int -> Nat
 sign(_..-1) -> 0
@@ -178,7 +189,20 @@ pair_sum(pair) -> (
   a + b
 )
 
+# So does the one tag of a row, where the type has no other.
+unlabelled : List([Labelled(Str, Nat)]) -> List(Nat)
+unlabelled(labelled) -> labelled.map(|Labelled(_, n)| n)
+
+unlabelled_sum : ([Labelled(Str, Nat)], [Labelled(Str, Nat)]) -> Nat
+unlabelled_sum(left, right) -> (
+  Labelled(_, a) = left
+  Labelled(_, b) = right
+  a + b
+)
+
 expect pair_sum((3, 4)) == 7
+expect unlabelled([Labelled("a", 1), Labelled("b", 2)]) == [1, 2]
+expect unlabelled_sum(Labelled("a", 1), Labelled("b", 2)) == 3
 expect [(1, 2), (3, 4)].map(|(a, b)| a * b) == [2, 12]
 
 # `name is pattern` names the whole value and destructures it: the clause
@@ -215,11 +239,23 @@ expect pair_of(3, [3, 3, 1])
   & doubled_head([2, 2])
   & !doubled_head([2, 1])
 
-# A name bound in the pattern is nearer than one outside it.
-is_double : (Nat, (Nat, Nat)) -> Bool
-is_double(n, pair) -> pair is (n, ==n)
+# `=` may give a name its next value from the earlier one, in the block the
+# name belongs to and at any type, and the earlier value is out of reach.
+stepped : (Nat, Result(Nat, [Gone])) -> Str
+stepped(n, r) -> (
+  n = n + 1
+  r is Ok(least) else return "gone"
+  (least, n) = (least + n, n * 10)
+  shown = List.range(3).map(|x| (
+    x = x + least
+    x * n
+  ))
+  n = List.range(2).fold(0, |sum, x| sum + x + n)
+  n = n.inspect()
+  "${n} ${shown}"
+)
 
-expect is_double(9, (3, 3)) & !is_double(3, (4, 3))
+expect stepped(1, Ok(3)) == "41 [100, 120, 140]" & stepped(1, Error(Gone)) == "gone"
 
 # A list destructured from its end is covered as one taken from its front:
 # a stack grows and shrinks at its end, so a walk pops it there.

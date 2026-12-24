@@ -29,6 +29,18 @@ pub(crate) fn built_in_root() -> PathBuf {
     Path::new(BUILT_IN).join("faun.fn")
 }
 
+/// The name of each target the built-in library has a host for.
+pub(crate) fn targets() -> impl Iterator<Item = &'static str> {
+    FILES
+        .iter()
+        .filter_map(|(name, _)| name.strip_prefix("targets/")?.strip_suffix("/host.fn"))
+}
+
+/// The host of `target` in the library whose root module is `root`.
+pub(crate) fn host(root: &Path, target: &str) -> PathBuf {
+    root.with_file_name(format!("targets/{target}/host.fn"))
+}
+
 /// The text of the built-in module at `path`, where it names one.
 pub(crate) fn built_in(path: &Path) -> Option<&'static str> {
     let relative = path.strip_prefix(BUILT_IN).ok()?;

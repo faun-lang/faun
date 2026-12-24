@@ -1,10 +1,10 @@
 //! Attach inference decisions to typed HIR before releasing resolved syntax.
 
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::{Facts, Ty, View};
+use super::{Facts, ModuleSite, Ty, View};
 use crate::ast::{BinaryOp, Span};
-use crate::blessed::{self, PreludeIds};
+use crate::blessed::{self, LiteralExpr, PreludeIds};
 use crate::context::Context;
 use crate::debug;
 use crate::hir as h;
@@ -32,11 +32,18 @@ pub(super) fn finish(
         })
         .collect();
     let narrowed = std::mem::take(&mut facts.narrowed);
+    let deciding_uses = std::mem::take(&mut facts.deciding_uses);
     let mut elaborator = Elaborator {
         facts,
         prelude,
         sites: &mut cx.sites,
         printed_enums,
+        arithmetic: HashMap::default(),
+        plain_values: HashMap::default(),
+        plain_locals: HashMap::default(),
+        value: None,
+        is_generic: false,
+        module: ModuleId::new(0),
         dbg_shown: cx.host.as_ref().and_then(|host| host.dbg_shown),
         source: "",
     };
@@ -49,6 +56,10 @@ pub(super) fn finish(
         .into_iter()
         .map(|function| {
             elaborator.source = source(function.module);
+            elaborator.module = function.module;
+            let is_value = matches!(&function.clauses[..], [only] if only.patterns.is_empty());
+            elaborator.value = is_value.then_some(function.name);
+            elaborator.is_generic = !elaborator.facts.values[&function.name].variables.is_empty();
             let span = function.clauses.first().map_or_else(
                 || {
                     function
@@ -74,7 +85,8 @@ pub(super) fn finish(
                         .clauses
                         .into_iter()
                         .map(|clause| elaborator.clause(clause))
-                        .collect(),
+                        .collect::<Vec<_>>()
+                        .into(),
                 )
             };
             t::Function {
@@ -96,6 +108,9 @@ pub(super) fn finish(
         data: program.data,
         members,
         narrowed,
+        arithmetic: elaborator.arithmetic,
+        plain_values: elaborator.plain_values,
+        deciding_uses,
     }
 }
 
@@ -105,6 +120,15 @@ struct Elaborator<'a> {
     sites: &'a mut h::Sites,
     /// Types whose constructors have no fields, and which have an `inspect`.
     printed_enums: HashSet<Symbol>,
+    arithmetic: HashMap<h::SiteId, t::Arithmetic>,
+    plain_values: HashMap<Symbol, t::Plain>,
+    /// The names in the clause being elaborated that are plain numbers.
+    plain_locals: HashMap<h::LocalId, t::Plain>,
+    /// The top-level value being elaborated.
+    value: Option<Symbol>,
+    /// Whether the definition being elaborated is generic.
+    is_generic: bool,
+    module: ModuleId,
     dbg_shown: Option<Symbol>,
     /// The text of the module being elaborated.
     source: &'a str,
@@ -119,8 +143,14 @@ enum MemberAccess {
 impl Elaborator<'_> {
     fn clause(&mut self, clause: h::Clause) -> t::Clause {
         let super::ClauseSignature { signature, bounds } = self.facts.clauses[&clause.site].clone();
+        self.plain_locals.clear();
         let guard = clause.guard.map(|expr| self.expr(expr));
         let body = self.body(clause.body);
+        if let Some(value) = self.value
+            && let Some(plain) = self.plain(&body.result)
+        {
+            self.plain_values.insert(value, plain);
+        }
         t::Clause {
             span: clause.span,
             signature,
@@ -139,10 +169,18 @@ impl Elaborator<'_> {
             bindings: body
                 .bindings
                 .into_iter()
-                .map(|binding| t::Binding {
-                    pattern: binding.pattern,
-                    pattern_span: binding.pattern_span,
-                    value: self.expr(binding.value),
+                .map(|binding| {
+                    let value = self.expr(binding.value);
+                    if let h::Pattern::Bind(local) = binding.pattern
+                        && let Some(plain) = self.plain(&value)
+                    {
+                        self.plain_locals.insert(local, plain);
+                    }
+                    t::Binding {
+                        pattern: binding.pattern,
+                        pattern_span: binding.pattern_span,
+                        value,
+                    }
                 })
                 .collect(),
             result: self.expr(body.result),
@@ -211,6 +249,68 @@ impl Elaborator<'_> {
             || prelude.words.iter().any(|word| word.ty == name)
             || prelude.floats.iter().any(|float| float.ty == name)
             || self.printed_enums.contains(&name)
+    }
+
+    /// The plain number that `expression` has the form of.
+    fn plain(&self, expression: &t::Expr) -> Option<t::Plain> {
+        match &expression.kind {
+            t::ExprKind::Literal(
+                LiteralExpr::Natural(number)
+                | LiteralExpr::Narrowed {
+                    written: number, ..
+                },
+            ) => Some(t::Plain::Numeral(number.clone())),
+            t::ExprKind::Numeral(numeral)
+                if numeral.scale.is_none() && !numeral.sign.is_negative() =>
+            {
+                Some(t::Plain::Numeral(numeral.magnitude.clone()))
+            }
+            t::ExprKind::Local(local) => self.plain_locals.get(local).cloned(),
+            t::ExprKind::Block(body) => self.plain(&body.result),
+            t::ExprKind::Call(head, arguments) if arguments.is_empty() => match head.kind {
+                t::ExprKind::Function(name) => Some(t::Plain::Value(name)),
+                _ => None,
+            },
+            _ => {
+                let site = expression.site;
+                let is_plain = self.arithmetic.contains_key(&site);
+                is_plain.then_some(t::Plain::Arithmetic(site))
+            }
+        }
+    }
+
+    fn note_arithmetic(
+        &mut self,
+        site: h::SiteId,
+        span: Span,
+        ty: Ty,
+        operator: BinaryOp,
+        arguments: &[t::Expr],
+    ) {
+        let operator = match operator {
+            BinaryOp::Add => t::ArithmeticOperator::Add,
+            BinaryOp::Subtract => t::ArithmeticOperator::Subtract,
+            BinaryOp::Multiply => t::ArithmeticOperator::Multiply,
+            BinaryOp::ShiftLeft => t::ArithmeticOperator::ShiftLeft,
+            _ => return,
+        };
+        let [left, right] = arguments else {
+            return;
+        };
+        let (Some(left), Some(right)) = (self.plain(left), self.plain(right)) else {
+            return;
+        };
+        let arithmetic = t::Arithmetic {
+            operator,
+            sides: [left, right],
+            at: ModuleSite {
+                module: self.module,
+                span,
+            },
+            ty: (!self.is_generic).then_some(ty),
+            value: self.value,
+        };
+        self.arithmetic.insert(site, arithmetic);
     }
 
     const fn generated(&mut self, span: Span, ty: Ty, kind: t::ExprKind) -> t::Expr {
@@ -392,6 +492,7 @@ impl Elaborator<'_> {
                 h::ExprKind::Binary(operator, left, right) => {
                     let target = self.target(site, MemberAccess::Call);
                     let arguments = vec![self.expr(*left), self.expr(*right)];
+                    self.note_arithmetic(site, span, ty, operator, &arguments);
                     let call = t::ExprKind::Method(target, arguments);
                     let view = match operator {
                         BinaryOp::Less => Some((self.prelude.order, self.prelude.order_lt)),

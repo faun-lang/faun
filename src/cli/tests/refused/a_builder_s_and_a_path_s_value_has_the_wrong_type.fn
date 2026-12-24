@@ -1,0 +1,7 @@
+both : (Str, Str, (Str, Str) -> {a: Str, b: Str}) -> {a: Str, b: Str}
+both(a, b, f) -> f(a, b)
+
+expect both.{a: 1, b: "x"} == {a: "1", b: "x"}
+
+named : {id: {name: Str}} -> {id: {name: Str}}
+named(r) -> {id.name: 1, *r}

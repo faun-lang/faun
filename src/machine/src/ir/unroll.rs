@@ -55,7 +55,7 @@ pub(super) fn unroll(source: &Program) -> Option<Program> {
     for (op, &results) in source.ops.iter().zip(&source.results) {
         if let Op::Loop { initial, body } = *op
             && !(source.values(results).iter()).any(|result| extended.contains(result))
-            && let Some(taken) = Counted::new(source, &constants).rounds(initial, body)
+            && let Some(taken) = Counted::new(source, &constants).rounds(initial, body, results)
         {
             rounds.insert(body, taken);
         }
@@ -159,6 +159,8 @@ struct Counted<'a> {
     folded: usize,
     /// Whether a round leaves on what the program finds as it runs.
     early: bool,
+    /// Whether some round leaves the loop and not the whole function.
+    answers: bool,
 }
 
 impl<'a> Counted<'a> {
@@ -172,11 +174,20 @@ impl<'a> Counted<'a> {
             written: 0,
             folded: 0,
             early: false,
+            answers: false,
         }
     }
 
     /// What each round's branches do, where the loop is one to write out.
-    fn rounds(mut self, initial: super::Range, body: RegionId) -> Option<Vec<Vec<Taken>>> {
+    ///
+    /// One whose rounds are all found to leave the function has no answer for
+    /// what follows it to read, though nothing reaches that.
+    fn rounds(
+        mut self,
+        initial: super::Range,
+        body: RegionId,
+        results: super::Range,
+    ) -> Option<Vec<Vec<Taken>>> {
         let source = self.source;
         if source
             .walk_within(body)
@@ -194,6 +205,9 @@ impl<'a> Counted<'a> {
             self.enter(params, &passed);
             self.walk(body, 0, None)?;
             rounds.push(std::mem::take(&mut self.taken));
+        }
+        if !self.answers && !source.values(results).is_empty() {
+            return None;
         }
         // Every loop written out saves stepping and testing its count.
         let folded = self.folded.saturating_sub(2 * rounds.len());
@@ -307,7 +321,11 @@ impl<'a> Counted<'a> {
                 }
                 self.walk(rest.region, rest.from, rest.outer)
             }
-            Exit::Break | Exit::Return | Exit::TailCall(_) => Some(()),
+            Exit::Break => {
+                self.answers = true;
+                Some(())
+            }
+            Exit::Return | Exit::TailCall(_) => Some(()),
             Exit::Continue if self.passed.is_none() => {
                 self.passed = Some(self.known_of(terminator.values));
                 Some(())

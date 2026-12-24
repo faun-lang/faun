@@ -1,0 +1,8 @@
+total : List(Entry) -> Nat
+total(entries) -> entries.size()
+
+depth : Tree(Str, Nat) -> Nat
+depth(_) -> 0
+
+read! : Files => {}
+read!(_) -> {}

@@ -334,6 +334,22 @@ pub(crate) enum Words {
     More,
 }
 
+/// How two floats are compared for a mask. A NaN is above nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FloatTest {
+    Above,
+    NotAbove,
+}
+
+impl FloatTest {
+    pub(crate) const fn inverse(self) -> Self {
+        match self {
+            Self::Above => Self::NotAbove,
+            Self::NotAbove => Self::Above,
+        }
+    }
+}
+
 /// How many bytes a vector of bytes holds: 16 in an `xmm` register with
 /// SSE2's encodings, which every level has, or 32 in a `ymm` register with
 /// AVX2's.
@@ -656,6 +672,24 @@ pub(crate) enum Inst {
         left: Reg,
         right: Reg,
     },
+    /// `vcmpss` or `vcmpsd`: all ones in `dst` where the floats compare so,
+    /// else zero.
+    FloatMask {
+        test: FloatTest,
+        dst: Reg,
+        left: Reg,
+        right: Reg,
+        bits: u16,
+    },
+    /// `vblendvps` or `vblendvpd`: `then` where `mask` is ones, else
+    /// `otherwise`.
+    FloatBlend {
+        dst: Reg,
+        mask: Reg,
+        then: Reg,
+        otherwise: Reg,
+        bits: u16,
+    },
     /// The number from the program's constants, zero-extended to the whole
     /// vector register: `movss` where it fits 32 bits, else `movsd`.
     LoadConstant {
@@ -760,6 +794,34 @@ pub(crate) enum Inst {
 }
 
 impl Inst {
+    /// Whether this is known to leave the flags and `reg` as they were.
+    fn keeps(self, reg: Reg) -> bool {
+        match self {
+            Self::Store { .. }
+            | Self::StoreIndexed { .. }
+            | Self::StoreImmediate { .. }
+            | Self::StoreFrame { .. } => true,
+            Self::Move { dst, .. }
+            | Self::Load { dst, .. }
+            | Self::LoadIndexed { dst, .. }
+            | Self::LoadFrame { dst, .. }
+            | Self::Scale { dst, .. }
+            | Self::Add3 { dst, .. }
+            | Self::ScaledAdd { dst, .. }
+            | Self::ShiftAnywhere { dst, .. }
+            | Self::MoveIf { dst, .. }
+            | Self::LoadConstant { dst, .. }
+            | Self::Float { dst, .. }
+            | Self::FloatLoad { dst, .. }
+            | Self::FloatWithConstant { dst, .. }
+            | Self::FloatBits { dst, .. }
+            | Self::FloatMask { dst, .. }
+            | Self::FloatBlend { dst, .. }
+            | Self::Truncate { dst, .. } => dst != reg,
+            _ => false,
+        }
+    }
+
     /// Without this check, a wrong-bank operand would silently encode as an
     /// unrelated physical register with the same instruction bit fields.
     #[expect(
@@ -789,10 +851,16 @@ impl Inst {
                     && a.index != Reg::Rsp
             }
             Self::Packed {
-                op: Packed::Broadcast(_) | Packed::BroadcastWords { .. },
+                op: Packed::BroadcastWords { .. },
                 dst,
                 src,
             } => dst.is_xmm() && !src.is_xmm(),
+            Self::Packed {
+                op: Packed::Broadcast(_),
+                dst,
+                ..
+            }
+            | Self::LoadConstant { dst, .. } => dst.is_xmm(),
             Self::Packed {
                 op: Packed::Float(_, left),
                 dst,
@@ -801,8 +869,17 @@ impl Inst {
             Self::Packed { dst, src, .. } => dst.is_xmm() && src.is_xmm(),
             Self::FloatBits {
                 dst, left, right, ..
+            }
+            | Self::FloatMask {
+                dst, left, right, ..
             } => dst.is_xmm() && left.is_xmm() && right.is_xmm(),
-            Self::LoadConstant { dst, .. } => dst.is_xmm(),
+            Self::FloatBlend {
+                dst,
+                mask,
+                then,
+                otherwise,
+                ..
+            } => dst.is_xmm() && mask.is_xmm() && then.is_xmm() && otherwise.is_xmm(),
             Self::FloatWithConstant { dst, left, .. } => dst.is_xmm() && left.is_xmm(),
             Self::FloatCompareConstant { left, bits, .. } => {
                 left.is_xmm() && matches!(bits, 32 | 64)
@@ -1543,6 +1620,38 @@ impl Assembler {
         self.push(Inst::FloatOfWhole { dst, src, bits });
     }
 
+    pub(crate) fn float_mask(
+        &mut self,
+        test: FloatTest,
+        dst: Reg,
+        [left, right]: [Reg; 2],
+        bits: u16,
+    ) {
+        self.push(Inst::FloatMask {
+            test,
+            dst,
+            left,
+            right,
+            bits,
+        });
+    }
+
+    pub(crate) fn float_blend(
+        &mut self,
+        dst: Reg,
+        mask: Reg,
+        [then, otherwise]: [Reg; 2],
+        bits: u16,
+    ) {
+        self.push(Inst::FloatBlend {
+            dst,
+            mask,
+            then,
+            otherwise,
+            bits,
+        });
+    }
+
     pub(crate) fn float_bits(&mut self, op: Bitwise, dst: Reg, left: Reg, right: Reg) {
         self.push(Inst::FloatBits {
             op,
@@ -2231,26 +2340,7 @@ impl Assembler {
                 return None;
             }
             match insts[at] {
-                Inst::Store { .. }
-                | Inst::StoreIndexed { .. }
-                | Inst::StoreImmediate { .. }
-                | Inst::StoreFrame { .. } => {}
-                Inst::Move { dst, .. }
-                | Inst::Load { dst, .. }
-                | Inst::LoadIndexed { dst, .. }
-                | Inst::LoadFrame { dst, .. }
-                | Inst::Scale { dst, .. }
-                | Inst::Add3 { dst, .. }
-                | Inst::ScaledAdd { dst, .. }
-                | Inst::ShiftAnywhere { dst, .. }
-                | Inst::MoveIf { dst, .. }
-                | Inst::LoadConstant { dst, .. }
-                | Inst::Float { dst, .. }
-                | Inst::FloatLoad { dst, .. }
-                | Inst::FloatWithConstant { dst, .. }
-                | Inst::FloatBits { dst, .. }
-                | Inst::Truncate { dst, .. }
-                    if dst != reg => {}
+                inst if inst.keeps(reg) => {}
                 Inst::SetIf { dst, .. }
                 | Inst::Narrow { dst, .. }
                 | Inst::Alu { dst, .. }

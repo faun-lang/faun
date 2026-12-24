@@ -1,9 +1,9 @@
 error: these `if` branches have incompatible types
- --> the_branches_of_an_if_answer_one_type.fn:2:40
+ --> the_branches_of_an_if_answer_one_type.fn:3:38
   |
-2 | label(n) -> if n == 0 then "none" else n
-  |                            ------      ^ expected `Str`, found `Nat`
-  |                            |
-  |                            expected because of this
+3 |   label = if n == 0 then "none" else n
+  |                          ------      ^ expected `Str`, found `Nat`
+  |                          |
+  |                          expected because of this
   |
   = help: splice the value into a string: `"${n}"`

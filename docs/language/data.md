@@ -18,7 +18,8 @@ No value contains a function
 ## Tags
 
 A tag is a capitalised word with or without values, `Missing`,
-`Invalid(3)`. It needs no declaration and belongs to no module.
+`Invalid(3)`. It needs no declaration and belongs to no module. Parentheses
+are never empty: `Missing`, not `Missing()`.
 
 - **Rows join.** Each `?` adds its failures to the result's row, with no
   umbrella type. A tag in two rows must carry the same types.

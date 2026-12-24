@@ -1,0 +1,7 @@
+error: `-3` is out of range for `Nat`
+ --> a_step_of_a_number_fits_its_type.fn:4:7
+  |
+4 |   n = n - 5
+  |       ^^^^^ this is `-3`
+  |
+  = help: use `Int`, which has negative numbers

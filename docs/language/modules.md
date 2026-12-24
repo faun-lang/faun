@@ -9,6 +9,11 @@ Every file is a module.
 - **An import names what it takes.** `{boxed: make}` renames, and `T.*`
   brings a type's constructors. There is no wildcard, since a dependency's
   new export could then clash with a name of yours.
+- **A new name keeps the old one's first letter's case and its `!`,** so a
+  call still shows an effect: `{print!: log!}`.
+- **A list names each thing once,** in an `import` or an `export`, and `.*`
+  follows only a type with constructors to give: not an alias, a value or a
+  sealed type.
 - **`import combinatorics` alone** takes a module only to export it. A
   module's name is not a prefix: there is no `combinatorics.permutations`.
 - **Imports form no cycle.** Types that refer to each other share a module.
@@ -77,30 +82,32 @@ the tests after the blank line.
 
 ## Packages
 
-A package is its root module and what that imports. The root may begin with
-a header:
+A package is its root module and what that imports. The root may have one
+header, above every other line but a comment:
 
 ```ruby ignore
 package {
   uses: {
     flate: "../../flate/src/flate",
-    json: "https://example.org/json-1.2.0-HASH.tar.zst"
+    json: "https://example.org/json/1.2.0/HASH.tar.zst"
   },
   faun: "0.1"
 }
 ```
 
-- **A dependency is a path or a URL,** and the name for it is yours, except
-  `faun`, the standard library's. Only its root's exports can be imported.
+- **A dependency is a path or a URL.** A path starts from the header's folder
+  and, like an import, leaves out the `.fn`. The name for either is yours,
+  except `faun`, the standard library's. Only the root's exports can be
+  imported. An import that also names a module of your own is an error.
 - **`faun`** is the language version it is written for. A newer one than the
   compiler's is rejected. No change to the language has needed it yet.
 - A script needs no header.
 
-**A URL names exact bytes.** `faun bundle` writes a package as a file named
-by the BLAKE3 hash of its contents, and the compiler rejects a download that
-does not match. Fetching runs nothing. Bundles are cached and shared, and
-`faun fetch PATH` downloads all of a package's dependencies and prints their
-tree.
+**A URL names exact bytes.** `faun bundle` writes a package as
+`HASH.tar.zst`, named by the BLAKE3 hash of its contents. The URL ends in
+that name, and the compiler rejects a download that does not match. Fetching
+runs nothing. Bundles are cached and shared, and `faun fetch PATH` downloads
+all of a package's dependencies and prints their tree.
 
 **Versions are chosen without a solver or a lock file.** A URL may contain
 `MAJOR.MINOR.PATCH`. Of the versions that share a major, or a minor below

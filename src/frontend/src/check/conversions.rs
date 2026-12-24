@@ -215,15 +215,18 @@ impl Checker<'_> {
         let mut carried = None;
         let mut span = at.span;
         while let Some(next) = self.carrier(ModuleSite { span, ..at }, ty) {
-            // A name is bound before it is used, and a call contains what it
-            // is passed, so this ends.
             span = next;
             carried = Some(span);
         }
         carried
     }
 
+    /// The next use that `carried` follows. Each ends after the last, as a
+    /// name is bound before it is used and a call contains what it is passed.
     fn carrier(&self, at: ModuleSite, ty: Ty) -> Option<Span> {
+        // A builder and an update of a path read a value from a local at the
+        // value's own place.
+        let is_later = |expression: &h::Expr| expression.span.end > at.span.end;
         let has_type = |expression: &h::Expr| {
             let recorded = self.recorded_type(expression);
             recorded.is_some_and(|found| self.env.infer.resolve(found) == ty)
@@ -235,6 +238,7 @@ impl Checker<'_> {
                     ..at
                 };
                 expression.kind == h::ExprKind::Local(name.local)
+                    && is_later(expression)
                     && self.work.causes.contains_key(&at)
                     && has_type(expression)
             };
@@ -247,6 +251,7 @@ impl Checker<'_> {
         let is_carrier = |expression: &h::Expr| match &expression.kind {
             h::ExprKind::Call(head, arguments) => {
                 matches!(head.kind, h::ExprKind::Global(name) if self.is_unsigned(name))
+                    && is_later(expression)
                     && matches!(&arguments[..], [argument] if argument.span == at.span)
                     && has_type(expression)
             }

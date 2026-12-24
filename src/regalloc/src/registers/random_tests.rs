@@ -111,6 +111,7 @@ fn compute(op: Op, args: &[u64]) -> u64 {
 struct Effects {
     scratch: RegSet,
     clobbers: RegSet,
+    calls: Option<FunctionId>,
 }
 
 struct Program {
@@ -143,22 +144,18 @@ fn program(seed: u64, size: usize) -> Program {
         random,
         budget: 0,
         owner: FunctionId::at(0),
+        call: None,
     };
-    for source in 0..=usize::from(builder.random.chance(30)) {
+    let functions = 1 + usize::from(builder.random.chance(30));
+    if functions == 2 {
+        let caller = builder.random.below(2);
+        builder.call = Some([caller, 1 - caller].map(FunctionId::at));
+    }
+    for source in 0..functions {
         builder.budget = size;
         builder.function(FunctionId::at(source));
     }
-    let Builder {
-        mut code,
-        blocks,
-        ops,
-        ..
-    } = builder;
-    for (at, instructions) in blocks.iter().enumerate() {
-        code.blocks[BlockId::at(at)].instructions = Range::of(code.order.len(), instructions.len());
-        code.order.extend(instructions);
-    }
-    Program { code, ops }
+    builder.finish()
 }
 
 struct Builder {
@@ -169,9 +166,26 @@ struct Builder {
     random: Random,
     budget: usize,
     owner: FunctionId,
+    /// The function that calls another, and that other.
+    call: Option<[FunctionId; 2]>,
 }
 
 impl Builder {
+    fn finish(self) -> Program {
+        let Self {
+            mut code,
+            blocks,
+            ops,
+            ..
+        } = self;
+        for (at, instructions) in blocks.iter().enumerate() {
+            code.blocks[BlockId::at(at)].instructions =
+                Range::of(code.order.len(), instructions.len());
+            code.order.extend(instructions);
+        }
+        Program { code, ops }
+    }
+
     fn any(&self) -> OperandSpec<Small> {
         OperandSpec {
             role: Role::Use,
@@ -264,6 +278,7 @@ impl Builder {
             specs: Range::of(spec_start, specs.len()),
             scratch: effects.scratch,
             clobbers: effects.clobbers,
+            calls: effects.calls,
         });
         self.ops.push(op);
         self.blocks[block.index()].push(id);
@@ -340,6 +355,8 @@ impl Builder {
         let effects = Effects {
             scratch: RegSet::EMPTY,
             clobbers,
+            calls: (self.call.filter(|[caller, _]| *caller == self.owner))
+                .map(|[_, called]| called),
         };
         let op = Op::Mix(self.random.next());
         let id = self.emit_with(block, op, &operands, &specs, effects);
@@ -564,7 +581,10 @@ impl Machine<'_> {
         if matches!(op, Op::Output) {
             self.trace.extend(&args);
         }
-        let overwritten = inst.clobbers.union(inst.scratch);
+        let mut overwritten = inst.clobbers.union(inst.scratch);
+        if let Some(callee) = inst.calls {
+            overwritten.0 &= self.call(callee)?.0;
+        }
         for (number, register) in self.registers.iter_mut().enumerate() {
             if overwritten.0 & (1 << number) != 0 {
                 *register = None;
@@ -577,6 +597,25 @@ impl Machine<'_> {
         }
         self.transitions(&entering, &[], owner)?;
         self.store(points.late)
+    }
+
+    /// The registers a call of `callee` writes as it runs.
+    fn call(&self, callee: FunctionId) -> Result<RegSet, String> {
+        let function = (self.code.functions.iter())
+            .find(|function| function.source == callee)
+            .ok_or("no such function")?;
+        let mut machine = Machine {
+            registers: [None; 64],
+            frame: HashMap::default(),
+            trace: Vec::new(),
+            ..*self
+        };
+        machine.run(*function)?;
+        let written = |&reg: &Small| machine.registers[usize::from(reg.0)].is_some();
+        let written: Vec<_> = (self.code.registers.iter().copied())
+            .filter(written)
+            .collect();
+        Ok(RegSet::of(&written))
     }
 
     fn store(&mut self, point: Point) -> Result<(), String> {

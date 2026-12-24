@@ -85,7 +85,7 @@ start = {cpu: {pc: 0, flags: {zero: True, carry: True}}, ticks: 0}
 
 expect jumped(start, 8) == {cpu: {pc: 8, flags: {zero: False, carry: True}}, ticks: 1}
 
-# Constraints: what a type variable's type must answer, parted by commas, on
+# Constraints: the members a type variable's type needs, joined by `&`, on
 # one line or a line apiece.
 largest : (List(a), a) -> a where a.compare : (a, a) -> Order
 largest(values, fallback) -> values.max().ok_or(fallback)
