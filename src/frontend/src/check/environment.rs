@@ -494,25 +494,52 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// A signature can name a function only as the type of a parameter.
+/// A signature can name a function only as the type of a parameter, its own
+/// or that of a member its `where` needs.
 fn misplaced_function(
     module: ModuleId,
     signature: &h::SignatureDecl,
     symbols: &Symbols,
 ) -> Option<PassError> {
     let name = symbols.text(signature.spelling);
-    let misplaced = Misplaced::find(&signature.parameters, &signature.result)?;
+    let own = Misplaced::find(&signature.parameters, &signature.result);
+    if let Some(misplaced) = own {
+        let written = match &signature.source {
+            h::SignatureSource::Written {
+                parameters, result, ..
+            } => match misplaced.place {
+                Place::Parameter(at) => parameters.get(at),
+                Place::Result => Some(result),
+            },
+            h::SignatureSource::Expect | h::SignatureSource::Implied => None,
+        };
+        let span = written.copied().unwrap_or(signature.span);
+        return Some(misplaced.message(name).at(module, span));
+    }
+    let (at, message) = signature
+        .constraints
+        .iter()
+        .enumerate()
+        .find_map(|(at, constraint)| {
+            let h::Constraint::Member {
+                variable,
+                member,
+                ty: h::Type::Function(parameters, _, result),
+                ..
+            } = constraint
+            else {
+                return None;
+            };
+            let misplaced = Misplaced::find(parameters, result)?;
+            let name = format!("{}.{}", symbols.text(*variable), symbols.text(*member));
+            Some((at, misplaced.message(&name)))
+        })?;
     let written = match &signature.source {
-        h::SignatureSource::Written {
-            parameters, result, ..
-        } => match misplaced.place {
-            Place::Parameter(at) => parameters.get(at),
-            Place::Result => Some(result),
-        },
+        h::SignatureSource::Written { constraints, .. } => constraints.get(at),
         h::SignatureSource::Expect | h::SignatureSource::Implied => None,
     };
     let span = written.copied().unwrap_or(signature.span);
-    Some(misplaced.message(name).at(module, span))
+    Some(message.at(module, span))
 }
 
 struct Misplaced {
@@ -540,7 +567,7 @@ impl Misplaced {
         })
     }
 
-    /// `name` is the definition that has the type.
+    /// `name` is the definition or the member that has the type.
     fn message(&self, name: &str) -> Message {
         match (self.place, self.is_function) {
             (Place::Parameter(_), true) => function_values::returned_by_callback(),
