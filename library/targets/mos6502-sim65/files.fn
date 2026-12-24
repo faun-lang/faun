@@ -37,9 +37,12 @@ export {Files.*, InputFile, OutputFile}
 
 # The capability to open files under the working directory.
 #
-# Separate path components with `/`. A zero byte or a name longer than
-# 1023 bytes returns `Error(Malformed)`. Absolute paths and `..` components
-# return `Error(Escapes)`. The simulator follows links without checking them.
+# Separate path components with `/`. An absolute path, or one that leaves the
+# working directory through `..`, returns `Error(Escapes)`. A path with a zero
+# byte returns `Error(Malformed)`.
+#
+# A name longer than 1023 bytes returns `Error(Malformed)`. The simulator
+# follows links without checking them.
 Files : [Files].(
   # Opens a file to read.
   open! : (Files, Str) => Result(InputFile, OpenError)

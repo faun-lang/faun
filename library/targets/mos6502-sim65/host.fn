@@ -1,4 +1,10 @@
-# This module provides `faun.host` on sim65.
+# What a program can do outside itself. `main!` is passed a `Host`, whose
+# fields are capabilities: a function can open a file or read the time only
+# where it is passed the one for that.
+#
+# To name a type from here in a signature, import it from `faun.host`.
+#
+# On sim65, `--target mos6502-sim65`.
 
 package {
   uses: {
@@ -60,7 +66,7 @@ start!(main!) -> main!(Host({
   files: Files,
 }))
 
-# The capabilities this target passes to `main!`.
+# What `main!` is passed: the capabilities a program has on its target.
 Host : {
   stdin: Stdin,
   stdout: Stdout,

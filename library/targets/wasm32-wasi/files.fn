@@ -37,12 +37,13 @@ export {Files.*, InputFile, OutputFile, EditFile}
 
 # The capability to open files under the working directory.
 #
-# Separate path components with `/`. A zero byte returns `Error(Malformed)`,
-# as does a reserved name such as `CON` on Windows.
+# Separate path components with `/`. An absolute path, or one that leaves the
+# working directory through `..`, returns `Error(Escapes)`. A path with a zero
+# byte returns `Error(Malformed)`.
 #
-# An absolute path or a path that escapes the working directory through
-# `..` or a link returns `Error(Escapes)`. Windows rejects all links.
-# On macOS 15 the error may be `Error(Denied)`.
+# A link that leaves it also returns `Error(Escapes)`, and on Windows every
+# link does. On macOS 15 the error may be `Error(Denied)`. A reserved name on
+# Windows, such as `CON`, returns `Error(Malformed)`.
 Files : [Files].(
   # Opens a file to read.
   open! : (Files, Str) => Result(InputFile, OpenError)

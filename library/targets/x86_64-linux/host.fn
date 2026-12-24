@@ -1,4 +1,10 @@
-# This module provides `faun.host` on x86-64 Linux.
+# What a program can do outside itself. `main!` is passed a `Host`, whose
+# fields are capabilities: a function can open a file or read the time only
+# where it is passed the one for that.
+#
+# To name a type from here in a signature, import it from `faun.host`.
+#
+# On x86-64 Linux, `--target x86_64-linux`.
 
 package {
   uses: {
@@ -159,7 +165,7 @@ start!(main!) -> main!(Host({
   display: Display,
 }))
 
-# The capabilities this target passes to `main!`.
+# What `main!` is passed: the capabilities a program has on its target.
 Host : {
   stdin: Stdin,
   stdout: Stdout,

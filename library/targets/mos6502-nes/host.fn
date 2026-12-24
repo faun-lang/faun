@@ -1,9 +1,14 @@
-# This module provides `faun.host` for an NES cartridge without a mapper.
-# The console supplies controllers and video instead of streams or files.
-# A program updates sprites and colours in memory because the console
-# can write the picture only between frames. `wait_frame!` returns after
-# those updates appear together. The cartridge also stores picture data
-# in memory.
+# What a program can do outside itself. `main!` is passed a `Host`, whose
+# fields are capabilities: a function can open a file or read the time only
+# where it is passed the one for that.
+#
+# To name a type from here in a signature, import it from `faun.host`.
+#
+# On an NES cartridge without a mapper, `--target mos6502-nes`. The console
+# supplies controllers and video instead of streams or files. A program updates
+# sprites and colours in memory because the console can write the picture only
+# between frames. `wait_frame!` returns after those updates appear together.
+# The cartridge also stores picture data in memory.
 
 package {
   uses: {
@@ -32,7 +37,7 @@ start!(main!) -> main!(Host({
   bus: Bus,
 }))
 
-# The capabilities this target passes to `main!`.
+# What `main!` is passed: the capabilities a program has on its target.
 Host : {
   # The picture.
   ppu: Ppu,

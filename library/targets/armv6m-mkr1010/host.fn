@@ -1,8 +1,14 @@
-# This module provides `faun.host` for an Arduino MKR WiFi 1010. The board
-# has no operating system, so there are no streams, files or arguments: a
-# program gets the board's light, its pins and a timer, and can sleep until
-# one of them has something to say. `host.bus` is for the chip's other
-# devices, which a package can support with it.
+# What a program can do outside itself. `main!` is passed a `Host`, whose
+# fields are capabilities: a function can open a file or read the time only
+# where it is passed the one for that.
+#
+# To name a type from here in a signature, import it from `faun.host`.
+#
+# On an Arduino MKR WiFi 1010, `--target armv6m-mkr1010`. The board has no
+# operating system, so there are no streams, files or arguments: a program gets
+# the board's light, its pins and a timer, and can sleep until one of them has
+# something to say. `host.bus` is for the chip's other devices, which a package
+# can support with it.
 
 package {
   uses: {
@@ -55,7 +61,7 @@ start!(main!) -> main!(Host({
   bus: Bus,
 }))
 
-# The capabilities this target passes to `main!`.
+# What `main!` is passed: the capabilities a program has on its target.
 Host : {
   # The orange light beside the 5V pin.
   led: Led,
