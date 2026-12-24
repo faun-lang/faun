@@ -44,11 +44,23 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - A read returns `End`, since an empty list could be a short read.
 - Arguments are bytes. `Nat.from_utf8` reads a number from them directly.
 - A broken pipe is `Error(BrokenPipe)` everywhere, and never a signal.
+- A name says how much an operation does and where:
+
+  | Name                                      | What it moves                          |
+  | ----------------------------------------- | -------------------------------------- |
+  | `read_some!`, `write_some!`               | some bytes, and returns what it moved  |
+  | `read_all!`, `read_text!`, `read_lines!`  | everything to the end                  |
+  | `write!`, `write_pieces!`                 | everything it is passed                |
+  | `read_at!`, `write_at!`                   | the same, at an offset in a file       |
+  | `read_onto!`                              | some bytes, onto a list it is passed   |
+  | `write_some_pieces!`                      | some bytes of several lists, in order  |
+
+- The standard streams wait, even where another program that shares one has
+  made it never wait. `print!` and `println!` are the exception: there they
+  end the program once the stream is full, since waiting would make the smallest
+  program nearly a third larger.
 - The host does not buffer. A `Reader` is a value that holds what was read
   and not yet returned, and each read returns the reader to continue with.
-- `read_all!`, `read_text!`, `read_lines!`, `write!` and `write_pieces!` do the
-  whole job. `read_some!`, `write_some!` and `write_some_pieces!` may move
-  fewer bytes than asked, and return what they moved.
 - `map_lines!` and `flat_map_lines!` take a pure step from a line to the lines
   to write, so a program has no buffer to flush. They write lines together,
   and always before a read that may wait, so a person or another program can
@@ -64,20 +76,25 @@ The NES has a picture and a controller, and the board has pins and a timer.
   of one byte cannot return a character of several.
 - `Reader` is for input that is not all lines, such as a header and a body.
 - Join a read to a list with `concat`. The compiler reads into the list's
-  own storage where nothing else holds it, and `faun emit storage
-  --facts` says where each read lands.
+  own storage where nothing else holds it, and `faun emit storage` says where
+  each read lands. A read of standard input is copied there once.
 
 **Files**
 
-- A name is relative to where the program starts. A zero byte returns
-  `Error(Malformed)` before the system sees the name. A path that leaves the
-  working directory returns `Error(Escapes)`. On sim65 the check covers
-  absolute paths and `..` components only.
+- A name is relative to where the program starts and cannot leave it, by
+  `..`, a leading `/` or a link. Before version 15.4 macOS has no way to refuse
+  a link that leaves.
+- A file never takes the number of a standard stream that was closed when the
+  program started, so what is printed cannot end up in it.
 - What a file is opened for is its type: `open!` returns an `InputFile`,
   `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
   method that opening it that way would refuse.
 - `read_at!` and `write_at!` take a place, and leave alone where the next read in
   order starts. sim65 has neither, since its system only reads and writes in order.
+- `rename!` replaces what has the new name in one step, and `sync!` waits until
+  storage has the bytes. The [save](../../examples/libraries/save/README.md)
+  library makes from them a replacement of a whole file that is never seen half
+  done.
 - A `Directory` takes names of one part and does not follow links, so a walk
   cannot leave its tree.
 
@@ -85,7 +102,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 - `Timestamp` is wall time and may go backwards. `Instant` only increases,
   means something within one run, and shows no number.
-- `sleep_until!` takes a deadline, so a loop does not drift.
+- `sleep_until!` takes a deadline, so a loop does not drift. It never returns
+  early, and a signal does not shorten it.
 - `Entropy` returns bytes. Draw every secret from it. For anything
   repeatable, seed a generator once and stay pure.
 
@@ -238,8 +256,9 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 ## Decided for what comes next
 
-- **Files:** atomic replacement as a library over `rename`, and directories on
-  every target with files. No working directory, absolute paths, `mmap` or locks.
+- **Environment:** a snapshot with a pure lookup, and nothing to set.
+- **Files:** directories on every target with files. No working directory,
+  absolute paths, `mmap` or locks.
 - **Networking:** resolving names is a capability of its own. TLS and HTTP are
   libraries.
 - **Other programs on macOS and Windows:** [as specified
@@ -252,59 +271,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 
-The order: files, then resolving names, then other programs, and then what needs C
-symbols.
-
-## Starting programs on macOS and Windows
-
-Neither is built. Each keeps the names `Programs`, `run!`, `start!`, `Process` and
-`close!`, and has its own types where the system differs.
-
-**macOS** has Linux's types.
-
-- `start_program!` is one call of `posix_spawn`, which returns the error of a program
-  that does not start. Its flags are `POSIX_SPAWN_SETSIGDEF` with `SIGPIPE`,
-  `POSIX_SPAWN_SETSIGMASK` with an empty mask, and `POSIX_SPAWN_CLOEXEC_DEFAULT`, which
-  closes everything not named.
-- Its file actions are `adddup2` for each stream, `addinherit_np` for an inherited one,
-  and `addchdir_np` for the directory. The last came with macOS 10.15.
-- The search of `PATH` stays in Faun. `posix_spawnp` searches this program's `PATH`, not
-  the one the command names.
-- `pipe` has no flag that closes its ends in other programs. That is safe without one, as
-  every program is started with `POSIX_SPAWN_CLOEXEC_DEFAULT`.
-- A `Process` contains a process number, since macOS has no descriptor for one. The number
-  stays the program's own until it is waited for, so only `close!` waits with `wait4`, and
-  every other method asks with `waitid` and `WNOWAIT`.
-- A watcher registers `EVFILT_PROC` with `NOTE_EXIT`. Registering a program that has
-  ended returns `ESRCH`, and no event follows. So `watch_with!` must have its key reported
-  at once, by an `EVFILT_USER` event.
-- `run!` waits on a kqueue for its pipes and the program together.
-
-**Windows** has types of its own.
-
-- `Command` has `arguments: List(Str)`, since names are UTF-16. A second field,
-  `CommandLine(Str)` in place of the list, is for a program that splits its command line
-  itself, such as `cmd.exe`.
-- `Status` is `U32`, with no case for a signal. A program that was killed ended with the
-  number that whoever killed it chose. `request_stop!` does not exist.
-- The path always goes in `lpApplicationName`. If it is null, a path with spaces may start
-  another program. The search of `PATH` is in Faun, over the command's environment, and
-  adds `.exe` to a name without a dot. A `.bat` or `.cmd` file returns
-  `Error(NotExecutable)`, since `cmd.exe` reads its arguments by rules of its own.
-- An argument is quoted if it is empty or contains a space, a tab or `"`. Before a `"`,
-  and before the closing quote, each backslash is doubled. A `"` becomes `\"`. The name of
-  the program is always quoted, and has no escapes. The line has at most 32767 units,
-  and `CreateProcessW` may write to it, so it is a copy.
-- The environment is UTF-16, sorted by name without regard to case, each entry ended by a
-  zero and one more at the end, with `CREATE_UNICODE_ENVIRONMENT`.
-- Handles are inherited only by `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, with
-  `bInheritHandles` true. Each stream is duplicated as inheritable for the call and closed
-  after it. A list may not repeat a handle.
-- `run!` starts the program in a job, by `PROC_THREAD_ATTRIBUTE_JOB_LIST`. `close!` on a
-  `Process` ends only that program, as on Linux.
-- Anonymous pipes cannot be waited for. `run!` needs named pipes opened with
-  `FILE_FLAG_OVERLAPPED`, and an I/O completion port, which the watcher will need too.
-  Build the watcher first.
+The order: environment and directories, then resolving names, then processes, and then
+what needs C symbols.
 
 ## Open questions
 
