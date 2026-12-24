@@ -116,8 +116,10 @@ impl<'a> Graph<'a> {
         let returns = std::cell::OnceCell::new();
         let may_stop = |id: FnId| {
             let function = program.function(id);
-            // A lambda's name says where it is written: "lambda in main!".
-            let name = program.name(function.name);
+            // Fusion joins with `+` the names of definitions it found pure. A
+            // lambda's name says where it is written: "lambda in main!".
+            let name = program.name(function.name).split('+').next();
+            let name = name.unwrap_or_default();
             function.body().is_some()
                 && name.contains('!')
                 && !name.starts_with("lambda in ")
