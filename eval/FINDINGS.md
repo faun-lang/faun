@@ -211,6 +211,12 @@ no longer computes those.
   their neighbours' headers.
 - **One routine called from many sites is smaller than the same code at
   each site**, which is what let binary-trees fit.
+- **A hand-written routine for 64-bit products was not worth its source.**
+  Doubling and adding from the top bit down takes 98 bytes and about 8,100
+  cycles, without moving the numbers in and out. The routine made from
+  products of words took 19,000 cycles until a shift down said how many bits
+  it leaves, and then 8,600 with the moves. What the hand-written one saves
+  in bytes was not measured, and it took about 90 more lines.
 
 ## Compiling
 
@@ -221,6 +227,11 @@ no longer computes those.
 - **A known list of naturals built a push at a time** was most of gzip's
   image and compile. Laid out as data, the image halved and the compile
   fell from 9.3 to 5.3 billion instructions.
+- **Half of what is left was a bad allowance for each evaluation.** It kept
+  one costly evaluation from taking all of a definition's folding budget, but
+  declined others that had folded: camera-pipe's image grew by 18% and
+  others by up to 17.9 KB. Charging a definition only for what gives no
+  value grew none.
 - **Region planning and range checks must read a `Claim` as scalar
   work.** Until they did, mandelbrot ran 6.6% more instructions.
 - **The byte ranges the suite needs come from its own arithmetic.** The
