@@ -264,7 +264,10 @@ impl Placing<'_> {
         self.release_dead(b, scopes, &live, None);
         let len = source.ops(region).len();
         for (at, (op, results)) in source.walk(region).enumerate() {
-            self.op(b, *op, results, scopes, Site::new(&live, at));
+            let place = source.written_at(*op, results);
+            b.in_place_of(place, |b| {
+                self.op(b, *op, results, scopes, Site::new(&live, at));
+            });
             for &result in results {
                 let scope = top(scopes);
                 if self.contains(result) && !scope.lends(result) {

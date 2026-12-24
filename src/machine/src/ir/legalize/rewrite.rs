@@ -73,6 +73,15 @@ enum BufferOwnership {
     Unknown,
 }
 
+/// What earlier instructions of a region left for later ones.
+#[derive(Default)]
+struct Ahead {
+    /// The instructions already written.
+    deferred: BTreeSet<usize>,
+    /// The releases of cells whose fields were claimed on taking them apart.
+    fused: BTreeMap<usize, Vec<ValueId>>,
+}
+
 pub(super) struct Pass<'a> {
     // Collect the selected operations for one function only when reporting.
     pub(super) sites: Option<RefCell<Vec<Storage>>>,
@@ -243,13 +252,13 @@ impl Pass<'_> {
         }
     }
 
-    /// Rebuild every function body into `output`.
     fn record(&self, site: Storage) {
         if let Some(sites) = &self.sites {
             sites.borrow_mut().push(site);
         }
     }
 
+    /// Rebuild every function body into `output`.
     pub(super) fn define_bodies(
         &mut self,
         output: &mut Program,
@@ -1304,40 +1313,57 @@ impl Pass<'_> {
     /// taken or given up among them.
     pub(super) fn region(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         self.enter(b, region, params);
+        let outer = b.writing();
         let ops: Vec<_> = self.source.walk(region).collect();
-        let mut deferred = BTreeSet::new();
-        let mut fused = BTreeMap::new();
+        let mut ahead = Ahead::default();
         for (at, &(op, results)) in ops.iter().enumerate() {
-            self.tags.borrow_mut().note(*op, results);
-            if deferred.remove(&at) || self.claim_uncounted((region, at), *op) {
-                continue;
-            }
-            if let Some(count) = self.write_run(b, region, &ops, at) {
-                deferred.extend(at + 1..=at + count);
-                continue;
-            }
-            if let Some(taken) = self.find_destructure(&ops, at) {
-                deferred.extend(taken.claims.iter().skip(1).map(|&(place, _)| place));
-                let claimed: Vec<_> = taken.claims.iter().map(|&(_, value)| value).collect();
-                fused.insert(taken.release, claimed);
-                continue;
-            }
-            if let (Some(claimed), Op::Release { value }) = (fused.remove(&at), *op) {
-                self.release_destructured_cell(b, (region, at), value, &claimed);
-                continue;
-            }
-            if let (Some(&shape), Op::Release { value }) = (self.reuse.kept.get(&(region, at)), *op)
-            {
-                self.keep_block(b, (region, at), value, shape, &[]);
-                continue;
-            }
-            let fresh = self.in_place(b, *op, results);
-            for (&old, new) in results.iter().zip(fresh) {
-                self.mapped(old, new);
-            }
+            b.resume(self.source.written_at(*op, results));
+            self.write(b, region, &ops, at, &mut ahead);
         }
         if let Some(terminator) = self.source.region(region).terminator {
+            b.resume(terminator.at.0);
             self.exit(b, region, terminator);
+        }
+        b.resume(outer);
+    }
+
+    /// Write the instruction `at` of `ops`, and any that go with it.
+    fn write(
+        &self,
+        b: &mut Builder,
+        region: RegionId,
+        ops: &[(&Op, &[ValueId])],
+        at: usize,
+        Ahead { deferred, fused }: &mut Ahead,
+    ) {
+        let (op, results) = ops[at];
+        self.tags.borrow_mut().note(*op, results);
+        if deferred.remove(&at) || self.claim_uncounted((region, at), *op) {
+            return;
+        }
+        if let Some(count) = self.write_run(b, region, ops, at) {
+            deferred.extend(at + 1..=at + count);
+            return;
+        }
+        if let Some(taken) = self.find_destructure(ops, at) {
+            deferred.extend(taken.claims.iter().skip(1).map(|&(place, _)| place));
+            let claimed: Vec<_> = taken.claims.iter().map(|&(_, value)| value).collect();
+            fused.insert(taken.release, claimed);
+            return;
+        }
+        if let Op::Release { value } = *op {
+            if let Some(claimed) = fused.remove(&at) {
+                self.release_destructured_cell(b, (region, at), value, &claimed);
+                return;
+            }
+            if let Some(&shape) = self.reuse.kept.get(&(region, at)) {
+                self.keep_block(b, (region, at), value, shape, &[]);
+                return;
+            }
+        }
+        let fresh = self.op(b, *op, results);
+        for (&old, new) in results.iter().zip(fresh) {
+            self.mapped(old, new);
         }
     }
 
@@ -1401,11 +1427,16 @@ impl Pass<'_> {
         {
             return None;
         }
-        self.record(Storage::Join);
-        let [x, y] = [x, y].map(|v| word(b, self.value(v)));
-        let length = b.binary(Binary::Add, x, y);
-        self.mapped(*sum, length);
-        self.emit_pair(b, first, last);
+        // A claim that comes first has no place of its own.
+        let mut run = ops[..at].iter();
+        let place = run.find_map(|(op, results)| self.source.written_at(**op, results));
+        b.in_place_of(place, |b| {
+            self.record(Storage::Join);
+            let [x, y] = [x, y].map(|v| word(b, self.value(v)));
+            let length = b.binary(Binary::Add, x, y);
+            self.mapped(*sum, length);
+            self.emit_pair(b, first, last);
+        });
         Some(at - 1)
     }
 
@@ -2068,12 +2099,6 @@ impl Pass<'_> {
             }
             _ => b.convert(class, self.value(value)),
         }
-    }
-
-    /// Write an operation for the target, at the place of the operation.
-    fn in_place(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
-        let place = self.source.written_at(op, results);
-        b.in_place_of(place, |b| self.op(b, op, results))
     }
 
     #[expect(

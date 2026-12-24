@@ -656,6 +656,7 @@ fn emit_value(
                     expression.ty,
                     &[element, list],
                 );
+                context.note_expression(builder, list, expression);
             }
             list
         }

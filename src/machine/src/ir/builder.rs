@@ -43,6 +43,11 @@ impl Builder<'_> {
         written
     }
 
+    /// Where source wrote what is being written.
+    pub(super) const fn writing(&self) -> Option<PlaceId> {
+        self.program.placed.writing
+    }
+
     pub(super) const fn resume(&mut self, outer: Option<PlaceId>) {
         self.program.resume(outer);
     }

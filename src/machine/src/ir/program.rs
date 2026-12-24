@@ -1041,11 +1041,16 @@ impl Program {
     }
 
     /// Where source wrote `op`, whose results are `results`: a call's own
-    /// place, and otherwise the place of what it wrote.
+    /// place, and otherwise the place of what it wrote. A loop that gives
+    /// nothing has the place of what it carries.
     #[must_use]
     pub fn written_at(&self, op: Op, results: &[ValueId]) -> Option<PlaceId> {
         match op {
             Op::Call { at, .. } => at.0,
+            Op::Loop { body, .. } if results.is_empty() => {
+                let params = self.values(self.region(body).params);
+                self.place_of(*params.first()?)
+            }
             _ => self.place_of(*results.first()?),
         }
     }

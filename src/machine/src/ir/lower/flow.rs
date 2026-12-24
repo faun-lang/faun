@@ -44,7 +44,12 @@ impl Lowering<'_> {
         }
         let run = body.bindings.range();
         body.bindings = barb::Range::of(run.start + prefix.len(), run.len() - prefix.len());
-        b.loop_(args, returns, |b, state| {
+        let around = b.writing();
+        let written = self.barb.written(id);
+        b.write_at(written.map(|place| self.barb.places().somewhere(place)));
+        let of_loop = b.writing();
+        let left = b.loop_(args, returns, |b, state| {
+            b.resume(around);
             if !self.facts.returns(id) {
                 b.may_hang();
             }
@@ -53,7 +58,10 @@ impl Lowering<'_> {
             let mut statics = vec![None; locals.len()];
             let result = self.body(b, body, &mut locals, &mut statics);
             finish(b, result);
-        })
+            b.resume(of_loop);
+        });
+        b.resume(around);
+        left
     }
 
     /// A function calling itself in tail position, which iterates again

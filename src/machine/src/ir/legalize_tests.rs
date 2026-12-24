@@ -629,6 +629,31 @@ fn keeps_the_line_of_a_call_and_writes_an_allocation_at_the_line_of_its_cell() {
     assert!(!lines.contains(&(false, Some(3))), "{lines:?}");
 }
 
+/// A loop that gives nothing has no value to keep its place, so what it
+/// carries does. A place the loop holds is still its own.
+#[test]
+fn keeps_the_line_of_a_loop() {
+    for results in [&[][..], &[Class::Word]] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let seven = b.constant(Class::Word, 7);
+            let place = b.on_line("main.fn", 2);
+            let left = b.in_place_of(Some(place), |b| {
+                b.loop_(&[seven], results, |b, state| {
+                    b.break_(&state[..results.len()]);
+                })
+            });
+            b.ret(&[left.first().copied().unwrap_or(seven)]);
+        });
+        let legalized = legalize(&p, fixed_heap(64, 256)).unwrap();
+        let body = legalized.function(main).body().unwrap();
+        let mut ops = legalized.walk(body);
+        let (op, left) = ops.find(|(op, _)| matches!(op, Op::Loop { .. })).unwrap();
+        let line = legalized.line(*op, left).map(|at| at.line);
+        assert_eq!(line, Some(2), "{results:?}");
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldUse {
     Read,

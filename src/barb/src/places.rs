@@ -133,6 +133,18 @@ impl Places {
         self.0.borrow_mut().places.intern(place)
     }
 
+    /// The definition that `place` is in, with nothing more known.
+    #[must_use]
+    pub fn somewhere(&self, place: PlaceId) -> PlaceId {
+        self.at(self.innermost(place).definition, None)
+    }
+
+    /// The frame of the expression itself.
+    #[must_use]
+    pub fn innermost(&self, place: PlaceId) -> Frame {
+        self.0.borrow().places.get(place).frame
+    }
+
     /// The frames of a place, from the expression itself outward through the
     /// calls it was inlined at. No definition has two of them.
     #[must_use]
