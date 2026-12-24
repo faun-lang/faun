@@ -1,6 +1,5 @@
-# Copy a file: open one beneath where the program runs, read it, create
-# another and write what was read. `close_after!` closes each, whatever using
-# it returned.
+# Copies the start of a file to another. `close_after!` closes each, whether or
+# not its use fails.
 
 import faun {close_after!}
 import faun.host {Files, Stdout, Chunk, IoError, OutputMode.*}
@@ -19,12 +18,11 @@ main!(host) -> (
   host.exit!(status(copied))
 )
 
-# What a read held: nothing, once the file has ended.
+# The bytes read, which are none at the end of the file.
 bytes : Chunk -> List(U8)
 bytes(Data(read)) -> read
 bytes(End) -> []
 
-# Zero where it copied; otherwise what went wrong, as a status.
 status : Result(Nat, IoError) -> U8
 status(Ok(_)) -> 0
 status(Error(Missing)) -> 2
