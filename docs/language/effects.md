@@ -70,6 +70,9 @@ confirm!(host, question) -> (
 )
 ```
 
+[A quiz](../../examples/quiz.fn) asks several, and asks again where the answer is
+not a number.
+
 - **The host's fields and methods are in the standard library's pages,** under
   `host`. `faun docs --target` writes them for another target.
 - **`main!` needs no signature.** Import `Host` only to pass it on.
