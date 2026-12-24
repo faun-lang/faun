@@ -12,20 +12,18 @@ export {Limits, default_limits, News.*, Phase.*, Half.*, Peer, connecting, arriv
 #
 # - `message`: the most bytes in a message.
 # - `backlog`: how many bytes may wait to be sent to a client before the next
-#   message disconnects it. So one that reads slowly delays nobody and its queue
-#   cannot fill the memory. Nothing is read from a client while a quarter of that
-#   waits.
-# - `idle`: how long a client may be silent. It is then sent a ping, and is
-#   disconnected if it is silent for as long again.
+#   message disconnects it. Nothing is read from it while a quarter of that waits.
+# - `idle`: how long a client may be silent before a ping, and then once more
+#   before it is disconnected.
 Limits = {message: Nat, backlog: Nat, idle: Duration}
 
 # A mebibyte in a message, four that wait, and thirty seconds.
 default_limits : Limits
 default_limits = {message: 1048576, backlog: 4194304, idle: Duration.of_seconds(30)}
 
-# What is left to do for the program: tell it something, and then go on with the
-# events of a client. So an answer to a message goes before one to what the client
-# sent next, however the bytes were split.
+# What is left to do for the program: tell it something, and then go on with a
+# client's events. So its reply to a message is sent before the reply to what the
+# client sent next, however the bytes were split.
 News : [Tell(Happening), Resume(Client)].(
   equals : (News, News) -> Bool
   inspect : News -> Str
@@ -45,8 +43,9 @@ Half : [Waiting(Started), Parked(Nat), Finished].(
   is_finished(_) -> False
 )
 
-# `asked` is the request so far. `outbox` waits to be sent, `queued` is its size, and `sending` is the size of
-# what the poller is sending. `events` are those not yet dealt with.
+# `asked` is the request so far, and `events` are those not yet handled. `outbox`
+# waits to be sent, and `queued` is its size. `sending` is the size of what the
+# poller is sending.
 Peer = {
   client: Client,
   limits: Limits,
@@ -83,7 +82,7 @@ connecting(slot, serial, limits, reader, writer) -> {
 # The client sent bytes, which for one that is asking are all of them so far.
 arrived : (Peer, List(U8)) -> Peer
 arrived(peer, bytes) -> peer.phase is (
-  Asking then answered(peer, bytes)
+  Asking then opened(peer, bytes)
   Open then heard(peer, bytes)
   Leaving | Gone then peer
 )
@@ -91,13 +90,13 @@ arrived(peer, bytes) -> peer.phase is (
 largest_request : Nat
 largest_request = 16384
 
-answered : (Peer, List(U8)) -> Peer
-answered(peer, bytes) -> read_request(bytes, largest_request) is (
+opened : (Peer, List(U8)) -> Peer
+opened(peer, bytes) -> read_request(bytes, largest_request) is (
   Error(Incomplete) then {asked: bytes, *peer}
-  Error(Malformed | TooLong) then refused(peer, "400 Bad Request", [])
+  Error(Malformed | TooLong) then rejected(peer, "400 Bad Request", [])
   Ok((request, rest)) then accept(request.headers) is (
-    Error(NotAnUpgrade | InvalidKey) then refused(peer, "400 Bad Request", [])
-    Error(UnsupportedVersion) then refused(peer, "426 Upgrade Required", [("Sec-WebSocket-Version", "13")])
+    Error(NotAnUpgrade | InvalidKey) then rejected(peer, "400 Bad Request", [])
+    Error(UnsupportedVersion) then rejected(peer, "426 Upgrade Required", [("Sec-WebSocket-Version", "13")])
     Ok(headers) then (
       accepted = queue(peer, [response("101 Switching Protocols", headers)])
       heard({phase: Open, news: peer.news.append(Tell(Happening.Joined(peer.client, request))), *accepted}, rest)
@@ -105,8 +104,8 @@ answered(peer, bytes) -> read_request(bytes, largest_request) is (
   )
 )
 
-refused : (Peer, Str, List((Str, Str))) -> Peer
-refused(peer, status, headers) -> {phase: Leaving, *queue(peer, [response(status, [("Connection", "close"), ("Content-Length", "0"), *headers])])}
+rejected : (Peer, Str, List((Str, Str))) -> Peer
+rejected(peer, status, headers) -> {phase: Leaving, *queue(peer, [response(status, [("Connection", "close"), ("Content-Length", "0"), *headers])])}
 
 heard : (Peer, List(U8)) -> Peer
 heard(peer, bytes) -> (
@@ -186,3 +185,75 @@ taken_outbox(peer) -> (peer.outbox, {outbox: [], queued: 0, sending: peer.queued
 
 sent : Peer -> Peer
 sent(peer) -> {sending: 0, *peer}
+
+# A client that has sent the bytes, as they were read.
+after_sending : (Limits, List(List(U8))) -> Peer
+after_sending(limits, reads) -> reads.fold(connecting(0, 7, limits, Finished, Finished), arrived)
+
+request_with_version : Str -> List(U8)
+request_with_version(version) -> "GET /chat HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: ${version}\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n".to_utf8()
+
+opening : List(U8)
+opening = request_with_version("13")
+
+# The text `Hello` and an empty `Close`, masked with zeros.
+hello : List(U8)
+hello = [0x81, 0x85, 0, 0, 0, 0, 'H', 'e', 'l', 'l', 'o']
+
+farewell : List(U8)
+farewell = [0x88, 0x80, 0, 0, 0, 0]
+
+told : Peer -> List(Str)
+told(peer) -> peer.news.map(|news| news is (
+  Tell(Happening.Joined(_, _)) then "joined"
+  Tell(Happening.Received(_, _)) then "received"
+  Tell(Happening.Left(_)) then "left"
+  Resume(_) then "resume"
+))
+
+first_line : Peer -> List(U8)
+first_line(peer) -> peer.outbox.join([]).keep_while(|byte| byte != '\r')
+
+# An open client that was sent the response to its request.
+joined : Limits -> Peer
+joined(limits) -> (
+  (_, peer) = taken_outbox(after_sending(limits, [opening]))
+  sent({news: [], *peer})
+)
+
+expect (
+  peer = after_sending(default_limits, [opening.keep(20), opening])
+  told(peer) == ["joined"] & first_line(peer) == "HTTP/1.1 101 Switching Protocols".to_utf8()
+)
+expect (
+  peer = after_sending(default_limits, ["POST / HTTP/1.1\r\n\r\n".to_utf8()])
+  told(peer) == [] & peer.phase == Leaving & first_line(peer) == "HTTP/1.1 400 Bad Request".to_utf8()
+)
+expect first_line(after_sending(default_limits, [request_with_version("8")])) == "HTTP/1.1 426 Upgrade Required".to_utf8()
+
+# A message before a `Close` in the same read has its reply sent first.
+expect (
+  peer = arrived(joined(default_limits), hello.concat(farewell))
+  replied = resumed(sending({news: [], *peer}, Message.Text("Hi")))
+  told(peer) == ["received", "resume"] & told(replied) == ["left"] & replied.outbox.join([]) == [0x81, 2, 'H', 'i', 0x88, 0]
+)
+
+# A client that reads too slowly is dropped, and leaves once.
+expect (
+  slow = joined({backlog: 3, *default_limits})
+  waiting = sending(slow, Message.Text("Hi"))
+  dropped = sending(sending(waiting, Message.Text("Hi")), Message.Text("Hi"))
+  has_room(slow) & !has_room(waiting) & dropped.phase == Gone & dropped.outbox == [] & told(dropped) == ["left"]
+)
+
+# A silent client is sent a ping, and then dropped unless it sent something.
+expect (
+  asked = fell_silent(joined(default_limits))
+  asked.outbox.join([]) == [0x89, 0] & fell_silent(asked).phase == Gone & fell_silent(arrived(asked, hello)).phase == Open
+)
+
+# A client that the program disconnects leaves once, whatever its stream does.
+expect (
+  leaving = disconnecting(joined(default_limits), CloseCode.normal, "")
+  leaving.outbox.join([]) == [0x88, 2, 3, 232] & leaving.phase == Leaving & told(ended(leaving)) == ["left"]
+)
