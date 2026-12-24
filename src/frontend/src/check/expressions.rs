@@ -645,12 +645,14 @@ impl Checker<'_> {
             h::ExprKind::Update(base, fields) => {
                 let constructor = self.work.constructed_updates.remove(&expression.site);
                 let base_ty = self.expr(module, base, locals)?;
-                // A name not known yet, such as a lambda's parameter, is
-                // checked once the call it is passed to says what it is, so
-                // a wrapper there is named as one. A path's inner update
-                // copies a field and is checked at once.
-                let waits = matches!(base.kind, h::ExprKind::Local(_))
-                    && matches!(self.env.infer.resolve(base_ty).view(), View::Var(_));
+                // A copied value not known yet, such as a lambda's parameter
+                // or a method's result, is checked once its type is, so a
+                // wrapper there is named as one. A path's inner update copies
+                // a field and is checked at once.
+                let copies_path =
+                    matches!(base.kind, h::ExprKind::Member(..)) && base.span == expression.span;
+                let waits =
+                    !copies_path && matches!(self.env.infer.resolve(base_ty).view(), View::Var(_));
                 let result = if waits || constructor.is_some() {
                     self.env.infer.fresh()
                 } else {

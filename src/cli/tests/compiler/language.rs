@@ -59,6 +59,33 @@ const RUNNING: &[Program] = &[
         expected: 166,
     },
     Program {
+        name: "a wrapper's constructor copies a wrapper that a field or a method gives",
+        source: "Scheduler : {queued: Nat, held: Nat}.(
+           drained : Scheduler -> Scheduler
+           drained(scheduler) -> Scheduler({held: 0, *scheduler})
+         )
+         Machine : {scheduler: Scheduler, ticks: {low: Nat, high: Nat}}
+
+         field : {scheduler: Scheduler} -> Scheduler
+         field(machine) -> Scheduler({queued: 5, *machine.scheduler})
+
+         method : Scheduler -> Scheduler
+         method(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler.drained()})
+
+         path : {machine: Machine} -> Machine
+         path(room) -> Machine({ticks.low: 9, *room.machine})
+
+         main!(host) -> (
+           args = host.args!()
+           scheduler = Scheduler({queued: args.size(), held: 40})
+           field = field({scheduler})
+           method = method(scheduler)
+           path = path({machine: Machine({scheduler, ticks: {low: 1, high: 3}})})
+           host.exit!(U8.wrap(field.queued + field.held + method.queued * 50 + method.held + path.ticks.low + path.ticks.high))
+         )",
+        expected: 157,
+    },
+    Program {
         name: "a lambda bound to a name may name a parameter's whole and unpack it",
         source: "Box : [Box(Nat)]
          Pair : [Pair(Box, Nat)]

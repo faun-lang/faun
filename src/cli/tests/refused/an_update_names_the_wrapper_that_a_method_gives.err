@@ -1,0 +1,16 @@
+error: this update copies a `Scheduler` without naming the type it builds
+ --> an_update_names_the_wrapper_that_a_method_gives.fn:8:36
+  |
+8 | unnamed(scheduler) -> {queued: 1, *scheduler.drained()}
+  |                                    ^^^^^^^^^^^^^^^^^^^ this is a `Scheduler`
+  |
+  = note: braces alone build a record, and a wrapper is copied only inside its own constructor
+  = help: name the type it builds: `Scheduler({queued: 1, *scheduler.drained()})`
+
+error: this update builds an `Other`, but copies a `Scheduler`
+  --> an_update_names_the_wrapper_that_a_method_gives.fn:11:40
+   |
+11 | crossed(machine) -> Other({queued: 1, *machine.scheduler})
+   |                                        ^^^^^^^^^^^^^^^^^ this is a `Scheduler`
+   |
+   = help: take the record out first, and copy `fields`: `Scheduler(fields) = machine.scheduler`
