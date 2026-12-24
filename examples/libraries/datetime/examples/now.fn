@@ -12,8 +12,7 @@ import datetime {TimeZone, TimeZoneDatabase, Zoned}
 import faun.host {Host}
 
 main!(host) -> (
-  given = host.args!()
-  given.drop(1).try_map(Str.from_utf8) is Ok(args) else return (
+  host.args!().drop(1).try_map(Str.from_utf8) is Ok(args) else return (
     _ = host.stderr.write!("arguments must be UTF-8\n".to_utf8())
     host.exit!(2)
   )
