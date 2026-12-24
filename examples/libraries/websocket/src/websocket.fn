@@ -9,8 +9,8 @@ package {
 }
 
 import handshake {accept, choose_protocol, Handshake}
-import connection {Connection, Message, Event, Failure}
+import connection {Connection, Message.*, Event.*, Failure}
 import close_code {CloseCode}
 import mask {Unmasked.*, MaskKey.*}
 
-export {accept, choose_protocol, Handshake, Connection, Message, Event, Failure, CloseCode, Unmasked.*, MaskKey.*}
+export {accept, choose_protocol, Handshake, Connection, Message.*, Event.*, Failure, CloseCode, Unmasked.*, MaskKey.*}

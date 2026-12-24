@@ -1,0 +1,46 @@
+# Send what each client says to all the others, until Ctrl-C. In a browser's
+# console:
+#
+#     socket = new WebSocket("ws://127.0.0.1:8080")
+#     socket.onmessage = (event) => console.log(event.data)
+#     socket.send("hello")
+#
+#     faun run chat.fn -- 8080
+
+package {
+  uses: {
+    server: "../server/src/server",
+    websocket: "../src/websocket",
+  },
+}
+
+import std.host {Ip}
+import server {serve!, default_limits, Client, Happening.*, Action}
+import websocket {Message.*, CloseCode}
+
+main!(host) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
+  (_, status) = serve!(host, {ip: Ip.loopback, port}, default_limits, Map.empty, chat)
+  host.exit!(status)
+)
+
+# Who is here, and the name each was given.
+Guests = Map(Client, Str)
+
+chat : (Guests, Happening) -> (Guests, List(Action))
+chat(guests, Joined(client, _)) -> (
+  name = "guest ${guests.size() + 1}"
+  (guests.insert(client, name), to_others(guests, client, "${name} is here"))
+)
+chat(guests, Left(client)) -> (
+  others = guests.remove(client)
+  (others, to_others(others, client, "${name_of(guests, client)} left"))
+)
+chat(guests, Received(client, Text(text))) -> (guests, to_others(guests, client, "${name_of(guests, client)}: ${text}"))
+chat(guests, Received(client, Binary(_))) -> (guests, [Disconnect(client, CloseCode.unsupported, "only text")])
+
+name_of : (Guests, Client) -> Str
+name_of(guests, client) -> guests.get(client).ok_or("someone")
+
+to_others : (Guests, Client, Str) -> List(Action)
+to_others(guests, client, text) -> guests.keys().drop_if(|other| other == client).map(|other| Send(other, Text(text)))

@@ -3,20 +3,26 @@ import frame {Opcode.*, Head, read_head, frame}
 import mask {Unmasked.*, MaskKey.*, Masking}
 import text {PartialText, no_text, add_bytes, finished_text}
 
-export {Connection, Message, Event, Failure}
+export {Connection, Message.*, Event.*, Failure}
 
-Message = [Text(Str), Binary(List(U8))]
+Message : [Text(Str), Binary(List(U8))].(
+  equals : (Message, Message) -> Bool
+  inspect : Message -> Str
+)
 
 # What a peer did:
 #
 # - `Received`: it sent a message.
 # - `Pinged`: it asks for the bytes back, which `reply` returns.
 # - `Ponged`: it returned the bytes of a `ping`.
-# - `Closed`: it sends nothing more, and says why.
+# - `Closing`: it sends nothing more, and says why.
 # - `Failed`: it broke the protocol, so nothing more is read from it.
 #
-# The last event of a connection is one `Closed` or `Failed`.
-Event = [Received(Message), Pinged(List(U8)), Ponged(List(U8)), Closed(CloseCode, Str), Failed(Failure)]
+# The last event of a connection is one `Closing` or `Failed`.
+Event : [Received(Message), Pinged(List(U8)), Ponged(List(U8)), Closing(CloseCode, Str), Failed(Failure)].(
+  equals : (Event, Event) -> Bool
+  inspect : Event -> Str
+)
 
 # How a peer broke the protocol. `Truncated` is a stream that ended before the
 # peer's `Close`.
@@ -87,10 +93,10 @@ Connection(k) : {reading: Reading, partial: Partial, largest: Nat, is_masked: Bo
   close(connection, code, reason, key) -> (Connection({has_closed: True, *connection}), frame(CloseFrame, close_payload(code, reason), key))
 
   # Returns the pieces to write that an event requires: a `Pong` for `Pinged`, a
-  # `Close` for `Closed` and for `Failed`, and none for the others.
+  # `Close` for `Closing` and for `Failed`, and none for the others.
   reply : (Connection(k), Event, k) -> (Connection(k), List(List(U8))) where Masking(k)
   reply(connection, Pinged(payload), key) -> (connection, sent(connection, PongFrame, payload, key).ok_or([]))
-  reply(connection, Closed(code, _), key) -> connection.close(code, "", key)
+  reply(connection, Closing(code, _), key) -> connection.close(code, "", key)
   reply(connection, Failed(failure), key) -> connection.close(code_of(failure), "", key)
   reply(connection, _, _) -> (connection, [])
 
@@ -153,7 +159,7 @@ received(connection, bytes, events) -> connection.reading is (
     if left.size > 0 then (reading(connection, InControl(left, joined)), events)
     else control_event(head.opcode, joined) is (
       Failed(failure) then failed(connection, events, failure)
-      Closed(code, reason) then (reading(connection, Over), events.append(Closed(code, reason)))
+      Closing(code, reason) then (reading(connection, Over), events.append(Closing(code, reason)))
       event then received(reading(connection, InHead([])), rest, events.append(event))
     )
   )
@@ -205,10 +211,10 @@ finished(Nothing) -> Ok(Binary([]))
 control_event : (Opcode, List(U8)) -> Event
 control_event(PingFrame, payload) -> Pinged(payload)
 control_event(PongFrame, payload) -> Ponged(payload)
-control_event(_, []) -> Closed(CloseCode.unstated, "")
+control_event(_, []) -> Closing(CloseCode.unstated, "")
 control_event(_, [high, low, *reason]) -> CloseCode.from_nat(U16.of_be_bytes(high, low).to_nat()) is (
   Ok(code) then Str.from_utf8(reason) is (
-    Ok(text) then Closed(code, text)
+    Ok(text) then Closing(code, text)
     Error(_) then Failed(InvalidUtf8)
   )
   Error(_) then Failed(InvalidClose)
@@ -277,8 +283,8 @@ expect in_pieces(Connection.client(65536), [[0x82, 0x7f, 0, 0, 0, 0, 0, 1, 0, 0]
 expect at_client([0x01, 1, 0xc3, 0x89, 1, 'p', 0x00, 0, 0x8a, 0, 0x80, 1, 0xa9, 0x82, 0]) == Ok([Pinged(['p']), Ponged([]), Received(Text("é")), Received(Binary([]))])
 
 # Messages one after another, and nothing after a close.
-expect at_client([0x81, 0, 0x02, 1, 1, 0x80, 1, 2, 0x88, 5, 0x03, 0xe8, 'b', 'y', 'e', 0x81, 0]) == Ok([Received(Text("")), Received(Binary([1, 2])), Closed(CloseCode.normal, "bye")])
-expect at_client([0x88, 0]) == Ok([Closed(CloseCode.unstated, "")])
+expect at_client([0x81, 0, 0x02, 1, 1, 0x80, 1, 2, 0x88, 5, 0x03, 0xe8, 'b', 'y', 'e', 0x81, 0]) == Ok([Received(Text("")), Received(Binary([1, 2])), Closing(CloseCode.normal, "bye")])
+expect at_client([0x88, 0]) == Ok([Closing(CloseCode.unstated, "")])
 
 # What breaks the protocol, sent to a client, and the only event of each.
 expect [
@@ -333,6 +339,6 @@ expect (
   ))
   (server, answers) = server.receive(replies.flatten())
   (_, again) = server.close(CloseCode.normal, "", Unmasked)
-  events == [Closed(CloseCode.going_away, "bye")] & answers == [Closed(CloseCode.going_away, "")] & again == [] &
+  events == [Closing(CloseCode.going_away, "bye")] & answers == [Closing(CloseCode.going_away, "")] & again == [] &
     client.is_over() & server.is_over() & server.send(Text("late"), Unmasked) == Error(Closed) & server.receive_end() is (_, [])
 )
