@@ -17,9 +17,10 @@ import entropy {Entropy.*}
 import clocks {WallClock.*, MonotonicClock.*}
 import network {Listeners.*, TcpListener, WatchedTcpListener, Connections.*, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams.*, UdpSocket, WatchedUdpSocket, Watchers.*, Watcher, StopRequests.*, WatchedStopRequests}
 import display {Display, DisplaySocket, SharedMemory, DisplayError}
+import workers {Workers.*, Worker, Sender, Receiver, WatchedSender, WatchedReceiver, ChannelError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
-export {Host.*, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, DisplaySocket, SharedMemory, DisplayError, WindowEvent.*, PresentError}
+export {Host.*, Reader, Line, Stdin, WatchedStdin, Stdout, Stderr, Files, InputFile, OutputFile, EditFile, Directories, Directory, Entry, Kind, Info, ListError, InspectError, Entropy, MonotonicClock, Instant, WallClock, Listeners, TcpListener, WatchedTcpListener, Connections, TcpStream, NonblockingTcpStream, WatchedTcpStream, Datagrams, UdpSocket, WatchedUdpSocket, Watchers, Watcher, StopRequests, WatchedStopRequests, Workers, Worker, Sender, Receiver, WatchedSender, WatchedReceiver, ChannelError, Change, Ip.*, Address, Datagram, BindError, AcceptError, ConnectError, ReceiveError, SendError, WatchError, Bytes, Chunk, OutputMode.*, EditMode.*, IoError, OpenError, ReadError, LinesError, WriteError, CloseError, EntropyError, Display, DisplaySocket, SharedMemory, DisplayError, WindowEvent.*, PresentError}
 
 # A program is `start!` of its `main!`, so what `main!` takes is said here.
 start! : (Host => []) => []
@@ -38,6 +39,7 @@ start!(main!) -> main!(Host({
   monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
   display: Display,
+  workers: Workers,
 }))
 
 # The capabilities this target passes to `main!`.
@@ -67,6 +69,8 @@ Host : {
   wall_clock: WallClock,
   # The compositor's display, to show windows on.
   display: Display,
+  # The capability to run functions on other processors.
+  workers: Workers,
 }.(
   # Exits the program with the given status. Zero indicates success.
   exit! : (Host, U8) => []

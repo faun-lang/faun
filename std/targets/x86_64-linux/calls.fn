@@ -4,7 +4,7 @@
 import shared.types {OutputMode.*, EditMode.*, Ip.*, Address, Change, OpenError, ReadError, WriteError, CloseError, BindError, AcceptError, ConnectError, ReceiveError, SendError, sockaddr, address_at}
 import system {Handle.*, Stream.*, socket!, option!, accept_from!, control!, poller!, watch!, events!, events_by_milliseconds!, signal_mask!, signal_fd!, sleep!}
 
-export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
+export {Handle, Queue, WatchedStopRequests, input, output, errors, number, longest_read, longest_append, sleep!, outcome, opened, is_passing, path, Access.*, flags, rights, Transport.*, open_socket!, connect!, reuse!, send_at_once!, never_wait!, wait_again!, duplicate!, sockaddr, address_in, accept!, open_watcher!, register!, register_input!, register_event!, changes!, watch_stops!, is_waiting, accepts_again, open_error, directory_error, read_error, write_error, close_error, bind_error, accept_error, connect_error, receive_error, send_error}
 
 input : Stream
 input = Stream(0)
@@ -238,6 +238,10 @@ register_input!(watcher, key) -> registered!(watcher, 0, epoll_event(to_read, ke
   Error(1) then Ok({})
   result then result
 )
+
+# Registers an `eventfd`, by its number, for each time it is written to.
+register_event! : (Queue, Nat, U64) => Result({}, Nat)
+register_event!(watcher, number, key) -> registered!(watcher, number, epoll_event(to_read, key))
 
 # A descriptor closed while a duplicate of it is open leaves its registration
 # behind, which the next of the same number replaces.
