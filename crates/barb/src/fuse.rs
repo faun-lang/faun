@@ -29,22 +29,7 @@ pub(crate) fn runs(program: &mut Program, runs: &[FnId]) {
 }
 
 fn apply(program: &mut Program, runs: Option<&[FnId]>) {
-    let recognised = program.recognised().clone();
-    let mut fusion = Fusion {
-        runs,
-        pure: super::calls::pure(program, &recognised),
-        recognised,
-        producers: HashMap::default(),
-        consumers: HashMap::default(),
-        fused: HashMap::default(),
-        groups: HashMap::default(),
-        segments: HashMap::default(),
-        prepends: HashMap::default(),
-        as_lengths: HashMap::default(),
-        within: FnId::at(0),
-        reading: Vec::new(),
-        program,
-    };
+    let mut fusion = Fusion::new(program, runs);
     let mut bodies = Vec::new();
     let count = fusion.program.functions().len();
     for at in 0..count {
@@ -213,6 +198,27 @@ const UNREAD: Atom = Atom(Local(u32::MAX));
 /// The consumer can pass the rest only to another consumer call, which fusion
 /// redirects.
 const REST: Atom = Atom(Local(u32::MAX - 1));
+
+impl<'a> Fusion<'a> {
+    fn new(program: &'a mut Program, runs: Option<&'a [FnId]>) -> Self {
+        let recognised = program.recognised().clone();
+        Self {
+            runs,
+            pure: super::calls::pure(program, &recognised),
+            recognised,
+            producers: HashMap::default(),
+            consumers: HashMap::default(),
+            fused: HashMap::default(),
+            groups: HashMap::default(),
+            segments: HashMap::default(),
+            prepends: HashMap::default(),
+            as_lengths: HashMap::default(),
+            within: FnId::at(0),
+            reading: Vec::new(),
+            program,
+        }
+    }
+}
 
 impl Fusion<'_> {
     fn rewrite_function(&mut self, id: FnId) -> Option<Body> {
