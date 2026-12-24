@@ -103,6 +103,22 @@ The compiler reads how to call a routine off its signature:
 - **Nothing checks a signature against the target's code.** Read both
   together.
 
+What a result means is Faun, in the target's `calls.fn`:
+
+- **One function makes a handle of a result.** On Unix it also moves one numbered 0,
+  1 or 2, which the system gives out where the program was started with a standard
+  stream closed.
+- **A code gets a named error once it was made to happen** on that target. Until
+  then it is `Other`.
+- **A number that is too large becomes one the system rejects,** and not one it
+  reads as something else, such as the end of a file.
+- **Look up the oldest system that has a flag.** An older one may ignore it.
+- **Room for no bytes is never asked for,** since the empty list is read-only.
+- **What decides without calling anything is a module that does not import
+  `system`,** so that its examples run on every machine.
+- **Try each function on a stream that is closed, full, never waits, or is a
+  directory,** and count its system calls with `strace`.
+
 ## The Rust crate
 
 Implement `faun_machine::targets::Target`: a name, a word size, `provides`,
