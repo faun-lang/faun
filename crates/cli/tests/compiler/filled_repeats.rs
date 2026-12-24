@@ -17,9 +17,9 @@ main!(host) -> (
   words = List.repeat(U64.zero, count + 2).set(0, U64.wrap(count))
   naturals = List.repeat(0, count + 3).set(count, 1 << 70)
   copied = naturals.set(count + 2, 1 << 71)
-  sum = |list| list.fold(0, |sum, natural| sum + natural)
+  total = |list| list.fold(0, |sum, natural| sum + natural)
   host.println!("${flags.count(|flag| flag)} ${bytes.fold(0, |sum, byte| sum + byte.to_nat())} ${words.fold(0, |sum, word| sum + word.to_nat())} ${words.size()}")
-  host.println!("${sum(naturals)} ${sum(copied)} ${naturals.size()}")
+  host.println!("${total(naturals)} ${total(copied)} ${naturals.size()}")
   host.exit!(0)
 )
 "#;

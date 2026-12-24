@@ -149,10 +149,8 @@ fn a_decisive_update_needs_no_next_element() {
         Search : [Looking, Hit(Nat), Past]
 
         main!(host) -> (
-          args = host.args!()
-          args.get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
-          args = host.args!()
-          args.get(2).try_map(Nat.from_utf8) is Ok(at) else return host.exit!(2)
+          host.args!().get(1).try_map(Nat.from_utf8) is Ok(n) else return host.exit!(2)
+          host.args!().get(2).try_map(Nat.from_utf8) is Ok(at) else return host.exit!(2)
           found = List.range(n).keep_if(|x| x < 8).fold(True, |ok, x| ok & x != at)
           answer = List.range(n).keep_if(|x| x < 8).fold(Looking, |state, x| state is (
             Hit(i) then Hit(i)

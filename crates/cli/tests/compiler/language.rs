@@ -43,7 +43,7 @@ const RUNNING: &[Program] = &[
          bumped(scheduler) -> Scheduler({queued: scheduler.queued + 1, *scheduler})
 
          counted : (Boxed(Str), List(Nat)) -> Boxed(Str)
-         counted(boxed, xs) -> xs.fold(boxed, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
+         counted(start, xs) -> xs.fold(start, |boxed, x| Boxed({count: boxed.count + x, *boxed}))
 
          stepped : Cursor -> Cursor
          stepped(cursor) -> Cursor({at: cursor.at + 1, line.column: cursor.line.column + 2, *cursor})
@@ -97,10 +97,10 @@ const RUNNING: &[Program] = &[
            args = host.args!()
            k = args.size() + 9
            scaled = |v| v * 2 + k
-           k = 0
+           zero = 0
            pair = |(a, b), c| a * b + c
            mapped = [1, 2].map(scaled)
-           host.exit!(U8.wrap(mapped.sum() + scaled(3) + pair((2, 3), k) + [(1, 1)].map(|p| pair(p, 4)).sum()))
+           host.exit!(U8.wrap(mapped.sum() + scaled(3) + pair((2, 3), zero) + [(1, 1)].map(|p| pair(p, 4)).sum()))
          )",
         expected: 53,
     },
@@ -1293,14 +1293,14 @@ const RUNNING: &[Program] = &[
     Program {
         name: "a block's binding is its own, unseen by the arguments after it",
         source: "assigned(n) -> (
-           x = n
            (x = 5
-           x).add(x)
+           x).add((x = n
+           x))
          )
          called(n) -> (
-           x = n
            Nat.add((x = 5
-           x), x)
+           x), (x = n
+           x))
          )
 
          main!(host) -> host.exit!(U8.wrap(assigned(1) + called(1) * 10))",

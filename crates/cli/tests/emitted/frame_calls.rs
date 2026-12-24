@@ -106,7 +106,7 @@ step : (Words, U32, U32) -> Words
 step({a, b, c, d, e, f, g, h}, k, w) -> {a: h + ((e & f) ^ g ^ k) + ((a >> 2) ^ (a >> 13)) + w, b: a, c: b, d: c, e: d + ((e >> 6) ^ (e >> 11)) + k, f: e, g: f, h: g}
 
 stir : (Words, List(U32), List(U32)) -> Words
-stir(words, keys, values) -> keys.zip(values).fold(words, |words, (k, w)| step(words, k, w))
+stir(start, keys, values) -> keys.zip(values).fold(start, |words, (k, w)| step(words, k, w))
 
 main!(host) -> (
   n = host.args!().size()
@@ -187,10 +187,10 @@ Piles = {from: List(U64), to: List(U64), via: List(U64), moves: U64}
 move : (Nat, Piles) -> Piles
 move(0, piles) -> piles
 move(disks, {from, to, via, moves}) -> (
-  {from, to: via, via: to, moves} = move(disks - 1, {from, to: via, via: to, moves})
-  from is [disk, *from] else return {from, to, via, moves}
-  {from: via, to, via: from, moves} = move(disks - 1, {from: via, to: [disk, *to], via: from, moves: moves + 1})
-  {from, to, via, moves}
+  {from: bare, to: stacked, via: open, moves: so_far} = move(disks - 1, {from, to: via, via: to, moves})
+  bare is [disk, *below] else return {from: bare, to: open, via: stacked, moves: so_far}
+  {from: emptied, to: done, via: rest, moves: total} = move(disks - 1, {from: stacked, to: [disk, *open], via: below, moves: so_far + 1})
+  {from: rest, to: done, via: emptied, moves: total}
 )
 
 main!(host) -> (

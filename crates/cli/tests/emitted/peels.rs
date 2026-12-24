@@ -4,10 +4,8 @@ use faun_machine::ir::Relation;
 
 const TAKE: &str = "
   main!(host) -> (
-    args = host.args!()
-    bytes = args.get(1).ok_or([])
-    args = host.args!()
-    count = args.get(2).ok_or([]).first().ok_or(0).to_nat()
+    bytes = host.args!().get(1).ok_or([])
+    count = host.args!().get(2).ok_or([]).first().ok_or(0).to_nat()
     host.stdout.write!(bytes.keep(count)) is Ok(_) else return host.exit!(2)
     host.exit!(0)
   )
@@ -73,8 +71,8 @@ fn guarded_replacement_does_not_recheck_the_store_index() {
 #[test]
 fn a_heap_natural_can_still_truncate_to_the_list_length() {
     let source = TAKE.replace(
-        "args.get(2).ok_or([]).first().ok_or(0).to_nat()",
-        "Nat.from_utf8(args.get(2).ok_or([])).ok_or(0)",
+        "host.args!().get(2).ok_or([]).first().ok_or(0).to_nat()",
+        "Nat.from_utf8(host.args!().get(2).ok_or([])).ok_or(0)",
     );
     let package = Package::new("take-big-count", &source);
     let ran = faun(
