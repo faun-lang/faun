@@ -131,7 +131,15 @@ Ip : [V4(U32), V6(U64, U64)].(
 
   # Returns whether the addresses have the same version and bits.
   equals : (Ip, Ip) -> Bool
+
+  # Mixes the address into the hash state, so that it can be a map's key.
+  hash_into : (Ip, h) -> h where Hasher(h)
+
+  # Returns the address as Faun source, `V4(2130706433)`.
+  inspect : Ip -> Str
 )
+expect Ip.loopback.inspect() == "V4(2130706433)"
+expect Map.of_list([(Ip.loopback, 1), (V6(0, 1), 2)]).get(V6(0, 1)) == Ok(2)
 
 v4 : Str -> Result(U32, [Malformed])
 v4(text) -> (
