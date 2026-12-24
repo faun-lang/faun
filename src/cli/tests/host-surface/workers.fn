@@ -40,7 +40,7 @@ watch_worker!(worker, watcher, key) -> (
 channel! : Workers => Result((Sender(Nat), Receiver(Nat)), ChannelError)
 channel!(workers) -> workers.channel!()
 
-send! : (Sender(Nat), Nat) => Result({}, [Closed(Nat)])
+send! : (Sender(Nat), Nat) => Result({}, [Closed(Nat), Unsent(Nat)])
 send!(sender, value) -> (
   sent = sender.send!(value)
   close_sender!(sender)
@@ -64,7 +64,7 @@ try_send!(sender, value) -> (
 close_watched_sender! : WatchedSender(Nat) => List(Nat)
 close_watched_sender!(sender) -> sender.close!()
 
-receive! : Receiver(Nat) => Result(Nat, [Ended])
+receive! : Receiver(Nat) => Result(Nat, [Ended, Stopped])
 receive!(receiver) -> (
   received = receiver.receive!()
   close_receiver!(receiver)

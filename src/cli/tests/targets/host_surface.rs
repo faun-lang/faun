@@ -198,7 +198,10 @@ fn copied_target_modules_agree() {
         .filter(|&target| target != "x86_64-linux")
         .collect();
     for (module, among) in [
-        ("streams.fn", &[&hosted[..], &["mos6502-sim65"]].concat()),
+        (
+            "streams.fn",
+            &[&hosted[..], &["mos6502-sim65"]].concat()[..],
+        ),
         ("files.fn", &[hosted, networked].concat()),
         ("clocks.fn", &without_tasks),
         ("entropy.fn", &everywhere),
