@@ -168,6 +168,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
   frames per second is the program's choice, and the system converts it.
 - Linux's host only connects to the sound server, PulseAudio or PipeWire. The
   [pulse](../../examples/libraries/pulse/README.md) library speaks its protocol.
+  So `Sound` grants all that the server allows, recording too, and a program passes
+  a library a stream rather than `Sound`.
 
 **A program for several targets**
 

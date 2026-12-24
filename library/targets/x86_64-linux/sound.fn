@@ -6,6 +6,9 @@ import system {option!}
 export {Sound.*}
 
 # The capability to connect to the sound server, PulseAudio or PipeWire.
+#
+# It grants all that the server allows this user, which includes recording and
+# changing what other programs play. Pass a library an open stream instead.
 Sound : [Sound].(
   # Connects to the server named by `PULSE_SERVER`, defaulting to `pulse/native`
   # under `XDG_RUNTIME_DIR`. Only a server on this machine is reached.

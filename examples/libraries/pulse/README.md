@@ -26,7 +26,7 @@ The API and its `expect` examples are in [`src/`](src).
 
 ## Limits
 
-- Playing only. Recording is a capability of its own.
+- Playing only, though the host's `Sound` would let a program record.
 - Frames cross on the socket, 384 kB a second for 48000 frames, and not in shared
   memory.
 - PulseAudio lets the user it runs as connect. A server that wants a cookie, such as
