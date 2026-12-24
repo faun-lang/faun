@@ -2,13 +2,11 @@
 //! before starting the next. Do this while map still builds constructors,
 //! so ordinary forwarding and fusion see the new walk.
 
-use crate::{
-    Atom, Expr, ExprId, FnId, Local, Program, TypeShape, calls, sequence, type_shape, walk,
-};
+use crate::{Atom, Expr, ExprId, FnId, Local, Program, TypeShape, sequence, type_shape, walk};
 
 pub(super) fn interchange(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let pure = calls::pure(program, &recognised);
+    let pure = program.graph().pure(program, &recognised);
     let found: Vec<_> = program
         .function_ids()
         .filter_map(|id| {

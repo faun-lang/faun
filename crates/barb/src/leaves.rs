@@ -43,13 +43,13 @@ const MOST_BEFORE: usize = 3;
 /// Write the short arms of each recursion where it calls itself back.
 pub(super) fn leaves(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let graph = super::calls::graph(program);
+    let graph = program.graph();
     let mut changes = Vec::new();
-    for cycle in super::calls::rounds(&graph) {
+    for cycle in &graph.rounds {
         let shorts: Vec<(FnId, Short)> = cycle
             .iter()
             .filter(|&&id| !recognised.is_recognised(id))
-            .filter_map(|&id| Some((id, Short::of(program, &recognised, &cycle, id)?)))
+            .filter_map(|&id| Some((id, Short::of(program, &recognised, cycle, id)?)))
             .collect();
         if shorts.is_empty() {
             continue;
@@ -58,7 +58,7 @@ pub(super) fn leaves(program: &mut Program) {
             .iter()
             .flat_map(|&within| calls_back(program, within, &shorts))
             .collect();
-        for &within in &cycle {
+        for &within in cycle {
             let asked: HashSet<ExprId> = sites
                 .iter()
                 .filter(|site| site.within == within && branches(program, &sites, site.called))

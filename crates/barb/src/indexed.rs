@@ -22,7 +22,7 @@ const UNREAD: Atom = Atom(Local(u32::MAX));
 
 pub(crate) fn positions(program: &mut Program) {
     let recognised = program.recognised().clone();
-    let pure = super::calls::pure(program, &recognised);
+    let pure = program.graph().pure(program, &recognised);
     let mut indexed = Indexed {
         recognised,
         pure,

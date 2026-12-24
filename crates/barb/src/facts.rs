@@ -441,8 +441,11 @@ pub(super) fn analyze(
 ) -> Facts {
     let ranges = super::ranges::analyze(program, &recognised, assumed);
     let affine = super::affine::analyze(program, &recognised.operations);
-    let graph = super::calls::Graph::new(program);
-    let (pure, ends) = (graph.pure(&recognised), graph.ends(&recognised));
+    let graph = program.graph();
+    let (pure, ends) = (
+        graph.pure(program, &recognised),
+        graph.ends(program, &recognised),
+    );
     let comparisons = super::float_compare::analyze(program, &recognised.operations);
     let trees = super::tree::analyze(program, &recognised);
     let prefixes = super::prefix::analyze(program, &recognised.operations);
