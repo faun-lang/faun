@@ -18,7 +18,7 @@ banner(text) -> Ansi.color(
 app : {stdin: List(U8), *} -> Result(Str, _)
 app(input) -> (
   stdin = Str.from_utf8(input.stdin)?
-  Ok(banner(stdin).concat("\n"))
+  Ok("${banner(stdin)}\n")
 )
 
 expect Ansi.escape(Control.erase_line).to_utf8() == [27, '[', '2', 'K']

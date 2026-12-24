@@ -217,7 +217,7 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   # A positive one has no sign, and zero is `"0"`.
   inspect : Int -> Str
   inspect(Pos(n)) -> n.inspect()
-  inspect(NegSucc(n)) -> "-".concat((n + 1).inspect())
+  inspect(NegSucc(n)) -> "-${n + 1}"
   expect (-12).inspect() == "-12"
   expect Int.of_nat(12).inspect() == "12"
 )

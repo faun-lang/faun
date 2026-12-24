@@ -165,7 +165,7 @@ Html : [
   # Prepends the HTML doctype to the rendered node.
   # Does not add missing html, head, or body elements.
   render_document : Html -> Str
-  render_document(node) -> "<!doctype html>".concat(html_render(node))
+  render_document(node) -> "<!doctype html>${html_render(node)}"
 
   html : List(Html) -> Html
   html(children) -> HtmlElement("html", [], children)

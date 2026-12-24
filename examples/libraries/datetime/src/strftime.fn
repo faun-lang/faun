@@ -69,7 +69,7 @@ flag(bytes) -> (Default, bytes)
 # What one directive writes.
 directive : (Fields, U8, Padding, Bool) -> Result(Str, FormatError)
 directive(fields, letter, padding, colon) -> (
-  name = "%".concat(ascii([letter]))
+  name = "%${ascii([letter])}"
   letter is (
     '%' then Ok("%")
     'n' then Ok("\n")

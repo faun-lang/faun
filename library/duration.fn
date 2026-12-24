@@ -121,7 +121,7 @@ written(nanoseconds)
   if nanoseconds >= 1000000000 then in_unit(nanoseconds, 1000000000, 9, "s")
   if nanoseconds >= 1000000 then in_unit(nanoseconds, 1000000, 6, "ms")
   if nanoseconds >= 1000 then in_unit(nanoseconds, 1000, 3, "µs")
-  else nanoseconds.inspect().concat("ns")
+  else "${nanoseconds}ns"
 
 # `nanoseconds` as whole units of `scale`, then the rest as `digits` decimals
 # with the zeros that end them dropped, then `unit`.

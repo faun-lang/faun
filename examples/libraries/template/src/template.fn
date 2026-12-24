@@ -379,12 +379,12 @@ template_render_node_at(TemplateText(bytes), next) -> {
   next
 }
 template_render_node_at(TemplateInterpolation(expression), next) -> {
-  text: "Html.text(".concat(template_text(expression)).concat(")"),
+  text: "Html.text(${template_text(expression)})",
   helpers: "",
   next
 }
 template_render_node_at(TemplateRawInterpolation(expression), next) -> {
-  text: "(".concat(template_text(expression)).concat(")"),
+  text: "(${template_text(expression)})",
   helpers: "",
   next
 }
@@ -392,17 +392,16 @@ template_render_node_at(TemplateConditional(condition, true_nodes, false_nodes),
   yes = template_render_nodes_at(true_nodes, next)
   no = template_render_nodes_at(false_nodes, yes.next)
   {
-    text: "(".concat(template_text(condition))
-      .concat(".select(").concat(yes.text).concat(" ").concat(no.text).concat("))"),
+    text: "(${template_text(condition)}.select(${yes.text} ${no.text}))",
     helpers: yes.helpers.concat(no.helpers),
     next: no.next
   }
 )
 template_render_node_at(TemplateList(item, expression, body), next) -> (
-  helper = "template_list_".concat(next.inspect())
+  helper = "template_list_${next.inspect()}"
   rendered = template_render_nodes_at(body, next + 1)
   {
-    text: "Html.fragment(List.map(".concat(template_text(expression)).concat(" ").concat(helper).concat("))"),
+    text: "Html.fragment(List.map(${template_text(expression)} ${helper}))",
     helpers: "\n\n".concat(helper).concat("(").concat(template_text(item)).concat(") -> ")
       .concat(rendered.text).concat("\n").concat(rendered.helpers),
     next: rendered.next

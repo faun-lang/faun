@@ -243,7 +243,7 @@ Span : {
   to_iso8601 : Span -> Str
   to_iso8601(span)
     if span.is_zero() then "PT0S"
-    if span.is_negative() then "-".concat(span.negate().to_iso8601())
+    if span.is_negative() then "-${span.negate().to_iso8601()}"
   to_iso8601(Span(u)) -> (
     below = Int.of_nat((u.milliseconds * 1000000 + u.microseconds * 1000 + u.nanoseconds).abs())
     seconds = u.seconds + below / nanoseconds_per_second
