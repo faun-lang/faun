@@ -70,6 +70,7 @@ pays. Make the decision at the first tier that has them.
   equation. Move the decision up.
 - Barb splits what waits in a task into states, as only it has effects, recursion and
   the locals that are read later ([tasks](tasks.md)).
+  The library decides everything else about tasks.
 - When a decision spans tiers, record the proof in Barb and lower it once.
   Pass a target's limit explicitly to whoever needs it.
 - If a later pass exposes another case, reuse the rule at a named point in

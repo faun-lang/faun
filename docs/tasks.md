@@ -1,7 +1,7 @@
 # Tasks
 
 A prototype, on x86-64 Linux. [examples/live](../examples/live/README.md) is a program
-that uses all of it.
+that uses most of it, and [http.fn](../examples/tasks/http.fn) a server on every processor.
 
 **What waits takes turns. What computes runs at once.**
 
@@ -9,6 +9,9 @@ Faun already tells the two apart. A function with `!` may wait, so tasks take tu
 one thread, and another goes on only where one waits. A function without `!` cannot wait,
 and nothing can observe it, so any processor may compute it. There are no locks, atomics,
 futures or handles, and `async` is not a kind of function.
+
+What waits and shares nothing can run on another thread too. `host.workers.run!` means the
+same as calling the function here, and differs only in where it runs.
 
 ## What a program writes
 
@@ -41,9 +44,14 @@ with_shared!(Room.empty, |room| (
 host.cores.run!(tile, render)
 host.cores.map!(files, digest)
 
-# A function with effects on a thread of its own, and a channel to it.
-(sender, receiver) = host.workers.channel!()?
-host.workers.start!((file, receiver), write_down!)
+# A function with effects on another thread, while the other tasks go on.
+host.workers.run!(path, read_all!)
+
+# The same as `each_at_once!`, on every processor.
+host.workers.each_at_once!(10000, |_| listener.accept!(), |client| converse!(client))
+
+# One on another thread, and a channel to it.
+host.workers.with_worker!(file, write_down!, |journal| journal.send!(line))
 ```
 
 What waits is written as it was before: `client.read_some!(4096)` lets the others go on
@@ -66,31 +74,72 @@ list, and needs [20 lines](../examples/live/queue.fn).
   `Shared` is for any number of tasks. `all!` and `each_at_once!` run the same function
   for each item, and the checker does not know how the items differ. So what only one of
   the tasks reads goes in `both!`.
-- **A job reads and returns values.** They are copied to the other thread and back.
-  Nothing is shared between threads, so no count is atomic.
+- **A shared state stays where it is.** The checker rejects a program that returns a
+  `Shared`, keeps it in another state or takes it to another thread.
+- **Threads share nothing.** What a function on another thread is given, captures and
+  returns is copied, so no count is atomic. A resource can be given to it, and not
+  captured by it. A stop reaches it as it reaches any task.
 
 ## How it works
 
+Three routines have no body, as those of the system have none, and the compiler writes
+what they do:
+
+```ruby ignore
+# Starts a task: calls the function, and returns when it pauses or is done.
+start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
+# Pauses the task that this runs in, and returns what it goes on with. Where no task runs,
+# returns its second argument.
+pause_task! : (ask, answer) => answer
+# Goes on with a paused task, until it pauses again or is done.
+resume_task! : (Task(answer), answer) => Step(ask, answer)
+
+Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
+```
+
+Everything else is a library in Faun, [tasks.fn](../library/targets/x86_64-linux/tasks.fn):
+the combinators, stops, limits, shared states, the timers and the loop over `epoll`. The
+compiler knows nothing of them. Tasks of several types are kept in one list, so there is
+also `wrap`, which makes a `Wrapped` of any value, and `unwrap`.
+
+A function of the library that waits first asks whether a task runs it. If none does, it
+calls the system and blocks, so it needs no other version and its type says nothing about
+it:
+
+```ruby ignore
+read_some!(TcpStream(socket), count) -> wait_unread!(socket) is (
+  Error(Alone) then socket.read!([], count)
+  Error(Stopped) then Error(Stopped)
+  Ok(_) then receive_in_turn!(socket, count)
+)
+```
+
 A pass in Barb, [pausing.rs](../src/barb/src/pausing.rs), splits each function that a task
-waits in at each wait. What is left to do becomes a value: a tag for the place, and the
-locals that are read later. A paused task is that value and has no stack. The combinators,
-the timers and the loop over `epoll` are a library in Faun,
-[tasks.fn](../library/targets/x86_64-linux/tasks.fn).
+pauses in at each pause. What is left to do becomes a value: a tag for the place, and the
+locals that are read later. A paused task is that value and has no stack. Outside of tasks
+`pause_task!` is its second argument, so a program without them has none of this in it.
+
+The checker knows which two tasks may not run at once by one rule for names: a routine of
+the system called `wait_…!` is how a program waits for the resource it is passed.
 
 What a task waits for, and what it no longer waits for, is noted on the way out and goes
 to that loop together, so a wait is one pause however many limits are around it.
 
-A program without tasks has none of this in it.
+`workers.run!` and `workers.each_at_once!` are made of the same parts: a thread, on which
+the loop runs until an event tells it to stop, and channels, which wait as sockets do.
 
 Since a paused task is a value, a test can compare two of them. `try_every_order!` answers
 for the system, tries every order in which its answers may come, and goes on from each state
 once. It prints the steps to one that is wrong, as in
-[orders.fn](../examples/tasks/orders.fn).
+[orders.fn](../examples/tasks/orders.fn). For that there is one more routine without a body,
+`key_of`, which makes numbers of a value, also of a task. What would run on another thread
+runs in place there, which means the same.
 
 ## What to know
 
-- **A long pure call keeps every task waiting** until it is moved with `cores.run!`.
-  Nothing warns about it.
+- **A long pure call keeps every task waiting** until it is moved with `cores.run!`, and
+  so does what blocks, such as a file, until it is moved with `workers.run!`. Nothing
+  warns about it.
 - **Tasks can wait for each other.** Where no other wait is left that could end it, a wait
   for a change returns `Error(Abandoned)`.
 - **A stop can be ignored,** by a task that goes on after `Error(Stopped)`. After a
@@ -100,23 +149,23 @@ once. It prints the steps to one that is wrong, as in
 
 ## What is missing
 
-- These still block every task: files, standard output, UDP and so `dns`, looking up
-  names, `programs.run!`, and the sockets of a display or sound server.
+- These still block every task: files, standard output and `programs.run!`.
 - [http](../examples/libraries/http/README.md)'s and
   [websocket](../examples/libraries/websocket/README.md)'s servers still use the poller. The
   room converses over their protocols, which needed no change.
-- An HTTP server as tasks, [http.fn](../examples/tasks/http.fn), is slower than the
-  poller's `hello`. On one processor, with `wrk` on another:
+- On one core an HTTP server as tasks answers fewer requests than one on the poller with 64
+  connections, and about as many with 400. The same program uses more cores where it may.
+  Requests a second, the middle of three runs, which differ by up to a quarter:
 
-  | connections | requests a second, tasks | poller             |
-  | ----------- | ------------------------ | ------------------ |
-  | 200         | 186,000 to 208,000       | 231,000 to 238,000 |
-  | 5,000       | 128,000                  | 145,000            |
+  | Server and connections   | Poller  | Tasks   |
+  | ------------------------ | ------- | ------- |
+  | One core, 64             | 172,000 | 134,000 |
+  | One core, 400            | 132,000 | 137,000 |
+  | Two cores, 64            |         | 305,000 |
 
-  A connection that waits after a request has 0.7 KB with either.
-- `try_every_order!` does not pretend new connections, writes that are cut short, or
-  threads.
+- A program with tasks is larger and compiles more slowly. The room is 1.0 MB and takes
+  about 5 seconds.
+- `try_every_order!` does not pretend new connections or writes that are cut short.
 - Values are copied about three times on their way between threads. A job could read its
   caller's memory where it lies, as the caller waits for it.
-- The pass knows the functions it completes by name.
 - macOS, Windows and WASI.

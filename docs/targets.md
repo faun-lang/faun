@@ -100,6 +100,8 @@ The compiler reads how to call a routine off its signature:
 - **`close!` and `release!` consume what they are passed,** which makes that
   type a [resource](language/effects.md#resources). Use `release!` for an
   object of a system library that the program owns.
+- **`wait_…!` waits for the resource it is passed.** The checker rejects
+  [tasks](tasks.md) that run at once and call the same one with one resource.
 - **Nothing checks a signature against the target's code.** Read both
   together.
 
