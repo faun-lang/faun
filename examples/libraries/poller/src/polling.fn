@@ -62,13 +62,13 @@ Polling(c) = {
 Cause = [TimedOut, Cancelled]
 
 # What a poller does next: the operation of a socket that is ready; giving up on
-# one; telling the program something; asking the system what is ready, waiting
+# one; telling the program something; waiting for the system to say what is ready,
 # until a time at most; or nothing, as nothing is left to wait for.
 Step(c) : [
   Perform(Polling(c), Nat),
   GiveUp(Polling(c), Nat, Cause),
   Notify(Polling(c), Notice(c)),
-  Ask(Polling(c), U64),
+  Wait(Polling(c), U64),
   Finish(Polling(c)),
 ]
 
@@ -293,9 +293,9 @@ next_step(state is {cancellations: [turn, *rest], *}) -> taken({cancellations: r
 next_step(state is {queue: {current, at, coming, budget}, *})
   if budget > 0 & at < current.size() then taken({queue: {current, at: at + 1, coming, budget: budget - 1}, *state}, current.get(at).ok_or(Time))
   if budget > 0 & !coming.is_empty() then next_step({queue: {current: coming, at: 0, coming: [], budget}, *state})
-  if at < current.size() | !coming.is_empty() then Ask(state, U64.zero)
+  if at < current.size() | !coming.is_empty() then Wait(state, U64.zero)
   if state.busy == 0 & state.timers.is_empty() & state.stops.is_empty() & state.windows.is_empty() then Finish(state)
-  else Ask(state, first_timer(state).min(state.soonest).min(state.retries.first().map(|(until, _)| until).ok_or(forever)))
+  else Wait(state, first_timer(state).min(state.soonest).min(state.retries.first().map(|(until, _)| until).ok_or(forever)))
 
 first_timer : Polling(c) -> U64
 first_timer(state) -> state.timers.first().map(|((deadline, _), _)| deadline).ok_or(forever)
@@ -327,9 +327,8 @@ described(GiveUp(_, id, cause)) -> "give up ${id} ${cause}"
 described(Notify(_, Unconnected(_, payload))) -> "unconnected ${payload}"
 described(Notify(_, TimerDone(result, payload))) -> "timer ${payload} ${result.is_ok()}"
 described(Notify(_, StopDone(result, payload))) -> "stop ${payload} ${result.is_ok()}"
-described(Notify(_, WindowDone(result, payload))) ->
-  "window ${payload} ${result.is_ok()}"
-described(Ask(_, until)) -> "ask ${until}"
+described(Notify(_, WindowDone(result, payload))) -> "window ${payload} ${result.is_ok()}"
+described(Wait(_, until)) -> "wait ${until}"
 described(Finish(_)) -> "finish"
 
 # The next steps, up to a number of them, where each operation performed ends
@@ -362,21 +361,19 @@ receiving : Polling(Str)
 receiving = after(wait_on(quiet(polling, 5), 5, readable, 2000000))
 
 expect described(next_step(polling)) == "finish"
-expect described(next_step(receiving)) == "ask 2000000"
-expect described(next_step(after(wait_for_time(receiving, 1000000, "tick"))))
-  == "ask 1000000"
+expect described(next_step(receiving)) == "wait 2000000"
+expect described(next_step(after(wait_for_time(receiving, 1000000, "tick")))) == "wait 1000000"
 
 # A socket just registered is tried at once, once the round starts.
 expect steps(reported(after(wait_on(enrolled(polling, 7), 7, readable, forever)), [], 1), 9) == ["perform 7", "finish"]
 
 # Only the way an operation waits for gives it a turn.
-expect steps(reported(receiving, [change(5, readable)], 1), 9)
-  == ["perform 5", "finish"]
-expect steps(reported(receiving, [change(5, writable)], 1), 9) == ["ask 2000000"]
-expect steps(reported(receiving, [change(7, readable)], 1), 9) == ["ask 2000000"]
+expect steps(reported(receiving, [change(5, readable)], 1), 9) == ["perform 5", "finish"]
+expect steps(reported(receiving, [change(5, writable)], 1), 9) == ["wait 2000000"]
+expect steps(reported(receiving, [change(7, readable)], 1), 9) == ["wait 2000000"]
 
 # A socket that was read dry waits for more, unless its peer has finished.
-expect described(next_step(after(wait_on(read_dry(reported(quiet(polling, 5), [change(5, readable)], 1), 5), 5, readable, 9)))) == "ask 9"
+expect described(next_step(after(wait_on(read_dry(reported(quiet(polling, 5), [change(5, readable)], 1), 5), 5, readable, 9)))) == "wait 9"
 expect steps(reported(after(wait_on(read_dry(reported(quiet(polling, 5), [change(5, readable + read_short)], 1), 5), 5, readable, 9)), [], 1), 9) == ["perform 5", "finish"]
 
 # Each ready socket has its turn before any has a second, and the system is
@@ -387,7 +384,7 @@ expect (
 )
 expect (
   state = List.range(40).fold(polling, |known, id| after(wait_on(enrolled(known, id), id, readable, forever)))
-  steps({queue: {budget: 2, *state.queue}, *state}, 9) == ["perform 0", "perform 1", "ask 0"]
+  steps({queue: {budget: 2, *state.queue}, *state}, 9) == ["perform 0", "perform 1", "wait 0"]
 )
 
 # A program that starts what fails at once does not keep a timer waiting.
@@ -403,21 +400,19 @@ expect (
 )
 
 # Deadlines and timers, once their time has come.
-expect steps(reported(receiving, [], 1999999), 9) == ["ask 2000000"]
+expect steps(reported(receiving, [], 1999999), 9) == ["wait 2000000"]
 expect steps(reported(receiving, [], 2000000), 9) == ["give up 5 TimedOut", "finish"]
-expect steps(reported(after(wait_for_time(receiving, 1000000, "tick")), [], 1000000), 9)
-  == ["timer tick True", "ask 2000000"]
+expect steps(reported(after(wait_for_time(receiving, 1000000, "tick")), [], 1000000), 9) == ["timer tick True", "wait 2000000"]
 
 # A listener that failed is tried again when its pause is over.
 expect (
   failed = after(wait_on(paused(enrolled(polling, 3), 3, 100), 3, readable, forever))
-  steps(reported(failed, [], 50), 9) == ["ask 100"] & steps(reported(failed, [], 100), 9) == ["perform 3", "finish"]
+  steps(reported(failed, [], 50), 9) == ["wait 100"] & steps(reported(failed, [], 100), 9) == ["perform 3", "finish"]
 )
 
 # What is cancelled is over once, whatever it was, and what is over is left.
-expect steps(cancelled(receiving, OnSocket(5, 0)), 9)
-  == ["give up 5 Cancelled", "finish"]
-expect steps(cancelled(receiving, OnSocket(5, 7)), 9) == ["ask 2000000"]
+expect steps(cancelled(receiving, OnSocket(5, 0)), 9) == ["give up 5 Cancelled", "finish"]
+expect steps(cancelled(receiving, OnSocket(5, 7)), 9) == ["wait 2000000"]
 expect (
   (state, started) = wait_for_time(polling, 9, "tick")
   steps(cancelled(cancelled(state, started), started), 9)
@@ -432,6 +427,5 @@ expect (
 )
 expect (
   state = after(wait_for_window(polling, stops_key + 1, "window"))
-  steps(reported(state, [change(stops_key + 1, readable)], 1), 9)
-    == ["window window True", "ask 18446744073709551615"]
+  steps(reported(state, [change(stops_key + 1, readable)], 1), 9) == ["window window True", "wait 18446744073709551615"]
 )
