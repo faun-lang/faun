@@ -179,6 +179,13 @@ const REDUCTION: &[Pass<Lowered>] = &[
     }),
     // A chain of tests of one value is asked as one test.
     ("chains", |program, _| swept(program, super::chain::chains)),
+    // A count tested once an element is first asked if it is a whole round.
+    ("whole-rounds", |program, machine| {
+        swept(program, |p| {
+            machine.ample()?;
+            super::whole_rounds::ask_totals(p)
+        })
+    }),
     // A test of a clamp against a number it cannot answer is of the value.
     ("select-compares", |program, _| {
         swept(program, super::select_compare::select_compares)
