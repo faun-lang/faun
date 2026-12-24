@@ -3,9 +3,9 @@ error: the argument of `add` has the wrong type
    |
 2  | f(n, s) -> n.add(s)
    |                  ^ expected `Nat`, found `Str`
-  ::: faun/nat.fn:85:3
+  ::: faun/nat.fn:89:3
    |
-85 |   add : (Nat, Nat) -> Nat
+89 |   add : (Nat, Nat) -> Nat
    |   ----------------------- method defined here
    |
    = help: parse it, which returns a `Result`: `Nat.from_str(s)`
