@@ -24,7 +24,8 @@ fn types(source: &str) -> Vec<String> {
 /// pairs or nothing, where `other` is what the token of one number in three
 /// is, and `pairs` whether a token can be a list of pairs at all. Read
 /// twice, the list and its tokens are built; read once, each token would be
-/// read where it is made, and none built.
+/// read where it is made, and none built. The texts and the lists of pairs
+/// have two lengths each, as one of a single length is no list.
 fn tokens(other: &str, pairs: bool) -> String {
     let (case, clause) = if pairs {
         (
@@ -42,7 +43,7 @@ fn tokens(other: &str, pairs: bool) -> String {
 
     token : Nat -> Token
     token(i) -> i % 3 is (
-      0 then Text(\"ab\")
+      0 then Text(if i > 3 then \"ab\" else \"c\")
       1 then {other}
       _ then Nothing
     )
@@ -67,7 +68,7 @@ fn tokens(other: &str, pairs: bool) -> String {
 /// slot, which has a type of its own: a string is a string everywhere else.
 #[test]
 fn slot_shared_by_two_types_has_a_type_of_its_own() {
-    let types = types(&tokens("Pairs([{left: 1, right: 2}])", true));
+    let types = types(&tokens("Pairs(List.repeat({left: 1, right: 2}, i))", true));
     assert!(
         types.contains(&"List(Nat) | List({left: U64, right: U64})".to_owned()),
         "{types:?}"

@@ -57,7 +57,7 @@ main!(host) -> (
 fn builds_constant_table_once_outside_loop() {
     let source = r#"
 names : List(Str)
-names = ["ash", "beech", "elm"]
+names = ["ash", "beech", "elm", "oak", "yew"]
 
 pick : (Nat, List(Str), Str) -> Str
 pick(n, table, last) -> (
@@ -74,7 +74,8 @@ main!(host) -> (
 "#;
     let machine = super::faun::lower(source, &super::TARGET).unwrap();
     let entry = machine.function(machine.entry()).body().unwrap();
-    // The whole table, rows included, is one object in the image, named at
+    // The table is longer than what Barb reads by comparing positions. The
+    // whole of it, texts included, is one object in the image, named at
     // the start of the entry, before the loop.
     assert!(
         machine
