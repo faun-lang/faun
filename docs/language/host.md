@@ -117,8 +117,9 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 - `Timestamp` is wall time and may go backwards. `Instant` only increases,
   means something within one run, and shows no number.
-- `sleep_until!` takes a deadline, so a loop does not drift. It never returns
-  early, and a signal does not shorten it.
+- `sleep_until!` takes a deadline, so a loop does not drift. A signal does not
+  shorten it. Only a stop of the [task](../tasks.md) does, which it returns as
+  `Error(Stopped)`. `sleep!` is for a pause, and returns nothing.
 - `Entropy` returns bytes. Draw every secret from it. For anything
   repeatable, seed a generator once and stay pure.
 

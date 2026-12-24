@@ -133,17 +133,17 @@ fn stop_reaches_items_on_every_processor() {
           clock = host.monotonic_clock
           (ended, started) = with_shared!(0, |count| both!(
             |_| (
-              clock.sleep!(Duration.of_milliseconds(50))?
+              clock.sleep!(Duration.of_milliseconds(50))
               Error(Broken)
             ),
             |_| Error(host.workers.each_at_once!(
               9,
               |_| (
-                clock.sleep!(Duration.zero)?
+                clock.sleep_until!(clock.now!())?
                 Ok(count.change!(|n| (n + 1, n)))
               ),
               |n| (
-                slept = clock.sleep!(Duration.of_seconds(60))
+                slept = clock.sleep_until!(clock.now!().shift(Duration.of_seconds(60)))
                 host.println!(\"${slept} ${n}\")
               ),
             )),
@@ -196,12 +196,60 @@ fn every_order_goes_through_work_on_other_threads() {
 
         slowly! : (Host, Nat) => Result(Nat, _)
         slowly!(host, n) -> (
-          host.monotonic_clock.sleep!(Duration.of_seconds(1))?
+          host.monotonic_clock.sleep!(Duration.of_seconds(1))
           Ok(n + 1)
         )";
     let package = Package::new("tasks-tried-elsewhere", source);
     let ran = support::faun(&["run"], &package.entry(), &[], b"");
     assert_eq!(ran.stdout, "False True\nTrue True\n", "{}", ran.stderr);
+}
+
+/// `sleep!` returns early at a stop and does not say so, where `sleep_until!` does.
+#[test]
+fn only_sleep_until_keeps_what_follows_from_coming_early() {
+    let source = "import faun.host {Host, Shared, both!, with_shared!, try_every_order!}
+
+        main!(host) -> (
+          world = {connecting: [], reading: [], typing: [], can_stop: True}
+          plain = try_every_order!(world, |_| said!(host, plain!), is_right)
+          until = try_every_order!(world, |_| said!(host, until!), is_right)
+          host.println!(\"${plain.outcome.is_ok()} ${until.outcome.is_ok()}\")
+          host.exit!(0)
+        )
+
+        is_right : List(Str) -> Bool
+        is_right(said) -> said == [\"stop\"] | said.first() == Ok(\"up\")
+
+        said! : (Host, (Host, Shared(List(Str))) => Result({}, _)) => List(Str)
+        said!(host, remind!) -> (
+          (_, said) = with_shared!([], |said| both!(
+            |_| (
+              host.stop_requests.wait!()?
+              said.change!(|words| (words.append(\"stop\"), {}))
+              Error(Stopped)
+            ),
+            |_| remind!(host, said),
+          ))
+          said
+        )
+
+        plain! : (Host, Shared(List(Str))) => Result({}, _)
+        plain!(host, said) -> (
+          host.monotonic_clock.sleep!(Duration.of_seconds(1))
+          said.change!(|words| (words.append(\"up\"), {}))
+          Error(Stopped)
+        )
+
+        until! : (Host, Shared(List(Str))) => Result({}, _)
+        until!(host, said) -> (
+          clock = host.monotonic_clock
+          clock.sleep_until!(clock.now!().shift(Duration.of_seconds(1)))?
+          said.change!(|words| (words.append(\"up\"), {}))
+          Error(Stopped)
+        )";
+    let package = Package::new("tasks-early", source);
+    let ran = support::faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!(ran.stdout, "False True\n", "{}", ran.stderr);
 }
 
 /// Its number would be of another state, or of none.
@@ -574,7 +622,7 @@ fn tasks_at_once_may_wait_for_different_things() {
         "both!(|_| read!(pair.one), |_| read!(pair.two))",
         "read_both!(pair.one, pair.two)",
         "read_some_of!(3, pair.one, pair.two)",
-        "twice!(|_| host.monotonic_clock.sleep!(second))",
+        "twice!(|_| host.monotonic_clock.sleep_until!(host.monotonic_clock.now!()))",
         "both!(|_| receiver.receive!(), |_| sender.send!(2).set_error(Stopped))",
         "each_at_once!(9, |_| listener.accept!(), |stream| (
           _ = both!(|_| read!(stream), |_| write!(stream))
@@ -611,7 +659,7 @@ fn task_that_ignores_its_stop_ends_the_program() {
 
         ignore! : Host => Result({}, _)
         ignore!(host) -> (
-          _ = host.monotonic_clock.sleep!(Duration.of_milliseconds(1))
+          host.monotonic_clock.sleep!(Duration.of_milliseconds(1))
           ignore!(host)
         )";
     let package = Package::new("task-ignores-stop", source);

@@ -66,7 +66,7 @@ joined_late! : Host => Result(Str, [Failed])
 joined_late!(host) -> host.workers.start!(20, |n| List.range(n).sum()) is (
   Error(NoRoom(_)) then Error(Failed)
   Ok(worker) then (
-    _ = host.monotonic_clock.sleep!(Duration.of_milliseconds(20))
+    host.monotonic_clock.sleep!(Duration.of_milliseconds(20))
     Ok("${worker.join!()}")
   )
 )

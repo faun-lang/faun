@@ -77,7 +77,7 @@ watch!(host, news, server, was_up) -> (
   is_up = checked.is_ok()
   line = if is_up then "up\n" else "down\n"
   if is_up != was_up then news.change!(|state| (state.add(line.to_utf8()), {})) else {}
-  host.monotonic_clock.sleep!(Duration.of_seconds(5))?
+  host.monotonic_clock.sleep!(Duration.of_seconds(5))
   watch!(host, news, server, is_up)
 )
 

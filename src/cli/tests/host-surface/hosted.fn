@@ -73,7 +73,7 @@ monotonic_now!(clock) -> clock.now!()
 monotonic_sleep_until! : (MonotonicClock, Instant) => Result({}, [Stopped])
 monotonic_sleep_until!(clock, deadline) -> clock.sleep_until!(deadline)
 
-monotonic_sleep! : (MonotonicClock, Duration) => Result({}, [Stopped])
+monotonic_sleep! : (MonotonicClock, Duration) => {}
 monotonic_sleep!(clock, duration) -> clock.sleep!(duration)
 
 host_wall_clock : Host -> WallClock
