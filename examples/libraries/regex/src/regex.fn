@@ -314,10 +314,8 @@ matching(pattern, text) -> Regex.compile(pattern).map(.matches(text)).ok_or(Fals
 
 # Whether `bytes`, from `from`, holds a `|` outside any group or class.
 chooses : (List(U8), Nat) -> Bool
-chooses(bytes, from) -> intersection(bytes, from) is (
-  Ok((_, after)) then bytes.get(after) == Ok('|')
-  Error(_) then False
-)
+chooses(bytes, from) ->
+  intersection(bytes, from) is Ok((_, after)) & bytes.get(after) == Ok('|')
 
 # Why a pattern is not one.
 Problem = [Unbalanced, UnclosedClass, NothingToRepeat, RepeatedRepeat, BadRepeat, BadEscape, BadRange, Unsupported]
