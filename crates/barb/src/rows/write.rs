@@ -22,6 +22,9 @@ const INLINED: usize = 512;
 /// The most expressions all that is written out in one definition comes to.
 const GROWN: usize = 4 * WRITTEN;
 
+/// The most calls that run a loop in one walk written out.
+const LOOPS: usize = 1;
+
 /// The longest encoding of a constant taken apart to store what it holds
 /// as rows.
 const TAKEN_APART: usize = 4096;
@@ -97,6 +100,8 @@ pub(super) struct Writer<'a> {
     lists: Lists,
     recognised: Recognised,
     recursive: Vec<bool>,
+    /// The definitions that run a loop.
+    looping: Vec<bool>,
     slots: Slots,
     rows: RowTypes,
     called: HashSet<FnId>,
@@ -104,6 +109,8 @@ pub(super) struct Writer<'a> {
     /// Set where a walk being written out turned out not to end.
     endless: bool,
     written: usize,
+    /// How many calls that run a loop have been written.
+    loops: usize,
     /// How much was written out in the definition being written.
     grown: usize,
     /// What the definition being written read, and whether it holds rows.
@@ -115,19 +122,22 @@ pub(super) struct Writer<'a> {
 impl<'a> Writer<'a> {
     pub(super) fn new(program: &'a mut Program, lists: Lists) -> Self {
         let recognised = program.recognised().clone();
-        let recursive = crate::calls::Graph::new(program).recursive();
+        let graph = crate::calls::Graph::new(program);
+        let (recursive, looping) = (graph.recursive(), graph.looping(&recognised));
         let current = program.entry();
         Self {
             program,
             lists,
             recognised,
             recursive,
+            looping,
             slots: Slots::default(),
             rows: RowTypes::default(),
             called: HashSet::default(),
             entered: Vec::new(),
             endless: false,
             written: 0,
+            loops: 0,
             grown: 0,
             read: HashSet::default(),
             current,
@@ -1025,6 +1035,7 @@ impl<'a> Writer<'a> {
             })
             .collect();
         let args = self.program.terms.store_atoms(args.into_iter());
+        self.loops += usize::from(self.looping[callee.index()]);
         let result = self.push(scope, Expr::Call(callee, args));
         if nothing {
             return Value::Nothing;
@@ -1190,13 +1201,18 @@ impl<'a> Writer<'a> {
         }
         let (bindings, level) = (scope.bindings.len(), scope.level);
         let learned = self.slots.undo.len();
-        let (written, changed) = (self.written, self.changed);
+        let (written, changed, loops) = (self.written, self.changed, self.loops);
         if self.entered.is_empty() {
             self.written = 0;
         }
         let value = self.enter_call(callee, body, known, args, scope);
         // A walk over a constant that builds no row is as well left a loop.
-        let kept = !self.endless && (reads || self.row(&value).is_some_and(|row| self.fits(&row)));
+        // So is one whose rounds run loops: those take the time, and each
+        // would be written again.
+        let few_loops = self.loops - loops <= LOOPS;
+        let kept = few_loops
+            && !self.endless
+            && (reads || self.row(&value).is_some_and(|row| self.fits(&row)));
         if kept {
             self.changed = true;
             if self.entered.is_empty() {
@@ -1214,6 +1230,7 @@ impl<'a> Writer<'a> {
         self.endless = false;
         self.written = written;
         self.changed = changed;
+        self.loops = loops;
         self.slots.take_back(learned);
         scope.bindings.truncate(bindings);
         scope.level = level;

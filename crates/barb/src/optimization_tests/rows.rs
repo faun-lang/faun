@@ -245,3 +245,51 @@ fn a_list_that_is_never_made_is_still_waited_for() {
         assert!(calls, "{}", p.render());
     }
 }
+
+/// `each(row, others, sum)` adds up a row, and at each element also
+/// `others` where `inner` says so.
+#[test]
+fn a_walk_whose_rounds_run_loops_stays_a_loop() {
+    for inner in [false, true] {
+        let (mut p, w, entry) = with_record(3, |b, w, list, n| b.call(w.total, &[list, n]));
+        let up_to = p.declare("up_to", &[w.nat, w.list], w.list);
+        p.define(up_to, |b, args| {
+            b.match_(args[0], w.nat, |b, ctor, less| {
+                if ctor == w.zero {
+                    return args[1];
+                }
+                let longer = b.con(w.cons, &[less[0], args[1]]);
+                b.call(up_to, &[less[0], longer])
+            })
+        });
+        let each = p.declare("each", &[w.list, w.list, w.nat], w.nat);
+        p.define(each, |b, args| {
+            b.match_(args[0], w.list, |b, ctor, fields| {
+                if ctor == w.nil {
+                    return args[2];
+                }
+                let sum = b.call(w.add, &[args[2], fields[0]]);
+                let sum = if inner {
+                    b.call(w.total, &[args[1], sum])
+                } else {
+                    sum
+                };
+                b.call(each, &[fields[1], args[1], sum])
+            })
+        });
+        let outer = p.declare("outer", &[w.nat, w.nat], w.nat);
+        p.define(outer, |b, args| {
+            let row = counted(b, &w, args[0], 3);
+            let empty = b.con(w.nil, &[]);
+            let others = b.call(up_to, &[args[1], empty]);
+            let sum = b.call(entry, &[args[0], args[1]]);
+            b.call(each, &[row, others, sum])
+        });
+        p.set_entry(outer);
+        let p = held(p, &w, outer);
+        let body = p.function(outer).body().unwrap();
+        let calls = crate::walk::within(&p, body)
+            .any(|expr| matches!(p.expr(expr), crate::Expr::Call(callee, _) if callee == each));
+        assert_eq!(calls, inner, "{}", p.render());
+    }
+}

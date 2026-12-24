@@ -111,6 +111,18 @@ impl<'a> Graph<'a> {
         recursive_rounds(&self.calls, &self.rounds)
     }
 
+    /// Which definitions run a loop, their own or one they call, but for the
+    /// operations that are `recognised`.
+    pub(super) fn looping(&self, recognised: &Recognised) -> Vec<bool> {
+        let mut looping = self.recursive();
+        for &id in self.rounds.iter().flatten() {
+            let calls = &self.calls[id.index()];
+            looping[id.index()] = !recognised.is_recognised(id)
+                && (looping[id.index()] || calls.iter().any(|&callee| looping[callee.index()]));
+        }
+        looping
+    }
+
     /// What of each definition is seen to end, whatever it is passed.
     pub(super) fn ends(&self, recognised: &Recognised) -> Vec<super::ends::Ends> {
         super::ends::ends(self.program, recognised, &self.calls, &self.rounds)
