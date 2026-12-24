@@ -91,12 +91,12 @@ fn no_capability_is_exported_open() {
     for target in &targets() {
         let host = std::fs::read_to_string(standard().join("targets").join(target).join("host.fn"))
             .unwrap();
-        let exports = host
-            .lines()
-            .find_map(|line| line.strip_prefix("export {"))
+        let (_, exports) = host
+            .split_once("\nexport {")
             .unwrap_or_else(|| panic!("{target} exports nothing"));
+        let (exports, _) = exports.split_once('}').unwrap();
         for open in exports
-            .split([',', '}'])
+            .split([',', '\n'])
             .filter_map(|name| name.trim().strip_suffix(".*"))
         {
             assert!(OPEN.contains(&open), "{target} exports `{open}.*`");
