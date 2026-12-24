@@ -2,7 +2,7 @@
 # Linux has built them, so they are a capability of their own.
 
 import shared.types {Entry, Kind, Info, OpenError, ListError, InspectError, SyncError, CloseError}
-import calls {Handle, outcome, opened, is_passing, path, above_streams!, open_beneath!, sync_file!, open_error, close_error, directory_error}
+import calls {Handle, outcome, opened!, is_passing, path, open_beneath!, sync_file!, open_error, close_error, directory_error}
 
 export {Directories.*, Directory}
 
@@ -88,10 +88,9 @@ listing_room = 32768
 # Opens a path in the directory, again some times at most where a signal came
 # or the name moved.
 opening_in! : (Handle, List(U8), Nat) => Result(Handle, Nat)
-opening_in!(directory, path, tries) -> opened(directory.open_in!(path, entry_flags)) is (
-  Ok(handle) then above_streams!(handle)
+opening_in!(directory, path, tries) -> opened!(directory.open_in!(path, entry_flags)) is (
   Error(code) if is_passing(code) & tries > 0 then opening_in!(directory, path, tries - 1)
-  Error(code) then Error(code)
+  opened then opened
 )
 
 # `name` as the system reads it, where it is one part of a name.

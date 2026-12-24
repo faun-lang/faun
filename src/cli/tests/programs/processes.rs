@@ -166,6 +166,20 @@ fn program_with_closed_streams_starts_others() {
     assert_eq!(written, expected.repeat(3));
 }
 
+/// Where a program was started without a stream, the system gives the stream's
+/// number to what is opened next, and what the program prints would go there.
+#[test]
+fn nothing_opened_takes_the_number_of_a_stream() {
+    let built = Built::new("numbers.fn");
+    let written = built.run_with("{} <&- >&- 2>&- && cat result");
+    let numbers: Vec<u32> = written
+        .split_whitespace()
+        .map(|number| number.parse().unwrap())
+        .collect();
+    assert!(numbers.len() > 9, "{written}");
+    assert!(numbers.iter().all(|&number| number > 2), "{written}");
+}
+
 /// Nothing stays open, unwaited for or in memory.
 #[test]
 fn many_programs_leave_nothing() {
