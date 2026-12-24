@@ -77,7 +77,7 @@ total!(host) -> (
   Ok(read.map_error(|_| Unread)?.fold(0, |sum, line| sum + line.size()))
 )
 "#;
-    let source = format!("import std.host {{Host}}\n{source}");
+    let source = format!("import faun.host {{Host}}\n{source}");
     assert!(!builds_the_lines("carried-file", &source));
     let package = Package::new("carried-file", &source);
     let files = Directory::from([("lines".to_owned(), b"ab\nc\n".to_vec())]);
@@ -178,7 +178,7 @@ fn keeps_lines_with_another_use() {
 #[test]
 fn keeps_a_list_read_beside_output() {
     let source = r#"
-import std.host {Host, Reader, Stdin}
+import faun.host {Host, Reader, Stdin}
 
 asked! : (Host, Reader(Stdin), List(Nat)) => Result(List(Nat), [Unread])
 asked!(host, reader, sizes) -> (
@@ -205,7 +205,7 @@ main!(host) -> (
 #[test]
 fn keeps_a_list_the_program_checks() {
     let source = r#"
-import std.host {Stdin}
+import faun.host {Stdin}
 
 digits! : (Stdin, List(U8)) => Result(List(U8), [NotADigit, Unread])
 digits!(input, digits) -> input.read_some!(1) is (

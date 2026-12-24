@@ -59,7 +59,7 @@ fn counted_loops_read_what_they_write() {
     let package = Package::new(
         "counted-room-read",
         r#"
-        import std {Succ}
+        import faun {Succ}
 
         copy : (Nat, Nat, List(U8)) -> List(U8)
         copy(0, _, out) -> out

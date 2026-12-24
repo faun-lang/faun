@@ -155,7 +155,7 @@ expect List.range(60).drop(4).all(|bits| (
 ))
 ";
     let package = support::Package::new("every-shift", "");
-    let root = package.entry().with_file_name("std");
+    let root = package.entry().with_file_name("library");
     copy_standard(&standard(), &root);
     for target in ["shared", "x86_64-linux"] {
         let target = Path::new("targets").join(target);
@@ -168,7 +168,7 @@ expect List.range(60).drop(4).all(|bits| (
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .arg("test")
             .arg(&module)
-            .env("FAUN_STD", &root)
+            .env("FAUN_LIBRARY", &root)
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&output.stderr);

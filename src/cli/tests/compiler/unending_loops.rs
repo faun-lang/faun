@@ -268,11 +268,35 @@ fn loops_and_calls(name: &str, walk: &str) -> usize {
 
 #[test]
 fn leaves_out_an_unread_loop_that_is_seen_to_end() {
+    let walk = "walk : Nat -> Nat\nwalk(n) -> down(n, 0)\n\ndown : (Nat, Nat) -> Nat\n\
+                down(0, sum) -> sum\ndown(n, sum) -> down(n - 1, sum * n + 1)";
+    assert_eq!(kept("counted-down", walk), 0);
+}
+
+/// The first four may run for ever. The others end, for a reason the compiler
+/// does not look for: only a count down is one that it does.
+#[test]
+fn keeps_an_unread_loop_that_is_not_seen_to_end() {
     for (name, walk) in [
         (
-            "counted-down",
-            "walk : Nat -> Nat\nwalk(n) -> down(n, 0)\n\ndown : (Nat, Nat) -> Nat\n\
-             down(0, sum) -> sum\ndown(n, sum) -> down(n - 1, sum * n + 1)",
+            "unbounded",
+            "walk : Nat -> Nat\nwalk(0) -> 1\nwalk(n) -> walk(n + 2)",
+        ),
+        (
+            "bound-moves",
+            "walk : Nat -> Nat\nwalk(n) -> up(0, n)\n\nup : (Nat, Nat) -> Nat\n\
+             up(at, end) -> if at < end then up(at + 1, end + 1) else at",
+        ),
+        (
+            "one-path-stays",
+            "walk : Nat -> Nat\nwalk(n) -> down(n, n)\n\ndown : (Nat, Nat) -> Nat\n\
+             down(0, m) -> m\ndown(n, m) -> if m % 3 == 1 then down(n, m) else down(n - 1, m + 1)",
+        ),
+        (
+            "undone",
+            "walk : Nat -> Nat\nwalk(n) -> trade(n, n)\n\ntrade : (Nat, Nat) -> Nat\n\
+             trade(0, m) -> m\ntrade(n, 0) -> trade(n - 1, n)\n\
+             trade(n, m) -> trade(n + 1, m - 1)",
         ),
         (
             "counted-up",
@@ -296,35 +320,6 @@ fn leaves_out_an_unread_loop_that_is_seen_to_end() {
              through : (List(Nat), Nat) -> Nat\nthrough(xs, at) -> xs.get(at) is (\n  \
              Ok(x) then through(xs.set(at, x * x + at), at + 1)\n  \
              Error(_) then xs.sum()\n)",
-        ),
-    ] {
-        assert_eq!(kept(name, walk), 0, "{name}");
-    }
-}
-
-/// Each may run for ever, or ends for a reason the compiler does not look for.
-#[test]
-fn keeps_an_unread_loop_that_is_not_seen_to_end() {
-    for (name, walk) in [
-        (
-            "unbounded",
-            "walk : Nat -> Nat\nwalk(0) -> 1\nwalk(n) -> walk(n + 2)",
-        ),
-        (
-            "bound-moves",
-            "walk : Nat -> Nat\nwalk(n) -> up(0, n)\n\nup : (Nat, Nat) -> Nat\n\
-             up(at, end) -> if at < end then up(at + 1, end + 1) else at",
-        ),
-        (
-            "one-path-stays",
-            "walk : Nat -> Nat\nwalk(n) -> down(n, n)\n\ndown : (Nat, Nat) -> Nat\n\
-             down(0, m) -> m\ndown(n, m) -> if m % 3 == 1 then down(n, m) else down(n - 1, m + 1)",
-        ),
-        (
-            "undone",
-            "walk : Nat -> Nat\nwalk(n) -> trade(n, n)\n\ntrade : (Nat, Nat) -> Nat\n\
-             trade(0, m) -> m\ntrade(n, 0) -> trade(n - 1, n)\n\
-             trade(n, m) -> trade(n + 1, m - 1)",
         ),
     ] {
         assert_ne!(kept(name, walk), 0, "{name}");
