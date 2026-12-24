@@ -359,8 +359,9 @@ struct Rewrite<'a> {
     rules: Rules,
     budget: Budget,
     inline_depth: usize,
-    /// Sibling arms reuse local levels, so truncate bindings at each arm
-    /// boundary.
+    /// What each local in reach is written as, by its level, which nothing is
+    /// for a field of an arm. Sibling arms reuse levels, so it is cut back at
+    /// each arm boundary.
     written: Vec<Option<ExprId>>,
     calls: HashMap<Call, (Atom, ExprId)>,
     /// Calls on known values evaluated earlier in the pass, so a definition
@@ -434,19 +435,13 @@ enum Operand {
     Value(super::ConstId),
 }
 
+/// A body being written, whose bindings are those in [`Rewrite::written`]
+/// from the level `base` up to `level`, where the next goes.
 struct Scope {
-    bindings: Vec<ExprId>,
-    level: usize,
-    /// Local levels are absolute, while binding indices are relative to `base`.
     base: usize,
+    level: usize,
 }
 
-impl Scope {
-    fn wrote(&self, atom: Atom) -> Option<ExprId> {
-        let at = atom.0.index();
-        self.bindings.get(at.checked_sub(self.base)?).copied()
-    }
-}
 impl<'a> Rewrite<'a> {
     fn new(
         program: &'a mut Program,
@@ -498,14 +493,11 @@ impl Rewrite<'_> {
     ) -> Body {
         self.written.truncate(level);
         self.written.resize(level, None);
-        let mut scope = Scope {
-            bindings: vec![],
-            level,
-            base: level,
-        };
+        let mut scope = Scope { base: level, level };
         let result = write(self, &mut scope);
-        let tail = if result.0.index() + 1 == scope.level && !scope.bindings.is_empty() {
-            scope.bindings.pop().expect("the last binding")
+        let tail = if result.0.index() + 1 == scope.level && scope.level > level {
+            scope.level -= 1;
+            self.wrote(result).expect("the last binding")
         } else if let Some(value) = self.known(result).filter(|_| self.rules.evaluates()) {
             // Other arms may leave the binding unread when the selected arm
             // returns its value.
@@ -513,7 +505,10 @@ impl Rewrite<'_> {
         } else {
             self.program.terms.push(Expr::Atom(result))
         };
-        self.program.terms.store_body(&scope.bindings, tail)
+        let bindings: Vec<_> = (self.written[level..scope.level].iter().copied())
+            .map(|binding| binding.expect("a binding of the body"))
+            .collect();
+        self.program.terms.store_body(&bindings, tail)
     }
 
     fn into(&mut self, body: Body, locals: &mut Locals, scope: &mut Scope) -> Atom {
@@ -690,7 +685,7 @@ impl Rewrite<'_> {
             return value;
         }
         let value = self.push(expr, scope);
-        let wrote = *scope.bindings.last().expect("a value just written");
+        let wrote = self.wrote(value).expect("a value just written");
         self.shapes.insert(shape, (value, wrote));
         value
     }
@@ -785,7 +780,7 @@ impl Rewrite<'_> {
         let args = self.store_operands(&args);
         let value = self.push(Expr::Call(called, args), scope);
         if let Some(call) = call {
-            let wrote = *scope.bindings.last().expect("a call just written");
+            let wrote = self.wrote(value).expect("a call just written");
             self.calls.insert(call, (value, wrote));
         }
         value
@@ -861,10 +856,7 @@ impl Rewrite<'_> {
     /// point.
     fn spliced(&mut self, body: Body, scope: &mut Scope) -> Atom {
         for &binding in &self.program.bindings(body.bindings).to_vec() {
-            scope.bindings.push(binding);
-            self.written.truncate(scope.level);
-            self.written.push(Some(binding));
-            scope.level += 1;
+            self.bind(binding, scope);
         }
         match self.program.expr(body.tail) {
             Expr::Atom(atom) => atom,
@@ -1421,7 +1413,7 @@ impl Rewrite<'_> {
     }
 
     fn constant(&self, scope: &Scope, atom: Atom) -> Option<super::ConstId> {
-        let Expr::Static(value) = self.program.expr(scope.wrote(atom)?) else {
+        let Expr::Static(value) = self.program.expr(self.wrote_within(scope, atom)?) else {
             return None;
         };
         Some(value)
@@ -1488,7 +1480,7 @@ impl Rewrite<'_> {
     }
 
     fn op_call(&self, scope: &Scope, atom: Atom) -> Option<BinaryCall> {
-        self.operation(self.program.expr(scope.wrote(atom)?))
+        self.operation(self.program.expr(self.wrote_within(scope, atom)?))
     }
 
     fn operation(&self, expr: Expr) -> Option<BinaryCall> {
@@ -1535,6 +1527,11 @@ impl Rewrite<'_> {
         *self.written.get(atom.0.index())?
     }
 
+    /// [`Self::wrote`], for a binding of the body being written itself.
+    fn wrote_within(&self, scope: &Scope, atom: Atom) -> Option<ExprId> {
+        (atom.0.index() >= scope.base).then(|| self.wrote(atom))?
+    }
+
     fn remainder_by(&self, atom: Atom, modulus: Atom) -> bool {
         let Some(Expr::Call(called, args)) = self.written_as(atom) else {
             return false;
@@ -1557,11 +1554,13 @@ impl Rewrite<'_> {
 
     fn push(&mut self, expr: Expr, scope: &mut Scope) -> Atom {
         let id = self.program.terms.push(expr);
-        scope.bindings.push(id);
+        self.bind(id, scope)
+    }
+
+    fn bind(&mut self, binding: ExprId, scope: &mut Scope) -> Atom {
         let value = Atom(Local::at(scope.level));
         self.written.truncate(scope.level);
-        self.written.resize(scope.level, None);
-        self.written.push(Some(id));
+        self.written.push(Some(binding));
         scope.level += 1;
         value
     }
