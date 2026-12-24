@@ -121,6 +121,7 @@ mod selects;
 mod sequence;
 mod shifts;
 mod short_calls;
+mod signed_words;
 mod simplify;
 mod sink;
 mod split;
@@ -281,6 +282,8 @@ mod rotate_tests;
 mod select_tests;
 #[cfg(test)]
 mod short_calls_tests;
+#[cfg(test)]
+mod signed_words_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
