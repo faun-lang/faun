@@ -443,7 +443,7 @@ fn endless_list_hangs_where_its_length_is_read() {
 /// Definitions with a base case their arguments never reach, and an
 /// expression reading only a value or a size known in advance.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-const MISSED_BASE_CASES: [[&str; 3]; 5] = [
+const MISSED_BASE_CASES: [[&str; 3]; 7] = [
     [
         "missed-number",
         "walk(n, m) -> if n == 1000 then 7 else walk(n, m)",
@@ -463,6 +463,25 @@ const MISSED_BASE_CASES: [[&str; 3]; 5] = [
         "missed-argument",
         "walk(n, xs) -> if n == 1000 then xs else walk(n, xs)",
         "walk(n, [n, 2]).size()",
+    ],
+    [
+        "missed-field",
+        "Pair = {list: List(Nat), n: Nat}
+
+         walk : (Nat, Pair) -> Pair
+         walk(n, pair) ->
+           if n == 1000 then pair else walk(n, {list: [pair.n, n], n: pair.n + 1})
+
+         walked(n) -> walk(n, {list: [n, 2], n})",
+        "walked(n).list.size()",
+    ],
+    [
+        "missed-list",
+        "never : Nat -> []
+         never(n) -> never(n + 1)
+
+         few(n) -> if n == 1 then never(n) else [n, 2]",
+        "few(n).size()",
     ],
     [
         "missed-guard",

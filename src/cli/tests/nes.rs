@@ -205,7 +205,7 @@ const KERNELS: [Kernel; 8] = [
     kernel("band", 160, 793_485),
     kernel("count", 32, 1_013_492),
     kernel("find", 172, 736_887),
-    kernel("glide", 4, 183_881),
+    kernel("glide", 4, 27_774),
     kernel("move", 83, 310_152),
     kernel("rand", 90, 420_969),
     kernel("touch", 16, 128_422),

@@ -4,11 +4,8 @@
 //!
 //! A case is one test. Most measure what 100 more steps of a small program
 //! cost, through `StepCost`; the rest read a function of `faun emit target`.
-//! A test named `gap_` checks a behaviour the compiler lacks, through
-//! `assert_gap`.
 
 use crate::support;
-use crate::support::assert_gap;
 use crate::support::emitted::{Emitted, Pattern, Stage, bounded};
 use crate::support::step_cost::{STEPS, StepCost};
 use faun_machine::ir::Class;
@@ -1144,10 +1141,10 @@ fn list_reversed_where_it_is_returned_is_built_forwards() {
     );
 }
 
-/// The four steps are the same every time round, so the list of them
-/// could be built once before the loop.
+/// The four steps are read at a place only the run finds, and their list is
+/// never built.
 #[test]
-fn gap_list_of_unchanging_values_is_built_once() {
+fn short_list_read_at_a_place_found_at_run_time_is_not_built() {
     let cost = StepCost::of(
         "
         walk : (Nat, Nat, Nat) -> Nat
@@ -1162,7 +1159,7 @@ fn gap_list_of_unchanging_values_is_built_once() {
         ",
     );
     assert_eq!(cost.printed(), "9465");
-    assert_gap(cost.allocations() == 0, &cost);
+    assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
 /// `following` returns `Ok` of three values from a loop, and `walk`

@@ -3,6 +3,7 @@ mod chains;
 mod cleanup;
 mod invariants;
 mod leaves;
+mod rows;
 mod sequences;
 
 use super::budget::{Budget, LimitExceeded};
@@ -66,6 +67,7 @@ fn schedules() -> Vec<(&'static str, Stages)> {
                 super::normalize::resimplify(p, &[id]);
             }
         }),
+        ("rows", super::rows::rows),
         ("simplifying", super::normalize::simplify),
         ("loop invariants", super::lift::invariant::lift),
         ("unread parameters", super::unread::unread),

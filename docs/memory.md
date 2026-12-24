@@ -1,8 +1,9 @@
 # Memory
 
-How immutable values live in memory. All of it happens in machine IR, and a
-program cannot observe any of it but by time and space. [`faun emit storage`](#seeing-what-a-program-does)
-and `faun emit claims` show the choices.
+How immutable values live in memory. Machine IR makes these choices, but for
+the rows Barb makes of short lists, and a program cannot observe any of them
+but by time and space. [`faun emit storage`](#seeing-what-a-program-does) and
+`faun emit claims` show them.
 
 ## What is counted
 
@@ -17,6 +18,10 @@ of three objects with a reference count:
   so too, unless the program extends values of it that it still uses, as a
   search does. Then it is a chain of cells, whose steps share their rest.
 - **A large natural.** A small one is in the word itself.
+
+A list that is given one short length wherever the program stores it is none
+of these. Barb holds it as a record of its elements, a row, stored as any
+record is.
 
 A one-constructor wrapper is stored as what it wraps. Data known at compile
 time, and a constructor without fields, lie in the image with a count that
