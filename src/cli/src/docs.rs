@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use faun_diagnostics::Diagnostic;
 use faun_diagnostics::commands::{cannot_create, cannot_write};
 use faun_diagnostics::warnings::undocumented;
-use faun_frontend::ast::Item;
+use faun_frontend::ast::{Item, Span};
 use faun_frontend::check::written_scheme;
 use faun_frontend::modules::{LoadedModule, LoadedProgram};
 use faun_frontend::{CheckedProgram, ModuleId, Symbol};
@@ -180,7 +180,7 @@ impl Page {
         merge(
             &mut self.children,
             other.children,
-            |a, b| a.path == b.path,
+            |a, b| a.path == b.path && a.heading == b.heading,
             |known, more| known.summary.extend(more.summary),
         );
     }
@@ -199,6 +199,8 @@ pub(crate) struct Child {
     pub path: String,
     pub kind: PageKind,
     pub summary: Variants<String>,
+    /// The comment in the export list that it comes under.
+    pub heading: Option<String>,
 }
 
 /// What has been warned of. A definition that several targets share is one.
@@ -221,7 +223,7 @@ impl Pages<'_> {
         // Only there is the target's host mounted, as `faun.host`.
         if is_standard_library(program) {
             let host = self.module(program.host, "host", "host/");
-            pages[0].children.push(child("host", &host[0]));
+            pages[0].children.push(child("host", None, &host[0]));
             pages.extend(host);
         }
         pages
@@ -250,14 +252,19 @@ impl Pages<'_> {
             children: Vec::new(),
         };
         let mut beneath = Vec::new();
-        for (name, constructors) in exports(module, source) {
+        for Export {
+            name,
+            constructors,
+            heading,
+        } in exports(module, source)
+        {
             if let Some(&exported) = self.find(&module.public.modules, &name) {
                 let pages = self.module(exported, &name, &format!("{directory}{name}/"));
-                page.children.push(child(&name, &pages[0]));
+                page.children.push(child(&name, heading, &pages[0]));
                 beneath.extend(pages);
             } else if let Some(binding) = self.find(&module.public.types, &name) {
                 let type_page = self.type_page(binding.canonical, &name, directory, constructors);
-                page.children.push(child(&name, &type_page));
+                page.children.push(child(&name, heading, &type_page));
                 beneath.push(type_page);
             } else if let Some(&canonical) = self.find(&module.public.values, &name) {
                 let value = self.value(canonical, &name);
@@ -395,29 +402,48 @@ impl Pages<'_> {
     }
 }
 
-/// The names `module` exports, in the order its export list writes them,
-/// each with whether its constructors go with it.
-fn exports(module: &LoadedModule, source: &str) -> Vec<(String, bool)> {
-    let syntax = &module.syntax;
-    syntax
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Exports(exports) => Some(&syntax.tree[exports.exports]),
-            _ => None,
-        })
-        .flatten()
-        .map(|export| (export.name.text(source).to_owned(), export.constructors))
-        .collect()
+struct Export {
+    name: String,
+    constructors: bool,
+    heading: Option<String>,
 }
 
-fn child(name: &str, page: &Page) -> Child {
+/// What `module` exports, in the order its export list writes it. A comment on
+/// lines of its own in the list is the heading of what follows it.
+fn exports(module: &LoadedModule, source: &str) -> Vec<Export> {
+    let syntax = &module.syntax;
+    let mut found = Vec::new();
+    for item in &syntax.items {
+        let Item::Exports(exports) = item else {
+            continue;
+        };
+        let mut heading = None;
+        let mut start = exports.span.start;
+        for export in &syntax.tree[exports.exports] {
+            let above = Span {
+                start,
+                end: export.name.0.start,
+            };
+            heading = definitions::heading(above.text(source)).or(heading);
+            start = export.name.0.end;
+            found.push(Export {
+                name: export.name.text(source).to_owned(),
+                constructors: export.constructors,
+                heading: heading.clone(),
+            });
+        }
+    }
+    found
+}
+
+fn child(name: &str, heading: Option<String>, page: &Page) -> Child {
     Child {
         name: name.to_owned(),
         path: page.path.clone(),
         kind: page.kind,
         summary: (page.comment)
             .map(|comment| comment.split("\n\n").next().unwrap_or("").to_owned()),
+        heading,
     }
 }
 

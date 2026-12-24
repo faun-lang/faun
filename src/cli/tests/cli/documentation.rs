@@ -328,3 +328,28 @@ fn a_target_has_one_root_module() {
         "{stderr}"
     );
 }
+
+#[test]
+fn groups_types_under_the_comments_of_an_export_list() {
+    let scratch = Package::empty("grouped-docs");
+    let entry = scratch.write(
+        "shapes.fn",
+        "export {\n  Point,\n  # Flat shapes\n  Circle, # and ovals\n  Square,\n  \
+         # Solid shapes,\n  # with a volume\n  Ball,\n}\n\n\
+         # A place.\nPoint = Nat\n\n# Round.\nCircle = Nat\n\n\
+         # Even.\nSquare = Nat\n\n# Round.\nBall = Nat\n",
+    );
+    let site = scratch.root().join("site");
+    document(&entry, &site, &[]);
+    let index = read(&site.join("index.html"));
+    let navigation = r#"<li><a href="Point.html">Point</a></li></ul><h3>Flat shapes</h3><ul><li><a href="Circle.html">Circle</a></li><li><a href="Square.html">Square</a></li></ul><h3>Solid shapes, with a volume</h3><ul><li><a href="Ball.html">Ball</a></li></ul>"#;
+    assert!(index.contains(navigation), "{index}");
+    let headings: Vec<&str> = index
+        .split("<h2>")
+        .filter_map(|rest| rest.split_once("</h2><dl").map(|(heading, _)| heading))
+        .collect();
+    assert_eq!(
+        headings,
+        ["Types", "Flat shapes", "Solid shapes, with a volume"]
+    );
+}

@@ -250,6 +250,9 @@ sidebar. Each group is in source order.
 paragraph is the summary. For a type without its own comment in an imported
 module, the module comment serves as the description.
 
+**Group a long export list under comments.** `faun docs` shows a comment on a
+line of its own there as the heading of the types and modules after it.
+
 **Examples teach. Tests verify.** Put examples in `expect` lines directly
 after the last clause of a function or method. Use only names a caller
 can import. A blank line ends the examples. Keep as many tests as needed

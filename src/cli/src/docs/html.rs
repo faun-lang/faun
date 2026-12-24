@@ -6,7 +6,7 @@ use super::definitions::{Definition, Origin};
 use super::highlight::{escape, highlight};
 use super::parts::{blocks, members};
 use super::variants::{On, Variants, runs};
-use super::{Links, PackageName, Page, PageKind};
+use super::{Child, Links, PackageName, Page, PageKind};
 
 /// The files every page shares, each by its path from the site's root.
 pub(crate) const SHARED: [(&str, &[u8]); 8] = [
@@ -130,32 +130,36 @@ impl<'a> Site<'a> {
     fn list_pages(&self, page: &Page, root: &str, html: &mut String) {
         let _ = write!(
             html,
-            r#"<details class="pages" open><summary>All of {}</summary><ul>"#,
+            r#"<details class="pages" open><summary>All of {}</summary>"#,
             escape(self.package.in_sentence)
         );
-        for other in self.pages {
-            let module = module_directory(other);
-            if !page.path.starts_with(module) {
-                continue;
+        let index = &self.pages[0];
+        for (heading, children) in under_headings(index) {
+            if let Some(heading) = heading {
+                let _ = write!(html, "<h3>{}</h3>", escape(heading));
             }
-            let within = if module.is_empty() {
-                ""
-            } else {
-                r#" class="within""#
-            };
-            let current = if other.path == page.path {
-                r#" aria-current="page""#
-            } else {
-                ""
-            };
-            let _ = write!(
-                html,
-                r#"<li{within}><a href="{root}{}"{current}>{}</a></li>"#,
-                other.path,
-                escape(&self.title_of(other))
-            );
+            html.push_str("<ul>");
+            if heading.is_none() {
+                list_page(page, &index.path, self.package.title, root, html);
+            }
+            for child in children {
+                self.list_child(page, child, root, html);
+            }
+            html.push_str("</ul>");
         }
-        html.push_str("</ul></details>");
+        html.push_str("</details>");
+    }
+
+    /// `child`, and what it holds where `page` is within it.
+    fn list_child(&self, page: &Page, child: &Child, root: &str, html: &mut String) {
+        list_page(page, &child.path, &child.name, root, html);
+        let directory = child.path.strip_suffix("index.html");
+        if directory.is_some_and(|directory| page.path.starts_with(directory)) {
+            let module = self.pages.iter().find(|other| other.path == child.path);
+            for child in module.iter().flat_map(|module| &module.children) {
+                self.list_child(page, child, root, html);
+            }
+        }
     }
 
     fn list_definitions(&self, page: &Page, html: &mut String) {
@@ -247,11 +251,23 @@ impl<'a> Site<'a> {
     }
 
     fn children(&self, page: &Page, root: &str, html: &mut String) {
-        for (kind, heading) in [(PageKind::Type, "Types"), (PageKind::Module, "Modules")] {
-            let children: Vec<_> = page.children.iter().filter(|c| c.kind == kind).collect();
+        let of_kind = |kind| {
+            let children = page.children.iter();
+            children
+                .filter(|child| child.heading.is_none() && child.kind == kind)
+                .collect()
+        };
+        let mut lists = vec![
+            ("Types", of_kind(PageKind::Type)),
+            ("Modules", of_kind(PageKind::Module)),
+        ];
+        let headed = under_headings(page).into_iter();
+        lists.extend(headed.filter_map(|(heading, children)| Some((heading?, children))));
+        for (heading, children) in lists {
             if children.is_empty() {
                 continue;
             }
+            let heading = escape(heading);
             let _ = write!(html, r#"<h2>{heading}</h2><dl class="children">"#);
             for child in children {
                 let _ = write!(
@@ -427,12 +443,37 @@ impl<'a> Site<'a> {
     }
 }
 
-/// The directory of the module that lists `page`: `host/` for `host/Reader.html`,
-/// and the root for `host/index.html`.
-fn module_directory(page: &Page) -> &str {
-    let own = page.path.strip_suffix("index.html").unwrap_or(&page.path);
-    let own = own.strip_suffix('/').unwrap_or(own);
-    own.rfind('/').map_or("", |slash| &own[..=slash])
+/// What a module's page leads to under each heading of its export list, after
+/// what comes before the first, which may be nothing.
+fn under_headings(page: &Page) -> Vec<(Option<&str>, Vec<&Child>)> {
+    let mut lists: Vec<(Option<&str>, Vec<&Child>)> = vec![(None, Vec::new())];
+    for child in &page.children {
+        let heading = child.heading.as_deref();
+        match lists.iter_mut().find(|(known, _)| *known == heading) {
+            Some((_, children)) => children.push(child),
+            None => lists.push((heading, vec![child])),
+        }
+    }
+    lists
+}
+
+/// The entry of the page at `path` in the navigation of `page`.
+fn list_page(page: &Page, path: &str, title: &str, root: &str, html: &mut String) {
+    let within = if path.trim_end_matches("/index.html").contains('/') {
+        r#" class="within""#
+    } else {
+        ""
+    };
+    let current = if path == page.path {
+        r#" aria-current="page""#
+    } else {
+        ""
+    };
+    let title = escape(title);
+    let _ = write!(
+        html,
+        r#"<li{within}><a href="{root}{path}"{current}>{title}</a></li>"#
+    );
 }
 
 /// How a definition on `page` is named from outside it: `List.` for a method.
