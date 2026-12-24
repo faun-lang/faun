@@ -257,7 +257,7 @@ pub enum Skipped {
 impl Skipped {
     const fn why(self) -> &'static str {
         match self {
-            Self::RightSide => "this side runs only where the left does not decide",
+            Self::RightSide => "on a `Bool`, this side runs only where the left does not decide",
             Self::ClauseGuard | Self::ArmGuard => {
                 "a guard runs only where the patterns before it match"
             }
