@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 /// Accepts each connection without the poller, and then waits on it with the one
 /// poller.
-const REUSED_ID: &str = "import faun.host {TcpListener, TcpStream, Ip}
+const REUSED_ID: &str = "import faun {Ip}
+import faun.host {TcpListener, TcpStream}
          import poller {Poller, Source.*, Event.*, Next.*}
 
          main!(host) -> (
@@ -57,7 +58,8 @@ const REUSED_ID: &str = "import faun.host {TcpListener, TcpStream, Ip}
            (watching, Error(_)) then watching
          )";
 
-const MAP_CONNECTION: &str = r#"import faun.host {TcpListener, TcpStream, AcceptError, Reader, Ip}
+const MAP_CONNECTION: &str = r#"import faun {Ip}
+import faun.host {TcpListener, TcpStream, AcceptError, Reader}
 
         main!(host) -> (
           port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)

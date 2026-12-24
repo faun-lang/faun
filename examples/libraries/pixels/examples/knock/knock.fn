@@ -11,7 +11,8 @@ package {
   },
 }
 
-import faun.host {Host, Ip, CloseRequested, Draw, KeyDown}
+import faun {Ip}
+import faun.host {Host, CloseRequested, Draw, KeyDown}
 import pixels {Window, paint}
 import poller {Poller, Source.*, Event.*, Next.*}
 

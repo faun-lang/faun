@@ -25,7 +25,8 @@ import http {
   request_to,
 }
 import faun {close_after!}
-import faun.host {Host, Files, IoError, Ip}
+import faun {Ip}
+import faun.host {Host, Files, IoError}
 
 # The site: where its files are, and what has been asked for.
 Site = {files: Files, counts: Counts}

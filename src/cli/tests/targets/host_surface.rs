@@ -78,12 +78,11 @@ fn hosts_in_tier_agree() {
 /// records of capabilities, and plain data that grants nothing.
 #[test]
 fn no_capability_is_exported_open() {
-    const OPEN: [&str; 8] = [
+    const OPEN: [&str; 7] = [
         "Host",
         "Pins",
         "OutputMode",
         "EditMode",
-        "Ip",
         "Pull",
         "Source",
         "WindowEvent",
