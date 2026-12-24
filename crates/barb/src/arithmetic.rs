@@ -13,7 +13,7 @@ use super::{
     Body, CtorId, Expr, FnId, Operation, Program, SequenceOperation, TypeId, TypeShape, type_shape,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Term {
     Variable(u8),
     Number(BigUint),
@@ -323,7 +323,7 @@ fn canonical(term: Term) -> Term {
                 op,
                 Operation::Add | Operation::Mul | Operation::And | Operation::Or | Operation::Xor
             ) {
-                args.sort_by_cached_key(|arg| format!("{arg:?}"));
+                args.sort_unstable();
             }
             Term::Known(op, args)
         }
