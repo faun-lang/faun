@@ -192,7 +192,7 @@ asked!(host, reader, sizes) -> (
 
 main!(host) -> (
   sizes = asked!(host, Reader.new(host.stdin), [])
-  host.println!("${sizes.map(|sizes| sizes.fold(0, |sum, size| sum + size))}")
+  host.println!("${sizes.map(|all| all.fold(0, |sum, size| sum + size))}")
   host.exit!(0)
 )
 "#;
@@ -219,7 +219,7 @@ digits!(input, digits) -> input.read_some!(1) is (
 
 main!(host) -> (
   digits = digits!(host.stdin, [])
-  host.println!("${digits.map(|digits| digits.fold(1, |sum, digit| (sum * 7 + digit.to_nat()) % 9973))}")
+  host.println!("${digits.map(|all| all.fold(1, |sum, digit| (sum * 7 + digit.to_nat()) % 9973))}")
   host.exit!(0)
 )
 "#;
