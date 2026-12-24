@@ -617,9 +617,9 @@ wrap32(pattern) -> F32(U32.wrap(pattern))
 # exact, so their product or quotient, rounded once, is the nearest value.
 nearest32 : Spelled -> F32
 nearest32(Times(negative, digits, power)) if digits < 0x1000000 & power < 11 then
-  signed32(negative, F32.mul(F32.round_of_nat(digits), ten_to(power)))
+  signed32(negative, F32.round_of_nat(digits) * ten_to(power))
 nearest32(Over(negative, digits, power)) if digits < 0x1000000 & power < 11 then
-  signed32(negative, F32.div(F32.round_of_nat(digits), ten_to(power)))
+  signed32(negative, F32.round_of_nat(digits) / ten_to(power))
 nearest32(spelled) -> exactly32(spelled)
 expect agree32([Times(False, 16777215, 0), Times(False, 16777216, 0), Times(False, 16777217, 0)])
 expect agree32([Times(True, 16777215, 10), Times(False, 16777216, 10), Times(False, 16777217, 10)])

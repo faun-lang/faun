@@ -876,9 +876,9 @@ wrap64(pattern) -> F64(U64.wrap(pattern))
 # exact, so their product or quotient, rounded once, is the nearest value.
 nearest64 : Spelled -> F64
 nearest64(Times(negative, digits, power)) if digits < 0x20000000000000 & power < 23 then
-  signed64(negative, F64.mul(F64.round_of_nat(digits), ten_to(power)))
+  signed64(negative, F64.round_of_nat(digits) * ten_to(power))
 nearest64(Over(negative, digits, power)) if digits < 0x20000000000000 & power < 23 then
-  signed64(negative, F64.div(F64.round_of_nat(digits), ten_to(power)))
+  signed64(negative, F64.round_of_nat(digits) / ten_to(power))
 nearest64(spelled) -> exactly64(spelled)
 expect agree64([Times(False, 9007199254740991, 0), Times(False, 9007199254740992, 0), Times(False, 9007199254740993, 0)])
 expect agree64([Times(True, 9007199254740991, 22), Times(False, 9007199254740992, 22), Times(False, 9007199254740993, 22)])
