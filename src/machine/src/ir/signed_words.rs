@@ -964,7 +964,7 @@ impl Run {
     /// Whether every number the run reads is small.
     fn small(&self, rebuild: &Rebuild<'_>, b: &mut Builder) -> ValueId {
         let mut small = None;
-        for &atom in self.atoms.iter().rev() {
+        for &atom in &self.atoms {
             let bit = |b: &mut Builder| {
                 let (value, limit) = match atom {
                     Atom::Number(value)
