@@ -27,7 +27,7 @@ Socket : [
 ].(
   # Returns the next connection, which the watcher reports under the key.
   accept! : (Socket, Watcher, U64) =>
-    Result(Socket, [WouldWait, TooManyOpen, Other(Nat)])
+    Result(Socket, [WouldWait, TooManyOpen, Stopped, Other(Nat)])
   accept!(Listener(listener), watcher, key) ->
     listener.accept!(watcher, key).map(Stream)
   accept!(_, _, _) -> Error(Other(9))
@@ -46,17 +46,17 @@ Socket : [
   )
 
   read_onto! : (Socket, List(U8), Nat) =>
-    (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Other(Nat)]))
+    (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)]))
   read_onto!(Stream(stream), bytes, count) -> stream.read_onto!(bytes, count)
   read_onto!(_, bytes, _) -> (bytes, Error(Other(9)))
 
   read_input! : (Socket, List(U8), Nat) =>
-    (List(U8), Result(Nat, [WouldWait, IsADirectory, Other(Nat)]))
+    (List(U8), Result(Nat, [WouldWait, IsADirectory, Stopped, Other(Nat)]))
   read_input!(Input(input), bytes, count) -> input.read_onto!(bytes, count)
   read_input!(_, bytes, _) -> (bytes, Error(Other(9)))
 
   write_some_pieces! : (Socket, List(List(U8))) =>
-    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
   write_some_pieces!(Stream(stream), pieces) -> stream.write_some_pieces!(pieces)
   write_some_pieces!(_, _) -> Error(Other(9))
 

@@ -413,6 +413,8 @@ performed!(Poller(tools, sockets, state), side, Accepting(listener, value)) -> (
     Error(WouldWait) then waited!(poller, side, Accepting(listener, value))
     Error(TooManyOpen) then
       Fired(pausing!(poller, side), Accepted(listener, Error(TooManyOpen), value))
+    Error(Stopped) then
+      Fired(pausing!(poller, side), Accepted(listener, Error(Stopped), value))
     Error(Other(code)) then
       Fired(pausing!(poller, side), Accepted(listener, Error(Other(code)), value))
   )
@@ -455,6 +457,8 @@ performed!(
       Fired(over(poller, side), Received(stream, read, Error(Reset), value))
     Error(TimedOut) then
       Fired(over(poller, side), Received(stream, read, Error(TimedOut), value))
+    Error(Stopped) then
+      Fired(over(poller, side), Received(stream, read, Error(Stopped), value))
     Error(Other(code)) then
       Fired(over(poller, side), Received(stream, read, Error(Other(code)), value))
   )
@@ -484,6 +488,8 @@ performed!(
       Fired(unsendable(poller, side), Sent(stream, Error(TimedOut), value))
     Error(Stalled) then
       Fired(unsendable(poller, side), Sent(stream, Error(Stalled), value))
+    Error(Stopped) then
+      Fired(unsendable(poller, side), Sent(stream, Error(Stopped), value))
     Error(Other(code)) then
       Fired(unsendable(poller, side), Sent(stream, Error(Other(code)), value))
   )
@@ -514,6 +520,8 @@ performed!(Poller(tools, sockets, state), side, ReadingInput(bytes, count, value
     Error(WouldWait) then waited!(poller, side, ReadingInput(read, count, value))
     Error(IsADirectory) then
       Fired(over(poller, side), InputRead(read, Error(IsADirectory), value))
+    Error(Stopped) then
+      Fired(over(poller, side), InputRead(read, Error(Stopped), value))
     Error(Other(code)) then
       Fired(over(poller, side), InputRead(read, Error(Other(code)), value))
   )
@@ -580,7 +588,7 @@ expect unsent([[1, 2], [], [3]], 2) == [[3]]
 expect unsent([[1, 2], []], 2) == []
 
 connect_failure : ConnectError -> Result(Id(TcpStream), [
-  Refused, Unreachable, TimedOut, Denied, TooManyOpen, Cancelled, Other(Nat)
+  Refused, Unreachable, TimedOut, Denied, TooManyOpen, Cancelled, Stopped, Other(Nat)
 ])
 connect_failure(error) -> Error(error)?
 

@@ -148,7 +148,7 @@ WatchedTcpListener : [WatchedTcpListener(Handle)].(
   # Returns the next connection, or `Error(WouldWait)` where none has come. The
   # watcher reports the stream's changes under the key.
   accept! : (WatchedTcpListener, Watcher, U64) =>
-    Result(WatchedTcpStream, [WouldWait, TooManyOpen, Other(Nat)])
+    Result(WatchedTcpStream, [WouldWait, TooManyOpen, Stopped, Other(Nat)])
   accept!(WatchedTcpListener(socket), Watcher(queue), key) ->
     accepted!(socket, accept_nonblocking!) is (
       Ok(stream) then registering!(stream, queue, key) is (
@@ -309,7 +309,8 @@ TcpStream : [TcpStream(Handle)].(
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
   fold_lines! :
-    (TcpStream, s, (s, Str) -> s) => Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
+    (TcpStream, s, (s, Str) -> s) =>
+      Result(s, [Reset, TimedOut, Stopped, Other(Nat), NotUtf8])
   fold_lines!(stream, state, step) ->
     without_writing(fold_every_line!(stream, state, step))
 
@@ -317,7 +318,8 @@ TcpStream : [TcpStream(Handle)].(
   # ending. Stops at the first read error or invalid UTF-8 line. Earlier
   # effects remain visible.
   each_line! :
-    (TcpStream, Str => {}) => Result({}, [Reset, TimedOut, Other(Nat), NotUtf8])
+    (TcpStream, Str => {}) =>
+      Result({}, [Reset, TimedOut, Stopped, Other(Nat), NotUtf8])
   each_line!(stream, step!) -> without_writing(run_every_line!(stream, step!))
 
   # Transforms each line without its ending and writes the result followed
@@ -365,7 +367,7 @@ finishing!(socket) -> outcome(socket.shut!(1)).map(|_| {}).map_error(send_error)
 # A read of lines that writes nothing fails only where reading does, or where
 # a line is not UTF-8.
 without_writing : Result(s, LinesError(ReceiveError, [])) ->
-  Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
+  Result(s, [Reset, TimedOut, Stopped, Other(Nat), NotUtf8])
 without_writing(Ok(state)) -> Ok(state)
 without_writing(Error(NotUtf8)) -> Error(NotUtf8)
 without_writing(Error(Reading(error))) -> Error(error)?
@@ -397,7 +399,8 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # finishes sending, or `Error(WouldWait)` where none have come. A request
   # for zero returns `Ok(Data([]))`.
   read_some! :
-    (WatchedTcpStream, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
+    (WatchedTcpStream, Nat) =>
+      Result(Chunk, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)])
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(stream, count) -> (
     (bytes, read) = stream.read_onto!([], count)
@@ -408,7 +411,7 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # returns it and how many there were. None is the end of what the peer sends,
   # where more than zero were requested.
   read_onto! : (WatchedTcpStream, List(U8), Nat) =>
-    (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Other(Nat)]))
+    (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
   read_onto!(WatchedTcpStream(socket), bytes, count) -> (
     (read, result) = socket.read!(bytes, count.min(longest_read))
@@ -418,14 +421,14 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   # Writes a prefix of the bytes and returns the number written, or
   # `Error(WouldWait)` where there is no room.
   write_some! : (WatchedTcpStream, List(U8)) =>
-    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
   write_some!(WatchedTcpStream(socket), bytes) -> sent(outcome(socket.write!(bytes)))
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written, or `Error(WouldWait)` where there is no room. The write may
   # end partway through a piece.
   write_some_pieces! : (WatchedTcpStream, List(List(U8))) =>
-    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
   write_some_pieces!(WatchedTcpStream(socket), pieces) ->
     sent(outcome(socket.write_pieces!(pieces)))
 
@@ -444,13 +447,14 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   close!(WatchedTcpStream(socket)) -> closing!(socket)
 )
 
-received : Result(a, Nat) -> Result(a, [WouldWait, Reset, TimedOut, Other(Nat)])
+received :
+  Result(a, Nat) -> Result(a, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)])
 received(Ok(value)) -> Ok(value)
 received(Error(code)) ->
   if is_waiting(code) then Error(WouldWait) else Error(receive_error(code))?
 
 sent : Result(Nat, Nat) ->
-  Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
 sent(Ok(count)) -> Ok(count)
 sent(Error(code)) ->
   if is_waiting(code) then Error(WouldWait) else Error(send_error(code))?

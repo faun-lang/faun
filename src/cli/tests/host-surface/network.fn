@@ -73,7 +73,7 @@ listener_close! : TcpListener => Result({}, CloseError)
 listener_close!(listener) -> listener.close!()
 
 watched_listener_accept! : (WatchedTcpListener, Watcher, U64) =>
-  Result(WatchedTcpStream, [WouldWait, TooManyOpen, Other(Nat)])
+  Result(WatchedTcpStream, [WouldWait, TooManyOpen, Stopped, Other(Nat)])
 watched_listener_accept!(listener, watcher, key) -> listener.accept!(watcher, key)
 
 watched_listener_address! : WatchedTcpListener => Result(Address, [Other(Nat)])
@@ -106,12 +106,12 @@ stream_write_pieces! : (TcpStream, List(List(U8))) => Result({}, SendError)
 stream_write_pieces!(stream, pieces) -> stream.write_pieces!(pieces)
 
 stream_fold_lines! :
-  (TcpStream, Nat) => Result(Nat, [Reset, TimedOut, Other(Nat), NotUtf8])
+  (TcpStream, Nat) => Result(Nat, [Reset, TimedOut, Stopped, Other(Nat), NotUtf8])
 stream_fold_lines!(stream, count) ->
   stream.fold_lines!(count, |n, line| n + line.size())
 
 stream_each_line! :
-  (TcpStream, Stdout) => Result({}, [Reset, TimedOut, Other(Nat), NotUtf8])
+  (TcpStream, Stdout) => Result({}, [Reset, TimedOut, Stopped, Other(Nat), NotUtf8])
 stream_each_line!(stream, output) -> stream.each_line!(|line| (
   _ = output.write!(line.to_utf8())
   {}
@@ -148,19 +148,20 @@ connecting_stream_close! : ConnectingTcpStream => Result({}, CloseError)
 connecting_stream_close!(stream) -> stream.close!()
 
 watched_stream_read_some! :
-  (WatchedTcpStream, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
+  (WatchedTcpStream, Nat) =>
+    Result(Chunk, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)])
 watched_stream_read_some!(stream, count) -> stream.read_some!(count)
 
 watched_stream_read_onto! : (WatchedTcpStream, List(U8), Nat) =>
-  (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Other(Nat)]))
+  (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)]))
 watched_stream_read_onto!(stream, bytes, count) -> stream.read_onto!(bytes, count)
 
 watched_stream_write_some! : (WatchedTcpStream, List(U8)) =>
-  Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
 watched_stream_write_some!(stream, bytes) -> stream.write_some!(bytes)
 
 watched_stream_write_some_pieces! : (WatchedTcpStream, List(List(U8))) =>
-  Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
 watched_stream_write_some_pieces!(stream, pieces) -> stream.write_some_pieces!(pieces)
 
 watched_stream_finish_writing! : WatchedTcpStream => Result({}, SendError)
@@ -206,11 +207,11 @@ stdin_watch_with! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
 stdin_watch_with!(input, watcher, key) -> input.watch_with!(watcher, key)
 
 watched_stdin_read_some! :
-  (WatchedStdin, Nat) => Result(Chunk, [WouldWait, IsADirectory, Other(Nat)])
+  (WatchedStdin, Nat) => Result(Chunk, [WouldWait, IsADirectory, Stopped, Other(Nat)])
 watched_stdin_read_some!(input, count) -> input.read_some!(count)
 
 watched_stdin_read_onto! : (WatchedStdin, List(U8), Nat) =>
-  (List(U8), Result(Nat, [WouldWait, IsADirectory, Other(Nat)]))
+  (List(U8), Result(Nat, [WouldWait, IsADirectory, Stopped, Other(Nat)]))
 watched_stdin_read_onto!(input, bytes, count) -> input.read_onto!(bytes, count)
 
 watched_stdin_close! : WatchedStdin => {}

@@ -30,6 +30,7 @@ FetchError = [
   BrokenPipe,
   Stalled,
   Malformed(ResponseFailure),
+  Stopped,
   Other(Nat),
 ]
 
@@ -107,6 +108,7 @@ finish!(host, next, until) -> next is (
         Error(End) then (poller, Error(Malformed(Truncated)))
         Error(Reset) then (poller, Error(Reset))
         Error(TimedOut | Cancelled | Closed | Busy) then (poller, Error(TimedOut))
+        Error(Stopped) then (poller, Error(Stopped))
         Error(Other(code)) then (poller, Error(Other(code)))
       )
     )
@@ -118,6 +120,7 @@ finish!(host, next, until) -> next is (
     TimedOut then Error(TimedOut)
     Denied then Error(Denied)
     TooManyOpen then Error(TooManyOpen)
+    Stopped then Error(Stopped)
     Other(code) then Error(Other(code))
   ))
   (Fired(poller, _) | Empty(poller)) then (poller, Error(TimedOut))

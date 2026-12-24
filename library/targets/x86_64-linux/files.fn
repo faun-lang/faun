@@ -70,12 +70,13 @@ InputFile : [InputFile(Handle)].(
 
   # Reads the remaining bytes as text, or returns `Error(NotUtf8)` for
   # invalid UTF-8.
-  read_text! : InputFile => Result(Str, [IsADirectory, Other(Nat), NotUtf8])
+  read_text! : InputFile => Result(Str, [IsADirectory, Stopped, Other(Nat), NotUtf8])
   read_text!(file) -> read_everything_as_text!(file)
 
   # Reads the remaining text as lines without their endings, as `Str.lines`
   # does. Returns `Error(NotUtf8)` for invalid UTF-8.
-  read_lines! : InputFile => Result(List(Str), [IsADirectory, Other(Nat), NotUtf8])
+  read_lines! :
+    InputFile => Result(List(Str), [IsADirectory, Stopped, Other(Nat), NotUtf8])
   read_lines!(file) -> read_every_line!(file)
 
   # Applies the step to the state and each line in order, returning the
@@ -84,13 +85,15 @@ InputFile : [InputFile(Handle)].(
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
   fold_lines! :
-    (InputFile, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), NotUtf8])
+    (InputFile, s, (s, Str) -> s) =>
+      Result(s, [IsADirectory, Stopped, Other(Nat), NotUtf8])
   fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))
 
   # Calls an effectful function on each line in order, without its line
   # ending. Stops at the first read error or invalid UTF-8 line. Earlier
   # effects remain visible.
-  each_line! : (InputFile, Str => {}) => Result({}, [IsADirectory, Other(Nat), NotUtf8])
+  each_line! :
+    (InputFile, Str => {}) => Result({}, [IsADirectory, Stopped, Other(Nat), NotUtf8])
   each_line!(file, step!) -> without_writing(run_every_line!(file, step!))
 
   # Transforms each line without its ending and writes the result followed

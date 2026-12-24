@@ -41,7 +41,7 @@ ListError = [Missing, Denied, NotUtf8, Other(Nat)]
 InspectError = [Missing, Denied, Escapes, Malformed, Other(Nat)]
 
 # A failure to read from a stream.
-ReadError = [IsADirectory, Other(Nat)]
+ReadError = [IsADirectory, Stopped, Other(Nat)]
 
 # A failure to decode a line, read from the input or write to the output.
 LinesError(e, f) = [NotUtf8, Reading(e), Writing(f)]
@@ -66,9 +66,26 @@ RemoveError = [NotFound, Denied, NotADirectory, IsADirectory, Escapes, Malformed
 # A failure to obtain random bytes from the system.
 EntropyError = [NoEntropy]
 
-# A common error type for file and stream operations. Use `?` to propagate
-# errors whose tags occur here.
-IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpty, Escapes, Malformed, BrokenPipe, NoSpace, Stalled, Unsupported, CrossesFileSystems, Other(Nat)]
+# A common error type for opening, reading, decoding, writing and renaming
+# files and streams. Includes `NotUtf8` for text that cannot be decoded.
+IoError = [
+  Missing,
+  Denied,
+  AlreadyExists,
+  NotADirectory,
+  IsADirectory,
+  NotEmpty,
+  Escapes,
+  Malformed,
+  NotUtf8,
+  BrokenPipe,
+  NoSpace,
+  Stalled,
+  Stopped,
+  Unsupported,
+  CrossesFileSystems,
+  Other(Nat),
+]
 
 # A reading of the monotonic clock. Two readings in the same run give an
 # elapsed duration. The clock’s origin and whether it advances during
@@ -302,16 +319,18 @@ Datagram = {from: Address, bytes: List(U8)}
 BindError = [AddressInUse, AddressUnavailable, Denied, TooManyOpen, Other(Nat)]
 
 # A failure to accept a connection.
-AcceptError = [TooManyOpen, Other(Nat)]
+AcceptError = [TooManyOpen, Stopped, Other(Nat)]
 
 # A failure to connect to an address.
-ConnectError = [Refused, Unreachable, TimedOut, Denied, TooManyOpen, Other(Nat)]
+ConnectError = [
+  Refused, Unreachable, TimedOut, Denied, TooManyOpen, Stopped, Other(Nat)
+]
 
 # A failure to receive bytes.
-ReceiveError = [Reset, TimedOut, Other(Nat)]
+ReceiveError = [Reset, TimedOut, Stopped, Other(Nat)]
 
 # A failure to send bytes.
-SendError = [Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)]
+SendError = [Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)]
 
 # A failure to receive a datagram. `TooLong` is one longer than was asked for,
 # which is lost.

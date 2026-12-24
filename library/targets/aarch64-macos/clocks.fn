@@ -27,14 +27,16 @@ MonotonicClock : [MonotonicClock].(
   now!(_) -> Instant(clock!(monotonic))
 
   # Waits until the deadline. Returns immediately if it has passed and may
-  # wake later than requested.
-  sleep_until! : (MonotonicClock, Instant) => {}
-  sleep_until!(_, Instant(deadline)) -> sleeping!(deadline)
+  # wake later than requested. Nothing here stops a program's wait yet.
+  sleep_until! : (MonotonicClock, Instant) => Result({}, [Stopped])
+  sleep_until!(_, Instant(deadline)) -> (
+    sleeping!(deadline)
+    Ok({})
+  )
 
   # Waits at least the given duration. Returns immediately for zero or a
   # negative duration.
-  sleep! : (MonotonicClock, Duration) => {}
-  sleep!(_, duration) if duration <= Duration.zero then {}
+  sleep! : (MonotonicClock, Duration) => Result({}, [Stopped])
   sleep!(clock, duration) -> clock.sleep_until!(clock.now!().shift(duration))
 )
 

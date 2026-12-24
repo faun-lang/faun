@@ -95,18 +95,23 @@ LocalSocket : [LocalSocket(Handle)].(
 
   # Writes a prefix of the bytes and returns the number written, or
   # `Error(WouldWait)` where there is no room.
-  write_some! : (LocalSocket, List(U8)) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
+  write_some! : (LocalSocket, List(U8)) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
   write_some!(LocalSocket(socket), bytes) -> sent(outcome(socket.write!(bytes)))
 
   # Writes a prefix of the bytes and shares the memory with the server.
   # Returns the number of bytes written, as `write_some!` does. The program
   # retains the memory.
-  write_some_sharing! : (LocalSocket, List(U8), SharedMemory) => Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
-  write_some_sharing!(LocalSocket(socket), bytes, SharedMemory(file)) -> sent(outcome(socket.send_handle!(bytes, file)))
+  write_some_sharing! : (LocalSocket, List(U8), SharedMemory) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
+  write_some_sharing!(LocalSocket(socket), bytes, SharedMemory(file)) ->
+    sent(outcome(socket.send_handle!(bytes, file)))
 
   # Returns up to the given number of bytes, `Ok(End)` when the server
   # closes the connection, or `Error(WouldWait)` where none have come.
-  read_some! : (LocalSocket, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
+  read_some! :
+    (LocalSocket, Nat) =>
+      Result(Chunk, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)])
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(LocalSocket(socket), count) -> (
     (bytes, answer) = socket.read!([], count.min(longest_read))

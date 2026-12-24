@@ -63,24 +63,33 @@ Source(c) : [
 Event(c) : [
   Accepted(
     Id(TcpListener),
-    Result(Id(TcpStream), [TooManyOpen, Cancelled, Closed, Busy, Other(Nat)]),
+    Result(Id(TcpStream), [TooManyOpen, Cancelled, Closed, Busy, Stopped, Other(Nat)]),
     c,
   ),
   Connected(
     Result(Id(TcpStream), [
-      Refused, Unreachable, TimedOut, Denied, TooManyOpen, Cancelled, Other(Nat)
+      Refused,
+      Unreachable,
+      TimedOut,
+      Denied,
+      TooManyOpen,
+      Cancelled,
+      Stopped,
+      Other(Nat),
     ]),
     c,
   ),
   Received(
     Id(TcpStream),
     List(U8),
-    Result({}, [End, Reset, TimedOut, Cancelled, Closed, Busy, Other(Nat)]),
+    Result({}, [End, Reset, TimedOut, Cancelled, Closed, Busy, Stopped, Other(Nat)]),
     c,
   ),
   Sent(
     Id(TcpStream),
-    Result({}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Closed, Other(Nat)]),
+    Result(
+      {}, [Reset, BrokenPipe, TimedOut, Stalled, Cancelled, Closed, Stopped, Other(Nat)]
+    ),
     c,
   ),
   DatagramReceived(
@@ -88,7 +97,9 @@ Event(c) : [
     Result(Datagram, [TooLong, TimedOut, Cancelled, Closed, Busy, Other(Nat)]),
     c,
   ),
-  InputRead(List(U8), Result({}, [End, IsADirectory, Cancelled, Busy, Other(Nat)]), c),
+  InputRead(
+    List(U8), Result({}, [End, IsADirectory, Cancelled, Busy, Stopped, Other(Nat)]), c
+  ),
   Elapsed(Result({}, [Cancelled]), c),
   StopRequested(Result({}, [Cancelled, Other(Nat)]), c),
   WindowChanged(Result({}, [Cancelled]), c),
