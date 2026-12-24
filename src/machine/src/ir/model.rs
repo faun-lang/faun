@@ -808,9 +808,19 @@ pub struct Region {
     pub ops: Range,
     /// A missing terminator requires instructions that cannot fall through.
     pub terminator: Option<Terminator>,
-    /// Whether the loop this is the body of is not known to end. The ranges
-    /// of its results hold only once it has.
-    pub may_hang: bool,
+    pub termination: Termination,
+}
+
+/// What is known of the loop a region is the body of. The ranges of its results
+/// hold only once it has ended, so one that nothing reads is left out only where
+/// it [`Self::Ends`]: a pass that forgets to say costs time, not meaning.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Termination {
+    /// No pass said, or the region is no loop's body.
+    #[default]
+    Unsaid,
+    Ends,
+    MayHang,
 }
 
 /// Unit returns still transfer control back to the caller.

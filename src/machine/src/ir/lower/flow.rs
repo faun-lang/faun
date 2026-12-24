@@ -2,7 +2,7 @@ use super::{
     Callee, Class, FunctionIds, LoopBody, LoweredValue, Lowering, Program, ReturnTo, ReturnValue,
     Round, ValueId, calls_of, met, returned, tail_calls, tails,
 };
-use crate::ir::Builder;
+use crate::ir::{Builder, Termination};
 
 pub(super) struct EnclosingLoop {
     id: barb::FnId,
@@ -45,9 +45,11 @@ impl Lowering<'_> {
         let run = body.bindings.range();
         body.bindings = barb::Range::of(run.start + prefix.len(), run.len() - prefix.len());
         b.loop_(args, returns, |b, state| {
-            if !self.facts.returns(id) {
-                b.may_hang();
-            }
+            b.ends(if self.facts.returns(id) {
+                Termination::Ends
+            } else {
+                Termination::MayHang
+            });
             let mut locals = self.parameters(b, id, state);
             locals.extend(prefix.into_iter().map(Some));
             let mut statics = vec![None; locals.len()];

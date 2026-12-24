@@ -1332,7 +1332,7 @@ impl Pass<'_> {
 
     fn enter(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
         let old = self.source.region(region);
-        b.keep_hanging(old);
+        b.ends(old.termination);
         for (&old, &new) in self.source.values(old.params).iter().zip(params) {
             self.mapped(old, new);
         }

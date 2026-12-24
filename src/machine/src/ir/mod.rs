@@ -172,7 +172,7 @@ pub use model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, ConcatFormat, DataId, Definition,
     Direction, Exit, Function, FunctionId, Holds, Known, KnownId, KnownLeaf, KnownLeaves, Line,
     Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Site, Span,
-    Terminator, Type, TypeId, ValueId, Width, WordWidth,
+    Termination, Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
 pub(crate) use optimize::{
     Lowered, Optimization, Pass, optimize_lowering, pass_names, report_unused, rewritten, run,

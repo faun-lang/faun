@@ -1,7 +1,8 @@
 use super::*;
 use crate::ir::{
-    Layout,
+    Layout, Termination,
     evaluate::{Config, Evaluation, RejectHost, evaluate},
+    test_support::left_unread,
     validate,
 };
 
@@ -1135,5 +1136,30 @@ fn leaves_folds_whose_terms_wait_for_one_another_or_for_nothing() {
     for kind in [Folded::ReadsTotal, Folded::Skips, Folded::Undivided, uneven] {
         let wide = widen(float_fold(100, kind), Batch::Sixteen);
         assert!(wide.byte_chunks().is_empty(), "{kind:?}");
+    }
+}
+
+/// The rounds a batch leaves are the loop's own, and say what it said.
+#[test]
+fn a_batched_loop_that_may_hang_stays_unread() {
+    let ramp = Folded::Ramp {
+        start: 1.0,
+        total_first: true,
+    };
+    for (p, batch) in [
+        (sum(100, 9), Batch::Eight),
+        (count_flags(200, 1), Batch::Eight),
+        (float_fold(100, ramp), Batch::Sixteen),
+        (float_fold(100, Folded::Steady), Batch::Sixteen),
+    ] {
+        let left = |termination| {
+            left_unread(p.clone(), termination, |p| {
+                let before = p.ops.len();
+                let wide = widen(p, batch);
+                assert_ne!(wide.ops.len(), before, "nothing was batched");
+                wide
+            })
+        };
+        assert_eq!(left(Termination::MayHang), left(Termination::Ends) + 1);
     }
 }

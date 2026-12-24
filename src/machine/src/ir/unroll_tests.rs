@@ -1,5 +1,5 @@
-use super::test_support::returned;
-use super::{Binary, Class, Op, Program, Relation, ValueId, unroll::unroll, validate};
+use super::test_support::{left_unread, returned};
+use super::{Binary, Class, Op, Program, Relation, Termination, ValueId, unroll::unroll, validate};
 
 /// What a loop summing squares is like.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -318,4 +318,36 @@ fn writes_out_a_loop_that_may_leave_early() {
 #[test]
 fn keeps_a_loop_that_may_leave_early_and_folds_little() {
     assert!(unroll(&searching(5, true)).is_none());
+}
+
+/// The inner loop's rounds are written out in each round of the outer one, whose
+/// count the program asks for.
+#[test]
+fn a_loop_that_may_hang_stays_unread_round_one_written_out() {
+    let (mut p, main) = Program::new("main");
+    let asked = p.declare("asked", &[], &[Class::Word]);
+    p.define(asked, |b, _| {
+        let rounds = b.constant(Class::Word, 9);
+        b.ret(&[rounds]);
+    });
+    p.define(main, |b, _| {
+        let rounds = b.call_one(asked, &[]);
+        let zero = b.constant(Class::Word, 0);
+        let sum = b.loop_(&[zero, zero], &[Class::Word], |b, outer| {
+            let few = b.constant(Class::Word, 3);
+            let zero = b.constant(Class::Word, 0);
+            let inner = b.loop_(&[zero, outer[1]], &[Class::Word], |b, state| {
+                squares(b, state, few, false);
+            });
+            squares(b, &[outer[0], inner[0]], rounds, false);
+        });
+        b.ret(&sum);
+    });
+    let left = |termination| {
+        left_unread(p.clone(), termination, |p| {
+            unroll(&p).expect("three rounds")
+        })
+    };
+    assert_eq!(left(Termination::MayHang), 1);
+    assert_eq!(left(Termination::Ends), 0);
 }

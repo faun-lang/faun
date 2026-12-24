@@ -11,7 +11,7 @@ use super::contract::Effects;
 use super::rewrite::Replacements;
 use super::{
     DataId, Exit, FunctionId, Op, Origin, Program, Range, Region, RegionId, Returns, Span,
-    Terminator, ValueId,
+    Termination, Terminator, ValueId,
 };
 
 /// `program` without what nothing reads.
@@ -44,7 +44,7 @@ pub(crate) fn prune(mut program: Program) -> Program {
                 params: Range::EMPTY,
                 ops: Range::EMPTY,
                 terminator: None,
-                may_hang: false,
+                termination: Termination::Unsaid,
             };
         }
     }
@@ -577,7 +577,8 @@ impl Read {
 
 /// A loop that no longer continues ends, whatever was known of it before.
 fn may_hang(source: &Program, body: RegionId) -> bool {
-    source.region(body).may_hang && !source.exits(body, Exit::Continue).is_empty()
+    source.region(body).termination != Termination::Ends
+        && !source.exits(body, Exit::Continue).is_empty()
 }
 
 fn leaves(source: &Program, region: RegionId) -> bool {

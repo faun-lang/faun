@@ -2217,7 +2217,7 @@ fn unread_and_unproven(effects: super::Effects, exit: super::Exit) -> [usize; 2]
         let one = b.constant(Class::Word, 1);
         b.call(callee, &[one]);
         b.loop_(&[one], &[Class::Word], |b, state| {
-            b.may_hang();
+            b.ends(super::Termination::MayHang);
             b.exit_if(state[0], |b| b.break_(state));
             b.leave(exit, state);
         });

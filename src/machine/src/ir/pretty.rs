@@ -7,7 +7,7 @@
 
 use std::fmt::Write;
 
-use super::{Class, Definition, FunctionId, Op, Program, RegionId, Returns, ValueId};
+use super::{Class, Definition, FunctionId, Op, Program, RegionId, Returns, Termination, ValueId};
 
 const CLASS_LEGEND: &str = "\
 # Classes are per-value representation requirements, not source types.
@@ -267,7 +267,10 @@ impl<'a> Printer<'a> {
         let program = self.program;
         let region = program.region(id);
         let indent = "  ".repeat(depth);
-        let ending = if region.may_hang { "  # may hang" } else { "" };
+        let ending = match region.termination {
+            Termination::MayHang => "  # may hang",
+            Termination::Unsaid | Termination::Ends => "",
+        };
         let _ = writeln!(
             out,
             "{indent}r{}({}):{ending}",

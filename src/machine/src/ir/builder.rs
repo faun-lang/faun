@@ -3,8 +3,8 @@
 
 use super::model::{
     Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Direction, Exit, FunctionId,
-    Offset, Op, Range, Region, RegionId, Relation, ShapeId, Terminator, TypeId, ValueId, Width,
-    wrap,
+    Offset, Op, Range, Region, RegionId, Relation, ShapeId, Termination, Terminator, TypeId,
+    ValueId, Width, wrap,
 };
 use super::program::{Convertible, Program};
 
@@ -19,7 +19,7 @@ pub struct Builder<'a> {
     ops: &'a mut Vec<Op>,
     results: &'a mut Vec<Range>,
     terminator: Option<Terminator>,
-    may_hang: bool,
+    termination: Termination,
 }
 
 impl Builder<'_> {
@@ -65,7 +65,7 @@ impl Builder<'_> {
             ops: &mut Vec::new(),
             results: &mut Vec::new(),
             terminator: None,
-            may_hang: false,
+            termination: Termination::Unsaid,
         };
         build(&mut builder, &params)?;
         Ok(builder.finish())
@@ -972,8 +972,8 @@ impl Builder<'_> {
         });
     }
 
-    /// Break values must fit the declared result classes. The loop is known
-    /// to end unless its body calls `may_hang`.
+    /// Break values must fit the declared result classes. The loop stays where
+    /// nothing reads its results unless its body says that it ends.
     pub fn loop_(
         &mut self,
         initial: &[ValueId],
@@ -1014,14 +1014,10 @@ impl Builder<'_> {
         self.exit(Exit::Break, values);
     }
 
-    /// Say that the loop this is the body of is not known to end.
-    pub(super) const fn may_hang(&mut self) {
-        self.may_hang = true;
-    }
-
-    /// Writing `old` again here makes a loop no surer to end.
-    pub(super) const fn keep_hanging(&mut self, old: Region) {
-        self.may_hang |= old.may_hang;
+    /// Say whether the loop this is the body of ends. Writing the body of one
+    /// loop into another makes neither surer to end.
+    pub(super) fn ends(&mut self, termination: Termination) {
+        self.termination = self.termination.max(termination);
     }
 
     fn exit(&mut self, exit: Exit, values: &[ValueId]) {
@@ -1055,7 +1051,7 @@ impl Builder<'_> {
             ops: self.ops,
             results: self.results,
             terminator: None,
-            may_hang: false,
+            termination: Termination::Unsaid,
         };
         build(&mut builder, &params);
         let region = builder.finish();
@@ -1119,7 +1115,7 @@ impl Builder<'_> {
             params: self.params,
             ops: Range::of(start, len),
             terminator: self.terminator,
-            may_hang: self.may_hang,
+            termination: self.termination,
         }
     }
 }

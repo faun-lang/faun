@@ -5,7 +5,7 @@ use super::builder::Builder;
 use super::contract::{Contract, Effects, Frequency};
 use super::model::{
     Class, DataId, Definition, Exit, Function, FunctionId, Op, Origin, Parameter, Range, Reads,
-    Region, RegionId, Returns, ShapeId, Span, Symbol, ValueId,
+    Region, RegionId, Returns, ShapeId, Span, Symbol, Termination, ValueId,
 };
 use barb::index::{Pool, append_range};
 
@@ -814,7 +814,7 @@ impl Program {
             params: values,
             ops: Range::default(),
             terminator: None,
-            may_hang: false,
+            termination: Termination::Unsaid,
         });
         let name = self.symbol(name);
         let returns = self.sign(returns);
