@@ -13,7 +13,7 @@ export {Set}
 # Equal members must hash alike. Insertion order determines the order of
 # `to_list` and `fold` but does not affect equality. See also `SortedSet`
 # for members in ascending order.
-Set(k) : Map(k, Bool).(
+Set(k) : Map(k, {}).(
   # The empty set.
   #
   # The same as `with_seed(0)`.
@@ -55,7 +55,7 @@ Set(k) : Map(k, Bool).(
   #
   # An existing member keeps its position. A missing value goes at the end.
   insert : (Set(k), k) -> Set(k) where Hashable(k)
-  insert(Set(members), key) -> Set(Map.insert(members, key, True))
+  insert(Set(members), key) -> Set(Map.insert(members, key, {}))
   expect Set.of_list([1]).insert(2).insert(1).to_list() == [1, 2]
   expect Set.empty.insert(1).contains(1)
 
