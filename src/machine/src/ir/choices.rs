@@ -64,7 +64,8 @@ fn choose_innermost(program: &Program) -> Option<Program> {
 }
 
 /// The conditions of the `If`s to choose: in a loop, testing what was
-/// loaded, and yielding nothing a later branch tests.
+/// loaded, and yielding nothing a later branch tests, or a distance, which
+/// says nothing to a branch that tests it.
 fn chosen(
     program: &Program,
     defined: &Definitions<'_>,
@@ -79,8 +80,9 @@ fn chosen(
                 condition,
                 then_region,
                 else_region,
-            } if !results.iter().any(|result| tested.contains(result))
-                && is_loaded(program, defined, condition) =>
+            } if (!results.iter().any(|result| tested.contains(result))
+                && is_loaded(program, defined, condition))
+                || is_distance(program, defined, condition, [then_region, else_region]) =>
             {
                 Leaving::of(program, [then_region, else_region], results).map(|_| condition)
             }
@@ -185,6 +187,30 @@ fn picks_operands(program: &Program, arms: [RegionId; 2], left: ValueId, right: 
         program.ops(arm).is_empty().then_some(value)
     });
     yields == [Some(left), Some(right)] || yields == [Some(right), Some(left)]
+}
+
+/// Whether each arm is one operation of the two loaded numbers the test
+/// compared, as where they are the distance between them. Both arms wait for
+/// both numbers, so what a branch would be spared is the operation alone.
+fn is_distance(
+    program: &Program,
+    defined: &Definitions<'_>,
+    condition: ValueId,
+    arms: [RegionId; 2],
+) -> bool {
+    let Some(Op::Compare {
+        left,
+        right,
+        relation: Relation::Less,
+    }) = defined.op(condition)
+    else {
+        return false;
+    };
+    let reads_both = |arm| {
+        matches!(*program.ops(arm), [Op::Binary { left: one, right: other, .. }]
+            if [one, other] == [left, right] || [one, other] == [right, left])
+    };
+    arms.into_iter().all(reads_both) && is_loaded(program, defined, condition)
 }
 
 /// The most values [`is_loaded`] looks at before it gives up.
