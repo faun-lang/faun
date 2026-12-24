@@ -1,0 +1,84 @@
+# Hands each connection to the next of four workers, which returns every line
+# it receives. Stops after as many connections as its second argument says.
+
+import faun.host {Ip, TcpListener, TcpStream, Workers, Worker, Sender, Receiver}
+
+main!(host) -> (
+  arguments = host.args!()
+  port = U16.from_utf8(arguments.get(1).ok_or([])).ok_or(0)
+  count = Nat.from_utf8(arguments.get(2).ok_or([])).ok_or(0)
+  host.listeners.open!({ip: Ip.loopback, port}) is Ok(listener)
+    else return host.exit!(1)
+  served = with_workers!(host.workers, listener, count, 4, [])
+  _ = listener.close!()
+  host.println!("served ${served.inspect()}")
+  host.exit!(0)
+)
+
+Serving = {streams: Sender(TcpStream), worker: Worker(Nat)}
+
+with_workers! : (Workers, TcpListener, Nat, Nat, List(Serving)) => List(Nat)
+with_workers!(_, listener, count, 0, serving) ->
+  stop!(hand_out!(listener, serving, count), [])
+with_workers!(workers, listener, count, left, serving) -> workers.channel!() is (
+  Error(_) then stop!(serving, [])
+  Ok((streams, given)) then
+    workers.start!(given, |receiver| answer_all!(receiver, 0)) is (
+      Ok(worker) then
+        with_workers!(workers, listener, count, left - 1, [{streams, worker}, *serving])
+      Error(NoRoom(receiver)) then (
+        unserved!(receiver.close!())
+        unserved!(streams.close!())
+        stop!(serving, [])
+      )
+    )
+)
+
+# Gives connections to the workers in turn, the first of the list next.
+hand_out! : (TcpListener, List(Serving), Nat) => List(Serving)
+hand_out!(_, serving, 0) -> serving
+hand_out!(_, [], _) -> []
+hand_out!(listener, [next, *others], left) -> listener.accept!() is (
+  Error(_) then [next, *others]
+  Ok(stream) then (
+    next.streams.send!(stream) is (
+      Ok(_) then {}
+      Error(Closed(unsent)) then (
+        _ = unsent.close!()
+        {}
+      )
+    )
+    hand_out!(listener, append(others, next), left - 1)
+  )
+)
+
+append : (List(Serving), Serving) -> List(Serving)
+append([], last) -> [last]
+append([first, *rest], last) -> [first, *append(rest, last)]
+
+stop! : (List(Serving), List(Nat)) => List(Nat)
+stop!([], served) -> served
+stop!([{streams, worker}, *rest], served) -> (
+  unserved!(streams.close!())
+  stop!(rest, served.append(worker.join!()))
+)
+
+unserved! : List(TcpStream) => {}
+unserved!([]) -> {}
+unserved!([stream, *rest]) -> (
+  _ = stream.close!()
+  unserved!(rest)
+)
+
+answer_all! : (Receiver(TcpStream), Nat) => Nat
+answer_all!(receiver, count) -> receiver.receive!() is (
+  Ok(stream) then (
+    _ = stream.map_lines!(stream, |line| line)
+    _ = stream.close!()
+    answer_all!(receiver, count + 1)
+  )
+  Error(Ended) then (
+    unserved!(receiver.close!())
+    count
+  )
+)

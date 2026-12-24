@@ -1,0 +1,336 @@
+# What workers and channels do, one scene to a line.
+
+import faun.host {
+  Host,
+  Workers,
+  Worker,
+  Sender,
+  Receiver,
+  WatchedReceiver,
+  WatchedSender,
+  Watcher,
+  Instant,
+}
+
+main!(host) -> (
+  shown!(host, "values", values!)
+  shown!(host, "joined late", joined_late!)
+  shown!(host, "counted", counted!)
+  shown!(host, "sizes", sizes!)
+  shown!(host, "sender closes", sender_closes!)
+  shown!(host, "receiver closes", receiver_closes!)
+  shown!(host, "undelivered", undelivered!)
+  shown!(host, "full", full!)
+  shown!(host, "watched", watched!)
+  shown!(host, "nested", nested!)
+  shown!(host, "ends cross", ends_cross!)
+  host.exit!(0)
+)
+
+shown! : (Host, Str, Host => Result(Str, [Failed])) => {}
+shown!(host, name, scene!) -> scene!(host) is (
+  Ok(said) then host.println!("${name}: ${said}")
+  Error(Failed) then host.println!("${name}: failed")
+)
+
+# Runs the function on a worker and returns what it returned.
+apart! : (Host, a, a => r) => Result(r, [Failed])
+apart!(host, value, run!) -> host.workers.start!(value, run!) is (
+  Ok(worker) then Ok(worker.join!())
+  Error(NoRoom(_)) then Error(Failed)
+)
+
+# A channel's ends, passed to what closes both.
+with_channel! :
+  (Host, (Sender(a), Receiver(a)) => Result(b, [Failed])) => Result(b, [Failed])
+with_channel!(host, use!) -> host.workers.channel!() is (
+  Ok((sender, receiver)) then use!(sender, receiver)
+  Error(_) then Error(Failed)
+)
+
+Shape : [Point, Circle({radius: F64}), Group(List(Shape))].(
+  equals : (Shape, Shape) -> Bool
+)
+
+values! : Host => Result(Str, [Failed])
+values!(host) -> (
+  shapes = Group([Point, Circle({radius: 2.5}), Group([]), Group([Point])])
+  numbers = (2.pow(200), -5, U64.wrap(-1), U8.wrap(200), 0.1)
+  sent = (shapes, numbers, ["a", "", "é"], Map.of_list([(1, "one"), (2, "two")]), {})
+  returned = apart!(host, sent, |value| value)?
+  Ok(if returned == sent then "equal" else "differ")
+)
+
+# The worker ends long before anyone asks.
+joined_late! : Host => Result(Str, [Failed])
+joined_late!(host) -> host.workers.start!(20, |n| List.range(n).sum()) is (
+  Error(NoRoom(_)) then Error(Failed)
+  Ok(worker) then (
+    host.monotonic_clock.sleep!(Duration.of_milliseconds(20))
+    Ok("${worker.join!()}")
+  )
+)
+
+counted! : Host => Result(Str, [Failed])
+counted!(host) -> with_channel!(host, |sender, receiver| (
+  host.workers.start!((sender, 10000), |(out, count)| (
+    sent = send_all!(out, 0, count)
+    out.close!()
+    sent
+  )) is (
+    Error(NoRoom((out, _))) then (
+      out.close!()
+      receiver.close!()
+      Error(Failed)
+    )
+    Ok(worker) then (
+      (received, wrong) = receive_all!(receiver, 0, 0)
+      receiver.close!()
+      Ok("sent ${worker.join!()}, received ${received}, wrong ${wrong}")
+    )
+  )
+))
+
+send_all! : (Sender(Nat), Nat, Nat) => Nat
+send_all!(_, next, count) if next == count then next
+send_all!(sender, next, count) -> sender.send!(next) is (
+  Ok(_) then send_all!(sender, next + 1, count)
+  Error(Closed(_)) then next
+)
+
+receive_all! : (Receiver(Nat), Nat, Nat) => (Nat, Nat)
+receive_all!(receiver, next, wrong) -> receiver.receive!() is (
+  Ok(value) then
+    receive_all!(receiver, next + 1, (if value == next then wrong else wrong + 1))
+  Error(Ended) then (next, wrong)
+)
+
+# Messages of every size about the longest that lies in the channel, and far
+# longer than the channel.
+sizes! : Host => Result(Str, [Failed])
+sizes!(host) -> with_channel!(host, |sender, receiver| (
+  host.workers.start!(sender, |out| (
+    [0, 1, 7, 8, 9, 5000, 16370, 16384, 16390, 65536, 1000000].each!(|size| (
+      _ = out.send!(List.repeat(7, size))
+      {}
+    ))
+    out.close!()
+    {}
+  )) is (
+    Error(NoRoom(out)) then (
+      out.close!()
+      receiver.close!()
+      Error(Failed)
+    )
+    Ok(worker) then (
+      sizes = received_sizes!(receiver, [])
+      receiver.close!()
+      worker.join!()
+      Ok(sizes.inspect())
+    )
+  )
+))
+
+received_sizes! : (Receiver(List(U8)), List(Nat)) => List(Nat)
+received_sizes!(receiver, sizes) -> receiver.receive!() is (
+  Ok(bytes) then received_sizes!(
+    receiver, sizes.append((if bytes.all(|byte| byte == 7) then bytes.size() else 0))
+  )
+  Error(Ended) then sizes
+)
+
+sender_closes! : Host => Result(Str, [Failed])
+sender_closes!(host) -> with_channel!(host, |sender, receiver| (
+  _ = sender.send!("last")
+  unread = sender.close!()
+  first = receiver.receive!()
+  second = receiver.receive!()
+  left = receiver.close!()
+  Ok("${unread.inspect()} ${first.inspect()} ${second.inspect()} ${left.inspect()}")
+))
+
+receiver_closes! : Host => Result(Str, [Failed])
+receiver_closes!(host) -> with_channel!(host, |sender, receiver| (
+  unread = receiver.close!()
+  refused = sender.send!("late")
+  sender.close!()
+  Ok("${unread.inspect()} ${refused.inspect()}")
+))
+
+# The second end to close returns what nobody received.
+undelivered! : Host => Result(Str, [Failed])
+undelivered!(host) -> with_channel!(host, |sender, receiver| (
+  _ = sender.send!("one")
+  _ = sender.send!("two")
+  _ = sender.send!("three")
+  first = receiver.receive!()
+  at_first = receiver.close!()
+  Ok("${first.inspect()} ${at_first.inspect()} ${sender.close!().inspect()}")
+))
+
+with_watcher! : (Host, Watcher => Result(b, [Failed])) => Result(b, [Failed])
+with_watcher!(host, use!) -> host.watchers.open!() is (
+  Error(_) then Error(Failed)
+  Ok(watcher) then (
+    result = use!(watcher)
+    _ = watcher.close!()
+    result
+  )
+)
+
+# A watched sender fills the channel, then sends once there is room again.
+full! : Host => Result(Str, [Failed])
+full!(host) -> with_watcher!(host, |watcher| with_channel!(host, |sender, receiver| (
+  sender.watch_with!(watcher, 5) is (
+    Error(Unwatched(unwatched, _)) then (
+      unwatched.close!()
+      receiver.close!()
+      Error(Failed)
+    )
+    Ok(watched) then (
+      (sent, back) = fill!(watched, 0)
+      _ = watcher.wait!()
+      _ = receiver.receive!()
+      told = watcher.wait!().size()
+      again = watched.send!(List.repeat(1, 1000))
+      receiver.close!()
+      left = watched.close!().size()
+      Ok(
+        "sent ${sent}, back ${back}, told ${told}, again ${again.inspect()}, left ${left}",
+      )
+    )
+  )
+)))
+
+fill! : (WatchedSender(List(U8)), Nat) => (Nat, Nat)
+fill!(sender, sent) -> sender.send!(List.repeat(1, 1000)) is (
+  Ok(_) then fill!(sender, sent + 1)
+  Error(WouldWait(value)) then (sent, value.size())
+  Error(Closed(_)) then (sent, 0)
+)
+
+# One watcher waits for a worker to end, for what it sends, and for a time.
+watched! : Host => Result(Str, [Failed])
+watched!(host) -> with_watcher!(host, |watcher| with_channel!(host, |sender, receiver| (
+  deadline = host.monotonic_clock.now!().shift(Duration.of_seconds(10))
+  host.workers.start!((sender, 5000), |(out, count)| (
+    send_all!(out, 0, count)
+    out.close!()
+    "done"
+  )) is (
+    Error(NoRoom((out, _))) then (
+      out.close!()
+      receiver.close!()
+      Error(Failed)
+    )
+    Ok(worker) then (
+      ending = worker.watch_with!(watcher, 1)
+      receiver.watch_with!(watcher, 2) is (
+        Error(Unwatched(unwatched, _)) then (
+          unwatched.close!()
+          worker.join!()
+          Error(Failed)
+        )
+        Ok(arriving) then (
+          seen = watch!(watcher, arriving, deadline, {
+            received: 0, has_ended: False, is_last: False
+          })
+          arriving.close!()
+          Ok(
+            "${ending.inspect()}, ${worker.join!()}, received ${seen.received}, ended ${seen.has_ended.inspect()}",
+          )
+        )
+      )
+    )
+  )
+)))
+
+Seen = {received: Nat, has_ended: Bool, is_last: Bool}
+
+watch! : (Watcher, WatchedReceiver(Nat), Instant, Seen) => Seen
+watch!(_, _, _, seen) if seen.has_ended & seen.is_last then seen
+watch!(watcher, receiver, deadline, seen) -> watcher.wait_until!(deadline) is (
+  [] then seen
+  changes then (
+    has_ended = seen.has_ended | changes.any(|change| change.key == 1)
+    watch!(watcher, receiver, deadline, arrived!(receiver, {has_ended, *seen}))
+  )
+)
+
+arrived! : (WatchedReceiver(Nat), Seen) => Seen
+arrived!(receiver, seen) -> receiver.receive!() is (
+  Ok(_) then arrived!(receiver, {received: seen.received + 1, *seen})
+  Error(WouldWait) then seen
+  Error(Ended) then {is_last: True, *seen}
+)
+
+# A worker starts workers of its own.
+nested! : Host => Result(Str, [Failed])
+nested!(host) -> (
+  workers = host.workers
+  sum = apart!(host, 3, |depth| tree!(workers, depth))?
+  Ok("${sum}")
+)
+
+tree! : (Workers, Nat) => Nat
+tree!(_, 0) -> 1
+tree!(workers, depth) -> (
+  workers.start!(depth, |n| tree!(workers, n - 1)),
+  workers.start!(depth, |n| tree!(workers, n - 1)),
+) is (
+  (left, right) then sum_of!(left) + sum_of!(right)
+)
+
+sum_of! : Result(Worker(Nat), [NoRoom(Nat)]) => Nat
+sum_of!(Ok(worker)) -> worker.join!()
+sum_of!(Error(_)) -> 0
+
+# A message may hold a channel's end, which is how a worker replies.
+ends_cross! : Host => Result(Str, [Failed])
+ends_cross!(host) -> with_channel!(host, |requests, incoming| (
+  host.workers.start!(incoming, |receiver| (
+    receiver.receive!() is (
+      Ok((question, reply)) then (
+        _ = reply.send!("${question} yes")
+        reply.close!()
+        {}
+      )
+      Error(Ended) then {}
+    )
+    unasked!(receiver.close!())
+  )) is (
+    Error(NoRoom(receiver)) then (
+      unasked!(receiver.close!())
+      unasked!(requests.close!())
+      Error(Failed)
+    )
+    Ok(worker) then (
+      said = asked!(host, requests)
+      unasked!(requests.close!())
+      worker.join!()
+      said
+    )
+  )
+))
+
+# Closes the ends in messages that nobody received.
+unasked! : List((Str, Sender(Str))) => {}
+unasked!([]) -> {}
+unasked!([(_, reply), *rest]) -> (
+  reply.close!()
+  unasked!(rest)
+)
+
+asked! : (Host, Sender((Str, Sender(Str)))) => Result(Str, [Failed])
+asked!(host, requests) -> with_channel!(host, |reply, answers| (
+  requests.send!(("deer?", reply)) is (
+    Ok(_) then {}
+    Error(Closed((_, back))) then (
+      back.close!()
+      {}
+    )
+  )
+  answer = answers.receive!()
+  answers.close!()
+  Ok(answer.ok_or("nothing"))
+))
