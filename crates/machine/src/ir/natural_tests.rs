@@ -1229,6 +1229,34 @@ fn takes_a_freed_large_block_before_the_free_end() {
     }
 }
 
+/// A request the block freed last has no room for goes on from where the
+/// search had got when that block took it back, and does not pass again what
+/// lies between.
+#[test]
+fn a_request_too_large_for_the_freed_block_goes_on() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = growing_heap(bits);
+        let (mut p, lib, allocate) = allocating(conf);
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let large = 60;
+            let [hole, _, passed, last] =
+                [large, 4, 2 * large, 4].map(|words| block_of(b, allocate, words, word));
+            b.call(lib.release, &[passed]);
+            b.call(lib.release, &[hole]);
+            let front = block_of(b, allocate, large / 2, word);
+            let in_hole = b.compare(Relation::Equal, front, hole);
+            let next = block_of(b, allocate, large, word);
+            let (last_at, next_at) = (b.convert(WORD, last), b.convert(WORD, next));
+            let on = b.compare(Relation::Less, last_at, next_at);
+            let both = all(b, &[in_hole, on]);
+            b.ret(&[both]);
+        });
+        returns_one(&p, check, conf);
+    }
+}
+
 /// Blocks freed together, as a region frees its chunks, start the search at
 /// the lowest of them that lies before where it started: a block freed
 /// after it, above it, does not move it on.

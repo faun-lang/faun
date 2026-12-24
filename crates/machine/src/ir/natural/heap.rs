@@ -284,7 +284,10 @@ pub(super) fn growing(
         let arena_at = |b: &mut Builder<'_>, named: ValueId| rover.arena(b, named);
         let named = b.load(Width::Word, kept, Offset::Words(0));
         let arena = arena_at(b, named);
-        let offset = b.load(Width::Word, kept, Offset::Words(1));
+        let offset = rover.furthest(b);
+        if let Some(freed) = rover.freed {
+            freed.set_furthest(b, nil);
+        }
         b.store(Width::Word, kept, Offset::Words(i32::from(ROUNDS)), nil);
         let found = b.loop_(&[arena, offset], &[A, W], |b, state| {
             let (arena, offset) = (state[0], state[1]);
@@ -545,12 +548,15 @@ pub(super) struct Rover {
     mapped: Option<Mapped>,
 }
 
-/// Two global words. The first is the last block too large for a size
+/// Three global words. The first is the last block too large for a size
 /// list freed since the last search, or zero. A block may lie inside
 /// another only once the search has joined it to the free block before it,
 /// or a block grown where it lies has taken it: each forgets it. The second
 /// is how many bytes have gone back to the heap, off the size lists, since
-/// a search last went round it.
+/// a search last went round it. The third is how far into its arena the
+/// search had got when a freed block took its start back, or zero: what lies
+/// between was passed already, so a request the freed block has no room for
+/// is searched for from there.
 #[derive(Clone, Copy, Debug)]
 struct Freed(DataId);
 
@@ -570,6 +576,20 @@ impl Freed {
     fn set_bytes(self, b: &mut Builder<'_>, bytes: ValueId) {
         let slot = b.address_of(self.0);
         b.store(Width::Word, slot, Offset::Words(1), bytes);
+    }
+
+    /// How far into its arena the search has got, past where it starts or
+    /// not.
+    fn furthest(self, b: &mut Builder<'_>, start: ValueId) -> ValueId {
+        let slot = b.address_of(self.0);
+        let passed = b.load(Width::Word, slot, Offset::Words(2));
+        let ahead = b.binary(Binary::Monus, passed, start);
+        add(b, start, ahead)
+    }
+
+    fn set_furthest(self, b: &mut Builder<'_>, offset: ValueId) {
+        let slot = b.address_of(self.0);
+        b.store(Width::Word, slot, Offset::Words(2), offset);
     }
 
     /// Count `bytes` more as gone back to the heap.
@@ -601,7 +621,7 @@ impl Freed {
 }
 
 /// How far a block lies into the arena where the search starts, and
-/// whether that is before where it starts.
+/// whether that is before an offset asked about.
 struct Behind {
     offset: ValueId,
     behind: ValueId,
@@ -783,11 +803,32 @@ impl Rover {
             freed.count(b, size);
         }
         let named = b.convert(W, block);
-        let Behind { offset, behind } = self.behind(b, named);
-        b.when(behind, |b| {
-            let kept = b.address_of(self.kept_at);
-            b.store(Width::Word, kept, Offset::Words(1), offset);
-        });
+        let start = self.start(b);
+        let Behind { offset, behind } = self.behind(b, named, start);
+        b.when(behind, |b| self.go_back(b, offset));
+    }
+
+    /// How far into its arena the search starts.
+    fn start(self, b: &mut Builder<'_>) -> ValueId {
+        let kept = b.address_of(self.kept_at);
+        b.load(Width::Word, kept, Offset::Words(1))
+    }
+
+    /// How far into its arena the search has got.
+    fn furthest(self, b: &mut Builder<'_>) -> ValueId {
+        let start = self.start(b);
+        self.freed.map_or(start, |freed| freed.furthest(b, start))
+    }
+
+    /// Start the search at `offset`, where a block was freed, and keep how
+    /// far it had got.
+    fn go_back(self, b: &mut Builder<'_>, offset: ValueId) {
+        if let Some(freed) = self.freed {
+            let furthest = self.furthest(b);
+            freed.set_furthest(b, furthest);
+        }
+        let kept = b.address_of(self.kept_at);
+        b.store(Width::Word, kept, Offset::Words(1), offset);
     }
 
     fn forget_freed(self, b: &mut Builder<'_>) {
@@ -874,7 +915,8 @@ impl Rover {
             freed.forget(b);
             // Before where the search starts, the block's header is read
             // safely.
-            let Behind { offset, behind } = self.behind(b, named);
+            let furthest = self.furthest(b);
+            let Behind { offset, behind } = self.behind(b, named, furthest);
             b.when(behind, |b| {
                 let block = b.convert(A, named);
                 let refs = b.load(Width::Word, block, Offset::Words(1));
@@ -887,8 +929,7 @@ impl Rover {
                         splits,
                         &[],
                         |b| {
-                            let kept = b.address_of(self.kept_at);
-                            b.store(Width::Word, kept, Offset::Words(1), offset);
+                            self.go_back(b, offset);
                             b.yield_(&[]);
                         },
                         |b| {
@@ -911,15 +952,14 @@ impl Rover {
     }
 
     /// How far `named`, an address, lies into the arena where the search
-    /// starts, and whether that is before where it starts. The first arena,
-    /// named zero, holds no blocks, and no block lies within its header's
-    /// bytes past address zero.
-    fn behind(self, b: &mut Builder<'_>, named: ValueId) -> Behind {
+    /// starts, and whether that is before `before`. The first arena, named
+    /// zero, holds no blocks, and no block lies within its header's bytes
+    /// past address zero.
+    fn behind(self, b: &mut Builder<'_>, named: ValueId, before: ValueId) -> Behind {
         let kept = b.address_of(self.kept_at);
         let arena = b.load(Width::Word, kept, Offset::Words(0));
-        let from = b.load(Width::Word, kept, Offset::Words(1));
         let offset = sub(b, named, arena);
-        let behind = lt(b, offset, from);
+        let behind = lt(b, offset, before);
         Behind { offset, behind }
     }
 
@@ -1103,7 +1143,7 @@ impl SizeClasses {
         let heads = p.global(&vec![0; classes * word]);
         let freed = heap
             .is_requested()
-            .then(|| Freed(p.global(&vec![0; 2 * word])));
+            .then(|| Freed(p.global(&vec![0; 3 * word])));
         let flush = Self::flushing(p, heads, word, sweep);
         Self {
             heads,
