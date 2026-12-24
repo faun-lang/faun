@@ -313,6 +313,11 @@ impl ClauseResolver<'_> {
         let argument = call.and_then(NamedCall::only_argument);
         let argument = argument.map(|argument| &self.tree[argument]);
         let foreign = match argument {
+            Some(argument) if written == "Str" && self.is_list_of_numbers(argument) => {
+                Some(Foreign::Bytes {
+                    value: argument.span,
+                })
+            }
             Some(_) if written == "Str" => call.and_then(|call| self.converted_to_text(call)),
             Some(argument) if matches!(argument.kind, s::ExprKind::String(_)) => has("from_str")
                 .then_some(Foreign::Parse {
@@ -491,6 +496,16 @@ impl ClauseResolver<'_> {
             Purpose::Input if self.host_has("Stdin", "read_text!") => Foreign::Input,
             Purpose::Null | Purpose::Open | Purpose::Input => return None,
         })
+    }
+
+    fn is_list_of_numbers(&self, expression: &s::Expr) -> bool {
+        let s::ExprKind::List(elements, None) = expression.kind else {
+            return false;
+        };
+        let elements = &self.tree[elements];
+        let is_number =
+            |&element: &s::ExprId| matches!(self.tree[element].kind, s::ExprKind::Number(_));
+        !elements.is_empty() && elements.iter().all(is_number)
     }
 
     /// `str(x)`, unless it is a part of what a `${…}` contains.

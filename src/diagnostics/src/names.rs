@@ -771,6 +771,10 @@ pub enum Foreign<'a> {
     Text {
         value: Span,
     },
+    /// `Str([72, 105])`
+    Bytes {
+        value: Span,
+    },
     /// `str(x)`, alone in a splice.
     SplicedText {
         value: Span,
@@ -824,6 +828,10 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
         Foreign::Text { value } => error.rewrite(
             "splice the value into a string",
             around("\"${", Piece::Splice(value), "}\""),
+        ),
+        Foreign::Bytes { value } => error.rewrite(
+            "decode the bytes, which returns a `Result`",
+            around("Str.from_utf8(", Piece::Source(value), ")"),
         ),
         Foreign::SplicedText { value } => error.rewrite(
             "remove the call, since a splice writes a value as text",
