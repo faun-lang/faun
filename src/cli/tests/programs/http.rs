@@ -207,6 +207,17 @@ fn server_answers_pipelined_requests_in_order() {
     }
 }
 
+fn assert_rejects(port: u16, sent: &str, status: &str) {
+    let mut stream = connect(port);
+    stream.write_all(sent.as_bytes()).unwrap();
+    stream.shutdown(Shutdown::Write).unwrap();
+    let answer = read_to_end(&mut stream);
+    assert!(
+        answer.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+        "{answer}"
+    );
+}
+
 /// Each is told why, and the connection ends, though the client sends more than
 /// the server reads.
 #[test]
@@ -243,14 +254,7 @@ fn server_rejects_with_a_status() {
             "500 Internal Server Error",
         ),
     ] {
-        let mut stream = connect(port);
-        stream.write_all(sent.as_bytes()).unwrap();
-        stream.shutdown(Shutdown::Write).unwrap();
-        let answer = read_to_end(&mut stream);
-        assert!(
-            answer.starts_with(&format!("HTTP/1.1 {status}\r\n")),
-            "{answer}"
-        );
+        assert_rejects(port, &sent, status);
     }
 }
 
