@@ -282,7 +282,7 @@ pawn_captures(Black) -> [SouthWest, SouthEast]
 row : Str -> Result(List(Result(Piece, [Empty])), [InvalidBoard])
 row(text) -> (
   cells = text.to_utf8().try_fold([], |cells, letter| (
-    if letter >= '1' & letter <= '8' return Ok(cells.concat(List.repeat(Error(Empty), (letter - '0').to_nat())))
+    if letter is '1'..'8' return Ok(cells.concat(List.repeat(Error(Empty), (letter - '0').to_nat())))
     piece = piece_of_letter(letter).set_error(InvalidBoard)?
     Ok(cells.append(Ok(piece)))
   ))?

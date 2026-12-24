@@ -108,10 +108,10 @@ identifier(name) -> (
 
 spelled_byte : (U8, U8) -> Str
 spelled_byte(byte, _)
-  if byte >= 65 & byte <= 90 then Str.from_ascii([byte + 32]).ok_or("")
-  if (byte >= 97 & byte <= 122) | (byte >= 48 & byte <= 57) then Str.from_ascii([byte]).ok_or("")
+  if byte is 65..90 then Str.from_ascii([byte + 32]).ok_or("")
+  if (byte is 97..122) | (byte is 48..57) then Str.from_ascii([byte]).ok_or("")
 spelled_byte(43, _) -> "_plus_"
-spelled_byte(45, next) if next >= 48 & next <= 57 then "_minus_"
+spelled_byte(45, next) if next is 48..57 then "_minus_"
 spelled_byte(_, _) -> "_"
 
 collapsed : Str -> Str

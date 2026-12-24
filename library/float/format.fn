@@ -595,7 +595,7 @@ layout((digits, k))
     digit_bytes(digits).concat(zeros(k - 1000 - digits.size())).concat(".0".to_utf8())
   if k > 1000 & k <= 1016 then
     digit_bytes(digits.keep(k - 1000)).append('.').concat(digit_bytes(digits.drop(k - 1000)))
-  if k >= 997 & k <= 1000 then "0.".to_utf8().concat(zeros(1000 - k)).concat(digit_bytes(digits))
+  if k is 997..1000 then "0.".to_utf8().concat(zeros(1000 - k)).concat(digit_bytes(digits))
   else scientific(digits, k)
 
 scientific : (List(Nat), Nat) -> List(U8)

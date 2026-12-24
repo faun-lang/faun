@@ -73,7 +73,7 @@ Date : [Date(Int, Nat, Nat)].(
   # The date, where the year is in range and the month has the day.
   new : (Int, Nat, Nat) -> Result(Date, [OutOfRange])
   new(y, m, d)
-    if y >= min_year & y <= max_year & m >= 1 & m <= 12 & d >= 1 & d <= month_length(y, m) then
+    if y >= min_year & y <= max_year & m is 1..12 & d >= 1 & d <= month_length(y, m) then
       Ok(Date(y, m, d))
     else Error(OutOfRange)
   expect Date.new(2024, 2, 29).is_ok()
@@ -288,7 +288,7 @@ epoch_days(Date(y, m, d)) -> days_from_civil(y, m, d)
 # The date `days` after 1970-01-01, where it is in range.
 of_epoch_days : Int -> Result(Date, [OutOfRange])
 of_epoch_days(days) -> (
-  days >= -4371587 & days <= 2932896 else return Error(OutOfRange)
+  days is -4371587..2932896 else return Error(OutOfRange)
   (y, m, d) = civil_from_days(days)
   Ok(Date(y, m, d))
 )

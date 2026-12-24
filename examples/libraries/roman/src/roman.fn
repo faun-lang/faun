@@ -58,7 +58,7 @@ RomanNumeral : Nat.(
 )
 
 fits : Nat -> Bool
-fits(n) -> n >= 1 & n <= 3999
+fits(n) -> n is 1..3999
 
 # `text` with `change` made to each of its ASCII letters; a numeral is
 # all ASCII, and anything else is left as it was.

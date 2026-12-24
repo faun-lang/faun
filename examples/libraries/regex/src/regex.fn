@@ -849,8 +849,8 @@ held(set, at) -> Ok(({ascii: set, others: False, listed: []}, at + 1))
 hex : U8 -> Result(Nat, [NotHex])
 hex(digit)
   if digit.is_ascii_digit() then Ok((digit - '0').to_nat())
-  if digit >= 'a' & digit <= 'f' then Ok((digit - 'a').to_nat() + 10)
-  if digit >= 'A' & digit <= 'F' then Ok((digit - 'A').to_nat() + 10)
+  if digit is 'a'..'f' then Ok((digit - 'a').to_nat() + 10)
+  if digit is 'A'..'F' then Ok((digit - 'A').to_nat() + 10)
   else Error(NotHex)
 
 # A class as written: the ASCII bytes it holds; whether it holds the

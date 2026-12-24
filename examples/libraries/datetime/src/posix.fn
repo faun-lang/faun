@@ -150,14 +150,14 @@ read_rule(bytes) -> (
 read_day : List(U8) -> Result((RuleDay, List(U8)), [Malformed])
 read_day(['J', *rest]) -> (
   (n, after) = some_digits(rest)?
-  n >= 1 & n <= 365 else return Error(Malformed)
+  n is 1..365 else return Error(Malformed)
   Ok((Julian(n), after))
 )
 read_day(['M', *rest]) -> (
   (month, after_month) = some_digits(rest)?
   (week, after_week) = dotted(after_month)?
   (weekday, after) = dotted(after_week)?
-  month >= 1 & month <= 12 & week >= 1 & week <= 5 & weekday <= 6 else return Error(Malformed)
+  month is 1..12 & week is 1..5 & weekday <= 6 else return Error(Malformed)
   Ok((Week(month, week, weekday), after))
 )
 read_day(bytes) -> (

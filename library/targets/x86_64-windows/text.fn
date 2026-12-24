@@ -52,7 +52,7 @@ lossy(units, text) -> narrowed(units, text) is (
 # first that is not valid.
 narrowed : (List(U8), List(U8)) -> (List(U8), List(U8))
 narrowed([low, high, *rest], text) if high < 0xd8 | high > 0xdf then narrowed(rest, encoded(text, unit(low, high)))
-narrowed([a, high, b, low, *rest], text) if high < 0xdc & low >= 0xdc & low <= 0xdf then (
+narrowed([a, high, b, low, *rest], text) if high < 0xdc & low is 0xdc..0xdf then (
   point = 65536 + (unit(a, high) - 0xd800) * 1024 + (unit(b, low) - 0xdc00)
   narrowed(rest, encoded(text, point))
 )
@@ -201,13 +201,13 @@ is_kept : U8 -> Bool
 is_kept(byte) -> byte < 32 | [34, 42, 47, 58, 60, 62, 63, 92, 124].contains(byte)
 
 upper : U8 -> U8
-upper(byte) -> if byte >= 97 & byte <= 122 then byte - 32 else byte
+upper(byte) -> if byte is 97..122 then byte - 32 else byte
 
 is_device : List(U8) -> Bool
 is_device([67, 79, 78]) -> True
 is_device([80, 82, 78]) -> True
 is_device([65, 85, 88]) -> True
 is_device([78, 85, 76]) -> True
-is_device([67, 79, 77, digit]) -> digit >= 48 & digit <= 57
-is_device([76, 80, 84, digit]) -> digit >= 48 & digit <= 57
+is_device([67, 79, 77, digit]) -> digit is 48..57
+is_device([76, 80, 84, digit]) -> digit is 48..57
 is_device(_) -> False

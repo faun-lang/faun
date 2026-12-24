@@ -176,7 +176,7 @@ Square : [
   # digit.
   from_str : Str -> Result(Square, [Malformed])
   from_str(text) -> text.to_utf8() is (
-    [letter, digit] if letter >= 'a' & letter <= 'h' & digit >= '1' & digit <= '8' then
+    [letter, digit] if letter is 'a'..'h' & digit is '1'..'8' then
       Ok(Square.at((digit - '1').to_nat() * 8 + (letter - 'a').to_nat()))
     _ then Error(Malformed)
   )

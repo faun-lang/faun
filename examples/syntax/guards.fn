@@ -29,7 +29,7 @@ expect ["..", "7", "x", "*", ""].map(|text| token(text.to_utf8())) == ["any", "d
 # One guard may stay on its head's line. A guard reads the head's names, and
 # may call and compare.
 lower : U8 -> U8
-lower(byte) if 'A' <= byte & byte <= 'Z' then byte + 32
+lower(byte) if byte is 'A'..'Z' then byte + 32
 lower(byte) -> byte
 
 expect lower('Q') == 'q' & lower('q') == 'q' & lower('@') == '@'

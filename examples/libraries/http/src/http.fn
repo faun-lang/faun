@@ -229,9 +229,9 @@ escaped(bytes, at, query, out, _) -> unescaped(bytes, at + 1, query, out.append(
 
 hex : Result(U8, [OutOfBounds]) -> Result(Nat, [Bad])
 hex(Ok(byte))
-  if byte >= 48 & byte <= 57 then Ok(byte.to_nat() - 48)
-  if byte >= 97 & byte <= 102 then Ok(byte.to_nat() - 87)
-  if byte >= 65 & byte <= 70 then Ok(byte.to_nat() - 55)
+  if byte is 48..57 then Ok(byte.to_nat() - 48)
+  if byte is 97..102 then Ok(byte.to_nat() - 87)
+  if byte is 65..70 then Ok(byte.to_nat() - 55)
 hex(_) -> Error(Bad)
 
 # The body its `Content-Length` says, once that much has come.
