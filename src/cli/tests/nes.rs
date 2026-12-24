@@ -1,11 +1,10 @@
 //! The Nintendo Entertainment System target, through the real CLI.
 //!
-//! The tests that play a cartridge run it in Mesen, which is a gigabyte to
-//! fetch, so they are ignored unless asked for in the flake's `nes` shell:
+//! The tests that play a cartridge run it in Mesen, which few have
+//! installed, so they are ignored unless asked for:
 //!
 //! ```sh
-//! nix develop .#nes --command \
-//!   cargo nextest run -p faun --test nes --run-ignored all
+//! cargo test -p faun --test nes -- --include-ignored
 //! ```
 mod support;
 
@@ -65,7 +64,7 @@ fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> Played {
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .output()
-        .expect("Mesen on the path, as in the flake's `nes` shell");
+        .expect("Mesen on the path");
     Played {
         status: ran.status.code(),
         said: String::from_utf8_lossy(&ran.stdout).into_owned(),
@@ -128,7 +127,7 @@ fn brick_breaker_fits_cartridge() {
 }
 
 #[test]
-#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
+#[ignore = "plays a cartridge in Mesen"]
 fn ball_follows_controller() {
     let package = Package::new("nes-ball", "main!(host) -> host.exit!(0)");
     let cartridge = build_cartridge(&package, &example("ball.fn"));
@@ -139,7 +138,7 @@ fn ball_follows_controller() {
 /// The controller decides the status, so nothing is known of it before the
 /// program runs.
 #[test]
-#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
+#[ignore = "plays a cartridge in Mesen"]
 fn exits_with_computed_status() {
     let package = Package::new(
         "nes-status",
@@ -161,7 +160,7 @@ fn exits_with_computed_status() {
 /// Writes over all of the program's memory are ignored, so its list and its
 /// stack are as they were.
 #[test]
-#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
+#[ignore = "plays a cartridge in Mesen"]
 fn bus_leaves_memory_alone() {
     let package = Package::new(
         "nes-memory",
@@ -188,7 +187,7 @@ fn bus_leaves_memory_alone() {
 }
 
 #[test]
-#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
+#[ignore = "plays a cartridge in Mesen"]
 fn brick_breaker_full_speed() {
     let package = Package::new("nes-bricks-played", "main!(host) -> host.exit!(0)");
     let cartridge = build_cartridge(&package, &example("bricks/main.fn"));
@@ -228,7 +227,7 @@ const fn kernel(name: &'static str, answer: u8, cycles: u64) -> Kernel {
 }
 
 #[test]
-#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
+#[ignore = "plays a cartridge in Mesen"]
 fn kernel_cycles_match_record() {
     let package = Package::new("nes-kernels", "main!(host) -> host.exit!(0)");
     let run = |name: &str| -> (u8, u64) {

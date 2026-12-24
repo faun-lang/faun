@@ -2,8 +2,7 @@ use super::{Class, Holds, Program, TypeId};
 
 /// The program validated with its types checked. [`super::validate`] checks
 /// types only in a build with debug assertions, and these tests are about
-/// that check, so they hold in a release build too, where the flake's
-/// package runs them.
+/// that check, so they hold in a release build too.
 fn validate(program: &Program) -> Result<(), String> {
     super::validate(program)?;
     super::types::check(program)

@@ -42,14 +42,13 @@ program can set one as an output while it still has it as an input.
 
 ## Loading a program
 
-The flake's `mkr1010` shell has `bossac`, which writes a program to the
-board over USB:
+`bossac`, from [BOSSA](https://github.com/shumatech/BOSSA), writes a program
+to the board over USB:
 
 ```sh
 cargo run --release -- build --target armv6m-mkr1010 -o blink \
   examples/mkr1010/blink.fn
-nix develop .#mkr1010 --command \
-  bossac --port=ttyACM0 -U --offset=0x2000 -w -v -R blink.bin
+bossac --port=ttyACM0 -U --offset=0x2000 -w -v -R blink.bin
 ```
 
 The board must be in its loader first, which it shows by fading the light in

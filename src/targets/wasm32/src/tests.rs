@@ -37,7 +37,7 @@ fn reports_a_deep_stack_of_frame_slots() {
     let output = std::process::Command::new("wasmtime")
         .arg(&path)
         .output()
-        .expect("wasmtime on the path, as in the dev shell");
+        .expect("wasmtime on the path");
     std::fs::remove_dir_all(&dir).expect("the scratch directory to go");
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("call stack exhausted"), "{said}");
