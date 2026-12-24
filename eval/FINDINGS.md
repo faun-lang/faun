@@ -176,6 +176,18 @@ no longer computes those.
   list, and that nothing keeps it. Its first version missed the width and wrote
   past the buffer. Keeping the last large block released, in the allocator,
   gains the same with no proof and for every shape of loop.
+- **Choosing without a branch what a later branch tests,** where the branch
+  is on a loaded number. edit-distance ran 2.7% fewer instructions, but cd
+  5.9% more and dijkstra 4.9% more, since both arms then run. It needs a
+  measure of how often such branches are mispredicted.
+- **Carrying the quotient of a carried quotient,** for `i / a % b` where `i`
+  counts. The carries cost more instructions than the division they save,
+  1.7% on bilateral-grid. It needs timing, as a division is many cycles.
+- **Calling a guarded definition only for its large arm,** the small arm
+  written at the call. No benchmark's instructions changed.
+- **Proving that arms agree by a table of every value of the bits they
+  test.** The bits it then combined cost more than the branches did:
+  jacobi-2d went from 1.3 times C's instructions to 13.6 times.
 
 ## The 6502
 
