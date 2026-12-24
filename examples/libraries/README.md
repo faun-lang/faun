@@ -17,7 +17,8 @@ in its source are its examples and tests.
 - **Text:** [html](html/README.md), [parser](parser/README.md),
   [regex](regex/README.md), [template](template/README.md)
 - **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
-  lines), [http](http/README.md) and [poller](poller/README.md) (servers),
+  lines), [dns](dns/README.md) (looking up names), [http](http/README.md) and
+  [poller](poller/README.md) (servers),
   [proptest](proptest/README.md)
 - **Games:** [chess](chess/README.md)
 - **Windows:** [pixels](pixels/README.md) (a pure program in any window),
