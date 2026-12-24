@@ -9,7 +9,7 @@ package {
   },
 }
 
-import std.host {Host, Address, WatchedTcpListener, WatchedTcpStream}
+import faun.host {Host, Address, BindError, WatchedTcpListener, WatchedTcpStream}
 import poller {Poller, Source, Event, Next.*, Started}
 import websocket {Message, CloseCode}
 import request {Request}
@@ -35,44 +35,59 @@ import peer {
 }
 import parked {Parked, no_streams, park!, unpark, close_parked!}
 
-export {serve!, Limits, default_limits, Client, ClientEvent.*, Action, Request}
+export {
+  serve!, serve_with!, Limits, default_limits, Client, ClientEvent.*, Action, Request
+}
 
 # What a program does: send a message to a client, or disconnect one, with a code
 # and a reason.
 Action = [Send(Client, Message), Disconnect(Client, CloseCode, Str)]
 
 # Serves WebSockets on the address until the program is asked to stop, and returns
-# the last state and a status. `step!` is called with what happened, one at a time,
-# and its actions are done in order. Every client waits while it runs.
+# the last state. `step!` is called with one event at a time, and its actions are
+# done in order. Every client waits while it runs.
 #
 # A request to stop disconnects each client with `going_away`. A second one ends
-# the program. A failure to listen returns the state as it was and 1.
-serve! : (Host, Address, Limits, s, (s, ClientEvent) => (s, List(Action))) => (s, U8)
-serve!(host, address, limits, state, step!) -> open!(host, address) is (
-  Error(message) then (
-    _ = host.stderr.write!("cannot listen: ${message}\n".to_utf8())
-    (state, 1)
-  )
-  Ok((poller, listener)) then (
-    (poller, accepting) = poller.start!(Source.Accept(listener, Listening))
-    room = {poller: poller.add!(Source.StopRequest(host.stop_requests, Stopping)), accepting, is_accepting: True, is_stopping: False, parked: no_streams, peers: [], free: [], joined: 0, news: [], limits}
-    (loop!(room, state, step!), 0)
-  )
+# the program. Returns an error only where it cannot listen, before any event.
+serve! : (Host, Address, s, (s, ClientEvent) => (s, List(Action))) =>
+  Result(s, BindError)
+serve!(host, address, state, step!) ->
+  serve_with!(host, address, default_limits, state, step!)
+
+# Serves as `serve!` does, with other limits.
+serve_with! : (Host, Address, Limits, s, (s, ClientEvent) => (s, List(Action))) =>
+  Result(s, BindError)
+serve_with!(host, address, limits, state, step!) -> (
+  (poller, listener) = open!(host, address)?
+  (poller, accepting) = poller.start!(Source.Accept(listener, Listening))
+  room = {
+    poller: poller.add!(Source.StopRequest(host.stop_requests, Stopping)),
+    accepting,
+    is_accepting: True,
+    is_stopping: False,
+    parked: no_streams,
+    peers: [],
+    free: [],
+    joined: 0,
+    news: [],
+    limits,
+  }
+  Ok(loop!(room, state, step!))
 )
 
-open! : (Host, Address) => Result((Poller(Purpose), WatchedTcpListener), Str)
+open! : (Host, Address) => Result((Poller(Purpose), WatchedTcpListener), BindError)
 open!(host, address) -> (
-  poller = Poller.open!(host.watchers, host.monotonic_clock).map_error(.inspect())?
+  poller = Poller.open!(host.watchers, host.monotonic_clock)?
   host.listeners.open!(address) is (
     Error(error) then (
       _ = poller.close!()
-      Error(error.inspect())
+      Error(error)
     )
     Ok(bound) then poller.watch!(bound) is (
       (watching, Ok(listener)) then Ok((watching, listener))
       (watching, Error(error)) then (
         _ = watching.close!()
-        Error(error.inspect())
+        Error(error)?
       )
     )
   )
