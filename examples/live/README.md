@@ -8,7 +8,8 @@ looks into the Mandelbrot set, drawn on every processor.
 cd examples/live && faun run live.fn
 ```
 
-Open <http://127.0.0.1:8080> twice, run `nc 127.0.0.1 8081` in another terminal, and type
+It compiles for about 6 seconds, and says where it listens when it is ready. Open
+<http://127.0.0.1:8080> twice, run `nc 127.0.0.1 8081` in another terminal, and type
 where the server runs. Click the fractal, and click again before it is done. Then press
 Ctrl-C while it draws.
 
