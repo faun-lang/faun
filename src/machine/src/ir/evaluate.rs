@@ -1333,11 +1333,17 @@ impl<H: Host> Machine<'_, H> {
                     .value(value)?
                     .small()
                     .ok_or_else(|| invalid("a truncated pattern"))?;
+                let class = self.result_class(results)?;
+                let is_negative = pattern >= format.sign();
                 let whole = format
-                    .truncated(pattern)
-                    .filter(|&whole| pattern < format.sign() && whole < 1 << 63)
+                    .truncated(pattern % format.sign())
+                    .filter(|&whole| whole < 1 << 63 && !(is_negative && class != Class::Word))
                     .ok_or_else(|| invalid("a pattern whose integer part fits a signed word"))?;
-                Number::from(whole)
+                Number::from(if is_negative {
+                    whole.wrapping_neg()
+                } else {
+                    whole
+                })
             }
             Op::Count { count, value } => {
                 let value = self
