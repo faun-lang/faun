@@ -70,7 +70,7 @@ host_text({ip, port}) -> ip is (
   V6(_, _) then "[${ip.to_text()}]:${port}"
 )
 expect host_text({ip: Ip.loopback, port: 80}) == "127.0.0.1:80"
-expect host_text({ip: V6(0x20010db800000000, 1), port: 80}) == "[2001:db8:0:0:0:0:0:1]:80"
+expect host_text({ip: V6(0x20010db800000000, 1), port: 80}) == "[2001:db8::1]:80"
 
 # What a source is waited on for.
 Step = [Connecting(List(List(U8)), ClientConnection), Sending(ClientConnection), Receiving(ClientConnection, Response)]
