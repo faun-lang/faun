@@ -45,6 +45,9 @@ impl Lowering<'_> {
         let run = body.bindings.range();
         body.bindings = barb::Range::of(run.start + prefix.len(), run.len() - prefix.len());
         b.loop_(args, returns, |b, state| {
+            if !self.facts.returns(id) {
+                b.may_hang();
+            }
             let mut locals = self.parameters(b, id, state);
             locals.extend(prefix.into_iter().map(Some));
             let mut statics = vec![None; locals.len()];

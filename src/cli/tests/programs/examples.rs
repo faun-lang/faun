@@ -440,6 +440,77 @@ fn endless_list_hangs_where_its_length_is_read() {
     ));
 }
 
+/// Definitions with a base case their arguments never reach, and an
+/// expression reading only a value or a size known in advance.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const MISSED_BASE_CASES: [[&str; 3]; 5] = [
+    [
+        "missed-number",
+        "walk(n, m) -> if n == 1000 then 7 else walk(n, m)",
+        "walk(n, 1)",
+    ],
+    [
+        "missed-size",
+        "walk(n) -> if n == 1000 then [] else walk(n)",
+        "walk(n).size()",
+    ],
+    [
+        "missed-empty",
+        "walk(n) -> if n == 1000 then [] else walk(n)",
+        "walk(n) == []",
+    ],
+    [
+        "missed-argument",
+        "walk(n, xs) -> if n == 1000 then xs else walk(n, xs)",
+        "walk(n, [n, 2]).size()",
+    ],
+    [
+        "missed-guard",
+        "walk(n, m) -> if n == 1000 then 7 else walk(n, m)
+
+         pick(a, b) -> if a < 10 then b + 1 else a * b + 3",
+        "pick(walk(n, 1), n) + pick(walk(n, 2), n + 1)",
+    ],
+];
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn recursion_missing_its_base_case_hangs() {
+    for [name, definitions, read] in MISSED_BASE_CASES {
+        let source = format!(
+            "{definitions}
+
+             main!(host) -> (
+               n = host.args!().size()
+               host.println!(\"before\")
+               host.println!(\"${{{read}}}\")
+               host.exit!(0)
+             )"
+        );
+        assert!(hangs(name, &source), "{name}");
+    }
+}
+
+#[test]
+fn drops_recursion_known_to_end_where_its_result_is_known() {
+    let package = support::Package::new(
+        "counted-down",
+        "import std {Succ}
+
+         walk : (Nat, Nat) -> Nat
+         walk(0, _) -> 7
+         walk(Succ(n), m) -> walk(n, m + 1)
+
+         main!(host) -> (
+           host.println!(\"${walk(host.args!().size(), 1)}\")
+           host.exit!(0)
+         )",
+    );
+    let lowered = support::faun(&["emit", "machine"], &package.entry(), &[], b"");
+    assert_eq!(lowered.status, Some(0), "{}", lowered.stderr);
+    assert!(!lowered.stdout.contains("walk"), "{}", lowered.stdout);
+}
+
 /// The 6502 passes arguments past the fourth in a cell its caller creates,
 /// and the call ends the caller, so nothing may be released after it.
 #[test]

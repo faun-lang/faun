@@ -115,6 +115,7 @@ fn known(source: &Program) -> Vec<Option<ValueBounds>> {
 /// A loop's body read as a header, a question, a result and a step.
 #[derive(Clone)]
 struct Shape {
+    body: RegionId,
     params: Vec<ValueId>,
     header: Vec<(Op, Vec<ValueId>)>,
     condition: ValueId,
@@ -393,6 +394,7 @@ impl Rotate {
         classes: &[super::Class],
     ) -> Vec<ValueId> {
         b.loop_(initial, classes, |b, params| {
+            b.keep_hanging(rebuild.source().region(shape.body));
             for (&param, &value) in shape.params.iter().zip(params) {
                 rebuild.stands_for(param, value);
             }
@@ -468,6 +470,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
         return None;
     }
     Some(Shape {
+        body,
         params: source.values(region.params).to_vec(),
         header,
         condition,

@@ -25,7 +25,7 @@ use std::cell::Cell;
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Function, FunctionId, Op, Program, RegionId};
-use super::{Terminator, ValueId};
+use super::{Effects, Terminator, ValueId};
 
 /// `source` with each function of that shape written as a loop.
 #[must_use]
@@ -345,7 +345,11 @@ impl<'a> Writer<'a> {
         }
         let mut initial = params.to_vec();
         initial.push(b.constant(self.plan.total, self.plan.nothing()));
+        let effects = source.function(self.plan.function).contract.effects;
         b.loop_(&initial, &[], |b, state| {
+            if effects != Effects::Inert {
+                b.may_hang();
+            }
             let (&total, params) = state.split_last().expect("a loop carries its total");
             self.total.set(Some(total));
             for (&was, &now) in source

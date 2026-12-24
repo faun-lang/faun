@@ -19,6 +19,7 @@ pub struct Builder<'a> {
     ops: &'a mut Vec<Op>,
     results: &'a mut Vec<Range>,
     terminator: Option<Terminator>,
+    may_hang: bool,
 }
 
 impl Builder<'_> {
@@ -64,6 +65,7 @@ impl Builder<'_> {
             ops: &mut Vec::new(),
             results: &mut Vec::new(),
             terminator: None,
+            may_hang: false,
         };
         build(&mut builder, &params)?;
         Ok(builder.finish())
@@ -979,7 +981,8 @@ impl Builder<'_> {
         });
     }
 
-    /// Break values must fit the declared result classes.
+    /// Break values must fit the declared result classes. The loop is known
+    /// to end unless its body calls `may_hang`.
     pub fn loop_(
         &mut self,
         initial: &[ValueId],
@@ -1020,6 +1023,16 @@ impl Builder<'_> {
         self.exit(Exit::Break, values);
     }
 
+    /// Say that the loop this is the body of is not known to end.
+    pub(super) const fn may_hang(&mut self) {
+        self.may_hang = true;
+    }
+
+    /// Writing `old` again here makes a loop no surer to end.
+    pub(super) const fn keep_hanging(&mut self, old: Region) {
+        self.may_hang |= old.may_hang;
+    }
+
     fn exit(&mut self, exit: Exit, values: &[ValueId]) {
         self.open();
         self.terminator = Some(Terminator {
@@ -1051,6 +1064,7 @@ impl Builder<'_> {
             ops: self.ops,
             results: self.results,
             terminator: None,
+            may_hang: false,
         };
         build(&mut builder, &params);
         let region = builder.finish();
@@ -1099,6 +1113,7 @@ impl Builder<'_> {
             params: self.params,
             ops: Range::of(start, len),
             terminator: self.terminator,
+            may_hang: self.may_hang,
         }
     }
 }

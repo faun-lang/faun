@@ -172,6 +172,11 @@ impl Loop {
         counted.chain(shifts(0).map(|stable| (stable, None)))
     }
 
+    /// Whether the definition calls itself only so many times in a row.
+    pub(super) const fn counts_down(&self) -> bool {
+        !self.counters.is_empty()
+    }
+
     /// Whether the closed form bounds `param`.
     pub(super) fn is_stepped(&self, param: usize) -> bool {
         self.stepped[param].is_some()

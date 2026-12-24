@@ -21,8 +21,10 @@ compiler may skip any other pure work, even work that would never have
 returned. So a program that binds a hanging call to an unused name may print
 its next line or may hang. Do not rely on either.
 
-The rule permits skipping only. The compiler never concludes that anything
-terminates, so an endless recursion is a hang, never a miscompile.
+The rule permits skipping only. What the compiler knows of a result holds
+once the call has returned, so a call whose result it can tell in advance is
+skipped only where the call is known to return. An endless recursion is a
+hang, never a miscompile.
 
 ## Constants
 
@@ -91,7 +93,10 @@ terminates. Faun kept that until September 2026.
   answer.
 - **It was slow and large:** 2,315 lines, and 8 to 41% of checking time.
 - **The optimizer did not need it.** Fusion and pruning only skip work, which
-  rule 3 allows.
+  rule 3 allows. Where the compiler can tell a call's result in advance, it
+  drops the call only if some count or list goes down at every step. Anything
+  else is kept, though it may well end. That costs little: with no such proof
+  at all, one of the 411 images built from `eval/` would differ.
 
 The cost is that recursing on a list instead of its rest hangs when run, and
 that the compiler may not move work onto a path that did not have it. `&`

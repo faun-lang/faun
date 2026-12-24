@@ -200,6 +200,7 @@ pub struct Facts {
     trees: Vec<super::TreeRole>,
     comparisons: Vec<Option<super::FloatComparison>>,
     pure: Vec<bool>,
+    returns: Vec<bool>,
     prefixes: Vec<super::prefix::Prefix>,
     repeats: Vec<Option<super::Repeated>>,
 }
@@ -256,6 +257,13 @@ impl Facts {
     #[must_use]
     pub fn pure(&self, id: FnId) -> bool {
         self.pure.get(id.index()).copied().unwrap_or(false)
+    }
+
+    /// Whether every call of the function, where it is pure, is known to
+    /// return.
+    #[must_use]
+    pub fn returns(&self, id: FnId) -> bool {
+        self.returns.get(id.index()).copied().unwrap_or(false)
     }
 
     /// A floating comparison proven from this expression's value semantics.
@@ -426,7 +434,9 @@ pub(super) fn analyze(
 ) -> Facts {
     let ranges = super::ranges::analyze(program, &recognised, assumed);
     let affine = super::affine::analyze(program, &recognised.operations);
-    let pure = super::calls::pure(program, &recognised);
+    let graph = super::calls::Graph::new(program);
+    let pure = graph.pure(&recognised);
+    let returns = graph.returns(&recognised, &ranges.counts_down);
     let comparisons = super::float_compare::analyze(program, &recognised.operations);
     let trees = super::tree::analyze(program, &recognised);
     let prefixes = super::prefix::analyze(program, &recognised.operations);
@@ -438,6 +448,7 @@ pub(super) fn analyze(
         trees,
         comparisons,
         pure,
+        returns,
         prefixes,
         repeats,
     }

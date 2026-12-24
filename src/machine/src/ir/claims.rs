@@ -246,6 +246,7 @@ impl Placing<'_> {
     ) {
         let source = self.source();
         let old = source.region(region);
+        b.keep_hanging(old);
         for (&was, &now) in source.values(old.params).iter().zip(params) {
             self.rebuild.stands_for(was, now);
         }

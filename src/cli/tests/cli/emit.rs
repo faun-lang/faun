@@ -131,7 +131,7 @@ fn annotates_types_and_functions_in_optimized_barb() {
     assert!(all.contains("# Node field 1 (Tree): tag 0..1"), "{all}");
     let annotated = query(&["emit", "barb", "--only", "tree", "--facts"]);
     assert!(
-        annotated.contains("# pure\n  # tree builder"),
+        annotated.contains("# pure, not known to return\n  # tree builder"),
         "{annotated}"
     );
     assert!(annotated.contains("# result: tag 1"), "{annotated}");

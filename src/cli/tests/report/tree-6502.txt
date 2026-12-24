@@ -36,7 +36,7 @@ main!
 tree
   parameter v0: 1..61441 (copied in zero-page memory), by value
   result 1: Tree (owned in zero-page memory), by reference
-  Barb: pure, tree builder, parameter v0: 1..61441, result: tag 1
+  Barb: pure, not known to return, tree builder, parameter v0: 1..61441, result: tag 1
   Faun heap allocation: possible
   Mutation: none
   Buffer copies: none
@@ -44,7 +44,7 @@ tree
 size
   parameter v0: Tree (borrowed in zero-page memory), by reference
   result 1: natural (owned in zero-page memory), small value or reference
-  Barb: pure, tree reader, parameter v0: tag 1, result: 2..
+  Barb: pure, not known to return, tree reader, parameter v0: tag 1, result: 2..
   Faun heap allocation: possible
   Mutation: none
   Buffer copies: none
