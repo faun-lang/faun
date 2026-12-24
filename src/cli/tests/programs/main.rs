@@ -4,6 +4,7 @@ mod support;
 mod chess;
 mod crc;
 mod deflate;
+mod desktop;
 mod directories;
 mod examples;
 mod flate;
