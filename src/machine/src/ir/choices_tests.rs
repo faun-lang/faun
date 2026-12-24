@@ -342,6 +342,7 @@ fn branches(p: &Program) -> usize {
 /// of it, in a loop.
 fn of_a_byte(body: impl FnOnce(&mut Builder, ValueId) -> ValueId) -> Program {
     let (mut p, main) = Program::new_with_params("main", &[("at", Class::Word)]);
+    p.bind_word(WordWidth::new(64)).unwrap();
     let table = p.global(&every_byte());
     p.define(main, |b, args| {
         let result = looped(b, Class::Word, |b| {
@@ -485,4 +486,32 @@ fn keeps_the_branch_around_a_long_arm() {
         });
         assert_eq!(selects(&choose(&p)), choices, "{steps} operations");
     }
+}
+
+/// Only the arm taken knows that a number fits, so the other path must not
+/// lose the bits the arm's class has no place for.
+#[test]
+fn chooses_a_number_that_fits_only_where_its_arm_is_taken() {
+    let digit = Class::fixed(4);
+    let p = of_a_byte(|b, x| {
+        let x = b.convert(Class::Word, x);
+        let doubled = b.binary(Binary::Add, x, x);
+        let limit = b.constant(Class::Word, 16);
+        let below = b.compare(Relation::Less, doubled, limit);
+        b.if_(
+            below,
+            &[digit],
+            |b| {
+                let kept = b.fit_word(digit, doubled);
+                let one = b.constant(digit, 1);
+                let odd = b.binary(Binary::Or, kept, one);
+                b.yield_(&[odd]);
+            },
+            |b| {
+                let most = b.constant(digit, 15);
+                b.yield_(&[most]);
+            },
+        )[0]
+    });
+    assert_chosen(&p, 1);
 }

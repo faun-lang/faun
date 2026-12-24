@@ -338,7 +338,12 @@ impl Choices<'_> {
                 } else {
                     [then, otherwise]
                 };
-                choice(b, class, bit, values)
+                let word = rebuild.source().word();
+                if values.iter().all(|&value| b.class(value).fits(class, word)) {
+                    return choice(b, class, bit, values);
+                }
+                let chosen = choice(b, Class::Word, bit, values);
+                b.fit_word(class, chosen)
             })
             .collect()
     }
@@ -385,6 +390,15 @@ fn speculate(
     widened: &HashMap<ValueId, Class>,
     pass: &mut Choices<'_>,
 ) {
+    // A number known to fit a narrower class fits it only where its arm is
+    // taken, so it is chosen as it is and the choice is what fits.
+    if let Op::Convert { value } = op
+        && rebuild.source().fitted.contains(&results[0])
+        && (rebuild.source().class(value)).fits(Class::Word, rebuild.source().word())
+    {
+        rebuild.stands_for(results[0], rebuild.value(value));
+        return;
+    }
     let Some(&class) = widened.get(&results[0]) else {
         rebuild.copy(b, op, results, pass);
         return;
