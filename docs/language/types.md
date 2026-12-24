@@ -23,7 +23,7 @@ definition can both begin with a name.
   make a value generic: `none : List(a)`.
 - **A bound is structural.** Any type with the member meets it, and nothing
   declares that it does. In the body, `a.zero` reads a member of the type
-  `a`.
+  `a`, even where the module defines a value `a`.
 
 Everything is specialized: a definition is compiled once for each set of
 types, and a bound becomes a direct call.

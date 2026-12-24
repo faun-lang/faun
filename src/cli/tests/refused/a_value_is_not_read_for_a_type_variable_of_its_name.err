@@ -1,0 +1,7 @@
+error: type `a` has no member `zero`
+ --> a_value_is_not_read_for_a_type_variable_of_its_name.fn:4:9
+  |
+4 | f(_) -> a.zero
+  |         ^^^^^^
+  |
+  = help: add a bound to the signature's `where`: `a.zero : …`

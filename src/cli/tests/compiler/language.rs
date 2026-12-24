@@ -34,6 +34,30 @@ const RUNNING: &[Program] = &[
         expected: 145,
     },
     Program {
+        name: "a type variable of the signature comes before a value of its name",
+        source: "a = {zero: 90}
+
+         Meters : Nat.(
+           zero : Meters
+           zero = Meters(7)
+
+           of_nat : Nat -> Meters
+           of_nat(n) -> Meters(n)
+         )
+
+         start : (a, Nat) -> (a, a) where a.zero : a & a.of_nat : Nat -> a
+         start(_, n) -> (a.zero, a.of_nat(n))
+
+         other : b -> Nat
+         other(_) -> a.zero
+
+         main!(host) -> (
+           (Meters(zero), Meters(n)) = start(Meters(1), host.args!().size() + 1)
+           host.exit!(U8.wrap(zero * 10 + n + other(1)))
+         )",
+        expected: 162,
+    },
+    Program {
         name: "a wrapper's constructor around an update copies a value of the wrapper",
         source: "Scheduler : {queued: Nat, held: Nat}
          Boxed(a) : {value: a, count: Nat}

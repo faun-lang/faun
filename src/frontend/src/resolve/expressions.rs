@@ -663,7 +663,9 @@ impl ClauseResolver<'_> {
         };
         let text = name.text(self.source);
         let spelling = self.symbols.intern(text);
-        if self.locals.contains_key(&spelling) || !self.scope.names.modules.contains_key(&spelling)
+        if self.locals.contains_key(&spelling)
+            || self.type_variables.contains(text)
+            || !self.scope.names.modules.contains_key(&spelling)
         {
             return Ok(());
         }
@@ -707,8 +709,8 @@ impl ClauseResolver<'_> {
         )
     }
 
-    /// An otherwise unbound lowercase name can be the type variable in a
-    /// `where` bound.
+    /// The name in `a.zero`, where `a` is a type variable of the signature or
+    /// names nothing else.
     pub(super) fn type_variable(&self, head: s::ExprId) -> Option<s::Name> {
         let s::ExprKind::Name(name) = self.tree[self.tree.bare(head)].kind else {
             return None;
@@ -716,6 +718,9 @@ impl ClauseResolver<'_> {
         let text = name.text(self.source);
         if !text.starts_with(|character: char| character.is_ascii_lowercase()) {
             return None;
+        }
+        if self.type_variables.contains(text) {
+            return Some(name);
         }
         let Some(spelling) = self.symbols.find(text) else {
             return Some(name);
