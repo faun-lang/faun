@@ -13,9 +13,8 @@ harmonic(n) ->
 
 # `x` after `steps` of Newton's method for `x * x = 2`.
 root_two : (Rational, Nat) -> Rational
-root_two(x, 0) -> x
 root_two(x, steps) ->
-  root_two((x + Rational.of_nat(2) / x) / Rational.of_nat(2), steps - 1)
+  steps.times(x, |y| (y + Rational.of_nat(2) / y) / Rational.of_nat(2))
 
 Tally = {harmonic: Str, digits: Nat, root: Str, root_digits: Nat}
 

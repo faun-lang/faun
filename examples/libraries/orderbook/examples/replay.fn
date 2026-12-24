@@ -47,8 +47,7 @@ action(line) -> line.split(" ") is (
 )
 
 made : [Full(Quote), Partial(Quote)] -> Quote
-made(Full(order)) -> order
-made(Partial(order)) -> order
+made(Full(order) | Partial(order)) -> order
 
 checksum : (Quotes, List(Action), U64) -> U64
 checksum(_, [], sum) -> sum
@@ -80,7 +79,7 @@ replayed(lines, rounds) -> (
     )
     _ then book
   ))
-  List.range(rounds).fold(U64.zero, |total, round|
+  List.range(rounds).fold(0, |total, round|
     total + checksum(start, actions, U64.wrap(round))
   )
 )

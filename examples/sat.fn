@@ -38,14 +38,14 @@ assume(formula, literal) ->
 
 # The literal of a clause standing alone, or `first` where none does.
 pick : (Formula(v), Literal(v)) -> Literal(v)
-pick([[unit], *_], _) -> unit
+pick([[unit], *], _) -> unit
 pick([_, *rest], first) -> pick(rest, first)
 pick([], first) -> first
 
 models : (Formula(v), Model(v)) -> List(Model(v)) where Equatable(v)
 models([], model) -> [model]
 models(formula, model) -> (
-  formula is [[first, *_], *_] else return []
+  formula is [[first, *], *] else return []
   if formula.any(.is_empty()) return []
   literal = pick(formula, first)
   models(assume(formula, literal), [literal, *model]).concat(models(

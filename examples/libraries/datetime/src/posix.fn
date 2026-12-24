@@ -56,7 +56,7 @@ rule_at({day, time}, year) -> rule_day(day, year) * seconds_per_day + time
 rule_day : (RuleDay, Int) -> Int
 rule_day(Julian(n), year) -> (
   leap = is_leap(year) & n >= 60
-  days_from_civil(year, 1, 1) + Int.of_nat(n) - 1 + leap.select(1, 0)
+  days_from_civil(year, 1, 1) + Int.of_nat(n) - 1 + leap.to_int()
 )
 rule_day(Zero(n), year) -> days_from_civil(year, 1, 1) + Int.of_nat(n)
 rule_day(Week(month, week, weekday), year) -> (
@@ -78,13 +78,13 @@ read_posix : List(U8) -> Result((PosixTz, List(U8)), [Malformed])
 read_posix(bytes) -> (
   (std_name, after_std_name) = read_name(bytes)?
   (west, after_std) = read_hms(after_std_name, 24)?
-  std = {offset: west.neg(), dst: False, abbreviation: std_name}
+  std = {offset: -west, dst: False, abbreviation: std_name}
   read_name(after_std) is Ok((dst_name, after_dst_name))
     else return Ok(({std, dst: NoDst}, after_std))
   (dst_west, after_dst) = read_hms(after_dst_name, 24).ok_or((
     west - 3600, after_dst_name
   ))
-  summer = {offset: dst_west.neg(), dst: True, abbreviation: dst_name}
+  summer = {offset: -dst_west, dst: True, abbreviation: dst_name}
   ((start, end), rest) = read_rules(after_dst)?
   Ok(({std, dst: Dst(summer, start, end)}, rest))
 )

@@ -418,7 +418,7 @@ block(context, written, symbols, start, end, last) -> (
     + 5 * distance_counts.sum()
     + extra
   stored_bits = (end - start) * 8 + ((end - start) / 65535 + 1) * 42
-  final = if last then 1 else 0
+  final = last.to_nat()
   if stored_bits < fixed_bits.min(dynamic_bits) return
     stored(written, context.input, start, end, last)
   if fixed_bits <= dynamic_bits return
@@ -489,7 +489,7 @@ stored : (Writer, List(U8), Nat, Nat, Bool) -> Writer
 stored(written, input, start, end, last) -> (
   size = (end - start).min(65535)
   final = last & start + size >= end
-  {out, *} = aligned(put(written, if final then 1 else 0, 3))
+  {out, *} = aligned(put(written, final.to_nat(), 3))
   (a, b) = U16.wrap(size).to_le_bytes()
   (c, d) = (!U16.wrap(size)).to_le_bytes()
   block_written = {
@@ -541,7 +541,7 @@ huffman_lengths(counts, limit) -> (
     0 then [(0, 1), (1, 1)]
     1 then (
       (only, _) = seen.first().ok_or((0, 0))
-      [(if only == 0 then 1 else 0, 1), *seen]
+      [((only == 0).to_nat(), 1), *seen]
     )
     _ then seen
   )).sort_on(|(_, count)| count)

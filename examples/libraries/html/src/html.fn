@@ -14,9 +14,6 @@ export {Html, Attribute}
 
 Attribute : [HtmlAttribute(Str, Str), HtmlBooleanAttribute(Str)].(
   equals : (Attribute, Attribute) -> Bool
-  equals(HtmlAttribute(a0, a1), HtmlAttribute(b0, b1)) -> a0 == b0 & a1 == b1
-  equals(HtmlBooleanAttribute(a0), HtmlBooleanAttribute(b0)) -> a0 == b0
-  equals(_, _) -> False
 
   # Attribute names are emitted verbatim. Values are still escaped, but a
   # dynamic name can change document structure, so the generic boundary is

@@ -54,7 +54,7 @@ passes(values, shift, largest) -> (
 
 # Two sorted lists as one sorted list, the left's first on a tie.
 merge : (List(a), List(a)) -> List(a) where Ordered(a)
-merge([x, *xs], right is [y, *_]) if x <= y then [x, *merge(xs, right)]
+merge([x, *xs], right is [y, *]) if x <= y then [x, *merge(xs, right)]
 merge(left, [y, *ys]) -> [y, *merge(left, ys)]
 merge(left, []) -> left
 
@@ -88,7 +88,7 @@ counted(values) -> (
 # first passes every element still waiting.
 merged_counting : (List(a), Nat, List(a), List(a), Nat) -> (List(a), Nat)
   where Ordered(a)
-merged_counting([x, *xs], waiting, right is [y, *_], built, count) if x <= y then
+merged_counting([x, *xs], waiting, right is [y, *], built, count) if x <= y then
   merged_counting(xs, waiting - 1, right, [x, *built], count)
 merged_counting(left, waiting, [y, *ys], built, count) ->
   merged_counting(left, waiting, ys, [y, *built], count + waiting)

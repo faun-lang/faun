@@ -64,8 +64,7 @@ Paths(e) : Settled(e).(
 # the source.
 back : (Settled(e), Nat, List(Nat)) -> Result(List(Nat), [Unreachable])
 back(settled, node, route) -> (
-  settled.get(node).ok_or(Error(Unreachable)) is Ok({from, *})
-    else return Error(Unreachable)
+  {from, *} = settled.get(node).ok_or(Error(Unreachable))?
   walked = [node, *route]
   if from == node then Ok(walked) else back(settled, from, walked)
 )

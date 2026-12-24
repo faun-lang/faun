@@ -50,8 +50,8 @@ spec_long(ArgSpec({long, *})) -> long
 
 resolve_short : (Str, ShortMode) -> Result(ResolvedShort, Str)
 resolve_short(_, NoShort) -> Ok(LongOnly)
-resolve_short(_, Named(name)) -> Ok(Short(validate_short(name)?))
-resolve_short(long, Auto) -> Ok(Short(initial_short(long)?))
+resolve_short(_, Named(name)) -> validate_short(name).map(Short)
+resolve_short(long, Auto) -> initial_short(long).map(Short)
 
 validate_short(name) -> checked_short(name.to_utf8(), name)
 
@@ -139,4 +139,4 @@ unclaimed([_, *rest], claims, index) if claims.contains(index) then
 unclaimed(["--", *rest], _, _) -> Ok(rest)
 unclaimed([arg, *], _, _) if option_like(arg) then Error("unknown option `${arg}`")
 unclaimed([arg, *rest], claims, index) ->
-  Ok(unclaimed(rest, claims, index + 1)?.prepend(arg))
+  unclaimed(rest, claims, index + 1).map(.prepend(arg))
