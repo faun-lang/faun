@@ -508,9 +508,10 @@ fn misplaced_function(
     let span = match &signature.source {
         h::SignatureSource::Written {
             parameters, result, ..
-        } => misplaced.map_or(*result, |at| parameters[at]),
-        h::SignatureSource::Expect | h::SignatureSource::Implied => signature.span,
+        } => misplaced.map_or(Some(result), |at| parameters.get(at)),
+        h::SignatureSource::Expect | h::SignatureSource::Implied => None,
     };
+    let span = span.copied().unwrap_or(signature.span);
     let ty = misplaced.map_or(&signature.result, |at| &signature.parameters[at]);
     let is_function = matches!(ty, h::Type::Function(..));
     let message = match (misplaced, is_function) {
