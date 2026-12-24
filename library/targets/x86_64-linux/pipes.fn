@@ -72,10 +72,6 @@ InputPipe : [InputPipe(Handle)].(
     w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(pipe, output, step) -> flat_map_every_line!(pipe, output, step)
 
-  # Returns the pipe's number, unique among open pipes, sockets and programs.
-  id : InputPipe -> Nat
-  id(InputPipe(handle)) -> number(handle)
-
   # Has the watcher report the pipe's changes under the key, and returns the
   # pipe that never waits. Closes the pipe on failure.
   watch_with! : (InputPipe, Watcher, U64) => Result(WatchedInputPipe, WatchError)
@@ -111,10 +107,6 @@ OutputPipe : [OutputPipe(Handle)].(
   duplicate! : OutputPipe => Result(OutputPipe, [Other(Nat)])
   duplicate!(OutputPipe(handle)) -> another!(handle).map(OutputPipe).map_error(Other)
 
-  # Returns the pipe's number, unique among open pipes, sockets and programs.
-  id : OutputPipe -> Nat
-  id(OutputPipe(handle)) -> number(handle)
-
   # Has the watcher report the pipe's changes under the key, and returns the
   # pipe that never waits. Closes the pipe on failure.
   watch_with! : (OutputPipe, Watcher, U64) => Result(WatchedOutputPipe, WatchError)
@@ -147,10 +139,6 @@ WatchedInputPipe : [WatchedInputPipe(Handle)].(
     (read, outcome(answer).map_error(|code| if is_waiting(code) then WouldWait else Other(code)))
   )
 
-  # Returns the pipe's number, unique among open pipes, sockets and programs.
-  id : WatchedInputPipe -> Nat
-  id(WatchedInputPipe(handle)) -> number(handle)
-
   # Closes the end. Writing to a pipe with no end to read fails.
   close! : WatchedInputPipe => Result({}, CloseError)
   close!(WatchedInputPipe(handle)) -> closing!(handle)
@@ -168,10 +156,6 @@ WatchedOutputPipe : [WatchedOutputPipe(Handle)].(
   # end partway through a piece.
   write_some_pieces! : (WatchedOutputPipe, List(List(U8))) => Result(Nat, [WouldWait, BrokenPipe, Stalled, Other(Nat)])
   write_some_pieces!(WatchedOutputPipe(handle), pieces) -> sent(outcome(handle.write_pieces!(pieces)))
-
-  # Returns the pipe's number, unique among open pipes, sockets and programs.
-  id : WatchedOutputPipe -> Nat
-  id(WatchedOutputPipe(handle)) -> number(handle)
 
   # Closes the end.
   close! : WatchedOutputPipe => Result({}, CloseError)
