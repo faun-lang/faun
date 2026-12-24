@@ -332,6 +332,8 @@ performed!(poller, id, Receiving(stream, bytes, count, payload)) -> (
   result is (
     Ok(0) then Fired(over(poller, id), Received(stream, read, Error(End), payload))
     Ok(size) then Fired(if size < requested then drained(poller, id) else over(poller, id), Received(stream, read, Ok({}), payload))
+    # Reading made room, which a client that says nothing would keep for long.
+    Error(WouldWait) if read.is_empty() then waited!(poller, id, Receiving(stream, [], count, payload), readable)
     Error(WouldWait) then waited!(poller, id, Receiving(stream, read, count, payload), readable)
     Error(Reset) then Fired(over(poller, id), Received(stream, read, Error(Reset), payload))
     Error(TimedOut) then Fired(over(poller, id), Received(stream, read, Error(TimedOut), payload))
