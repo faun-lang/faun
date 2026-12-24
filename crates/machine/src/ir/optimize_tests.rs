@@ -3333,3 +3333,52 @@ fn a_sum_worked_out_again_is_the_sum_a_guard_compared() {
         assert_eq!(answered(true), answered(false) + 1, "{at} {by}");
     }
 }
+
+/// What reads a number moved down is told how many places are left, where
+/// its class did not say and a narrower register holds them, and the shift
+/// still reads all of its operand. That waits for the last time a program is
+/// simplified.
+#[test]
+fn bounds_what_a_shift_down_leaves() {
+    let read_as = |value: Class, class: Class, by: u16, optimization: super::Optimization| {
+        let (mut p, main) = Program::new("main");
+        let test = p.declare("test", &[value], &[Class::Word]);
+        p.define(test, |b, args| {
+            let high = b.shift(class, super::Direction::Down, args[0], by);
+            let sum = b.binary_at(Class::Word, Binary::Add, high, high);
+            b.ret(&[sum]);
+        });
+        p.define(main, |b, _| {
+            let zero = b.constant(Class::Word, 0);
+            b.ret(&[zero]);
+        });
+        p.bind_layout(super::Layout { word_bits: 16 }).unwrap();
+        let p = super::simplify::simplify(&p, optimization);
+        validate(&p).unwrap();
+        let body = p.function(test).body().unwrap();
+        let ops: Vec<_> = p.walk(body).map(|(op, _)| *op).collect();
+        let [Op::Shift { .. }, .., last] = ops[..] else {
+            panic!("a shift and what reads it: {ops:?}");
+        };
+        let doubled = match last {
+            Op::Binary { left, .. } => left,
+            Op::Shift { value, .. } => value,
+            _ => panic!("the sum of a number and itself: {last:?}"),
+        };
+        p.class(doubled)
+    };
+    let word = Class::Word;
+    let legalized = super::Optimization::Legalized {
+        constant_division_bits: 0,
+        software_division: true,
+    };
+    let [four, eight, twelve] = [4, 8, 12].map(Class::fixed);
+    assert_eq!(read_as(word, word, 8, legalized), eight);
+    assert_eq!(read_as(word, word, 7, legalized), word);
+    assert_eq!(read_as(twelve, word, 8, legalized), four);
+    assert_eq!(read_as(twelve, twelve, 8, legalized), four);
+    assert_eq!(
+        read_as(word, word, 8, super::Optimization::Unspecified),
+        word
+    );
+}

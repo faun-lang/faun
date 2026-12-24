@@ -70,6 +70,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         _ => None,
     };
     let word_bits = source.layout.map(|layout| layout.word_bits);
+    let legalized = matches!(optimization, Optimization::Legalized { .. });
     let (constant_division_bits, software_division) = match optimization {
         Optimization::Legalized {
             constant_division_bits,
@@ -90,6 +91,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         steps: vec![None; source.values_count()],
         folded: vec![None; source.values_count()],
         word_bits,
+        legalized,
         constant_division_bits,
         software_division,
         word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
@@ -114,6 +116,9 @@ struct Simplify<'a> {
     steps: Vec<Option<Step>>,
     folded: Vec<Option<u64>>,
     word_bits: Option<u16>,
+    /// Whether every operation is one the target has, as they are the last
+    /// time the program is simplified.
+    legalized: bool,
     constant_division_bits: u16,
     /// See [`crate::targets::Tuning::software_division`].
     software_division: bool,
@@ -354,7 +359,8 @@ impl rewrite::Pass for Simplify<'_> {
             } => {
                 self.shifted(rebuild, b, direction, value, by, results[0])
                     || (direction == Direction::Down
-                        && self.unshifted(rebuild, b, value, by, results[0]))
+                        && (self.unshifted(rebuild, b, value, by, results[0])
+                            || self.shortened(rebuild, b, value, by, results[0])))
             }
             Op::Binary {
                 op: Binary::Add,
