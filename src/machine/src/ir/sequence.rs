@@ -361,6 +361,7 @@ impl Library {
         b: &mut Builder<'_>,
         element: Element<'_>,
         BufferSlice { buffer, start, len }: BufferSlice,
+        is_unique: bool,
     ) -> [ValueId; 2] {
         let reserve = self.routines[&(Growth::Push, key(element))];
         let one = number(b, 1);
@@ -369,14 +370,19 @@ impl Library {
             let front = self.started(b, element, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
         }
-        let refs = b.load(Width::Word, buffer, Offset::Words(1));
-        let alone = b.compare(Relation::Equal, refs, one);
-        let both = b.both(alone, |b| {
+        let has_room = |b: &mut Builder<'_>| {
             let zero = number(b, 0);
             b.compare(Relation::Less, zero, start)
-        });
+        };
+        let is_in_place = if is_unique {
+            has_room(b)
+        } else {
+            let refs = b.load(Width::Word, buffer, Offset::Words(1));
+            let alone = b.compare(Relation::Equal, refs, one);
+            b.both(alone, has_room)
+        };
         let result = b.if_(
-            both,
+            is_in_place,
             &[A, W],
             |b| {
                 let front = b.binary(Binary::Sub, start, one);
