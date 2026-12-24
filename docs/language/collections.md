@@ -157,7 +157,7 @@ multiplies them. The two secrets are the 64 bits of the seed, scrambled.
   neighbouring places of the index under about 1% of seeds. The last step is
   one to one, so it adds no collisions.
 - **Why not SipHash, or a folded 128-bit product?** Both were measured
-  ([findings](../../eval/FINDINGS.md#hashing)). SipHash-1-3 also withstands an
+  ([findings](../optimizing.md#hashing)). SipHash-1-3 also withstands an
   attacker who sees digests, which a `Map` never shows, but adds two to three
   times the cost. The fold costs less than the polynomial on x86-64 but has no
   such proof.

@@ -9,8 +9,10 @@ such as the standard library, or writing about it. Follow the guide where older 
   allocation into liveness and assignment". Reasons go in the body.
 - One kind of change to a commit. A rename, a restructuring and a
   behaviour change are three commits.
-- A refactor must not change what the compiler produces. `just compare`
-  should report every image identical.
+- A refactor must not change what the compiler produces. Build the
+  [probes](src/cli/tests/probes) and [workloads](src/cli/tests/workloads) with
+  the compilers before and after, for every target that runs them, and check
+  that the images are identical.
 - Leave a file you touch better than you found it: rename
   what uses old vocabulary, replace tuple parameters with named types,
   delete comments that restate the code, and make private what nothing
@@ -43,8 +45,7 @@ When tooling duplicates something, delete one rather than keep both.
 Deleting something that turns out to be needed is cheap to undo;
 accumulating bespoke tooling is not.
 
-Follow [the note on comparing compilers](eval/README.md#choosing-an-optimization)
-when choosing an optimization. `just compare` measures this compiler against
-another revision of itself. Comparisons with other languages belong in
+Follow [the note on optimizing](docs/optimizing.md) when choosing and
+measuring an optimization. Measurements belong in
 [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks), which this
 repository's tests and checks never read.

@@ -29,12 +29,11 @@ source ─ syntax ──── tokens and a tree, as written
 | `playground`  | the compiler for [a web page](https://faun-lang.org/play/), as WebAssembly                     |
 | `fuzz`        | random programs, run every way the compiler can ([README](../src/fuzz/README.md))              |
 
-| Folder     | Holds                                                                    |
-| ---------- | ------------------------------------------------------------------------ |
-| `library`  | the standard library, and each target's host under `library/targets`     |
-| `examples` | programs, and libraries that are packages of their own                   |
-| `eval`     | the compiler measured against its own past ([method](../eval/README.md)) |
-| `docs`     | [the notes](README.md)                                                   |
+| Folder     | Holds                                                                |
+| ---------- | -------------------------------------------------------------------- |
+| `library`  | the standard library, and each target's host under `library/targets` |
+| `examples` | programs, and libraries that are packages of their own               |
+| `docs`     | [the notes](README.md)                                               |
 
 Four ideas explain most of the design:
 

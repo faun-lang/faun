@@ -83,8 +83,7 @@ ones with the example built for the machine.
 ## Speed
 
 The library is written as one would teach it, in the most natural Faun.
-Where that runs slowly, the compiler has a bug to fix. `just compare`
-measures it by [`perft.fn`](../../../eval/workloads/perft.fn).
+Where that runs slowly, the compiler has a bug to fix.
 
 ## Example
 
