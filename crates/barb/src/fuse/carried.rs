@@ -179,8 +179,8 @@ impl Carrying<'_> {
         let Loop { list, returned, .. } = self.build(build)?;
         let program = &*self.fusion.program;
         let start = locals.written[program.atoms(args)[list].0.index()]?;
-        let built = crate::sequence::sequence(program, program.params(build)[list])?;
-        if program.constructor_of(start) != Some(built.empty) {
+        let sequence = crate::sequence::sequence(program, program.params(build)[list])?;
+        if program.constructor_of(start) != Some(sequence.empty) {
             return None;
         }
         let mut read = locals.reached_by(program, args);
