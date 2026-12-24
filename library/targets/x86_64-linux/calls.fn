@@ -240,7 +240,7 @@ duplicate!(handle) -> opened(control!(handle, 1030, 0))
 
 # The next connection, closed in any program this one starts.
 accept! : Handle => Result(Handle, Nat)
-accept!(socket) -> (opened(accept_from!(socket, 0, 0, 524288)))
+accept!(socket) -> opened(accept_from!(socket, 0, 0, 524288))
 
 # Whether an error says only that an operation would wait.
 is_waiting : Nat -> Bool
@@ -291,7 +291,7 @@ Queue = Handle
 
 # One closed in any program this one starts.
 open_watcher! : {} => Result(Queue, Nat)
-open_watcher!(_) -> (opened(poller!(524288)))
+open_watcher!(_) -> opened(poller!(524288))
 
 # `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
 either_way : Nat

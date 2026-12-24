@@ -57,9 +57,9 @@ serve!(Fired(poller, Accepted(listener, accepted, _))) -> (
   serve!(receiving.wait!())
 )
 serve!(Fired(poller, Received(stream, bytes, Ok(_), _))) ->
-  (serve!(poller.add!(Send(stream, [bytes], idle, {})).wait!()))
+  serve!(poller.add!(Send(stream, [bytes], idle, {})).wait!())
 serve!(Fired(poller, Sent(stream, Ok(_), _))) ->
-  (serve!(poller.add!(Receive(stream, [], 4096, idle, {})).wait!()))
+  serve!(poller.add!(Receive(stream, [], 4096, idle, {})).wait!())
 serve!(Fired(poller, StopRequested(_, _)) | Empty(poller)) -> (
   _ = poller.close!()
   0

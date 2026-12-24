@@ -134,7 +134,7 @@ OutputFile : [OutputFile(Handle)].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (OutputFile, List(U8)) => Result(Nat, WriteError)
   write_some!(OutputFile(handle), bytes) ->
-    (outcome(handle.write!(bytes)).map_error(write_error))
+    outcome(handle.write!(bytes)).map_error(write_error)
 
   # Writes all of `bytes`.
   write! : (OutputFile, List(U8)) => Result({}, WriteError)
@@ -144,7 +144,7 @@ OutputFile : [OutputFile(Handle)].(
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (OutputFile, List(List(U8))) => Result(Nat, WriteError)
   write_some_pieces!(OutputFile(handle), pieces) ->
-    (outcome(handle.write_pieces!(pieces)).map_error(write_error))
+    outcome(handle.write_pieces!(pieces)).map_error(write_error)
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (OutputFile, List(List(U8))) => Result({}, WriteError)

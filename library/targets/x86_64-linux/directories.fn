@@ -61,7 +61,7 @@ Directory : [Directory(Handle)].(
   # failure.
   close! : Directory => Result({}, CloseError)
   close!(Directory(handle)) ->
-    (outcome(handle.close!()).map(|_| {}).map_error(close_error))
+    outcome(handle.close!()).map(|_| {}).map_error(close_error)
 )
 
 # `O_RDONLY | O_DIRECTORY | O_CLOEXEC`, so that no program this one starts is
@@ -89,7 +89,7 @@ listing_room = 32768
 # Open `path`, asking again, up to `tries` times, where the error is passing.
 opening! : (List(U8), Nat) => Result(Directory, OpenError)
 opening!(path, tries) ->
-  (opening_again!(path, tries, opened(open!(path, directory_flags, 0))))
+  opening_again!(path, tries, opened(open!(path, directory_flags, 0)))
 
 opening_again! : (List(U8), Nat, Result(Handle, Nat)) => Result(Directory, OpenError)
 opening_again!(_, _, Ok(handle)) -> Ok(Directory(handle))
