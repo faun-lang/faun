@@ -137,13 +137,7 @@ fn attach_contracts(
         };
         let function = &mut machine.functions[id];
         function.tree_role = Some(facts.tree_role(source));
-        function.contract.numeric = if facts.signed_add(program, source) {
-            super::contract::NumericRole::SignedAdd
-        } else if facts.prepends_decimal(program, source) {
-            super::contract::NumericRole::PrependDecimal
-        } else {
-            super::contract::NumericRole::Other
-        };
+        function.contract.prepends_decimal = facts.prepends_decimal(program, source);
         // Only bounded text uses this proof. Keep result analysis lazy on other targets.
         function.contract.returns_piece =
             bounded_text && !optimized.returned_pieces(source).is_empty();
