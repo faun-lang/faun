@@ -488,12 +488,19 @@ fn dylib(out: &mut Bytes, library: Library) {
     out.bytes(&vec![0; size - 24 - path.len()]);
 }
 
+/// macOS 15.4, the first whose `open` has `O_RESOLVE_BENEATH`. An older one
+/// ignores the flag, and this version too: dyld reads it only to explain a
+/// failure to load, and the kernel does not check it.
+///
+/// From an SDK of 26 on, dyld requires an `LC_UUID` as well.
+const VERSION: u32 = 0x000F_0400;
+
 fn build_version(out: &mut Bytes) {
     out.le32(0x32); // LC_BUILD_VERSION
     out.le32(24);
     out.le32(1); // PLATFORM_MACOS
-    out.le32(0x000B_0000); // macOS 11.0, the first Apple Silicon release
-    out.le32(0x000B_0000);
+    out.le32(VERSION); // the oldest that runs it
+    out.le32(VERSION); // the SDK, whose rules dyld holds the image to
     out.le32(0); // no tool records
 }
 

@@ -16,8 +16,7 @@ export {Files.*, InputFile.*, OutputFile.*, EditFile}
 # `Error(Escapes)`.
 #
 # - Windows rejects every link.
-# - Before version 15.4, macOS follows a link that escapes. Later versions may
-#   return `Error(Denied)` for one.
+# - macOS 15 returns `Error(Denied)` for a link that escapes.
 # - A WebAssembly runner chooses the directory and may return `Error(Denied)`
 #   for a path that escapes it.
 Files : [Files].(

@@ -71,8 +71,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
 **Files**
 
 - A name is relative to where the program starts and cannot leave it, by
-  `..`, a leading `/` or a link. Before version 15.4 macOS has no way to refuse
-  a link that leaves.
+  `..`, a leading `/` or a link. macOS must be version 15.4 or later. Nothing
+  stops an older one from running a program, and it follows a link that leaves.
 - Nothing a program opens takes the number of a standard stream that was closed
   when it started, so what it prints cannot end up in a file or a connection.
 - What a file is opened for is its type: `open!` returns an `InputFile`,

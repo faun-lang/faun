@@ -346,6 +346,29 @@ fn files_are_renamed_and_removed() {
     assert_eq!(said, expected);
 }
 
+/// The flag that has the system refuse it is newer than any other call a
+/// program makes, and an older system ignores it.
+#[test]
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    ignore = "runs only on an Apple Silicon Mac"
+)]
+fn links_never_leave_the_directory() {
+    let package = Package::new("macos-links", FILES);
+    std::fs::create_dir(package.entry().with_file_name("sub")).unwrap();
+    let link = package.entry().with_file_name("above");
+    std::os::unix::fs::symlink("..", link).unwrap();
+    let steps = [
+        ("overwrite", "above/out"),
+        ("remove", "above/out"),
+        ("rename", "above/out"),
+    ];
+    for said in act(&package, &steps) {
+        let refused = ["Denied", "Escapes", "Error(Denied)", "Error(Escapes)"];
+        assert!(refused.contains(&said.as_str()), "{said}");
+    }
+}
+
 #[test]
 #[cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
