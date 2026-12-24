@@ -31,8 +31,18 @@ Checked, with a compiler whose code is that of 3c16fc55c (the commits since chan
 - All 81 against aa25a1067: mean 1.282 to 1.274 times C (1.113 to 1.107 with binary-trees), every output right, lz77 0.726. Worst: regex-nfa 1.020, baskets 1.013, local-laplacian 1.010.
 - Every .fn file built both ways: 371 programs, 342 images changed, since the shared allocator's code changed. None fails to build with one only. Worst +0.7%, a constant of some 800 instructions in small probes; best eval/probes/match 0.479, eval/workloads/png 0.936. Two outputs differ, and both programs also differ from themselves: datetime's zones prints the time, random's deal draws at random. Four run past 40 seconds with both and were not compared.
 - Clippy clean and 3,195 tests, 4 failed: `passes_standard_library_expectations` on the 6502, known and not from here, and three expectations of mine. Those are corrected and type-checked, **not yet run**:
-  - `ladder_code_size_ratchets` and `matches_recorded_image_sizes` (x86-64): dumped and compared, each program's own instructions are the same; the shared allocator changed length and moved the padding of aligned loops. If other work lands first, these numbers may move again for the same reason. To tell, dump the bytes the test measures with and without the change and compare the disassembly.
+  - `ladder_code_size_ratchets` and `matches_recorded_image_sizes` (x86-64): dumped and compared, each program's own instructions are the same; the shared allocator changed length and moved the padding of aligned loops. They will probably move again in the batch: the next section says how to judge that.
   - `nested_reservation_requires_a_stable_inner_count`: my new case expected one reservation for all rows where the pass makes one for each.
+
+## A recorded size moved: harmless, or real?
+
+`ladder_code_size_ratchets` subtracts the size of one program from that of each other. Every program contains the same allocator and list routines, and loops are aligned, so a routine that grows by three bytes moves the padding of all that follows. The number of one program can then change though its own code did not, and the program subtracted can change too.
+1. In a clean checkout, `tools/calls/dump_ladder.sh crates/targets/x86-64/src/linux/tests.rs OUT` writes the bytes the test measures, one file a program, in the test's order (00 is the program subtracted). Do it with the change, then with the source files of the change put back to their old text, into another folder.
+2. `compare_code.py OLD NEW` gives for each program its bytes, what each opcode gained with padding apart, and whether its own instructions, those beyond program 00, are the same.
+3. **Harmless:** "the same" for every program, and the gain is padding and longer jumps. Record the new number and say so in the commit. Mine: "a shared intermediate" went 7 to 32, of which 23 were padding and 2 jumps.
+4. **Real, or not known yet:** "CHANGED, look". It can still be only another choice of register, so read `objdump` of both. More instructions, a load, a store or a call that was not there is a loss to fix, not a number to update. If program 00 itself grew, the shared routines grew: look at them once, for all.
+5. `matches_recorded_image_sizes` records the programs of this ladder less "reading the count" (SIZES in crates/machine/tests/support/backend.rs). Add that one back before comparing: mine went 6192 to 6200, so most entries fell by 8 while their images stayed as large. "the count" rose 8 to 24, by padding.
+compare_code.py was checked on the code of images built by two compilers. dump_ladder.sh is what I ran on 24 December with its paths made arguments; in that form it was not run.
 
 ## Not landed: branch agent/calls-recursion (8c90124c5), one commit on calls-land
 
@@ -66,7 +76,7 @@ At most: merge-sort 3.2%, csv-stats 1.4%, sudoku 1.2%. Nothing for reverse-compl
 
 ## Where my programs stand, and what stops each
 
-Counts in times C with calls-land in; times from g5 beside them, five rounds, busy machine.
+Counts in times C with calls-land in; times in brackets, from the same code, five rounds on a busy machine.
 - **towers, 3.3x (no time).** Three piles of three words and a count pass through a block in memory: 35 of 96 instructions a call move it. Neither shorter form of a list helps, since every pile is written. Piles that all end at their buffer's capacity would need two words, by hand count 3.0x; nothing proves that today. Chains gave 2.1x and were dropped: FINDINGS says why.
 - **fibonacci, 1.29x (2.5x):** the branch above.
 - **lz77, 1.7x in time.** The match copy checks its distance each round, `at - distance` against zero and the length: 6 of 9 instructions, 3.2% each. Next lead.
@@ -98,8 +108,9 @@ Counts in times C with calls-land in; times from g5 beside them, five rounds, bu
 
 ## Tools, in tools/calls/
 
-Each needs valgrind and a checkout of the benchmarks (BENCH, default /home/user/benchmarks) and writes under WORK (default /tmp/faun-work). All were run after being copied there.
+Each needs valgrind and a checkout of the benchmarks (BENCH, default /home/user/benchmarks) and writes under WORK (default /tmp/faun-work). All but dump_ladder.sh were run after being copied there.
 - **both_ways.py OLD NEW [DIR...]**: every .fn file built with two compilers; where the image changed, output and instructions compared, worst first. Worth using for every landing. It found a 2.8x loss that the 81 did not show.
 - cg.py FAUN TAG [PROGRAM...], then hot.py X.sym X.cg -m PERCENT: a listing with how often each instruction ran.
 - cc.sh PROGRAM FAUN...: instructions each compiler takes.
+- dump_ladder.sh and compare_code.py: see "A recorded size moved".
 - views.py FAUN TAG and ends.py TAG: the counts behind the note on list words and the pairs above. They read cg.py's files; views.py reads the text of `faun emit machine` and breaks if that changes.
