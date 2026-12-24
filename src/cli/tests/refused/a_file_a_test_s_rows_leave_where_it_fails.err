@@ -1,9 +1,10 @@
-error: `program!` consumes the `OutputFile` in its first parameter on only some paths
-  --> a_file_a_test_s_rows_leave_where_it_fails.fn:13:11
+error: `program!` closes or returns the `OutputFile` in its first parameter on only some paths
+  --> a_file_a_test_s_rows_leave_where_it_fails.fn:17:12
    |
-13 |   pair = (opened, quiet)
-   |           ^^^^^^ consumed here
 14 |   pair is ((Error(_), _) | (_, True)) else return 1
-   |                                            -------- not consumed before `program!` returns
+   |                                            -------- `program!` returns here
+...
+17 |   closed = file.close!()
+   |            ^^^^ closed here
    |
-   = help: consume it on every path, or on none and let the caller consume it
+   = help: close or return it on every path, or on none and leave it to the caller

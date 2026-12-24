@@ -5,7 +5,7 @@ error: `Str` has no method `add`
   |                ^^^^^^^^^^^^^^^
   |
   = note: this operator calls `add`
-  = help: join them with `concat`: `"hello ".concat(name)`
+  = help: write one string: `"hello ${name}"`
 
 error: `Str` has no method `add`
  --> text_and_lists_are_joined_with_concat.fn:4:9
@@ -14,9 +14,9 @@ error: `Str` has no method `add`
   |         ^^^^^^^^^^
   |
   = note: this operator calls `add`
-  = help: join them with `concat`: `"n = ".concat("${1}")`
+  = help: write one string: `"n = 1"`
 
-error: mismatched types
+error: these operands have different types
  --> text_and_lists_are_joined_with_concat.fn:7:22
   |
 7 | left(n, text) -> n + text
@@ -24,7 +24,7 @@ error: mismatched types
   |                  |
   |                  expected because this is `Nat`
   |
-  = help: join them with `concat`: `"${n}".concat(text)`
+  = help: write one string: `"${n}${text}"`
 
 error: `List(Nat)` has no method `add`
   --> text_and_lists_are_joined_with_concat.fn:10:13
@@ -34,3 +34,39 @@ error: `List(Nat)` has no method `add`
    |
    = note: this operator calls `add`
    = help: join them with `concat`: `xs.concat([1])`
+
+error: `Str` has no method `add`
+  --> text_and_lists_are_joined_with_concat.fn:13:15
+   |
+13 | both(a, b) -> a + b
+   |               ^^^^^
+   |
+   = note: this operator calls `add`
+   = help: join them with `concat`: `a.concat(b)`
+
+error: `greeting` returns the wrong type
+  --> text_and_lists_are_joined_with_concat.fn:16:24
+   |
+15 | greeting : (Str, Nat) -> Str
+   |                          --- expected because of this return type
+16 | greeting(name, age) -> name + " is " + age
+   |                        ^^^^^^^^^^^^^^^^^^^ expected `Str`, found `Nat`
+   |
+   = help: write one string: `"${name} is ${age}"`
+
+error: mismatched types
+  --> text_and_lists_are_joined_with_concat.fn:19:18
+   |
+19 | counted(a, b) -> a + b + " items"
+   |                  ^^^^^ expected `Str`, found `Nat`
+   |
+   = help: write one string: `"${a + b} items"`
+
+error: `Str` has no method `add`
+  --> text_and_lists_are_joined_with_concat.fn:21:14
+   |
+21 | told(age) -> "Age: " + age + " years"
+   |              ^^^^^^^^^^^^^
+   |
+   = note: this operator calls `add`
+   = help: write one string: `"Age: ${age} years"`

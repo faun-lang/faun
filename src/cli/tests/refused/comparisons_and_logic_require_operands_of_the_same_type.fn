@@ -13,3 +13,4 @@ above(score, limit) -> score > limit
 
 expect Score(10) == 10
 expect (Flags(1) | 2) == 3
+expect Score(1) < 2

@@ -1,10 +1,8 @@
-error: mismatched types
+error: the argument of `get` has the wrong type
   --> an_int_is_not_made_a_nat_by_dropping_its_sign.fn:2:34
    |
 2  | position(names, at) -> names.get(at)
-   |                              --- ^^ expected `Nat`, found `Int`
-   |                              |
-   |                              this method needs another type
+   |                                  ^^ expected `Nat`, found `Int`
   ::: std/list.fn:78:3
    |
 78 |   get : (List(a), Nat) -> Result(a, [OutOfBounds])
@@ -12,7 +10,7 @@ error: mismatched types
    |
    = help: convert it, which returns a `Result`: `Nat.from_int(at)`
 
-error: mismatched types
+error: `each` returns the wrong type
  --> an_int_is_not_made_a_nat_by_dropping_its_sign.fn:5:18
   |
 4 | each : List(Int) -> List(Nat)

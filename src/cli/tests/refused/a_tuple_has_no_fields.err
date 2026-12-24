@@ -3,3 +3,5 @@ error: `(Nat, Nat)` has no field `x`
   |
 1 | main!(host) -> host.exit!(U8.wrap((1, 2).x))
   |                                   ^^^^^^^^
+  |
+  = help: destructure the tuple: `(x1, x2) = (1, 2)`

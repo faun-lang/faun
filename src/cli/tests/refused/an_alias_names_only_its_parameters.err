@@ -4,4 +4,4 @@ error: alias `Pairs` has no parameter `a`
 3 | Pairs = List(a)
   |              ^
   |
-  = help: add `a` to the alias's parameters, or write a type in its place
+  = help: add `a` to its parameters, or write a type in its place

@@ -1,0 +1,2 @@
+two : List(a) -> a where a.make : Nat -> a
+two(_) -> a.make(1, 2)

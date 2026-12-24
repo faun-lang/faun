@@ -15,13 +15,14 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::Symbol;
-use crate::diagnostic::{Advised, ModuleSite, PassError, defect};
+use crate::diagnostic::{ModuleSite, PassError, defect};
 use crate::first_order as d;
 use crate::hir::{LocalId, SiteId};
 use crate::specialize::{
     Body, Clause, Definition, Expr, ExprKind, Function, FunctionKey, Instance, Pattern, Program,
     Signature, Type, TypeKind,
 };
+use faun_diagnostics::functions::endless_lambdas;
 
 /// Lower second-class callbacks to first-order IR.
 ///
@@ -676,10 +677,7 @@ fn callback(
                 .iter()
                 .any(|callback| callback.contains_lambda(&frame.owner, site))
             {
-                let message = "this lambda wraps another one in each recursive call";
-                return Err(located(expression, message)
-                    .note("the compiler builds a definition for each lambda, without end")
-                    .help("pass data in place of the lambda, and choose the call from it"));
+                return Err(endless_lambdas().at(expression.module, expression.span));
             }
             let lambda = LambdaCallback {
                 owner: frame.owner.clone(),
@@ -740,10 +738,6 @@ fn expr_highest(expression: &Expr) -> u32 {
         inner.for_each_bound(|local| highest = highest.max(local.0));
     });
     highest
-}
-
-fn located(expression: &Expr, message: &str) -> PassError {
-    PassError::at(expression.module, expression.span, message)
 }
 
 const FUNCTION_OUTSIDE_CALL: &str = "a function is used outside a call";
@@ -848,7 +842,7 @@ answer = shift(3, |n| n + 1)
         let external = key(symbols.intern("external"));
         let defined = key(symbols.intern("defined"));
         let site = ModuleSite {
-            module: crate::ModuleId::FIRST,
+            module: crate::ModuleId::new(0),
             span: crate::ast::Span::default(),
         };
         // An uninhabited parameter allows an empty body.

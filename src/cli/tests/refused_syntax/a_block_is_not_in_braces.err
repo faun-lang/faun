@@ -12,7 +12,7 @@ error: this block needs parentheses, not braces
 5 | double(x) -> { x * 2 }
   |              ^
   |
-  = help: write its lines in parentheses: `( … )`
+  = help: write `(x * 2)`
 
 error: this block needs parentheses, not braces
  --> a_block_is_not_in_braces.fn:6:29
@@ -20,7 +20,7 @@ error: this block needs parentheses, not braces
 6 | increment(xs) -> xs.map(|x| { x + 1 })
   |                             ^
   |
-  = help: write its lines in parentheses: `( … )`
+  = help: write `(x + 1)`
 
 error: this block needs parentheses, not braces
  --> a_block_is_not_in_braces.fn:7:30
@@ -28,15 +28,15 @@ error: this block needs parentheses, not braces
 7 | absolute(n) -> if n < 0 then { -n } else n
   |                              ^
   |
-  = help: write its lines in parentheses: `( … )`
+  = help: write `(-n)`
 
-error: expected `->`, `:` or `=`, found `{`
+error: this function needs `->` and parentheses, not braces
  --> a_block_is_not_in_braces.fn:8:15
   |
 8 | largest(a, b) {
   |               ^
   |
-  = help: write `->`, and the body in parentheses: `-> ( … )`
+  = help: write `largest(a, b) -> ( … )`
 
 error: expected `,` or `}`, found `y`
   --> a_block_is_not_in_braces.fn:11:22
@@ -44,10 +44,10 @@ error: expected `,` or `}`, found `y`
 11 | point(x, y) -> {x: x y: y}
    |                      ^
 
-error: expected `,` or `}`, found `=`
+error: field `y` needs `:`, not `=`
   --> a_block_is_not_in_braces.fn:12:22
    |
 12 | moved(p) -> {x: 1, y = 2, *p}
    |                      ^
    |
-   = help: write a field's value after `:`: `y: …`
+   = help: write `y: 2`

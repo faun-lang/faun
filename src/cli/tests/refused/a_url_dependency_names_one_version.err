@@ -1,0 +1,8 @@
+error: dependency `pcg` has two versions in its URL
+ --> a_url_dependency_names_one_version.fn:1:17
+  |
+1 | package {uses: {pcg: "https://example.com/1.0.0/2.0.0/11111111111111111111111111111111.tar.zst"}}
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: they are `1.0.0` and `2.0.0`
+  = help: use a URL that contains only the package's version

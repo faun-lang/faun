@@ -1,10 +1,12 @@
 //! Report a tag or a word that was meant as a constructor the module has not
 //! imported.
 
-use super::unify::CONTAINS_ITSELF;
-use super::{Advised, Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View};
+use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, n, show};
 use crate::ast::Span;
-use crate::unimported::UnimportedConstructor;
+use crate::diagnostic::Message;
+use crate::unimported::{Access, UnimportedConstructor};
+use faun_diagnostics::constructors::{self, OwnedWord};
+use faun_diagnostics::types::Conflict;
 
 /// A tag with the spelling of a constructor that its module could import.
 #[derive(Clone, Copy, Debug)]
@@ -67,13 +69,13 @@ impl Checker<'_> {
                     _ => return None,
                 };
                 let unimported = self.unimported_constructor(module, expected, word.spelling)?;
-                let message = format!(
-                    "constructor `{}.{}` is not imported",
+                let constructor = format!(
+                    "{}.{}",
                     self.symbols.spelling(expected),
                     self.symbols.text(word.spelling)
                 );
-                let error = PassError::at(word.at.module, word.at.span, message);
-                Some(unimported.advise(error))
+                let error = self.out_of_scope(&constructor, unimported, module);
+                Some(error.at(word.at.module, word.at.span))
             })
     }
 
@@ -84,8 +86,8 @@ impl Checker<'_> {
         }
     }
 
-    /// The constructor of `owner` that `tag` spells, if `module` could import
-    /// it but has not.
+    /// The constructor of `owner` that `tag` spells, if `module` does not have
+    /// it in scope.
     pub(super) fn unimported_constructor(
         &self,
         module: ModuleId,
@@ -104,8 +106,54 @@ impl Checker<'_> {
         at: ModuleSite,
         unimported: &UnimportedConstructor,
     ) -> PassError {
-        let message = self.not_imported_message(unimported);
-        unimported.advise(PassError::at(at.module, at.span, message))
+        let constructor = self.symbols.text(unimported.spelling);
+        self.out_of_scope(constructor, unimported, at.module)
+            .at(at.module, at.span)
+    }
+
+    fn out_of_scope(
+        &self,
+        constructor: &str,
+        unimported: &UnimportedConstructor,
+        reader: ModuleId,
+    ) -> Message {
+        match &unimported.access {
+            Access::Import(missing) => constructors::not_imported(constructor, missing),
+            Access::Sealed { .. } => {
+                let owner = self.constructor_owner(unimported.constructor);
+                let data = owner.and_then(|owner| self.declaration(owner));
+                let data = data.expect("a sealed constructor has a declared type");
+                constructors::private(constructor, self.sealed(data, reader))
+            }
+        }
+    }
+
+    /// Say which constructors the type `owner` has, where the module can name
+    /// them.
+    pub(super) fn name_constructors(
+        &self,
+        error: Message,
+        module: ModuleId,
+        owner: Symbol,
+    ) -> Message {
+        let Some(data) = self.declaration(owner) else {
+            return error;
+        };
+        let visible = &self.program.visible_constructors[&module];
+        let declared: Vec<Symbol> = constructor_names(data).collect();
+        if declared.iter().all(|name| visible.contains(name)) {
+            let names: Vec<_> = declared
+                .iter()
+                .map(|name| self.symbols.spelling(*name))
+                .collect();
+            return constructors::name_constructors(error, &names);
+        }
+        let sealed = self.sealed(data, module);
+        if sealed.module.is_some() {
+            constructors::name_no_constructor(error, sealed)
+        } else {
+            error
+        }
     }
 
     pub(super) fn unimported_in_mismatch(
@@ -115,7 +163,7 @@ impl Checker<'_> {
         types: [Ty; 2],
         reason: &Mismatch,
     ) -> Option<PassError> {
-        if matches!(reason, Mismatch::Reason(CONTAINS_ITSELF)) {
+        if matches!(reason, Mismatch::Conflict(Conflict::ContainsItself)) {
             return self.unimported_recursive(types);
         }
         let TagsForType { owner, row } = TagsForType::find(types)?;
@@ -124,6 +172,7 @@ impl Checker<'_> {
 
     /// A value of a type whose constructors the module owns, where a row
     /// holding one of their words is expected: the word was never a tag.
+    /// `types` are the types of the marked code and the one expected.
     pub(super) fn owned_in_mismatch(
         &self,
         error: PassError,
@@ -140,25 +189,24 @@ impl Checker<'_> {
         };
         let visible = &self.program.visible_constructors[&module];
         let owned = tags.iter().find_map(|(tag, _)| {
-            data.constructors
-                .iter()
-                .find(|found| {
-                    self.symbols.spelling(found.name) == self.symbols.text(*tag)
-                        && visible.contains(&found.name)
+            constructor_names(data)
+                .any(|found| {
+                    self.symbols.spelling(found) == self.symbols.text(*tag)
+                        && visible.contains(&found)
                 })
-                .map(|_| *tag)
+                .then_some(*tag)
         });
         let Some(tag) = owned else {
             return error;
         };
-        let word = self.symbols.text(tag);
-        let owner_name = self.symbols.spelling(owner);
-        error
-            .note(format!(
-                "`{word}` is `{owner_name}.{word}` throughout this module, never a tag"
-            ))
-            .note(super::pending::OWNED_WORDS_NOTE)
-            .help(self.owned_word_help(module, tag, owner))
+        let owned = OwnedWord {
+            word: self.symbols.text(tag),
+            owner: self.symbols.spelling(owner),
+            ownership: self.ownership(module, owner),
+            row: &show(row, &self.names),
+            found: &show(types[0], &self.names),
+        };
+        constructors::owned_word(owned).at(error.at.module, error.at.span)
     }
 
     /// `f(Succ(n)) -> f(n)` makes a tag contain its own type, which only a
@@ -198,9 +246,7 @@ impl Checker<'_> {
         };
         tags.iter().all(|(tag, _)| {
             let spelled = self.symbols.text(*tag);
-            data.constructors
-                .iter()
-                .any(|found| self.symbols.spelling(found.name) == spelled)
+            constructor_names(data).any(|found| self.symbols.spelling(found) == spelled)
         })
     }
 
@@ -231,20 +277,44 @@ impl Checker<'_> {
                     Some((suspect, unimported))
                 })
         };
-        if let Some((suspect, unimported)) =
-            suspects().find(|(suspect, _)| is_same(self.env.infer.resolve(suspect.ty), row))
-        {
+        let is_row = |suspect: &SuspectTag| {
+            let built = match self.env.infer.resolve(suspect.ty).view() {
+                // A constructor passed as a function builds the row.
+                View::Function(_, built) => built,
+                _ => self.env.infer.resolve(suspect.ty),
+            };
+            is_same(built, row) || is_closed_alike(built, row)
+        };
+        if let Some((suspect, unimported)) = suspects().find(|(suspect, _)| is_row(suspect)) {
             return Some(self.not_imported(suspect.at, unimported));
         }
         // A use of a generalized definition has a row of its own.
-        let (_, unimported) = suspects().find(|(suspect, _)| suspect.at.module == module)?;
-        let note = self.not_imported_message(unimported);
-        Some(unimported.advise(error.clone().note(note)))
+        suspects()
+            .filter(|(suspect, _)| suspect.at.module == module)
+            .find_map(|(_, unimported)| match &unimported.access {
+                Access::Import(missing) => Some(constructors::because_not_imported(
+                    error.clone(),
+                    self.symbols.text(unimported.spelling),
+                    missing,
+                )),
+                Access::Sealed { .. } => None,
+            })
     }
+}
 
-    fn not_imported_message(&self, unimported: &UnimportedConstructor) -> String {
-        let spelled = self.symbols.text(unimported.spelling);
-        format!("constructor `{spelled}` is not imported")
+pub(super) fn constructor_names(data: &n::Data) -> impl Iterator<Item = Symbol> {
+    let declared = data.constructors.iter().map(|found| found.name);
+    declared.chain(data.wrapper.iter().map(|wrapper| wrapper.constructor))
+}
+
+/// Whether two rows without a rest have the same tags. Each use of a
+/// generalized definition has a copy of the definition's row.
+fn is_closed_alike(a: Ty, b: Ty) -> bool {
+    match (a.view(), b.view()) {
+        (View::Variants(xs, None), View::Variants(ys, None)) => {
+            xs.len() == ys.len() && xs.iter().all(|(tag, _)| ys.iter().any(|(it, _)| it == tag))
+        }
+        _ => false,
     }
 }
 

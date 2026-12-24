@@ -1,0 +1,10 @@
+main!(host) -> (
+  text = host.read_file!("in.txt")
+  host.println!(text)
+  host.exit!(0)
+)
+
+import std.host {Files}
+
+first! : Files => Str
+first!(files) -> files.read_text!("in.txt")

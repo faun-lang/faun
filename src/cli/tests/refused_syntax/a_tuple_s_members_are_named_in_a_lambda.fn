@@ -1,0 +1,4 @@
+seconds(pairs) -> pairs.map(|p| p.1)
+sums(pairs) -> pairs.map(|p| p.0 + p.1)
+total(pairs) -> pairs.fold(0, |total, pair| total + pair.1)
+kept(pairs) -> pairs.map(|p| keep(p, p.1))

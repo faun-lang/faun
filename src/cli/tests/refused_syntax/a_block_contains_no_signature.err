@@ -12,7 +12,7 @@ error: this binding cannot have a type
 8 |   k : Nat = m * 2
   |     ^^^^^
   |
-  = help: remove the type: `k = …`
+  = help: remove the type: `k = m * 2`
 
 error: this block cannot contain a type's definition
   --> a_block_contains_no_signature.fn:13:3
@@ -28,4 +28,4 @@ error: signature `limit` cannot have a value
 16 | limit : Nat = 5
    |             ^
    |
-   = help: write the value on its own line, below the signature: `limit = …`
+   = help: write the value on its own line, below the signature: `limit = 5`

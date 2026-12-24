@@ -1,0 +1,7 @@
+error: this clause cannot run
+ --> a_clause_after_two_that_match_its_values_is_removed.fn:6:6
+  |
+6 | area(Circle(_) | Square(_)) -> 1
+  |      ^^^^^^^^^^^^^^^^^^^^^ earlier clauses match all of these values
+  |
+  = help: remove this clause

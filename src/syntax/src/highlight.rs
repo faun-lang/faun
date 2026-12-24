@@ -1,17 +1,8 @@
 //! Divide code into pieces to colour.
 
-use crate::lex::{self, Kind};
+pub use faun_diagnostics::diagnostic::Class;
 
-/// What a piece of code is coloured as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Class {
-    Keyword,
-    Type,
-    Effect,
-    Number,
-    String,
-    Comment,
-}
+use crate::lex::{self, Kind};
 
 /// Divides `code` into its pieces, in order. Together they are the whole of
 /// it, and a piece without a class has no colour of its own.

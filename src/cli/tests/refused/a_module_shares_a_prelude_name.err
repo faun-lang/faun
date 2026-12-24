@@ -5,4 +5,4 @@ error: `dbg` is already a value in the prelude
   |        ^^^ this import binds the same name
   |
   = note: every module sees the prelude's types and values
-  = help: import the module's names in braces
+  = help: name what to import from it: `import dbg {…}`

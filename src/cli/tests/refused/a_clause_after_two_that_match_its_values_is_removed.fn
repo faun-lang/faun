@@ -1,0 +1,7 @@
+Shape : [Circle(Nat), Square(Nat), Dot]
+
+area : Shape -> Nat
+area(Circle(r)) -> r
+area(Square(r)) -> r
+area(Circle(_) | Square(_)) -> 1
+area(Dot) -> 0

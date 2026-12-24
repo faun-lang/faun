@@ -1,26 +1,26 @@
-error: expected a new line, found `"`
+error: this call needs parentheses
  --> calls_of_other_languages.fn:2:11
   |
 2 |   println "hello"
   |           ^
   |
-  = help: print a line with the host: `host.println!(…)`
+  = help: print a line with the host: `host.println!("hello")`
 
-error: expected a new line, found `"`
+error: this call needs parentheses
  --> calls_of_other_languages.fn:6:17
   |
 6 |   host.println! "hello"
   |                 ^
   |
-  = help: write a call's arguments in parentheses: `host.println!("hello")`
+  = help: write `host.println!("hello")`
 
-error: expected a new line, found `"`
- --> calls_of_other_languages.fn:9:16
+error: this string cannot have an `f` before it
+ --> calls_of_other_languages.fn:9:15
   |
 9 | spliced(x) -> f"hello {x}"
-  |                ^
+  |               ^
   |
-  = help: remove the `f`, and write a value as `${…}`
+  = help: write a value as `${…}`: `"hello ${x}"`
 
 error: unknown character `` ` ``
   --> calls_of_other_languages.fn:10:22
@@ -36,36 +36,68 @@ error: unknown character `` ` ``
 11 | largest(a, b) -> a `max` b
    |                    ^
    |
-   = help: call the function: `max(a, b)`
+   = help: call the method: `a.max(b)`
 
-error: expected `*`, `}` or a name, found `|`
+error: this lambda cannot be in braces
   --> calls_of_other_languages.fn:12:24
    |
 12 | braced(xs) -> xs.map({ |x| x + 1 })
    |                        ^
    |
-   = help: write a lambda without braces: `|x| …`
+   = help: remove the braces: `|x| x + 1`
 
-error: expected `,` or `}`, found `|`
+error: this record cannot be updated with `|`
   --> calls_of_other_languages.fn:13:27
    |
 13 | updated(point) -> { point | x = 1 }
    |                           ^
    |
-   = help: write the new fields, then the record: `{x: …, *point}`
+   = help: write the new fields, then the record: `{x: 1, *point}`
 
-error: expected a new line, found `->`
+error: this function's parameters need parentheses
   --> calls_of_other_languages.fn:14:18
    |
 14 | add : Int -> Int -> Int
    |                  ^^
    |
-   = help: write the parameters in parentheses: `(Int, Int) -> Int`
+   = help: group their types: `add : (Int, Int) -> Int`
 
-error: expected a new line, found `->`
+error: this function's parameters need parentheses
   --> calls_of_other_languages.fn:15:27
    |
 15 | nested : Int -> List(Int) -> Int
    |                           ^^
    |
-   = help: write the parameters in parentheses: `(a, b) -> c`
+   = help: group their types: `nested : (Int, List(Int)) -> Int`
+
+error: this function's parameters need parentheses
+  --> calls_of_other_languages.fn:16:10
+   |
+16 | sum : Nat, Nat -> Nat
+   |          ^
+   |
+   = help: group their types: `sum : (Nat, Nat) -> Nat`
+
+error: unknown character `` ` ``
+  --> calls_of_other_languages.fn:17:19
+   |
+17 | found(x, xs) -> x `elem` xs
+   |                   ^
+   |
+   = help: call the method: `xs.contains(x)`
+
+error: unknown keyword `lambda`
+  --> calls_of_other_languages.fn:18:25
+   |
+18 | total(xs) -> xs.fold(0, lambda x, y: x + y)
+   |                         ^^^^^^
+   |
+   = help: write the parameters between bars: `|x, y| x + y`
+
+error: this lambda needs its parameters between bars, without an arrow
+  --> calls_of_other_languages.fn:19:28
+   |
+19 | raised(xs) -> xs.map(fn(x) -> x + 1)
+   |                            ^^
+   |
+   = help: write `|x| x + 1`

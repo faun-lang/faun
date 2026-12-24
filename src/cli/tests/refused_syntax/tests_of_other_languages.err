@@ -1,0 +1,47 @@
+error: unknown keyword `assert`
+ --> tests_of_other_languages.fn:2:1
+  |
+2 | assert add(1, 2) == 3
+  | ^^^^^^
+  |
+  = help: write a test on a line outside any function: `expect add(1, 2) == 3`
+
+error: this line defines nothing
+ --> tests_of_other_languages.fn:3:1
+  |
+3 | assert(add(1, 2) == 3)
+  | ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: write a test with `expect`: `expect add(1, 2) == 3`
+
+error: this line defines nothing
+ --> tests_of_other_languages.fn:4:1
+  |
+4 | assert_eq!(add(1, 2), 3)
+  | ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: write a test with `expect`: `expect add(1, 2) == 3`
+
+error: unknown keyword `test`
+ --> tests_of_other_languages.fn:5:1
+  |
+5 | test "adds" (add(1, 2) == 3)
+  | ^^^^
+  |
+  = help: write a test on a line outside any function: `expect add(1, 2) == 3`
+
+error: unknown keyword `test`
+ --> tests_of_other_languages.fn:6:1
+  |
+6 | test adds add(1, 2) == 3
+  | ^^^^
+  |
+  = help: write a test on a line outside any function: `expect add(1, 2) == 3`
+
+error: this `expect` needs `==`, not `=`
+ --> tests_of_other_languages.fn:7:18
+  |
+7 | expect add(1, 2) = 3
+  |                  ^
+  |
+  = help: compare with `==`: `add(1, 2) == 3`

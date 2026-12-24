@@ -8,8 +8,8 @@ use crate::diagnostic::ModuleSite;
 use crate::hir as h;
 use crate::modules::LoadedProgram;
 use crate::package_names::{Methods, Package};
-use crate::warnings::Warning;
 use crate::{ModuleId, Symbol};
+use faun_diagnostics::warnings::Warning;
 
 /// What the warning reads of a loaded program before resolution consumes it.
 pub(crate) struct Entrances {

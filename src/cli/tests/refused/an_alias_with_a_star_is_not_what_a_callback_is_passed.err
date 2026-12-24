@@ -4,5 +4,5 @@ error: `*` cannot be written in a value the definition gives out
 3 | apply : (Open -> Nat) -> Nat
   |          ^^^^^^^^^^^ `Open` stands for a type with `*`
   |
-  = note: `*` stands for what the caller chooses, so it may be written only where the definition receives a value from its caller: a parameter, a callback's result, and so on
+  = note: `*` stands for what the caller chooses, so it can only be in the type of a value the caller gives, such as a parameter
   = help: write the type without its `*` in place of `Open`, or `_` to let the compiler infer it

@@ -1,4 +1,4 @@
-error: mismatched types
+error: these operands have different types
  --> a_mask_tested_unparenthesized_is_and_of_a_comparison.fn:3:30
   |
 3 | compressed(flags) -> flags & 4 == 0

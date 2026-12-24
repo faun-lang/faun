@@ -2,4 +2,6 @@ error: this record names `a.b` twice
  --> an_update_names_each_path_once.fn:1:18
   |
 1 | f(c) -> {a.b: 1, a.b: 2, *c}
-  |                  ^^^ named again here
+  |          ---     ^^^ named again here
+  |          |
+  |          first named here

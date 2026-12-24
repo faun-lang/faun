@@ -1,4 +1,4 @@
-error: mismatched types
+error: `first` returns the wrong type
  --> a_caller_s_rest_is_not_a_closed_record.fn:4:17
   |
 3 | first : List({x: Nat, *}) -> List({x: Nat})

@@ -1,4 +1,4 @@
-error: a comment cannot contain U+202E
+error: this comment cannot contain U+202E
  --> a_comment_that_reorders_the_code_around_it.fn:1:3
   |
 1 | # � hidden

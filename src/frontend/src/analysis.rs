@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use faun_diagnostics::PassErrors;
+
 use crate::context::Context;
 use crate::host::Main;
 use crate::library::{LoadedWithLibrary, Types};
@@ -150,6 +152,8 @@ pub(crate) fn check_program(
     typed.extend(inferred.program);
     let coverage = exhaustive::check(&typed, from, &inferred.visible_constructors, cx);
     cx.report(coverage)?;
+    let discarded = std::mem::take(&mut cx.discarded);
+    cx.report(PassErrors::from(discarded).finish())?;
     Ok(Types {
         environment: inferred.environment,
         typed,
@@ -287,6 +291,6 @@ close_twice!(file) -> (
         let analyzed = analyze_package(&entry, &platform, Packages::default()).unwrap();
         assert!(analyzed.output.main.is_none());
         let error = crate::check_package(&entry, &platform).unwrap_err();
-        assert!(error.to_string().contains("already consumed"), "{error}");
+        assert!(error.to_string().contains("already closed"), "{error}");
     }
 }

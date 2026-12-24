@@ -5,3 +5,5 @@ error: type `Color` has no constructor `Banana`
   |             ----- expected because of this return type
 4 | go(_) -> Banana
   |          ^^^^^^
+  |
+  = note: its constructors are `Red` and `Green`

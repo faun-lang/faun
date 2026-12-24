@@ -9,9 +9,10 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::ast::{BinaryOp, Span};
 use crate::declarations::{Function, Program};
-use crate::diagnostic::{Advised, PassError};
+use crate::diagnostic::PassError;
 use crate::hir as h;
 use crate::{Symbol, Symbols};
+use faun_diagnostics::definitions::circular_value;
 
 struct Read {
     name: Symbol,
@@ -104,21 +105,8 @@ fn cycle_from(start: Symbol, reads: &Reads) -> Option<Vec<&Read>> {
 }
 
 fn circular(value: &Function, cycle: &[&Read], symbols: &Symbols) -> PassError {
-    let spelled = |name| symbols.spelling(name);
-    let name = spelled(value.name);
-    let path: Vec<_> = cycle
-        .iter()
-        .map(|read| format!("needs `{}`", spelled(read.name)))
+    let reads: Vec<_> = (cycle.iter())
+        .map(|read| symbols.spelling(read.name))
         .collect();
-    PassError::at(
-        value.module,
-        cycle[0].span,
-        format!("value `{name}` needs itself"),
-    )
-    .note(if cycle.len() == 1 {
-        "a value is evaluated before anything can read it".to_owned()
-    } else {
-        format!("`{name}` {}", path.join(", which "))
-    })
-    .help("give it a parameter, since a function can call itself")
+    circular_value(symbols.spelling(value.name), &reads).at(value.module, cycle[0].span)
 }

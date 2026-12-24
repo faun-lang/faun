@@ -1,0 +1,35 @@
+error: `Str` has no method `to_nat`
+ --> a_string_is_parsed_by_the_type_it_becomes.fn:2:12
+  |
+2 | a(text) -> text.to_nat().ok_or(0)
+  |            ^^^^^^^^^^^^^
+  |
+  = help: parse it, which returns a `Result`: `Nat.from_str(text)`
+
+error: `Str` has no method `parse`
+ --> a_string_is_parsed_by_the_type_it_becomes.fn:5:12
+  |
+5 | b(text) -> text.parse().ok_or(0)
+  |            ^^^^^^^^^^^^
+  |
+  = help: parse it, which returns a `Result`: `Int.from_str(text)`
+
+error: `List(U8)` has no method `to_str`
+ --> a_string_is_parsed_by_the_type_it_becomes.fn:8:13
+  |
+8 | c(bytes) -> bytes.to_str()
+  |             ^^^^^^^^^^^^^^
+  |
+  = help: decode it, which returns a `Result`: `Str.from_utf8(bytes)`
+
+error: `Nat` has no method `parse`
+  --> a_string_is_parsed_by_the_type_it_becomes.fn:12:9
+   |
+12 | d(n) -> n.parse()
+   |         ^^^^^^^^^
+
+error: `Str` has no method `to_money`
+  --> a_string_is_parsed_by_the_type_it_becomes.fn:16:12
+   |
+16 | e(text) -> text.to_money()
+   |            ^^^^^^^^^^^^^^^

@@ -1,0 +1,23 @@
+error: constructor `Point` takes 1 field, but 2 were given
+ --> a_record_type_s_constructor_takes_one_record.fn:5:13
+  |
+5 | given(n) -> Point(n + 1, 2)
+  |             ^^^^^
+  |
+  = help: pass one record: `Point({y: n + 1, x: 2})`
+
+error: constructor `Point` takes 1 field, but 0 were given
+ --> a_record_type_s_constructor_takes_one_record.fn:8:12
+  |
+8 | none(_) -> Point()
+  |            ^^^^^
+  |
+  = help: pass one record: `Point({y: …, x: …})`
+
+error: constructor `Line` takes 1 field, but 2 were given
+  --> a_record_type_s_constructor_takes_one_record.fn:12:13
+   |
+12 | fewer(p) -> Line(p, p)
+   |             ^^^^
+   |
+   = help: pass one record: `Line({from: …, to: …, width: …})`

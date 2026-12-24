@@ -170,7 +170,7 @@ fn a_level_must_be_one_the_target_has() {
     for (command, said) in [
         (
             &["check", "--target", "wasm32-wasi", "--level", "x86-64-v3"][..],
-            "wasm32-wasi has no levels; `--level` applies to x86_64-linux and x86_64-windows",
+            "wasm32-wasi has no levels, and `--level` is for x86_64-linux and x86_64-windows",
         ),
         (
             &["check", "--target", "aarch64-macos", "--level", "native"],

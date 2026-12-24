@@ -1,4 +1,4 @@
-error: mismatched types
+error: `next` returns the wrong type
  --> a_body_answers_the_type_its_signature_writes.fn:4:12
   |
 3 | next : Nat -> Str

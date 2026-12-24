@@ -5,3 +5,5 @@ error: type `Color` declares `Red` twice
   |          ---         ^^^ declared again here
   |          |
   |          first declared here
+  |
+  = help: rename or remove one of them

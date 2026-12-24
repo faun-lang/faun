@@ -1,0 +1,17 @@
+error: this expression's result is discarded
+ --> every_discarded_value_is_reported_after_other_errors.fn:3:3
+  |
+3 |   xs.sort()
+  |   ^^^^^^^^^ unused
+  |
+  = note: the call returns a new value, and `xs` stays as it was
+  = help: bind the result: `xs = xs.sort()`
+
+error: this expression's result is discarded
+ --> every_discarded_value_is_reported_after_other_errors.fn:4:3
+  |
+4 |   xs.append(1)
+  |   ^^^^^^^^^^^^ unused
+  |
+  = note: the call returns a new value, and `xs` stays as it was
+  = help: bind the result: `xs = xs.append(1)`

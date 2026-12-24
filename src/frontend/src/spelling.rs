@@ -1,5 +1,8 @@
 //! Finds the name a misspelled one was probably meant to be.
 
+use crate::ast::Span;
+use faun_diagnostics::coverage::{Alone, ParameterName};
+
 /// The candidate closest to `name`, or `None` where none is close enough to
 /// suggest. Equally close candidates go by alphabetical order, so a hash map's
 /// order never reaches a message.
@@ -52,6 +55,18 @@ pub(crate) fn familiar_type(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Faun's constructor for what other languages call `name`.
+pub(crate) fn familiar_constructor(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Err" | "Failure" | "Left" => "Error",
+        "Some" | "Just" | "Success" | "Right" => "Ok",
+        "Less" => "Lt",
+        "Equal" => "Eq",
+        "Greater" => "Gt",
+        _ => return None,
+    })
+}
+
 /// The one of `methods` that other languages call `name`.
 pub(crate) fn familiar<'a>(
     name: &str,
@@ -73,7 +88,7 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "push" | "push_back" | "add" => &["append", "insert"],
         "cons" | "push_front" | "unshift" => &["prepend"],
         "extend" | "append" | "plus" => &["concat"],
-        "put" => &["insert"],
+        "put" | "set" => &["insert"],
         "delete" | "erase" => &["remove"],
         "filter" | "select" => &["keep_if"],
         "reject" => &["drop_if"],
@@ -93,7 +108,7 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "rotate" => &["rotate_left"],
         "has" | "includes" | "contains_key" | "has_key" | "elem" => &["contains"],
         "index_of" | "position" => &["find_index"],
-        "foreach!" | "for_each!" => &["each!"],
+        "foreach!" | "for_each!" | "foreach" | "for_each" | "each" => &["each!"],
         "strip" => &["trim"],
         "split_whitespace" => &["words"],
         "nth" | "at" => &["get"],
@@ -101,8 +116,93 @@ fn familiar_methods(name: &str) -> &'static [&'static str] {
         "is_err" => &["is_error"],
         "map_err" => &["map_error"],
         "items" | "entries" => &["to_list"],
+        "new" | "create" | "init" | "make" => &["empty"],
+        "parse" | "of_string" | "from_string" => &["from_str"],
+        "bytes" | "encode" => &["to_utf8"],
+        _ => familiar_effects(name),
+    }
+}
+
+fn familiar_effects(name: &str) -> &'static [&'static str] {
+    match name {
         "write!" | "puts!" | "echo!" => &["println!"],
+        "argv" | "argv!" => &["args!"],
+        "lines!" | "readlines!" => &["read_lines!"],
+        "read_to_string!" | "text!" => &["read_text!"],
         _ => &[],
+    }
+}
+
+/// Whether a word of the method `name` is the field, as `readFile!` has
+/// `files`.
+pub(crate) fn mentions(name: &str, field: &str) -> bool {
+    snake_case(name)
+        .trim_end_matches('!')
+        .split('_')
+        .any(|word| word == field || field.strip_suffix('s') == Some(word))
+}
+
+/// Whether the method `name` reads a whole file in other languages.
+pub(crate) fn reads_a_file(name: &str) -> bool {
+    let name = snake_case(name);
+    let mut words = name.trim_end_matches('!').split('_');
+    words.any(|word| matches!(word, "read" | "load" | "contents" | "text" | "slurp"))
+}
+
+/// What a function or a value is for in the languages that have it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Purpose {
+    Null,
+    Panic,
+    Assert,
+    Range,
+    /// Reads a number of this type from text.
+    Parse(&'static str),
+    Text,
+    Open,
+    Input,
+}
+
+pub(crate) fn foreign_purpose(name: &str) -> Option<Purpose> {
+    Some(match name {
+        "null" | "nil" | "none" | "undefined" => Purpose::Null,
+        "panic" | "raise" | "throw" | "abort" | "die" => Purpose::Panic,
+        "assert" | "assert_eq" | "assert_equal" | "assertEquals" => Purpose::Assert,
+        "range" => Purpose::Range,
+        "int" | "atoi" | "parse_int" | "parseInt" => Purpose::Parse("Int"),
+        "float" | "parse_float" | "parseFloat" => Purpose::Parse("F64"),
+        "string" | "repr" => Purpose::Text,
+        "open" | "read_file" | "readFile" => Purpose::Open,
+        "input" | "gets" | "read_line" | "readline" => Purpose::Input,
+        _ if converts_to_text(name) => Purpose::Text,
+        _ => return None,
+    })
+}
+
+/// A lambda's only parameter, with a name for the value it matches.
+pub(crate) fn lone_parameter(pattern: Span, body: Span, source: &str) -> Alone {
+    let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
+    let written = pattern.text(source).split_once(" is ");
+    let name = match written {
+        Some((name, _)) if name.chars().all(is_word) => ParameterName::Written(Span {
+            start: pattern.start,
+            end: pattern.start + u32::try_from(name.len()).expect("a source has u32 offsets"),
+        }),
+        _ => {
+            let words =
+                [pattern, body].map(|span| span.text(source).split(|letter| !is_word(letter)));
+            let words: Vec<&str> = words.into_iter().flatten().collect();
+            let mut names = ["x", "value", "argument"].into_iter();
+            let Some(free) = names.find(|name| !words.contains(name)) else {
+                return Alone::Parameters;
+            };
+            ParameterName::Free(free)
+        }
+    };
+    Alone::Lambda {
+        pattern,
+        body,
+        name,
     }
 }
 

@@ -1,0 +1,15 @@
+error: signature `add` cannot name parameters
+ --> a_signature_written_as_in_other_languages.fn:1:9
+  |
+1 | add : (a: Int, b: Int) -> Int
+  |         ^
+  |
+  = help: write only the types: `add : (Int, Int) -> Int`
+
+error: signature `double` cannot name parameters
+ --> a_signature_written_as_in_other_languages.fn:2:12
+  |
+2 | double : (n: Int) -> Int
+  |            ^
+  |
+  = help: write only the types: `double : Int -> Int`

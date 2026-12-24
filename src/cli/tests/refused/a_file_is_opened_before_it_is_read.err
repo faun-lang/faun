@@ -1,0 +1,15 @@
+error: `Host` has no method `read_file!`
+ --> a_file_is_opened_before_it_is_read.fn:2:10
+  |
+2 |   text = host.read_file!("in.txt")
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: open the file first, which returns a `Result`: `host.files.open!("in.txt")`
+
+error: `Files` has no method `read_text!`
+  --> a_file_is_opened_before_it_is_read.fn:10:18
+   |
+10 | first!(files) -> files.read_text!("in.txt")
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: open the file first, which returns a `Result`: `files.open!("in.txt")`

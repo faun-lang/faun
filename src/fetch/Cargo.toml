@@ -7,6 +7,7 @@ description = "Fetches the packages a Faun program names by URL into the user's 
 
 [dependencies]
 blake3.workspace = true
+faun-diagnostics.workspace = true
 faun-frontend.workspace = true
 tar.workspace = true
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }

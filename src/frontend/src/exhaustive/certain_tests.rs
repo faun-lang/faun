@@ -1,6 +1,6 @@
 use super::{Coverage, Span, t};
 use crate::diagnostic::ModuleSite;
-use crate::warnings::InsteadOfTest;
+use faun_diagnostics::warnings::InsteadOfTest;
 
 /// A test, `value is pattern`, whose pattern matches every value there is.
 pub(super) struct CertainTest {
@@ -70,7 +70,9 @@ fn instead_of(
             let line = format!("{} = {}", pattern_text, value.span.text(source));
             InsteadOfTest::Binding(line.split_whitespace().collect::<Vec<_>>().join(" "))
         }
-        _ => InsteadOfTest::Unknown,
+        _ => InsteadOfTest::Arms {
+            value: value.span.text(source).to_owned(),
+        },
     }
 }
 

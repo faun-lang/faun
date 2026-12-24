@@ -1,0 +1,866 @@
+//! What can be wrong with a name, and with the patterns, records and types
+//! it is written in.
+
+use crate::calls::value_called;
+use crate::coverage::Alone;
+use crate::diagnostic::{Advised, HasAdvice, Message, PassError, Piece, Rewrite, counted, given};
+use crate::{ModuleId, Span};
+
+/// A test of a value that can fail for any value of its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tested {
+    Range,
+    String,
+    ListEnd,
+}
+
+#[derive(Clone, Debug)]
+pub enum NameError {
+    Unknown {
+        kind: NameKind,
+        name: String,
+        similar: Option<String>,
+    },
+    /// `std` or `std.host` exports the type, and `import` names it.
+    UnimportedType {
+        name: String,
+        import: String,
+    },
+    /// `not x`, for which Faun has `!x`.
+    Not,
+    /// Another module exports the name, and `import` names it.
+    UnimportedName {
+        name: String,
+        import: String,
+    },
+    /// `module.member`, where the module exists but no import names it.
+    UnimportedModule {
+        module: String,
+        member: String,
+        used: MemberUse,
+        import: String,
+    },
+    /// `name!` is called, and `defined`, without its `!`, calls `effect`.
+    UnmarkedEffect {
+        name: String,
+        defined: String,
+        at: Span,
+        effect: String,
+    },
+    /// `host`, in a function that does not take it.
+    Host,
+    ModuleAsValue {
+        module: String,
+    },
+    /// `constructor` is one of the type's visible constructors.
+    TypeAsValue {
+        name: String,
+        constructor: Option<String>,
+    },
+    /// A bare word that constructors of more than one type in scope own.
+    /// `owners` are those types, sorted.
+    SharedWord {
+        word: String,
+        owners: Vec<String>,
+    },
+    /// `module.member`, where `import` imports the member.
+    ModuleMember {
+        module: String,
+        member: String,
+        used: MemberUse,
+        import: Option<String>,
+    },
+    MissingMember {
+        owner: String,
+        member: String,
+        kind: MemberKind,
+        similar: Option<String>,
+    },
+    UnimportedConstructor {
+        owner: String,
+        constructor: String,
+    },
+    /// A local named as a type variable of the definition's signature.
+    LocalNamesTypeVariable {
+        name: String,
+    },
+    /// A test binds the name, but may not have succeeded here.
+    UntestedName {
+        name: String,
+        place: HiddenPlace,
+    },
+    CalledValue {
+        written: String,
+    },
+    /// A bare name in `owner`'s block names a member and a definition
+    /// outside the block.
+    SiblingAndGlobal {
+        name: String,
+        /// Whether the member is a function, called as `T.name(…)`.
+        called: bool,
+        owner: String,
+        outside: Outside,
+    },
+    ExpectWithoutBool,
+    /// A lambda bound to a name is used other than called or passed.
+    StoredLambda {
+        name: String,
+    },
+    EffectfulBoundLambda {
+        name: String,
+    },
+    LambdaArity {
+        name: String,
+        parameters: usize,
+        arguments: usize,
+    },
+
+    BindingNamesWhole,
+    BindingWithAlternatives {
+        within: Alone,
+    },
+    TestInLambda {
+        tested: Tested,
+        within: Alone,
+    },
+    RepeatedName {
+        name: String,
+        first: Span,
+        comparison: Comparison,
+    },
+    RepeatedInAlternative {
+        name: String,
+        first: Span,
+    },
+    /// A line within a condition binds a name that the lines above it do too.
+    BoundAgainInCondition {
+        name: String,
+    },
+    UnevenAlternatives {
+        name: String,
+    },
+    /// `bound` is the one alternative `name` takes, and `alternatives` all of
+    /// them.
+    UngroupedAlternatives {
+        name: String,
+        bound: String,
+        alternatives: Vec<String>,
+    },
+
+    EqualityInAlternative {
+        written: String,
+    },
+    EqualityInBinding {
+        written: String,
+        within: Alone,
+    },
+    EqualityWithWhole {
+        name: String,
+        value: String,
+    },
+
+    RepeatedField {
+        field: String,
+        first: Span,
+    },
+    RepeatedTag {
+        tag: String,
+        first: Span,
+    },
+    NestedFieldOutsideUpdate,
+    OverlappingUpdate {
+        field: String,
+    },
+    BuilderFunction,
+    BuilderBase,
+    WildField,
+    BuilderFields {
+        count: usize,
+    },
+
+    MisplacedHole,
+    /// `alias` names the alias that wrote the `*`, where one did.
+    HandedOutRest {
+        alias: Option<String>,
+    },
+    VariableWithArguments {
+        variable: String,
+    },
+
+    RepeatedParameter {
+        owner: OwnerKind,
+        name: String,
+        parameter: String,
+        first: Span,
+    },
+    UndeclaredParameter {
+        owner: OwnerKind,
+        name: String,
+        variable: String,
+    },
+    UnusedParameter {
+        alias: String,
+        parameter: String,
+    },
+    TypeArguments {
+        owner: OwnerKind,
+        name: String,
+        parameters: Vec<String>,
+        given: usize,
+    },
+    RecursiveAlias {
+        alias: String,
+    },
+    OversizedAlias {
+        alias: String,
+        limit: usize,
+    },
+
+    ConstraintAliasAsType {
+        alias: String,
+        parameters: Vec<String>,
+    },
+    NotConstraintAlias {
+        name: String,
+    },
+    ConstraintAliasArguments {
+        alias: String,
+        expected: usize,
+        given: usize,
+    },
+    RecursiveConstraintAlias {
+        alias: String,
+    },
+    OversizedConstraintAlias {
+        alias: String,
+        limit: usize,
+    },
+    BoundOnType {
+        alias: String,
+        parameter: String,
+    },
+    ConflictingBounds {
+        variable: String,
+        member: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum NameKind {
+    Name,
+    Value,
+    Type,
+    Method,
+    Constructor,
+    ConstraintAlias,
+}
+
+impl NameKind {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Value => "value",
+            Self::Type => "type",
+            Self::Method => "method",
+            Self::Constructor => "constructor",
+            Self::ConstraintAlias => "set of bounds",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MemberKind {
+    Method,
+    Constructor,
+}
+
+/// What the reader does with a module's member.
+#[derive(Clone, Copy, Debug)]
+pub enum MemberUse {
+    Read,
+    Called,
+}
+
+/// What declares type parameters.
+#[derive(Clone, Copy, Debug)]
+pub enum OwnerKind {
+    Type,
+    Alias,
+    ConstraintAlias,
+}
+
+impl OwnerKind {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Alias => "alias",
+            Self::ConstraintAlias => "set of bounds",
+        }
+    }
+}
+
+/// Whether a pattern may test what it matches with `==name`.
+#[derive(Clone, Copy, Debug)]
+pub enum Comparison {
+    Allowed,
+    Rejected,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Outside {
+    TopLevel,
+    Imported,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum HiddenPlace {
+    /// The name is in another argument than its test.
+    Arguments,
+    Arm,
+    /// The condition of an `if … then … else …`.
+    If,
+    /// `condition else return …`
+    ElseLine,
+    /// `if condition return …`
+    IfLine,
+    /// A test that is a value of its own.
+    Test,
+    /// One side of `|`.
+    Alternative,
+}
+
+impl HiddenPlace {
+    fn explain(self, error: Message) -> Message {
+        match self {
+            Self::Arguments => {
+                error.help("join the test and its use with `&`: `r is Ok(v) & v < 100`")
+            }
+            Self::Arm => error.note("the names in an arm's pattern are in scope only in that arm"),
+            Self::If => {
+                error.note("the names that an `if` tests for are in scope only in its `then`")
+            }
+            Self::ElseLine => error.note(
+                "the names that an `else` line tests for are in scope only on the lines below it",
+            ),
+            Self::IfLine => {
+                error.note("the names that this `if` tests for are in scope only in its `return`")
+            }
+            Self::Test => error
+                .note("the names in a test are in scope along `&`, and in the `then` of its `if`"),
+            Self::Alternative => error.note("`|` keeps only the names that both sides bind"),
+        }
+    }
+}
+
+impl From<NameError> for Message {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each mistake, so that similar ones are read together"
+    )]
+    fn from(error: NameError) -> Self {
+        use NameError as E;
+        match error {
+            E::Unknown {
+                kind,
+                name,
+                similar,
+            } => Self::new(format!("unknown {} `{name}`", kind.noun()))
+                .did_you_mean(similar.as_deref()),
+            E::UnimportedType { name, import } => Self::new(format!("unknown type `{name}`"))
+                .help(format!("import it: `{import}`")),
+            E::Not => Self::new("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
+            E::UnimportedName { name, import } => Self::new(format!("unknown name `{name}`"))
+                .help(format!("import it by name: `{import}`")),
+            E::UnimportedModule {
+                module,
+                member,
+                used,
+                import,
+            } => Self::new(format!("unknown name `{module}`"))
+                .note(format!("`{module}` is a module, and its names are imported one by one"))
+                .help(use_import(&import, &member, used)),
+            E::UnmarkedEffect {
+                name,
+                defined,
+                effect,
+                ..
+            } => Self::new(format!("unknown name `{name}`")).help(format!(
+                "rename `{defined}` to `{name}` where it is defined, since it calls `{effect}`"
+            )),
+            E::Host => Self::new("unknown name `host`")
+                .note("only `main!` receives the host, so any other function needs it as a parameter")
+                .help("add `host` to this function's parameters, and pass it in each call"),
+            E::ModuleAsValue { module } => {
+                Self::new(format!("`{module}` is a module, not a value"))
+                    .note("a module's names are imported one by one")
+            }
+            E::TypeAsValue { name, constructor } => {
+                let error = Self::new(format!("`{name}` is a type, not a value"));
+                match constructor {
+                    Some(constructor) => error.help(format!(
+                        "build a value with a constructor: `{name}.{constructor}`"
+                    )),
+                    None => error,
+                }
+            }
+            E::SharedWord { word, owners } => {
+                let readings: Vec<_> = owners
+                    .iter()
+                    .map(|owner| format!("`{owner}.{word}`"))
+                    .collect();
+                let readings = readings.join(" or ");
+                Self::new(format!("`{word}` could be {readings}"))
+                    .label("more than one type here has this constructor")
+                    .note("a word that several types in scope own needs its type's name")
+                    .help(format!("write {readings}"))
+            }
+            E::ModuleMember {
+                module,
+                member,
+                used,
+                import,
+            } => {
+                let error = Self::new(format!("`{module}` is a module, not a value"))
+                    .note("a module's names are imported one by one");
+                match import {
+                    Some(import) => error.help(use_import(&import, &member, used)),
+                    None => error,
+                }
+            }
+            E::MissingMember {
+                owner,
+                member,
+                kind: MemberKind::Method,
+                similar,
+            } => Self::new(format!("type `{owner}` has no method `{member}`"))
+                .did_you_mean(similar.as_deref()),
+            E::MissingMember {
+                owner,
+                member,
+                kind: MemberKind::Constructor,
+                similar,
+            } => Self::new(format!("type `{owner}` has no constructor `{member}`"))
+            .did_you_mean(similar.as_deref()),
+            E::UnimportedConstructor { owner, constructor } => Self::new(format!(
+                "constructor `{owner}.{constructor}` is not imported"
+            )),
+            E::LocalNamesTypeVariable { name } => {
+                Self::new(format!("this binding cannot be named `{name}`"))
+                    .note(format!(
+                        "the signature names a type variable `{name}`, and `{name}.member` reads its member"
+                    ))
+                    .help("rename the binding, or the type variable")
+            }
+            E::UntestedName { name, place } => {
+                let error = Self::new(format!("`{name}` is not in scope here"))
+                    .label(format!("the test that binds `{name}` might not succeed here"));
+                place.explain(error)
+            }
+            E::CalledValue { written } => {
+                value_called(&written)
+            }
+            E::SiblingAndGlobal {
+                name,
+                called,
+                owner,
+                outside,
+            } => {
+                let arguments = if called { "(…)" } else { "" };
+                let outside = match outside {
+                    Outside::TopLevel => "a top-level definition",
+                    Outside::Imported => "an imported definition",
+                };
+                Self::new(format!(
+                    "`{name}` names both a member of `{owner}` and {outside}"
+                ))
+                .note("a bare name in a type's block could mean either")
+                .help(format!(
+                    "write `{owner}.{name}{arguments}` for the member, or rename one of them"
+                ))
+            }
+            E::ExpectWithoutBool => Self::new("`expect` needs `Bool`, but it is not in scope"),
+            E::StoredLambda { name } => {
+                Self::new(format!("`{name}` is a lambda, which can only be called or passed"))
+                    .note("a function is never stored")
+                    .help(format!("call it, `{name}(…)`, or pass it to a call, `xs.map({name})`"))
+            }
+            E::EffectfulBoundLambda { name } => {
+                Self::new(format!("`{name}` is bound to a lambda that calls an effect"))
+                    .note("a call of a name without `!` cannot run an effect")
+                    .help("pass the lambda to the call directly: `xs.each!(|x| …)`")
+            }
+            E::LambdaArity {
+                name,
+                parameters,
+                arguments,
+            } => Self::new(format!(
+                "`{name}` takes {}, but this call passes {}",
+                counted(parameters, "argument"),
+                counted(arguments, "argument"),
+            )),
+
+            E::BindingNamesWhole => {
+                Self::new("this binding names the value and destructures it")
+                    .help("bind the name on its own line, then destructure it on the next")
+            }
+            E::BindingWithAlternatives { within } => Self::new(match within {
+                Alone::Binding { .. } => "this binding cannot contain alternatives",
+                Alone::Lambda { .. } | Alone::Parameters => {
+                    "a lambda's parameter cannot contain alternatives"
+                }
+            }),
+            E::TestInLambda { tested, .. } => Self::new(match tested {
+                Tested::Range => "a lambda's parameter cannot test a range",
+                Tested::String => "a lambda's parameter cannot test a string",
+                Tested::ListEnd => "a lambda's parameter cannot test a list's end",
+            })
+            .note("a test can fail, and a lambda has no other clause"),
+            E::RepeatedName {
+                name, comparison, ..
+            } => {
+                let help = match comparison {
+                    Comparison::Allowed => format!("write `=={name}` to compare the two"),
+                    Comparison::Rejected => "give each part its own name".to_owned(),
+                };
+                Self::new(format!("this pattern names `{name}` twice"))
+                    .help(help)
+            }
+            E::RepeatedInAlternative { name, .. } => {
+                Self::new(format!("this alternative names `{name}` twice"))
+                    .help("give each part its own name, and compare them in a guard")
+            }
+            E::BoundAgainInCondition { name } => {
+                Self::new(format!("a condition cannot bind `{name}` again"))
+                    .help("give the new value another name")
+            }
+            E::UnevenAlternatives { name } => Self::new(uneven(&name)),
+            E::UngroupedAlternatives {
+                name,
+                bound,
+                alternatives,
+            } => Self::new(uneven(&name))
+                .label(format!("this binds `{name}` to `{bound}` alone"))
+                .help(format!(
+                    "group the alternatives: `{name} is ({})`",
+                    alternatives.join(" | ")
+                )),
+
+            E::EqualityInAlternative { written } => {
+                Self::new(format!("this alternative cannot contain `{written}`"))
+                    .note("the comparison guards the whole pattern, not one alternative")
+                    .help("test each alternative on its own: `r is Ok(==n) | r is Error(_)`")
+            }
+            E::EqualityInBinding { written, .. } => {
+                Self::new(format!("this pattern cannot contain `{written}`"))
+                    .note("a comparison can fail, and nothing here says what to do then")
+            }
+            E::EqualityWithWhole { name, value } => {
+                Self::new(format!("`=={name}` cannot compare the whole value"))
+                    .note("a pattern's `==` compares one part of the value")
+                    .help(format!("compare the values directly: `{value} == {name}`"))
+            }
+
+            E::RepeatedField { field, .. } => {
+                Self::new(format!("this record names `{field}` twice"))
+            }
+            E::RepeatedTag { tag, .. } => Self::new(format!("this row names `{tag}` twice")),
+            E::NestedFieldOutsideUpdate => {
+                Self::new("this record cannot set a field of a field")
+                    .help("update a record that has the field: `{a.b: value, *base}`")
+            }
+            E::OverlappingUpdate { field } => Self::new(format!(
+                "this update replaces both `{field}` and a part of `{field}`"
+            ))
+            .help("replace the whole field or its parts, not both"),
+            E::BuilderFunction => Self::new("a builder calls a function, and this names none")
+                .note("`f.{a: x, b: y}` calls `f` once for each field after the first")
+                .help("name the function before `.{`, as in `Result.map2.{a: x, b: y}`"),
+            E::WildField => Self::new("only a builder's record has a field named `_`")
+                .note("`f.{_: x, a: y}` passes `x` to `f` and leaves it out of the record")
+                .help("name the field, or remove it"),
+            E::BuilderBase => Self::new("a builder's record cannot have a base")
+                .note("a builder builds its record from its fields alone")
+                .help("remove the `*` and its base"),
+            E::BuilderFields { count } => Self::new(format!(
+                "a builder needs two fields or more, and this record has {}",
+                if count == 0 { "none" } else { "one" }
+            ))
+            .note("a builder calls its function once for each field after the first")
+            .help("add a field, or build the record from the one value without a builder"),
+
+            E::HandedOutRest { alias } => {
+                let error = Self::new("`*` cannot be written in a value the definition gives out")
+                    .note("`*` stands for what the caller chooses, so it can only be in the type of a value the caller gives, such as a parameter");
+                match alias {
+                    Some(alias) => error
+                        .label(format!("`{alias}` stands for a type with `*`"))
+                        .help(format!("write the type without its `*` in place of `{alias}`, or `_` to let the compiler infer it")),
+                    None => error.help("remove the `*`, or write `_` to let the compiler infer the type"),
+                }
+            }
+            E::MisplacedHole => Self::new("`_` cannot be a type here").note(
+                "`_` is a type only in a function's signature, where the compiler infers it from the clauses",
+            ),
+            E::VariableWithArguments { variable } => Self::new(format!(
+                "type variable `{variable}` cannot take arguments"
+            )),
+
+            E::RepeatedParameter {
+                owner,
+                name,
+                parameter,
+                ..
+            } => Self::new(format!(
+                "{} `{name}` names `{parameter}` twice",
+                owner.noun()
+            )),
+            E::UndeclaredParameter {
+                owner,
+                name,
+                variable,
+            } => Self::new(format!(
+                "{} `{name}` has no parameter `{variable}`",
+                owner.noun()
+            ))
+            .help(format!(
+                "add `{variable}` to its parameters, or write a type in its place"
+            )),
+            E::UnusedParameter { alias, parameter } => Self::new(format!(
+                "alias `{alias}` does not use its parameter `{parameter}`"
+            ))
+            .note(format!(
+                "an alias is the same type as its definition, so `{parameter}` would change nothing"
+            ))
+            .help("remove the parameter, or declare a type with `:`"),
+            E::TypeArguments {
+                owner,
+                name,
+                parameters,
+                given: count,
+            } => {
+                let error = Self::new(format!(
+                    "{} `{name}` takes {}, but {} given",
+                    owner.noun(),
+                    counted(parameters.len(), "type"),
+                    given(count)
+                ));
+                if parameters.is_empty() {
+                    error.help(format!("remove the parentheses: `{name}`"))
+                } else {
+                    error.help(format!("write `{name}({})`", parameters.join(", ")))
+                }
+            }
+            E::RecursiveAlias { alias } => Self::new(format!("alias `{alias}` contains itself"))
+                .help("declare a recursive type with `:`"),
+            E::OversizedAlias { alias, limit } => Self::new(format!(
+                "alias `{alias}` expands to more than {limit} parts"
+            )),
+
+            E::ConstraintAliasAsType { alias, parameters } => {
+                Self::new(format!("`{alias}` is a set of bounds, not a type")).help(format!(
+                    "write a type variable here, and bound it after the signature: `where {alias}({})`",
+                    parameters.join(", ")
+                ))
+            }
+            E::NotConstraintAlias { name } => {
+                Self::new(format!("`{name}` is a type, not a set of bounds"))
+            }
+            E::ConstraintAliasArguments {
+                alias,
+                expected,
+                given: count,
+            } => Self::new(format!(
+                "set of bounds `{alias}` takes {}, but {} given",
+                counted(expected, "argument"),
+                given(count)
+            )),
+            E::RecursiveConstraintAlias { alias } => {
+                Self::new(format!("set of bounds `{alias}` contains itself"))
+            }
+            E::OversizedConstraintAlias { alias, limit } => Self::new(format!(
+                "set of bounds `{alias}` expands to more than {limit} others"
+            )),
+            E::BoundOnType { alias, parameter } => Self::new(format!(
+                "set of bounds `{alias}` needs a type variable for `{parameter}`"
+            ))
+            .note(format!("it bounds `{parameter}`, and a bound applies only to a type variable")),
+            E::ConflictingBounds { variable, member } => Self::new(format!(
+                "these bounds give `{variable}.{member}` two different types"
+            )),
+        }
+    }
+}
+
+impl NameError {
+    #[must_use]
+    pub fn at(self, module: ModuleId, span: Span) -> PassError {
+        match self {
+            Self::UnmarkedEffect {
+                ref defined, at, ..
+            } => {
+                let label = format!("`{defined}` is defined here");
+                Message::from(self).at(module, span).also(module, at, label)
+            }
+            Self::RepeatedName { first, .. }
+            | Self::RepeatedInAlternative { first, .. }
+            | Self::RepeatedField { first, .. }
+            | Self::RepeatedTag { first, .. }
+            | Self::RepeatedParameter { first, .. } => Message::from(self)
+                .label("named again here")
+                .at(module, span)
+                .also(module, first, "first named here"),
+            Self::BindingWithAlternatives { within }
+            | Self::TestInLambda { within, .. }
+            | Self::EqualityInBinding { within, .. } => {
+                within.advise(Message::from(self).at(module, span))
+            }
+            _ => Message::from(self).at(module, span),
+        }
+    }
+}
+
+fn use_import(import: &str, member: &str, used: MemberUse) -> String {
+    match used {
+        MemberUse::Read => format!("write `{import}`, and use `{member}`"),
+        MemberUse::Called => format!("write `{import}`, and call `{member}`"),
+    }
+}
+
+/// A name that other languages have for what Faun writes in another way. A
+/// span is the only argument of its call.
+#[derive(Clone, Copy, Debug)]
+pub enum Foreign<'a> {
+    /// `null`
+    Null,
+    /// `panic("no")`
+    Panic,
+    /// `assert(x == 1)`
+    Assert,
+    Range {
+        count: Option<Span>,
+    },
+    /// `int("42")`, which Faun writes `Int.from_str("42")`.
+    Parse {
+        /// The number's type.
+        ty: &'a str,
+        text: Option<Span>,
+    },
+    /// `Map.new()` or `Map`, for which Faun has `Map.empty`.
+    Empty {
+        owner: &'a str,
+    },
+    /// `str(x)`, where a string can be written.
+    Text {
+        value: Span,
+    },
+    /// `str(x)`, alone in a splice.
+    SplicedText {
+        value: Span,
+    },
+    /// `open("a.txt")`
+    Open {
+        path: Option<Span>,
+    },
+    /// `input()`
+    Input,
+}
+
+/// Adds how Faun writes `foreign`. It is a help only where the rest of the
+/// call shows that it fits.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each name that another language has"
+)]
+pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
+    let around = |before: &str, code: Piece, after: &str| {
+        vec![Piece::text(before), code, Piece::text(after)]
+    };
+    match foreign {
+        Foreign::Null => {
+            error.help("return a `Result` where a value can be missing: `Ok(…)` or `Error(Missing)`")
+        }
+        Foreign::Panic => error
+            .note("a function returns `Error(…)` to report a failure, and `host.exit!(1)` ends the program"),
+        Foreign::Assert => error.note(
+            "a test is a line of its own, outside any function: `expect 1 + 2 == 3`",
+        ),
+        Foreign::Range { count: Some(count) } => {
+            error.rewrite("call it on `List`", around("List.range(", Piece::Source(count), ")"))
+        }
+        Foreign::Range { count: None } => {
+            error.note("`List.range(3)` is `[0, 1, 2]`, and a range always starts at 0")
+        }
+        Foreign::Parse {
+            ty,
+            text: Some(text),
+        } => error.rewrite(
+            "read the number as a `Result`",
+            around(&format!("{ty}.from_str("), Piece::Source(text), ")"),
+        ),
+        Foreign::Parse {
+            ty,
+            text: None,
+        } => error.note(format!("`{ty}.from_str` reads a number from a `Str`")),
+        Foreign::Empty { owner } => error.help(format!("start with the empty one: `{owner}.empty`")),
+        Foreign::Text { value } => error.rewrite(
+            "splice the value into a string",
+            around("\"${", Piece::Splice(value), "}\""),
+        ),
+        Foreign::SplicedText { value } => error.rewrite(
+            "remove the call, since a splice writes a value as text",
+            around("${", Piece::Splice(value), "}"),
+        ),
+        Foreign::Open { path: Some(path) } => error.rewrite(
+            "open it through the host",
+            around("host.files.open!(", Piece::Source(path), ")"),
+        ),
+        Foreign::Open { path: None } => {
+            error.note("`host.files.open!(\"a.txt\")` opens a file, where `host` is what `main!` receives")
+        }
+        Foreign::Input => {
+            error.note("`host.stdin.read_text!()` reads the input, where `host` is what `main!` receives")
+        }
+    }
+}
+
+fn uneven(name: &str) -> String {
+    format!("this `|` binds `{name}` in only some alternatives")
+}
+
+/// `Int.from_u8(c)` as `c.to_int()`.
+#[must_use]
+pub fn conversion_method(value: Span, method: &str) -> Rewrite {
+    Rewrite {
+        help: "convert it".to_owned(),
+        code: vec![Piece::Receiver(value), Piece::Text(format!(".{method}()"))],
+    }
+}
+
+/// `println!(…)` as `host.println!(…)`, where `host` may be in scope.
+#[must_use]
+pub fn host_effect(effect: &str, arguments: Span, has_host: bool) -> Rewrite {
+    Rewrite {
+        help: if has_host {
+            "call it on the host".to_owned()
+        } else {
+            "add the parameter `host`, and call it on that".to_owned()
+        },
+        code: vec![
+            Piece::Text(format!("host.{effect}")),
+            Piece::Source(arguments),
+        ],
+    }
+}
+
+/// `f(x, y)` as `x.f(y)`, where `rest` is what follows the first argument.
+#[must_use]
+pub fn method_call(receiver: Span, method: &str, rest: &str) -> Rewrite {
+    Rewrite {
+        help: "call it as a method".to_owned(),
+        code: vec![
+            Piece::Receiver(receiver),
+            Piece::Text(format!(".{method}({rest}")),
+        ],
+    }
+}

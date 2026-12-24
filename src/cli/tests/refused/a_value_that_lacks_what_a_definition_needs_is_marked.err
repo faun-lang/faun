@@ -1,0 +1,16 @@
+error: `Bool` has no method `mul`
+ --> a_value_that_lacks_what_a_definition_needs_is_marked.fn:4:14
+  |
+1 | double(x) -> x.mul(2)
+  |              -------- `double` needs `mul` here
+...
+4 | one = double(True)
+  |              ^^^^ this is a `Bool`
+
+error: `Bool` has no method `mul`
+ --> a_value_that_lacks_what_a_definition_needs_is_marked.fn:6:7
+  |
+6 | two = both(True, False)
+  |       ^^^^
+  |
+  = note: `both` needs `mul`

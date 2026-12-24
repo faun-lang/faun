@@ -29,15 +29,16 @@ use crate::context::Context;
 use crate::diagnostic::PassError;
 use crate::hir as h;
 use crate::typed as t;
-use crate::warnings::Warning;
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::warnings::Warning;
 
 mod certain_tests;
-mod errors;
+mod gaps;
 mod numbers;
 
 use certain_tests::CertainTest;
-use errors::{destructured, unreachable_head};
+use faun_diagnostics::coverage::{Branch, Overlap};
+use gaps::{destructured, unreachable_head};
 
 type Column = Option<Ty>;
 
@@ -102,7 +103,12 @@ fn covered(
         let is_written = first.pattern_spans.len() == first.patterns.len();
         if is_written && let Some(found) = checker.unreachable(&heads, &columns) {
             let text = cx.source(function.module).text();
-            return Err(unreachable_head(function.module, "clause", &found, text));
+            return Err(unreachable_head(
+                function.module,
+                Branch::Clause,
+                &found,
+                text,
+            ));
         }
         let mut found = Vec::new();
         let mut alone = Vec::new();
@@ -141,7 +147,7 @@ fn covered(
             let heads: Vec<_> = arms.iter().map(Head::of_arm).collect();
             if let Some(found) = checker.unreachable(&heads, &column) {
                 let text = cx.source(function.module).text();
-                return Err(unreachable_head(function.module, "arm", &found, text));
+                return Err(unreachable_head(function.module, Branch::Arm, &found, text));
             }
         }
     }
@@ -230,6 +236,7 @@ struct Unreachable {
     span: Span,
     /// The one earlier clause or arm that matches all it does.
     covered_by: Option<Span>,
+    overlap: Overlap,
 }
 
 fn spanning(spans: &[Span]) -> Option<Span> {
@@ -543,9 +550,26 @@ impl Coverage<'_> {
                     .zip(&covering)
                     .find(|(row, _)| is_covered(std::slice::from_ref(*row)))
                     .map(|(_, span)| *span);
+                let covers =
+                    |other: &Vec<Pattern>| !head.guarded && !self.is_useful(&rows, other, columns);
+                let is_wider = covering
+                    .chunk_by(|one, other| one == other)
+                    .scan(0, |start, clause| {
+                        let from = *start;
+                        *start += clause.len();
+                        Some(&earlier[from..*start])
+                    })
+                    .any(|clause| clause.iter().all(covers));
+                let overlap = match (covered_by.is_some(), is_wider) {
+                    (true, true) => Overlap::Same,
+                    (true, false) => Overlap::Narrower,
+                    (false, true) => Overlap::Wider,
+                    (false, false) => Overlap::Partial,
+                };
                 return Some(Unreachable {
                     span: head.span,
                     covered_by,
+                    overlap,
                 });
             }
             if !head.guarded {

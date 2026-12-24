@@ -13,9 +13,13 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::Symbol;
 use crate::blessed::LiteralExpr;
 use crate::context::Context;
-use crate::diagnostic::{Advised, ModuleSite, PassError, defect};
+use crate::diagnostic::{ModuleSite, PassError, defect};
 use crate::specialize::FunctionKey;
 use crate::typed as t;
+use faun_diagnostics::literals::{
+    conversion_needs_run_time, conversion_of_own_numeral, conversion_takes_too_long,
+    unreadable_conversion,
+};
 
 pub(crate) struct Narrowings<'a> {
     program: &'a t::Program,
@@ -70,16 +74,12 @@ impl<'a> Narrowings<'a> {
             .evaluator
             .evaluate(narrowing.function, std::slice::from_ref(written))
             .map_err(|error| {
-                let message = match error {
-                    ConstEvalError::NeedsRuntime => {
-                        format!("`{shown}({written})` needs a value from run time")
-                    }
-                    ConstEvalError::Limit(_) => {
-                        format!("`{shown}({written})` takes too long to evaluate")
-                    }
-                };
-                PassError::at(at.module, at.span, message)
-                    .note("the compiler evaluates it to read the numeral")
+                let written = written.to_string();
+                match error {
+                    ConstEvalError::NeedsRuntime => conversion_needs_run_time(shown, &written),
+                    ConstEvalError::Limit(_) => conversion_takes_too_long(shown, &written),
+                }
+                .at(at.module, at.span)
             })?;
         let constant = narrowing.evaluator.view(&constant);
         let ok =
@@ -91,10 +91,7 @@ impl<'a> Narrowings<'a> {
                     return Err(defect("`Ok` does not contain exactly one value").at(at));
                 };
                 Narrowed::Value(narrowing.literal(*value).ok_or_else(|| {
-                    let message = format!(
-                        "`{shown}({written})` returns a value the compiler cannot represent as a numeral"
-                    );
-                    PassError::at(at.module, at.span, message)
+                    unreadable_conversion(shown, &written.to_string()).at(at.module, at.span)
                 })?)
             }
             _ => Narrowed::Rejected(narrowing.shown(constant, self.cx)),
@@ -112,9 +109,7 @@ impl<'a> Narrowings<'a> {
         match self.compiled_functions.borrow().get(key) {
             Some(Some(compiled)) => return Ok(Rc::clone(compiled)),
             Some(None) => {
-                let message = format!("`{shown}` cannot use a numeral of its own type");
-                return Err(PassError::at(at.module, at.span, message)
-                    .note(format!("the compiler runs `{shown}` to read one")));
+                return Err(conversion_of_own_numeral(shown).at(at.module, at.span));
             }
             None => {}
         }

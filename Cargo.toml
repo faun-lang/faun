@@ -2,6 +2,7 @@
 members = [
   "src/barb",
   "src/cli",
+  "src/diagnostics",
   "src/driver",
   "src/fetch",
   "src/frontend",
@@ -33,6 +34,7 @@ zstd = "0.14.4"
 faun-aarch64 = { path = "src/targets/aarch64", version = "0.1.0" }
 faun-armv6m = { path = "src/targets/armv6m", version = "0.1.0" }
 faun-barb = { path = "src/barb", version = "0.1.0" }
+faun-diagnostics = { path = "src/diagnostics", version = "0.1.0" }
 faun-driver = { path = "src/driver", version = "0.1.0" }
 faun-fetch = { path = "src/fetch", version = "0.1.0" }
 faun-frontend = { path = "src/frontend", version = "0.1.0" }

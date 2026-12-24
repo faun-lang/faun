@@ -1,34 +1,34 @@
-error: expected a new line, found `m`
+error: `m` cannot have a type before it
  --> bindings_of_other_languages.fn:2:7
   |
 2 |   Nat m = n + 1
   |       ^
   |
-  = help: remove the type: `m = …`
+  = help: remove `Nat`: `m = n + 1`
 
-error: expected `->`, `:` or `=`, found `limit`
+error: `limit` cannot have a type before it
  --> bindings_of_other_languages.fn:5:5
   |
 5 | int limit = 5
   |     ^^^^^
   |
-  = help: remove the type: `limit = …`
+  = help: remove `int`: `limit = 5`
 
-error: expected `)` or `,`, found `=`
+error: these names need parentheses
  --> bindings_of_other_languages.fn:7:8
   |
 7 |   a, b = 1, 2
   |        ^
   |
-  = help: write the names in parentheses: `(a, b) = …`
+  = help: write `(a, b) = (1, 2)`
 
-error: expected `)` or a new line, found `,`
+error: these names need parentheses
   --> bindings_of_other_languages.fn:12:4
    |
 12 |   a, b = split(m)
    |    ^
    |
-   = help: write the names in parentheses: `(a, b) = …`
+   = help: write `(a, b) = split(m)`
 
 error: unknown operator `:=`
   --> bindings_of_other_languages.fn:16:16
@@ -36,7 +36,7 @@ error: unknown operator `:=`
 16 |   value, error := parse(n)
    |                ^^
    |
-   = help: write `=`: `(value, error) = …`
+   = help: write `=`: `(value, error) = parse(n)`
 
 error: unknown operator `++`
   --> bindings_of_other_languages.fn:20:4
@@ -45,3 +45,11 @@ error: unknown operator `++`
    |    ^^
    |
    = help: bind the name again: `n = n + 1`
+
+error: unknown keyword `let`
+  --> bindings_of_other_languages.fn:24:3
+   |
+24 |   let half = n / 2;
+   |   ^^^
+   |
+   = help: start with the name: `half = n / 2`

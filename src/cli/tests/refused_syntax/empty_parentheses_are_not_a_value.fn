@@ -1,0 +1,5 @@
+announce!(host, n) -> (
+  if n > 2 then host.println!("big") else ()
+  host.println!("done")
+)
+constant(xs) -> xs.map(() => 1)

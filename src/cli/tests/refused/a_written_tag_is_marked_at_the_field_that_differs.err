@@ -1,4 +1,4 @@
-error: mismatched types
+error: `f` returns the wrong type
  --> a_written_tag_is_marked_at_the_field_that_differs.fn:2:13
   |
 1 | f : Nat -> [Bad(Str), Worse]

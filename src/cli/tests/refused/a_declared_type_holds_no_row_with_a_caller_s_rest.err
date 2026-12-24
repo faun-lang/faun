@@ -5,4 +5,4 @@ error: type `Shape` cannot contain `*`
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
   = note: a declared type lists all of its fields and tags
-  = help: write the `*` in the signatures that take more
+  = help: remove the `*`, and write it in the signature of a function that takes other fields or tags

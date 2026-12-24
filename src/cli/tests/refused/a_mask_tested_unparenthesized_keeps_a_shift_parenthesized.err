@@ -1,4 +1,4 @@
-error: mismatched types
+error: these operands have different types
  --> a_mask_tested_unparenthesized_keeps_a_shift_parenthesized.fn:5:28
   |
 5 | set(flags, bit) -> flags & bit << 2 == 4

@@ -13,3 +13,5 @@ quarter(n) -> half n
 limit
 println("hello")
 host.println!("hello")
+triple = (n) => n * 3
+returned(xs) -> xs.map(|x| return x)

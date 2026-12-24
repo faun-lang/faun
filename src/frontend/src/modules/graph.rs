@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use super::{
     Diagnostic, ImportItem, ImportPath, ImportSource, ImportedModule, Interface, LinkedImport,
-    LoadError, LoadedModule, Loader, Loading, Module, ModuleId, Root, Source, declarations,
-    exports, expose_import, import_cycle, import_paths, module_name_clash, module_path, name_clash,
-    read_source, similar, unreadable,
+    LoadError, LoadedModule, Loader, Loading, Module, ModuleId, Root, Source, cannot_read,
+    declarations, exports, expose_import, import_cycle, import_paths, module_name_clash,
+    module_path, name_clash, read_source, similar,
 };
 
 #[derive(Default)]
@@ -86,7 +86,7 @@ impl Loader {
             None if self.fetched.open_text(written).is_some() => written.to_path_buf(),
             None => written
                 .canonicalize()
-                .map_err(|error| unreadable(written, &error))?,
+                .map_err(|error| cannot_read(written, error))?,
         };
         if let Some(&id) = self.loaded.get(&path) {
             return Ok(id);
@@ -101,7 +101,7 @@ impl Loader {
         let root = self.root(loading, &syntax, &path, &file)?;
         let imports = import_paths(&syntax, &file);
         let index = self.pending.len() + graph.modules.len();
-        let id = ModuleId(u32::try_from(index).expect("fewer than 2^32 loaded modules"));
+        let id = ModuleId::new(u32::try_from(index).expect("fewer than 2^32 loaded modules"));
         graph.modules.push(DiscoveredModule {
             id,
             path: path.clone(),

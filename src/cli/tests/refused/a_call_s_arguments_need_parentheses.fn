@@ -1,0 +1,16 @@
+Point : {x: Nat, y: Nat}
+
+moved : Nat -> Point
+moved(n) -> (
+  p = Point { x: n, y: 2 }
+  p
+)
+
+count : List(Nat) -> Nat
+count(xs) -> xs.size()
+
+two : {} -> Nat
+two(_) -> (
+  n = count [3, 4]
+  n
+)

@@ -1,0 +1,10 @@
+error: this `InputFile` is never closed
+ --> a_file_s_close_error_is_ignored_where_its_function_returns_no_result.fn:5:3
+  |
+5 |   files.open!("a.txt") is Ok(file) else return 0
+  |   ^^^^^^^^^^^^^^^^^^^^
+...
+7 |   if text is Ok(bytes) then bytes.size() else 0
+  |   --------------------------------------------- `ignored!` returns here
+  |
+  = help: close it or return it: `_ = file.close!()`

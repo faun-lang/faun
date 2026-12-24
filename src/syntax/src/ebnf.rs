@@ -901,7 +901,7 @@ fn each_late_check_rejects_what_the_grammar_reads() {
         let tokens = lex::lex(source).expect("a small source");
         assert!(grammar.reads(&tokens).is_ok(), "the grammar reads {source}");
         let error = first_error(source).unwrap_or_else(|| panic!("{source} is rejected"));
-        assert_eq!(error.late, Some(check), "{source}: {}", error.message);
+        assert_eq!(error.late, Some(check), "{source}: {}", error.message.text);
     }
 }
 
@@ -922,7 +922,7 @@ fn only_late_checks_reject_what_the_grammar_reads() {
         assert!(
             grammar.reads(&tokens).is_err() || error.late.is_some(),
             "{}: {source}",
-            error.message
+            error.message.text
         );
     }
 }

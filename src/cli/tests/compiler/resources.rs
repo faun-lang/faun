@@ -274,10 +274,10 @@ fn a_macos_window_is_closed_once() {
     };
     for (body, error) in [
         ("window.close!()", None),
-        ("{}", Some("does not consume")),
+        ("{}", Some("this `Window` is never closed")),
         (
             "(\n window.close!()\n window.close!()\n)",
-            Some("already consumed"),
+            Some("this `Window` is already closed"),
         ),
     ] {
         let package = Package::new(

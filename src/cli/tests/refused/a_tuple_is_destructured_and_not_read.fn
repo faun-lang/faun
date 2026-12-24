@@ -1,0 +1,5 @@
+first : ((Nat, Str)) -> Nat
+first(pair) -> pair.first
+
+name : List((Nat, Str)) -> List(Str)
+name(pairs) -> pairs.map(.name)

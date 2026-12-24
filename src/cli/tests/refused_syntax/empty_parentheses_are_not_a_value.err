@@ -1,0 +1,15 @@
+error: `()` is not a value
+ --> empty_parentheses_are_not_a_value.fn:2:43
+  |
+2 |   if n > 2 then host.println!("big") else ()
+  |                                           ^^
+  |
+  = help: write the empty record: `{}`
+
+error: this lambda needs a parameter
+ --> empty_parentheses_are_not_a_value.fn:5:24
+  |
+5 | constant(xs) -> xs.map(() => 1)
+  |                        ^^
+  |
+  = help: write `_` for a parameter it does not use: `|_| …`

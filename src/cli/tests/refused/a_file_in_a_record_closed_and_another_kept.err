@@ -1,9 +1,9 @@
-error: `program!` consumes only part of its first parameter
+error: `program!` closes or returns only part of its first parameter
   --> a_file_in_a_record_closed_and_another_kept.fn:9:12
    |
 9  |   closed = pair.a.close!()
-   |            ^^^^^^ consumed here
+   |            ^^^^^^ closed here
 10 |   0
-   |   - not consumed before `program!` returns
+   |   - `program!` returns here
    |
-   = help: consume every `OutputFile` in it, or none and let the caller consume them
+   = help: close or return every `OutputFile` in it, or leave them all to the caller

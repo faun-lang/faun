@@ -227,7 +227,7 @@ fn rejects_concrete_polymorphic_body() {
         context: mut cx,
     } = fixture.load("constant : a -> a\nconstant(_) -> 1\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("numeral") || failure.message.contains("mismatch"));
+    assert!(failure.message.contains("number") || failure.message.contains("mismatch"));
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn infers_bound_for_unique_method() {
 fn an_undecided_receiver_takes_no_visible_type_s_method() {
     assert_eq!(
         checked_message("anything(n) -> anything(n)\nchoose(n) -> anything(n).not()\n"),
-        Err("the compiler cannot infer which `not` this calls".to_owned())
+        Err("`not` is called on a value of unknown type".to_owned())
     );
 }
 
@@ -450,7 +450,7 @@ fn reports_constructor_type_mismatch() {
         context: mut cx,
     } = fixture.load("bad : Nat\nbad = Zero.add(True)\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert_eq!(failure.message, "mismatched types");
+    assert_eq!(failure.message, "the argument of `add` has the wrong type");
     assert_eq!(failure.labels[0].text, "expected `Nat`, found `Bool`");
 }
 
@@ -490,7 +490,7 @@ fn suggests_explicit_record_comparison() {
     assert_eq!(
         failure.help,
         [
-            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> a.id.compare(b.id)`"
+            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> (a.id, a.score).compare((b.id, b.score))`"
         ]
     );
 }
@@ -504,7 +504,7 @@ fn rejects_derived_record_comparison() {
         (
             "Item : {score: Nat, id: Nat}.(\n  compare : (Item, Item) -> Order\n)\n",
             "the compiler cannot derive `compare` for `Item`",
-            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> a.id.compare(b.id)`",
+            "write a `compare` clause in the block of `Item`: `compare(Item(a), Item(b)) -> (a.id, a.score).compare((b.id, b.score))`",
         ),
         (
             "Shape : [Dot, Box({w: Nat})].(\n  compare : (Shape, Shape) -> Order\n)\n",
@@ -531,7 +531,7 @@ fn rejects_negative_nat() {
         context: mut cx,
     } = fixture.load("bad : Nat\nbad = -1\n");
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("negative numeral"));
+    assert!(failure.message.contains("negative number"));
 }
 
 /// Whether the checker accepts `source`, with its message where not.
@@ -574,7 +574,7 @@ fn binary_operators_require_matching_operands_except_for_shifts() {
         let infix = format!("apply : (a, Nat) -> {output} {bound}\napply(x, n) -> x {op} n");
         let expected = match op {
             "<<" | ">>" => Ok(()),
-            _ => Err("mismatched types".to_owned()),
+            _ => Err("these operands have different types".to_owned()),
         };
         assert_eq!(checked_message(&infix), expected, "{op}");
     }
@@ -616,7 +616,7 @@ fn returns_no_payload_row_its_signature_or_constructor_lacks() {
         ),
         (
             "h0 : [Bad, Worse, *] -> [Bad, Worse]\nh0(x) -> (C1(x) is (\n  C1(f) then f\n  A1(n) then Bad\n))\n",
-            "mismatched types",
+            "the argument of `C1` has the wrong type",
         ),
     ] {
         assert_eq!(
@@ -771,7 +771,7 @@ fn refuses_a_hidden_field_and_calls_the_getter_in_its_help() {
     assert_eq!(
         refused_with_counter(GETTER_COUNTER, main),
         (
-            "field `count` is private to `Counter`'s module".to_owned(),
+            "field `count` is private to `counter`".to_owned(),
             vec!["call the method: `p.count()`".to_owned()],
         )
     );
@@ -784,10 +784,10 @@ fn refuses_a_hidden_field_with_no_getter_and_names_the_export() {
         step : Counter -> Nat\n\
         step(p) -> p.step\n";
     let (message, help) = refused_with_counter(&counter, main);
-    assert_eq!(message, "field `step` is private to `Counter`'s module");
+    assert_eq!(message, "field `step` is private to `counter`");
     assert_eq!(
         help,
-        ["use a method of `Counter`, or export the constructors: `export {Counter.*}`"]
+        ["use a method of `Counter`, or export its constructors: `export {Counter.*}`"]
     );
 }
 

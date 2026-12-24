@@ -1,0 +1,7 @@
+ages = Map.new()
+
+names = Set()
+
+counts = List.create()
+
+scores = Dict.new()

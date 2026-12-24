@@ -1,0 +1,7 @@
+add(a, b) -> a + b
+assert add(1, 2) == 3
+assert(add(1, 2) == 3)
+assert_eq!(add(1, 2), 3)
+test "adds" (add(1, 2) == 3)
+test adds add(1, 2) == 3
+expect add(1, 2) = 3

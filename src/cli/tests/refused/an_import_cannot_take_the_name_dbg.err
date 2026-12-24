@@ -2,7 +2,7 @@ error: `dbg` is already a value in the prelude
  --> an_import_cannot_take_the_name_dbg/main.fn:1:21
   |
 1 | import trace {show: dbg}
-  |                     ^^^ imported here
+  |                     ^^^ this name is taken
   |
   = note: every module sees the prelude's types and values
   = help: import it under another name

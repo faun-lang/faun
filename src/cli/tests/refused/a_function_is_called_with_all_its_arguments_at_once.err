@@ -4,5 +4,4 @@ error: `add` takes 2 arguments, but 1 was given
 5 |   increment = add(1)
   |               ^^^--- an argument of type `Nat` is missing
   |
-  = help: provide the argument: `add(…, …)`
-  = help: write a lambda to pass the rest later: `|x| add(…, x)`
+  = help: provide the argument: `add(1, …)`

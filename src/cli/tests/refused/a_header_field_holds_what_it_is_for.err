@@ -4,4 +4,4 @@ error: `uses` needs packages, not a string
 1 | package {uses: "vendor/shapes"}
   |          ^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: write each package's name and path: `uses: {md5: "../md5/src/md5"}`
+  = help: write each package's name and path: `uses: {shapes: "vendor/shapes"}`

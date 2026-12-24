@@ -15,8 +15,13 @@ use super::ast::{
     MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Results, Run, SignatureDecl,
     Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp, WrittenArrow,
 };
-use super::discarded::discarded;
-use super::error::{Advised, LateCheck, SyntaxError};
+use super::discarded::{Discard, discarded};
+use super::error::{LateCheck, SyntaxError};
+use super::nearby::is_short;
+use faun_diagnostics::syntax::blocks;
+use faun_diagnostics::syntax::conditions::{self, Skipped, Test};
+use faun_diagnostics::syntax::definitions::{self, FileItem};
+use faun_diagnostics::syntax::patterns as pattern_errors;
 
 #[derive(Debug)]
 pub(crate) enum Line {
@@ -60,6 +65,8 @@ pub(crate) struct MethodBlock {
 
 #[derive(Debug)]
 pub(crate) struct Typed {
+    /// The first token after the `:`.
+    pub(crate) start: Span,
     pub(crate) parameters: Run<TypeId>,
     pub(crate) arrow: Option<WrittenArrow>,
     pub(crate) result: TypeId,
@@ -68,6 +75,12 @@ pub(crate) struct Typed {
 }
 
 impl Typed {
+    /// From the first parameter's type, or the parentheses around several, to
+    /// the result.
+    fn types(&self, tree: &Tree) -> Span {
+        self.start.through(tree[self.result].span())
+    }
+
     fn end(&self, tree: &Tree) -> Span {
         self.methods.as_ref().map_or_else(
             || {
@@ -258,24 +271,16 @@ impl<'s> Grouping<'s> {
         results: Results,
         end: Span,
     ) -> Result<(), SyntaxError> {
-        let ClauseHead { name, arguments } = self.clause_head(tree, head)?;
+        let ClauseHead { name, arguments } = self.clause_head(tree, head, results)?;
         if arguments.is_empty() {
             let text = name.text(self.source);
-            return Err(if name.is_effect(self.source) {
-                SyntaxError::late(
-                    LateCheck::ClauseHead,
-                    name.0,
-                    format!("effect `{text}` needs a parameter"),
-                )
-                .help(format!("take the host: `{text}(host) -> …`"))
+            let body = self.only_result(tree, results);
+            let message = if name.is_effect(self.source) {
+                definitions::effect_needs_parameter(text, body)
             } else {
-                SyntaxError::late(
-                    LateCheck::ClauseHead,
-                    name.0,
-                    format!("function `{text}` needs a parameter"),
-                )
-                .help(format!("define a value: `{text} = …`"))
-            });
+                definitions::function_needs_parameter(text)
+            };
+            return Err(SyntaxError::late(LateCheck::ClauseHead, name.0, message));
         }
         let patterns = parameters(tree, Some(name), arguments, self.source)?;
         self.item(
@@ -289,6 +294,16 @@ impl<'s> Grouping<'s> {
         )
     }
 
+    /// The body of a clause with no guards, where it is short.
+    fn only_result(&self, tree: &Tree, results: Results) -> Option<&'s str> {
+        let body = results.otherwise.filter(|_| results.guarded.is_empty())?;
+        self.short(tree[body].span)
+    }
+
+    fn short(&self, span: Span) -> Option<&'s str> {
+        short(span, self.source)
+    }
+
     fn value(&mut self, tree: &Tree, head: ExprId, value: ExprId) -> Result<(), SyntaxError> {
         let Expr { span, kind } = tree[head];
         let text = span.text(self.source);
@@ -296,20 +311,15 @@ impl<'s> Grouping<'s> {
             return Err(SyntaxError::late(
                 LateCheck::ClauseHead,
                 span,
-                format!("function `{text}` needs `->`, not `=`"),
-            )
-            .help(format!("write `{text} -> …`")));
+                definitions::function_with_equals(text, self.short(tree[value].span)),
+            ));
         };
         if let Some(pure) = text.strip_suffix('!') {
             return Err(SyntaxError::late(
                 LateCheck::ClauseHead,
                 span,
-                format!("value `{text}` cannot be an effect"),
-            )
-            .help(format!("remove the `!`: `{pure} = …`"))
-            .help(format!(
-                "define an effect with parameters: `{text}(host) -> …`"
-            )));
+                definitions::effect_as_value(text, pure, self.short(tree[value].span)),
+            ));
         }
         self.item(
             name.0,
@@ -334,13 +344,23 @@ impl<'s> Grouping<'s> {
             params: Some(parameters),
         } = self.type_head(tree, head)?
         else {
-            let name = span.text(self.source);
+            let first = tree[list.constraints].first();
+            let bounded = first.map_or("a", |bound| match bound {
+                Constraint::Member { variable, .. } => variable.text(self.source),
+                Constraint::Alias { .. } => "a",
+            });
+            let bounds = first
+                .and_then(|bound| self.short(bound.span().through(list.end)))
+                .map(|bounds| format!("where {bounds}"));
             return Err(SyntaxError::late(
                 LateCheck::TypeHead,
                 span,
-                format!("constraint alias `{name}` needs a parameter"),
-            )
-            .help(format!("write `{name}(a) = where …`")));
+                definitions::named_bounds_need_parameter(
+                    span.text(self.source),
+                    bounded,
+                    bounds.as_deref(),
+                ),
+            ));
         };
         self.item(
             span,
@@ -356,26 +376,30 @@ impl<'s> Grouping<'s> {
     fn item(&mut self, span: Span, item: Item) -> Result<(), SyntaxError> {
         let misplaced = match item {
             Item::Signature(_) | Item::Clause(_) | Item::Expect(_) | Item::Error(_) => None,
-            Item::Header(_) => Some("a package header"),
-            Item::Import(_) => Some("an import"),
-            Item::Exports(_) => Some("an export"),
-            Item::Data(_) => Some("a type"),
-            Item::Alias(_) => Some("an alias"),
-            Item::Constraints(_) => Some("a constraint alias"),
+            Item::Header(_) => Some(FileItem::PackageHeader),
+            Item::Import(_) => Some(FileItem::Import),
+            Item::Exports(_) => Some(FileItem::Export),
+            Item::Data(_) => Some(FileItem::Type),
+            Item::Alias(_) => Some(FileItem::Alias),
+            Item::Constraints(_) => Some(FileItem::Bounds),
         };
         if let Some(misplaced) = misplaced.filter(|_| self.owner.is_some()) {
             return Err(SyntaxError::late(
                 LateCheck::MethodBlockLine,
                 span,
-                format!("this method block cannot contain {misplaced}"),
-            )
-            .help("move it out of the block"));
+                definitions::item_in_method_block(misplaced),
+            ));
         }
         self.items.push(item);
         Ok(())
     }
 
-    fn clause_head(&self, tree: &Tree, head: ExprId) -> Result<ClauseHead, SyntaxError> {
+    fn clause_head(
+        &self,
+        tree: &Tree,
+        head: ExprId,
+        results: Results,
+    ) -> Result<ClauseHead, SyntaxError> {
         let Expr { span, kind } = tree[head];
         if let ExprKind::Call(callee, arguments) = kind
             && let ExprKind::Name(name) = tree[callee].kind
@@ -384,18 +408,13 @@ impl<'s> Grouping<'s> {
             return Ok(ClauseHead { name, arguments });
         }
         let name = span.text(self.source);
-        let error = SyntaxError::late(
-            LateCheck::ClauseHead,
-            span,
-            format!("`{name}` needs parameters before its `->`"),
-        );
-        Err(if name.ends_with('!') {
-            error.help(format!("write its parameters: `{name}(host) -> …`"))
+        let body = self.only_result(tree, results);
+        let message = if name.ends_with('!') {
+            definitions::effect_arrow_needs_parameters(name, body)
         } else {
-            error
-                .help(format!("define a value: `{name} = …`"))
-                .help(format!("define a function: `{name}(x) -> …`"))
-        })
+            definitions::arrow_needs_parameters(name, body)
+        };
+        Err(SyntaxError::late(LateCheck::ClauseHead, span, message))
     }
 
     fn type_name(&self, tree: &Tree, expr: ExprId) -> Option<Name> {
@@ -417,11 +436,10 @@ impl<'s> Grouping<'s> {
             _ => None,
         };
         let Some((name, arguments)) = named else {
-            let text = span.text(self.source);
             return Err(SyntaxError::late(
                 LateCheck::TypeHead,
                 span,
-                format!("`{text}` is not a type's name"),
+                definitions::not_a_type_name(span.text(self.source)),
             ));
         };
         let parameters = tree[arguments]
@@ -442,15 +460,11 @@ impl<'s> Grouping<'s> {
             {
                 Ok(parameter)
             }
-            _ => {
-                let text = span.text(self.source);
-                Err(SyntaxError::late(
-                    LateCheck::TypeHead,
-                    span,
-                    format!("`{text}` cannot be a type parameter"),
-                )
-                .help("write a lowercase name: `a`"))
-            }
+            _ => Err(SyntaxError::late(
+                LateCheck::TypeHead,
+                span,
+                definitions::not_a_type_parameter(span.text(self.source)),
+            )),
         }
     }
 
@@ -466,10 +480,7 @@ impl<'s> Grouping<'s> {
                     return Err(SyntaxError::late(
                         LateCheck::SignatureHead,
                         open,
-                        format!(
-                            "signature `{}` cannot have a method block",
-                            name.text(self.source)
-                        ),
+                        definitions::signature_with_methods(name.text(self.source)),
                     ));
                 }
                 let span = span.through(typed.end(tree));
@@ -489,32 +500,45 @@ impl<'s> Grouping<'s> {
                 )
             }
             (_, Some(ExprKind::Name(name))) if !is_type_name(name, self.source) => {
-                Err(signature_with_parameters(name, span, self.source))
+                Err(self.typed_parameters(tree, name, span, &typed))
             }
             _ => self.data(tree, head, typed),
         }
     }
 
+    /// The error for `name(x) : A -> B`, whose head is at `head`.
+    fn typed_parameters(&self, tree: &Tree, name: Name, head: Span, typed: &Typed) -> SyntaxError {
+        let whole = self
+            .short(typed.types(tree))
+            .filter(|_| typed.arrow.is_some());
+        let result = self.short(tree[typed.result].span());
+        SyntaxError::late(
+            LateCheck::SignatureHead,
+            Span {
+                start: name.0.end,
+                end: head.end,
+            },
+            definitions::signature_with_parameters(name.text(self.source), whole, result),
+        )
+    }
+
     fn data(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
         let span = tree[head].span.through(typed.end(tree));
         let TypeHead { name, params } = self.type_head(tree, head)?;
-        if let Some(&parameter) = tree[typed.parameters].first() {
+        if !typed.parameters.is_empty() {
+            let function = typed.types(tree);
             return Err(SyntaxError::late(
                 LateCheck::TypeHead,
-                tree[parameter].span().through(tree[typed.result].span()),
-                format!("type `{}` cannot be a function", name.text(self.source)),
+                function,
+                definitions::type_as_function(name.text(self.source), self.short(function)),
             ));
         }
         if let Some(WhereList { end, .. }) = typed.constraints {
             return Err(SyntaxError::late(
                 LateCheck::TypeHead,
                 end,
-                format!(
-                    "type `{}` cannot have `where` constraints",
-                    name.text(self.source)
-                ),
-            )
-            .help("move them to the signatures that need them"));
+                definitions::type_with_bounds(name.text(self.source)),
+            ));
         }
         let methods = typed.methods.map_or_else(Run::empty, |methods| {
             self.methods(tree, name, methods.lines)
@@ -559,20 +583,6 @@ impl<'s> Grouping<'s> {
     }
 }
 
-fn signature_with_parameters(name: Name, head: Span, source: &str) -> SyntaxError {
-    let parameters = Span {
-        start: name.0.end,
-        end: head.end,
-    };
-    let name = name.text(source);
-    SyntaxError::late(
-        LateCheck::SignatureHead,
-        parameters,
-        format!("signature `{name}` cannot name parameters"),
-    )
-    .help(format!("write only the types: `{name} : … -> …`"))
-}
-
 fn representation(
     tree: &Tree,
     result: TypeId,
@@ -585,9 +595,8 @@ fn representation(
         } => Err(SyntaxError::late(
             LateCheck::TypeHead,
             span,
-            format!("type `{name}` cannot end its tags with `*`"),
-        )
-        .help("list every tag here, and write `*` in the signatures that take more")),
+            definitions::type_with_open_tags(name),
+        )),
         Type::Variants { constructors, .. } => Ok(DataRepresentation::Sum(constructors)),
         _ => Ok(DataRepresentation::Wrapper(result)),
     }
@@ -642,7 +651,7 @@ fn statement(tree: &mut Tree, line: Written, source: &str) -> Result<Statement, 
             pattern: bound,
             value,
         } => Statement::Binding {
-            pattern: pattern(tree, bound, source)?,
+            pattern: bound_pattern(tree, bound, value, source)?,
             value,
         },
         Written::Else {
@@ -666,20 +675,83 @@ fn statement(tree: &mut Tree, line: Written, source: &str) -> Result<Statement, 
     })
 }
 
-fn reject_discarded_values(
-    tree: &Tree,
-    lines: &[Statement],
+/// The pattern of `bound = value`. `record.field = value` changes a field in
+/// other languages.
+fn bound_pattern(
+    tree: &mut Tree,
+    bound: ExprId,
+    value: ExprId,
     source: &str,
-) -> Result<(), SyntaxError> {
-    for &line in lines {
-        let Statement::Value(value) = line else {
-            continue;
+) -> Result<PatternId, SyntaxError> {
+    let mut record = bound;
+    while let ExprKind::Member(inner, field) = tree[record].kind
+        && !is_type_name(field, source)
+    {
+        record = inner;
+    }
+    let Expr { span, kind } = tree[bound];
+    let is_changed = record != bound
+        && matches!(tree[record].kind, ExprKind::Name(name) if !is_type_name(name, source));
+    if !is_changed || !matches!(kind, ExprKind::Member(..)) {
+        return pattern(tree, bound, source);
+    }
+    let path = Span {
+        start: tree[record].span.end + 1,
+        end: span.end,
+    };
+    Err(SyntaxError::late(
+        LateCheck::ValueAsPattern,
+        span,
+        blocks::field_bound_again(
+            tree[record].span.text(source),
+            path.text(source),
+            short(tree[value].span, source),
+        ),
+    ))
+}
+
+/// The code at `span`, where a help can show it.
+fn short(span: Span, source: &str) -> Option<&str> {
+    Some(span.text(source)).filter(|code| is_short(code))
+}
+
+/// The lines of the tree's blocks whose values nothing reads, in source order.
+pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
+    let mut discards: Vec<_> = tree
+        .blocks()
+        .flat_map(|lines| BlockLines::of(&tree[lines]).before)
+        .filter_map(|&line| match line {
+            Statement::Value(value) if !tree.may_stand_alone(value, source) => {
+                Some(discarded(tree, value, source))
+            }
+            _ => None,
+        })
+        .collect();
+    discards.sort_by_key(|discard| discard.error.span);
+    discards
+}
+
+struct BlockLines<'a> {
+    /// The lines that run before the result or the first early return.
+    before: &'a [Statement],
+    result: Option<ExprId>,
+    first_return: Option<usize>,
+}
+
+impl<'a> BlockLines<'a> {
+    fn of(lines: &'a [Statement]) -> Self {
+        let first_return = lines.iter().position(|line| line.is_early_return());
+        let (before, result) = match (first_return, lines.split_last()) {
+            (Some(first_return), _) => (&lines[..first_return], None),
+            (None, Some((&Statement::Value(result), before))) => (before, Some(result)),
+            (None, _) => (lines, None),
         };
-        if !tree.may_stand_alone(value, source) {
-            return Err(discarded(tree, value, source));
+        Self {
+            before,
+            result,
+            first_return,
         }
     }
-    Ok(())
 }
 
 /// Only an effect, or a lambda, which has no `clause`, may take a callback
@@ -699,18 +771,11 @@ pub(crate) fn parameters(
         let parameter = match kind {
             ExprKind::Name(name) if name.is_effect(source) => {
                 if let Some(clause) = clause.filter(|clause| !clause.is_effect(source)) {
-                    let function = clause.text(source);
                     return Err(SyntaxError::late(
                         LateCheck::ClauseHead,
                         span,
-                        format!(
-                            "`{function}` is pure, so it cannot take the effect `{}`",
-                            name.text(source)
-                        ),
-                    )
-                    .help(format!(
-                        "rename `{function}` to `{function}!`, here and where it is called"
-                    )));
+                        definitions::effect_passed_to_pure(clause.text(source), name.text(source)),
+                    ));
                 }
                 tree.add_pattern(Pattern::Bind(name))
             }
@@ -736,31 +801,17 @@ pub(crate) fn patterns(
 
 fn not_a_pattern(Expr { span, kind }: Expr, source: &str) -> SyntaxError {
     let text = span.text(source);
-    let shown = if text.contains('\n') || text.len() > LONGEST_SHOWN {
-        "this expression".to_owned()
-    } else {
-        format!("`{text}`")
-    };
-    let error = SyntaxError::late(
-        LateCheck::ValueAsPattern,
-        span,
-        format!("{shown} is not a pattern"),
-    );
-    match kind {
-        ExprKind::Number(_) => error.help(format!("compare it in a guard: `x if x == {text}`")),
+    let message = match kind {
+        ExprKind::Number(_) => pattern_errors::decimal_as_pattern(text),
         ExprKind::Call(_, arguments)
             if arguments.is_empty() && text.starts_with(char::is_uppercase) =>
         {
-            error.help("remove the parentheses")
+            pattern_errors::empty_call_as_pattern(text)
         }
-        _ => error.note(
-            "a pattern is a name, `_`, a constructor, a literal, a range, a list, a record or a tuple",
-        ),
-    }
+        _ => pattern_errors::value_as_pattern(text),
+    };
+    SyntaxError::late(LateCheck::ValueAsPattern, span, message)
 }
-
-/// A message quotes no more of the source than this.
-const LONGEST_SHOWN: usize = 48;
 
 #[expect(
     clippy::too_many_lines,
@@ -818,9 +869,8 @@ pub(crate) fn pattern(
             return Err(SyntaxError::late(
                 LateCheck::UselessRange,
                 span,
-                "this range has no start and no end",
-            )
-            .help("write `_` to match every value"));
+                pattern_errors::range_without_ends(),
+            ));
         }
         ExprKind::Range { start, end } => {
             // A malformed end is reported when literals are validated.
@@ -833,14 +883,11 @@ pub(crate) fn pattern(
                     let sign = if bound.negative { "-" } else { "" };
                     format!("{sign}{}", bound.numeral.span.text(source))
                 };
-                let (first, last) = (written(low), written(high));
                 return Err(SyntaxError::late(
                     LateCheck::UselessRange,
                     span,
-                    format!("range `{first}..{last}` is reversed"),
-                )
-                .label("this matches nothing")
-                .help(format!("write the smaller end first: `{last}..{first}`")));
+                    pattern_errors::reversed_range(&written(low), &written(high)),
+                ));
             }
             Pattern::Range { span, start, end }
         }
@@ -853,9 +900,8 @@ pub(crate) fn pattern(
                         return Err(SyntaxError::late(
                             LateCheck::ValueAsPattern,
                             tree[splice].span,
-                            "this string pattern cannot contain `${…}`",
-                        )
-                        .help("name the string, and compare it in a guard"));
+                            pattern_errors::splice_in_pattern(),
+                        ));
                     }
                 }
             }
@@ -878,9 +924,8 @@ pub(crate) fn pattern(
                 return Err(SyntaxError::late(
                     LateCheck::ValueAsPattern,
                     tree[second].span,
-                    "this list pattern cannot contain a second `*`",
-                )
-                .note("which elements each `*` matches would be ambiguous"));
+                    pattern_errors::second_star_in_pattern(),
+                ));
             }
             let front = pattern(tree, front, source)?;
             let last = patterns(tree, last, source)?;
@@ -889,12 +934,25 @@ pub(crate) fn pattern(
         ExprKind::Record(fields) => record(tree, span, fields, false, source)?,
         ExprKind::Update(fields, base) => {
             if !matches!(tree[base].kind, ExprKind::Wild) {
+                let rest = tree[base].span;
+                let written = short(span, source).map(|_| {
+                    let [before, after] = [
+                        Span {
+                            end: rest.start,
+                            ..span
+                        },
+                        Span {
+                            start: rest.end,
+                            ..span
+                        },
+                    ];
+                    format!("{}{}", before.text(source), after.text(source))
+                });
                 return Err(SyntaxError::late(
                     LateCheck::ValueAsPattern,
-                    tree[base].span,
-                    "this record pattern cannot name its rest",
-                )
-                .help("write `*` alone to ignore the other fields: `{x, *}`"));
+                    rest,
+                    pattern_errors::named_record_rest(written.as_deref()),
+                ));
             }
             record(tree, span, fields, true, source)?
         }
@@ -932,9 +990,8 @@ pub(crate) fn pattern(
                 return Err(SyntaxError::late(
                     LateCheck::ValueAsPattern,
                     tree[value].span,
-                    "this pattern needs a name before `is`",
-                )
-                .help("write a name for the whole value: `name is pattern`"));
+                    pattern_errors::is_needs_name(),
+                ));
             }
         },
         ExprKind::Binary {
@@ -970,7 +1027,8 @@ fn record(
     source: &str,
 ) -> Result<Pattern, SyntaxError> {
     if let Some(field) = tree[fields].iter().find(|field| field.path.len() != 1) {
-        return Err(nested_path(&tree[field.path], source));
+        let value = tree[field.value].span;
+        return Err(nested_path(&tree[field.path], value, source));
     }
     if let Some(field) = tree[fields]
         .iter()
@@ -979,9 +1037,8 @@ fn record(
         return Err(SyntaxError::late(
             LateCheck::ValueAsPattern,
             tree.get(field.path, 0).0,
-            "this pattern cannot match a field named `_`",
-        )
-        .help("name the field, or match the fields not named with `*`"));
+            pattern_errors::wild_field_in_pattern(),
+        ));
     }
     let pattern_fields = tree.reserve(fields.len());
     for at in 0..fields.len() {
@@ -997,21 +1054,14 @@ fn record(
     })
 }
 
-fn nested_path(path: &[Name], source: &str) -> SyntaxError {
-    let (last, outer) = path.split_last().expect("a field has a name");
-    let nested = outer
-        .iter()
-        .rev()
-        .fold(last.text(source).to_owned(), |inner, name| {
-            format!("{}: {{{inner}, *}}", name.text(source))
-        });
-    let span = path[0].0.through(last.0);
+fn nested_path(path: &[Name], value: Span, source: &str) -> SyntaxError {
+    let last = path.last().expect("a field has a name");
+    let names: Vec<&str> = path.iter().map(|name| name.text(source)).collect();
     SyntaxError::late(
         LateCheck::ValueAsPattern,
-        span,
-        "this pattern cannot name a field of a field",
+        path[0].0.through(last.0),
+        pattern_errors::nested_field_in_pattern(&names, short(value, source)),
     )
-    .help(format!("write a pattern inside the pattern: `{nested}`"))
 }
 
 fn clause_expressions(tree: &Tree, clause: &Clause, source: &str) -> Result<(), SyntaxError> {
@@ -1031,13 +1081,11 @@ fn body_expressions(tree: &Tree, body: ExprId, source: &str) -> Result<(), Synta
 }
 
 fn lines_expressions(tree: &Tree, lines: &[Statement], source: &str) -> Result<(), SyntaxError> {
-    let first_return = lines.iter().position(|line| line.is_early_return());
-    let (bound, result) = match (first_return, lines.split_last()) {
-        (Some(first_return), _) => (&lines[..first_return], None),
-        (None, Some((&Statement::Value(result), before))) => (before, Some(result)),
-        (None, _) => (lines, None),
-    };
-    reject_discarded_values(tree, bound, source)?;
+    let BlockLines {
+        before: bound,
+        result,
+        first_return,
+    } = BlockLines::of(lines);
     for line in bound {
         if let Statement::Value(value) | Statement::Binding { value, .. } = *line {
             expression(tree, value, source, Placement::Whole)?;
@@ -1081,42 +1129,49 @@ fn expression(
         ExprKind::Wild => Err(SyntaxError::late(
             LateCheck::PatternAsValue,
             span,
-            "`_` is a pattern, not a value",
+            pattern_errors::wild_as_value(),
         )),
         ExprKind::Equal(_) => {
             let text = span.text(source);
             Err(SyntaxError::late(
                 LateCheck::PatternAsValue,
                 span,
-                format!("`{text}` is a pattern, not a value"),
-            )
-            .help(format!(
-                "write a value on both sides to compare: `value == {}`",
-                text.trim_start_matches("==")
-            )))
+                pattern_errors::comparison_without_left(text, text.trim_start_matches("==")),
+            ))
         }
-        ExprKind::Range { .. } => Err(SyntaxError::late(
+        ExprKind::Range { start, end } => Err(SyntaxError::late(
             LateCheck::PatternAsValue,
             span,
-            format!("`{}` is a pattern, not a value", span.text(source)),
+            pattern_errors::range_as_value(
+                span.text(source),
+                listed_range(start, end, source).as_deref(),
+            ),
         )),
-        ExprKind::List(_, Some(copied)) | ExprKind::Spread(copied)
-            if matches!(tree[front(tree, copied)].kind, ExprKind::Wild) =>
-        {
+        ExprKind::List(elements, rest) if lone_range(tree, elements, rest, source).is_some() => {
+            let listed = lone_range(tree, elements, rest, source).unwrap_or_default();
             Err(SyntaxError::late(
                 LateCheck::PatternAsValue,
-                tree[front(tree, copied)].span,
-                "this `*` needs a list after it",
-            )
-            .help("write the list to copy: `[x, *list]`"))
+                span,
+                pattern_errors::range_in_list(span.text(source), &listed),
+            ))
+        }
+        ExprKind::List(_, Some(rest)) if unnamed_copy(tree, rest).is_some() => {
+            let star = unnamed_copy(tree, rest).unwrap_or(span);
+            Err(SyntaxError::late(
+                LateCheck::PatternAsValue,
+                star,
+                pattern_errors::star_needs_list(named_copy(span, star, "list", source).as_deref()),
+            ))
         }
         ExprKind::Update(_, base) if matches!(tree[base].kind, ExprKind::Wild) => {
+            let star = tree[base].span;
             Err(SyntaxError::late(
                 LateCheck::PatternAsValue,
-                tree[base].span,
-                "this `*` needs a record after it",
-            )
-            .help("write the record to copy: `{x: 1, *record}`"))
+                star,
+                pattern_errors::star_needs_record(
+                    named_copy(span, star, "record", source).as_deref(),
+                ),
+            ))
         }
         ExprKind::Lambda(_, body) | ExprKind::Section(body) => {
             expression(tree, body, source, Placement::Whole)
@@ -1146,9 +1201,8 @@ fn expression(
             tree[arms]
                 .first()
                 .map_or(span, |arm| tree[arm.pattern].span()),
-            "these arms need a value to match",
-        )
-        .help("write the value and `is` before them: `value is (pattern then result …)`")),
+            conditions::arms_need_value(),
+        )),
         ExprKind::Match(value, arms) => {
             expression(tree, value, source, Placement::Inner)?;
             let branches = tree[arms].iter().flat_map(|arm| tree.branches(arm.results));
@@ -1160,9 +1214,8 @@ fn expression(
                     SyntaxError::late(
                         LateCheck::ReturnInsideExpression,
                         tree[branch.result].span,
-                        "this arm cannot return early from inside an expression",
+                        conditions::arm_returns_inside_expression(),
                     )
-                    .help("bind the result of the `is` on its own line, and use its name here")
                 };
                 result_expressions(tree, branch.result, source, whole, error)?;
             }
@@ -1176,13 +1229,82 @@ fn expression(
         ExprKind::Return(_) => Err(SyntaxError::late(
             LateCheck::ReturnInsideExpression,
             span,
-            "this `return` needs a condition",
-        )
-        .help("return early on a line of its own: `if condition return …`")),
+            conditions::return_needs_condition(),
+        )),
         _ => tree.try_for_each_child(expr, |inner| {
             expression(tree, inner, source, Placement::Inner)
         }),
     }
+}
+
+/// The call that lists the numbers of a range with two natural ends.
+fn listed_range(start: Option<Bound>, end: Option<Bound>, source: &str) -> Option<String> {
+    let ends = start.zip(end).filter(|(start, end)| {
+        [start, end]
+            .into_iter()
+            .all(|end| !end.negative && end.numeral.kind == NumeralKind::Number)
+    });
+    let (first, last) = ends?;
+    let (first, last) = (bound_value(first, source)?, bound_value(last, source)?);
+    if first > last {
+        return None;
+    }
+    let count = &last - &first + 1;
+    Some(if first == num_bigint::BigInt::ZERO {
+        format!("List.range({count})")
+    } else {
+        format!("List.range({count}).map(|x| x + {first})")
+    })
+}
+
+/// The call for `[0..9]`, which lists a range's numbers in other languages.
+fn lone_range(
+    tree: &Tree,
+    elements: Run<ExprId>,
+    rest: Option<ExprId>,
+    source: &str,
+) -> Option<String> {
+    match (&tree[elements], rest) {
+        (&[only], None) => match tree[only].kind {
+            ExprKind::Range { start, end } => listed_range(start, end, source),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The first `*` in a list's rest with no list after it.
+fn unnamed_copy(tree: &Tree, rest: ExprId) -> Option<Span> {
+    let last = match tree[rest].kind {
+        ExprKind::Ending(_, last) => &tree[last],
+        _ => &[],
+    };
+    let spread = last.iter().filter_map(|&element| match tree[element].kind {
+        ExprKind::Spread(copied) => Some(copied),
+        _ => None,
+    });
+    std::iter::once(front(tree, rest))
+        .chain(spread)
+        .find(|&copied| matches!(tree[copied].kind, ExprKind::Wild))
+        .map(|copied| tree[copied].span)
+}
+
+/// The code at `whole` with `name` after the `*` at `star`.
+fn named_copy(whole: Span, star: Span, name: &str, source: &str) -> Option<String> {
+    short(whole, source)?;
+    let before = Span {
+        end: star.end,
+        ..whole
+    };
+    let after = Span {
+        start: star.end,
+        ..whole
+    };
+    Some(format!(
+        "{}{name}{}",
+        before.text(source),
+        after.text(source)
+    ))
 }
 
 /// The list a rest copies, before any elements written after it.
@@ -1195,22 +1317,18 @@ fn front(tree: &Tree, rest: ExprId) -> ExprId {
 
 fn ungrouped_alternative(tree: &Tree, test: ExprId, tag: ExprId, source: &str) -> SyntaxError {
     let tag = tree[tag].span;
-    let grouped = match tree[test].kind {
-        ExprKind::Is(value, pattern) => format!(
-            "{} is ({} | {})",
-            tree[value].span.text(source),
-            tree[pattern].span().text(source),
-            tag.text(source)
-        ),
-        _ => "x is (A | B)".to_owned(),
+    let test = match tree[test].kind {
+        ExprKind::Is(value, pattern) => Some(Test {
+            value: tree[value].span.text(source),
+            pattern: tree[pattern].span().text(source),
+        }),
+        _ => None,
     };
     SyntaxError::late(
         LateCheck::UngroupedAlternative,
         tag,
-        "this alternative is outside the `is` before it",
+        conditions::ungrouped_alternative(test, tag.text(source)),
     )
-    .label("this is read as a condition")
-    .help(format!("group the alternatives: `{grouped}`"))
 }
 
 /// `Whole` also covers a branch of a line's whole value.
@@ -1241,11 +1359,7 @@ fn result_expressions(
 fn return_expressions(tree: &Tree, early_return: ExprId, source: &str) -> Result<(), SyntaxError> {
     match tree[early_return].kind {
         ExprKind::Return(value) => expression(tree, value, source, Placement::Whole),
-        _ => Err(SyntaxError::late(
-            LateCheck::ReturnInsideExpression,
-            tree[early_return].span,
-            "this early return needs `return` and a value",
-        )),
+        _ => unreachable!("an early return is parsed as one"),
     }
 }
 
@@ -1290,71 +1404,15 @@ enum Step {
     Effect(Span, Name),
 }
 
-/// Where a step might be skipped, and so may not stand.
-#[derive(Clone, Copy)]
-enum Skipped {
-    /// The right of `&` or `|`, which on `Bool` runs only where the left
-    /// does not decide.
-    RightSide,
-    /// A clause's guard, tried only where the patterns before it match.
-    ClauseGuard,
-    /// An arm's guard, tried only where its pattern matches.
-    ArmGuard,
-}
-
 impl Step {
     fn skipped(self, place: Skipped, source: &str) -> SyntaxError {
-        let (span, message, help) = match self {
-            Self::Try(span) => {
-                let (message, help) = match place {
-                    Skipped::RightSide => (
-                        "`?` cannot return early from the right side of `&` or `|`",
-                        "bind the value with `?` on the line above, and use its name here",
-                    ),
-                    Skipped::ClauseGuard => (
-                        "this guard cannot return early with `?`",
-                        "match the `Result` in the clause's body",
-                    ),
-                    Skipped::ArmGuard => (
-                        "this guard cannot return early with `?`",
-                        "bind the value with `?` above the `is`, and use its name here",
-                    ),
-                };
-                (span, message.to_owned(), help)
-            }
+        let (span, message) = match self {
+            Self::Try(span) => (span, conditions::skipped_try(place)),
             Self::Effect(span, name) => {
-                let name = name.text(source);
-                let (message, help) = match place {
-                    Skipped::RightSide => (
-                        format!("effect `{name}` cannot run on the right side of `&` or `|`"),
-                        "call it on the line above, and use its result here",
-                    ),
-                    Skipped::ClauseGuard => (
-                        format!("effect `{name}` cannot run in a guard"),
-                        "call it in the clause's body, and test its result there",
-                    ),
-                    Skipped::ArmGuard => (
-                        format!("effect `{name}` cannot run in a guard"),
-                        "call it above the `is`, and use its result here",
-                    ),
-                };
-                (span, message, help)
+                (span, conditions::skipped_effect(name.text(source), place))
             }
         };
         SyntaxError::late(LateCheck::SkippedStep, span, message)
-            .note(place.why())
-            .help(help)
-    }
-}
-
-impl Skipped {
-    const fn why(self) -> &'static str {
-        match self {
-            Self::RightSide => "this side runs only where the left does not decide",
-            Self::ClauseGuard | Self::ArmGuard => {
-                "a guard runs only where the patterns before it match"
-            }
-        }
     }
 }
 

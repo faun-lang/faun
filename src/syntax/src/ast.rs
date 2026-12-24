@@ -9,53 +9,10 @@
 //! other by index ([`ExprId`], [`PatternId`]) or by a [`Run`] of one vector.
 //! A node is then a small value that is copied freely.
 
+pub use faun_diagnostics::Span;
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
 use std::ops::Index;
-
-/// A half-open byte range in one source file.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
-)]
-pub struct Span {
-    pub start: u32,
-    pub end: u32,
-}
-
-impl Span {
-    /// Creates the span from byte `start` to byte `end`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if either offset is past 4 GiB.
-    #[must_use]
-    pub fn new(start: usize, end: usize) -> Self {
-        Self {
-            start: u32::try_from(start).expect("source is smaller than 4 GiB"),
-            end: u32::try_from(end).expect("source is smaller than 4 GiB"),
-        }
-    }
-
-    /// Returns the source text this span covers.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the span did not come from `source`.
-    #[must_use]
-    pub fn text(self, source: &str) -> &str {
-        let start = usize::try_from(self.start).expect("u32 fits usize");
-        let end = usize::try_from(self.end).expect("u32 fits usize");
-        &source[start..end]
-    }
-
-    #[must_use]
-    pub const fn through(self, end: Self) -> Self {
-        Self {
-            start: self.start,
-            end: end.end,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Name(pub Span);
@@ -811,7 +768,7 @@ impl Tree {
 
     /// Whether a branch may be `{}`. The checker rejects an effect that returns
     /// anything else.
-    fn is_unit_branch(&self, branch: ExprId, source: &str) -> bool {
+    pub(crate) fn is_unit_branch(&self, branch: ExprId, source: &str) -> bool {
         let branch = self.bare(branch);
         match self[branch].kind {
             ExprKind::Record(fields) => fields.is_empty(),
@@ -828,6 +785,13 @@ impl Tree {
             }
             _ => self.may_stand_alone(branch, source),
         }
+    }
+
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = Run<Statement>> + '_ {
+        self.exprs.iter().filter_map(|expr| match expr.kind {
+            ExprKind::Block(lines) => Some(lines),
+            _ => None,
+        })
     }
 
     /// Only the parser needs the suspects.

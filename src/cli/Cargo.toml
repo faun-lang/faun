@@ -18,6 +18,7 @@ bpaf = "0.9"
 faun-aarch64.workspace = true
 faun-armv6m.workspace = true
 faun-barb.workspace = true
+faun-diagnostics.workspace = true
 faun-driver.workspace = true
 faun-fetch.workspace = true
 faun-frontend.workspace = true

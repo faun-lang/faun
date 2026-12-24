@@ -3,3 +3,8 @@ import std.combinatorics.{permutations}
 import std.combinatorics (permutations)
 import std::combinatorics
 export double
+import {readFile} from "std.fs"
+import std.combinatorics as combinatorics
+import std.combinatorics {permutations as p}
+import "std.fs"
+import { double } from "./maths"

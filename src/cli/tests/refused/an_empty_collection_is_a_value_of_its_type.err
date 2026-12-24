@@ -1,0 +1,31 @@
+error: type `Map` has no method `new`
+ --> an_empty_collection_is_a_value_of_its_type.fn:1:12
+  |
+1 | ages = Map.new()
+  |            ^^^
+  |
+  = help: start with the empty one: `Map.empty`
+
+error: `Set` is a type, not a value
+ --> an_empty_collection_is_a_value_of_its_type.fn:3:9
+  |
+3 | names = Set()
+  |         ^^^
+  |
+  = help: start with the empty one: `Set.empty`
+
+error: type `List` has no method `create`
+ --> an_empty_collection_is_a_value_of_its_type.fn:5:15
+  |
+5 | counts = List.create()
+  |               ^^^^^^
+  |
+  = help: start with the empty one: `List.empty`
+
+error: unknown type `Dict`
+ --> an_empty_collection_is_a_value_of_its_type.fn:7:10
+  |
+7 | scores = Dict.new()
+  |          ^^^^
+  |
+  = help: did you mean `Map`?

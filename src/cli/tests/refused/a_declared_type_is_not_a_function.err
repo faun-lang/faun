@@ -3,3 +3,5 @@ error: type `Handler` cannot be a function
   |
 1 | Handler : Nat -> Nat
   |           ^^^^^^^^^^
+  |
+  = help: name a function's type with `=`: `Handler = Nat -> Nat`
