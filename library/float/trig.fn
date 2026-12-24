@@ -28,44 +28,17 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
+import float.wide {Wide, add, sub, less, product}
+
 export {accurate, coarse, fine, reduce_large, Wave.*}
 
 Wave : [Sine, Cosine]
-
-# A 128-bit word as its high and low halves, for CORE-MATH's `u128`.
-# Arithmetic on it wraps, as C's does.
-Wide = (U64, U64)
-
-add : (Wide, Wide) -> Wide
-add((ah, al), (bh, bl)) -> (
-  low = al + bl
-  (ah + bh + (if low < al then 1 else 0), low)
-)
-
-sub : (Wide, Wide) -> Wide
-sub((ah, al), (bh, bl)) -> (ah - bh - (if al < bl then 1 else 0), al - bl)
-
-less : (Wide, Wide) -> Bool
-less((ah, al), (bh, bl)) -> (ah < bh) | ((ah == bh) & (al < bl))
 
 # The bits of `x` from `n` up, for `n < 128`.
 shift_down : (Wide, Nat) -> Wide
 shift_down((high, low), n)
   if n >= 64 then (0, high >> (n - 64))
   else (high >> n, (low >> n) | (high << (64 - n)))
-
-# The full product of two words.
-product : (U64, U64) -> Wide
-product(a, b) -> (
-  a0 = a & 0xffffffff
-  a1 = a >> 32
-  b0 = b & 0xffffffff
-  b1 = b >> 32
-  p01 = a0 * b1
-  p10 = a1 * b0
-  middle = ((a0 * b0) >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
-  (a1 * b1 + (p01 >> 32) + (p10 >> 32) + (middle >> 32), (middle << 32) | ((a0 * b0) & 0xffffffff))
-)
 
 # CORE-MATH's `mhUU`: the high half of a 128-bit product, without the
 # product of the low halves or the carries out of the cross terms.

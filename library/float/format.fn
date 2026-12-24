@@ -28,6 +28,7 @@
 # contract as a whole is stated in docs/language/numbers.md.
 
 import nat {Succ}
+import float.wide {Wide, add, sub, less, product}
 
 export {
   add_unpacked, binary32, binary64, bits, convert, div_unpacked, even, exponent, fixed,
@@ -254,34 +255,6 @@ round_up(r, n) -> (
   half = 1 << (n - 1)
   dropped = r & ((half << 1) - 1)
   if dropped > half | (dropped == half & ((r >> n) & 1) == 1) then 1 else 0
-)
-
-# A 128-bit word as its high and low halves. Arithmetic on it wraps.
-Wide = (U64, U64)
-
-add : (Wide, Wide) -> Wide
-add((ah, al), (bh, bl)) -> (
-  low = al + bl
-  (ah + bh + (if low < al then 1 else 0), low)
-)
-
-sub : (Wide, Wide) -> Wide
-sub((ah, al), (bh, bl)) -> (ah - bh - (if al < bl then 1 else 0), al - bl)
-
-less : (Wide, Wide) -> Bool
-less((ah, al), (bh, bl)) -> (ah < bh) | ((ah == bh) & (al < bl))
-
-# The full product of two words, from their 32-bit halves.
-product : (U64, U64) -> Wide
-product(a, b) -> (
-  a0 = a & 0xffffffff
-  a1 = a >> 32
-  b0 = b & 0xffffffff
-  b1 = b >> 32
-  p01 = a0 * b1
-  p10 = a1 * b0
-  middle = ((a0 * b0) >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
-  (a1 * b1 + (p01 >> 32) + (p10 >> 32) + (middle >> 32), (middle << 32) | ((a0 * b0) & 0xffffffff))
 )
 
 # The quotient of two unpacked operands, as a pattern. Two infinities or two

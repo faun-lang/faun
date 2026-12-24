@@ -1,0 +1,33 @@
+# A 128-bit word as its high and low halves. Arithmetic on it wraps.
+#
+# `format.fn` rounds a fused multiply-add once with it, and `trig.fn` uses it
+# for CORE-MATH's `u128`. The root republishes none of it.
+
+export {Wide, add, sub, less, product}
+
+Wide = (U64, U64)
+
+add : (Wide, Wide) -> Wide
+add((ah, al), (bh, bl)) -> (
+  low = al + bl
+  (ah + bh + (if low < al then 1 else 0), low)
+)
+
+sub : (Wide, Wide) -> Wide
+sub((ah, al), (bh, bl)) -> (ah - bh - (if al < bl then 1 else 0), al - bl)
+
+less : (Wide, Wide) -> Bool
+less((ah, al), (bh, bl)) -> (ah < bh) | ((ah == bh) & (al < bl))
+
+# The full product of two words, from their 32-bit halves.
+product : (U64, U64) -> Wide
+product(a, b) -> (
+  a0 = a & 0xffffffff
+  a1 = a >> 32
+  b0 = b & 0xffffffff
+  b1 = b >> 32
+  p01 = a0 * b1
+  p10 = a1 * b0
+  middle = ((a0 * b0) >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+  (a1 * b1 + (p01 >> 32) + (p10 >> 32) + (middle >> 32), (middle << 32) | ((a0 * b0) & 0xffffffff))
+)
