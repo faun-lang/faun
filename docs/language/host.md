@@ -48,6 +48,7 @@ And in every contract:
 | other programs, pipes               | yes   |       |         |      |       |
 | windows of pixels, keys, pointer    | yes   | yes   |         |      |       |
 | sound                               | yes   |       |         |      |       |
+| cores, workers, channels            | yes   |       |         |      |       |
 
 The NES has a picture and a controller, and the board has pins and a timer.
 
@@ -205,6 +206,24 @@ The NES has a picture and a controller, and the board has pins and a timer.
   events.
 - `StopRequests` is a capability, since keeping a program from stopping is authority
   over it. Once what it returns is closed, the next Ctrl-C ends the program.
+
+**Other processors**
+
+- `host.cores` computes pure functions on other processors. `run!` and `map!` wait
+  for the result, and `start!` returns a `Job` to join later. Since a pure function
+  returns the same wherever it runs, none of them can fail: where the system has no
+  thread, the function is computed at once by the thread that asked.
+- `host.workers` starts functions with effects, and opens channels to them.
+  `Workers.start!` returns an error where there is no thread, as an effect cannot be
+  done elsewhere without the program knowing.
+- Threads share nothing, so no count is atomic. The value, what the function
+  captures and the result are each copied. A list of bytes, of `U32`, `U64`, `F32`
+  or `F64` is copied as one block. A value that occurs twice in another is copied
+  twice, so one with much sharing can grow.
+- A resource crosses as the value a worker starts with or in a message, and whoever
+  sends it no longer has it. A function that captures one is rejected.
+- A `Job`, a `Worker` and each end of a channel have a `watch_with!`, so a loop that
+  waits for sockets waits for them too. `is_done!` asks without waiting.
 
 **Windows**
 

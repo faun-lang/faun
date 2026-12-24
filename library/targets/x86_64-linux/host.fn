@@ -37,6 +37,7 @@ import network {
 import workers {
   Workers.*, Worker, Sender, Receiver, WatchedSender, WatchedReceiver, ChannelError
 }
+import cores {Cores.*, Job}
 import display {Display}
 import sound {Sound}
 import local {LocalSocket, SharedMemory, LocalError}
@@ -86,6 +87,8 @@ export {
   WatchedSender,
   WatchedReceiver,
   ChannelError,
+  Cores,
+  Job,
   Change,
   Ip.*,
   Address,
@@ -156,6 +159,7 @@ start!(main!) -> main!(Host({
   monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
   workers: Workers,
+  cores: Cores,
   display: Display,
   programs: Programs,
 }))
@@ -185,8 +189,10 @@ Host : {
   monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
-  # The capability to run functions on other processors.
+  # The capability to start threads that have effects, and channels to them.
   workers: Workers,
+  # The capability to compute on other processors.
+  cores: Cores,
   # The compositor's display, to show windows on.
   display: Display,
   # The capability to start other programs, which can do anything.
