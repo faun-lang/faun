@@ -198,6 +198,7 @@ const SPECIALIZATION: &[Pass] = &[
     ("specialize", super::specialize::specialize),
     ("unread", super::unread::unread),
     ("repeated-add", super::repeated::reduce),
+    ("rows", super::rows::rows),
 ];
 
 const CLEANUP: &[Pass] = &[

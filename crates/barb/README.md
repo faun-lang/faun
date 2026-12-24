@@ -70,6 +70,10 @@ What a program gains:
   the step matches the state first and returns it unchanged; a chain of `&`
   or `|` starts with the state; or a test that ignores the state returns the
   state or one constant.
+- **A list of one short length is a record of its elements,** a row, where
+  every value a parameter, a result or a field is given has that length. A
+  walk over a row, or one that builds a row in a known number of rounds, is
+  written out.
 - **A value one match builds and the next destructures is never built,**
   such as a `Result` a call returned.
 - **Bytes read and joined to a list are read after that list,** not into a
