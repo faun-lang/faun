@@ -14,8 +14,8 @@ package {
   },
 }
 
-import std.host {Ip}
-import server {serve!, default_limits, Client, Happening.*, Action}
+import faun.host {Ip}
+import server {serve!, default_limits, Client, ClientEvent.*, Action}
 import websocket {Message.*, CloseCode}
 
 main!(host) -> (
@@ -27,7 +27,7 @@ main!(host) -> (
 # Who is here, and the name each was given.
 Guests = Map(Client, Str)
 
-chat : (Guests, Happening) -> (Guests, List(Action))
+chat : (Guests, ClientEvent) -> (Guests, List(Action))
 chat(guests, Joined(client, _)) -> (
   name = "guest ${guests.size() + 1}"
   (guests.insert(client, name), to_others(guests, client, "${name} is here"))

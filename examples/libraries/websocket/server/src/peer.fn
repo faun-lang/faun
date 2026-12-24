@@ -3,7 +3,7 @@
 
 import poller {Started}
 import websocket {accept, Connection, Message, Event.*, CloseCode, Unmasked.*}
-import happening {Client, Happening}
+import client_event {Client, ClientEvent}
 import request {read_request, response}
 
 export {Limits, default_limits, News.*, Phase.*, Half.*, Peer, connecting, arrived, resumed, ended, fell_silent, sending, disconnecting, gone, taken_outbox, sent, waiting_size, has_room}
@@ -24,7 +24,7 @@ default_limits = {message: 1048576, backlog: 4194304, idle: Duration.of_seconds(
 # What is left to do for the program: tell it something, and then go on with a
 # client's events. So its reply to a message is sent before the reply to what the
 # client sent next, however the bytes were split.
-News : [Tell(Happening), Resume(Client)].(
+News : [Tell(ClientEvent), Resume(Client)].(
   equals : (News, News) -> Bool
   inspect : News -> Str
 )
@@ -99,7 +99,14 @@ opened(peer, bytes) -> read_request(bytes, largest_request) is (
     Error(UnsupportedVersion) then rejected(peer, "426 Upgrade Required", [("Sec-WebSocket-Version", "13")])
     Ok(headers) then (
       accepted = queue(peer, [response("101 Switching Protocols", headers)])
-      heard({phase: Open, news: peer.news.append(Tell(Happening.Joined(peer.client, request))), *accepted}, rest)
+      heard(
+        {
+          phase: Open,
+          news: peer.news.append(Tell(ClientEvent.Joined(peer.client, request))),
+          *accepted,
+        },
+        rest,
+      )
     )
   )
 )
@@ -122,7 +129,12 @@ resumed(peer) -> peer.events is (
     (connection, pieces) = peer.connection.reply(event, Unmasked)
     replied = queue({connection, events: rest, *peer}, pieces)
     event is (
-      Received(message) then {news: replied.news.concat([Tell(Happening.Received(peer.client, message)), Resume(peer.client)]), *replied}
+      Received(message) then {
+        news: replied.news.concat([
+          Tell(ClientEvent.Received(peer.client, message)), Resume(peer.client)
+        ]),
+        *replied,
+      }
       Closing(_, _) | Broken(_) then leaving(replied, Leaving)
       Pinged(_) | Ponged(_) then resumed(replied)
     )
@@ -161,7 +173,7 @@ gone(peer) -> {outbox: [], queued: 0, *leaving(peer, Gone)}
 
 leaving : (Peer, Phase) -> Peer
 leaving(peer, phase) -> peer.phase is (
-  Open then {phase, news: peer.news.append(Tell(Happening.Left(peer.client))), *peer}
+  Open then {phase, news: peer.news.append(Tell(ClientEvent.Left(peer.client))), *peer}
   Gone then peer
   _ then {phase, *peer}
 )
@@ -205,9 +217,9 @@ farewell = [0x88, 0x80, 0, 0, 0, 0]
 
 told : Peer -> List(Str)
 told(peer) -> peer.news.map(|news| news is (
-  Tell(Happening.Joined(_, _)) then "joined"
-  Tell(Happening.Received(_, _)) then "received"
-  Tell(Happening.Left(_)) then "left"
+  Tell(ClientEvent.Joined(_, _)) then "joined"
+  Tell(ClientEvent.Received(_, _)) then "received"
+  Tell(ClientEvent.Left(_)) then "left"
   Resume(_) then "resume"
 ))
 
