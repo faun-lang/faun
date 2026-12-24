@@ -40,6 +40,10 @@ export {
   pack,
   unpack,
   start_thread!,
+  restart!,
+  desk!,
+  idle_threads!,
+  processors!,
   end_thread!,
   worker!,
   parcel!,
@@ -222,6 +226,13 @@ unpack : (
 start_thread! : (Nat, U64) => Nat
 worker! : {} => Nat
 parcel! : {} => U64
+# Starts this thread at the program's entry again, with the memory it has.
+restart! : {} => []
+# Where a thread's desk is, three words that say which worker it is, what it was
+# started with, and one that is the library's.
+desk! : {} => U64
+# Where the 32 words are that all threads see, which start as zeros.
+idle_threads! : {} => U64
 # Ends this thread alone, and gives back its memory.
 end_thread! : {} => []
 
@@ -236,3 +247,6 @@ exchange! : (U64, U64) => U64
 copy_out! : (U64, List(U8)) => {}
 copy_in! : (U64, Nat) => (List(U8), Nat)
 event_fd! : (Nat, Nat) => Nat
+
+# A bit for each processor that a thread, or zero for this one, may run on.
+processors! : (Nat, Nat) => (List(U8), Nat)

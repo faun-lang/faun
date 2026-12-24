@@ -50,6 +50,8 @@ pub(crate) struct Linux {
     no_huge_pages: Option<DataId>,
     /// What a program with threads keeps for them.
     threads: Option<threads::Threads>,
+    /// The threads that wait for a function to run, for every thread to see.
+    idle_threads: Option<DataId>,
 }
 
 impl Linux {
@@ -61,6 +63,9 @@ impl Linux {
         let threads = selection
             .selects(Raw::Clone)
             .then(|| threads::Threads::in_program(program));
+        let idle_threads = selection
+            .selects(Raw::Kept(threads::IDLE))
+            .then(|| program.global(&[0; threads::IDLE_BYTES]));
         let vdso = selection
             .selects(Raw::Kept(CLOCK))
             .then(|| program.global(&[0; 8]));
@@ -85,6 +90,7 @@ impl Linux {
             fma,
             no_huge_pages,
             threads,
+            idle_threads,
         }
     }
 }
@@ -156,6 +162,7 @@ impl System for Linux {
             ARGUMENTS => self.arguments,
             NO_HUGE_PAGES => self.no_huge_pages,
             threads::TEMPLATE => self.threads.as_ref().map(|threads| threads.template),
+            threads::IDLE => self.idle_threads,
             _ => None,
         }
         .unwrap_or_else(|| panic!("Linux keeps nothing under {id}"))
@@ -230,7 +237,11 @@ pub(crate) const ROUTINES: Routines = &[
     ("signal!", signal),
     ("wait_for_any!", wait_for_any),
     ("start_thread!", threads::start_thread),
+    ("restart!", threads::restart),
     ("end_thread!", threads::end),
+    ("desk!", threads::desk),
+    ("idle_threads!", threads::idle),
+    ("processors!", processors),
     ("worker!", threads::worker),
     ("parcel!", threads::parcel),
     ("map_memory!", grow),
@@ -579,6 +590,13 @@ fn signal_mask(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.system_call(SYS_RT_SIGPROCMASK, &[args[0], args[1], no_old, args[2]])
 }
 
+/// Fills the room with a bit for each processor the thread may run on, by
+/// `sched_getaffinity`, which takes the room after its size.
+fn processors(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let (thread, room, size) = (args[0], args[1], args[2]);
+    builder.system_call(SYS_SCHED_GETAFFINITY, &[thread, size, room])
+}
+
 /// Waits on the poller at most the nanoseconds it is passed. The buffer
 /// always holds `EPOLL_EVENTS` packed events of twelve bytes. The result is
 /// the bytes filled, so a read of them is as long as they are. A `-errno`
@@ -611,6 +629,7 @@ fn bytes_of_events(builder: &mut Builder, count: VReg) -> VReg {
 }
 
 const SYS_POLL: u16 = 7;
+const SYS_SCHED_GETAFFINITY: u16 = 204;
 const SYS_SENDTO: u16 = 44;
 const SYS_RECVFROM: u16 = 45;
 const SYS_GETSOCKNAME: u16 = 51;

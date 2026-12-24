@@ -1192,27 +1192,12 @@ impl<'a> Lowering<'a> {
             Raw::Import { slot } => self.emit_import(slot, operands)?,
             Raw::Call => self.emit_c_call(),
             Raw::Kept(id) => self.out.load_data_address(result()?, self.system.kept(id)),
-            Raw::Thread(offset) => {
-                let dst = result()?;
-                self.out.asm.load_thread(dst, offset.into());
-                self.out.forget(dst);
-            }
-            Raw::LoadShared => {
-                let base = operands[0];
-                let dst = result()?;
-                self.out.asm.load_shared(dst, base);
-                self.out.forget(dst);
-            }
-            Raw::Exchange => {
-                self.out.asm.exchange_memory(Reg::Rdi, Reg::Rax);
-                self.out.forget(Reg::Rax);
-            }
-            Raw::Clone => {
-                let entry = self.function_labels[self.entry.index()]
-                    .ok_or_else(|| "the entry has no body".to_owned())?;
-                crate::linux::clone_thread(&mut self.out, entry);
-            }
-            Raw::EndThread => crate::linux::end_thread(&mut self.out),
+            Raw::Thread(_)
+            | Raw::LoadShared
+            | Raw::Exchange
+            | Raw::Clone
+            | Raw::RestartThread
+            | Raw::EndThread => self.emit_for_thread(raw, operands, result())?,
             Raw::Exit => {
                 self.out.asm.omit_redundant_exit_narrow();
                 if let Some(epilogue) = self.exit_epilogue {
@@ -1226,6 +1211,41 @@ impl<'a> Lowering<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Writes what only a program with threads is built with.
+    fn emit_for_thread(
+        &mut self,
+        raw: Raw,
+        operands: &[Reg],
+        result: Result<Reg, String>,
+    ) -> Result<(), String> {
+        match raw {
+            Raw::Clone => {
+                let entry = self.entry_label()?;
+                crate::linux::clone_thread(&mut self.out, entry);
+            }
+            Raw::RestartThread => {
+                let entry = self.entry_label()?;
+                crate::linux::restart_thread(&mut self.out, entry);
+            }
+            Raw::EndThread => crate::linux::end_thread(&mut self.out),
+            _ => {
+                let dst = result?;
+                match raw {
+                    Raw::Thread(offset) => self.out.asm.load_thread(dst, offset.into()),
+                    Raw::LoadShared => self.out.asm.load_shared(dst, operands[0]),
+                    _ => self.out.asm.exchange_memory(Reg::Rdi, Reg::Rax),
+                }
+                self.out.forget(dst);
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a thread starts the program's entry.
+    fn entry_label(&self) -> Result<Label, String> {
+        self.function_labels[self.entry.index()].ok_or_else(|| "the entry has no body".to_owned())
     }
 
     /// Calls the system's function at `slot` in the table of imports under

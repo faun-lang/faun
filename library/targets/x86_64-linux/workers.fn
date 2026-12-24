@@ -1,32 +1,24 @@
 # Workers, each a thread that shares nothing with the others, and channels between
 # them.
 #
-# Values cross as bytes, which `pack` writes and `unpack` reads, so each thread
-# counts and frees only its own. The bytes lie in a ring that both ends map, and
-# an end calls the system only to wait, or to wake an end that waits.
+# Values cross as bytes, so each thread counts and frees only its own. The bytes
+# lie in a ring that both ends map, and an end calls the system only to wait, or
+# to wake an end that waits.
 
 import shared.types {WatchError}
-import system {
-  control!,
-  Handle.*,
-  End.*,
-  Event.*,
-  start_worker!,
-  start_thread!,
-  end_thread!,
-  exit!,
-  pack,
-  unpack,
-  map_memory!,
-  unmap_memory!,
-  load!,
-  store!,
-  exchange!,
-  copy_out!,
-  copy_in!,
-  event_fd!,
+import system {End.*, unmap_memory!, map_memory!, load!, store!, exchange!, copy_out!}
+import calls {Queue, outcome, register_event!}
+import packing {packed, unpacked}
+import threads {
+  Running.*,
+  run_apart!,
+  mapped!,
+  copied!,
+  open_event!,
+  close_event!,
+  signal!,
+  wait!,
 }
-import calls {outcome, opened!, number, register_event!}
 import network {Watcher.*}
 
 export {
@@ -35,7 +27,7 @@ export {
 
 ChannelError : [TooManyOpen, NoMemory]
 
-# The capability to run functions on other processors.
+# The capability to start threads that have effects, and channels to them.
 Workers : [Workers].(
   # Starts a worker, which calls the function with the value on a thread of its
   # own. Returns `Error(NoRoom(value))` where the system has no thread for it.
@@ -44,44 +36,7 @@ Workers : [Workers].(
   # function captures. Pass a resource, such as the end of a channel, as the
   # value.
   start! : (Workers, a, a => r) => Result(Worker(r), [NoRoom(a)])
-  start!(_, value, run!) -> (
-    message = packed(value)
-    size = message_at.to_nat() + message.size()
-    opened!(event_fd!(0, 524288)) is (
-      Error(_) then Error(NoRoom(unpacked(message)))
-      Ok(ended) then outcome(map_memory!(size)) is (
-        Error(_) then (
-          ended.close!()
-          Error(NoRoom(unpacked(message)))
-        )
-        Ok(address) then (
-          parcel = U64.wrap(address)
-          store!(parcel, U64.wrap(message.size()))
-          store!(parcel + 8, U64.wrap(number(ended)))
-          copy_out!(parcel + message_at, message)
-          outcome(start_worker!(
-            |given| work!(given, run!),
-            parcel,
-            begin!,
-            captured!,
-            put_number,
-            put_bytes,
-            take_number,
-            take_bytes,
-            remainder,
-          )) is (
-            Ok(_) then Ok(Worker(ended, parcel))
-            Error(_) then (
-              ended.close!()
-              captured!(parcel)
-              unmap_memory!(parcel, size)
-              Error(NoRoom(unpacked(message)))
-            )
-          )
-        )
-      )
-    )
-  )
+  start!(_, value, run!) -> run_apart!(value, run!).map(Worker).map_error(NoRoom)
 
   # Opens a channel, and returns its two ends. Give one to a worker.
   #
@@ -112,81 +67,21 @@ Workers : [Workers].(
   )
 )
 
-# How a parcel is laid out: how long its message is, the event that says the
-# worker has ended, where its result is and how long, the same of what the
-# function captured, and then the message.
-message_at : U64
-message_at = 48
-
-# Starts a thread for a worker, by the worker's number.
-begin! : (Nat, U64, List(U8)) => Nat
-begin!(worker, parcel, []) -> start_thread!(worker, parcel)
-begin!(worker, parcel, captured) -> (
-  address = mapped!(captured.size())
-  copy_out!(address, captured)
-  store!(parcel + 32, address)
-  store!(parcel + 40, U64.wrap(captured.size()))
-  start_thread!(worker, parcel)
-)
-
-# What the worker's function captured, whose memory this gives back.
-captured! : U64 => List(U8)
-captured!(parcel) -> (
-  (address, size) = (load!(parcel + 32), load!(parcel + 40).to_nat())
-  if size == 0 return []
-  bytes = copied!(address, size)
-  unmap_memory!(address, size)
-  bytes
-)
-
-work! : (U64, a => r) => []
-work!(parcel, run!) -> (
-  message = copied!(parcel + message_at, load!(parcel).to_nat())
-  result = packed(run!(unpacked(message)))
-  answer = mapped!(result.size().max(1))
-  copy_out!(answer, result)
-  store!(parcel + 16, answer)
-  store!(parcel + 24, U64.wrap(result.size()))
-  Event(U32.wrap(load!(parcel + 8).to_nat())).write!(one)
-  end_thread!({})
-)
-
-# Memory for a value on its way to another thread. Without it the program ends
-# as it does when its heap cannot grow.
-mapped! : Nat => U64
-mapped!(size) -> outcome(map_memory!(size)) is (
-  Ok(address) then U64.wrap(address)
-  Error(_) then exit!(2)
-)
-
-# The bytes at the address. A routine fills room that it is given, and there is
-# none for no bytes.
-copied! : (U64, Nat) => List(U8)
-copied!(_, 0) -> []
-copied!(address, size) -> (
-  (bytes, _) = copy_in!(address, size)
-  bytes
-)
-
 # A function running on a thread of its own. Call `join!` for what it returns.
-Worker(r) : [Worker(Handle, U64)].(
+Worker(r) : [Worker(Running(r))].(
   # Waits for the worker to end and returns what its function returned.
   join! : Worker(r) => r
-  join!(Worker(ended, parcel)) -> (
-    ended.read!([], 8)
-    ended.close!()
-    (answer, size) = (load!(parcel + 16), load!(parcel + 24).to_nat())
-    result = copied!(answer, size)
-    unmap_memory!(answer, size.max(1))
-    unmap_memory!(parcel, (message_at + load!(parcel)).to_nat())
-    unpacked(result)
-  )
+  join!(Worker(running)) -> running.join!()
+
+  # Whether the worker has ended, so that `join!` does not wait.
+  is_done! : Worker(r) => Bool
+  is_done!(Worker(running)) -> running.is_done!()
 
   # Has the watcher report under the key when the worker has ended, so that
   # `join!` does not wait.
   watch_with! : (Worker(r), Watcher, U64) => Result({}, WatchError)
-  watch_with!(Worker(ended, _), Watcher(queue), key) ->
-    register_event!(queue, number(ended), key).map_error(Other)
+  watch_with!(Worker(running), Watcher(queue), key) ->
+    running.register!(queue, key).map_error(Other)
 )
 
 # How a channel is laid out. What one end writes often is on lines of its own,
@@ -309,21 +204,6 @@ wake!(awaited, event) -> if load!(awaited) == 0 then {} else (
   if exchange!(awaited, 0) == 0 then {} else signal!(event)
 )
 
-signal! : U64 => {}
-signal!(event) -> (
-  Event(U32.wrap(load!(event).to_nat())).write!(one)
-  {}
-)
-
-one : List(U8)
-one = [1, 0, 0, 0, 0, 0, 0, 0]
-
-wait! : U64 => {}
-wait!(event) -> (
-  Event(U32.wrap(load!(event).to_nat())).read!([], 8)
-  {}
-)
-
 # Sends without waiting. Where there is no room the receiver will say when there
 # is.
 try_send! : (U64, List(U8)) => [Sent, Full, Gone]
@@ -358,23 +238,6 @@ give_up!(end, awaited, event) -> (
     unmap_memory!(channel, channel_bytes)
     left
   )
-)
-
-# The number of a new `eventfd`, above those of the standard streams.
-open_event! : {} => Result(Nat, Nat)
-open_event!(_) -> (
-  opened = outcome(event_fd!(0, 524288))?
-  if opened > 2 return Ok(opened)
-  handle = Handle(U32.wrap(opened))
-  moved = control!(handle, 1030, 3)
-  handle.close!()
-  outcome(moved)
-)
-
-close_event! : U64 => {}
-close_event!(number) -> (
-  Handle(U32.wrap(number.to_nat())).close!()
-  {}
 )
 
 where_is : End -> U64
@@ -488,48 +351,9 @@ WatchedReceiver(a) : [WatchedReceiver(End)].(
 )
 
 # The first report comes at once, since what is there may have come before.
-watch! : (Handle, U64, U64) => Result({}, Nat)
+watch! : (Queue, U64, U64) => Result({}, Nat)
 watch!(queue, event, key) -> (
   register_event!(queue, load!(event).to_nat(), key)?
   signal!(event)
   Ok({})
 )
-
-packed : a -> List(U8)
-packed(value) -> pack(value, [], put_number, put_bytes)
-
-unpacked : List(U8) -> a
-unpacked(message) -> (
-  (value, _) = unpack(message, take_number, take_bytes, remainder)
-  value
-)
-
-remainder : (Nat, Nat) -> Nat
-remainder(number, by) -> number % by
-
-# Seven bits to a byte, the least first, with the eighth on all but the last.
-put_number : (Nat, List(U8)) -> List(U8)
-put_number(number, bytes)
-  if number < 128 then bytes.append(U8.wrap(number))
-  else put_number(number / 128, bytes.append(U8.wrap(number % 128 + 128)))
-
-put_bytes : (List(U8), List(U8)) -> List(U8)
-put_bytes(value, bytes) -> put_number(value.size(), bytes).concat(value)
-
-take_number : List(U8) -> (Nat, List(U8))
-take_number([byte, *rest]) if byte < 128 then (byte.to_nat(), rest)
-take_number(bytes) -> take_digits(bytes, 0, 1)
-
-take_digits : (List(U8), Nat, Nat) -> (Nat, List(U8))
-take_digits([], sum, _) -> (sum, [])
-take_digits([byte, *rest], sum, unit)
-  if byte < 128 then (sum + byte.to_nat() * unit, rest)
-  else take_digits(rest, sum + (byte.to_nat() - 128) * unit, unit * 128)
-
-take_bytes : List(U8) -> (List(U8), List(U8))
-take_bytes(bytes) -> (
-  (size, rest) = take_number(bytes)
-  (rest.keep(size), rest.drop(size))
-)
-expect take_bytes(put_bytes([7, 8], []).append(9)) == ([7, 8], [9])
-expect [0, 127, 128, 300, 2.pow(70)].all(|n| take_number(put_number(n, [])) == (n, []))

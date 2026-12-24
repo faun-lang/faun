@@ -110,6 +110,8 @@ pub(crate) enum Raw {
     /// thread starts the program's entry on its own stack and never returns
     /// here.
     Clone,
+    /// Jumps to the program's entry with the stack that starts at `rdi`.
+    RestartThread,
     /// Unmaps the `rsi` bytes at `rdi`, which hold the thread's own stack, and
     /// ends the thread alone.
     EndThread,
@@ -406,6 +408,18 @@ impl<'s, 'a> Builder<'s, 'a> {
     /// Linux's `clone`, whose new thread starts at the program's entry.
     pub(crate) fn clone_thread(&mut self, args: &[VReg; 5]) -> VReg {
         self.raw(Raw::Clone, args)
+    }
+
+    /// Starts this thread at the program's entry again, on the stack at
+    /// `address`.
+    pub(crate) fn restart_thread(&mut self, address: VReg) {
+        self.selector.emit_vregs(
+            self.block,
+            Opcode::Target(Extra::Raw(Raw::RestartThread)),
+            None,
+            &[address],
+            Immediate::None,
+        );
     }
 
     /// Ends this thread alone and unmaps the `bytes` at `address` it runs on.

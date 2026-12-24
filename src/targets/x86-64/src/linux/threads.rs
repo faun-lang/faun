@@ -8,7 +8,7 @@
 //! block of the thread's own. In any other program nothing changes.
 
 use crate::emitter::Emitter;
-use crate::machine::{Alu, Condition, MemoryWidth, Reg};
+use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
 use crate::system::Builder;
 use faun_machine::ir::{DataId, Origin, Program, Width};
 use faun_regalloc::registers::VReg;
@@ -29,6 +29,10 @@ const CLONE_FLAGS: u64 = 0xD_0F00;
 
 /// The number the bytes every thread's globals start as are kept under.
 pub(super) const TEMPLATE: u8 = 4;
+/// The number the words that every thread shares are kept under: the threads
+/// that wait for another function to run.
+pub(super) const IDLE: u8 = 5;
+pub(super) const IDLE_BYTES: usize = 32 * 8;
 
 /// A thread's mapping: a page no one may touch, its stack, the stack of its
 /// fault handler, its globals and its block.
@@ -39,13 +43,15 @@ const STACK_BYTES: u64 = 8 * 1024 * 1024;
 const SIGNAL_STACK_BYTES: u64 = 16 * 1024;
 const GLOBALS_AT: u64 = GUARD_BYTES + STACK_BYTES + SIGNAL_STACK_BYTES;
 
-/// A thread's block: where its globals are, which worker it is, zero for the
-/// first thread, what it was started with, and its `stack_t`.
-const BLOCK_BYTES: usize = 48;
+/// A thread's block: where its globals are, then its desk, which another thread
+/// may write while this one waits: which worker it is, zero for the first
+/// thread, what it was started with, and a word for the library. Its `stack_t`
+/// is last.
+const BLOCK_BYTES: usize = 64;
 const GLOBALS: u8 = 0;
 const WORKER: u8 = 8;
 const PARCEL: u8 = 16;
-const SIGNAL_STACK: u8 = 24;
+const SIGNAL_STACK: u8 = 32;
 
 pub(super) struct Threads {
     /// The first thread's block, after the globals it says where they are.
@@ -181,6 +187,29 @@ pub(super) fn parcel(builder: &mut Builder, _: &[VReg]) -> VReg {
     builder.thread_word(PARCEL)
 }
 
+/// Where the thread's desk is.
+pub(super) fn desk(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let globals = builder.thread_word(GLOBALS);
+    let (own, _) = own_globals(builder.program());
+    let desk = own + usize::from(WORKER);
+    let desk = builder.word(u64::try_from(desk).expect("globals fit"));
+    builder.add(globals, desk)
+}
+
+pub(super) fn idle(builder: &mut Builder, _: &[VReg]) -> VReg {
+    builder.kept(IDLE)
+}
+
+/// Has the thread start again at the program's entry, as the worker its desk
+/// says, with the heap it has.
+pub(super) fn restart(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let globals = builder.thread_word(GLOBALS);
+    let below = builder.word(SIGNAL_STACK_BYTES);
+    let stack = builder.subtract(globals, below);
+    builder.restart_thread(stack);
+    stack
+}
+
 /// Unmaps the thread's heap, its globals and its stack, and ends it alone.
 pub(super) fn end(builder: &mut Builder, _: &[VReg]) -> VReg {
     let heap = builder.program().thread_heap();
@@ -265,6 +294,14 @@ pub(crate) fn clone_thread(out: &mut Emitter, entry: crate::machine::Label) {
     out.materialize(Reg::Rbp, 0);
     out.asm.jump(entry);
     out.asm.bind(old);
+    out.forget_all();
+}
+
+/// The stack starts at `rdi` again.
+pub(crate) fn restart_thread(out: &mut Emitter, entry: crate::machine::Label) {
+    out.asm.mov_reg(Reg::Rsp, Reg::Rdi, RegisterWidth::Word);
+    out.materialize(Reg::Rbp, 0);
+    out.asm.jump(entry);
     out.forget_all();
 }
 

@@ -413,7 +413,7 @@ fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
             0 => Some(Reg::Rax),
             _ => abi_register(use_at - 1),
         },
-        Raw::Exit => Some(Reg::Rdi),
+        Raw::Exit | Raw::RestartThread => Some(Reg::Rdi),
         Raw::Kept(_) | Raw::Thread(_) | Raw::LoadShared => None,
     }
 }
