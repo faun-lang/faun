@@ -41,11 +41,23 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - A read returns `End`, since an empty list could be a short read.
 - Arguments are bytes. `Nat.from_utf8` reads a number from them directly.
 - A broken pipe is `Error(BrokenPipe)` everywhere, and never a signal.
+- A name says how much an operation does and where:
+
+  | Name                                      | What it moves                          |
+  | ----------------------------------------- | -------------------------------------- |
+  | `read_some!`, `write_some!`               | some bytes, and returns what it moved  |
+  | `read_all!`, `read_text!`, `read_lines!`  | everything to the end                  |
+  | `write!`, `write_pieces!`                 | everything it is passed                |
+  | `read_at!`, `write_at!`                   | the same, at an offset in a file       |
+  | `read_onto!`                              | some bytes, onto a list it is passed   |
+  | `write_some_pieces!`                      | some bytes of several lists, in order  |
+
+- The standard streams wait, even where another program that shares one has
+  made it never wait. `print!` and `println!` are the exception: there they
+  end the program once the stream is full, since waiting would make the smallest
+  program nearly a third larger.
 - The host does not buffer. A `Reader` is a value that holds what was read
   and not yet returned, and each read returns the reader to continue with.
-- `read_all!`, `read_text!`, `read_lines!`, `write!` and `write_pieces!` do the
-  whole job. `read_some!`, `write_some!` and `write_some_pieces!` may move
-  fewer bytes than asked, and return what they moved.
 - `map_lines!` and `flat_map_lines!` take a pure step from a line to the lines
   to write, so a program has no buffer to flush. They write lines together,
   and always before a read that may wait, so a person or another program can
@@ -54,17 +66,24 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - `Reader` is for input that is not all lines, such as a header and a body.
 - Join a read to a list with `concat`. The compiler reads into the list's
   own storage where nothing else holds it, and `faun emit storage` says where
-  each read lands.
+  each read lands. A read of standard input is copied there once.
 
 **Files**
 
 - A name is relative to where the program starts and cannot leave it, by
-  `..`, a leading `/` or a link.
+  `..`, a leading `/` or a link. Before version 15.4 macOS has no way to refuse
+  a link that leaves.
+- A file never takes the number of a standard stream that was closed when the
+  program started, so what is printed cannot end up in it.
 - What a file is opened for is its type: `open!` returns an `InputFile`,
   `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
   method that opening it that way would refuse.
 - `read_at!` and `write_at!` take a place, and leave alone where the next read in
   order starts. sim65 has neither, since its system only reads and writes in order.
+- `rename!` replaces what has the new name in one step, and `sync!` waits until
+  storage has the bytes. The [save](../../examples/libraries/save/README.md)
+  library makes from them a replacement of a whole file that is never seen half
+  done.
 - A `Directory` takes names of one part and does not follow links, so a walk
   cannot leave its tree.
 
@@ -72,7 +91,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 - `Timestamp` is wall time and may go backwards. `Instant` only increases,
   means something within one run, and shows no number.
-- `sleep_until!` takes a deadline, so a loop does not drift.
+- `sleep_until!` takes a deadline, so a loop does not drift. It never returns
+  early, and a signal does not shorten it.
 - `Entropy` returns bytes. Draw every secret from it. For anything
   repeatable, seed a generator once and stay pure.
 
@@ -148,8 +168,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
 ## Decided for what comes next
 
 - **Environment:** a snapshot with a pure lookup, and nothing to set.
-- **Files:** atomic replacement as a library over `rename`, and directories on
-  every target with files. No working directory, absolute paths, `mmap` or locks.
+- **Files:** directories on every target with files. No working directory,
+  absolute paths, `mmap` or locks.
 - **Networking:** resolving names is a capability of its own. TLS and HTTP are
   libraries.
 - **Processes:** a complete description and no `fork`. Nothing is inherited
@@ -163,7 +183,7 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - **C libraries:** wrapped inside a target, copying at the edge. No
   pointers, layouts or callbacks reach a program.
 
-The order: environment and files, then resolving names, then processes, and then
+The order: environment and directories, then resolving names, then processes, and then
 what needs C symbols.
 
 ## Open questions
