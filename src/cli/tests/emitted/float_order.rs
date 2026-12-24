@@ -396,16 +396,17 @@ fn shared_float_clamps_read_patterns_only_where_one_test_decides() {
     ] {
         let emitted = Emitted::of(Stage::Target, source);
         let main = emitted.function("main!");
-        // All four upper bounds read a pattern the lower bound proved
+        // Three upper bounds read a pattern the lower bound proved
         // nonnegative or NaN: as a word where `x` is one, and as a float
-        // where it is a sum. The three lower bounds at `0.0` ask whether
-        // the float is above it, one comparison of floats. The one at
-        // `-0.0` asks whether it is below `0.0`, the interval of negative
-        // patterns.
+        // where it is a sum. The fourth may read `-0.0`, whose pattern is
+        // above every positive one, so it compares floats. The three lower
+        // bounds at `0.0` ask whether the float is above it, one comparison
+        // of floats. The one at `-0.0` asks whether it is below `0.0`, the
+        // interval of negative patterns.
         assert_eq!(main.count(Pattern::Uses(upper + 1)), 4, "{main:?}");
         assert_eq!(main.count(Pattern::Uses(negative + 1)), 1, "{main:?}");
         let floats = Pattern::Compare(FloatNotAbove(format));
-        assert_eq!(main.count(floats), 3 + 2, "{main:?}");
+        assert_eq!(main.count(floats), 3 + 3, "{main:?}");
     }
 }
 
