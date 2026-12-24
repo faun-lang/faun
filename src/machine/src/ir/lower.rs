@@ -1208,7 +1208,7 @@ impl Lowering<'_> {
     /// The shape of each element of the sequence `push` builds, whose
     /// element is its field `element`.
     fn element_shape(&self, b: &mut super::Builder, push: barb::CtorId, element: usize) -> ShapeId {
-        if self.stored.has_bounded() {
+        if self.stored.has_bounded() || self.one_tag(push, element) {
             return self.stored_shape(b, push, element..element + 1);
         }
         let leaves = self
