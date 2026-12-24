@@ -134,7 +134,7 @@ impl<'a> Narrowings<'a> {
         crate::second_class::check(&program, self.program, &cx.package, &cx.symbols)?;
         let program = crate::callbacks::lower(program)?;
         let program = crate::pattern_compile::compile(program, cx)?;
-        let lowered = crate::barb_lower::lower_definition(program, cx)?;
+        let lowered = crate::barb_lower::lower_definition(&program, cx)?;
         let function = lowered.program.entry();
         let evaluator = ConstEvaluator::new(lowered.program)
             .map_err(|error| defect(error.to_string()).at(at))?;

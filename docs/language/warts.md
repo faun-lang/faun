@@ -107,7 +107,7 @@ host.println!("total: ${total}")       # total: Error(Malformed)
 A `Result` discarded on its own line is a warning. These pass it to something
 that accepts any type, so nothing is said.
 
-- **Live with it:** use `try_each!` and `try_run!`, and `?` before a splice.
+- **Live with it:** use `try_each!` and `try_run!`, and `?` before an interpolation.
 - **Considered:** a [bound](types.md#why) cannot exclude a type, and showing a
   `Result` is useful when debugging. A warning for each of the three is open.
 

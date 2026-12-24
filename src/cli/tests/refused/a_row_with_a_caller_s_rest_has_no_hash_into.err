@@ -1,0 +1,7 @@
+error: `[A, *]` has no method `hash_into`
+ --> a_row_with_a_caller_s_rest_has_no_hash_into.fn:2:21
+  |
+2 | fed(tag, hasher) -> tag.hash_into(hasher)
+  |                     ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: the caller chooses the tags that `*` stands for

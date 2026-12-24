@@ -1,0 +1,2 @@
+sooner : ([Low, High], [Low, High]) -> Bool
+sooner(a, b) -> a < b

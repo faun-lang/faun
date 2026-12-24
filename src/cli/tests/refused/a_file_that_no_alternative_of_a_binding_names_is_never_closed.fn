@@ -1,0 +1,20 @@
+import faun.host {OutputFile}
+
+Two : [Kept(OutputFile, OutputFile), Swapped(OutputFile, OutputFile)]
+
+main!(host) -> host.exit!(0)
+
+closed! : Two => Nat
+closed!(two) -> (
+  (Kept(file, other) | Swapped(other, file)) = two
+  _ = file.close!()
+  _ = other.close!()
+  0
+)
+
+one! : Two => Nat
+one!(two) -> (
+  (Kept(file, _) | Swapped(_, file)) = two
+  _ = file.close!()
+  0
+)

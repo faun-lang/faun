@@ -5,7 +5,7 @@ warning: this binding of `name` is unused
   |   ^^^^
   |
   = note: `{name}` in a string is only text
-  = help: splice the value into the string: `${name}`
+  = help: insert the value into the string: `${name}`
 
 warning: this binding of `name` is unused
  --> a_name_in_braces_alone_is_text.fn:7:3

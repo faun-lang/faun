@@ -81,7 +81,7 @@ error: `person["name"]` does not read a value
 error: `person["name"]` does not read a value
   --> a_list_or_record_written_as_in_other_languages.fn:11:29
    |
-11 | spliced(person) -> "${person["name"]}"
+11 | written(person) -> "${person["name"]}"
    |                             ^
    |
    = help: read a record's field: `person.name`, or call a map's `get` on the line above

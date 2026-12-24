@@ -54,6 +54,22 @@ fn word_squares_skip_short_words() {
 }
 
 #[test]
+fn quiz_asks_again_and_stops_where_the_input_ends() {
+    let quiz = support::Executable::load(&example("quiz.fn"));
+    for (input, expected) in [
+        (
+            "15\nsix\n54\r\n1000",
+            "7 + 8 = Right.\n6 * 9 = Write a number.\n6 * 9 = Right.\n\
+             2 ^ 10 = No, 1024.\n2 of 3 right.\n",
+        ),
+        ("15\n", "7 + 8 = Right.\n6 * 9 = 1 of 3 right.\n"),
+    ] {
+        let Exited { status, written } = quiz.run(input.as_bytes());
+        assert_eq!((status, written.as_str()), (0, expected));
+    }
+}
+
+#[test]
 fn word_break_uses_utf8_suffixes() {
     let Checked { failed, count } =
         support::test_file(&example("libraries/trie/examples/segment.fn"));
@@ -966,7 +982,7 @@ fn is_inner_module(path: &Path) -> bool {
 fn syntax_examples_pass() {
     let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
-    assert_eq!(count, 207);
+    assert_eq!(count, 210);
 }
 
 /// This runs as `faun test` does, since its floats are the machine's own.

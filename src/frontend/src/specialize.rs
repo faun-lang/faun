@@ -387,10 +387,15 @@ impl<F: Phase> Expr<F> {
                 fields.iter().try_for_each(|(_, value)| visit(value))
             }
             ExprKind::Project(inner, _)
-            | ExprKind::Lambda(_, _, inner, _)
             | ExprKind::Widen(inner)
             | ExprKind::Try(inner)
             | ExprKind::Return(inner) => visit(inner),
+            ExprKind::Lambda(_, rows, body, _) => {
+                rows.iter()
+                    .filter_map(|row| row.guard.as_ref())
+                    .try_for_each(&mut visit)?;
+                visit(body)
+            }
             ExprKind::Invoke(head, arguments, _) => {
                 visit(head)?;
                 arguments.iter().try_for_each(visit)
@@ -431,8 +436,8 @@ impl<F: Phase> Expr<F> {
     pub(crate) fn for_each_bound(&self, mut visit: impl FnMut(h::LocalId)) {
         let visit = &mut visit;
         match &self.kind {
-            ExprKind::Lambda(_, patterns, ..) => {
-                for pattern in patterns {
+            ExprKind::Lambda(_, rows, ..) => {
+                for pattern in rows.iter().flat_map(|row| &row.patterns) {
                     pattern.for_each_bound(visit);
                 }
             }
@@ -476,7 +481,7 @@ pub(crate) enum ExprKind<F: Phase = Callable> {
     Connective(Connective, Box<Expr<F>>, Box<Expr<F>>),
     /// The source occurrence remains distinct from other lambdas at the same
     /// diagnostic span.
-    Lambda(h::SiteId, Vec<Pattern>, Box<Expr<F>>, F),
+    Lambda(h::SiteId, Vec<ParameterRow<F>>, Box<Expr<F>>, F),
     /// The value is preserved when its tag row gains additional tags.
     Widen(Box<Expr<F>>),
     Try(Box<Expr<F>>),
@@ -498,6 +503,14 @@ pub(crate) enum Connective {
 #[derive(Clone, Debug)]
 pub(crate) struct GuardedPattern<F: Phase = Callable> {
     pub(crate) pattern: Pattern,
+    pub(crate) guard: Option<Expr<F>>,
+}
+
+/// The parameters of a clause or a lambda, for one choice of their
+/// alternatives.
+#[derive(Clone, Debug)]
+pub(crate) struct ParameterRow<F: Phase = Callable> {
+    pub(crate) patterns: Vec<Pattern>,
     pub(crate) guard: Option<Expr<F>>,
 }
 
@@ -638,11 +651,6 @@ fn has_function(ty: Type) -> bool {
     }
 }
 
-struct RowBody {
-    guard: Option<Expr>,
-    body: Body,
-}
-
 struct PatternTests<'a> {
     next: &'a mut u32,
     tests: &'a mut Vec<Expr>,
@@ -677,6 +685,7 @@ struct Specializer<'a> {
     exact: HashMap<(h::SiteId, Type), Option<BigInt>>,
 }
 
+mod choices;
 mod exact;
 mod expressions;
 mod members;
@@ -1025,7 +1034,8 @@ fn embeds_signature(small: &Signature, large: &Signature) -> bool {
     Embedding::default().signature(small, large)
 }
 
-/// Memoization limits comparisons to the product of the two type sizes.
+/// Memoization limits comparisons to the product of the two type sizes. No
+/// type embeds in a smaller one.
 #[derive(Default)]
 struct Embedding {
     known: HashMap<(Type, Type), bool>,
@@ -1041,11 +1051,19 @@ impl Embedding {
     }
 
     fn embeds(&mut self, small: Type, large: Type) -> bool {
+        if small.size() > large.size() {
+            return false;
+        }
         let pair = (small, large);
         if let Some(&found) = self.known.get(&pair) {
             return found;
         }
-        let found = self.couples(small, large) || self.within(small, large);
+        let found = self.couples(small, large)
+            || large
+                .kind()
+                .parts()
+                .into_iter()
+                .any(|part| self.embeds(small, part));
         self.known.insert(pair, found);
         found
     }
@@ -1070,24 +1088,6 @@ impl Embedding {
             }
             (TypeKind::Tuple(xs), TypeKind::Tuple(ys)) => self.all(xs, ys),
             _ => false,
-        }
-    }
-
-    fn within(&mut self, small: Type, large: Type) -> bool {
-        match large.kind() {
-            TypeKind::Named(_, parts) | TypeKind::Tuple(parts) => {
-                parts.iter().any(|part| self.embeds(small, *part))
-            }
-            TypeKind::Function(signature) => signature
-                .parameters
-                .iter()
-                .chain([&signature.result])
-                .any(|part| self.embeds(small, *part)),
-            TypeKind::Variants(tags) => tags
-                .iter()
-                .flat_map(|(_, fields)| fields)
-                .any(|part| self.embeds(small, *part)),
-            TypeKind::Record(fields) => fields.iter().any(|(_, part)| self.embeds(small, *part)),
         }
     }
 }

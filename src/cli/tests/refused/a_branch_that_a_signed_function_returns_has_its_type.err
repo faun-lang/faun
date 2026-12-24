@@ -6,7 +6,7 @@ error: `label` returns the wrong type
 2 | label(n) -> if n == 0 then "none" else n
   |                                        ^ expected `Str`, found `Nat`
   |
-  = help: splice the value into a string: `"${n}"`
+  = help: insert the value into a string: `"${n}"`
 
 error: `name` returns the wrong type
  --> a_branch_that_a_signed_function_returns_has_its_type.fn:8:37
@@ -17,4 +17,4 @@ error: `name` returns the wrong type
 8 |   _ then (if n > 9 then "many" else n)
   |                                     ^ expected `Str`, found `Nat`
   |
-  = help: splice the value into a string: `"${n}"`
+  = help: insert the value into a string: `"${n}"`

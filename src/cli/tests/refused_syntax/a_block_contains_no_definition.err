@@ -4,7 +4,6 @@ error: this block cannot contain a definition
 3 |   double(x) -> x * 2
   |   ^^^^^^^^^
   |
-  = help: bind a lambda: `double = |x| x * 2`
   = help: define the function outside the block
 
 error: this block cannot contain a definition
@@ -13,7 +12,6 @@ error: this block cannot contain a definition
 7 |   add(a, _) -> a + n
   |   ^^^^^^^^^
   |
-  = help: bind a lambda: `add = |a, _| a + n`
   = help: define the function outside the block
 
 error: this block cannot contain a definition
@@ -46,24 +44,25 @@ error: this block cannot contain a definition
 29 |   half(x) if x > 1 then x / 2
    |   ^^^^^^^
    |
-   = help: bind a lambda: `half = |x| …`
    = help: define the function outside the block
 
-error: this lambda needs its parameters between bars, without an arrow
+error: this lambda cannot have a name
   --> a_block_contains_no_definition.fn:33:9
    |
 33 |   add = (a, b) -> a + b
    |         ^^^^^^
    |
-   = help: write `add = |a, b| a + b`
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block: `add(a, b) -> a + b`
 
-error: this lambda needs its parameters between bars, without an arrow
+error: this lambda cannot have a name
   --> a_block_contains_no_definition.fn:38:12
    |
 38 |   double = x -> x * 2
    |            ^
    |
-   = help: write `double = |x| x * 2`
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block: `double(x) -> x * 2`
 
 error: function `add` needs its parameters beside its name
   --> a_block_contains_no_definition.fn:41:7

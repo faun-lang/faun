@@ -1,9 +1,8 @@
 use super::{
-    Arm, Binding, Body, Callable, Clause, Connective, Conversion, Expr, ExprKind, FunctionKey,
-    GuardedPattern, HashMap, Instance, IntegerLiteral, LiteralExpr, LocateDefect, ModuleId,
-    ModuleSite, Notation, NumeralType, PassError, Pattern, PatternTests, RowBody, Sign,
-    Specializer, Split, StepError, Symbol, Type, TypeKind, TypeVariable, convert_pattern, defect,
-    h, t,
+    Arm, Body, Callable, Clause, Connective, Conversion, Expr, ExprKind, FunctionKey, HashMap,
+    Instance, IntegerLiteral, LiteralExpr, LocateDefect, ModuleId, ModuleSite, Notation,
+    NumeralType, ParameterRow, PassError, Pattern, PatternTests, Sign, Specializer, Split,
+    StepError, Symbol, Type, TypeKind, TypeVariable, convert_pattern, defect, h, t,
 };
 
 struct ConstructorPattern<'a> {
@@ -36,64 +35,32 @@ impl Specializer<'_> {
         let body = if clause.body.result.ty == clause.signature.result {
             self.body(module, &clause.body, substitution)?
         } else {
-            self.answered(module, &clause.body, substitution)?
+            {
+                let written = &clause.body;
+                self.lines(
+                    module,
+                    &written.bindings,
+                    &written.result,
+                    substitution,
+                    self.answer,
+                )?
+            }
         };
-        let mut rows = t::Pattern::rows(&clause.patterns);
-        let last = rows.pop().expect("a clause is at least one row");
-        let mut clauses = Vec::with_capacity(rows.len() + 1);
-        for row in rows {
-            clauses.push(self.row(
-                module,
-                clause,
-                &row,
-                parameters,
-                RowBody {
-                    guard: guard.clone(),
-                    body: body.clone(),
-                },
-            )?);
-        }
-        clauses.push(self.row(module, clause, &last, parameters, RowBody { guard, body })?);
-        Ok(clauses)
-    }
-
-    /// Test literals before the written guard.
-    pub(super) fn row(
-        &mut self,
-        module: ModuleId,
-        clause: &t::Clause,
-        row: &[t::Pattern],
-        parameters: &[Type],
-        RowBody { guard, body }: RowBody,
-    ) -> Result<Clause, PassError> {
-        let mut next = clause.locals;
-        let mut tests = Vec::new();
-        let patterns = row
-            .iter()
-            .zip(parameters)
-            .map(|(pattern, ty)| {
-                self.tested(
-                    ModuleSite {
-                        module,
-                        span: clause.span,
-                    },
-                    pattern,
-                    *ty,
-                    PatternTests {
-                        next: &mut next,
-                        tests: &mut tests,
-                    },
-                )
-            })
-            .collect::<Result<_, _>>()?;
-        let guard = self.joined(module, clause.span, tests, guard);
-        Ok(Clause {
-            patterns,
-            parameters_span: clause.parameters_span(),
-            effects: clause.effects.clone(),
-            guard,
-            body,
-        })
+        let site = ModuleSite {
+            module,
+            span: clause.span,
+        };
+        let rows = self.rows(site, &clause.patterns, parameters, guard.as_ref())?;
+        let clauses = rows
+            .into_iter()
+            .map(|ParameterRow { patterns, guard }| Clause {
+                patterns,
+                parameters_span: clause.parameters_span(),
+                effects: clause.effects.clone(),
+                guard,
+                body: body.clone(),
+            });
+        Ok(clauses.collect())
     }
 
     /// Extract string literals and ranges into tests on fresh locals, run
@@ -392,19 +359,7 @@ impl Specializer<'_> {
         body: &t::Body,
         substitution: &HashMap<TypeVariable, Type>,
     ) -> Result<Body, PassError> {
-        Ok(Body {
-            bindings: body
-                .bindings
-                .iter()
-                .map(|binding| {
-                    Ok(Binding {
-                        pattern: convert_pattern(&binding.pattern),
-                        value: self.expr(module, &binding.value, substitution)?,
-                    })
-                })
-                .collect::<Result<_, PassError>>()?,
-            result: self.expr(module, &body.result, substitution)?,
-        })
+        self.lines(module, &body.bindings, &body.result, substitution, None)
     }
 
     pub(super) fn expr(
@@ -559,9 +514,9 @@ impl Specializer<'_> {
                     None => self.method_call(module, span, ty, name, vec![left, right])?,
                 }
             }
-            // A `Str` splice uses the text directly. Any other's text is
+            // A `Str` interpolation uses the text directly. Any other's text is
             // made for the string.
-            t::ExprKind::Spliced {
+            t::ExprKind::Interpolated {
                 target,
                 value,
                 string,
@@ -581,29 +536,10 @@ impl Specializer<'_> {
             t::ExprKind::Project(receiver, field) => {
                 ExprKind::Project(Box::new(self.expr(module, receiver, substitution)?), *field)
             }
-            // Each alternative runs its literal tests even without a written
-            // guard.
             t::ExprKind::Is(value, pattern) => {
                 let value = self.expr(module, value, substitution)?;
-                let mut next = self.test_locals;
-                let mut rows = Vec::new();
-                for row in t::Pattern::rows(std::slice::from_ref(pattern)) {
-                    let mut tests = Vec::new();
-                    let pattern = self.tested(
-                        ModuleSite { module, span },
-                        &row[0],
-                        value.ty,
-                        PatternTests {
-                            next: &mut next,
-                            tests: &mut tests,
-                        },
-                    )?;
-                    rows.push(GuardedPattern {
-                        pattern,
-                        guard: self.joined(module, span, tests, None),
-                    });
-                }
-                self.test_locals = next;
+                let site = ModuleSite { module, span };
+                let rows = self.guarded_rows(site, pattern, value.ty, None)?;
                 ExprKind::Is(Box::new(value), rows)
             }
             t::ExprKind::Match(value, arms) => {
@@ -647,25 +583,8 @@ impl Specializer<'_> {
                 .as_ref()
                 .map(|guard| self.expr(module, guard, substitution))
                 .transpose()?;
-            let mut next = self.test_locals;
-            let mut rows = Vec::new();
-            for row in t::Pattern::rows(std::slice::from_ref(&arm.pattern)) {
-                let mut tests = Vec::new();
-                let pattern = self.tested(
-                    ModuleSite { module, span },
-                    &row[0],
-                    value.ty,
-                    PatternTests {
-                        next: &mut next,
-                        tests: &mut tests,
-                    },
-                )?;
-                rows.push(GuardedPattern {
-                    pattern,
-                    guard: self.joined(module, span, tests, guard.clone()),
-                });
-            }
-            self.test_locals = next;
+            let site = ModuleSite { module, span };
+            let rows = self.guarded_rows(site, &arm.pattern, value.ty, guard.as_ref())?;
             let body = match target {
                 Some(target) => self.widened(module, &arm.body, substitution, target)?,
                 None => self.expr(module, &arm.body, substitution)?,

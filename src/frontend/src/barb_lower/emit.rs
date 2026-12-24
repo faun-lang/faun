@@ -58,7 +58,7 @@ fn emit_decision(
     match decision {
         Decision::Body { body, locals } => {
             let within = scope.locals(locals);
-            emit_body(context, builder, body, within)
+            emit_body(context, builder, &context.bodies[*body], within)
         }
         Decision::Match {
             subject,
@@ -103,7 +103,7 @@ fn emit_decision(
             decision,
         } => {
             let within = scope.locals(locals);
-            let evaluated = emit_body(context, builder, subject, within);
+            let evaluated = emit_body(context, builder, &context.bodies[*subject], within);
             let nested = scope.bind([(*value, evaluated)]);
             emit_decision(context, builder, decision, &nested)
         }
@@ -114,7 +114,7 @@ fn emit_decision(
             matched,
         } => {
             let within = scope.locals(locals);
-            let condition = emit_body(context, builder, condition, within);
+            let condition = emit_body(context, builder, &context.bodies[*condition], within);
             emit_if(
                 context,
                 builder,

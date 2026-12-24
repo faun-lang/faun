@@ -177,7 +177,7 @@ impl Checker<'_> {
             let error = numerals::carried_mismatch(&shown).at(at.module, used);
             let at = ModuleSite { span: used, ..at };
             let error = self.explain_recorded(error, at, Some(ty));
-            return self.splice_text(error, ty);
+            return self.interpolation_text(error, ty);
         }
         if self.success(ty).is_some()
             && let Some(&Cause::Equal(Alike::Operands, operand)) = self.work.causes.get(&at)

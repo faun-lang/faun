@@ -12,7 +12,7 @@ error: `Str` is a type, not a value
 3 | label(n) -> Str(n + 1)
   |             ^^^
   |
-  = help: splice the value into a string: `"${n + 1}"`
+  = help: insert the value into a string: `"${n + 1}"`
 
 error: type `Int` has no method `parse`
  --> a_type_is_not_called_to_convert_a_value.fn:5:12
@@ -34,7 +34,7 @@ error: `Str` is a type, not a value
 9 | shown(n) -> "${Str(n)}"
   |                ^^^
   |
-  = help: remove the call, since a splice writes a value as text: `${n}`
+  = help: remove the call, since an interpolation writes a value as text: `${n}`
 
 error: `Str` is a type, not a value
   --> a_type_is_not_called_to_convert_a_value.fn:11:8
@@ -50,4 +50,4 @@ error: `Str` is a type, not a value
 13 | list = Str(["a"])
    |        ^^^
    |
-   = help: splice the value into a string: `"${…}"`
+   = help: insert the value into a string: `"${…}"`

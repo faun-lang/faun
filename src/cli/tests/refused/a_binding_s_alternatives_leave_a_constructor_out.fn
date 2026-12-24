@@ -1,0 +1,7 @@
+Shape : [Circle(Nat), Square(Nat), Dot]
+
+size : Shape -> Nat
+size(shape) -> (
+  Circle(n) | Square(n) = shape
+  n
+)

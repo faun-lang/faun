@@ -1,0 +1,9 @@
+error: `one!` closes or returns the `OutputFile` in its first parameter on only some paths
+  --> a_file_that_no_alternative_of_a_binding_names_is_never_closed.fn:18:7
+   |
+18 |   _ = file.close!()
+   |       ^^^^ closed here
+19 |   0
+   |   - `one!` returns here
+   |
+   = help: close or return it on every path, or on none and leave it to the caller

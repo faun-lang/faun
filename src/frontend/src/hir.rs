@@ -230,9 +230,9 @@ pub struct SiteId(pub u32);
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Sites {
     next: u32,
-    /// A splice of an existing string uses the string itself.
+    /// An interpolation of an existing string uses the string itself.
     #[serde(serialize_with = "crate::sorted::set")]
-    spliced: HashSet<SiteId>,
+    interpolated: HashSet<SiteId>,
     /// A constructor written as its word alone, without its type's name.
     #[serde(serialize_with = "crate::sorted::set")]
     words: HashSet<SiteId>,
@@ -254,12 +254,12 @@ impl Sites {
         site
     }
 
-    pub(crate) fn splice(&mut self, site: SiteId) {
-        self.spliced.insert(site);
+    pub(crate) fn interpolate(&mut self, site: SiteId) {
+        self.interpolated.insert(site);
     }
 
-    pub(crate) fn is_spliced(&self, site: SiteId) -> bool {
-        self.spliced.contains(&site)
+    pub(crate) fn is_interpolated(&self, site: SiteId) -> bool {
+        self.interpolated.contains(&site)
     }
 
     pub(crate) fn word(&mut self, site: SiteId) {
@@ -541,7 +541,7 @@ impl Expr {
             | ExprKind::Decimal(..) => Ok(()),
             ExprKind::String(parts) => parts.iter().try_for_each(|part| match part {
                 StringPart::Text(_) => Ok(()),
-                StringPart::Splice(inner) => visit(inner),
+                StringPart::Interpolation(inner) => visit(inner),
             }),
             ExprKind::List(elements, rest) => {
                 elements.iter().chain(rest.as_deref()).try_for_each(visit)
@@ -599,7 +599,7 @@ impl Expr {
             | ExprKind::Decimal(..) => {}
             ExprKind::String(parts) => {
                 for part in parts {
-                    if let StringPart::Splice(inner) = part {
+                    if let StringPart::Interpolation(inner) = part {
                         visit(inner);
                     }
                 }
@@ -714,5 +714,5 @@ pub enum ExprKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StringPart {
     Text(Vec<u8>),
-    Splice(Expr),
+    Interpolation(Expr),
 }

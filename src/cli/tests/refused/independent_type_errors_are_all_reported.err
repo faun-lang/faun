@@ -6,7 +6,7 @@ error: `name_of` returns the wrong type
 2 | name_of(n) -> n
   |               ^ expected `Str`, found `Nat`
   |
-  = help: splice the value into a string: `"${n}"`
+  = help: insert the value into a string: `"${n}"`
 
 error: `length_of` returns the wrong type
  --> independent_type_errors_are_all_reported.fn:5:17

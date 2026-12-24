@@ -23,6 +23,7 @@ mod language;
 mod modular_powers;
 mod narrowed_branches;
 mod natural_words;
+mod nested_matches;
 mod parsed_floats;
 mod passed_fields;
 mod patterns;

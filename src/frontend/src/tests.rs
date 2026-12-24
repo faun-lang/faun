@@ -1077,7 +1077,7 @@ fn rejects_statements_in_value_positions() {
 fn validates_lambdas_and_list_rests() {
     let error = parse("f(n) -> (|x| x + 1)(n)\n").unwrap_err();
     assert!(
-        error.message.text.contains("neither an argument nor bound"),
+        error.message.text.contains("is not an argument of a call"),
         "{error}"
     );
     let error = parse("f(n) -> [n].map(|| 3)\n").unwrap_err();

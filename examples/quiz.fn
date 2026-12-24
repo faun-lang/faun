@@ -1,0 +1,33 @@
+# Quiz: ask each question, wait for the line that answers it, and continue
+# with the score so far.
+
+import faun.host {Host}
+
+main!(host) -> (
+  questions = [("7 + 8", 15), ("6 * 9", 54), ("2 ^ 10", 1024)]
+  score = ask_each!(host, questions, 0)
+  host.println!("${score} of ${questions.size()} right.")
+  host.exit!(0)
+)
+
+# The score once every question is answered, or the input ends.
+ask_each! : (Host, List((Str, Nat)), Nat) => Nat
+ask_each!(_, [], score) -> score
+ask_each!(host, questions is [(question, answer), *rest], score) -> (
+  host.print!("${question} = ")
+  host.stdin.read_line!() is Ok(Line(line)) else return score
+  Nat.from_str(line.trim()) is (
+    Ok(given) if given == answer then (
+      host.println!("Right.")
+      ask_each!(host, rest, score + 1)
+    )
+    Ok(_) then (
+      host.println!("No, ${answer}.")
+      ask_each!(host, rest, score)
+    )
+    Error(Malformed) then (
+      host.println!("Write a number.")
+      ask_each!(host, questions, score)
+    )
+  )
+)

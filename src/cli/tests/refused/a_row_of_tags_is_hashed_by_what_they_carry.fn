@@ -1,0 +1,7 @@
+# A tag's own part of the hash is its name. The rest is what it carries.
+Colour : [Red, Green].(
+  equals : (Colour, Colour) -> Bool
+)
+
+painted : List([Bare, Painted(Colour)]) -> Map([Bare, Painted(Colour)], Nat)
+painted(xs) -> Map.counted(xs)

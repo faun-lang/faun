@@ -1,0 +1,7 @@
+error: this lambda does not handle every tag
+ --> a_lambda_s_alternatives_leave_an_open_row_out.fn:2:29
+  |
+2 | sizes(shapes) -> shapes.map(|(Circle(n) | Square(n))| n)
+  |                             ^^^^^^^^^^^^^^^^^^^^^^^^^ only these alternatives match
+  |
+  = help: test the argument in the lambda's body: `|x| if x is (Circle(n) | Square(n)) then n else …`

@@ -123,7 +123,7 @@ fn preserves_unwrapped_expression_sites() {
             let expression = &function.clauses.first()?.body.result;
             let inner = match &expression.kind {
                 h::ExprKind::String(parts) => match parts.as_slice() {
-                    [h::StringPart::Splice(splice)] => splice,
+                    [h::StringPart::Interpolation(interpolation)] => interpolation,
                     _ => return None,
                 },
                 h::ExprKind::List(elements, Some(rest)) if elements.is_empty() => rest,

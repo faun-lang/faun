@@ -28,7 +28,7 @@ error: unknown name `str`
 7 | label(n) -> str(n + 1)
   |             ^^^
   |
-  = help: splice the value into a string: `"${n + 1}"`
+  = help: insert the value into a string: `"${n + 1}"`
 
 error: unknown name `str`
  --> a_name_of_another_language_shows_faun_s.fn:9:25
@@ -36,7 +36,7 @@ error: unknown name `str`
 9 | greeting(n) -> "Hello ${str(n)}"
   |                         ^^^
   |
-  = help: remove the call, since a splice writes a value as text: `${n}`
+  = help: remove the call, since an interpolation writes a value as text: `${n}`
 
 error: unknown name `assert`
   --> a_name_of_another_language_shows_faun_s.fn:11:13

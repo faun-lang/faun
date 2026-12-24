@@ -1,0 +1,79 @@
+error: this lambda cannot have a name
+ --> a_lambda_bound_to_a_name.fn:2:13
+  |
+2 |   scaled = |v| v * k + limit
+  |             ^
+  |
+  = note: a lambda can only be an argument of a call
+  = help: write it in the call, or as a function outside the block that is passed what it reads: `scaled(v, k) -> v * k + limit`
+
+error: this lambda cannot have a name
+  --> a_lambda_bound_to_a_name.fn:12:11
+   |
+12 |   pair = |(a, b), c| a * b + c
+   |           ^^^^^^^^^
+   |
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block: `pair((a, b), c) -> a * b + c`
+
+error: this lambda cannot have a name
+  --> a_lambda_bound_to_a_name.fn:18:12
+   |
+18 |   greet = |word, _| host.println!("${word} ${name}")
+   |            ^^^^^^^
+   |
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block that is passed what it reads: `greet!(word, _, host, name) -> host.println!("${word} ${name}")`
+
+error: this lambda cannot have a name
+  --> a_lambda_bound_to_a_name.fn:24:12
+   |
+24 |   apply = |x| (
+   |            ^
+   |
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block that is passed what it reads: `apply(x, change, offset, wide) -> …`
+
+error: this lambda cannot have a name
+  --> a_lambda_bound_to_a_name.fn:33:12
+   |
+33 |   short = |x| change(limit(x))
+   |            ^
+   |
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block that is passed what it reads: `short(x, change) -> change(limit(x))`
+
+error: this lambda is not an argument of a call
+  --> a_lambda_bound_to_a_name.fn:38:12
+   |
+38 |   (f, g) = |x| x
+   |            ^
+   |
+   = help: define a function, and call it here: `name(x) -> …`
+
+error: this lambda cannot have a name
+  --> a_lambda_bound_to_a_name.fn:43:9
+   |
+43 |   add = (a, b) -> a + b * n
+   |         ^^^^^^
+   |
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block that is passed what it reads: `add(a, b, n) -> a + b * n`
+
+error: this lambda cannot have a name
+  --> a_lambda_bound_to_a_name.fn:49:12
+   |
+49 |   double = x -> x * 2
+   |            ^
+   |
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block: `double(x) -> x * 2`
+
+error: this lambda cannot have a name
+  --> a_lambda_bound_to_a_name.fn:54:12
+   |
+54 |   total = |list| list.fold(0, |sum, n| sum + n)
+   |            ^^^^
+   |
+   = note: a lambda can only be an argument of a call
+   = help: write it in the call, or as a function outside the block: `total(list) -> list.fold(0, |sum, n| sum + n)`

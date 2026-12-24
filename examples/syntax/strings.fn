@@ -6,7 +6,7 @@ expect "a\tb\nc".size() == 5
 expect "quote \" and backslash \\".size() == 23
 expect "Faun 🦌".size() == 9
 
-# A splice inserts text: a `Str` as it is, and any other value as its
+# An interpolation inserts text: a `Str` as it is, and any other value as its
 # `inspect()`. It may hold any expression that writes no string and no
 # brace, so it ends at its first `}`.
 name : Str
@@ -22,8 +22,8 @@ expect "${inner}" == "inner Faun"
 expect "${True}${False}" == "TrueFalse"
 
 # `pad_end` and `pad_start` pad text with spaces to a width, and leave
-# text wider than that whole. `"${value}"` is any value's text, as a splice
-# writes it, so any value pads through it.
+# text wider than that whole. `"${value}"` is any value's text, as an
+# interpolation writes it, so any value pads through it.
 expect "[${name.pad_end(6)}]" == "[Faun  ]"
 expect "[${name.pad_start(3)}]" == "[Faun]"
 expect "${42}".pad_start(5) == "   42"

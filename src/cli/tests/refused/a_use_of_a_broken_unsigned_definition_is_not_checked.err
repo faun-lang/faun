@@ -15,4 +15,4 @@ error: `other` returns the wrong type
 11 | other(n) -> n
    |             ^ expected `Str`, found `Nat`
    |
-   = help: splice the value into a string: `"${n}"`
+   = help: insert the value into a string: `"${n}"`

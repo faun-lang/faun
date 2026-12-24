@@ -911,11 +911,11 @@ pub(crate) fn pattern(
             for at in 0..parts.len() {
                 match tree.get(parts, at) {
                     StringPart::Text(text) => tree.set(texts, at, text),
-                    StringPart::Splice(splice) => {
+                    StringPart::Interpolation(interpolation) => {
                         return Err(SyntaxError::late(
                             LateCheck::ValueAsPattern,
-                            tree[splice].span,
-                            pattern_errors::splice_in_pattern(),
+                            tree[interpolation].span,
+                            pattern_errors::interpolation_in_pattern(),
                         ));
                     }
                 }

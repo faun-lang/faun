@@ -19,11 +19,24 @@ has one `*`. Alternatives, `A(n) | B(n)`, bind the same names.
 point` defines, so its names come first. `lookup(key) is Ok(v) else return 0`
 asks, so the value comes first.
 
-**A binding and a lambda's parameter must match every value,** by one rule: a
-name, `_`, `[*rest]`, and a tuple, a record or a constructor whose parts all
-match every value. The constructor is the only one of its type, or the only
-tag of its row, not counting those [with no values](#coverage). Alternatives
-and tests are refused in both.
+**A binding and a lambda's parameter must match every value,** by the check
+that decides whether arms [cover](#coverage) theirs. A name does, and so do
+`(x, y)` and the only constructor of a type. Alternatives do together:
+
+```ruby
+Shape : [Circle(Nat), Square(Nat)]
+
+size : Shape -> Nat
+size(shape) -> (
+  (Circle(n) | Square(n)) = shape
+  n
+)
+
+expect [Circle(1), Square(2)].map(|(Circle(n) | Square(n))| n) == [1, 2]
+```
+
+A tag added to `Shape` makes both errors that name it. In a lambda's
+parameter alternatives need parentheses, since `|` ends the parameters.
 
 ## Conditions
 
@@ -158,6 +171,9 @@ error too.
 - **Why `is`, and no `match`?** One operator asks one question, and grows
   arms without a new word. The value comes first because `expr is P` can fail
   and `P = expr` cannot.
+- **Why may a binding have alternatives?** They were refused at first, and a
+  binding took the only constructor of a type and nothing else. That was a
+  second rule for what matches every value, stricter than the one for arms.
 - **Why does `==name` compare, and not a repeated name?** A repeated name
   compared at first, and was easy to miss among many parameters.
 - **Why is `x = f(x)` not mutation?** It makes a new value. A lambda or a
@@ -180,5 +196,4 @@ error too.
 
 ## Open questions
 
-- A lambda that calls itself, so a helper need not be passed its context.
 - `expect` in a body, for an assumption checked in development.

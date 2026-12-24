@@ -1,0 +1,7 @@
+error: this lambda does not handle every number
+ --> a_lambda_s_range_leaves_numbers_out.fn:1:46
+  |
+1 | main!(host) -> host.exit!(U8.wrap([1, 2].map(|0..9| 1).size()))
+  |                                              ^^^^^^ only the numbers in this range match
+  |
+  = help: test the argument in the lambda's body: `|x| if x is 0..9 then 1 else …`

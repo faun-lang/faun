@@ -99,14 +99,29 @@ pub fn effect_as_value(effect: &str, pure: &str, value: Option<&str>) -> Message
         ))
 }
 
-/// `f = (a, b) -> …` or `f = |a, b| …`.
+/// A function written as a lambda with a name, `f = (a, b) -> …` or `f = |a, b|
+/// …`.
+#[derive(Clone, Copy, Debug)]
+pub struct NamedFunction<'a> {
+    pub name: &'a str,
+    pub parameters: &'a str,
+    /// Its result, where that is short.
+    pub body: Option<&'a str>,
+}
+
+/// `f = (a, b) -> …` outside a block.
 #[must_use]
-pub fn parameters_after_name(function: &str, parameters: &str, body: Option<&str>) -> Message {
+pub fn parameters_after_name(function: NamedFunction<'_>) -> Message {
+    let NamedFunction {
+        name,
+        parameters,
+        body,
+    } = function;
     let body = body.unwrap_or("…");
     Message::new(format!(
-        "function `{function}` needs its parameters beside its name"
+        "function `{name}` needs its parameters beside its name"
     ))
-    .help(format!("write `{function}({parameters}) -> {body}`"))
+    .help(format!("write `{name}({parameters}) -> {body}`"))
 }
 
 #[must_use]

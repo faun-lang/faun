@@ -34,8 +34,8 @@ definition and not how it runs, since the compiler recognizes arithmetic
 - **`0x` and `0b`** write base 16 and base 2.
 - **A character, `'a'`, is a numeral,** its scalar value. At a `U8` it must
   be ASCII, since any other is several bytes of UTF-8.
-- **A type of your own takes no numeral.** Nor does a type variable in a
-  signature: require a member, `a.zero`.
+- **A type of your own takes no numeral.** A type variable in a signature
+  takes one if its bounds include `a.from_nat : Nat -> Result(a, e)`.
 
 How conversions are named is in the [style guide](../STYLE.md#conversions).
 

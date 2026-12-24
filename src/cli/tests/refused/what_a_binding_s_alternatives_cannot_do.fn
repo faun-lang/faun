@@ -1,0 +1,16 @@
+sizes(shapes, k) -> shapes.map(|(Circle(==k) | Square(_))| k)
+
+size(shape, k) -> (
+  (Circle(==k) | Square(_)) = shape
+  k
+)
+
+uneven(shape) -> (
+  (Circle(n) | Square(_)) = shape
+  n
+)
+
+named(shape) -> (
+  whole is (Circle(n) | Square(n)) = shape
+  whole.size() + n
+)

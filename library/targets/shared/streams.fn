@@ -2,12 +2,13 @@
 # that reads or writes some.
 
 import types {Chunk, ReadError, WriteError}
-import reader {Unread, line_of!}
+import reader {Unread, line_of!, part_line}
 
 export {
   filled,
   read_everything!,
   read_everything_as_text!,
+  read_one_line!,
   read_every_line!,
   write_everything!,
   write_every_piece!,
@@ -53,6 +54,28 @@ read_everything_as_text!(input) -> (
   bytes = input.read_all!()?
   text = Str.from_utf8(bytes)?
   Ok(text)
+)
+
+# The next line as text, where `read!` reads onto a list without passing a
+# line's end, so that what follows is left for any other read.
+read_one_line! : (List(U8) => (List(U8), Nat), Nat -> Result(Nat, ReadError)) =>
+  Result([Line(Str), End], [IsADirectory, Other(Nat), NotUtf8])
+read_one_line!(read!, meant) -> (
+  bytes = read_to_line_end!([], read!, meant)?
+  if bytes.is_empty() return Ok(End)
+  (line, _) = part_line(bytes, 0).ok_or((bytes, []))
+  text = Str.from_utf8(line)?
+  Ok(Line(text))
+)
+
+read_to_line_end! :
+  (List(U8), List(U8) => (List(U8), Nat), Nat -> Result(Nat, ReadError)) =>
+    Result(List(U8), ReadError)
+read_to_line_end!(bytes, read!, meant) -> (
+  (more, answer) = read!(bytes)
+  count = meant(answer)?
+  if count == 0 | more.last() == Ok('\n') then Ok(more)
+  else read_to_line_end!(more, read!, meant)
 )
 
 # Every line of what `input` reads, without its ending, as `Str.lines`

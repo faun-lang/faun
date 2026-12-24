@@ -1,0 +1,7 @@
+error: type `h` has no method `write_u64`
+ --> a_row_of_tags_feeds_a_hasher_words.fn:3:21
+  |
+3 | fed(tag, hasher) -> tag.hash_into(hasher)
+  |                     ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: add a bound to the signature's `where`: `h.write_u64 : (h, U64) -> h`

@@ -1,8 +1,7 @@
-error: a lambda's parameter cannot test a string
- --> a_string_in_a_lambda_s_parameters_is_tested_in_its_body.fn:1:51
+error: this lambda does not handle every case
+ --> a_string_in_a_lambda_s_parameters_is_tested_in_its_body.fn:1:50
   |
 1 | main!(host) -> host.exit!(U8.wrap([(1, "a")].map(|(n, "a")| n).size()))
-  |                                                   ^^^^^^^^
+  |                                                  ^^^^^^^^^^ only some tuples match
   |
-  = note: a test can fail, and a lambda has no other clause
   = help: test the argument in the lambda's body: `|x| if x is (n, "a") then n else …`

@@ -688,10 +688,10 @@ impl Checker<'_> {
             }
             h::ExprKind::String(parts) => {
                 for part in parts {
-                    if let h::StringPart::Splice(splice) = part {
-                        let value = self.expr(module, splice, locals)?;
+                    if let h::StringPart::Interpolation(interpolation) = part {
+                        let value = self.expr(module, interpolation, locals)?;
                         let str_ = Ty::named(self.prelude.str_, Vec::new());
-                        self.unify_at(module, splice.span, &value, &str_)?;
+                        self.unify_at(module, interpolation.span, &value, &str_)?;
                     }
                 }
                 if parts
@@ -702,7 +702,7 @@ impl Checker<'_> {
                         .iter()
                         .flat_map(|part| match part {
                             h::StringPart::Text(text) => text.as_slice(),
-                            h::StringPart::Splice(_) => unreachable!(),
+                            h::StringPart::Interpolation(_) => unreachable!(),
                         })
                         .copied()
                         .collect::<Vec<_>>();

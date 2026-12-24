@@ -17,7 +17,7 @@ error: this call needs parentheses
 error: this string cannot have an `f` before it
  --> calls_of_other_languages.fn:9:15
   |
-9 | spliced(x) -> f"hello {x}"
+9 | written(x) -> f"hello {x}"
   |               ^
   |
   = help: write a value as `${…}`: `"hello ${x}"`

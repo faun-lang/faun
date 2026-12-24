@@ -21,6 +21,7 @@ pub(super) fn discover(program: &p::Program, cx: &Context) -> Result<Plan, PassE
     let mut collector = Collector {
         cx,
         data: &program.data,
+        bodies: &program.bodies,
         plan: Plan::default(),
         unexpanded: Vec::new(),
     };
@@ -35,6 +36,7 @@ pub(super) fn discover(program: &p::Program, cx: &Context) -> Result<Plan, PassE
 struct Collector<'a> {
     cx: &'a Context,
     data: &'a HashMap<Symbol, Data>,
+    bodies: &'a p::Bodies,
     plan: Plan,
     unexpanded: Vec<Type>,
 }
@@ -108,7 +110,7 @@ impl Collector<'_> {
         result_type: Type,
     ) -> Result<(), StepError> {
         match decision {
-            Decision::Body { body, .. } => self.collect_body(body, result_type)?,
+            Decision::Body { body, .. } => self.collect_body(&self.bodies[*body], result_type)?,
             Decision::Match { owner, arms, .. } => {
                 self.collect_type(*owner)?;
                 for arm in arms {
@@ -124,7 +126,7 @@ impl Collector<'_> {
             Decision::Let {
                 subject, decision, ..
             } => {
-                self.collect_body(subject, result_type)?;
+                self.collect_body(&self.bodies[*subject], result_type)?;
                 self.collect_decision(decision, result_type)?;
             }
             Decision::Guard {
@@ -133,7 +135,7 @@ impl Collector<'_> {
                 matched: yes,
                 ..
             } => {
-                self.collect_body(condition, result_type)?;
+                self.collect_body(&self.bodies[*condition], result_type)?;
                 self.collect_decision(otherwise, result_type)?;
                 self.collect_decision(yes, result_type)?;
             }

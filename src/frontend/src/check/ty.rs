@@ -45,6 +45,7 @@ struct Node {
     flexible: bool,
     /// Whether any variable is in it, flexible or rigid.
     variables: bool,
+    size: u32,
     kind: Kind,
 }
 
@@ -174,11 +175,15 @@ impl Ty {
         let parts = kind.parts();
         let flexible = parts.iter().any(|part| part.flexible());
         let variables = parts.iter().any(|part| part.has_variables());
+        let size = parts
+            .iter()
+            .fold(1, |size: u32, part| size.saturating_add(part.size()));
         let number = u32::try_from(interned.len()).expect("fewer than 4G types");
         let node: &'static Node = Box::leak(Box::new(Node {
             number,
             flexible,
             variables,
+            size,
             kind,
         }));
         interned.insert(&node.kind, node);
@@ -232,6 +237,14 @@ impl Ty {
         match self.0 {
             Repr::Var(_) | Repr::Rigid(_) => true,
             Repr::Interned(node) => node.variables,
+        }
+    }
+
+    /// How many types it is written with, itself among them.
+    pub(super) const fn size(self) -> u32 {
+        match self.0 {
+            Repr::Var(_) | Repr::Rigid(_) => 1,
+            Repr::Interned(node) => node.size,
         }
     }
 

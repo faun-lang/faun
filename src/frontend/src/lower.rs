@@ -113,7 +113,7 @@ impl Prepared {
     }
 
     pub(crate) fn emit(mut self) -> Result<WithWarnings<barb::Program>, Diagnostic> {
-        let barb = barb_lower::lower_package_to_barb(self.program, &self.context, self.written);
+        let barb = barb_lower::lower_package_to_barb(&self.program, &self.context, self.written);
         let output = self.context.report(barb)?;
         Ok(WithWarnings {
             output,

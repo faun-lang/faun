@@ -24,9 +24,8 @@ expect size(["a", "b"]) == 2
 
 ## Lambdas and callbacks
 
-- **A lambda,** `|x| x + 1`, is an argument of a call, or is bound to a name
-  in a body, `scaled = |v| v * k`. A bound one is called or passed, and
-  nothing else: each use is the lambda written there. It cannot call itself.
+- **A lambda,** `|x| x + 1`, is always a whole argument of a call. One that
+  would be written twice is a function at the top level, passed what it reads.
 - **A section,** `.name` or `.trim().size()`, is a lambda that reads its
   argument: `xs.map(.size())`. It stops before an operator, so `|x| x.cost >=
   5` is a lambda.
@@ -58,6 +57,10 @@ expect [Double, Add(3), Double].fold(1, |n, op| op.run(n)) == 10
 
 A recursion that wraps its callback again in each call would need endless
 copies, and is rejected. The same recourse applies.
+
+A lambda bound to a name, `scaled = |v| v * k`, was tried as well, copied to
+each use. It could not be stored, call itself or run an effect. A function at
+the top level can do the last two.
 
 ## Methods
 

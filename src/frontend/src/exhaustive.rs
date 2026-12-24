@@ -944,7 +944,7 @@ impl Coverage<'_> {
             return Ok(());
         }
         let columns = written.columns();
-        let rows = [patterns.to_vec()];
+        let rows = t::Pattern::rows(patterns);
         let rows: Vec<_> = rows.iter().map(|row| self.row(row)).collect();
         let missing = self.missing(&rows, &columns, ENUMERATED);
         if missing.is_empty() {

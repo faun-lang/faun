@@ -28,7 +28,7 @@ error: unknown name `input`
 8 | lines(n) -> input()
   |             ^^^^^
   |
-  = note: `host.stdin.read_text!()` reads the input, where `host` is what `main!` receives
+  = note: `host.stdin.read_line!()` reads a line of the input, where `host` is what `main!` receives
 
 error: unknown name `size`
   --> a_name_of_another_language_is_only_explained_where_the_code_would_not_fit.fn:10:17

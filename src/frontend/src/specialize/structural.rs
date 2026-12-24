@@ -16,6 +16,7 @@ use crate::ast::Arrow;
 use crate::check::Ty;
 use crate::diagnostic::{Defect, LocateDefect, ModuleSite, PassError};
 use crate::hir as h;
+use crate::literal::{IntegerLiteral, Notation, Sign};
 
 /// One way a value of a structural type is built: a tag of a row, a tuple,
 /// or a record, and the types of its components in the order it is taken
@@ -73,9 +74,9 @@ impl Shape {
 }
 
 impl Specializer<'_> {
-    /// Whether `name` on these parameters is a closed record's or a
-    /// tuple's own `equals`, `compare`, `inspect` or `hash_into`, or a tag row's
-    /// own `equals` or `inspect`.
+    /// Whether `name` on these parameters is a tuple's own `equals`, `inspect`,
+    /// `hash_into` or `compare`, or one that a closed record or a tag row has:
+    /// all of them but `compare`.
     pub(super) fn is_structural(&self, name: Symbol, parameters: &[Type]) -> bool {
         match parameters.first().map(|ty| ty.kind()) {
             Some(TypeKind::Record(_) | TypeKind::Tuple(_)) => self.is_product_member(name),
@@ -85,12 +86,12 @@ impl Specializer<'_> {
     }
 
     pub(super) fn is_product_member(&self, name: Symbol) -> bool {
-        self.is_row_member(name)
-            || [self.prelude.compare, self.prelude.hash_into].contains(&Some(name))
+        self.is_row_member(name) || self.prelude.compare == Some(name)
     }
 
     pub(super) fn is_row_member(&self, name: Symbol) -> bool {
-        [self.prelude.equals, self.prelude.inspect].contains(&Some(name))
+        let prelude = self.prelude;
+        [prelude.equals, prelude.inspect, prelude.hash_into].contains(&Some(name))
     }
 
     /// Only `hash_into` has a type its owner does not give, its hasher's.
@@ -266,8 +267,9 @@ impl Specializer<'_> {
         Ok(clause(vec![shape.pattern(0), shape.pattern(count)], result))
     }
 
-    /// `hash_into` of one shape: each component fed to the hasher beside it
-    /// by its type's own `hash_into`, first to last, and the hasher fed.
+    /// `hash_into` of one shape: a word for the tag's name, then each component
+    /// by its type's own `hash_into`, first to last, fed to the hasher beside
+    /// it.
     fn fed(
         &mut self,
         member: Symbol,
@@ -277,6 +279,9 @@ impl Specializer<'_> {
     ) -> Result<Clause, PassError> {
         let count = components(shape).or_defect_at(at)?;
         let mut result = local(at, count, hasher);
+        if let Kind::Tag(label) = shape.kind {
+            result = self.tag_fed(label, at, result)?;
+        }
         for (index, component) in (0..count).zip(&shape.components) {
             let arguments = vec![local(at, index, *component), result];
             let others = std::slice::from_ref(&hasher);
@@ -284,6 +289,28 @@ impl Specializer<'_> {
         }
         let patterns = vec![shape.pattern(0), Pattern::Bind(h::LocalId(count))];
         Ok(clause(patterns, result))
+    }
+
+    /// `hasher` fed the word for `label`. A map can be returned at a wider row,
+    /// which converts its keys and keeps its index. So the word is the same in
+    /// every row, even one of a single tag.
+    fn tag_fed(&mut self, label: Symbol, at: ModuleSite, hasher: Expr) -> Result<Expr, PassError> {
+        let ModuleSite { module, span } = at;
+        let ty = hasher.ty;
+        let (write_u64, u64_) = self
+            .prelude
+            .write_u64
+            .zip(self.prelude.u64_())
+            .ok_or_else(|| defect("nothing declares `write_u64`, which hashes a tag"))
+            .or_defect_at(at)?;
+        let word = Type::named(u64_, Vec::new());
+        let numeral = IntegerLiteral {
+            magnitude: name_word(self.symbols.text(label)).into(),
+            sign: Sign::Nonnegative,
+            notation: Notation::Numeric,
+        };
+        let numeral = self.natural_numeral(module, span, numeral, word)?;
+        self.component(write_u64, at, ty, &[word], ty, vec![hasher, numeral])
     }
 
     /// A string literal of `text`.
@@ -317,6 +344,14 @@ impl Specializer<'_> {
     }
 }
 
+/// The word that a tag's name feeds a hasher: its 64-bit FNV-1a hash. Two
+/// names can share one, since `equals` tells their tags apart.
+fn name_word(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |word, byte| {
+        (word ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// How many components `shape` has, as locals count.
 fn components(shape: &Shape) -> Result<u32, Defect> {
     u32::try_from(shape.components.len()).map_err(|_| defect("a shape has too many components"))
@@ -346,5 +381,19 @@ const fn clause(patterns: Vec<Pattern>, result: Expr) -> Clause {
             bindings: Vec::new(),
             result,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_word;
+
+    /// The published FNV-1a vectors. A build is the same on every machine
+    /// only while these are.
+    #[test]
+    fn a_name_has_one_word() {
+        assert_eq!(name_word(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(name_word("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(name_word("foobar"), 0x8594_4171_f739_67e8);
     }
 }

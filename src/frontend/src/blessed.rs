@@ -59,7 +59,8 @@ pub struct PreludeIds {
     pub compare: Option<Symbol>,
     pub inspect: Option<Symbol>,
     pub hash_into: Option<Symbol>,
-    /// Hashing feeds the constructor index before its fields.
+    /// Hashing feeds a constructor's index, or a word for a tag's name,
+    /// before its fields.
     pub write_u64: Option<Symbol>,
     /// The constructors used to lower `?`.
     pub result: Symbol,
@@ -176,6 +177,12 @@ impl PreludeIds {
             words,
             floats,
         })
+    }
+
+    /// The type of the word that `write_u64` feeds a hasher.
+    pub(crate) fn u64_(&self) -> Option<Symbol> {
+        let word = self.words.iter().find(|word| word.name == "U64")?;
+        Some(word.ty)
     }
 }
 

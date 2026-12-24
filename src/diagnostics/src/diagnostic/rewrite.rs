@@ -23,7 +23,7 @@ pub enum Piece {
     /// The code at the span, in parentheses where a `.` after it needs them.
     Receiver(Span),
     /// The code at the span, inside a string's `${}`.
-    Splice(Span),
+    Interpolation(Span),
 }
 
 impl Piece {
@@ -40,7 +40,7 @@ impl Piece {
                 Some(code) if is_operand(code) => code.to_owned(),
                 code => format!("({})", code.unwrap_or("…")),
             },
-            Self::Splice(span) => short(*span)
+            Self::Interpolation(span) => short(*span)
                 .filter(|code| !code.contains(['"', '{', '}', '#']))
                 .unwrap_or("…")
                 .to_owned(),
@@ -122,9 +122,9 @@ mod tests {
     }
 
     #[test]
-    fn splices_only_code_a_splice_can_contain() {
+    fn inserts_only_code_an_interpolation_can_contain() {
         for (code, expected) in [("a + b", "a + b"), ("f(\"a\")", "…"), ("{a: 1}", "…")] {
-            assert_eq!(Piece::Splice(whole(code)).written(code), expected);
+            assert_eq!(Piece::Interpolation(whole(code)).written(code), expected);
         }
     }
 }

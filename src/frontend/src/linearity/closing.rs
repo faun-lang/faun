@@ -95,7 +95,8 @@ impl Facts<'_> {
     fn binding_name(&self, bound: Place) -> Option<Span> {
         let mut name = None;
         let mut find = |binding: &t::Binding| {
-            if binding.value.span == bound.span && !binding.is_bare() {
+            let is_name = matches!(binding.pattern, t::Pattern::Bind(_));
+            if binding.value.span == bound.span && is_name {
                 name = Some(binding.pattern_span);
             }
         };
