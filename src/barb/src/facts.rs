@@ -12,7 +12,7 @@ use super::program::Program;
 use super::ranges::Ranges;
 
 /// Operations on unbounded naturals. These are not wrapping machine ops.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Operation {
     Add,
     Monus,
