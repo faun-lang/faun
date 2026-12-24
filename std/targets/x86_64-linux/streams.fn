@@ -1,12 +1,13 @@
 # The standard streams and files, over what the system provides.
 
 import shared.types {Chunk, ReadError, LinesError, WriteError, WatchError}
-import shared.streams {beside, filled, read_everything!, read_everything_as_text!, read_every_line!, write_everything!, write_every_piece!}
+import shared.streams {beside, filled, read_everything!, read_everything_as_text!, read_every_line!, write_every_piece!}
 import shared.lines {fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!}
-import calls {input, output, errors, longest_read, longest_append, outcome, sized, read_error, write_error, register_input!}
+import system {exit!}
+import calls {Stream, input, output, errors, longest_read, longest_append, outcome, sized, is_waiting, read_error, write_error, register_input!}
 import network {Watcher.*}
 
-export {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown, room, without_writing, read_count}
+export {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown, room, without_writing, read_count}
 
 # The standard input stream.
 Stdin : [Stdin].(
@@ -16,13 +17,13 @@ Stdin : [Stdin].(
   read_some! : (Stdin, Nat) => Result(Chunk, ReadError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(_, count) -> (
-    (bytes, result) = input.read!([], count.min(longest_read))
+    (bytes, result) = waiting_input.read!([], count.min(longest_read))
     filled(bytes, outcome(result).map_error(read_error))
   )
 
   # Reads all remaining bytes.
   read_all! : Stdin => Result(List(U8), ReadError)
-  read_all!(_) -> read_everything!(input, room(sized(input.size!())), longest_read, read_count)
+  read_all!(_) -> read_everything!(waiting_input, room(sized(input.size!())), longest_read, read_count)
 
   # Reads the remaining bytes as text, or returns `Error(InvalidUtf8)` for
   # invalid UTF-8.
@@ -114,25 +115,108 @@ WatchedStdin : [WatchedStdin].(
 # What a read of something ready returned.
 ready : Result(Nat, Nat) -> Result(Nat, [WouldWait, IsADirectory, Other(Nat)])
 ready(Ok(count)) -> Ok(count)
+ready(Error(code)) if is_waiting(code) then Error(WouldWait)
 ready(Error(code)) -> Error(read_error(code))?
+
+# Another program can make a stream it shares with this one never wait, which
+# that program's own reads or writes need. So where the system says that an
+# operation would wait, each of these waits here instead: a program sees a
+# stream that waits, whoever it shares it with.
+
+# Standard input, as `read_everything!` reads it.
+WaitingInput : [WaitingInput].(
+  read! : (WaitingInput, List(U8), Nat) => (List(U8), Nat)
+  read!(waiting, bytes, count) -> (
+    (read, result) = input.read!(bytes, count)
+    outcome(result) is (
+      Error(code) if is_waiting(code) then (
+        input.wait_ready!(to_read, forever)
+        waiting.read!(read, count)
+      )
+      _ then (read, result)
+    )
+  )
+)
+
+waiting_input : WaitingInput
+waiting_input = WaitingInput
+
+write_prefix! : (Stream, List(U8)) => Result(Nat, WriteError)
+write_prefix!(stream, bytes) -> outcome(stream.write!(bytes)) is (
+  Error(code) if is_waiting(code) then (
+    stream.wait_ready!(to_write, forever)
+    write_prefix!(stream, bytes)
+  )
+  went then went.map_error(write_error)
+)
+
+write_some_of! : (Stream, List(List(U8))) => Result(Nat, WriteError)
+write_some_of!(_, []) -> Ok(0)
+write_some_of!(stream, pieces) -> outcome(stream.write_pieces!(pieces)) is (
+  Error(code) if is_waiting(code) then (
+    stream.wait_ready!(to_write, forever)
+    write_some_of!(stream, pieces)
+  )
+  went then went.map_error(write_error)
+)
+
+# Writes the last `left` of the bytes. One loop both writes on and waits, so a
+# constant is written from where it lies.
+write_rest! : (Stream, List(U8), Nat) => Result({}, WriteError)
+write_rest!(_, _, 0) -> Ok({})
+write_rest!(stream, bytes, left) -> outcome(stream.write!(bytes.drop(bytes.size() - left))) is (
+  Ok(0) then Error(Stalled)
+  Ok(went) then write_rest!(stream, bytes, left - went)
+  Error(code) if is_waiting(code) then (
+    stream.wait_ready!(to_write, forever)
+    write_rest!(stream, bytes, left)
+  )
+  Error(code) then Error(write_error(code))
+)
+
+# Prints the text from this byte on, or exits with status 1 where writing fails
+# or would wait. To wait would make the smallest program that prints nearly a
+# third larger.
+#
+# It takes the whole text and exits itself, so that a call of `print!` is one
+# call of this and no more. A program can have thousands. The count is a `U64`
+# because nothing bounds the total of a system's results as a `Nat`.
+print_from! : (Str, U64) => {}
+print_from!(text, at) -> text.to_utf8().drop(at.to_nat()) is (
+  [] then {}
+  rest then outcome(output.write!(rest)).ok_or(0) is (
+    0 then exit!(1)
+    went then print_from!(text, at + U64.wrap(went))
+  )
+)
+
+# `POLLIN` and `POLLOUT`, and `poll`'s time for no limit, -1 in 32 bits.
+to_read : Nat
+to_read = 1
+
+to_write : Nat
+to_write = 4
+
+forever : Nat
+forever = 4294967295
 
 # The standard output stream.
 Stdout : [Stdout].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stdout, List(U8)) => Result(Nat, WriteError)
   write_some!(_, bytes) -> (
-    outcome(output.write!(bytes)).map_error(write_error)
+    write_prefix!(output, bytes)
   )
 
   # Writes all of `bytes`.
   write! : (Stdout, List(U8)) => Result({}, WriteError)
-  write!(output, bytes) -> write_everything!(output, bytes, Stalled)
+  write!(_, bytes) -> write_rest!(output, bytes, bytes.size())
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stdout, List(List(U8))) => Result(Nat, WriteError)
   write_some_pieces!(_, pieces) -> (
-    outcome(output.write_pieces!(pieces)).map_error(write_error)
+    write_some_of!(output, pieces)
   )
 
   # Writes all of the bytes of `pieces`, in order.
@@ -145,18 +229,18 @@ Stderr : [Stderr].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (Stderr, List(U8)) => Result(Nat, WriteError)
   write_some!(_, bytes) -> (
-    outcome(errors.write!(bytes)).map_error(write_error)
+    write_prefix!(errors, bytes)
   )
 
   # Writes all of `bytes`.
   write! : (Stderr, List(U8)) => Result({}, WriteError)
-  write!(output, bytes) -> write_everything!(output, bytes, Stalled)
+  write!(_, bytes) -> write_rest!(errors, bytes, bytes.size())
 
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (Stderr, List(List(U8))) => Result(Nat, WriteError)
   write_some_pieces!(_, pieces) -> (
-    outcome(errors.write_pieces!(pieces)).map_error(write_error)
+    write_some_of!(errors, pieces)
   )
 
   # Writes all of the bytes of `pieces`, in order.

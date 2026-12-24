@@ -7,6 +7,11 @@ List<U8>: three words (buffer, start, length), 24 bytes
   Value fields: List(Nat), word, word
 Nat: scalar
   Why: scalar width follows the value's bounds
+Result<Nat, [BrokenPipe NoSpace Other(Nat) Stalled]>: tag and shared fields, 11 bytes. Tag comes first
+  Barb: Ok field 1 (Nat): 0..18446744073709547520
+  Barb: Error field 1 ([BrokenPipe NoSpace Other(Nat) Stalled]): tag 0..2
+  Why: acyclic sum fits the slot limit
+  Value fields: 0..1, 0..18446744073709547520, 1..4095
 Stream: scalar
   Barb: Stream field 1 (U32): 1
   Why: scalar width follows the value's bounds
@@ -23,6 +28,10 @@ Tree: cell, 8 bytes
 U8: scalar
   Barb: U8 field 1 (Nat): 0..255
   Why: scalar width follows the value's bounds
+[BrokenPipe NoSpace Other(Nat) Stalled]: tag and shared fields, 3 bytes. Tag comes first
+  Barb: Other field 1 (Nat): 1..4095
+  Why: acyclic sum fits the slot limit
+  Value fields: 0..3, 1..4095
 
 Functions
 main!
@@ -30,7 +39,7 @@ main!
   Faun heap allocation: possible via tree
   Mutation: none
   Buffer copies: none
-  Host effects: unknown via write!
+  Host effects: unknown via exit!
 tree
   parameter v0: 1..18446744073709547521 (copied in registers), by value
   result 1: Tree (owned in registers), by reference
