@@ -2,25 +2,33 @@
 
 use std::cell::RefCell;
 
-use barb::places::{DefinitionId, FileId, PlaceId, Places, Position, Text, TextSpan, Written};
+use barb::places::{
+    DefinitionId, FileId, PlaceId, Places, Position, Text, TextSpan, Written, WrittenParameter,
+    WrittenType,
+};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::ast::Span;
-use crate::check::View;
+use crate::check::{InferredScheme, Ty, View, written, written_scheme};
 use crate::context::Context;
 use crate::diagnostic::ModuleSite;
 use crate::first_order::{Expr, ExprKind};
 use crate::specialize::{FunctionKey, Instance};
-use crate::typed::{self, Definition};
+use crate::typed::{self, Definition, WrittenSignature};
 use crate::{ModuleId, Symbol};
 
 /// What the source's definitions are, read before specialization drops their
 /// names.
-pub(crate) struct Definitions(Vec<Named>);
+pub(crate) struct Definitions {
+    functions: Vec<Named>,
+    types: HashMap<Symbol, ModuleSite>,
+}
 
 struct Named {
     name: Symbol,
     site: ModuleSite,
+    scheme: InferredScheme,
+    signature: Option<WrittenSignature>,
     parameters: Vec<Parameter>,
 }
 
@@ -28,7 +36,7 @@ struct Named {
 struct Parameter {
     /// Where it is given a name, unless it is only a pattern.
     span: Option<Span>,
-    is_function: bool,
+    ty: Ty,
 }
 
 impl Definitions {
@@ -36,9 +44,19 @@ impl Definitions {
         let named = program.functions.iter().map(|function| Named {
             name: function.name,
             site: function.site(),
+            scheme: function.scheme.clone(),
+            signature: function.signature.clone(),
             parameters: parameters(function),
         });
-        Self(named.collect())
+        let types = program.data.iter();
+        let sited = types.map(|(&name, data)| {
+            let (module, span) = (data.module, data.span);
+            (name, ModuleSite { module, span })
+        });
+        Self {
+            functions: named.collect(),
+            types: sited.collect(),
+        }
     }
 }
 
@@ -56,9 +74,9 @@ fn parameters(function: &typed::Function) -> Vec<Parameter> {
             .filter(|clause| matches!(clause.patterns.get(at), Some(typed::Pattern::Bind(_))));
         patterns.find_map(|clause| clause.pattern_spans.get(at).copied())
     };
-    let parameter = |(at, ty): (usize, &crate::check::Ty)| Parameter {
+    let parameter = |(at, &ty): (usize, &Ty)| Parameter {
         span: named(at),
-        is_function: matches!(ty.view(), View::Function(..)),
+        ty,
     };
     types.iter().enumerate().map(parameter).collect()
 }
@@ -68,6 +86,7 @@ pub(super) struct Sources<'a> {
     cx: &'a Context,
     places: Places,
     named: HashMap<Symbol, (DefinitionId, Vec<Parameter>)>,
+    types: HashMap<Symbol, ModuleSite>,
     files: RefCell<HashMap<ModuleId, File>>,
 }
 
@@ -84,32 +103,53 @@ impl<'a> Sources<'a> {
             cx,
             places,
             named: HashMap::default(),
+            types: definitions.types,
             files: RefCell::default(),
         };
-        for named in definitions.0 {
+        for named in definitions.functions {
             let id = sources.define(&named);
             sources.named.insert(named.name, (id, named.parameters));
         }
         sources
     }
 
+    /// Say where the type `name`, called `shown` in Barb, is declared.
+    pub(super) fn declare_type(&self, name: Symbol, shown: &str) {
+        if let Some(&site) = self.types.get(&name) {
+            self.places.declare_type(WrittenType {
+                name: shown.into(),
+                at: self.text(site, site.span.start),
+                in_package: self.cx.package.contains(&site.module),
+            });
+        }
+    }
+
     fn define(&self, named: &Named) -> DefinitionId {
         let ModuleSite { module, span } = named.site;
         let text = self.cx.source(module).text();
-        let written = |parameter: &Parameter| {
-            let name = &text[bytes(parameter.span?)];
-            let mut characters = name.chars();
-            let is_name = characters.next().is_some_and(char::is_alphabetic)
-                && characters.all(|c| c.is_alphanumeric() || "_!".contains(c));
-            is_name.then(|| name.into())
-        };
+        let types = named.signature.as_ref();
+        let types = types.map_or(&[][..], |signature| &signature.parameters);
+        let parameters = named.parameters.iter().enumerate();
+        let parameters = parameters.map(|(at, parameter)| {
+            let ty = types
+                .get(at)
+                .and_then(|&span| on_one_line(&text[bytes(span)]));
+            WrittenParameter {
+                name: parameter.span.and_then(|span| name(&text[bytes(span)])),
+                ty: ty.unwrap_or_else(|| written(parameter.ty, &self.cx.symbols).into()),
+            }
+        });
+        let signature = named.signature.as_ref().and_then(|signature| {
+            let (_, ty) = text[bytes(signature.span)].split_once(':')?;
+            on_one_line(ty)
+        });
+        let inferred = || written_scheme(&named.scheme, &self.cx.symbols).into();
         self.places.define(Written {
             name: self.cx.symbols.spelling(named.name).into(),
-            file: self.file(module).id,
-            span: text_span(span),
-            line: self.position(module, span.start).line,
+            at: self.text(named.site, span.start),
             in_package: self.cx.package.contains(&module),
-            parameters: named.parameters.iter().map(written).collect(),
+            signature: signature.unwrap_or_else(inferred),
+            parameters: parameters.collect(),
         })
     }
 
@@ -168,13 +208,29 @@ impl<'a> Sources<'a> {
         let file = files.entry(module).or_insert_with(|| {
             let source = self.cx.source(module);
             let ends = source.text().match_indices('\n').map(|(at, _)| at + 1);
+            let id = self.places.file(&path(source.name()));
+            self.places.note_source(id, source.text());
             File {
-                id: self.places.file(&path(source.name())),
+                id,
                 lines: std::iter::once(0).chain(ends).collect(),
             }
         });
         file.clone()
     }
+}
+
+/// A pattern that is only a name.
+fn name(pattern: &str) -> Option<Box<str>> {
+    let mut characters = pattern.chars();
+    let is_name = characters.next().is_some_and(char::is_alphabetic)
+        && characters.all(|c| c.is_alphanumeric() || "_!".contains(c));
+    is_name.then(|| pattern.into())
+}
+
+/// A type as source writes it, unless there is a comment in it.
+fn on_one_line(ty: &str) -> Option<Box<str>> {
+    let words: Vec<_> = ty.split_whitespace().collect();
+    (!ty.contains('#')).then(|| words.join(" ").into())
 }
 
 /// The path a debugger opens. Only the standard library's files have a
@@ -206,7 +262,7 @@ fn without_callbacks(parameters: &[Parameter], count: usize) -> Vec<Option<usize
     let mut callbacks = parameters
         .iter()
         .enumerate()
-        .filter(|(_, parameter)| parameter.is_function)
+        .filter(|(_, parameter)| matches!(parameter.ty.view(), View::Function(..)))
         .map(|(at, _)| at);
     let first = callbacks.next().unwrap_or(parameters.len());
     let last = callbacks.next_back().unwrap_or(first);

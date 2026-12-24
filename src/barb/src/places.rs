@@ -21,15 +21,21 @@ crate::index::index!(pub DefinitionId, PlaceId, FileId);
 pub struct Written {
     /// As its callers spell it: `total`, or `List.fold` for a method.
     pub name: Box<str>,
-    pub file: FileId,
-    pub span: TextSpan,
-    /// The line it starts on, from one.
-    pub line: u32,
+    pub at: Text,
     /// Whether the package being compiled has it, rather than a dependency
     /// or the standard library.
     pub in_package: bool,
-    /// The name each parameter is given, where it is given only a name.
-    pub parameters: Box<[Option<Box<str>>]>,
+    /// Its type, as its signature writes it.
+    pub signature: Box<str>,
+    pub parameters: Box<[WrittenParameter]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WrittenParameter {
+    /// The name it is given, where it is given only a name.
+    pub name: Option<Box<str>>,
+    /// As the signature writes it.
+    pub ty: Box<str>,
 }
 
 /// Bytes of a file, from `start` up to `end`.
@@ -39,7 +45,7 @@ pub struct TextSpan {
     pub end: u32,
 }
 
-/// The text of an expression.
+/// The text of an expression or a definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Text {
     pub file: FileId,
@@ -68,11 +74,20 @@ pub struct Frame {
     pub text: Option<Text>,
 }
 
+/// A type as source declares it, with the arguments a program gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrittenType {
+    /// As the program names it: `List<U8>`.
+    pub name: Box<str>,
+    pub at: Text,
+    pub in_package: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Place {
-    frame: Frame,
+pub struct Place {
+    pub frame: Frame,
     /// The call that the frame's definition was inlined at.
-    within: Option<PlaceId>,
+    pub within: Option<PlaceId>,
 }
 
 /// The line a debugger shows. Lines count from one.
@@ -90,7 +105,9 @@ pub struct Places(Rc<RefCell<Table>>);
 #[derive(Debug, Default)]
 struct Table {
     files: Interned<FileId, Rc<str>>,
+    texts: HashMap<FileId, Rc<str>>,
     definitions: Interned<DefinitionId, Written>,
+    types: Vec<WrittenType>,
     places: Interned<PlaceId, Place>,
     joined: HashMap<(PlaceId, PlaceId), PlaceId>,
 }
@@ -107,6 +124,17 @@ impl Places {
         self.0.borrow().files.get(file).clone()
     }
 
+    /// Keep what the file has, for a report to quote.
+    pub fn note_source(&self, file: FileId, source: &str) {
+        self.0.borrow_mut().texts.insert(file, source.into());
+    }
+
+    /// What `file` has, if the frontend kept it.
+    #[must_use]
+    pub fn source(&self, file: FileId) -> Option<Rc<str>> {
+        self.0.borrow().texts.get(&file).cloned()
+    }
+
     #[must_use]
     pub fn define(&self, written: Written) -> DefinitionId {
         self.0.borrow_mut().definitions.intern(written)
@@ -121,6 +149,15 @@ impl Places {
     #[must_use]
     pub fn definitions(&self) -> Vec<DefinitionId> {
         self.0.borrow().definitions.all.ids().collect()
+    }
+
+    pub fn declare_type(&self, written: WrittenType) {
+        self.0.borrow_mut().types.push(written);
+    }
+
+    #[must_use]
+    pub fn types(&self) -> Vec<WrittenType> {
+        self.0.borrow().types.clone()
     }
 
     #[must_use]
@@ -145,11 +182,11 @@ impl Places {
         self.0.borrow().places.get(place).frame
     }
 
-    /// The frames of a place, from the expression itself outward through the
-    /// calls it was inlined at. No definition has two of them.
+    /// A place and those it was inlined at, from the expression itself
+    /// outward. No definition has a frame in two of them.
     #[must_use]
-    pub fn frames(&self, id: PlaceId) -> Vec<Frame> {
-        self.0.borrow().frames(id)
+    pub fn outward(&self, id: PlaceId) -> Vec<Place> {
+        self.0.borrow().outward(id)
     }
 
     /// The line of the innermost expression known.
@@ -204,20 +241,20 @@ impl Places {
 }
 
 impl Table {
-    fn frames(&self, id: PlaceId) -> Vec<Frame> {
-        let mut frames = Vec::new();
+    fn outward(&self, id: PlaceId) -> Vec<Place> {
+        let mut found = Vec::new();
         let mut next = Some(id);
         while let Some(id) = next {
-            let place = self.places.get(id);
-            frames.push(place.frame);
+            let place = *self.places.get(id);
+            found.push(place);
             next = place.within;
         }
-        frames
+        found
     }
 
     fn join(&mut self, inner: PlaceId, outer: PlaceId) -> PlaceId {
         let mut joined = Some(outer);
-        for frame in self.frames(inner).into_iter().rev() {
+        for Place { frame, .. } in self.outward(inner).into_iter().rev() {
             joined = Some(self.enter(frame, joined));
         }
         joined.expect("a place has a frame")
@@ -279,34 +316,30 @@ impl Places {
     /// the file, for a program that no frontend wrote.
     #[must_use]
     pub fn on_line(&self, path: &str, line: u32) -> PlaceId {
-        let file = self.file(path);
-        let span = TextSpan { start: 0, end: 0 };
+        let at = |line| Text {
+            file: self.file(path),
+            span: TextSpan { start: 0, end: 0 },
+            line,
+            word: Position {
+                offset: 0,
+                line,
+                column: 1,
+            },
+        };
         let definition = self.define(Written {
             name: path.into(),
-            file,
-            span,
-            line: 1,
+            at: at(1),
             in_package: true,
+            signature: Box::default(),
             parameters: Box::default(),
         });
-        let word = Position {
-            offset: 0,
-            line,
-            column: 1,
-        };
-        let text = Text {
-            file,
-            span,
-            line,
-            word,
-        };
-        self.at(definition, Some(text))
+        self.at(definition, Some(at(line)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaceId, Places, Position, Text, TextSpan, Written};
+    use super::{Place, PlaceId, Places, Position, Text, TextSpan, Written};
 
     struct Source {
         places: Places,
@@ -316,29 +349,31 @@ mod tests {
         fn definition(&self, name: &str) -> super::DefinitionId {
             self.places.define(Written {
                 name: name.into(),
-                file: self.places.file("main.fn"),
-                span: TextSpan { start: 0, end: 0 },
-                line: 1,
+                at: self.text(1),
                 in_package: true,
+                signature: Box::default(),
                 parameters: Box::default(),
             })
         }
 
-        fn at(&self, name: &str, line: u32) -> PlaceId {
-            let word = Position {
-                offset: line,
-                line,
-                column: 1,
-            };
-            let text = Text {
+        fn text(&self, line: u32) -> Text {
+            Text {
                 file: self.places.file("main.fn"),
                 span: TextSpan {
                     start: line,
-                    end: line,
+                    end: line + 1,
                 },
                 line,
-                word,
-            };
+                word: Position {
+                    offset: line,
+                    line,
+                    column: 1,
+                },
+            }
+        }
+
+        fn at(&self, name: &str, line: u32) -> PlaceId {
+            let text = self.text(line);
             self.places.at(self.definition(name), Some(text))
         }
 
@@ -351,12 +386,16 @@ mod tests {
         }
 
         fn read(&self, id: PlaceId) -> String {
-            let frames = self.places.frames(id).into_iter().map(|frame| {
-                let name = self.places.definition(frame.definition).name;
-                frame
-                    .text
-                    .map_or_else(|| name.to_string(), |text| format!("{name}:{}", text.line))
-            });
+            let frames = self
+                .places
+                .outward(id)
+                .into_iter()
+                .map(|Place { frame, .. }| {
+                    let name = self.places.definition(frame.definition).name;
+                    frame
+                        .text
+                        .map_or_else(|| name.to_string(), |text| format!("{name}:{}", text.line))
+                });
             frames.collect::<Vec<_>>().join(" < ")
         }
     }

@@ -5,7 +5,7 @@ use super::{
     natural, region, representation, sequence, word,
 };
 use crate::ir::cell::{Built, CodeTag, Families, Family};
-use crate::ir::data_layout::StorageSite as Storage;
+use crate::ir::data_layout::{Chosen, StorageSite as Storage};
 use crate::ir::model::Comparison;
 use crate::ir::reserved::End;
 use crate::ir::reuse::{Reuse, Site};
@@ -16,6 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
+use barb::places::PlaceId;
 use rustc_hash::FxHashMap as HashMap;
 
 mod map;
@@ -84,7 +85,7 @@ struct Ahead {
 
 pub(super) struct Pass<'a> {
     // Collect the selected operations for one function only when reporting.
-    pub(super) sites: Option<RefCell<Vec<Storage>>>,
+    pub(super) sites: Option<RefCell<Vec<Chosen>>>,
     pub(super) byte_borrows: crate::ir::data_layout::ByteBorrows,
     /// Each natural known to be immediate in a region, claimed there for
     /// nothing.
@@ -252,9 +253,26 @@ impl Pass<'_> {
         }
     }
 
-    fn record(&self, site: Storage) {
+    fn record(&self, b: &Builder, site: Storage) {
+        self.choose(b.writing(), site, None);
+    }
+
+    /// Record how `list`, a value of the source program, is changed.
+    fn record_change(&self, b: &Builder, site: Storage, list: ValueId) {
+        self.choose(b.writing(), site, Some(list));
+    }
+
+    /// Record how `list` is made ready for a loop that changes it as its
+    /// parameter `carried`. The loop may be of a definition that was called
+    /// where the loop is.
+    fn record_entry(&self, b: &Builder, site: Storage, list: ValueId, carried: ValueId) {
+        let at = self.source.place_of(carried).or_else(|| b.writing());
+        self.choose(at, site, Some(list));
+    }
+
+    fn choose(&self, at: Option<PlaceId>, site: Storage, list: Option<ValueId>) {
         if let Some(sites) = &self.sites {
-            sites.borrow_mut().push(site);
+            sites.borrow_mut().push(Chosen { site, at, list });
         }
     }
 
@@ -282,16 +300,14 @@ impl Pass<'_> {
                     self.shapes.statics.relocate(b);
                 }
                 if let Some(map) = self.reusable_map(id) {
-                    self.record(Storage::Map);
+                    self.record(b, Storage::Map);
                     self.map(b, body, params, map);
                 } else {
                     self.region(b, body, params);
                 }
             });
             if let (Some(report), Some(sites)) = (&mut report, &mut self.sites) {
-                for site in sites.get_mut().drain(..) {
-                    report.site(id, site);
-                }
+                report.sites(id, sites.get_mut().drain(..));
             }
         }
     }
@@ -409,7 +425,7 @@ impl Pass<'_> {
         count: ValueId,
         shape: ShapeId,
     ) -> ValueId {
-        self.record(Storage::Room);
+        self.record(b, Storage::Room);
         let allocate = self
             .cells
             .as_ref()
@@ -544,7 +560,7 @@ impl Pass<'_> {
                 return self.shapes.header.tagged(b, block, tag, 0);
             }
             CellForm::Region => {
-                self.record(Storage::Region);
+                self.record(b, Storage::Region);
                 let bytes = region::node_bytes(packed, self.shapes.header);
                 let bytes = b.constant(Class::Word, bytes);
                 let node = b.call_one(self.chunks.expect("region constructor").allocate, &[bytes]);
@@ -552,7 +568,7 @@ impl Pass<'_> {
                 node
             }
             CellForm::Counted => {
-                self.record(Storage::Counted);
+                self.record(b, Storage::Counted);
                 self.new_cell(b, constructor)
             }
         };
@@ -664,7 +680,7 @@ impl Pass<'_> {
         if fields.is_empty() {
             return b.constant(Class::Address, 0);
         }
-        self.record(Storage::Region);
+        self.record(b, Storage::Region);
         let packed = self.shapes.packed(shape);
         // Even fields requiring zero bits must yield a non-null pointer.
         let size = packed.size.max(1).next_multiple_of(self.word_bytes);
@@ -806,10 +822,8 @@ impl Pass<'_> {
         let packed = element.packed;
         let sequences = self.sequence_library();
         let [room, start, element] = if matches!(ownership, BufferOwnership::Unique) {
-            self.record(Storage::AppendUnique);
             sequences.after_unique(b, element, sequence)
         } else {
-            self.record(Storage::Extend);
             sequences.after(b, element, sequence)
         };
         Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
@@ -837,7 +851,7 @@ impl Pass<'_> {
         let kept = self.unique.kept.get(&result).map_or(&[][..], Vec::as_slice);
         let typed = self.element(operands[0], shape);
         let [owned, front, element] = if self.unique.replaced.contains_key(&result) {
-            self.record(Storage::ReplaceUnique);
+            self.record_change(b, Storage::ReplaceUnique, operands[0]);
             let written = sequences.replace_unique(b, typed, sequence, index);
             let mut retained = self.retained_leaves(result);
             // A refill follows a logical clear which already gave up
@@ -849,7 +863,7 @@ impl Pass<'_> {
             sequences.release_except(b, typed, written[2], &retained);
             written
         } else if let Some(leaves) = self.keeping(result) {
-            self.record(Storage::Replace);
+            self.record_change(b, Storage::Replace, operands[0]);
             let at: Vec<_> = leaves.iter().map(|&(leaf, _)| leaf).collect();
             let reclaim = |b: &mut Builder, leaf: usize| {
                 let (_, value) = leaves[at.iter().position(|&at| at == leaf).expect("kept")];
@@ -857,7 +871,7 @@ impl Pass<'_> {
             };
             sequences.replace_keeping(b, typed, sequence, index, &at, reclaim)
         } else {
-            self.record(Storage::Replace);
+            self.record_change(b, Storage::Replace, operands[0]);
             sequences.replace(b, typed, sequence, index)
         };
         if self.unique.cleared.contains(&result) {
@@ -963,6 +977,7 @@ impl Pass<'_> {
     /// in on entry is made one then.
     fn owned_on_entry(
         &self,
+        roots: &[ValueId],
         b: &mut Builder,
         body: RegionId,
         mut initial: Vec<ValueId>,
@@ -984,7 +999,7 @@ impl Pass<'_> {
             let element = self.element(params[at.buffer], shape);
             let (start, len) = (word(b, initial[at.start]), word(b, initial[at.len]));
             let sequence = BufferSlice::new(initial[at.buffer], start, len);
-            self.record(Storage::LoopCopy);
+            self.record_entry(b, Storage::LoopCopy, roots[at.buffer], params[at.buffer]);
             let [owned, front] = match by {
                 Rewrite::Replacing => sequences.own(b, element, sequence),
                 Rewrite::Appending => sequences.own_to_append(b, element, sequence),
@@ -1056,7 +1071,7 @@ impl Pass<'_> {
         let sequence = BufferSlice::new(initial[at], start, len);
         let params = self.source.values(self.source.region(body).params);
         let element = self.element(params[at], plan.shape);
-        self.record(Storage::Reserve);
+        self.record_entry(b, Storage::LoopReserve, roots[at], params[at]);
         let fresh = end == End::Back
             && (prefix != 0 || minimum != 0)
             && self.starts_empty(b, roots[at], len);
@@ -1144,7 +1159,7 @@ impl Pass<'_> {
         claimed: &[ValueId],
     ) -> Vec<ValueId> {
         let packed = self.shapes.packed(shape);
-        self.record(Storage::ReservedWrite);
+        self.record(b, Storage::ReservedWrite);
         let (front, at) = match end {
             End::Front => {
                 let one = b.constant(Class::Word, 1);
@@ -1431,7 +1446,7 @@ impl Pass<'_> {
         let mut run = ops[..at].iter();
         let place = run.find_map(|(op, results)| self.source.written_at(**op, results));
         b.in_place_of(place, |b| {
-            self.record(Storage::Join);
+            self.record_change(b, Storage::Join, first.values[0]);
             let [x, y] = [x, y].map(|v| word(b, self.value(v)));
             let length = b.binary(Binary::Add, x, y);
             self.mapped(*sum, length);
@@ -1549,6 +1564,7 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("a byte join needs sequence helpers");
+        self.record_change(b, Storage::Join, values[0]);
         let [fresh, at] = sequences.append_digits(b, element, first, number, digits);
         self.mapped(*len, digits);
         self.mapped(*out, fresh);
@@ -2126,7 +2142,7 @@ impl Pass<'_> {
             Op::NaturalConstant(data) => b.natural_constant_at(data),
             Op::AddressOf(data) => b.address_of(data),
             Op::Frame { bytes, align } => {
-                self.record(Storage::Frame);
+                self.record(b, Storage::Frame);
                 b.frame(bytes, align)
             }
             Op::Select {
@@ -2142,7 +2158,7 @@ impl Pass<'_> {
             Op::Cell { tag, fields, shape }
                 if let Some(site) = self.reuse.built.get(&results[0]) =>
             {
-                self.record(Storage::ReuseCell);
+                self.record(b, Storage::ReuseCell);
                 let block = self.blocks.borrow()[site];
                 let constructor = self.constructor(results[0], tag, shape);
                 self.construct_in(b, block, constructor, self.source.values(fields))
@@ -2167,7 +2183,7 @@ impl Pass<'_> {
             Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
             Op::Known(id) => self.shapes.statics.address(b, id),
             Op::BufferRepeat { operands, shape } => {
-                self.record(Storage::Repeat);
+                self.record(b, Storage::Repeat);
                 let operands = self.source.values(operands);
                 let count = word(b, v(operands[0]));
                 let fields: Vec<_> = operands[1..].iter().map(|&field| v(field)).collect();
@@ -2247,7 +2263,7 @@ impl Pass<'_> {
                     let sequence = BufferSlice::new(buffer, start, len);
                     let count = u64::from(batch.copied().unwrap_or(1));
                     let count = b.constant(Class::Word, count);
-                    self.record(Storage::Reserve);
+                    self.record_change(b, Storage::Reserve, operands[0]);
                     let [room, front] =
                         self.reserve(b, operands[0], element, sequence, count, End::Front);
                     return self.write_reserved(
@@ -2258,7 +2274,7 @@ impl Pass<'_> {
                         &claimed,
                     );
                 }
-                self.record(Storage::Extend);
+                self.record_change(b, Storage::Extend, operands[0]);
                 return self
                     .push(b, BufferSlice::new(buffer, start, len), element, &claimed)
                     .to_vec();
@@ -2276,7 +2292,7 @@ impl Pass<'_> {
                     let sequence = BufferSlice::new(buffer, start, len);
                     let element = self.element(old.buffer, shape);
                     let count = b.constant(Class::Word, u64::from(count));
-                    self.record(Storage::Reserve);
+                    self.record_change(b, Storage::Reserve, operands[0]);
                     let [room, front] =
                         self.reserve(b, operands[0], element, sequence, count, End::Back);
                     return self.write_reserved(
@@ -2297,11 +2313,12 @@ impl Pass<'_> {
                         &claimed,
                     );
                 }
-                let ownership = if self.unique.appended.contains(&results[0]) {
-                    BufferOwnership::Unique
+                let (ownership, site) = if self.unique.appended.contains(&results[0]) {
+                    (BufferOwnership::Unique, Storage::AppendUnique)
                 } else {
-                    BufferOwnership::Unknown
+                    (BufferOwnership::Unknown, Storage::Extend)
                 };
+                self.record_change(b, site, operands[0]);
                 let sequence = BufferSlice::new(buffer, start, len);
                 let element = self.element(operands[0], shape);
                 return self
@@ -2312,8 +2329,8 @@ impl Pass<'_> {
                 return self.replace(b, operands, shape, results[0]).to_vec();
             }
             Op::BufferMove { operands, shape } => {
-                self.record(Storage::Move);
                 let operands = self.source.values(operands);
+                self.record_change(b, Storage::Move, operands[0]);
                 let buffer = v(operands[0]);
                 let [start, len, from, count, to] =
                     [1, 2, 3, 4, 5].map(|at| word(b, v(operands[at])));
@@ -2330,8 +2347,8 @@ impl Pass<'_> {
                     .to_vec();
             }
             Op::BufferReserve { operands, shape } => {
-                self.record(Storage::Reserve);
                 let operands = self.source.values(operands);
+                self.record_change(b, Storage::Reserve, operands[0]);
                 let buffer = v(operands[0]);
                 let [start, len, count] = [1, 2, 3].map(|at| word(b, v(operands[at])));
                 let element = self.element(operands[0], shape);
@@ -2341,8 +2358,8 @@ impl Pass<'_> {
                     .to_vec();
             }
             Op::BufferPrepend { operands, shape } => {
-                self.record(Storage::Join);
                 let operands = self.source.values(operands);
+                self.record_change(b, Storage::Join, operands[0]);
                 let [buffer, from] = [v(operands[0]), v(operands[3])];
                 let [start, len, from_start, count] =
                     [1, 2, 4, 5].map(|at| word(b, v(operands[at])));
@@ -2365,12 +2382,12 @@ impl Pass<'_> {
                 format,
                 ..
             } => {
-                self.record(Storage::Concat);
+                self.record(b, Storage::Concat);
                 return vec![self.concat(b, operands, shape, format.dynamic(), results[0])];
             }
             Op::BufferExtend { operands, shape } => {
-                self.record(Storage::Join);
                 let operands = self.source.values(operands);
+                self.record_change(b, Storage::Join, operands[0]);
                 let [first, then] = [v(operands[0]), v(operands[3])];
                 let [first_start, first_len, then_start, then_len] =
                     [1, 2, 4, 5].map(|at| word(b, v(operands[at])));
@@ -2579,9 +2596,9 @@ impl Pass<'_> {
                     })
                     .collect();
                 self.carry_root_heads(initial_roots, body);
-                let initial = self.owned_on_entry(b, body, initial);
-                let initial =
-                    self.reserved_on_entry(self.source.values(initial_roots), b, body, initial);
+                let roots = self.source.values(initial_roots);
+                let initial = self.owned_on_entry(roots, b, body, initial);
+                let initial = self.reserved_on_entry(roots, b, body, initial);
                 return b.loop_(&initial, &classes(), |b, params| {
                     self.region(b, body, params);
                 });

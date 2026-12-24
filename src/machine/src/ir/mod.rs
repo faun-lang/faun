@@ -149,7 +149,10 @@ pub use contract::{Contract, Effects, Frequency, Passing};
 pub(crate) use counters::bases::hoist_bases;
 pub use counters::counters;
 pub(crate) use counters::{carry_addresses, counters_owned};
-pub use data_layout::{FunctionReport, ListForm, MemoryEffect, Report, StorageSite};
+pub use data_layout::{
+    Action, ActionKind, FunctionReport, Held, Kept, ListForm, MemoryEffect, Passed, Report,
+    StorageSite, TypeLayout,
+};
 pub(crate) use fit::fit_if_needed;
 pub use fit::{Budget, fit};
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};

@@ -59,6 +59,8 @@ pub(super) fn finish(
                 },
                 |clause| clause.span,
             );
+            let signature = function.signature.as_ref();
+            let signature = signature.and_then(t::WrittenSignature::of);
             let definition = if function.clauses.is_empty() {
                 t::Definition::External(
                     function
@@ -84,6 +86,7 @@ pub(super) fn finish(
                     .values
                     .remove(&function.name)
                     .expect("every definition has a scheme"),
+                signature,
                 definition,
             }
         })

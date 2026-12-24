@@ -177,6 +177,9 @@ impl<'a> Bindings<'a> {
                 output.declare_type(&name)
             };
             self.type_ids.insert(*ty, id);
+            if let (Some(sources), TypeKind::Named(declared, _)) = (&self.sources, ty.kind()) {
+                sources.declare_type(*declared, &name);
+            }
         }
     }
 
@@ -690,7 +693,7 @@ chosen = pick(12)
         let places = located.places();
         let files: Vec<_> = located
             .function_ids()
-            .filter_map(|id| Some(places.path(places.definition(located.definition(id)?).file)))
+            .filter_map(|id| Some(places.path(places.definition(located.definition(id)?).at.file)))
             .collect();
         assert!(files.iter().any(|file| file.ends_with("examples/main.fn")));
         assert!(files.iter().any(|file| &**file == "library/nat.fn"));

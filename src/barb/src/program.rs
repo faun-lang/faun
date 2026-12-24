@@ -194,10 +194,7 @@ impl Program {
     /// lambda in.
     #[must_use]
     pub fn definition(&self, id: FnId) -> Option<DefinitionId> {
-        let [frame, ..] = self.places().frames(self.written(id)?)[..] else {
-            unreachable!("a place has a frame");
-        };
-        Some(frame.definition)
+        Some(self.places().innermost(self.written(id)?).definition)
     }
 
     /// Which parameter of its definition the parameter of `id` at `at` is,

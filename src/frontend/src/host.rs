@@ -183,6 +183,7 @@ fn entry(name: Symbol, module: ModuleId, result: typed::Expr) -> typed::Function
             ty: Ty::function(Vec::new(), Arrow::Effect, returns),
             bounds: Vec::new(),
         },
+        signature: None,
         definition: typed::Definition::Body(vec![clause]),
     }
 }

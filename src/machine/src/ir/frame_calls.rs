@@ -686,6 +686,7 @@ fn declarations(source: &Program, plans: &[Option<Plan>]) -> Declarations {
                         .first()
                         .map_or(function.name, |&(param, _)| names[param].name),
                     passing: decided.then_some(Passing::Borrowed),
+                    written: None,
                 });
                 function.contract.effects = Effects::Observable;
                 (classes, kept)

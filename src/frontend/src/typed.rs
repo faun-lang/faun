@@ -48,7 +48,29 @@ pub struct Function {
     pub span: Span,
     pub name: Symbol,
     pub scheme: InferredScheme,
+    /// The compiler supplies some definitions, and infers some types.
+    pub signature: Option<WrittenSignature>,
     pub definition: Definition,
+}
+
+/// Where a definition's signature is.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WrittenSignature {
+    pub span: Span,
+    /// The type of each parameter, or none where an alias gives them all.
+    pub parameters: Vec<Span>,
+}
+
+impl WrittenSignature {
+    pub(crate) fn of(signature: &h::SignatureDecl) -> Option<Self> {
+        let h::SignatureSource::Written { parameters, .. } = &signature.source else {
+            return None;
+        };
+        Some(Self {
+            span: signature.span,
+            parameters: parameters.clone(),
+        })
+    }
 }
 
 impl Function {

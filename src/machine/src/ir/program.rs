@@ -5,7 +5,7 @@ use super::builder::Builder;
 use super::contract::{Contract, Effects, Frequency};
 use super::model::{
     Class, DataId, Definition, Exit, Function, FunctionId, Op, Origin, Parameter, Range, Region,
-    RegionId, Returns, ShapeId, Span, Symbol, ValueId,
+    RegionId, Returns, ShapeId, Span, Symbol, Terminator, ValueId,
 };
 use barb::index::{Pool, append_range};
 use barb::places::{PlaceId, Places};
@@ -611,6 +611,15 @@ impl Program {
 
     /// The functions that regions within `region` end by becoming.
     pub fn tail_calls_within(&self, region: RegionId) -> impl Iterator<Item = FunctionId> + '_ {
+        let exits = self.exits_within(region);
+        exits.filter_map(|terminator| match terminator.exit {
+            Exit::TailCall(function) => Some(function),
+            Exit::Yield | Exit::Continue | Exit::Break | Exit::Return => None,
+        })
+    }
+
+    /// What ends each region within `region`, that one included.
+    pub(super) fn exits_within(&self, region: RegionId) -> impl Iterator<Item = Terminator> + '_ {
         let held = self.every(region).flat_map(|op| match *op {
             Op::If {
                 then_region,
@@ -620,12 +629,8 @@ impl Program {
             Op::Loop { body, .. } => vec![body],
             _ => Vec::new(),
         });
-        std::iter::once(region).chain(held).filter_map(|region| {
-            match self.regions[region].terminator?.exit {
-                Exit::TailCall(function) => Some(function),
-                Exit::Yield | Exit::Continue | Exit::Break | Exit::Return => None,
-            }
-        })
+        let every = std::iter::once(region).chain(held);
+        every.filter_map(|region| self.regions[region].terminator)
     }
 
     /// The name of the routine each call of one makes, as often as it is
@@ -857,6 +862,18 @@ impl Program {
         self.functions[function].written = Some(place);
     }
 
+    /// Record which parameter source wrote each of `function`'s is part of.
+    pub(super) fn note_parameters(
+        &mut self,
+        function: FunctionId,
+        written: impl IntoIterator<Item = Option<usize>>,
+    ) {
+        let range = self.functions[function].parameters.range();
+        for (parameter, written) in self.parameters[range].iter_mut().zip(written) {
+            parameter.written = written;
+        }
+    }
+
     /// Unused calls of this function may be removed.
     pub fn mark_inert(&mut self, function: FunctionId) {
         self.functions[function].contract.effects = Effects::Inert;
@@ -1009,6 +1026,7 @@ impl Program {
             .extend(names.into_iter().map(|name| Parameter {
                 name,
                 passing: None,
+                written: None,
             }));
         ParameterRanges {
             classes,

@@ -14,8 +14,11 @@ pub(super) use stored::StoredLists;
 mod switches;
 mod whole;
 
-pub(super) use report::describe_values;
-pub use report::{FunctionReport, MemoryEffect, Report, StorageSite};
+pub use report::{
+    Action, ActionKind, FunctionReport, Held, Kept, MemoryEffect, Passed, Report, StorageSite,
+    TypeLayout,
+};
+pub(super) use report::{Chosen, describe_values};
 pub(super) use switches::TAG_IN_ADDRESS;
 
 use barb::peeled;

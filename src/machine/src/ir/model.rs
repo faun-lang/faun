@@ -756,6 +756,9 @@ pub(super) struct Parameter {
     pub name: Symbol,
     /// None until claims are placed.
     pub passing: Option<super::contract::Passing>,
+    /// Which parameter of the definition source wrote it is, or is a part
+    /// of, where places are recorded.
+    pub written: Option<usize>,
 }
 
 /// Where source wrote a call, if anywhere. Each is equal to every other, so

@@ -140,6 +140,9 @@ fn legalize_objects(
         planned,
     };
     let mut pass = prepare_pass(source, &mut output, library, prepared)?;
+    if let Some(report) = report.as_deref_mut() {
+        report.note_unshared(source, &pass.unique);
+    }
     pass.define_bodies(&mut output, report.as_deref_mut());
     if let Some(report) = report {
         report.stored_accesses(source, &pass.byte_borrows);

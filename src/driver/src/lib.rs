@@ -10,6 +10,7 @@
 //! targets and back ends, and a target's own tests can run the whole pipeline.
 
 mod expectations;
+pub mod memory;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
