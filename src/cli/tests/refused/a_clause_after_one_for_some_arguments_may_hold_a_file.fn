@@ -1,0 +1,5 @@
+import faun.host {InputFile, IoError}
+
+shut! : (Bool, Result(InputFile, IoError)) => Result({}, IoError)
+shut!(True, Ok(file)) -> file.close!()
+shut!(_, _) -> Ok({})

@@ -1,0 +1,10 @@
+import faun.host {Files, IoError}
+
+size! : (Files, Nat) => Result(Nat, IoError)
+size!(files, limit) -> files.open!("in.txt") is (
+  Ok(file) if limit > 0 then (
+    closed = file.close!()
+    closed.map(|_| limit)
+  )
+  _ then Ok(0)
+)

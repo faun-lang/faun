@@ -104,6 +104,9 @@ file, a use after closing, and a `?` that would leave one open.
 - **Without it, close before applying `?`.** Keep both results, as in
   `read = file.read_all!()` and `closed = file.close!()`, and then apply `?`.
 - **A value that contains a resource is one,** such as a `List(InputFile)`.
+- **A `_` holds nothing where only an `Error` reaches it.** After
+  `Ok(file) then …`, an arm `_ then …` has no file to close, and nor has a
+  later clause.
 - **A record update moves the fields it keeps.** Close a resource before
   replacing the field that holds it, as in `{file: next, *log}`.
 - **A type is a resource because a target's `close!` or `release!` consumes

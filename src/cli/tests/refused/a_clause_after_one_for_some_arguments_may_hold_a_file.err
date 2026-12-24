@@ -1,0 +1,9 @@
+error: `shut!` closes or returns the `InputFile` in its second parameter on only some paths
+ --> a_clause_after_one_for_some_arguments_may_hold_a_file.fn:4:26
+  |
+4 | shut!(True, Ok(file)) -> file.close!()
+  |                          ^^^^ closed here
+5 | shut!(_, _) -> Ok({})
+  |                ------ `shut!` returns here
+  |
+  = help: close or return it on every path, or on none and leave it to the caller
