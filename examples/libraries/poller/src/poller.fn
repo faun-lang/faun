@@ -1,5 +1,5 @@
 # Wait on many connections, timers and windows at once. A poller owns each
-# socket it waits on, and its event gives the socket back, so nothing else can
+# socket it waits on, and its event returns the socket, so nothing else can
 # use one meanwhile. It is written over the host's `Watcher`, as any program
 # could.
 
@@ -7,7 +7,7 @@ package {}
 
 import std.host {Address, CloseError, ConnectError, Connections, Datagram, Instant, MonotonicClock, StopRequests, WatchError, WatchedStdin, WatchedStopRequests, WatchedConnectingTcpStream, WatchedTcpListener, WatchedTcpStream, WatchedUdpSocket, Watcher, Watchers}
 import polling {Notice.*, Started.*, Polling, Cause, Step.*, polling, enrolled, wait_on, wait_again, with_deadline, finished, read_dry, paused, notified, wait_for_time, wait_for_stop, wait_for_window, cancelled, is_waiting_for_stops, stops_key, reported, next_step, forever, readable, writable}
-import held {Held, take, put!, close_all!}
+import stored {Stored, take, put!, close_all!}
 
 export {Poller, Source.*, Event.*, Next.*, Started}
 
@@ -89,7 +89,7 @@ Next(c) : [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 #
 # A socket is first registered with `watch!`, and then belongs to the poller
 # that registered it, even while the program has it.
-Poller(c) : [Poller(Tools, Held(Operation(c)), Polling(c))].(
+Poller(c) : [Poller(Tools, Stored(Operation(c)), Polling(c))].(
   # Opens a poller that waits for nothing.
   open! : (Watchers, MonotonicClock) => Result(Poller(c), WatchError)
   open!(watchers, monotonic) -> (
@@ -213,7 +213,7 @@ Poller(c) : [Poller(Tools, Held(Operation(c)), Polling(c))].(
       )
     )
     Notify(next, notice) then told!(Poller(tools, owned, next), notice)
-    Ask(next, until) then (
+    Wait(next, until) then (
       changes = tools.watcher.wait_until!(tools.opened.shift(Duration.of_nanoseconds(Int.of_nat(until.to_nat()))))
       now = elapsed!(tools, Duration.zero)
       Poller(tools, owned, reported(next, changes, now)).wait!()
@@ -374,7 +374,7 @@ performed!(poller, id, ReadingInput(input, bytes, count, payload)) -> (
   )
 )
 
-# The most one read is asked for, which it can always return at once.
+# The most bytes that one read takes, which it can always return at once.
 largest_read : Nat
 largest_read = 65536
 
