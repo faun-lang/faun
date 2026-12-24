@@ -317,7 +317,11 @@ impl Expr {
 impl Program {
     /// The program as Faun source.
     pub(crate) fn render(&self) -> String {
-        let mut out = String::from("package {}\n\nimport faun {Succ}\n\n");
+        let mut out = String::from("package {}\n\nimport std {Succ}\n");
+        if self.helpers.iter().any(|helper| helper.name.ends_with('!')) {
+            out.push_str("import std.host {Host}\n");
+        }
+        out.push('\n');
         out.push_str("Fault = [Bad, Worse(Nat)]\n\n");
         for (index, declared) in self.types.iter().enumerate() {
             out.push_str(&render_declared(index, declared));
@@ -359,6 +363,11 @@ fn render_declared(index: usize, declared: &Declared) -> String {
     )
 }
 
+/// The host as `written`, which a helper with effects is passed first.
+fn host_of(name: &str, written: &str) -> Option<String> {
+    name.ends_with('!').then(|| written.to_owned())
+}
+
 fn render_helper(helper: &Helper) -> String {
     let Helper {
         name,
@@ -366,10 +375,14 @@ fn render_helper(helper: &Helper) -> String {
         result,
         clauses,
     } = helper;
-    let parameters = joined(parameters.iter().map(Ty::render));
-    let mut out = format!("{name} : ({parameters}) -> {}\n", result.render());
+    let host = host_of(name, "host");
+    let arrow = if host.is_some() { "=>" } else { "->" };
+    let host_type = host_of(name, "Host").into_iter();
+    let parameters = joined(host_type.chain(parameters.iter().map(Ty::render)));
+    let mut out = format!("{name} : ({parameters}) {arrow} {}\n", result.render());
     for clause in clauses {
-        let patterns = joined(clause.patterns.iter().map(render_pattern));
+        let patterns = clause.patterns.iter().map(render_pattern);
+        let patterns = joined(host.iter().cloned().chain(patterns));
         let _ = writeln!(out, "{name}({patterns}) -> {}", render(&clause.body, 1));
     }
     out.push('\n');
@@ -436,8 +449,9 @@ pub(crate) fn render(expr: &Expr, depth: usize) -> String {
         Kind::Var(name) => name.clone(),
         Kind::Apply(template, operands) => render_apply(&expr.ty, template, operands, depth),
         Kind::Call(name, operands) => {
+            let host = host_of(name, "host");
             let operands = operands.iter().map(|operand| render_bare(operand, depth));
-            format!("{name}({})", joined(operands))
+            format!("{name}({})", joined(host.into_iter().chain(operands)))
         }
         Kind::If(condition, yes, no) => format!(
             "(if {} then {} else {})",
