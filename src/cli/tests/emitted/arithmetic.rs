@@ -160,11 +160,7 @@ fn counted_to_an_end(passed: &str, step: &str) -> Emitted {
 fn a_count_stepping_to_the_end_it_started_below_stays_below_it() {
     for passed in ["start, start + more", "start, more + start", "0, more"] {
         let emitted = counted_to_an_end(passed, "1");
-        assert_eq!(
-            emitted.count(Pattern::CallPrefix("nat.compare")),
-            0,
-            "{passed}"
-        );
+        assert_eq!(emitted.function("main!").calls("nat.mul"), 0, "{passed}");
     }
 }
 
@@ -178,10 +174,8 @@ fn a_count_that_may_pass_its_end_stays_a_natural() {
         ("start, start + more", "2"),
     ] {
         let emitted = counted_to_an_end(passed, step);
-        assert!(
-            emitted.count(Pattern::CallPrefix("nat.compare")) > 0,
-            "{passed} by {step}"
-        );
+        let main = emitted.function("main!");
+        assert!(main.calls("nat.mul") > 0, "{passed} by {step}");
     }
 }
 

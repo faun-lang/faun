@@ -232,10 +232,12 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
     let mut legalized = ir::legalize_reporting(&fitted, runtime_config(target), report)?;
     // Known word constants need the target width even without layout-dependent runtime objects.
     legalized.bind_layout(layout)?;
-    let legalized = match census {
+    let mut legalized = match census {
         Some(sites) => ir::census::instrument(&legalized, sites),
         None => legalized,
     };
+    // The runtime has routines that only others it left out would call.
+    ir::undefine_uncalled(&mut legalized);
     watch("legalize", &legalized);
     let expanded = ir::run(legalized, &machine, EXPANSION, &mut *watch);
     let prepared = ir::run(expanded, &machine, OPTIMIZATION, watch);

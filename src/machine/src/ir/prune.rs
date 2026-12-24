@@ -10,14 +10,15 @@ use barb::index::append_range;
 use super::contract::Effects;
 use super::rewrite::Replacements;
 use super::{
-    DataId, Exit, FunctionId, Op, Origin, Program, Range, Region, RegionId, Returns, Span,
-    Termination, Terminator, ValueId,
+    DataId, Definition, Exit, FunctionId, Op, Origin, Program, Range, Region, RegionId, Returns,
+    Span, Termination, Terminator, ValueId,
 };
 
 /// `program` without what nothing reads. The values nothing writes any more
 /// stay in its pools until [`super::drop_unwritten`].
 #[must_use]
 pub(crate) fn prune(mut program: Program) -> Program {
+    undefine_uncalled(&mut program);
     let read = Read::of(&program);
     let mut cut = Cut {
         dropped: vec![false; program.ops.len()],
@@ -53,6 +54,49 @@ pub(crate) fn prune(mut program: Program) -> Program {
     forwarded.apply_without(&mut program, &dropped);
     pack(&mut program);
     program
+}
+
+/// Leave of each function that no call reaches from the entry a declaration
+/// of nothing, so that no pass works on its body. IDs stay.
+pub(crate) fn undefine_uncalled(program: &mut Program) {
+    let mut called = vec![false; program.functions.len()];
+    let mut regions = Vec::new();
+    let mut call = |id: FunctionId, regions: &mut Vec<RegionId>| {
+        if !std::mem::replace(&mut called[id.index()], true) {
+            regions.extend(program.functions[id].body());
+        }
+    };
+    call(program.entry(), &mut regions);
+    if let Some(census) = program.census {
+        call(census, &mut regions);
+    }
+    while let Some(region) = regions.pop() {
+        if let Some(Exit::TailCall(function)) =
+            program.region(region).terminator.map(|end| end.exit)
+        {
+            call(function, &mut regions);
+        }
+        for op in program.ops(region) {
+            match *op {
+                Op::Call { function, .. } => call(function, &mut regions),
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => regions.extend([then_region, else_region]),
+                Op::Loop { body, .. } => regions.push(body),
+                _ => {}
+            }
+        }
+    }
+    for (function, called) in program.functions.iter_mut().zip(called) {
+        if !called && function.body().is_some() {
+            function.definition = Definition::External;
+            function.params = Range::EMPTY;
+            function.parameters = Range::EMPTY;
+            function.returns = Returns::Values(Range::EMPTY);
+        }
+    }
 }
 
 const ALIGNED: u32 = 16;

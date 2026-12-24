@@ -103,14 +103,15 @@ fn calls(p: &Program) -> usize {
         .count()
 }
 
-/// A function nothing else calls goes. One also called elsewhere stays, and
-/// is still called there.
+/// A function nothing else calls goes with the next pruning. One also called
+/// elsewhere stays, and is still called there.
 #[test]
 fn writes_out_a_small_loop_a_loop_calls() {
     for leaves in [Leaves::Within, Leaves::Past] {
         for outside in [false, true] {
             let (p, find) = summing(leaves, 2, outside);
             let written = called_loops(&p).expect("a small function that loops");
+            let written = super::prune::prune(written);
             validate(&written).unwrap();
             assert_eq!(calls(&written), usize::from(outside), "{leaves:?}");
             assert_eq!(written.function(find).body().is_some(), outside);
