@@ -552,19 +552,17 @@ impl Coverage<'_> {
                     .map(|(_, span)| *span);
                 let covers =
                     |other: &Vec<Pattern>| !head.guarded && !self.is_useful(&rows, other, columns);
-                let is_wider = covering
-                    .chunk_by(|one, other| one == other)
-                    .scan(0, |start, clause| {
-                        let from = *start;
-                        *start += clause.len();
-                        Some(&earlier[from..*start])
-                    })
-                    .any(|clause| clause.iter().all(covers));
-                let overlap = match (covered_by.is_some(), is_wider) {
-                    (true, true) => Overlap::Same,
-                    (true, false) => Overlap::Narrower,
-                    (false, true) => Overlap::Wider,
-                    (false, false) => Overlap::Partial,
+                let covers_clause = |span: Span| {
+                    let clause = earlier.iter().zip(&covering);
+                    clause
+                        .filter(|(_, of)| **of == span)
+                        .all(|(row, _)| covers(row))
+                };
+                let overlap = match covered_by {
+                    Some(earlier) if covers_clause(earlier) => Overlap::Same,
+                    Some(_) => Overlap::Narrower,
+                    None if covering.iter().any(|span| covers_clause(*span)) => Overlap::Wider,
+                    None => Overlap::Partial,
                 };
                 return Some(Unreachable {
                     span: head.span,
