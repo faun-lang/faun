@@ -87,7 +87,7 @@ fn run_command(command: Command, reports: Reports) -> Result<ExitCode, Diagnosti
             debug,
         } => test(&source, only.as_ref(), target, debug, reports)?,
         Command::ListPasses => emit::list_passes()?,
-        Command::Emit(command) => emit::emit(&command)?,
+        Command::Emit(command) => emit::emit(&command, reports.color)?,
         Command::Bundle {
             target,
             source,

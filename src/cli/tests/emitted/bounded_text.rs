@@ -365,7 +365,7 @@ fn uses_the_lengths_proven_for_built_text() {
 fn layout(source: &str) -> String {
     let package = Package::new("bounded-layout", source);
     let ran = Command::new(env!("CARGO_BIN_EXE_faun"))
-        .args(["emit", "storage"])
+        .args(["emit", "storage", "--facts"])
         .arg(package.entry())
         .output()
         .unwrap();
