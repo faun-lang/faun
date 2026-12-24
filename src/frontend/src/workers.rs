@@ -11,6 +11,7 @@
 //!
 //! `pack` writes a value's tags and numbers in order, and `unpack` reads them
 //! back, so what crosses between two heaps is bytes, and no count is shared.
+//! A list of numbers crosses as the bytes it lies in.
 //!
 //! This runs after resources are checked, since a value that contains one is
 //! given up by `pack` and is whole again after `unpack`.
@@ -81,6 +82,22 @@ struct Leaves {
     /// `%`, by which a number read for a word is known to fit it.
     remainder: Option<FunctionKey>,
 }
+
+/// The routines that count the numbers of one size in bytes, and read them.
+#[derive(Clone, Copy)]
+struct Block {
+    count: &'static str,
+    read: &'static str,
+}
+
+const WORDS: Block = Block {
+    count: "count_words",
+    read: "words_of_bytes",
+};
+const HALF_WORDS: Block = Block {
+    count: "count_half_words",
+    read: "half_words_of_bytes",
+};
 
 struct Part {
     key: FunctionKey,
@@ -305,14 +322,8 @@ impl<'a> Writer<'a> {
         let (sent, mut rest) = (fresh(), fresh());
         let given = local(site, parcel.signature.result, sent);
         let mut bindings = vec![
-            d::Binding {
-                pattern: bind(sent),
-                value: call(site, parcel, Vec::new()),
-            },
-            d::Binding {
-                pattern: bind(rest),
-                value: call(site, captured, vec![given.clone()]),
-            },
+            bound(bind(sent), call(site, parcel, Vec::new())),
+            bound(bind(rest), call(site, captured, vec![given.clone()])),
         ];
         let mut arguments = Vec::new();
         let parameters = &run.signature.parameters;
@@ -323,10 +334,8 @@ impl<'a> Writer<'a> {
             }
             let key = self.key(Direction::Unpack, ty, leaves, site);
             let (value, after) = (fresh(), fresh());
-            bindings.push(d::Binding {
-                pattern: Pattern::Product(vec![bind(value), bind(after)]),
-                value: call(site, &key, vec![local(site, self.bytes, rest)]),
-            });
+            let read = call(site, &key, vec![local(site, self.bytes, rest)]);
+            bindings.push(bound(pair_of(value, after), read));
             arguments.push(local(site, ty, value));
             rest = after;
         }
@@ -415,20 +424,43 @@ impl<'a> Writer<'a> {
         Ok(body(site, binds(parameters.len()), Vec::new(), result))
     }
 
-    /// How many values `ty` has, if it is a word of the standard library's,
+    /// How many bits `ty` has, if it is a word of the standard library's,
     /// which are types around a natural.
-    fn word_values(&self, ty: Type) -> Option<BigUint> {
+    fn word_bits(&self, ty: Type) -> Option<u32> {
         let TypeKind::Named(name, _) = ty.kind() else {
             return None;
         };
-        let bits: u32 = match self.cx.symbols.spelling(*name) {
-            "U8" => 8,
-            "U16" => 16,
-            "U32" => 32,
-            "U64" => 64,
-            _ => return None,
+        let word = self.cx.prelude.words.iter().find(|word| word.ty == *name)?;
+        word.name.strip_prefix('U')?.parse().ok()
+    }
+
+    /// How a list of type `ty` is copied as one block, where its elements are
+    /// words of a size that is copied so, or types around one, as a float is.
+    fn block(&self, ty: Type, site: ModuleSite) -> Result<Option<Block>, PassError> {
+        let TypeKind::Named(name, elements) = ty.kind() else {
+            return Ok(None);
         };
-        Some(BigUint::from(1u8) << bits)
+        let &[mut element] = elements.as_slice() else {
+            return Ok(None);
+        };
+        if *name != self.cx.prelude.list {
+            return Ok(None);
+        }
+        loop {
+            match self.word_bits(element) {
+                Some(64) => return Ok(Some(WORDS)),
+                Some(32) => return Ok(Some(HALF_WORDS)),
+                Some(_) => return Ok(None),
+                None => {}
+            }
+            if !matches!(element.kind(), TypeKind::Named(..)) || element == self.nat {
+                return Ok(None);
+            }
+            match self.cases(element, site)?.as_slice() {
+                [Case { fields, .. }] if fields.len() == 1 => element = fields[0],
+                _ => return Ok(None),
+            }
+        }
     }
 
     /// What packs or unpacks a value of `ty`.
@@ -479,10 +511,17 @@ impl<'a> Writer<'a> {
     }
 
     fn part(&mut self, part: Part) -> Result<d::Function, PassError> {
-        let cases = self.cases(part.ty, part.site)?;
-        let definition = match part.direction {
-            Direction::Pack => self.pack(&part, &cases),
-            Direction::Unpack => self.unpack(&part, &cases),
+        let definition = if let Some(block) = self.block(part.ty, part.site)? {
+            match part.direction {
+                Direction::Pack => self.pack_block(&part),
+                Direction::Unpack => self.unpack_block(&part, block),
+            }
+        } else {
+            let cases = self.cases(part.ty, part.site)?;
+            match part.direction {
+                Direction::Pack => self.pack(&part, &cases),
+                Direction::Unpack => self.unpack(&part, &cases),
+            }
         };
         Ok(d::Function {
             key: part.key,
@@ -490,6 +529,71 @@ impl<'a> Writer<'a> {
             captured: 0,
             definition,
         })
+    }
+
+    /// Append how many bytes a list lies in, and those.
+    fn pack_block(&mut self, part: &Part) -> d::Definition {
+        let [list, out, length, with_length, packed] = [0, 1, 2, 3, 4];
+        let (site, bytes, nat) = (part.site, self.bytes, self.nat);
+        let filled = Type::new(TypeKind::Tuple(vec![bytes, nat]));
+        let measure = self.external("size_in_bytes", vec![part.ty], nat, site);
+        let append = self.external("append_numbers", vec![part.ty, bytes, nat], filled, site);
+        let list = || local(site, part.ty, list);
+        let length_of_list = || local(site, nat, length);
+        let sized = vec![length_of_list(), local(site, bytes, out)];
+        let appended = vec![list(), local(site, bytes, with_length), length_of_list()];
+        let bindings = vec![
+            bound(bind(length), call(site, &measure, vec![list()])),
+            bound(bind(with_length), call(site, &part.leaves.number, sized)),
+            bound(
+                Pattern::Product(vec![bind(packed), Pattern::Wild]),
+                call(site, &append, appended),
+            ),
+        ];
+        body(site, binds(2), bindings, local(site, bytes, packed))
+    }
+
+    /// Read back what [`Self::pack_block`] wrote.
+    fn unpack_block(&mut self, part: &Part, block: Block) -> d::Definition {
+        let [from, packed, rest, count, list] = [0, 1, 2, 3, 4];
+        let (site, bytes, nat) = (part.site, self.bytes, self.nat);
+        let pair = part.key.signature.result;
+        let filled = Type::new(TypeKind::Tuple(vec![part.ty, nat]));
+        let counts = self.external(block.count, vec![bytes], nat, site);
+        let read = self.external(block.read, vec![bytes, nat], filled, site);
+        let packed_bytes = || local(site, bytes, packed);
+        let taken = call(site, &part.leaves.bytes, vec![local(site, bytes, from)]);
+        let bindings = vec![
+            bound(pair_of(packed, rest), taken),
+            bound(bind(count), call(site, &counts, vec![packed_bytes()])),
+        ];
+        let with_rest = |list| {
+            let both = vec![list, local(site, bytes, rest)];
+            expr(site, pair, ExprKind::Tuple(both))
+        };
+        let copied = d::Body {
+            bindings: vec![bound(
+                Pattern::Product(vec![bind(list), Pattern::Wild]),
+                call(site, &read, vec![packed_bytes(), local(site, nat, count)]),
+            )],
+            result: with_rest(local(site, part.ty, list)),
+        };
+        // A routine fills room that it is given, and there is none for no
+        // numbers.
+        let nil = ExprKind::Construct(self.cx.prelude.list_nil, Vec::new());
+        let arms = vec![
+            d::Arm {
+                rows: vec![row(number(0))],
+                body: with_rest(expr(site, part.ty, nil)),
+            },
+            d::Arm {
+                rows: vec![row(Pattern::Wild)],
+                body: expr(site, pair, ExprKind::Block(Box::new(copied))),
+            },
+        ];
+        let count = Box::new(local(site, nat, count));
+        let result = expr(site, pair, ExprKind::Match(count, arms));
+        body(site, binds(1), bindings, result)
     }
 
     /// Append which case it is, where there are several, then each field.
@@ -598,14 +702,19 @@ impl<'a> Writer<'a> {
     /// `field`, as a number that fits the type of `part` where that is a word.
     fn fitted(&self, part: &Part, field: d::Expr) -> d::Expr {
         if field.ty == self.nat
-            && let Some(values) = self.word_values(part.ty)
+            && let Some(bits) = self.word_bits(part.ty)
             && let Some(remainder) = &part.leaves.remainder
         {
+            let values = BigUint::from(1u8) << bits;
             let values = expr(part.site, self.nat, ExprKind::Natural(values));
             return call(part.site, remainder, vec![field, values]);
         }
         field
     }
+}
+
+const fn bound(pattern: Pattern, value: d::Expr) -> d::Binding {
+    d::Binding { pattern, value }
 }
 
 const fn expr(site: ModuleSite, ty: Type, kind: ExprKind) -> d::Expr {
@@ -629,6 +738,10 @@ fn call(site: ModuleSite, key: &FunctionKey, arguments: Vec<d::Expr>) -> d::Expr
 fn bind(at: impl TryInto<u32>) -> Pattern {
     let at = at.try_into().ok().expect("a sane field count");
     Pattern::Bind(LocalId(at))
+}
+
+fn pair_of(first: u32, second: u32) -> Pattern {
+    Pattern::Product(vec![bind(first), bind(second)])
 }
 
 fn binds(count: usize) -> Vec<Pattern> {

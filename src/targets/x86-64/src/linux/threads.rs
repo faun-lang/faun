@@ -277,6 +277,21 @@ pub(super) fn copy_in(builder: &mut Builder, args: &[VReg]) -> VReg {
     args[2]
 }
 
+pub(super) fn size_in_bytes(_: &mut Builder, args: &[VReg]) -> VReg {
+    args[1]
+}
+
+/// How many numbers of `1 << BYTES` bytes the bytes are.
+pub(super) fn count_numbers<const BYTES: u8>(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.shift_down(args[1], BYTES)
+}
+
+/// Fills the room with what is passed, and returns how many elements it has.
+pub(super) fn copy_numbers(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.copy(args[0], args[2], args[1]);
+    args[3]
+}
+
 /// The new thread has nothing of the old one's but `r8`, its block, which
 /// `fs` points at too. `rbp` is zero, which ends a chain of frames.
 pub(crate) fn clone_thread(out: &mut Emitter, entry: crate::machine::Label) {

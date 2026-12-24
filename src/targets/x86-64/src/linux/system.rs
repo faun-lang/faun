@@ -252,6 +252,12 @@ pub(crate) const ROUTINES: Routines = &[
     ("copy_out!", threads::copy_out),
     ("copy_in!", threads::copy_in),
     ("release!", threads::release),
+    ("size_in_bytes", threads::size_in_bytes),
+    ("append_numbers", threads::copy_numbers),
+    ("count_words", threads::count_numbers::<3>),
+    ("words_of_bytes", threads::copy_numbers),
+    ("count_half_words", threads::count_numbers::<2>),
+    ("half_words_of_bytes", threads::copy_numbers),
     ("event_fd!", system_call::<290>),
 ];
 

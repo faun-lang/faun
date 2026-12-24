@@ -39,6 +39,12 @@ export {
   start_worker!,
   pack,
   unpack,
+  size_in_bytes,
+  append_numbers,
+  count_words,
+  words_of_bytes,
+  count_half_words,
+  half_words_of_bytes,
   start_thread!,
   restart!,
   desk!,
@@ -220,6 +226,16 @@ unpack : (
   List(U8) -> (List(U8), List(U8)),
   (Nat, Nat) -> Nat,
 ) -> (a, List(U8))
+
+# What the compiler makes of these for a list of numbers, which is copied as the
+# bytes it lies in: how many those are, the bytes with them added, and how many
+# numbers of eight or four bytes some bytes are, and those.
+size_in_bytes : List(a) -> Nat
+append_numbers : (List(a), List(U8), Nat) -> (List(U8), Nat)
+count_words : List(U8) -> Nat
+words_of_bytes : (List(U8), Nat) -> (List(a), Nat)
+count_half_words : List(U8) -> Nat
+half_words_of_bytes : (List(U8), Nat) -> (List(a), Nat)
 
 # What the compiler makes `start_worker!` of: a thread that starts at the
 # program's entry, and there which worker it is and what it was started with.
