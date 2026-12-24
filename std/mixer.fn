@@ -65,7 +65,10 @@ expect mixer_finish(mixer_seeded(0)) != mixer_finish(mixer_seeded(1))
 # are, would share one place.
 mixer_finish : Mixer -> U64
 mixer_finish(Mixer(state)) -> (state * odd).rotate_left(32)
-expect List.range(59).all(|shift| (
-  digests = List.range(64).map(|n| mixer_finish(mixer_seeded(0).write_u64(U64.wrap(n) << shift)))
-  Set.of_list(digests.map(|digest| digest & 63)).size() > 16
+expect [0, 20, 40, 58].all(|shift| (
+  places = List.range(16).fold(U64.zero, |found, n| (
+    digest = mixer_finish(mixer_seeded(0).write_u64(U64.wrap(n) << shift))
+    found | (1 << (digest & 63).to_nat())
+  ))
+  places.count_ones() > 8
 ))

@@ -130,6 +130,37 @@ fn target_expectations_hold() {
     }
 }
 
+/// The mixer's own expectation tries a few shifts, which every target can
+/// afford. This one tries every shift that leaves 64 keys apart.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn hash_spreads_keys_apart_at_any_bits() {
+    const SPREADS: &str = "
+expect List.range(59).all(|shift| (
+  digests = List.range(64).map(|n| mixer_finish(mixer_seeded(0).write_u64(U64.wrap(n) << shift)))
+  Set.of_list(digests.map(|digest| digest & 63)).size() > 16
+))
+";
+    let package = support::Package::new("hash-spread", "");
+    let root = package.entry().with_file_name("std");
+    copy_standard(&standard(), &root);
+    for target in ["shared", "x86_64-linux"] {
+        let target = Path::new("targets").join(target);
+        copy_standard(&standard().join(&target), &root.join(&target));
+    }
+    let mixer = root.join("mixer.fn");
+    let text = std::fs::read_to_string(&mixer).unwrap();
+    std::fs::write(&mixer, text + SPREADS).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("test")
+        .arg(&mixer)
+        .env("FAUN_STD", &root)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+}
+
 /// These modules need their own target's `system` and `calls`, so they cannot
 /// be in the package the targets share, and each target has a copy.
 #[test]
