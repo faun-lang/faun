@@ -31,8 +31,8 @@
 //! parameter nothing reads is handed is pure work nothing needs, which a pass
 //! may leave out even where it would not have come back.
 
-use super::cleanup::Inert;
 use super::copy::{self, Scope};
+use super::inert::Inert;
 use super::program::FunctionBody;
 use super::{Atom, Body, Expr, ExprId, FnId, Local, Program};
 
@@ -206,7 +206,7 @@ impl Reader<'_> {
                 }
             }
             Expr::Call(callee, args) => {
-                if use_result == ResultUse::Required || !self.inert.pure[callee.index()] {
+                if use_result == ResultUse::Required || !self.inert.is_pure(callee) {
                     for (atom, &read) in program.atoms(args).iter().zip(&self.read[callee.index()])
                     {
                         if read {
