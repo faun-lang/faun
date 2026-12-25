@@ -105,8 +105,8 @@ Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
 
 The rest is a Faun library, [tasks.fn](../library/targets/x86_64-linux/tasks.fn). It
 contains the functions above, the timers and the loop that waits in `epoll` on Linux and
-in `poll` on macOS. It also uses
-`wrap` and `unwrap` from the compiler, to keep tasks of different types in one list.
+in `poll` on macOS. It also uses `wrap` and `unwrap` from the compiler, to keep tasks of
+different types in one list.
 
 A library function that waits first tries to pause. `pause_task!` returns its second
 argument when no task is running, and the function then blocks in the system call:
