@@ -1,4 +1,4 @@
-//! Display compiler diagnostics and the results of Faun expectations.
+//! Prints diagnostics and the results of expectations.
 
 use std::fs;
 use std::io::{self, IsTerminal, Write};
@@ -59,8 +59,10 @@ fn colors(output: &impl IsTerminal) -> bool {
     is_colored(variable, output)
 }
 
-/// `variable` returns only variables set to something. The precedence of
-/// `CLICOLOR_FORCE` and `FORCE_COLOR` over `NO_COLOR` follows the `anstream`
+/// Returns whether to colour the output. `variable` must return only variables
+/// that aren't empty.
+///
+/// `CLICOLOR_FORCE` and `FORCE_COLOR` win over `NO_COLOR`, as in the `anstream`
 /// crate, which cargo uses.
 fn is_colored(variable: impl Fn(&str) -> Option<std::ffi::OsString>, output: Output) -> bool {
     let forced = ["CLICOLOR_FORCE", "FORCE_COLOR"]
@@ -75,7 +77,8 @@ enum Output {
     Elsewhere,
 }
 
-/// Reports the warnings before anything the output goes on to print.
+/// Prints the warnings, then returns an error if there are any and
+/// `on_warnings` is `Fail`.
 pub(crate) fn report_warnings<T>(
     checked: WithWarnings<T>,
     on_warnings: OnWarnings,

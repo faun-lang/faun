@@ -14,15 +14,15 @@ pub fn mismatch(types: Types) -> Message {
     Message::new(MISMATCHED).types(types)
 }
 
-/// Why two types cannot be one.
+/// The reason that two types cannot be the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conflict {
-    /// They differ, which a mismatch already says.
+    /// The types differ, and the message for the mismatch already says so.
     Incompatible,
     ContainsItself,
     /// A signature's `*` meets a type that has none.
     NoRest,
-    /// Two of a signature's `*` meet.
+    /// Two different `*` of a signature meet.
     OtherRest,
     SameRest,
     /// The same tag appears with two numbers of fields.
@@ -94,7 +94,7 @@ fn quoted(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| format!("`{name}`")).collect()
 }
 
-/// What a `*` stands for.
+/// The kind of members that a `*` stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rest {
     Tags,
@@ -109,7 +109,8 @@ pub fn caller_chooses(error: PassError, rest: Rest) -> PassError {
     })
 }
 
-/// A definition gives `tags` that its row leaves to its `*`.
+/// A definition returns `tags` that its row does not list. The row's `*` does
+/// not allow them, because the caller chooses the tags that it stands for.
 #[must_use]
 pub fn tags_beyond_rest(error: PassError, tags: &[&str]) -> PassError {
     caller_chooses(error, Rest::Tags).help(format!(
@@ -137,7 +138,8 @@ pub enum Expectation {
     CopiedList,
     /// A value that `*` copies into a record.
     CopiedRecord,
-    /// A branch of an `if` or an `is` that is a whole line.
+    /// A branch of an `if` or an `is` that is on a line of its own, where
+    /// nothing reads the value.
     NoValue,
 }
 
@@ -172,12 +174,13 @@ pub fn because(error: PassError, expectation: Expectation) -> PassError {
     }
 }
 
-/// [`titled`], or the error as it was.
+/// Changes the title as [`titled`] does, or returns the error unchanged.
 fn wrong_title(error: PassError, title: impl Into<String>) -> PassError {
     titled(error, title).unwrap_or_else(|error| error)
 }
 
-/// Say what has the wrong type, in an error that says only that types differ.
+/// Replaces the title `mismatched types` with a more specific one. An error
+/// with any other title is returned unchanged in `Err`.
 fn titled(error: PassError, title: impl Into<String>) -> Result<PassError, PassError> {
     if error.message == MISMATCHED {
         Ok(error.retitled(title))
@@ -192,11 +195,11 @@ pub(crate) fn wrong_type(error: PassError, subject: &str) -> PassError {
     wrong_title(error, format!("{subject} has the wrong type"))
 }
 
-/// What a signature gives the type of.
+/// The part of a definition whose type a signature gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signed<'a> {
     Parameter,
-    /// What the function of this name returns.
+    /// The result of the function of this name.
     Result(&'a str),
     /// The definition of this name, which has no parameters.
     Value(&'a str),
@@ -225,7 +228,7 @@ pub fn because_of_type(
     error.also(module, span, label)
 }
 
-/// Values that have one type.
+/// Values that need to have the same type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alike {
     Operands,
@@ -255,13 +258,12 @@ pub fn because_of_value(
     error.also(module, span, label)
 }
 
-/// The other operand is a number.
+/// One operand is a `Result`, and the other is a number.
 #[must_use]
 pub fn result_as_operand(ty: &str) -> Message {
     Message::new("this operand is a `Result`, not a number").label(format!("this is `{ty}`"))
 }
 
-/// What gives one of several values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     If,
@@ -302,7 +304,7 @@ pub fn contains_a_record(error: PassError, ty: &str) -> PassError {
     ))
 }
 
-/// Undo [`block_without_value`].
+/// Removes the note that [`block_without_value`] adds.
 #[must_use]
 pub fn line_without_value(mut error: PassError) -> PassError {
     error.advice.notes.retain(|note| note != UNIT_BLOCK_NOTE);
@@ -317,7 +319,8 @@ pub fn tag_meant_as_element(error: PassError, ty: &str) -> PassError {
     ))
 }
 
-/// A type variable is spelled like `ty`, but for its capital.
+/// A type variable has the name of the type `ty`, but with a lowercase first
+/// letter.
 #[must_use]
 pub fn variable_meant_as_type(error: PassError, ty: &str) -> PassError {
     error

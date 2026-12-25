@@ -30,17 +30,18 @@ Avoid the patterns that AI writing is known for. The
 [humanizer](https://github.com/blader/humanizer) skill lists them with
 examples. These are the ones that turn up most in our own docs:
 
-| Pattern                      | Example                                                     | Instead                                                                               |
-| ---------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| X, not Y                     | "Shape, not name."                                          | Say what is true, in a full sentence.                                                 |
-| X, never Y                   | "A miss costs speed, never meaning."                        | "The program still gives the right answer but runs slower."                           |
-| A slogan                     | "Simple in, simple out."                                    | Give the instruction.                                                                 |
-| Ending on what didn't happen | "It becomes one loop and builds no lists."                  | "It compiles to a single loop."                                                       |
-| Things that act like people  | "every sentence the compiler says"                          | "every message the compiler prints"                                                   |
-| Announcing the next sentence | "Four ideas explain the design:"                            | Start with the first idea.                                                            |
-| A bold label on every bullet | "**Examples teach.** Put them…"                             | Write a paragraph, or a plain list.                                                   |
-| A clause as a description    | "What each pixel holds, in this order."                     | Use a noun: "The channels of each pixel, in order."                                   |
-| Describing in the abstract   | "It recognizes operations from the code that defines them." | "`+` on `Nat` is a recursive function, and the compiler can tell that it's addition." |
+| Pattern                       | Example                                                                      | Instead                                                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| X, not Y                      | "Shape, not name."                                                           | Say what is true, in a full sentence.                                                                         |
+| X, never Y                    | "A miss costs speed, never meaning."                                         | "The program still gives the right answer but runs slower."                                                   |
+| A slogan                      | "Simple in, simple out."                                                     | Give the instruction.                                                                                         |
+| Ending on what didn't happen  | "It becomes one loop and builds no lists."                                   | "It compiles to a single loop."                                                                               |
+| Things that act like people   | "every sentence the compiler says"                                           | "every message the compiler prints"                                                                           |
+| Announcing the next sentence  | "Four ideas explain the design:"                                             | Start with the first idea.                                                                                    |
+| A bold label on every bullet  | "**Examples teach.** Put them…"                                              | Write a paragraph, or a plain list.                                                                           |
+| A clause as a description     | "What each pixel holds, in this order."                                      | Use a noun: "The channels of each pixel, in order."                                                           |
+| Describing in the abstract    | "It recognizes operations from the code that defines them."                  | "`+` on `Nat` is a recursive function, and the compiler can tell that it's addition."                         |
+| Several ideas in one sentence | "A builder's record calls its function, so an effect's may stand on a line." | Give each idea a sentence and show the code: "`f!.{a: x}` calls `f!`. You can write it on a line of its own." |
 
 A real contrast is fine when a reader might expect the other half, and so is
 "never" in a guarantee.

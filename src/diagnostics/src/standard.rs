@@ -1,5 +1,5 @@
-//! What can be wrong with the standard library or a target's host module,
-//! which the compiler builds on. A program causes none of these.
+//! Mistakes in the standard library or in a target's host module. A user's
+//! program can't cause any of these.
 
 use std::fmt::Display;
 

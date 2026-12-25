@@ -1,11 +1,14 @@
-//! The helpers a program defines before its `main!`: plain ones, ones that
-//! recurse down a list, a tree or a count, so that each ends, and pairs
-//! that walk a list by turns, each handing it to the other in tail position.
+//! Generates the helpers that a program defines before its `main!`.
+//!
+//! Some are plain functions. Others recurse on a list, a tree or a count that
+//! gets smaller at each call, so they end. There are also pairs that walk a
+//! list together, where each tail-calls the other with the rest of the list.
 
 use super::{Generator, Parameter, Profile, Scope, Signature};
 use crate::program::{Binding, Clause, Expr, Helper, Kind, Pattern, Ty, constructor_name};
 
-/// A recursive helper's parameters after the one it recurses on.
+/// The parameters of a recursive helper, without the value it recurses on and
+/// the value it carries.
 struct Rest {
     names: Vec<String>,
     tys: Vec<Ty>,
@@ -98,7 +101,7 @@ impl Generator {
         (helper(name, parameters, result, vec![clause]), values)
     }
 
-    /// Down a list, a value carried and returned at the end.
+    /// Walks a list with a carried value, which it returns at the end.
     fn walk_carrying(&mut self, name: String) -> (Helper, Vec<Parameter>) {
         let (element, result, rest) = (self.types().element(), self.types().any(2), self.rest());
         let (first, tail, carried) = (self.name("e"), self.name("t"), self.name("a"));
@@ -124,10 +127,12 @@ impl Generator {
         finished(name, parameters, result, clauses)
     }
 
-    /// Down a list by turns: the first walk hands the rest to the second
-    /// whatever it finds, and the second hands it back or goes on itself,
-    /// each call the last thing its caller does. The second is called from
-    /// two places, so it is never moved into the first and made one loop.
+    /// Generates two helpers that walk a list together with tail calls. The
+    /// first always passes the rest of the list to the second. The second
+    /// passes it to the first or to itself.
+    ///
+    /// The second is called from more than one place. This keeps the compiler
+    /// from inlining it into the first and making the pair one loop.
     fn walks_by_turns(&mut self, name: String) -> (Helper, Helper, Vec<Parameter>) {
         let element = self.types().element();
         let result = if self.rng.chance(35) {
@@ -153,8 +158,8 @@ impl Generator {
         (first, second, callers)
     }
 
-    /// The clauses of one walk of [`Self::walks_by_turns`], which calls
-    /// `next[0]` where a test on the element holds and `next[1]` otherwise.
+    /// Returns the clauses of one helper of [`Self::walks_by_turns`]. For each
+    /// element, it calls `next[0]` if a test succeeds and `next[1]` otherwise.
     fn turn(&mut self, next: [&str; 2], element: &Ty, result: &Ty, rest: &Rest) -> Vec<Clause> {
         let (first, tail, carried) = (self.name("e"), self.name("t"), self.name("a"));
         let list = Ty::list(element.clone());
@@ -193,7 +198,8 @@ impl Generator {
         }
     }
 
-    /// Down a list, each call's result made from the call below it.
+    /// Walks a list. Each call computes its result from the result of the call
+    /// for the rest of the list.
     fn walk_returning(&mut self, name: String) -> (Helper, Vec<Parameter>) {
         let (element, result, rest) = (self.types().element(), self.types().any(2), self.rest());
         let (first, tail) = (self.name("e"), self.name("t"));
@@ -221,7 +227,7 @@ impl Generator {
         finished(name, parameters, result, clauses)
     }
 
-    /// What a recursion returns where it stops.
+    /// The result of a recursion where it ends.
     fn end(&mut self, result: &Ty, rest: &Rest) -> Expr {
         let end = self.expr(result, &rest.scope(), 2);
         if *result == Ty::Nat {
@@ -231,8 +237,8 @@ impl Generator {
         }
     }
 
-    /// A block binding the result of each of `calls` of the helper `name`,
-    /// then combining them.
+    /// A block that calls the helper `name` once for each of `calls`, binds the
+    /// results and then combines them.
     fn returned_from(
         &mut self,
         name: &str,
@@ -253,9 +259,9 @@ impl Generator {
         Expr::new(result.clone(), Kind::Block(bindings, Box::new(combined)))
     }
 
-    /// Down a tree of a declared type: a clause for each variant, calling
-    /// itself on each field of the type. A program without such a type gets
-    /// a plain helper.
+    /// Walks a tree of a declared type. Each variant has a clause, which calls
+    /// the helper on each field that has the tree's type. If the program
+    /// declares no type, this returns a plain helper.
     fn descent(&mut self, name: String) -> (Helper, Vec<Parameter>) {
         if self.types.is_empty() {
             return self.plain(name);
@@ -318,9 +324,9 @@ impl Generator {
         self.returned_from(name, result, calls, &scope)
     }
 
-    /// Down a count, a value carried and returned at zero.
+    /// Counts down with a carried value, which it returns at zero.
     fn count_carrying(&mut self, name: String) -> (Helper, Vec<Parameter>) {
-        // A list carried down a count is what a caller's loop passes on.
+        // A caller's loop can pass the list it carries on to this helper.
         let result = if self.rng.chance(50) {
             Ty::list(self.types().element())
         } else {
@@ -351,7 +357,8 @@ impl Generator {
         (helper, callers)
     }
 
-    /// Down a count, each call's result made from the call below it.
+    /// Counts down. Each call computes its result from the result of the call
+    /// below it.
     fn count_returning(&mut self, name: String) -> (Helper, Vec<Parameter>) {
         let (result, rest) = (self.types().any(2), self.rest());
         let left = self.name("k");

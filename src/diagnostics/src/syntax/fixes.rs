@@ -1,8 +1,9 @@
-//! What to type instead, where one error has many likely causes.
+//! Suggestions for errors that have many likely causes.
 //!
-//! The parser finds the [`Fix`] apart from the error it helps, which another
-//! function here words. Code it passes is the reader's own, written as Faun
-//! would write it, and is `None` where that is too long to show.
+//! The parser chooses the [`Fix`] separately from the error's message, which
+//! comes from another function in this crate. The code that it passes is the
+//! reader's own, rewritten as Faun. The code is `None` if it is too long to
+//! show.
 
 use crate::diagnostic::{Advised, Message};
 
@@ -23,7 +24,7 @@ impl Fix {
 
 // Definitions.
 
-/// `def f(x)`, which is `head` without its keyword.
+/// `def f(x)`. `head` is the code without the keyword.
 pub fn start_with_function(head: &str, body: Option<&str>) -> Fix {
     let body = body.unwrap_or("…");
     Fix(format!(
@@ -116,7 +117,7 @@ pub fn write_one_colon(name: &str, ty: Option<&str>) -> Fix {
     Fix(format!("write one `:`: `{name} : {ty}`"))
 }
 
-/// `name += …`, whose new `value` is written whole.
+/// `name += …`. `value` is the whole new value, such as `name + 1`.
 pub fn bind_again(name: &str, value: &str) -> Fix {
     Fix(format!("bind the name again: `{name} = {value}`"))
 }
@@ -199,7 +200,7 @@ pub fn write_another_if() -> Fix {
     Fix::new("write `if`: conditions are tried in order")
 }
 
-/// What `for x in xs` goes through, and names each time.
+/// The parts of `for x in xs`: the name `x` and the code of the list.
 #[derive(Clone, Debug)]
 pub struct Loop<'a> {
     pub item: &'a str,
@@ -217,7 +218,8 @@ pub fn map_or_fold(written: Option<Loop<'_>>) -> Fix {
     ))
 }
 
-/// `[… for x in xs]`, as `written` with a method.
+/// `[… for x in xs]`. `written` is the call of a method, such as
+/// `xs.map(|x| …)`.
 pub fn map_list(written: Option<&str>) -> Fix {
     let written = written.unwrap_or("xs.map(|x| …)");
     Fix(format!("call a list's method: `{written}`"))
@@ -227,7 +229,8 @@ pub fn write_recursion() -> Fix {
     Fix::new("write a function that calls itself")
 }
 
-// Operators. Each takes the whole expression with Faun's operator in it.
+// Operators. Each function takes the whole expression, already rewritten with
+// Faun's operator.
 
 pub fn write_not(written: Option<&str>) -> Fix {
     let written = written.unwrap_or("!a");
@@ -319,7 +322,7 @@ pub fn call_contains(written: Option<&str>) -> Fix {
     Fix(format!("call `contains`: `{written}`"))
 }
 
-/// `a as T`, as `written` with a call.
+/// `a as T`. `written` is the conversion as a call, such as `a.to_int()`.
 pub fn convert_with_call(written: Option<&str>) -> Fix {
     let written = written.unwrap_or("a.to_int()");
     Fix(format!("convert with a call: `{written}`"))
@@ -338,7 +341,7 @@ pub fn write_list_with_rest(written: Option<&str>) -> Fix {
 
 // Calls.
 
-/// `a b` between brackets, with a comma as `written`.
+/// `a b` between brackets. `written` is the same code with a comma.
 pub fn write_comma(written: Option<&str>) -> Fix {
     let written = written.map_or_else(String::new, |written| format!(": `{written}`"));
     Fix(format!("write a comma between them{written}"))

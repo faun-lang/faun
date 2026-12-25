@@ -1,8 +1,10 @@
-//! Structured frontend diagnostics and the source locations they refer to.
+//! Errors and warnings, the code they mark, and the advice they give.
 //!
-//! Locations resolve while the source is available so diagnostics can
-//! render independently of it. Wide type mismatches move to a note to
-//! keep the snippet within [`WIDTH`] columns.
+//! A pass reports a [`PassError`], which has only a module's id and a span.
+//! [`PassError::into_diagnostic`] looks up the path and the text of the line,
+//! so a [`Diagnostic`] can be printed without the source. The types of a
+//! mismatch move to a note if their label is long and would go past [`WIDTH`]
+//! columns.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +20,7 @@ use crate::source::BYTE_ORDER_MARK;
 use crate::source::Source;
 use crate::source::Span;
 
-/// The width matches the default terminal width used by rustc and Elm.
+/// The number of columns that a message is laid out for.
 pub const WIDTH: usize = 80;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +52,7 @@ impl Types {
         }
     }
 
-    /// The label where nothing else shows the types.
+    /// Returns the label for a message in which no note shows the types.
     fn label(&self) -> String {
         match &self.differing {
             Some(part) if part.is_whole_difference => part.label(),
@@ -58,7 +60,7 @@ impl Types {
         }
     }
 
-    /// The label above a note that shows the types.
+    /// Returns the label for a message in which a note shows the types.
     fn short_label(&self) -> String {
         self.differing
             .as_ref()
@@ -89,7 +91,8 @@ pub struct Advice {
     pub(crate) types: Option<Box<Types>>,
     pub(crate) notes: Vec<String>,
     pub(crate) help: Vec<String>,
-    /// Whether one change mends every error of this message in its module.
+    /// Whether one change, such as an import, fixes every error in the module
+    /// that has the same message.
     pub(crate) has_one_fix: bool,
 }
 
@@ -105,7 +108,7 @@ impl Advice {
     }
 }
 
-/// An error that a pass can pass on for more advice.
+/// An error to which notes, help and a label can still be added.
 pub trait HasAdvice: Sized {
     fn advice(&mut self) -> &mut Advice;
 
@@ -127,9 +130,12 @@ pub trait HasAdvice: Sized {
     }
 }
 
-/// Words an error's advice, which only this crate does.
+/// The methods that add text to an error. They are private to this crate, so
+/// that a pass can't write a message of its own.
 pub(crate) trait Advised: HasAdvice {
-    /// Shows only the first error of this message in its module.
+    /// Marks an error that one change fixes everywhere in its module.
+    /// [`PassErrors`](crate::PassErrors) then shows the first error with this
+    /// message and lists the lines of the others that have no rewrite.
     #[must_use]
     fn with_one_fix(mut self) -> Self {
         self.advice().has_one_fix = true;
@@ -184,7 +190,8 @@ pub fn listed(names: &[&str], last: &str) -> String {
     }
 }
 
-/// `ty` in backticks after `a` or `an`, as it is read aloud.
+/// Returns `ty` in backticks after the article it is read with, as in
+/// `` a `Nat` `` and `` an `F32` ``.
 #[must_use]
 pub fn with_article(ty: &str) -> String {
     let article = if ty.starts_with(['A', 'E', 'I', 'O']) || matches!(ty, "F32" | "F64") {
@@ -216,7 +223,7 @@ pub struct SiteLabel {
     pub text: String,
 }
 
-/// What an error says, before its place is known.
+/// The text and the advice of an error that has no location yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Message {
@@ -262,16 +269,17 @@ impl HasAdvice for Message {
     }
 }
 
-/// Passes record module spans so they can report errors without source text.
+/// An error at a span of a module, which a pass can report without having the
+/// source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PassError {
     pub message: String,
     pub at: ModuleSite,
-    /// Boxing keeps the result small on the success path.
+    /// Boxed so that a `Result` with this error stays small.
     pub advice: Box<Advice>,
     pub secondary: Vec<SiteLabel>,
-    /// A help that writes the reader's own code fixed.
+    /// A help that shows the reader's own code with the fix applied.
     pub rewrite: Option<Box<Rewrite>>,
 }
 
@@ -290,15 +298,15 @@ impl PassError {
         self
     }
 
-    /// Add a help that writes the marked code as the reader wrote it, with
-    /// `suffix` after it.
+    /// Adds a help that shows the marked code with `suffix` after it. For the
+    /// code `xs.size` and the suffix `()`, it shows `xs.size()`.
     #[must_use]
     pub(crate) fn complete(self, help: impl Into<String>, suffix: impl Into<String>) -> Self {
         let code = vec![Piece::Source(self.at.span), Piece::Text(suffix.into())];
         self.rewrite(help, code)
     }
 
-    /// Add a help that ends in `code`. It replaces an earlier one.
+    /// Adds a help that ends with `code`, in place of any earlier rewrite.
     #[must_use]
     pub(crate) fn rewrite(self, help: impl Into<String>, code: Vec<Piece>) -> Self {
         let help = help.into();
@@ -351,10 +359,10 @@ impl HasAdvice for PassError {
 
 const REPORT_BUG: &str = "report the bug with the program that triggers it";
 
-/// A rule of the compiler's own that it found broken after checking.
+/// A rule of the compiler's own that turned out to be broken after checking.
 ///
-/// It is not a [`PassError`] until it has a place, so a pass cannot report
-/// one without.
+/// It has no location. A pass reports a [`PassError`], so it has to call
+/// [`Defect::at`] with one first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Defect {
     rule: String,
@@ -373,7 +381,8 @@ impl Defect {
     }
 }
 
-/// The error of a step that may not know its own place.
+/// An error from a step that may not know the location of its code. The caller
+/// adds a location to a [`Defect`] with [`LocateDefect::or_defect_at`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepError {
     Located(PassError),
@@ -393,10 +402,11 @@ impl From<Defect> for StepError {
 }
 
 pub trait LocateDefect<T> {
-    /// Places a defect at `site`, and leaves an error its own place.
+    /// Reports a defect at `site`. An error that already has a location keeps
+    /// it.
     ///
     /// # Errors
-    /// Returns the error, placed.
+    /// Returns the error with its location.
     fn or_defect_at(self, site: ModuleSite) -> Result<T, PassError>;
 }
 
@@ -418,7 +428,7 @@ pub struct Location {
     pub column: usize,
     /// The source line excludes its trailing newline.
     pub text: String,
-    /// Width counts at least one character on the starting line.
+    /// The number of marked characters on this line, which is at least one.
     pub width: usize,
 }
 
@@ -477,11 +487,12 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    /// An error with this message and no location. Public for tools, whose
-    /// messages are their own: the compiler's are all worded in this crate.
+    /// Creates an error with this message and no location. This is public for
+    /// tools, which write their own messages. The compiler's are in this crate.
     ///
-    /// This, [`Self::secondary`], [`Self::note`] and [`Self::help`] follow
-    /// `docs/diagnostics.md`: lowercase first letter, no full stop.
+    /// The text for this, [`Self::secondary`], [`Self::note`] and
+    /// [`Self::help`] follows `docs/diagnostics.md`. It starts with a lowercase
+    /// letter and has no full stop at the end.
     ///
     /// # Panics
     /// Panics in a debug build if the message breaks a rule that is checked.
@@ -532,7 +543,7 @@ impl Diagnostic {
         self
     }
 
-    /// Places a diagnostic that has no location of its own.
+    /// Adds a location, unless the diagnostic already has one.
     #[must_use]
     pub fn or_at(self, source: &Source, span: Span) -> Self {
         self.or_at_location(Location::of(source, span))
@@ -547,7 +558,7 @@ impl Diagnostic {
         }
     }
 
-    /// The label requires a primary location.
+    /// Sets the text of the primary label. Does nothing without a location.
     #[must_use]
     pub(crate) fn label(mut self, text: impl Into<String>) -> Self {
         if let Some(primary) = self.labels.first_mut() {
@@ -567,8 +578,10 @@ impl Diagnostic {
         diagnostic
     }
 
-    /// Marks other code that explains the error, with what it is. Does nothing
-    /// before [`Self::at`] has given the error a place. Public for tools.
+    /// Marks other code that explains the error, with a label that describes
+    /// it. This is public for tools.
+    ///
+    /// Does nothing if the error has no location yet.
     ///
     /// # Panics
     /// Panics as [`Self::new`] does.
@@ -578,7 +591,7 @@ impl Diagnostic {
         self.secondary_at(location, text)
     }
 
-    /// A secondary label requires a primary location.
+    /// Does nothing if the error has no location yet.
     #[must_use]
     pub(crate) fn secondary_at(mut self, location: Location, text: impl Into<String>) -> Self {
         if !self.labels.is_empty() {
@@ -611,7 +624,8 @@ impl Diagnostic {
         self
     }
 
-    /// Adds a fact that makes the code wrong, as a statement. Public for tools.
+    /// Adds a statement of the fact that makes the code wrong. This is public
+    /// for tools.
     ///
     /// # Panics
     /// Panics as [`Self::new`] does.
@@ -621,7 +635,7 @@ impl Diagnostic {
         self
     }
 
-    /// Adds what to type instead, as an instruction. Public for tools.
+    /// Adds an instruction for what to type instead. This is public for tools.
     ///
     /// # Panics
     /// Panics as [`Self::new`] does.

@@ -11,7 +11,7 @@ pub fn miscounted_parameters(name: &str, expected: usize, written: usize) -> Mes
     ))
 }
 
-/// What decides how many parameters every clause has.
+/// The code that sets how many parameters every clause of a definition has.
 #[derive(Clone, Copy, Debug)]
 pub enum ParameterCount {
     FirstClause(usize),
@@ -41,7 +41,8 @@ pub fn parameters_or_tuple(error: PassError) -> PassError {
     error.note("`(A, B) -> C` takes 2 parameters, and `((A, B)) -> C` takes one tuple")
 }
 
-/// `member` is how a clause of the definition `name` is written.
+/// The definition `name` has a signature but no clause. `member` is the name
+/// that a clause is written with.
 #[must_use]
 pub fn needs_clause(name: &str, member: &str, parameters: usize) -> Message {
     let clause = match parameters {

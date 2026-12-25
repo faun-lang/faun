@@ -1,4 +1,6 @@
-//! A recursive record update with a consumed root or a surviving alias.
+//! Generates programs that update every node of a recursive tree. In some of
+//! them the old tree is used again afterwards, or each node has the same child
+//! twice.
 
 use crate::program::{
     Binding, Clause, Declared, Expr, Helper, Kind, Pattern, Program, SIZE, Statement, Ty, Word,

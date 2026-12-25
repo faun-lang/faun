@@ -1,15 +1,17 @@
 //! Reduces a program that fails to a small one that still does.
 //!
-//! Enter at [`shrink`]. Every step rewrites the generator's own typed
-//! program, so a result stays well-typed: a statement, a helper, a clause,
-//! an arm or a binding removed, or an expression replaced by a smaller one
-//! of its type. A step that breaks a name's scope fails to compile, which
-//! the test reports as not failing, so the step is undone.
+//! Start at [`shrink`]. Each step removes a part of the program, such as a
+//! statement or a match arm, or replaces an expression by a smaller one of the
+//! same type. The steps change the generator's typed program, so types still
+//! match.
+//!
+//! A step can remove a name that is still used. The program then fails to
+//! compile, the test reports that the failure is gone, and the step is undone.
 
 use crate::program::{Arm, Binding, Declared, Expr, Kind, Program, Statement};
 
-/// `program` reduced until no step keeps `fails` true, or `fails` says to
-/// stop by returning `None`.
+/// Reduces `program` until no step gives a smaller program that still fails.
+/// Stops early if `fails` returns `None`.
 pub(crate) fn shrink(
     program: &Program,
     fails: &mut dyn FnMut(&Program) -> Option<bool>,
@@ -37,8 +39,8 @@ pub(crate) fn shrink(
 
 type Test<'a> = &'a mut dyn FnMut(&Program) -> Option<bool>;
 
-/// Tries removing each of a program's `count(program)` parts, last first,
-/// so that what uses a name goes before what binds it.
+/// Tries removing each of the program's `count(program)` parts. It starts with
+/// the last, so that the uses of a name are removed before its binding.
 fn without_each(
     program: &Program,
     fails: Test<'_>,
@@ -78,7 +80,8 @@ fn without_helpers(program: &Program, fails: Test<'_>) -> Option<Program> {
     )
 }
 
-/// Drops declared types from the last, which no other type can name.
+/// Removes declared types, starting with the last. No other type can name that
+/// one.
 fn without_types(program: &Program, fails: Test<'_>) -> Option<Program> {
     let mut smallest = program.clone();
     while !smallest.types.is_empty() {
@@ -129,8 +132,8 @@ fn with_smaller_exprs(program: &Program, fails: Test<'_>) -> Option<Program> {
     Some(smallest)
 }
 
-/// The smaller expressions of `expr`'s type to try in its place, the
-/// smallest first.
+/// Returns smaller expressions of the same type to try in place of `expr`,
+/// starting with the smallest.
 fn candidates(expr: &Expr, types: &[Declared]) -> Vec<Expr> {
     let mut smaller = Vec::new();
     let least = Expr::least(&expr.ty, types);
@@ -153,8 +156,8 @@ fn candidates(expr: &Expr, types: &[Declared]) -> Vec<Expr> {
     smaller
 }
 
-/// `expr` with a smaller numeral, or without one of its arms, bindings or
-/// elements.
+/// Returns versions of `expr` that have a smaller numeral, or that lack one
+/// arm, binding or element.
 fn with_part_dropped(expr: &Expr) -> Vec<Expr> {
     let mut smaller = Vec::new();
     let with = |kind| Expr::new(expr.ty.clone(), kind);
@@ -242,7 +245,8 @@ fn arm_exprs(arm: &mut Arm) -> impl Iterator<Item = &mut Expr> {
     arm.guard.iter_mut().chain([&mut arm.body])
 }
 
-/// Calls `visit` on every expression of `program`, each before its parts.
+/// Calls `visit` on every expression of `program`. An expression is visited
+/// before its parts.
 fn visit_all(program: &mut Program, visit: &mut dyn FnMut(&mut Expr)) {
     let clauses = program
         .helpers

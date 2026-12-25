@@ -1,10 +1,10 @@
-//! The lines of a block: its values, its bindings, and what cannot be one.
+//! The lines of a block, and lines that a block cannot contain.
 
 use super::definitions::NamedFunction;
 use super::fixes::Fix;
 use crate::diagnostic::{Advised, Message};
 
-/// Braces around a block's lines, or around the one that is `line`.
+/// A block in braces. `line` is its code if that is a single value.
 #[must_use]
 pub fn block_in_braces(line: Option<&str>) -> Message {
     let error = Message::new("this block needs parentheses, not braces");
@@ -20,7 +20,8 @@ pub fn discarded_value(fix: Fix) -> Message {
     fix.of(error)
 }
 
-/// `name.method(…)`, whose reader may expect it to change `name`.
+/// `name.method(…)` on a line of its own. The author may expect it to change
+/// `name`.
 #[must_use]
 pub fn discarded_method(name: &str, call: &str) -> Message {
     let error = Message::new("this expression's result is discarded")
@@ -40,7 +41,7 @@ pub fn binding_outside_block() -> Message {
         .help("write a body of several lines in parentheses: `-> ( … )`")
 }
 
-/// `expect a = b`, as `written` with `==`.
+/// `expect a = b`. `written` is the comparison with `==`.
 #[must_use]
 pub fn expect_with_equals(written: Option<&str>) -> Message {
     let written = written.unwrap_or("a == b");
@@ -87,8 +88,8 @@ pub fn definition_in_block() -> Message {
         .help("define the function outside the block")
 }
 
-/// `f = |a, b| …` in a block, whose body reads the names in `read` from
-/// around it.
+/// `f = |a, b| …` in a block. `read` lists the names from outside the lambda
+/// that its body reads.
 #[must_use]
 pub fn lambda_with_name(function: NamedFunction<'_>, read: &[&str], calls_effect: bool) -> Message {
     let NamedFunction {
@@ -140,7 +141,7 @@ pub fn module_line_in_block(keyword: &str) -> Message {
         .help("move it to the top of the file")
 }
 
-/// A line of a block that is no value.
+/// A line of a block that is not a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockLine {
     Binding,

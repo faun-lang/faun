@@ -1,5 +1,5 @@
-//! A disagreement written where a person will read it: the program as
-//! generated and as shrunk, and what each configuration printed.
+//! Writes a disagreement to files for a person to read: the generated program,
+//! the shrunk program, and the output of both runs.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -12,7 +12,7 @@ pub(crate) struct Finding<'a> {
     pub(crate) seed: u64,
     pub(crate) original: &'a Program,
     pub(crate) minimized: &'a Program,
-    /// The size the minimized program differs at.
+    /// The size at which the minimized program fails.
     pub(crate) size: u64,
     /// The disagreement the program was shrunk for.
     pub(crate) shown: &'a Disagreement,
@@ -21,10 +21,10 @@ pub(crate) struct Finding<'a> {
 
 impl Finding<'_> {
     /// Writes the finding to a directory of its own under `findings`, and
-    /// returns it.
+    /// returns that directory.
     ///
     /// # Panics
-    /// Where the directory cannot be written.
+    /// Panics if the directory cannot be written.
     pub(crate) fn write(&self, findings: &Path) -> PathBuf {
         let kind = format!("{:?}", self.shown.difference).to_lowercase();
         let directory = findings.join(format!("{}-{kind}", self.seed));

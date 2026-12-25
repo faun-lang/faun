@@ -14,7 +14,7 @@ pub fn unknown(name: &str) -> Message {
     Message::new(format!("unknown method `{name}`"))
 }
 
-/// How the code asks for a member.
+/// The way that the code names a member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberKind {
     /// `v.name`
@@ -40,7 +40,7 @@ pub fn lacks(receiver: &str, kind: MemberKind, name: &str) -> Message {
     Message::new(format!("`{receiver}` has no {} `{name}`", kind.noun()))
 }
 
-/// The members of the type `owner` that a value of it has.
+/// The members that a value of the type `owner` has.
 #[derive(Clone, Copy, Debug)]
 pub struct Members<'a> {
     pub owner: &'a str,
@@ -48,7 +48,7 @@ pub struct Members<'a> {
     pub fields: &'a [&'a str],
 }
 
-/// Name every member that the reader could have meant, unless there are many.
+/// Adds a note that lists the members, unless there are many.
 #[must_use]
 pub fn name_members(error: PassError, members: Members<'_>) -> PassError {
     const FEW: usize = 12;
@@ -76,7 +76,7 @@ pub fn name_members(error: PassError, members: Members<'_>) -> PassError {
     }
 }
 
-/// Other targets' hosts may have the member.
+/// The host has no such member, but the host of another target may have it.
 #[must_use]
 pub fn lacks_on_target(error: PassError) -> PassError {
     error.note(DEPENDS_ON_TARGET)
@@ -100,7 +100,8 @@ pub fn mentioned_field(error: PassError, field: &str, methods: &[&str]) -> PassE
     })
 }
 
-/// The method is one of the `field` of the receiver.
+/// The receiver has no such method, but its field `field` does. `call` is the
+/// code from the method's name to the end of the call.
 #[must_use]
 pub fn method_of_field(receiver: Span, field: &str, call: Span) -> Rewrite {
     Rewrite {
@@ -113,8 +114,8 @@ pub fn method_of_field(receiver: Span, field: &str, call: Span) -> Rewrite {
     }
 }
 
-/// `path` names the file, and `open` begins the call that opens it on the
-/// receiver.
+/// Suggests opening a file before reading it. `path` is the code for its path,
+/// and `open` is the start of the call, `.open!(` or `.files.open!(`.
 #[must_use]
 pub fn open_first(receiver: Span, open: &str, path: Span) -> Rewrite {
     Rewrite {
@@ -128,7 +129,8 @@ pub fn open_first(receiver: Span, open: &str, path: Span) -> Rewrite {
     }
 }
 
-/// A tuple of `parts` parts has no field.
+/// Suggests a pattern for a tuple of `parts` members, which has no fields to
+/// read.
 #[must_use]
 pub fn destructure(tuple: Span, parts: usize) -> Rewrite {
     Rewrite {
@@ -146,8 +148,8 @@ pub fn this_is(error: Message, ty: &str) -> Message {
     error.label(format!("this is {}", with_article(ty)))
 }
 
-/// The marked definition calls the member `name` at the site, on a value of a
-/// type that has none.
+/// `definition` calls the member `name` at the site. The marked value is passed
+/// to `definition`, and its type has no such member.
 #[must_use]
 pub fn needed_here(
     error: PassError,
@@ -158,7 +160,7 @@ pub fn needed_here(
     error.also(module, span, format!("`{definition}` needs `{name}` here"))
 }
 
-/// `definition` calls the member `name` of what it is given.
+/// `definition` calls the member `name` of a value that it is passed.
 #[must_use]
 pub fn because_of_definition(error: PassError, definition: &str, name: &str) -> PassError {
     error.note(format!("`{definition}` needs `{name}`"))
@@ -169,7 +171,7 @@ pub fn because_of_operator(error: PassError, name: &str) -> PassError {
     error.note(format!("this operator calls `{name}`"))
 }
 
-/// An operator on bits is written for an `Int` or a fraction.
+/// `&` or `|` on bits is written for an `Int` or a float.
 #[must_use]
 pub fn no_bits(error: PassError) -> PassError {
     error.help("work on the bits of a `Nat`, or of a word such as `U32`")
@@ -186,7 +188,8 @@ pub fn call_method(error: PassError, name: &str) -> PassError {
     only_called(error, name).complete("call it", "(…)")
 }
 
-/// A method is read where a function of `parameters` is needed.
+/// A method is written without a call, where a function of this many
+/// `parameters` is needed.
 #[must_use]
 pub fn call_method_in_lambda(
     error: PassError,
@@ -224,7 +227,7 @@ pub fn call_inspect(error: PassError, value: Option<Span>) -> PassError {
     )
 }
 
-/// Why a value is a `Nat` where an `Int` has the method.
+/// The reason that a value is a `Nat`, where only an `Int` has the method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NatOrigin {
     /// A numeral defaults to it.
@@ -259,7 +262,8 @@ pub enum Derived {
     HashInto,
 }
 
-/// The type `owner` takes `variables`.
+/// Suggests deriving a member of the type `owner`, whose type parameters are
+/// `variables`.
 #[must_use]
 pub fn derive_member(
     error: PassError,
@@ -318,7 +322,7 @@ impl Uncompared<'_> {
         else {
             return format!("write a `compare` clause in the block of `{owner}`");
         };
-        // `compare` decides `equals` too, so it reads every field.
+        // `compare` decides `equals` too, so the clause compares every field.
         let read = |record: &str| {
             let read: Vec<_> = fields
                 .iter()
@@ -359,7 +363,7 @@ pub fn compare_not_derivable(uncompared: Uncompared<'_>, record: &str) -> Messag
     .help(uncompared.write_compare())
 }
 
-/// How to order records. A key is read from the record `r`.
+/// A way to order records. A key is code that reads the record `r`.
 #[derive(Clone, Copy, Debug)]
 pub enum RecordOrder<'a> {
     SortByKey(&'a str),
@@ -378,11 +382,12 @@ pub fn record_has_no_order(error: PassError, order: RecordOrder<'_>) -> PassErro
     })
 }
 
-/// What leaves the type of a call's receiver unknown.
+/// The code that needs a method on a value of unknown type.
 #[derive(Clone, Copy, Debug)]
 pub enum Unknown<'a> {
     Receiver,
-    /// The call is one that `member` makes on a part of `receiver`.
+    /// A call of `member` on a value of the type `receiver` needs the method
+    /// for a part of that value.
     Part {
         receiver: &'a str,
         member: &'a str,
@@ -401,8 +406,8 @@ pub fn undecided(name: &str, unknown: Unknown<'_>) -> Message {
     error.help("give the value a type in a signature")
 }
 
-/// The marked value is a parameter without a type. `signature` is one that
-/// gives it the type which has the method, if only one does.
+/// The marked value is a parameter without a type. `signature` gives it the
+/// type that has the method, or is `None` if several types do or none does.
 #[must_use]
 pub fn untyped_parameter(error: PassError, signature: Option<&str>) -> PassError {
     let help = "give the parameter its type in a signature";
@@ -474,7 +479,7 @@ pub fn used_as_method(
     error.also(module, span, label)
 }
 
-/// What a bound's member is given, where no argument is written.
+/// The role of the marked value in a call of a member that a bound requires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Given {
     Receiver,
@@ -524,8 +529,8 @@ pub fn method_of_variable_called(variable: &str, name: &str) -> Message {
     ))
 }
 
-/// `x.name(y)` for `a.name(x, y)`, whose code after the first argument is
-/// `rest`.
+/// Suggests `x.name(y)` for `a.name(x, y)`. `rest` is the code from the second
+/// argument to the closing parenthesis.
 #[must_use]
 pub fn call_on_first(first: Span, name: &str, rest: Option<Span>) -> Rewrite {
     let call = format!(".{name}(");
@@ -537,7 +542,8 @@ pub fn call_on_first(first: Span, name: &str, rest: Option<Span>) -> Rewrite {
     }
 }
 
-/// `name(x, y)` for `x.name(y)`, whose code after the name is `rest`.
+/// Suggests `name(x, y)` for `x.name(y)`. `rest` is the code from the first
+/// argument to the closing parenthesis.
 #[must_use]
 pub fn call_as_function(name: Span, first: Span, rest: Option<Span>) -> Rewrite {
     let mut code = vec![Piece::Source(name), Piece::text("("), Piece::Source(first)];
@@ -551,8 +557,8 @@ pub fn call_as_function(name: Span, first: Span, rest: Option<Span>) -> Rewrite 
     }
 }
 
-/// A call of a method that other languages have, whose name is in Faun's
-/// case.
+/// A call of a method from another language. `name` is in snake case, so
+/// `charAt` is `char_at`.
 #[derive(Clone, Copy, Debug)]
 pub struct ForeignCall<'a> {
     pub name: &'a str,
@@ -632,8 +638,8 @@ impl ForeignCall<'_> {
     }
 }
 
-/// `variable.name` is a value that is passed, for a method that takes `count`
-/// values with its own.
+/// `variable.name` is passed as a function. `count` is the number of values
+/// that the method takes, including the one it is called on.
 #[must_use]
 pub fn method_of_variable_passed(variable: &str, name: &str, count: usize) -> Message {
     let error = method_of_variable_called(variable, name);
@@ -644,8 +650,8 @@ pub fn method_of_variable_passed(variable: &str, name: &str, count: usize) -> Me
     }
 }
 
-/// `variable.name` is written, and `variable` names no value. A value that it
-/// may misspell is `similar`.
+/// `variable.name` is written, and `variable` is not a name in scope. `similar`
+/// is a value with a similar name.
 #[must_use]
 pub fn unknown_variable(variable: &str, similar: Option<&str>) -> Message {
     let error = Message::new(format!("unknown name `{variable}`"));
@@ -657,7 +663,7 @@ pub fn unknown_variable(variable: &str, similar: Option<&str>) -> Message {
     }
 }
 
-/// The note on what a type variable of a signature stands for.
+/// Adds a note that the type variable can be any type, if it has a name.
 pub(crate) fn any_type<E: Advised>(error: E, variable: Option<&str>) -> E {
     match variable {
         Some(variable) => error.note(format!("`{variable}` can be any type")),
@@ -665,7 +671,7 @@ pub(crate) fn any_type<E: Advised>(error: E, variable: Option<&str>) -> E {
     }
 }
 
-/// A field that a signature's type variable cannot have.
+/// The code reads `field` from a value whose type is a type variable.
 #[must_use]
 pub fn write_record(error: PassError, variable: Option<&str>, field: &str) -> PassError {
     any_type(error, variable).help(format!(
@@ -684,7 +690,9 @@ pub enum MissingBound<'a> {
     Member(&'a str),
 }
 
-/// Arithmetic between numbers has a type variable's type only by its `bound`.
+/// Two numbers are combined with an operator where the result needs the type of
+/// a type variable. That type has the operator only if the signature has
+/// `bound`.
 #[must_use]
 pub fn numbers_need_bound(error: PassError, bound: &str) -> PassError {
     error.note(format!(

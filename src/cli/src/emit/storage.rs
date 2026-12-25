@@ -1,5 +1,5 @@
-//! `faun emit storage`: the tags of each definition, its parameters and its
-//! operations, in columns.
+//! `faun emit storage` prints each definition with its parameters, its
+//! operations and their tags, in columns.
 
 use std::fmt::{self, Display, Formatter};
 use std::path::Path;
@@ -8,16 +8,16 @@ use faun_driver::memory::{Function, Memory, Place, Tag, Tone, Type};
 
 use crate::diagnostics::working_directory;
 
-/// The widest column of names, past which only that line's tags move.
+/// The greatest width of the column of names. A longer name moves only the tags
+/// on its own line.
 const WIDEST: usize = 40;
 
-/// What is printed of a program.
 pub(super) struct Listing {
     lines: Vec<Line>,
     is_colored: bool,
 }
 
-/// One line, or the file of those that follow.
+/// A line of the listing. A `File` line names the file of the lines after it.
 enum Line {
     File(String),
     Tagged {
@@ -29,10 +29,10 @@ enum Line {
 }
 
 impl Listing {
-    /// The package's own definitions, or those called `only` wherever they
-    /// are. None if there are none.
+    /// Lists the package's own definitions, or with `only`, those of that name
+    /// in any package. Returns `None` if `only` names no definition.
     pub(super) fn of(memory: &Memory, only: Option<&str>, is_colored: bool) -> Option<Self> {
-        // A type is asked for with its arguments or without.
+        // `Stack` and `Stack(U8)` both find the type `Stack(U8)`.
         let is_named = |name: &str, only| name == only || name.split('(').next() == Some(only);
         let is_shown =
             |name: &str, in_package: bool| only.map_or(in_package, |only| is_named(name, only));
@@ -61,7 +61,7 @@ impl Listing {
     }
 }
 
-/// A file as diagnostics show it, from the working directory if it is there.
+/// Returns the path relative to the working directory, if the file is in it.
 fn shown(file: &str) -> String {
     let here = working_directory();
     let inside = here.and_then(|here| Path::new(file).strip_prefix(here).ok());
