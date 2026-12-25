@@ -80,8 +80,8 @@ impl Worklist {
             .into_iter()
             .flatten()
             .any(|&earlier| {
-                embeds_signature(&self.origins[earlier].key.signature, &key.signature)
-                    && self.reached_through(earlier)
+                self.reached_through(earlier)
+                    && embeds_signature(&self.origins[earlier].key.signature, &key.signature)
             });
         if grows {
             let name = symbols.spelling(key.name);
