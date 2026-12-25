@@ -139,32 +139,6 @@ impl Kind {
         )
     }
 
-    pub(crate) const fn begins_type(self) -> bool {
-        matches!(
-            self,
-            Self::TypeIdent
-                | Self::Ident
-                | Self::Wild
-                | Self::LParen
-                | Self::LBracket
-                | Self::LBrace
-        )
-    }
-
-    pub(crate) const fn begins_item(self) -> bool {
-        matches!(
-            self,
-            Self::Ident
-                | Self::EffectIdent
-                | Self::TypeIdent
-                | Self::KwPackage
-                | Self::KwImport
-                | Self::KwExport
-                | Self::KwExpect
-                | Self::LParen
-        )
-    }
-
     pub(crate) const fn is_opening(self) -> bool {
         matches!(
             self,

@@ -124,7 +124,7 @@ impl Parser<'_> {
             Kind::Eof => Ok(()),
             Kind::RParen if enclosing == Enclosing::MethodBlock => Ok(()),
             _ if self.breaks_line() => Ok(()),
-            kind if kind.begins_item() && kind != Kind::LParen => {
+            kind if begins_item(kind) => {
                 self.join_lines();
                 Ok(())
             }
@@ -145,7 +145,7 @@ impl Parser<'_> {
         let mut depth = 0_usize;
         let mut first_break = None;
         loop {
-            if self.at > start && self.breaks_line() && self.peek().begins_item() {
+            if self.at > start && self.breaks_line() && begins_line(self.peek()) {
                 if depth == 0 {
                     return;
                 }
@@ -182,4 +182,23 @@ impl Parser<'_> {
     fn row_column(&self, at: usize) -> usize {
         self.unexpected().column(self.row_start(at))
     }
+}
+
+const fn begins_item(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Ident
+            | Kind::EffectIdent
+            | Kind::TypeIdent
+            | Kind::KwPackage
+            | Kind::KwImport
+            | Kind::KwExport
+            | Kind::KwExpect
+    )
+}
+
+/// Whether a line, once one has failed, can start again at `kind`. No item
+/// starts with a `(`, but it starts a new error instead of hiding one.
+const fn begins_line(kind: Kind) -> bool {
+    begins_item(kind) || matches!(kind, Kind::LParen)
 }

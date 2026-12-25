@@ -23,8 +23,7 @@ mod types;
 
 use super::ast::Module;
 use super::ast::{
-    Arm, Expr, ExprId, ExprKind, Field, Guarded, Name, Numeral, NumeralKind, Pooled, Run, Span,
-    StringPart, Tree, TypeId,
+    Arm, Expr, ExprId, ExprKind, Field, Guarded, Name, Pooled, Run, Span, StringPart, Tree, TypeId,
 };
 use super::error::{LateCheck, SyntaxError};
 use super::joints::Joints;
@@ -145,7 +144,7 @@ impl Parser<'_> {
     }
 
     /// Whether another line of a block or another arm follows.
-    fn next_line(&mut self) -> bool {
+    fn begins_next_line(&mut self) -> bool {
         if self.breaks_line() {
             return !matches!(self.peek(), Kind::RParen | Kind::Eof);
         }
@@ -196,7 +195,7 @@ impl Parser<'_> {
         mut item: impl FnMut(&mut Self) -> Parsed<()>,
     ) -> Parsed<Listed<usize>> {
         let mut count = 0;
-        while empty == Empty::Refused && count == 0 || begins(self.peek()) {
+        while empty == Empty::Rejected && count == 0 || begins(self.peek()) {
             item(self)?;
             count += 1;
             if self.eat(Kind::Comma).is_none() {
@@ -321,11 +320,6 @@ impl Parser<'_> {
         }
     }
 
-    fn token_after(&self, offset: u32) -> Token {
-        let at = self.tokens.partition_point(|token| token.end <= offset);
-        self.tokens[at.min(self.tokens.len() - 1)]
-    }
-
     fn add(&mut self, span: Span, kind: ExprKind) -> ExprId {
         self.tree.add(Expr { span, kind })
     }
@@ -391,7 +385,7 @@ struct Marks {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Empty {
     Allowed,
-    Refused,
+    Rejected,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -417,15 +411,4 @@ fn one_tuple(span: Span, member: Option<&str>) -> SyntaxError {
 
 const fn name(token: Token) -> Name {
     Name(token.span())
-}
-
-const fn numeral(token: Token) -> Numeral {
-    Numeral {
-        span: token.span(),
-        kind: match token.kind {
-            Kind::Char => NumeralKind::Character,
-            Kind::Decimal => NumeralKind::Decimal,
-            _ => NumeralKind::Number,
-        },
-    }
 }

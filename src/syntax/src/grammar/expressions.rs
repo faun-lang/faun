@@ -2,8 +2,11 @@
 //! know that `Some(n)` is a pattern until it reaches the `=` in `Some(n) = x`.
 
 use super::operators::{Infix, Level, Right, infix, unordered};
-use super::{Empty, Parsed, Parser, Spanned, finish, name, numeral};
-use crate::ast::{BinaryOp, Bound, Expr, ExprId, ExprKind, Name, Run, Span, StringPart, UnaryOp};
+use super::{Empty, Parsed, Parser, Spanned, finish, name};
+use crate::ast::{
+    BinaryOp, Bound, Expr, ExprId, ExprKind, Name, Numeral, NumeralKind, Run, Span, StringPart,
+    UnaryOp,
+};
 use crate::error::{LateCheck, SyntaxError};
 use crate::lex::{Kind, Token};
 use crate::patterns::Taker;
@@ -481,7 +484,7 @@ impl Parser<'_> {
         let open = self.bump();
         let parameters = self
             .exprs(
-                Empty::Refused,
+                Empty::Rejected,
                 Kind::begins_expression,
                 "a pattern",
                 Self::lambda_parameter,
@@ -571,5 +574,21 @@ impl Parser<'_> {
             width: (width.kind == Kind::Number).then(|| width.text(self.source)),
         });
         self.here(literals::interpolation_with_width(padding))
+    }
+
+    fn token_after(&self, offset: u32) -> Token {
+        let at = self.tokens.partition_point(|token| token.end <= offset);
+        self.tokens[at.min(self.tokens.len() - 1)]
+    }
+}
+
+const fn numeral(token: Token) -> Numeral {
+    Numeral {
+        span: token.span(),
+        kind: match token.kind {
+            Kind::Char => NumeralKind::Character,
+            Kind::Decimal => NumeralKind::Decimal,
+            _ => NumeralKind::Number,
+        },
     }
 }

@@ -21,7 +21,7 @@ use faun_diagnostics::syntax::expressions;
 fn value_of(
     tree: &Tree,
     line: Written,
-    refused: fn(blocks::BlockLine) -> Message,
+    rejected: fn(blocks::BlockLine) -> Message,
 ) -> Parsed<ExprId> {
     let found = match line {
         Written::Value(value) => return Ok(value),
@@ -31,7 +31,7 @@ fn value_of(
     Err(SyntaxError::late(
         LateCheck::LineAsMember,
         line.span(tree),
-        refused(found),
+        rejected(found),
     ))
 }
 
@@ -60,7 +60,7 @@ impl Parser<'_> {
                 let first = value_of(&self.tree, first, blocks::line_in_pattern)?;
                 self.arms(open, first)
             }
-            _ if self.next_line() => self.lines_from(open, first),
+            _ if self.begins_next_line() => self.lines_from(open, first),
             _ => {
                 let Written::Value(first) = first else {
                     return self.lines_from(open, first);
@@ -149,7 +149,7 @@ impl Parser<'_> {
     fn lines_from(&mut self, open: Token, first: Written) -> Parsed<ExprId> {
         let mark = self.stacks.statements.len();
         self.stacks.statements.push(first);
-        while self.next_line() {
+        while self.begins_next_line() {
             self.no_name_before_line()?;
             let last = *self.stacks.statements.last().expect("a block has a line");
             self.not_a_definition(open, last)?;

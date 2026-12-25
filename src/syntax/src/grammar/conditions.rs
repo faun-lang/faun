@@ -238,7 +238,7 @@ impl Parser<'_> {
         let mark = self.stacks.arms.len();
         let arm = self.arm(first)?;
         self.stacks.arms.push(arm);
-        while self.next_line() {
+        while self.begins_next_line() {
             if self.peek() == Kind::KwIf {
                 return Err(self.here(conditions::arm_needs_pattern()));
             }

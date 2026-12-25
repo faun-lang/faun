@@ -286,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_what_has_none() {
+    fn rejects_what_has_none() {
         for (written, pair) in [
             ("a ^ b & c", "`^` beside `&`"),
             ("a & b ^ c", "`&` beside `^`"),

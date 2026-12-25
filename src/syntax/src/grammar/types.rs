@@ -20,10 +20,13 @@ struct Row {
     closing: &'static str,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StarPosition {
-    AtEnd,
-    BeforeMember,
+/// The `*` of a [`Row`].
+#[derive(Clone, Copy)]
+enum Star {
+    Absent,
+    Last,
+    /// `{*, x: A}`, which is an error.
+    BeforeMember(Token),
 }
 
 enum MemberStart {
@@ -79,9 +82,13 @@ impl Parser<'_> {
     /// Parses `where a.add : (a, a) -> a & a.zero : a`.
     pub(super) fn constraints(&mut self) -> Parsed<WhereList> {
         self.bump();
-        let mut constraints = vec![self.constraint()?];
+        let first = self.constraint()?;
+        let mut end = first.span();
+        let mut constraints = vec![first];
         while self.eat(Kind::Amp).is_some() {
-            constraints.push(self.constraint()?);
+            let next = self.constraint()?;
+            end = next.span();
+            constraints.push(next);
         }
         if let Some(comma) = self.eat(Kind::Comma) {
             return Err(SyntaxError::new(
@@ -90,7 +97,10 @@ impl Parser<'_> {
             ));
         }
         self.note("`&`");
-        self.constrained(&constraints)
+        Ok(WhereList {
+            constraints: self.tree.run(&constraints),
+            end,
+        })
     }
 
     fn constraint(&mut self) -> Parsed<Constraint> {
@@ -129,17 +139,6 @@ impl Parser<'_> {
             parameters,
             arrow,
             result,
-        })
-    }
-
-    fn constrained(&mut self, constraints: &[Constraint]) -> Parsed<WhereList> {
-        let end = constraints.last().map(Constraint::span).ok_or_else(|| {
-            self.note("a bound");
-            self.fail()
-        })?;
-        Ok(WhereList {
-            constraints: self.tree.run(constraints),
-            end,
         })
     }
 
@@ -199,7 +198,7 @@ impl Parser<'_> {
     fn listed_types(&mut self) -> Parsed<Listed<Run<TypeId>>> {
         let mark = self.stacks.types.len();
         let Listed { trailing, .. } =
-            self.listed(Empty::Refused, Kind::begins_type, "a type", |parser| {
+            self.listed(Empty::Rejected, begins_type, "a type", |parser| {
                 let ty = parser.ty()?;
                 parser.stacks.types.push(ty);
                 Ok(())
@@ -346,26 +345,24 @@ impl Parser<'_> {
             items: members,
             trailing,
         } = self.separated(Empty::Allowed, row.begins, row.member, &mut each)?;
-        let star = if members.is_empty() || trailing {
+        let mut star = Star::Absent;
+        if members.is_empty() || trailing {
             self.note("`*`");
-            self.eat(Kind::Star)
-        } else {
-            None
-        };
-        let after =
-            if star.is_some() && self.eat(Kind::Comma).is_some() && self.is_member_start(row) {
-                self.separated(Empty::Allowed, row.begins, row.member, &mut each)?;
-                StarPosition::BeforeMember
-            } else {
-                StarPosition::AtEnd
-            };
-        if let Some(error) = self.misplaced_star(row, star, after, &written) {
+            if let Some(token) = self.eat(Kind::Star) {
+                star = Star::Last;
+                if self.eat(Kind::Comma).is_some() && self.is_member_start(row) {
+                    self.separated(Empty::Allowed, row.begins, row.member, &mut each)?;
+                    star = Star::BeforeMember(token);
+                }
+            }
+        }
+        if let Some(error) = self.misplaced_star(row, star, &written) {
             return Err(error);
         }
         let close = self.expect(row.close, row.closing)?;
         Ok(ReadRow {
             members,
-            open: star.is_some(),
+            open: matches!(star, Star::Last),
             span: open.span().through(close.span()),
         })
     }
@@ -378,15 +375,12 @@ impl Parser<'_> {
                 || self.tokens[self.at + 1].kind == Kind::Colon)
     }
 
-    fn misplaced_star(
-        &self,
-        row: &Row,
-        star: Option<Token>,
-        after: StarPosition,
-        written: &[Span],
-    ) -> Option<SyntaxError> {
+    fn misplaced_star(&self, row: &Row, star: Star, written: &[Span]) -> Option<SyntaxError> {
         let here = self.current;
-        if star.is_some() && self.tokens[self.at - 1].kind == Kind::Star && here.kind.is_name() {
+        if matches!(star, Star::Last)
+            && self.tokens[self.at - 1].kind == Kind::Star
+            && here.kind.is_name()
+        {
             return Some(self.here(foreign::row_with_named_rest(
                 row.kind,
                 here.text(self.source),
@@ -394,11 +388,9 @@ impl Parser<'_> {
         }
         let at_star = here.kind == Kind::Star;
         let (place, misplaced) = match star {
-            Some(star) if after == StarPosition::BeforeMember => {
-                (star, MisplacedStar::BeforeMember)
-            }
-            Some(_) if at_star => (here, MisplacedStar::Second),
-            None if at_star => (here, MisplacedStar::WithoutComma),
+            Star::BeforeMember(star) => (star, MisplacedStar::BeforeMember),
+            Star::Last if at_star => (here, MisplacedStar::Second),
+            Star::Absent if at_star => (here, MisplacedStar::WithoutComma),
             _ => return None,
         };
         let members: Vec<&str> = written.iter().map(|span| span.text(self.source)).collect();
@@ -407,4 +399,11 @@ impl Parser<'_> {
             definitions::misplaced_star(row.kind, misplaced, &members),
         ))
     }
+}
+
+const fn begins_type(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::TypeIdent | Kind::Ident | Kind::Wild | Kind::LParen | Kind::LBracket | Kind::LBrace
+    )
 }
