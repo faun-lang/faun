@@ -1,0 +1,7 @@
+f(xs) -> xs.map(|x| x + colr)
+
+g(xs) -> colr + 1
+
+h(xs) -> colr + 2
+
+i(xs) -> colr + 3

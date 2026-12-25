@@ -3,17 +3,47 @@
 How Faun code is written, the standard library and the example libraries
 first.
 
-1. **Let types do the work.** Make a mistake impossible with a type before
-   writing a check, a comment or a test for it.
-2. **Keep the surface small.** Export what callers need.
-3. **Simple in, simple out.** A good signature hides the work behind it.
-4. **Fast data behind a good name.** Name a type for what it means, not
-   how it is stored.
-5. **Write few comments.** Fix the name or the type first.
-6. **Use the words every programmer knows.**
-7. **Write the natural way.** Where the natural spelling runs slowly, the
-   compiler has a bug to fix. A workaround in a library hides the bug from
-   every measurement.
+1. If a type can rule out a mistake, use the type before you write a check, a
+   comment or a test.
+2. Export only what callers need.
+3. Keep signatures simple enough that people can use a function without
+   reading its body.
+4. Name a type after what it represents. A duration is stored as a number of
+   nanoseconds, but the type is called `Duration`.
+5. Write few comments. Try a better name or type first.
+6. Use words that every programmer knows.
+7. Write code the natural way, even if it runs slowly. The compiler should
+   make it fast, and a workaround in a library hides the problem from our
+   benchmarks.
+
+## Prose
+
+This applies to everything we write: documentation, comments, READMEs, commit
+messages and pull requests.
+
+Start from what the code does and pick one real case to describe. When you
+rewrite a passage, start again from the facts. Editing the old sentences keeps
+their phrasing. Then check the new text against the code, because rewrites
+often lose a condition.
+
+Avoid the patterns that AI writing is known for. The
+[humanizer](https://github.com/blader/humanizer) skill lists them with
+examples. These are the ones that turn up most in our own docs:
+
+| Pattern                      | Example                                                     | Instead                                                                               |
+| ---------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| X, not Y                     | "Shape, not name."                                          | Say what is true, in a full sentence.                                                 |
+| X, never Y                   | "A miss costs speed, never meaning."                        | "The program still gives the right answer but runs slower."                           |
+| A slogan                     | "Simple in, simple out."                                    | Give the instruction.                                                                 |
+| Ending on what didn't happen | "It becomes one loop and builds no lists."                  | "It compiles to a single loop."                                                       |
+| Things that act like people  | "every sentence the compiler says"                          | "every message the compiler prints"                                                   |
+| Announcing the next sentence | "Four ideas explain the design:"                            | Start with the first idea.                                                            |
+| A bold label on every bullet | "**Examples teach.** Put them…"                             | Write a paragraph, or a plain list.                                                   |
+| A clause as a description    | "What each pixel holds, in this order."                     | Use a noun: "The channels of each pixel, in order."                                   |
+| Describing in the abstract   | "It recognizes operations from the code that defines them." | "`+` on `Nat` is a recursive function, and the compiler can tell that it's addition." |
+
+A real contrast is fine when a reader might expect the other half, and so is
+"never" in a guarantee.
 
 ## Names
 
@@ -95,8 +125,8 @@ their names, and so do a subject's, such as spill and dominator.
 ## Comments
 
 The default is no comment. A public definition's comment is its
-[documentation](#documentation). Any other earns its place only by saying
-what the code cannot:
+[documentation](#documentation). Write any other comment only for something
+the code can't show:
 
 - **Why:** the reason for a choice, or the alternative that was tried.
 - **A rule the types do not enforce:** "Sorted by key, then by position."
@@ -207,8 +237,8 @@ expect pick_with_reason(Map.of_list([("a", [0, 2])]), "a") == Ok(2)
 
 ## The shape of a library
 
-- **A module mainly contains one type,** its methods and what serves only
-  it. The root module exports the public surface.
+- **A module mainly contains one type,** its methods and any helpers that
+  only they use. The root module exports the public surface.
 - **Group a function with the type it takes, produces or validates.**
   `Str.is_utf8` tests the input to `Str.from_utf8`. Export other functions
   plainly, as in `crc32(bytes)`. An importer can rename them.
@@ -223,28 +253,29 @@ expect pick_with_reason(Map.of_list([("a", [0, 2])]), "a") == Ok(2)
   promises what the composition does not: `fma(a, b, c)` rounds once.
 - **Define an operator only where it has one obvious meaning**
   ([operators](language/functions.md#operators)).
-- **Offer no second spelling for speed.** The language promises nothing
-  about running time.
+- **Don't add a second function because it's faster.** The language
+  promises nothing about running time, and the compiler should make the first
+  one fast.
 
 ### Names that packages share
 
 Someone who knows one package should find the next one familiar. Use these
 names for these ideas.
 
-| Idea                                        | Name                                       |
-| ------------------------------------------- | ------------------------------------------ |
-| A value as a format, and back               | `encode`, `decode`                         |
-| Text as a tree or plain values              | `from_str`, or `parse` where no type fits  |
-| The same operation on UTF-8 bytes           | `_utf8` at the end, as in `decode_utf8`    |
-| The first value of the input, and the rest  | `(value, rest)`                            |
-| A value fed in pieces                       | `empty`, then `update`                     |
-| Why text or bytes were rejected             | `ParseError`, `DecodeError`                |
-| An error in words, for a person             | `message`                                  |
-| A part of the input that breaks a rule      | `Invalid` and the part: `InvalidHeader`    |
-| Text that did not parse, inside another tag | `InvalidCsv(reason)`, for the format       |
-| Another number of elements than needed      | `WrongSize({expected, found})`             |
-| Input that ends too early                   | `Truncated`                                |
-| Input nested deeper than the library allows | `NestedTooDeep`                            |
+| Idea                                        | Name                                      |
+| ------------------------------------------- | ----------------------------------------- |
+| A value as a format, and back               | `encode`, `decode`                        |
+| Text as a tree or plain values              | `from_str`, or `parse` where no type fits |
+| The same operation on UTF-8 bytes           | `_utf8` at the end, as in `decode_utf8`   |
+| The first value of the input, and the rest  | `(value, rest)`                           |
+| A value fed in pieces                       | `empty`, then `update`                    |
+| Why text or bytes were rejected             | `ParseError`, `DecodeError`               |
+| An error in words, for a person             | `message`                                 |
+| A part of the input that breaks a rule      | `Invalid` and the part: `InvalidHeader`   |
+| Text that did not parse, inside another tag | `InvalidCsv(reason)`, for the format      |
+| Another number of elements than needed      | `WrongSize({expected, found})`            |
+| Input that ends too early                   | `Truncated`                               |
+| Input nested deeper than the library allows | `NestedTooDeep`                           |
 
 - **Reserve `read` and `write` for effects,** and for a type that reads or
   writes a piece at a time.
@@ -283,13 +314,13 @@ module, the module comment serves as the description.
 **Group a long export list under comments.** `faun docs` shows a comment on a
 line of its own there as the heading of the types and modules after it.
 
-**Examples teach. Tests verify.** Put examples in `expect` lines directly
-after the last clause of a function or method. Use only names a caller
-can import. A blank line ends the examples. Keep as many tests as needed
+Examples are for readers, and tests check the details. Put examples in `expect`
+lines directly after the last clause of a function or method. Use only names a
+caller can import. A blank line ends the examples. Keep as many tests as needed
 after that line, grouped by behaviour. `faun test` runs both.
 
 **An `expect` cannot run an effect.** The example of a type that needs one is
-a whole program in the type's comment, fenced with `` ```faun ``, of the few
+a whole program in the type's comment, fenced with ` ```faun `, of the few
 lines a newcomer would copy. A test builds those of the library.
 
 **Usually give one to three examples.** Use up to five when a caller needs

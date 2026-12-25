@@ -1,0 +1,7 @@
+error: unknown name `enumerate`
+ --> a_function_may_be_a_method_here.fn:1:5
+  |
+1 | x = enumerate([1])
+  |     ^^^^^^^^^
+  |
+  = help: call it as a method: `[1].with_index()`

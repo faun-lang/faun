@@ -13,7 +13,7 @@ use faun_machine::ir::{
     Binary, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program, RegionId,
     Relation, Terminator as SourceTerminator, ValueId, Width,
 };
-use faun_regalloc::registers::{self, BlockId, Constraint, InstId, Role, Timing, VReg};
+use faun_regalloc::registers::{self, BlockId, Constraint, InstId, VReg};
 use faun_regalloc::selection::stack_argument_room;
 use faun_regalloc::{FunctionId as Owner, RegSet};
 
@@ -252,7 +252,7 @@ fn push_block(code: &mut registers::Code<Reg>, draft: &BlockDraft) {
     let specs: Vec<OperandSpec> = draft
         .constraints
         .iter()
-        .map(|&constraint| spec(Role::Def, constraint))
+        .map(|&constraint| spec(constraint))
         .collect();
     append(&mut code.block_param_specs, &specs);
     code.blocks.push(Block {
@@ -849,13 +849,8 @@ fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
     range
 }
 
-fn spec(role: Role, constraint: Constraint<Reg>) -> OperandSpec {
+fn spec(constraint: Constraint<Reg>) -> OperandSpec {
     OperandSpec {
-        role,
-        timing: match role {
-            Role::Def => Timing::Late,
-            Role::Use => Timing::Early,
-        },
         constraint,
         allowed: RegSet::of(&ALLOCATABLE),
     }
@@ -864,11 +859,9 @@ fn spec(role: Role, constraint: Constraint<Reg>) -> OperandSpec {
 fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
     let start = specs.len();
     if inst.result.is_some() {
-        specs.push(spec(Role::Def, inst.operation.result_constraint()));
+        specs.push(spec(inst.operation.result_constraint()));
     }
-    specs.extend(
-        (0..inst.operands.len()).map(|at| spec(Role::Use, inst.operation.operand_constraint(at))),
-    );
+    specs.extend((0..inst.operands.len()).map(|at| spec(inst.operation.operand_constraint(at))));
     registers::Inst {
         operands: inst.operands,
         result: inst.result,

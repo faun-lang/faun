@@ -1,0 +1,4 @@
+f : (Nat, Str) -> Nat
+f(a, _) -> a
+
+expect [(1, "a")].map(f) == [1]

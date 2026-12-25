@@ -1,0 +1,4 @@
+export {twice}
+
+twice : Nat -> Nat
+twice(n) -> n * 2

@@ -22,12 +22,12 @@ use barb::float::Format;
 use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Side, Uses};
-use faun_regalloc::parallel_copy::{CopySource, Move as CopyMove, MovePlan, Place};
+use faun_regalloc::parallel_copy::{Move, MovePlan, Place};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FrameSlot};
 
-type PlannedMove = CopyMove<Reg>;
+type PlannedMove = Move<Reg>;
 
 const SYS_SIGALTSTACK: u64 = 53;
 const SIGPIPE: u64 = 13;
@@ -704,8 +704,7 @@ impl<'a> Lowering<'a> {
 
     fn emit_moves(&mut self, moves: &[PlannedMove], owner: FunctionId) {
         for movement in moves {
-            let CopySource::Place(source) = movement.source();
-            match (source, movement.destination()) {
+            match (movement.source, movement.destination) {
                 (Place::Register(src), Place::Register(dst)) => self.asm.mov(dst, src),
                 (Place::Frame(src), Place::Register(dst)) => {
                     let offset = self.frame_offset(owner, src);

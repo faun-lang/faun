@@ -1,0 +1,56 @@
+error: this `return` cannot follow `then`
+ --> returns_beside_a_then_or_an_else.fn:2:21
+  |
+2 |   if n > limit then return Error(TooBig)
+  |                     ^^^^^^
+  |
+  = help: return early without `then`: `if n > limit return Error(TooBig)`
+
+error: this `return` cannot follow `then`
+ --> returns_beside_a_then_or_an_else.fn:7:21
+  |
+7 |   if n > limit then return Error(TooBig) else return Ok(n)
+  |                     ^^^^^^
+  |
+  = help: remove each `return`: `if n > limit then Error(TooBig) else Ok(n)`
+
+error: this `if` needs an `else`
+  --> returns_beside_a_then_or_an_else.fn:11:3
+   |
+11 |   if n > limit then Error(TooBig)
+   |   ^^
+   |
+   = help: write the value for a false condition: `if n > limit then Error(TooBig) else …`
+   = help: return early: `if n > limit return Error(TooBig)`
+
+error: this `else` needs a `return`
+  --> returns_beside_a_then_or_an_else.fn:16:36
+   |
+16 |   Nat.from_str(text) is Ok(n) else 0
+   |                                    ^
+   |
+   = help: return early: `else return 0`
+
+error: this `else` needs a `return`
+  --> returns_beside_a_then_or_an_else.fn:21:36
+   |
+21 |   Nat.from_str(text) is Ok(n) else (
+   |                                    ^
+   |
+   = help: return early: `else return ( … )`
+
+error: this early return needs to be inside a block
+  --> returns_beside_a_then_or_an_else.fn:28:46
+   |
+28 | outside(text) -> Nat.from_str(text) is Ok(n) else return 0
+   |                                              ^^^^
+   |
+   = help: write a body of several lines in parentheses: `-> ( … )`
+
+error: this condition needs `then`, not `return`
+  --> returns_beside_a_then_or_an_else.fn:30:22
+   |
+30 | early(n) -> if n > 1 return 5
+   |                      ^^^^^^
+   |
+   = help: a body that returns early is a block: `-> ( if n > 1 return 5 … )`

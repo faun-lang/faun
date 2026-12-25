@@ -8,7 +8,7 @@ error: `n` is already bound
   |     ^ the `n` outside this block would not change
   |
   = note: `n = f(n)` gives `n` its next value, in its own block
-  = help: bind the result of the whole: `n = if … then … else n`
+  = help: give this value another name
 
 error: `total` is already bound
   --> a_block_in_an_expression_cannot_bind_a_name_again.fn:12:5

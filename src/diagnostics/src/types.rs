@@ -65,6 +65,18 @@ pub fn because_of_conflict(error: PassError, conflict: Conflict) -> PassError {
     }
 }
 
+/// The marked code writes a record without `fields`.
+#[must_use]
+pub fn record_needs(fields: &[&str]) -> Message {
+    let noun = if fields.len() == 1 { "field" } else { "fields" };
+    let written: Vec<String> = fields.iter().map(|field| format!("{field}: …")).collect();
+    Message::new(format!(
+        "this record needs {noun} {}",
+        quoted(fields).join(" and ")
+    ))
+    .help(format!("write the {noun}: `{}`", written.join(", ")))
+}
+
 #[must_use]
 pub fn no_field(record: &str, fields: &[&str]) -> Message {
     Message::new(format!(
@@ -295,6 +307,14 @@ pub fn contains_a_record(error: PassError, ty: &str) -> PassError {
 pub fn line_without_value(mut error: PassError) -> PassError {
     error.advice.notes.retain(|note| note != UNIT_BLOCK_NOTE);
     error
+}
+
+/// `[Nat]` in a signature, where a list was meant.
+#[must_use]
+pub fn tag_meant_as_element(error: PassError, ty: &str) -> PassError {
+    error.note(format!(
+        "`[{ty}]` is the type of the tag `{ty}`, and a list's type is `List({ty})`"
+    ))
 }
 
 /// A type variable is spelled like `ty`, but for its capital.

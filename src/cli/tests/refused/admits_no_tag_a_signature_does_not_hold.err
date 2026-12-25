@@ -7,3 +7,4 @@ error: `[NotFound]` has no tag `Blah`
   |              ^^^^^^^
   |
   = note: `?` returns an `Error` early from this body
+  = help: name the tag in the signature, or replace the error: `dog(n).set_error(…)?`

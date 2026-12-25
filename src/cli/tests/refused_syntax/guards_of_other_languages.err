@@ -1,0 +1,45 @@
+error: this guard needs `if`, not `|`
+ --> guards_of_other_languages.fn:1:9
+  |
+1 | size(n) | n > 10 = "large"
+  |         ^
+  |
+  = help: write `size(n) if n > 10 then "large"`
+
+error: this guard needs `if`, not `when`
+ --> guards_of_other_languages.fn:3:11
+  |
+3 | colour(n) when n > 10 -> "red"
+  |           ^^^^
+  |
+  = help: write `colour(n) if n > 10 then "red"`
+
+error: this guard needs `if`, not `|`
+ --> guards_of_other_languages.fn:6:3
+  |
+6 |   | n > 10 = "large"
+  |   ^
+  |
+  = help: write `kind(n) if n > 10 then "large"`
+
+error: this condition needs `is`, not `=`
+  --> guards_of_other_languages.fn:10:12
+   |
+10 |   if Ok(n) = Nat.from_str(text) then n else 0
+   |            ^
+   |
+   = help: test the value with `is`: `Nat.from_str(text) is Ok(n)`
+
+error: this condition needs `then` after it
+  --> guards_of_other_languages.fn:13:28
+   |
+13 | larger(a, b) -> if (a > b) a else b
+   |                            ^
+   |
+   = help: write `if (a > b) then a else b`
+
+error: expected `then`, found `b`
+  --> guards_of_other_languages.fn:16:27
+   |
+16 | smaller(a, b) -> if a < b b then a else b
+   |                           ^

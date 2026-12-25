@@ -59,7 +59,7 @@ fn propagate(links: &[Link], mut learn: impl FnMut(usize, usize) -> bool) {
 fn first_tie<R: Register>(code: &Code<R>, inst: &Inst) -> Option<Link> {
     let result = inst.result?;
     let &input = code.operands[inst.operands.range()].first()?;
-    (code.spec(inst, 1)?.constraint == Constraint::Tied(0)).then_some(Link { input, result })
+    (code.spec(inst, 1)?.constraint == Constraint::Tied).then_some(Link { input, result })
 }
 
 fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec<Option<R>> {
@@ -141,27 +141,27 @@ pub(super) fn find_hazards<R: Register>(
             {
                 links.push(link);
             }
-            let mut disturbed = called.clobbers(points.instruction).0 | inst.scratch.0;
+            let mut disturbed = called.clobbers(points.instruction).union(inst.scratch);
             for spec in &code.specs[inst.specs.range()] {
                 if let Constraint::Fixed(reg) = spec.constraint {
-                    disturbed |= RegSet::of(&[reg]).0;
+                    disturbed.insert(reg);
                 }
             }
-            if disturbed == 0 {
+            if disturbed.is_empty() {
                 continue;
             }
             // Liveness removes only the result between the late and early points.
             for value in after.iter() {
                 if Some(value) != inst.result {
-                    hazards[value.index()].0 |= disturbed;
+                    hazards[value.index()] |= disturbed;
                 }
             }
         }
     }
     propagate(&links, |input, result| {
-        let before = hazards[input].0;
-        hazards[input].0 |= hazards[result].0;
-        hazards[input].0 != before
+        let (before, added) = (hazards[input], hazards[result]);
+        hazards[input] |= added;
+        !added.is_subset(before)
     });
 }
 
@@ -176,10 +176,8 @@ pub(super) struct Banks {
 
 /// `set`, and of that only what is in `by` if anything is.
 const fn narrowed(set: RegSet, by: RegSet) -> RegSet {
-    match set.0 & by.0 {
-        0 => set,
-        both => RegSet(both),
-    }
+    let both = set.intersection(by);
+    if both.is_empty() { set } else { both }
 }
 
 pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
@@ -190,17 +188,17 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
     let mut agreed = vec![file; code.values];
     let mut ties = Vec::new();
     for (&value, spec) in code.block_params.iter().zip(&code.block_param_specs) {
-        homes[value.index()].0 &= spec.allowed.0;
+        homes[value.index()] &= spec.allowed;
     }
     for inst in code.instructions.iter().rev() {
         let mut specs = code.specs[inst.specs.range()].iter();
         if let Some(value) = inst.result {
-            homes[value.index()].0 &= specs.next().expect("result spec").allowed.0;
+            homes[value.index()] &= specs.next().expect("result spec").allowed;
         }
         for (&input, spec) in code.operands[inst.operands.range()].iter().zip(specs) {
-            uses[input.index()].0 &= spec.allowed.0;
+            uses[input.index()] &= spec.allowed;
             agreed[input.index()] = narrowed(spec.allowed, agreed[input.index()]);
-            if spec.constraint == Constraint::Tied(0) {
+            if spec.constraint == Constraint::Tied {
                 ties.push(Link {
                     input,
                     result: inst.result.expect("verified tie"),
@@ -213,8 +211,8 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
             condition, allowed, ..
         } = block.terminator
         {
-            uses[condition.index()].0 &= allowed.0;
-            agreed[condition.index()].0 &= allowed.0;
+            uses[condition.index()] &= allowed;
+            agreed[condition.index()] &= allowed;
         }
     }
     for (home, agreed) in homes.iter_mut().zip(agreed) {
@@ -248,9 +246,9 @@ fn narrow_ties<R: Register>(code: &Code<R>, ties: &mut Vec<Link>, homes: &mut [R
         }
     }
     propagate(ties, |input, result| {
-        let common = homes[input].0 & homes[result].0;
-        if common != 0 && common != homes[input].0 {
-            homes[input].0 = common;
+        let common = homes[input].intersection(homes[result]);
+        if !common.is_empty() && common != homes[input] {
+            homes[input] = common;
             return true;
         }
         false
