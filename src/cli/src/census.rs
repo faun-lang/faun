@@ -41,7 +41,8 @@ pub(crate) fn run(
         let result = sites.read(File::from(read));
         let status = child.wait()?;
         let report = result.map_err(|e| io::Error::other(format!("census child {status}, {e}")))?;
-        if !status.success() {
+        // A program that exits has written its counts, whatever its status.
+        if status.code().is_none() {
             return Err(io::Error::other(format!("census child {status}")));
         }
         Ok(report)

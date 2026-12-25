@@ -1,5 +1,5 @@
-# Whether each of `n` samples is tRNS's key, `key == [sample]`, as png.fn
-# asks of a grey pixel: a one-element list built to be compared.
+# Whether each of `n` samples is an image's transparent color,
+# `key == [sample]`: a one-element list built to be compared.
 
 package {}
 

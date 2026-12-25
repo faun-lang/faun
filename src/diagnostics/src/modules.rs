@@ -313,6 +313,7 @@ pub fn not_a_file(path: &Path) -> Diagnostic {
     cannot_read(path, "not a file")
 }
 
+pub(crate) const DEPENDS_ON_TARGET: &str = "what the host has depends on the program's target";
 const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
 
 const REMOVE_ONE: &str = "remove one of them";
@@ -452,6 +453,9 @@ impl From<LoadError> for Message {
                     }
                     NotExportedCause::Module => {
                         error.help(format!("import the module: `import {module}.{name}`"))
+                    }
+                    NotExportedCause::Unknown { similar: None } if module == "faun.host" => {
+                        error.note(DEPENDS_ON_TARGET)
                     }
                     NotExportedCause::Unknown { similar: None }
                         if name.starts_with(|first: char| first.is_ascii_uppercase()) =>
