@@ -142,46 +142,96 @@ fn labelled(code: &Code<Inst>, kept: &[Label]) -> Vec<bool> {
     labelled
 }
 
-fn remove(code: &mut Code<Inst>, labelled: &mut Vec<bool>, at: usize) {
-    code.remove(at);
-    let moved = labelled.remove(at + 1);
-    labelled[at] |= moved;
+/// One walk marks what to drop, so that each label moves once. A label on an
+/// instruction dropped is one on the next instruction kept.
+fn drop_redundant(code: &mut Code<Inst>, kept: &[Label]) -> bool {
+    let labelled = labelled(code, kept);
+    let count = code.insts().len();
+    let mut retained = vec![true; count];
+    let mut at = 0;
+    while at < count {
+        // Everything between `at` and `next` is dropped.
+        let mut next = at + 1;
+        let mut landed = labelled[next];
+        loop {
+            let inst = code.insts()[at];
+            let target = inst
+                .target()
+                .filter(|_| !matches!(inst, Inst::Call { .. } | Inst::Adr { .. }))
+                .and_then(|target| code.position(target));
+            if target.is_some_and(|target| at < target && target <= next) {
+                retained[at] = false;
+                break;
+            }
+            let Some(&following) = code.insts().get(next).filter(|_| !landed) else {
+                break;
+            };
+            if inst.is_conditional_jump()
+                && let Inst::Jump { target: other } = following
+                && target == Some(next + 1)
+                && let Some(inverted) = inst.inverted(other)
+            {
+                code.insts_mut()[at] = inverted;
+            } else if !inst.has_no_fallthrough() {
+                break;
+            }
+            // Code after a jump or a return, up to a label, is unreachable.
+            retained[next] = false;
+            next += 1;
+            landed = labelled[next];
+        }
+        at = next;
+    }
+    code.keep(&retained);
+    retained.contains(&false)
 }
 
-fn drop_redundant(code: &mut Code<Inst>, kept: &[Label]) -> bool {
-    let mut changed = false;
-    let mut at = 0;
-    let mut labels = labelled(code, kept);
-    let labelled_at = |labels: &Vec<bool>, at: usize| labels[at];
-    while at < code.insts().len() {
-        let inst = code.insts()[at];
-        if let Some(target) = inst.target()
-            && !matches!(inst, Inst::Call { .. } | Inst::Adr { .. })
-            && code.position(target) == Some(at + 1)
-        {
-            remove(code, &mut labels, at);
-            changed = true;
-            continue;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::Cond;
+
+    fn branch(target: Label) -> Inst {
+        Inst::JumpIf {
+            cond: Cond::Eq,
+            target,
         }
-        if inst.is_conditional_jump()
-            && let Some(Inst::Jump { target: other }) = code.insts().get(at + 1).copied()
-            && code.position(inst.target().expect("a branch")) == Some(at + 2)
-            && !labelled_at(&labels, at + 1)
-            && let Some(inverted) = inst.inverted(other)
-        {
-            code.insts_mut()[at] = inverted;
-            remove(code, &mut labels, at + 1);
-            changed = true;
-            continue;
-        }
-        // Code after a jump or a return, up to a label, is unreachable.
-        if inst.has_no_fallthrough() && at + 1 < code.insts().len() && !labelled_at(&labels, at + 1)
-        {
-            remove(code, &mut labels, at + 1);
-            changed = true;
-            continue;
-        }
-        at += 1;
     }
-    changed
+
+    /// A branch over a jump becomes the jump once what neither reaches is
+    /// dropped, and the labels bound there move to what follows.
+    #[test]
+    fn drops_a_jump_past_what_nothing_reaches() {
+        let mut code = Code::default();
+        let [near, past, far] = [(); 3].map(|()| code.label());
+        code.push(branch(near));
+        code.push(Inst::Jump { target: far });
+        code.bind(near);
+        code.push(Inst::Jump { target: past });
+        code.push(Inst::Return);
+        code.bind(past);
+        code.push(Inst::Return);
+        code.bind(far);
+        code.push(Inst::Return);
+        assert!(drop_redundant(&mut code, &[]));
+        let inverted = branch(near).inverted(far).unwrap();
+        assert_eq!(code.insts(), [inverted, Inst::Return, Inst::Return]);
+        let positions = [near, past, far].map(|label| code.position(label));
+        assert_eq!(positions, [Some(1), Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn keeps_what_a_label_reaches_after_a_jump() {
+        let mut code = Code::default();
+        let [start, kept, end] = [(); 3].map(|()| code.label());
+        code.bind(start);
+        code.push(branch(end));
+        code.bind(kept);
+        code.push(Inst::Jump { target: start });
+        code.bind(end);
+        code.push(Inst::Return);
+        let before = code.clone();
+        assert!(!drop_redundant(&mut code, &[start, kept]));
+        assert_eq!(code, before);
+    }
 }
