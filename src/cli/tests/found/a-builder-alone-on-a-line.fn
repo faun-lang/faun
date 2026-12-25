@@ -1,4 +1,5 @@
-# A builder's record calls its function, so an effect's may stand on a line.
+# `both!.{a: {}, b: {}}` calls `both!`, so it can be a line of a block like
+# any other effect call.
 both! : ({}, {}, ({}, {}) -> {a: {}, b: {}}) => {}
 both!(_, _, _) -> {}
 

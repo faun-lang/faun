@@ -1,14 +1,13 @@
-//! Reads an expression as the pattern it spells.
+//! Converts expressions into patterns.
 //!
-//! Most patterns are written as the expression that would build what they
-//! match, and `Some(n)` in `Some(n) = x` is read before the `=` that makes it
-//! a pattern. So the parser reads every pattern as an expression, with a few
-//! forms that only a pattern may have (`_`, `==name`, `1..9`), and asks here
-//! for the pattern once it knows the expression's role. `Some(n)` gives a
-//! constructor's pattern that binds `n`. `n + 1` is an error: a pattern takes
-//! a value apart or compares it, and never computes.
+//! In `Some(n) = x`, the parser has already read `Some(n)` as an expression
+//! when it reaches the `=`. It reads every pattern that way and then calls
+//! this module, which converts `Some(n)` to a constructor pattern that binds
+//! `n`. Converting `n + 1` is an error, because a pattern can't do arithmetic.
 //!
-//! The expression stays in the tree, where nothing refers to it.
+//! `_`, `==name` and `1..9` are expressions in the tree too, although only
+//! patterns can use them. [`placement`](super::placement) rejects them in the
+//! rest of the code.
 
 use super::ast::{
     BinaryOp, Bound, Expr, ExprId, ExprKind, Field, Name, NumeralKind, Pattern, PatternField,
@@ -26,8 +25,8 @@ use num_bigint::BigInt;
 
 type Converted<T> = Result<T, SyntaxError>;
 
-/// A block's line as read. What a binding binds stays an expression until the
-/// whole block is read.
+/// A line of a block. The left side of a binding is still an expression, and
+/// is converted once the whole block has been read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Written {
     Value(ExprId),
@@ -57,23 +56,23 @@ impl Written {
     }
 }
 
-/// What takes parameters.
+/// A clause of a named function, or a lambda.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Taker {
     Clause(Name),
     Lambda,
 }
 
-/// Adds to `tree` the patterns that its expressions spell.
+/// Converts expressions in `tree`, and adds the patterns to it.
 pub(crate) struct Patterns<'a> {
     pub(crate) tree: &'a mut Tree,
     pub(crate) source: &'a str,
 }
 
 impl Patterns<'_> {
-    /// Only an effect or a lambda may take a callback named with `!`, since
-    /// calling the callback is an effect. Such a parameter is a whole
-    /// parameter, never part of a pattern.
+    /// Converts parameters. One can be an effect, such as `f!` in
+    /// `each!(xs, f!) -> …`, but not inside a pattern, as in `each!((xs, f!))`.
+    /// A function named without a `!` can't have one, since it can't call it.
     pub(crate) fn parameters(
         &mut self,
         taker: Taker,
@@ -101,7 +100,7 @@ impl Patterns<'_> {
         })
     }
 
-    /// A block's lines, with what each binds as a pattern.
+    /// Converts the left side of each binding, `Some(n)` in `Some(n) = x`.
     pub(crate) fn statements(&mut self, lines: &[Written]) -> Converted<Run<Statement>> {
         let statements = self.tree.reserve(lines.len());
         for (at, &line) in lines.iter().enumerate() {
@@ -142,8 +141,7 @@ impl Patterns<'_> {
         })
     }
 
-    /// Rejects `record.field = value`, which changes a field in other
-    /// languages.
+    /// Rejects `point.x = 3`, which changes a field in other languages.
     fn no_field_bound(&self, bound: ExprId, value: ExprId) -> Converted<()> {
         let mut record = bound;
         let mut first_field = None;
@@ -174,7 +172,7 @@ impl Patterns<'_> {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each expression that spells a pattern"
+        reason = "one arm for each kind of expression that can be a pattern"
     )]
     pub(crate) fn pattern(&mut self, expr: ExprId) -> Converted<PatternId> {
         let Expr { span, kind } = self.tree[expr];
@@ -272,7 +270,6 @@ impl Patterns<'_> {
         self.each(exprs, Self::pattern)
     }
 
-    /// Converts each of `written`, in order, into a run of its own.
     fn each<T: Pooled, U: Pooled + Default>(
         &mut self,
         written: Run<T>,
@@ -286,8 +283,8 @@ impl Patterns<'_> {
         Ok(converted)
     }
 
-    /// The pattern `expr`, which is `name(fields)` or `ty.name(fields)`, or
-    /// either with no parentheses.
+    /// Converts `None`, `Some(n)` or `Option.Some(n)`. `ty` is what is before
+    /// the dot.
     fn constructor(
         &mut self,
         expr: ExprId,
@@ -327,7 +324,8 @@ impl Patterns<'_> {
         Ok(Pattern::Range { span, start, end })
     }
 
-    /// A malformed end is reported when literals are validated.
+    /// Whether a range is backwards, as in `9..1`. Returns false for a malformed
+    /// number, which [`literal::validate`] reports.
     fn is_reversed(&self, low: Bound, high: Bound) -> bool {
         let value = |bound: Bound| {
             let magnitude = BigInt::from(literal::magnitude(bound.numeral, self.source).ok()?);
@@ -352,7 +350,7 @@ impl Patterns<'_> {
         })
     }
 
-    /// Rejects `[x | rest]`, whose `rest` its left side does not bind.
+    /// Rejects `[x | rest]`, which is how some languages write `[x, *rest]`.
     fn no_bar_before_rest(&self, list: Span, elements: Run<ExprId>) -> Converted<()> {
         let Some(&ending) = self.tree[elements].last() else {
             return Ok(());
@@ -386,7 +384,8 @@ impl Patterns<'_> {
         ))
     }
 
-    /// An element after a list's `*front`, which copies no list of its own.
+    /// Converts `a` in `[*front, a]`. Rejects `[*front, *back]`, which has more
+    /// than one way to match.
     fn ending_element(&mut self, element: ExprId) -> Converted<PatternId> {
         let Expr { span, kind } = self.tree[element];
         if matches!(kind, ExprKind::Spread(_)) {
@@ -395,8 +394,8 @@ impl Patterns<'_> {
         self.pattern(element)
     }
 
-    /// Rejects `{x, *r}`: nothing binds a record's other fields. `*` and `*_`
-    /// ignore them.
+    /// Rejects `{x, *r}`, because a pattern can't bind the rest of a record.
+    /// `{x, *}` and `{x, *_}` ignore the rest and are allowed.
     fn no_named_rest(&self, record: Span, rest: ExprId) -> Converted<()> {
         let Expr { span: rest, kind } = self.tree[rest];
         if matches!(kind, ExprKind::Wild) {
@@ -428,8 +427,8 @@ impl Patterns<'_> {
         })
     }
 
-    /// The name of a pattern's field. A path, `a.b`, is only an update's, and
-    /// `_` only a builder's.
+    /// Returns `a` for the field `{a: x}`. Rejects `{a.b: x}`, which updates a
+    /// field of a field, and `{_: x}`, which only works in a call `f.{_: x}`.
     fn field_name(&self, Field { path, value }: Field) -> Converted<Name> {
         let path = &self.tree[path];
         let &[name] = path else {
@@ -447,7 +446,8 @@ impl Patterns<'_> {
         Ok(name)
     }
 
-    /// The name before an `is` in a pattern, which binds the whole value.
+    /// Returns `all` for `all is Some(n)`, which binds `all` to the whole value
+    /// and `n` to what is inside it.
     fn whole_name(&self, value: ExprId) -> Converted<Name> {
         let Expr { span, kind } = self.tree[value];
         match kind {
@@ -457,14 +457,14 @@ impl Patterns<'_> {
         }
     }
 
-    /// Whether a pattern may bind `name`, which is no constructor's and no
-    /// effect's.
+    /// Whether `name` can be a variable in a pattern: `n` can, but `None` is a
+    /// constructor and `print!` is an effect.
     fn is_bindable(&self, name: Name) -> bool {
         !name.is_capitalised(self.source) && !name.is_effect(self.source)
     }
 
-    /// `A | B | C` is read as `(A | B) | C`, and is one pattern of three
-    /// alternatives. Those in parentheses stay a pattern of their own.
+    /// Converts `A | B | C`, which is read as `(A | B) | C`, to one pattern with
+    /// three alternatives.
     fn alternatives(&mut self, expr: ExprId) -> Converted<Run<PatternId>> {
         let mut alternatives = Vec::new();
         for side in self.tree.alternatives(expr) {

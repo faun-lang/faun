@@ -673,7 +673,7 @@ impl Tree {
         id
     }
 
-    /// The operands of the `|`s that `expr` is, in the order written.
+    /// Returns `a`, `b` and `c` for `a | b | c`.
     pub(crate) fn alternatives(&self, mut expr: ExprId) -> Vec<ExprId> {
         let mut operands = Vec::new();
         while let ExprKind::Binary {
@@ -690,12 +690,12 @@ impl Tree {
         operands
     }
 
-    /// The constructor or tag that `expr` is, or is a call of.
+    /// Returns the constructor's name if `expr` is one: `Circle` for `Circle`,
+    /// `Circle(r)` and `Shape.Circle(r)`.
     pub(crate) fn constructor(&self, expr: ExprId, source: &str) -> Option<Name> {
         match self[self.bare(expr)].kind {
             ExprKind::Name(name) => name.is_capitalised(source).then_some(name),
             ExprKind::Call(head, _) => self.constructor(head, source),
-            // `Type.Tag` and `Type.Tag(…)`.
             ExprKind::Member(ty, name)
             | ExprKind::Method {
                 receiver: ty, name, ..
@@ -708,15 +708,15 @@ impl Tree {
         }
     }
 
-    /// Whether `expr` is a `*` with nothing after it, which is read as a
-    /// [`ExprKind::Wild`] at the star. The `_` of `*_` is one too.
+    /// Whether `expr` is the `*` in `[a, *]`. The tree stores it as an
+    /// [`ExprKind::Wild`], as it does the `_` in `[a, *_]`.
     pub(crate) fn is_lone_star(&self, expr: ExprId, source: &str) -> bool {
         let Expr { span, kind } = self[expr];
         matches!(kind, ExprKind::Wild) && span.text(source) == "*"
     }
 
-    /// The effect that `expr` itself calls. A builder's record calls its
-    /// function.
+    /// Returns the effect that `expr` calls: `print!` for `print!(x)`, and
+    /// `pair!` for `pair!.{a: 1, b: 2}`. Ignores calls in its arguments.
     pub(crate) fn called_effect(&self, expr: ExprId, source: &str) -> Option<Name> {
         let name = match self[expr].kind {
             ExprKind::Method { name, .. } => name,

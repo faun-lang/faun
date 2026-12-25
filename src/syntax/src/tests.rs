@@ -253,8 +253,8 @@ fn rejects_what_nests_too_deeply() {
     }
 }
 
-/// Each lambda's ungrouped alternative holds the next lambda, and is walked
-/// once: walking it again to word its error would double the work at each.
+/// Each lambda is inside the one before. Checking a lambda twice would double
+/// the work at every level, and this test would not finish.
 #[test]
 fn checks_nested_alternatives_once() {
     let nesting = Nesting {
