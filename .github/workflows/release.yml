@@ -30,6 +30,9 @@ jobs:
       BINARY: faun${{ matrix.extension }}
       PLATFORM: ${{ matrix.platform }}
       TARGET: ${{ matrix.target }}
+      # Slow to build, so only here: the compiler is faster and smaller.
+      CARGO_PROFILE_RELEASE_LTO: fat
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
     steps:
       # Faun reads a line's end as one byte.
       - run: git config --global core.autocrlf false
