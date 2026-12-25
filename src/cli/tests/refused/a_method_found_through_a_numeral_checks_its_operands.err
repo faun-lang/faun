@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_method_found_through_a_numeral_checks_its_operands.fn:3:5
+  |
+3 | a = (-3 * k).xor(k.abs())
+  |     ^^^^^^^^ expected `Nat`, found `Int`
+  |
+  = help: convert it, which returns a `Result`: `Nat.from_int((-3 * k))`

@@ -1,0 +1,9 @@
+error: `Nat` has no method `neg`
+ --> a_numeral_is_found_through_at_most_eight_calls.fn:1:5
+  |
+1 | a = (2).pow(1).pow(1).pow(1).pow(1).pow(1).pow(1).pow(1).pow(1).pow(1).neg()
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |     --- this number defaults to `Nat`
+  |
+  = note: `Int` has a method `neg`
+  = help: give the number the type `Int` in a signature, or convert it: `Int.of_nat(…)`
