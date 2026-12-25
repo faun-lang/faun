@@ -22,6 +22,9 @@ impl Scope {
     }
 }
 
+/// A stand-in for a local that no copied expression reads.
+pub(super) const UNREAD: Atom = Atom(Local(u32::MAX));
+
 /// Calls `write` for an arm whose fields start at `level`, with the fields
 /// added to `locals`. Afterwards it removes them and anything that `write`
 /// added.

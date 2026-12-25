@@ -25,13 +25,14 @@
 //! f(i, n, acc) = match n { Zero -> acc; Succ(m) -> f(i, m, step(acc)) }
 //! ```
 //!
-//! Cleanup then leaves out the work that went only there, and lowering, which
-//! takes a parameter only where it is read, gives the definition none.
+//! This also removes a known value that the definition only passed on. Cleanup
+//! removes other work that was only used there. Lowering omits a parameter that
+//! is never read.
 //! Signatures stay as they were, so no caller changes otherwise. Whatever a
 //! parameter nothing reads is handed is pure work nothing needs, which a pass
 //! may leave out even where it would not have come back.
 
-use super::copy::{self, Scope};
+use super::copy::{self, Scope, UNREAD};
 use super::inert::Inert;
 use super::program::FunctionBody;
 use super::{Atom, Body, Expr, ExprId, FnId, Local, Program};
@@ -58,12 +59,34 @@ pub(crate) fn unread(program: &mut Program) {
             }
             other => other,
         };
-        bodies.push(FunctionBody::new(
-            id,
-            copy::body(program, body, locals, params, Some(&mut edit)),
-        ));
+        let body = copy::body(program, body, locals, params, Some(&mut edit));
+        let body = without_unread_values(program, id, body);
+        bodies.push(FunctionBody::new(id, body));
     }
     program.replace_bodies(bodies);
+}
+
+/// Returns `body` without the values at its start that nothing reads. Later
+/// passes recognize a walk by the match at the start of its body.
+fn without_unread_values(program: &mut Program, id: FnId, body: Body) -> Body {
+    let arity = program.params(id).len();
+    let bindings = program.bindings(body.bindings).to_vec();
+    let reads = super::walk::live_reads(program, body, arity);
+    let unread = |at: usize| {
+        reads[at] == 0 && matches!(program.expr(bindings[at]), Expr::Static(_) | Expr::Con(..))
+    };
+    let kept: Vec<_> = (0..bindings.len()).map(|at| !unread(at)).collect();
+    let mut scope = Scope::at(arity);
+    let mut locals: Vec<_> = (0..arity).map(|at| Atom(Local::at(at))).collect();
+    for (binding, kept) in bindings.into_iter().zip(kept) {
+        locals.push(if kept {
+            copy::expr(program, binding, &locals, &mut scope, None)
+        } else {
+            UNREAD
+        });
+    }
+    let result = copy::expr(program, body.tail, &locals, &mut scope, None);
+    copy::close(program, scope, result)
 }
 
 /// What a call from `within` hands `callee` in place of `args`.
