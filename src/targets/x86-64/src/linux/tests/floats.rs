@@ -1,5 +1,7 @@
 use super::shared::{status, unless_busy};
-use crate::machine::{Allocated, Assembler, Inst, MemoryWidth, Reg, RegisterWidth};
+use crate::machine::{
+    Address, Allocated, Assembler, Inst, Memory, MemoryWidth, Reg, RegisterWidth,
+};
 use barb::float::{Float, Format, Operation};
 use faun_machine::ir::{
     Binary, Builder, Class, Offset, Program, Relation, ValueId, Width, WordWidth,
@@ -240,22 +242,17 @@ fn float_spills_preserve_every_bit() {
         }
     )));
     assert!(
-        allocated
-            .instructions()
-            .iter()
-            .any(|inst| matches!(inst, Inst::StoreFrame { src, .. } if src.is_xmm()))
+        allocated.instructions().iter().any(
+            |inst| matches!(inst, Inst::Store { src, to: Memory::Frame(_), .. } if src.is_xmm())
+        )
     );
+    assert!(allocated.instructions().iter().any(
+        |inst| matches!(inst, Inst::Load { dst, from: Memory::Frame(_), .. } if dst.is_xmm())
+    ));
     assert!(
-        allocated
-            .instructions()
-            .iter()
-            .any(|inst| matches!(inst, Inst::LoadFrame { dst, .. } if dst.is_xmm()))
-    );
-    assert!(
-        allocated
-            .instructions()
-            .iter()
-            .any(|inst| matches!(inst, Inst::Load { dst, .. } if dst.is_xmm()))
+        allocated.instructions().iter().any(
+            |inst| matches!(inst, Inst::Load { dst, from: Memory::At(_), .. } if dst.is_xmm())
+        )
     );
     assert_eq!(status(&program), 0);
 }
@@ -544,10 +541,8 @@ fn floats_are_chosen_in_vector_registers_where_the_level_has_blends() {
     for format in [Format::Binary32, Format::Binary64] {
         for (level, chosen) in [(Level::V1, [0, 0, 8]), (Level::V3, [6, 2, 2])] {
             let (code, status) = super::run_at(level, &chooses_floats(format));
-            let count = |wanted: fn(&Inst) -> bool| {
-                let wanted = code.instructions().iter().filter(|inst| wanted(inst));
-                wanted.count()
-            };
+            let insts = code.instructions();
+            let count = |wanted: fn(&&Inst) -> bool| insts.iter().filter(wanted).count();
             let found = [
                 count(|inst| matches!(inst, Inst::FloatMask { .. })),
                 count(|inst| matches!(inst, Inst::FloatBlend { .. })),
@@ -835,7 +830,7 @@ fn xmm_memory_and_narrowing_keep_widths() {
         let displacement = i32::try_from(slot * 8).unwrap();
         b.mov_imm64(Reg::Rax, 0xFEED_C0DE_4110_0000);
         b.store_slot(Reg::Rax, FrameSlot::at(slot));
-        b.load(MemoryWidth::Bits32, fp, Reg::R12, displacement);
+        b.load(MemoryWidth::Bits32, fp, Address::at(Reg::R12, displacement));
         b.store_slot(fp, FrameSlot::at(slot + 1));
         b.float(
             Float {
@@ -846,8 +841,8 @@ fn xmm_memory_and_narrowing_keep_widths() {
             fp,
             None,
         );
-        b.store(MemoryWidth::Bits32, fp, Reg::R12, displacement);
-        b.load(MemoryWidth::Word, fp, Reg::R12, displacement);
+        b.store(MemoryWidth::Bits32, fp, Address::at(Reg::R12, displacement));
+        b.load(MemoryWidth::Word, fp, Address::at(Reg::R12, displacement));
         b.store_slot(fp, FrameSlot::at(slot + 2));
         b.mov_reg(fp, fp, RegisterWidth::Low32);
         b.store_slot(fp, FrameSlot::at(slot + 3));
@@ -938,7 +933,7 @@ fn rejects_wrong_register_banks() {
     b.mov_imm64(Reg::Xmm8, 0);
     assert!(b.finish().unwrap_err().contains("register banks"));
     let mut b = Assembler::default();
-    b.store(MemoryWidth::Byte, Reg::Xmm0, Reg::Rax, 0);
+    b.store(MemoryWidth::Byte, Reg::Xmm0, Address::at(Reg::Rax, 0));
     assert!(b.finish().unwrap_err().contains("register banks"));
     let mut b = Assembler::default();
     b.float(
@@ -1251,10 +1246,8 @@ fn operations_read_from_memory_a_number_loaded_for_them_alone() {
                 level,
             };
             let code = crate::linux::allocate(&program, options).unwrap();
-            let count = |wanted: fn(&Inst) -> bool| {
-                let wanted = code.instructions().iter().filter(|inst| wanted(inst));
-                wanted.count()
-            };
+            let insts = code.instructions();
+            let count = |wanted: fn(&&Inst) -> bool| insts.iter().filter(wanted).count();
             // Only VEX lets a product keep the operand that is not loaded
             // and put its result where the loaded one would have been.
             let untied = usize::from(level >= Level::V3);
@@ -1268,7 +1261,16 @@ fn operations_read_from_memory_a_number_loaded_for_them_alone() {
             );
             // A difference keeps the number it takes from in a register,
             // and a store may have changed what an earlier load read.
-            assert_eq!(count(|inst| matches!(inst, Inst::Load { .. })), 3 - untied);
+            assert_eq!(
+                count(|inst| matches!(
+                    inst,
+                    Inst::Load {
+                        from: Memory::At(_),
+                        ..
+                    }
+                )),
+                3 - untied
+            );
         }
     }
 }

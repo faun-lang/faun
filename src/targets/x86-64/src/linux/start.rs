@@ -2,7 +2,7 @@
 //! stack that runs out.
 
 use crate::machine::Assembler;
-use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
+use crate::machine::{Address, Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 
 use super::system::{SYS_WRITE, SignalStack};
 
@@ -111,8 +111,16 @@ pub(crate) fn report_stack_overflow(asm: &mut Assembler, stack: &SignalStack, ex
 /// while it runs, so the kernel ends the program with it as before.
 fn handle_stack_fault(asm: &mut Assembler, exit: u64) {
     let other = asm.label();
-    asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsi, SIGINFO_ADDRESS);
-    asm.load(MemoryWidth::Word, Reg::Rcx, Reg::Rdx, UCONTEXT_RSP);
+    asm.load(
+        MemoryWidth::Word,
+        Reg::Rax,
+        Address::at(Reg::Rsi, SIGINFO_ADDRESS),
+    );
+    asm.load(
+        MemoryWidth::Word,
+        Reg::Rcx,
+        Address::at(Reg::Rdx, UCONTEXT_RSP),
+    );
     asm.alu(Alu::Subtract, Reg::Rax, Reg::Rcx, 64);
     asm.alu_immediate(Alu::Add, Reg::Rax, 8, 64);
     asm.shift(ShiftDirection::Right, Reg::Rax, STACK_FAULT_REACH_BITS, 64);

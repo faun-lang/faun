@@ -5,8 +5,8 @@ use faun_machine::ir::byte_lanes::{Chunk, Run, Taken, Total};
 
 use super::{COPY_SCRATCH, steps};
 use crate::machine::{
-    Alu, Assembler, ByteVector, Condition, IndexedAddress, Joined, LaneBits, Lanes, MemoryWidth,
-    Packed, Reg, RegisterWidth,
+    Address, Alu, Assembler, ByteVector, Condition, Joined, LaneBits, Lanes, MemoryWidth, Packed,
+    Reg, RegisterWidth,
 };
 use crate::selected::lanes::{Totaling, is_steady};
 
@@ -23,20 +23,16 @@ pub(super) fn emit(asm: &mut Assembler, chunk: &Chunk, run: &Run, args: &[Reg], 
     };
     let (weights, inputs) = inputs.split_at(usize::from(run.weights.is_some()));
     let at = COPY_SCRATCH;
-    let addr = |base| IndexedAddress {
-        base,
-        index: at,
-        scale: 0,
-    };
+    let addr = |base| Address::at(base, disp).indexed(at, 0);
 
     begin(asm, run, &regs, weights);
-    steps(asm, chunk, &regs.steps, inputs, disp, addr, is_steady);
+    steps(asm, chunk, &regs.steps, inputs, addr, is_steady);
 
     asm.mov_reg(at, index, RegisterWidth::Word);
     let again = asm.label();
     asm.bind(again);
     let changes = |step: &_| !is_steady(step);
-    steps(asm, chunk, &regs.steps, inputs, disp, addr, changes);
+    steps(asm, chunk, &regs.steps, inputs, addr, changes);
     // Go backwards, because a total of prefixes adds the sum from before this
     // batch, and that sum comes earlier in the list.
     for place in (0..run.totals.len()).rev() {
@@ -52,7 +48,7 @@ pub(super) fn emit(asm: &mut Assembler, chunk: &Chunk, run: &Run, args: &[Reg], 
     }
     asm.bytes(ByteVector::ZeroUpper, Lanes::ThirtyTwo);
     for (slot, &reg) in (0..).zip(&regs.totals) {
-        asm.store(MemoryWidth::Word, reg, into, 8 * slot);
+        asm.store(MemoryWidth::Word, reg, Address::at(into, 8 * slot));
     }
 }
 

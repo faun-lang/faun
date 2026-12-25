@@ -10,9 +10,7 @@
 
 use faun_regalloc::RegSet;
 
-use super::{
-    Address, Against, Alu, ByteVector, IndexedAddress, Inst, Memory, Packed, Reg, StringMove, Words,
-};
+use super::{Against, Alu, ByteVector, Inst, Packed, Reg, StringMove, Words};
 
 /// What an instruction may read and change.
 ///
@@ -59,28 +57,6 @@ impl Effects {
     }
 }
 
-impl Address {
-    pub(super) fn registers(self) -> RegSet {
-        let Self { base, index, .. } = self;
-        std::iter::once(base).chain(index).collect()
-    }
-}
-
-impl IndexedAddress {
-    fn registers(self) -> RegSet {
-        RegSet::of(&[self.base, self.index])
-    }
-}
-
-impl Memory {
-    pub(super) fn registers(self) -> RegSet {
-        match self {
-            Self::At(address, _) => address.registers(),
-            Self::Frame(_) => RegSet::just(Reg::Rsp),
-        }
-    }
-}
-
 /// The vector registers. `vzeroupper` clears their upper halves and keeps the
 /// lower ones, so it reads and writes them all.
 const VECTORS: RegSet = RegSet::numbered(16, 31);
@@ -94,9 +70,9 @@ impl Inst {
             Self::Packed { op, dst, src } => op.effects(dst, src),
             Self::Bytes { op, .. } => op.effects(),
             Self::XorSelf { dst } => effects(&[], &[dst]).and_flags(),
-            Self::Move { dst, src, .. }
-            | Self::Scale { dst, src, .. }
-            | Self::Truncate { dst, src, .. } => effects(&[src], &[dst]),
+            Self::Move { dst, src, .. } | Self::Truncate { dst, src, .. } => {
+                effects(&[src], &[dst])
+            }
             Self::ExchangeMemory { base, with } => effects(&[base, with], &[with]).and_memory(),
             Self::Exchange { left, right } => effects(&[left, right], &[left, right]),
             Self::PushImmediate(_) => effects(&[Reg::Rsp], &[Reg::Rsp]).and_memory(),
@@ -109,21 +85,14 @@ impl Inst {
             | Self::LoadDataAddress { dst, .. }
             | Self::LoadThread { dst, .. }
             | Self::SetIf { dst, .. } => effects(&[], &[dst]),
-            Self::Load { dst, base, .. } | Self::LoadShared { dst, base } => {
-                effects(&[base], &[dst])
+            Self::LoadShared { dst, base } => effects(&[base], &[dst]),
+            Self::Load { dst, from, .. } => effects(&[], &[dst]).reading(from.registers()),
+            Self::Store { src, to, .. } => {
+                effects(&[src], &[]).reading(to.registers()).and_memory()
             }
-            Self::LoadIndexed {
-                dst, base, index, ..
-            } => effects(&[base, index], &[dst]),
-            Self::LoadFrame { dst, .. } => effects(&[Reg::Rsp], &[dst]),
-            Self::Store { src, base, .. } => effects(&[src, base], &[]).and_memory(),
-            Self::StoreIndexed {
-                src, base, index, ..
-            } => effects(&[src, base, index], &[]).and_memory(),
-            Self::StoreImmediate { base, index, .. } => effects(&[base], &[])
-                .reading(index.into_iter().collect())
-                .and_memory(),
-            Self::StoreFrame { src, .. } => effects(&[src, Reg::Rsp], &[]).and_memory(),
+            Self::StoreImmediate { to, .. } => {
+                effects(&[], &[]).reading(to.registers()).and_memory()
+            }
             Self::OpenFrame { .. } | Self::CloseFrame { .. } => {
                 effects(&[Reg::Rsp], &[Reg::Rsp]).and_flags()
             }
@@ -159,12 +128,7 @@ impl Inst {
             Self::Multiply { dst, src } | Self::BitScan { dst, src, .. } => {
                 effects(&[dst, src], &[dst]).and_flags()
             }
-            Self::Add3 {
-                dst, base, index, ..
-            } => effects(&[base], &[dst]).reading(index.into_iter().collect()),
-            Self::ScaledAdd { dst, address, .. } => {
-                effects(&[], &[dst]).reading(address.registers())
-            }
+            Self::Lea { dst, sum, .. } => effects(&[], &[dst]).reading(sum.registers()),
             Self::Divide { divisor, .. } => {
                 effects(&[Reg::Rax, Reg::Rdx, divisor], &[Reg::Rax, Reg::Rdx]).and_flags()
             }
@@ -178,9 +142,9 @@ impl Inst {
             }
             Self::FloatCompare { left, right, .. } => effects(&[left, right], &[]).and_flags(),
             Self::FloatCompareConstant { left, .. } => effects(&[left], &[]).and_flags(),
-            Self::FloatCompareLoad { left, address, .. } => effects(&[left], &[])
-                .reading(address.registers())
-                .and_flags(),
+            Self::FloatCompareLoad { left, from, .. } => {
+                effects(&[left], &[]).reading(from.registers()).and_flags()
+            }
             // A fused multiply-add also reads `dst`, and an operation on one
             // operand can keep the upper lanes of `dst`.
             Self::Float {
@@ -188,8 +152,8 @@ impl Inst {
             } => effects(&[dst, left], &[dst]).reading(right.into_iter().collect()),
             Self::FloatWithConstant { dst, left, .. } => effects(&[left], &[dst]),
             Self::FloatLoad {
-                dst, left, address, ..
-            } => effects(&[left], &[dst]).reading(address.registers()),
+                dst, left, from, ..
+            } => effects(&[left], &[dst]).reading(from.registers()),
             Self::FloatBits {
                 dst, left, right, ..
             }
@@ -256,20 +220,18 @@ impl Packed {
         match self {
             // The encoder uses `xmm10` to build a mask.
             Self::Positive(_) => effects(&[dst], &[dst, Reg::Xmm10]),
-            Self::Expand(_, address, _)
-            | Self::LoadFloats(address, _)
-            | Self::LoadWide(address, _) => effects(&[], &[dst]).reading(address.registers()),
-            // The lower half of each 128-bit lane comes from `dst`.
-            Self::EvenFloats(_, address, _) => effects(&[dst], &[dst]).reading(address.registers()),
-            Self::FloatMemory(_, address, _) => {
-                effects(&[src], &[dst]).reading(address.registers())
+            Self::Expand(_, address) | Self::LoadFloats(address) | Self::LoadWide(address) => {
+                effects(&[], &[dst]).reading(address.registers())
             }
-            Self::StoreFloats(address, _) => effects(&[dst], &[])
+            // The lower half of each 128-bit lane comes from `dst`.
+            Self::EvenFloats(_, address) => effects(&[dst], &[dst]).reading(address.registers()),
+            Self::FloatMemory(_, address) => effects(&[src], &[dst]).reading(address.registers()),
+            Self::StoreFloats(address) => effects(&[dst], &[])
                 .reading(address.registers())
                 .and_memory(),
             // This packs the lanes of `dst` in place and ends with
             // `vzeroupper`.
-            Self::StoreWide(address, _) => Effects {
+            Self::StoreWide(address) => Effects {
                 reads: address.registers().union(VECTORS),
                 writes: VECTORS,
                 changes_flags: false,

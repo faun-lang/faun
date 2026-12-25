@@ -10,7 +10,7 @@
 //! to zero and add it to addresses just past the digits, so the same `inc`
 //! moves to the next digit and shows whether it was the last.
 
-use super::machine::{Alu, Assembler, Condition, IndexedAddress, MemoryWidth, Reg, RegisterWidth};
+use super::machine::{Address, Alu, Assembler, Condition, MemoryWidth, Reg, RegisterWidth};
 use faun_machine::ir::natural::Run;
 
 const WORD: MemoryWidth = MemoryWidth::Word;
@@ -31,12 +31,9 @@ enum Sign {
     Subtract,
 }
 
-const fn at_index(base: Reg) -> IndexedAddress {
-    IndexedAddress {
-        base,
-        index: Reg::R8,
-        scale: SCALE,
-    }
+/// The digit `at` places after the next one of the number that ends at `base`.
+const fn digit(base: Reg, at: i32) -> Address {
+    Address::at(base, at * 8).indexed(Reg::R8, SCALE)
 }
 
 fn point_past_ends(asm: &mut Assembler, count: Reg, bases: &[Reg]) {
@@ -50,11 +47,10 @@ fn point_past_ends(asm: &mut Assembler, count: Reg, bases: &[Reg]) {
 }
 
 fn pair(asm: &mut Assembler, op: Alu, at: i32) {
-    let disp = at * 8;
-    asm.load_indexed(WORD, Reg::R9, at_index(Reg::Rsi), disp);
-    asm.load_indexed(WORD, Reg::R10, at_index(Reg::Rdx), disp);
+    asm.load(WORD, Reg::R9, digit(Reg::Rsi, at));
+    asm.load(WORD, Reg::R10, digit(Reg::Rdx, at));
     asm.alu(op, Reg::R9, Reg::R10, 64);
-    asm.store_indexed(WORD, Reg::R9, at_index(Reg::Rdi), disp);
+    asm.store(WORD, Reg::R9, digit(Reg::Rdi, at));
 }
 
 /// Adds or subtracts the `rcx` digits at `rsi` and `rdx` into those at `rdi`,
@@ -119,26 +115,25 @@ fn products(asm: &mut Assembler, run: Run) {
 /// Writes the product for the digit `at` places after the index. It adds the
 /// carry in `r10` and leaves the next one there.
 fn product(asm: &mut Assembler, run: Run, at: i32) {
-    let disp = at * 8;
-    asm.load_indexed(WORD, Reg::Rax, at_index(Reg::Rsi), disp);
+    asm.load(WORD, Reg::Rax, digit(Reg::Rsi, at));
     asm.multiply_wide();
     asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
     asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
     let written = match run {
         Run::MulAdd => {
-            asm.load_indexed(WORD, Reg::R10, at_index(Reg::Rdi), disp);
+            asm.load(WORD, Reg::R10, digit(Reg::Rdi, at));
             asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
             asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
             Reg::Rax
         }
         Run::MulSub => {
-            asm.load_indexed(WORD, Reg::R10, at_index(Reg::Rdi), disp);
+            asm.load(WORD, Reg::R10, digit(Reg::Rdi, at));
             asm.alu(Alu::Subtract, Reg::R10, Reg::Rax, 64);
             asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
             Reg::R10
         }
         _ => Reg::Rax,
     };
-    asm.store_indexed(WORD, written, at_index(Reg::Rdi), disp);
+    asm.store(WORD, written, digit(Reg::Rdi, at));
     asm.mov_reg(Reg::R10, Reg::Rdx, RegisterWidth::Word);
 }

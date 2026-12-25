@@ -782,22 +782,34 @@ mod tests {
 
     #[test]
     fn three_slot_stores_use_one_multiply_and_displacements() {
-        use crate::machine::Inst;
+        use crate::machine::{Address, Inst, Memory};
         let code = indexed_slot(16);
         assert!(code.instructions().windows(4).any(|window| matches!(
             window,
             [
                 Inst::MultiplyImmediate { immediate: 24, .. },
-                Inst::StoreIndexed {
-                    displacement: 48,
+                Inst::Store {
+                    to: Memory::At(Address {
+                        index: Some(_),
+                        displacement: 48,
+                        ..
+                    }),
                     ..
                 },
-                Inst::StoreIndexed {
-                    displacement: 56,
+                Inst::Store {
+                    to: Memory::At(Address {
+                        index: Some(_),
+                        displacement: 56,
+                        ..
+                    }),
                     ..
                 },
-                Inst::StoreIndexed {
-                    displacement: 64,
+                Inst::Store {
+                    to: Memory::At(Address {
+                        index: Some(_),
+                        displacement: 64,
+                        ..
+                    }),
                     ..
                 },
             ]
@@ -806,7 +818,7 @@ mod tests {
 
     #[test]
     fn a_step_back_that_cannot_wrap_is_a_displacement() {
-        use crate::machine::Inst;
+        use crate::machine::{Inst, Memory};
         for (least, displacement) in [(1, -1), (0, 0)] {
             let (mut program, main) = Program::new("main");
             let bits = Class::fixed(32);
@@ -834,7 +846,10 @@ mod tests {
                 .instructions()
                 .iter()
                 .filter_map(|inst| match *inst {
-                    Inst::LoadIndexed { displacement, .. } => Some(displacement),
+                    Inst::Load {
+                        from: Memory::At(from),
+                        ..
+                    } if from.index.is_some() => Some(from.displacement),
                     _ => None,
                 })
                 .collect();
@@ -844,13 +859,15 @@ mod tests {
 
     #[test]
     fn keeps_slot_base_add_when_displacement_would_widen() {
-        use crate::machine::Inst;
+        use crate::machine::{Inst, Memory};
         let code = indexed_slot(96);
         let displacements: Vec<i32> = code
             .instructions()
             .iter()
             .filter_map(|inst| match *inst {
-                Inst::StoreIndexed { displacement, .. } => Some(displacement),
+                Inst::Store {
+                    to: Memory::At(to), ..
+                } if to.index.is_some() => Some(to.displacement),
                 _ => None,
             })
             .collect();
@@ -879,7 +896,7 @@ mod tests {
             .instructions()
             .iter()
             .zip(allocated.lines())
-            .filter(|(inst, _)| matches!(inst, Inst::Store { .. } | Inst::StoreIndexed { .. }))
+            .filter(|(inst, _)| matches!(inst, Inst::Store { .. }))
             .map(|(_, line)| line.map(|at| at.line))
             .collect();
         // The store before the sum follows nothing that has a line.
@@ -888,6 +905,7 @@ mod tests {
 
     #[test]
     fn call_spills_before_and_reloads_after() {
+        use crate::machine::Inst;
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[], &[Class::Word]);
         // Calling itself, it may write every register a call may.
@@ -918,18 +936,10 @@ mod tests {
         let instructions = allocated.instructions();
         let call = instructions
             .iter()
-            .position(|inst| matches!(inst, crate::machine::Inst::Call { .. }))
+            .position(|inst| matches!(inst, Inst::Call { .. }))
             .unwrap();
-        assert!(
-            instructions[..call]
-                .iter()
-                .any(|inst| matches!(inst, crate::machine::Inst::StoreFrame { .. }))
-        );
-        assert!(
-            instructions[call + 1..]
-                .iter()
-                .any(|inst| matches!(inst, crate::machine::Inst::LoadFrame { .. }))
-        );
+        assert!(instructions[..call].iter().any(Inst::is_spill));
+        assert!(instructions[call + 1..].iter().any(Inst::is_reload));
     }
 
     /// Converting a byte to a word changes no bit and selects no conversion,
@@ -990,8 +1000,24 @@ mod tests {
         );
     }
 
+    /// The scale, the displacement and the width of each `lea` that shifts its
+    /// index.
+    fn scaled_sums(
+        program: &crate::machine::Allocated,
+    ) -> Vec<(u8, i32, crate::machine::RegisterWidth)> {
+        let scaled = |inst: &_| match *inst {
+            crate::machine::Inst::Lea { sum, width, .. } => {
+                let index = sum.index.filter(|index| index.scale > 0)?;
+                Some((index.scale, sum.displacement, width))
+            }
+            _ => None,
+        };
+        program.instructions().iter().filter_map(scaled).collect()
+    }
+
     #[test]
     fn a_scaled_add_absorbs_only_a_shift_with_one_use() {
+        use crate::machine::{Inst, RegisterWidth};
         for shared in [false, true] {
             let (mut program, main) = Program::new("main");
             let data = program.intern(&[7, 5]);
@@ -1011,22 +1037,12 @@ mod tests {
                 b.ret(&[answer]);
             });
             let allocated = select_and_allocate(&program).unwrap();
+            let sums = [(2, 0, RegisterWidth::Low32)];
+            assert_eq!(scaled_sums(&allocated), sums[usize::from(shared)..]);
             let code = allocated.instructions();
             assert_eq!(
                 code.iter()
-                    .filter(|inst| matches!(
-                        inst,
-                        crate::machine::Inst::ScaledAdd {
-                            address: crate::machine::IndexedAddress { scale: 2, .. },
-                            ..
-                        }
-                    ))
-                    .count(),
-                usize::from(!shared)
-            );
-            assert_eq!(
-                code.iter()
-                    .filter(|inst| matches!(inst, crate::machine::Inst::Shift { .. }))
+                    .filter(|inst| matches!(inst, Inst::Shift { .. }))
                     .count(),
                 usize::from(shared)
             );
@@ -1037,6 +1053,7 @@ mod tests {
     /// adds is read again.
     #[test]
     fn a_scaled_add_takes_a_header_only_it_reads() {
+        use crate::machine::RegisterWidth;
         for shared in [false, true] {
             let (mut program, main) = Program::new("main");
             let data = program.intern(&[7, 5]);
@@ -1057,16 +1074,8 @@ mod tests {
                 b.ret(&[answer]);
             });
             let allocated = select_and_allocate(&program).unwrap();
-            let plus: Vec<_> = allocated
-                .instructions()
-                .iter()
-                .filter_map(|inst| match *inst {
-                    crate::machine::Inst::ScaledAdd { plus, width, .. } => Some((plus, width)),
-                    _ => None,
-                })
-                .collect();
-            let expected = [(24, crate::machine::RegisterWidth::Word)];
-            assert_eq!(plus, expected[usize::from(shared)..]);
+            let sums = [(3, 24, RegisterWidth::Word)];
+            assert_eq!(scaled_sums(&allocated), sums[usize::from(shared)..]);
         }
     }
 

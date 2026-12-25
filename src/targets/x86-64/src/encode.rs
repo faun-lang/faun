@@ -4,9 +4,9 @@
 //! frame slots, and data references become bytes only here.
 
 use super::machine::{
-    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, FloatTest, IndexedAddress,
-    Inst, Joined, LaneBits, Lanes, Memory, MemoryWidth, Narrowing, Reg, RegisterWidth,
-    ScanDirection, ShiftDirection, SlotOffset, StringMove, Words, frame_bytes,
+    Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, FloatTest, Index, Inst,
+    Joined, LaneBits, Lanes, MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection,
+    ShiftDirection, StringMove, Words, frame_bytes,
 };
 use super::{Code, Reloc, Run};
 use barb::index::Range;
@@ -61,67 +61,13 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 asm.mov_sext_imm32(dst, value);
             }
             Inst::MoveImmediate64 { dst, value } => asm.mov_imm64(dst, value),
-            Inst::LoadIndexed {
-                width,
-                dst,
-                base,
-                index,
-                scale,
-                displacement,
-            } => asm.load_indexed(
-                width,
-                dst,
-                IndexedAddress { base, index, scale },
-                displacement,
-            ),
-            Inst::StoreIndexed {
-                width,
-                src,
-                base,
-                index,
-                scale,
-                displacement,
-            } => asm.store_indexed(
-                width,
-                src,
-                IndexedAddress { base, index, scale },
-                displacement,
-            ),
+            Inst::Load { width, dst, from } => asm.load(width, dst, from.address()),
+            Inst::Store { width, src, to } => asm.store(width, src, to.address()),
             Inst::StoreImmediate {
                 width,
-                base,
-                index,
-                scale,
-                displacement,
+                to,
                 immediate,
-            } => asm.store_immediate(
-                width,
-                Address { base, index, scale },
-                displacement,
-                immediate,
-            ),
-            Inst::Load {
-                width,
-                dst,
-                base,
-                displacement,
-            } => match width {
-                MemoryWidth::Byte => asm.load_byte(dst, base, displacement),
-                MemoryWidth::Bits16 => asm.load_bits16(dst, base, displacement),
-                MemoryWidth::Bits32 => asm.load_bits32(dst, base, displacement),
-                MemoryWidth::Word => asm.load_word(dst, base, displacement),
-            },
-            Inst::Store {
-                width,
-                src,
-                base,
-                displacement,
-            } => match width {
-                MemoryWidth::Byte => asm.store_byte(src, base, displacement),
-                MemoryWidth::Bits16 => asm.store_bits16(src, base, displacement),
-                MemoryWidth::Bits32 => asm.store_bits32(src, base, displacement),
-                MemoryWidth::Word => asm.store_word(src, base, displacement),
-            },
+            } => asm.store_immediate(width, to, immediate),
             Inst::Narrow { dst, bits } => asm.narrow(dst, bits),
             Inst::TestLowBits { src, bits } => {
                 asm.step();
@@ -153,29 +99,10 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 immediate,
                 bits,
             } => asm.multiply_immediate(dst, src, immediate, bits),
-            Inst::Scale {
-                dst,
-                src,
-                times,
-                plus,
-                bits,
-            } => asm.scale(dst, src, times, plus, bits),
-            Inst::ScaledAdd {
-                dst,
-                address,
-                plus,
-                width,
-            } => {
+            Inst::Lea { dst, sum, width } => {
                 asm.step();
-                asm.emit_indexed(&[0x8D], width, dst, address, plus);
+                asm.with_memory(&[0x8D], width, dst, sum);
             }
-            Inst::Add3 {
-                dst,
-                base,
-                index,
-                plus,
-                width,
-            } => asm.add3(width, dst, (base, index), plus),
             Inst::FloatCompare { left, right, bits } => {
                 asm.step();
                 if bits == 64 {
@@ -251,20 +178,14 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 float,
                 dst,
                 left,
-                address,
-                displacement,
-            } => asm.float_load(float, dst, left, address, displacement),
-            Inst::FloatCompareLoad {
-                left,
-                address,
-                displacement,
-                bits,
-            } => {
+                from,
+            } => asm.float_load(float, dst, left, from),
+            Inst::FloatCompareLoad { left, from, bits } => {
                 asm.step();
                 if bits == 64 {
                     asm.emit(&[0x66]);
                 }
-                asm.emit_at(&[0x0F, 0x2E], left, address, displacement);
+                asm.with_memory(&[0x0F, 0x2E], RegisterWidth::Low32, left, from);
             }
             Inst::Divide { divisor, width } => asm.divide(divisor, width),
             Inst::MultiplyWide => asm.multiply_wide(),
@@ -282,7 +203,9 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             }
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
             Inst::LoadThread { dst, displacement } => asm.load_thread(dst, displacement),
-            Inst::LoadShared { dst, base } => asm.load_word(dst, base, 0),
+            Inst::LoadShared { dst, base } => {
+                asm.load(MemoryWidth::Word, dst, Address::at(base, 0));
+            }
             Inst::ExchangeMemory { base, with } => asm.exchange_memory(base, with),
             Inst::Cpuid => asm.fixed(&[0x0F, 0xA2]),
             Inst::Xgetbv => asm.fixed(&[0x0F, 0x01, 0xD0]),
@@ -293,9 +216,7 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
                 width,
                 memory,
                 against,
-            } => asm.compare_memory(width, memory, against),
-            Inst::LoadFrame { dst, slot } => asm.slot(0x8B, dst, slot.offset()),
-            Inst::StoreFrame { src, slot } => asm.slot(0x89, src, slot.offset()),
+            } => asm.compare_memory(width, memory.address(), against),
             Inst::OpenFrame { slots } => asm.adjust_rsp(0xEC, checked_frame_bytes(slots)),
             Inst::CloseFrame { slots } => asm.adjust_rsp(0xC4, checked_frame_bytes(slots)),
             Inst::Alu { op, dst, src, bits } => {
@@ -727,85 +648,57 @@ impl RawEncoder {
         self.emit(&value.to_le_bytes());
     }
 
-    fn load_word(&mut self, dst: Reg, base: Reg, disp: i32) {
+    /// A load of fewer than 64 bits clears the rest of the register.
+    fn load(&mut self, width: MemoryWidth, dst: Reg, from: Address) {
+        use RegisterWidth::{Low32, Word};
         self.step();
         if dst.is_xmm() {
-            self.emit(&[0xF3]);
-            self.emit_memory_narrow(&[0x0F, 0x7E], dst, base, disp);
-        } else {
-            self.emit_memory(&[0x8B], dst, base, disp);
+            let (prefix, opcode) = match width {
+                MemoryWidth::Bits32 => (0x66, 0x6E),
+                MemoryWidth::Word => (0xF3, 0x7E),
+                MemoryWidth::Byte | MemoryWidth::Bits16 => {
+                    unreachable!("a vector register holds a float")
+                }
+            };
+            self.emit(&[prefix]);
+            return self.with_memory(&[0x0F, opcode], Low32, dst, from);
+        }
+        match width {
+            MemoryWidth::Byte => self.with_memory(&[0x0F, 0xB6], Word, dst, from),
+            MemoryWidth::Bits16 => self.with_memory(&[0x0F, 0xB7], Word, dst, from),
+            MemoryWidth::Bits32 => self.with_memory(&[0x8B], Low32, dst, from),
+            MemoryWidth::Word => self.with_memory(&[0x8B], Word, dst, from),
         }
     }
 
-    fn store_word(&mut self, src: Reg, base: Reg, disp: i32) {
+    fn store(&mut self, width: MemoryWidth, src: Reg, to: Address) {
+        use RegisterWidth::{Low32, Word};
         self.step();
         if src.is_xmm() {
+            let opcode = match width {
+                MemoryWidth::Bits32 => 0x7E,
+                MemoryWidth::Word => 0xD6,
+                MemoryWidth::Byte | MemoryWidth::Bits16 => {
+                    unreachable!("a vector register holds a float")
+                }
+            };
             self.emit(&[0x66]);
-            self.emit_memory_narrow(&[0x0F, 0xD6], src, base, disp);
-        } else {
-            self.emit_memory(&[0x89], src, base, disp);
+            return self.with_memory(&[0x0F, opcode], Low32, src, to);
         }
-    }
-
-    fn load_indexed(&mut self, width: MemoryWidth, dst: Reg, address: IndexedAddress, disp: i32) {
-        self.step();
         match width {
-            MemoryWidth::Byte => {
-                self.emit_indexed(&[0x0F, 0xB6], RegisterWidth::Word, dst, address, disp);
-            }
-            MemoryWidth::Bits16 => {
-                self.emit_indexed(&[0x0F, 0xB7], RegisterWidth::Word, dst, address, disp);
-            }
-            MemoryWidth::Bits32 if dst.is_xmm() => {
-                self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0x6E], RegisterWidth::Low32, dst, address, disp);
-            }
-            MemoryWidth::Bits32 => {
-                self.emit_indexed(&[0x8B], RegisterWidth::Low32, dst, address, disp);
-            }
-            MemoryWidth::Word if dst.is_xmm() => {
-                self.emit(&[0xF3]);
-                self.emit_indexed(&[0x0F, 0x7E], RegisterWidth::Low32, dst, address, disp);
-            }
-            MemoryWidth::Word => {
-                self.emit_indexed(&[0x8B], RegisterWidth::Word, dst, address, disp);
-            }
-        }
-    }
-
-    /// A byte store always takes a `REX` prefix.
-    ///
-    /// Without one, `sil` and `dil` would be read as `dh` and `bh`.
-    fn store_indexed(&mut self, width: MemoryWidth, src: Reg, address: IndexedAddress, disp: i32) {
-        self.step();
-        match width {
-            MemoryWidth::Byte => {
-                self.emit_indexed(&[0x88], RegisterWidth::Word, src, address, disp);
-            }
+            // Without a `REX` prefix, `sil` and `dil` would be `dh` and `bh`.
+            MemoryWidth::Byte => self.with_memory(&[0x88], Word, src, to),
             MemoryWidth::Bits16 => {
                 self.emit(&[0x66]);
-                self.emit_indexed(&[0x89], RegisterWidth::Low32, src, address, disp);
+                self.with_memory(&[0x89], Low32, src, to);
             }
-            MemoryWidth::Bits32 if src.is_xmm() => {
-                self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0x7E], RegisterWidth::Low32, src, address, disp);
-            }
-            MemoryWidth::Bits32 => {
-                self.emit_indexed(&[0x89], RegisterWidth::Low32, src, address, disp);
-            }
-            MemoryWidth::Word if src.is_xmm() => {
-                self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0xD6], RegisterWidth::Low32, src, address, disp);
-            }
-            MemoryWidth::Word => {
-                self.emit_indexed(&[0x89], RegisterWidth::Word, src, address, disp);
-            }
+            MemoryWidth::Bits32 => self.with_memory(&[0x89], Low32, src, to),
+            MemoryWidth::Word => self.with_memory(&[0x89], Word, src, to),
         }
     }
 
     /// The immediate takes as many bytes as are stored, but at most four.
-    fn store_immediate(&mut self, width: MemoryWidth, address: Address, disp: i32, immediate: i32) {
-        let Address { base, index, scale } = address;
+    fn store_immediate(&mut self, width: MemoryWidth, to: Address, immediate: i32) {
         self.step();
         if width == MemoryWidth::Bits16 {
             self.emit(&[0x66]);
@@ -816,114 +709,61 @@ impl RawEncoder {
             bytes,
         } = ImmediateStore::for_width(width);
         // The register field holds the opcode extension /0, not a register.
-        if let Some(index) = index {
-            self.emit_indexed(
-                &[opcode],
-                register_width,
-                Reg::Rax,
-                IndexedAddress { base, index, scale },
-                disp,
-            );
-        } else {
-            self.rex(register_width, None, base);
-            self.emit_address(&[opcode], Reg::Rax, base, disp);
-        }
+        self.with_memory(&[opcode], register_width, Reg::Rax, to);
         self.emit(&immediate.to_le_bytes()[..bytes]);
     }
 
-    fn emit_indexed(
-        &mut self,
-        opcode: &[u8],
-        width: RegisterWidth,
-        reg: Reg,
-        address: IndexedAddress,
-        disp: i32,
-    ) {
-        let IndexedAddress { base, index, scale } = address;
-        debug_assert!(scale <= 3, "a scaled index multiplies by eight at most");
+    /// Writes a legacy instruction with an operand in memory, after any prefix
+    /// that goes before `REX`.
+    fn with_memory(&mut self, opcode: &[u8], width: RegisterWidth, reg: Reg, address: Address) {
+        let extended = |reg: Reg| u8::from(reg.is_extended());
+        let index = address.index.map_or(0, |index| extended(index.reg));
         let rex = (u8::from(width == RegisterWidth::Word) << 3)
-            | (u8::from(reg.is_extended()) << 2)
-            | (u8::from(index.is_extended()) << 1)
-            | u8::from(base.is_extended());
+            | (extended(reg) << 2)
+            | (index << 1)
+            | extended(address.base);
         if rex != 0 {
             self.emit(&[0x40 | rex]);
         }
         self.emit(opcode);
-        self.indexed_operand(reg, address, disp);
+        self.memory_operand(reg, address);
     }
 
-    fn indexed_operand(&mut self, reg: Reg, address: IndexedAddress, disp: i32) {
-        let IndexedAddress { base, index, scale } = address;
-        // A base of `rbp` or `r13` has no form without a displacement.
-        let bytes = disp.to_le_bytes();
-        let (mode, displacement) = if disp == 0 && base.low() != 5 {
+    /// Writes what follows the opcode: a `ModRM` byte, a `SIB` byte if the
+    /// address needs one, and the displacement.
+    fn memory_operand(&mut self, reg: Reg, address: Address) {
+        /// As a base, this says that a `SIB` byte follows. As an index, it
+        /// says that there is none.
+        const RSP: u8 = 0b100;
+        /// Without a displacement, a base with this number means something
+        /// else, so `rbp` and `r13` always take one.
+        const RBP: u8 = 0b101;
+        let Address {
+            base,
+            index,
+            displacement,
+        } = address;
+        let base = base.low();
+        let bytes = displacement.to_le_bytes();
+        let (mode, displacement) = if displacement == 0 && base != RBP {
             (0b00, &bytes[..0])
-        } else if i8::try_from(disp).is_ok() {
+        } else if i8::try_from(displacement).is_ok() {
             (0b01, &bytes[..1])
         } else {
             (0b10, &bytes[..])
         };
-        self.emit(&[
-            (mode << 6) | (reg.low() << 3) | 0b100,
-            (scale << 6) | (index.low() << 3) | base.low(),
-        ]);
+        let modrm = |rm| (mode << 6) | (reg.low() << 3) | rm;
+        match index {
+            Some(Index { reg, scale }) => {
+                self.emit(&[modrm(RSP), (scale << 6) | (reg.low() << 3) | base]);
+            }
+            None if base == RSP => self.emit(&[modrm(RSP), (RSP << 3) | base]),
+            None => self.emit(&[modrm(base)]),
+        }
         self.emit(displacement);
     }
 
-    fn load_byte(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.step();
-        self.emit_memory(&[0x0F, 0xB6], dst, base, disp);
-    }
-
-    fn store_byte(&mut self, src: Reg, base: Reg, disp: i32) {
-        self.step();
-        self.emit_memory(&[0x88], src, base, disp);
-    }
-
-    fn load_bits16(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.step();
-        self.emit_memory(&[0x0F, 0xB7], dst, base, disp);
-    }
-
-    /// The operand-size prefix selects the low two bytes.
-    fn store_bits16(&mut self, src: Reg, base: Reg, disp: i32) {
-        self.step();
-        self.emit(&[0x66]);
-        self.emit_memory_narrow(&[0x89], src, base, disp);
-    }
-
-    /// A 32-bit move zero-extends what it writes.
-    fn load_bits32(&mut self, dst: Reg, base: Reg, disp: i32) {
-        self.step();
-        if dst.is_xmm() {
-            self.emit(&[0x66]);
-            self.emit_memory_narrow(&[0x0F, 0x6E], dst, base, disp);
-        } else {
-            self.emit_memory_narrow(&[0x8B], dst, base, disp);
-        }
-    }
-
-    fn store_bits32(&mut self, src: Reg, base: Reg, disp: i32) {
-        self.step();
-        if src.is_xmm() {
-            self.emit(&[0x66]);
-            self.emit_memory_narrow(&[0x0F, 0x7E], src, base, disp);
-        } else {
-            self.emit_memory_narrow(&[0x89], src, base, disp);
-        }
-    }
-
-    fn emit_memory(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
-        self.rex(RegisterWidth::Word, Some(reg), base);
-        self.emit_address(opcode, reg, base, disp);
-    }
-
-    fn emit_memory_narrow(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
-        self.rex(RegisterWidth::Low32, Some(reg), base);
-        self.emit_address(opcode, reg, base, disp);
-    }
-
-    fn compare_memory(&mut self, width: MemoryWidth, memory: Memory, against: Against) {
+    fn compare_memory(&mut self, width: MemoryWidth, address: Address, against: Against) {
         self.step();
         if width == MemoryWidth::Bits16 {
             self.emit(&[0x66]);
@@ -945,47 +785,11 @@ impl RawEncoder {
         } else {
             RegisterWidth::Low32
         };
-        self.memory_operand(opcode, prefix, reg, memory);
+        self.with_memory(&[opcode], prefix, reg, address);
         if let Against::Immediate(immediate) = against {
             let bytes = if opcode == 0x81 { 4 } else { 1 };
             self.emit(&immediate.to_le_bytes()[..bytes]);
         }
-    }
-
-    fn memory_operand(&mut self, opcode: u8, width: RegisterWidth, reg: Reg, memory: Memory) {
-        let (base, index, scale, displacement) = match memory {
-            Memory::At(address, displacement) => {
-                (address.base, address.index, address.scale, displacement)
-            }
-            Memory::Frame(slot) => (Reg::Rsp, None, 0, slot.offset()),
-        };
-        if let Some(index) = index {
-            let address = IndexedAddress { base, index, scale };
-            self.emit_indexed(&[opcode], width, reg, address, displacement);
-        } else {
-            self.rex(width, Some(reg), base);
-            self.emit_address(&[opcode], reg, base, displacement);
-        }
-    }
-
-    fn emit_address(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
-        self.emit(opcode);
-        // mod=00 with low register 5 means RIP-relative. RBP and R13
-        // therefore need an explicit displacement even when it is zero.
-        let bytes = disp.to_le_bytes();
-        let (mode, displacement) = if disp == 0 && base.low() != 5 {
-            (0, &bytes[..0])
-        } else if i8::try_from(disp).is_ok() {
-            (0x40, &bytes[..1])
-        } else {
-            (0x80, &bytes[..])
-        };
-        self.emit(&[mode | (reg.low() << 3) | base.low()]);
-        if base.low() == 4 {
-            // RSP and R12 require a SIB byte with no index.
-            self.emit(&[0x24]);
-        }
-        self.emit(displacement);
     }
 
     fn narrow(&mut self, dst: Reg, bits: u16) {
@@ -1171,83 +975,24 @@ impl RawEncoder {
         }
     }
 
-    /// In a scaled-index byte, an index with `rsp`'s number means no index.
-    fn add3(
-        &mut self,
-        width: RegisterWidth,
-        dst: Reg,
-        (base, index): (Reg, Option<Reg>),
-        plus: i32,
-    ) {
-        self.step();
-        let index_extended = index.is_some_and(Reg::is_extended);
-        let rex = (u8::from(width == RegisterWidth::Word) << 3)
-            | (u8::from(dst.is_extended()) << 2)
-            | (u8::from(index_extended) << 1)
-            | u8::from(base.is_extended());
-        if rex != 0 {
-            self.emit(&[0x40 | rex]);
-        }
-        // A base of `rbp` or `r13` has no form without a displacement.
-        let (mode, displacement) = match i8::try_from(plus) {
-            Ok(0) if base.low() != 5 => (0b00, Vec::new()),
-            Ok(small) => (0b01, vec![small.cast_unsigned()]),
-            Err(_) => (0b10, plus.to_le_bytes().to_vec()),
+    /// Writes the prefix of a float operation from AVX. The result keeps the
+    /// bits of `left` above it, such as the zeros above a 32-bit float.
+    ///
+    /// The prefix holds the high bit of each register number inverted. The
+    /// short form has room only for that of `dst`.
+    fn vex_float(&mut self, dst: Reg, left: Reg, right: Operand, pp: u8) {
+        let (index, base) = match right {
+            Operand::Register(reg) => (None, Some(reg)),
+            Operand::Memory(address) => (address.index, Some(address.base)),
+            Operand::Data => (None, None),
         };
-        match index {
-            // A base alone goes in the ModRM byte, except `rsp` or `r12`,
-            // whose number there means that a SIB byte follows.
-            None if base.low() != 0b100 => {
-                self.emit(&[0x8D, (mode << 6) | (dst.low() << 3) | base.low()]);
-            }
-            _ => {
-                let index_low = index.map_or(0b100, Reg::low);
-                let sib = (index_low << 3) | base.low();
-                self.emit(&[0x8D, (mode << 6) | (dst.low() << 3) | 0b100, sib]);
-            }
-        }
-        self.emit(&displacement);
-    }
-
-    fn scale(&mut self, dst: Reg, src: Reg, times: u8, plus: i32, bits: u16) {
-        self.step();
-        let factor = match times {
-            3 => 1,
-            5 => 2,
-            9 => 3,
-            _ => panic!("no scaled index multiplies by {times}"),
-        };
-        let extended = u8::from(src.is_extended());
-        let rex = (u8::from(bits > 32) << 3)
-            | (u8::from(dst.is_extended()) << 2)
-            | (extended << 1)
-            | extended;
-        if rex != 0 {
-            self.emit(&[0x40 | rex]);
-        }
-        // A base of `rbp` or `r13` has no form without a displacement.
-        let (mode, displacement) = match i8::try_from(plus) {
-            Ok(0) if src.low() != 5 => (0b00, Vec::new()),
-            Ok(small) => (0b01, vec![small.cast_unsigned()]),
-            Err(_) => (0b10, plus.to_le_bytes().to_vec()),
-        };
-        let sib = (factor << 6) | (src.low() << 3) | src.low();
-        self.emit(&[0x8D, (mode << 6) | (dst.low() << 3) | 0b100, sib]);
-        self.emit(&displacement);
-    }
-
-    // Scalar AVX inherits bits above the result from the left input,
-    // including the zero padding in a binary32 word. The last operand is a
-    // register, given as `base`, or is in memory. Only a high `index` or
-    // `base` needs the three-byte prefix, which holds them inverted as
-    // VEX.X and VEX.B.
-    fn vex_float(&mut self, dst: Reg, left: Reg, index: Option<Reg>, base: Option<Reg>, pp: u8) {
-        let high = |reg: Option<Reg>| reg.is_some_and(Reg::is_extended);
-        let r = u8::from(!dst.is_extended()) << 7;
+        let low = |reg: Option<Reg>| u8::from(!reg.is_some_and(Reg::is_extended));
+        let r = low(Some(dst)) << 7;
+        let x = low(index.map(|index| index.reg)) << 6;
+        let b = low(base) << 5;
         let prefix = ((!u8::from(left) & 15) << 3) | pp;
-        if high(index) || high(base) {
-            let rm = (u8::from(!high(index)) << 6) | (u8::from(!high(base)) << 5);
-            self.emit(&[0xc4, r | rm | 1, prefix]);
+        if x == 0 || b == 0 {
+            self.emit(&[0xc4, r | x | b | 1, prefix]);
         } else {
             self.emit(&[0xc5, r | prefix]);
         }
@@ -1261,34 +1006,14 @@ impl RawEncoder {
         }
         self.step();
         let start = self.pool.len();
-        self.vex_float(dst, left, None, None, if wide { 3 } else { 2 });
+        self.vex_float(dst, left, Operand::Data, if wide { 3 } else { 2 });
         self.emit(&[opcode, (dst.low() << 3) | 5]);
         self.displacement(start)
     }
 
-    /// A legacy instruction at 32-bit width whose last operand is at
-    /// `address`.
-    fn emit_at(&mut self, opcode: &[u8], reg: Reg, address: Address, disp: i32) {
-        let Address { base, index, scale } = address;
-        match index {
-            Some(index) => {
-                let address = IndexedAddress { base, index, scale };
-                self.emit_indexed(opcode, RegisterWidth::Low32, reg, address, disp);
-            }
-            None => self.emit_memory_narrow(opcode, reg, base, disp),
-        }
-    }
-
     /// The legacy form computes into its left operand, and any other result
     /// takes the VEX form.
-    fn float_load(
-        &mut self,
-        float: barb::float::Float,
-        dst: Reg,
-        left: Reg,
-        address: Address,
-        disp: i32,
-    ) {
+    fn float_load(&mut self, float: barb::float::Float, dst: Reg, left: Reg, from: Address) {
         use barb::float::{Format, Operation};
         self.step();
         let wide = float.format == Format::Binary64;
@@ -1298,18 +1023,12 @@ impl RawEncoder {
                 self.clear(dst);
             }
             self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
-            self.emit_at(&[0x0F, opcode], dst, address, disp);
+            self.with_memory(&[0x0F, opcode], RegisterWidth::Low32, dst, from);
             return;
         }
-        let Address { base, index, scale } = address;
-        self.vex_float(dst, left, index, Some(base), if wide { 3 } else { 2 });
-        match index {
-            Some(index) => {
-                self.emit(&[opcode]);
-                self.indexed_operand(dst, IndexedAddress { base, index, scale }, disp);
-            }
-            None => self.emit_address(&[opcode], dst, base, disp),
-        }
+        self.vex_float(dst, left, Operand::Memory(from), if wide { 3 } else { 2 });
+        self.emit(&[opcode]);
+        self.memory_operand(dst, from);
     }
 
     /// `pxor` of a register with itself. `sqrtss` and `roundss` do not
@@ -1341,30 +1060,17 @@ impl RawEncoder {
         self.step();
         let wide = float.format == Format::Binary64;
         if let (Operation::Fma | Operation::MulSub, Some(right)) = (float.operation, right) {
-            // `vfmadd231sd` or `ss`: VEX.LIG.66.0F38.W1 or W0 B9, which
-            // adds the product of the second and third operands to the
-            // first, or `vfmsub231` (BB), which subtracts the first from
-            // it. Each VEX register bit is inverted.
-            let opcode = if float.operation == Operation::Fma {
-                0xB9
-            } else {
-                0xBB
-            };
-            let inverted = |reg: Reg| u8::from(!reg.is_extended());
-            let number = u8::from(left) & 15;
-            self.emit(&[
-                0xC4,
-                (inverted(dst) << 7) | (1 << 6) | (inverted(right) << 5) | 0b00010,
-                (u8::from(wide) << 7) | ((!number & 15) << 3) | 0b01,
-                opcode,
-                modrm(dst, right),
-            ]);
-            return;
+            return self.fused(float, dst, left, right);
         }
         if let Some(right) = right
             && dst != left
         {
-            self.vex_float(dst, left, None, Some(right), if wide { 3 } else { 2 });
+            self.vex_float(
+                dst,
+                left,
+                Operand::Register(right),
+                if wide { 3 } else { 2 },
+            );
             self.emit(&[float_opcode(float.operation), modrm(dst, right)]);
             return;
         }
@@ -1380,6 +1086,28 @@ impl RawEncoder {
         self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
         self.rex(RegisterWidth::Low32, Some(dst), source);
         self.emit(&[0x0F, opcode, modrm(dst, source)]);
+    }
+
+    /// `vfmadd231` adds the product of `left` and `right` to `dst`, and
+    /// `vfmsub231` subtracts `dst` from it.
+    fn fused(&mut self, float: barb::float::Float, dst: Reg, left: Reg, right: Reg) {
+        use barb::float::{Format, Operation};
+        let opcode = if float.operation == Operation::Fma {
+            0xB9
+        } else {
+            0xBB
+        };
+        let wide = u8::from(float.format == Format::Binary64) << 7;
+        // The prefix holds each bit of a register number inverted.
+        let inverted = |reg: Reg| u8::from(!reg.is_extended());
+        let left = (!u8::from(left) & 15) << 3;
+        self.emit(&[
+            0xC4,
+            (inverted(dst) << 7) | (1 << 6) | (inverted(right) << 5) | 0b00010,
+            wide | left | 0b01,
+            opcode,
+            modrm(dst, right),
+        ]);
     }
 
     /// `mul rcx` computes the unsigned product of RAX and RCX, with the high
@@ -1410,31 +1138,6 @@ impl RawEncoder {
             0xF6,
             modrm(dst, src),
         ]);
-    }
-
-    /// The opcode is `0x8B` to load from a stack slot or `0x89` to store to
-    /// one; an `rm` of 100 means a SIB byte follows, and 0x24 is rsp as the
-    /// base with no index.
-    fn slot(&mut self, opcode: u8, reg: Reg, disp: i32) {
-        self.step();
-        let mode = match disp {
-            0 => 0x00,
-            1..=0x7F => 0x40,
-            _ => 0x80,
-        };
-        if reg.is_xmm() {
-            self.emit(&[if opcode == 0x8B { 0xF3 } else { 0x66 }]);
-            self.rex(RegisterWidth::Low32, Some(reg), Reg::Rsp);
-            self.emit(&[0x0F, if opcode == 0x8B { 0x7E } else { 0xD6 }]);
-        } else {
-            self.emit(&[0x48 | (u8::from(reg.is_extended()) << 2), opcode]);
-        }
-        self.emit(&[mode | (reg.low() << 3) | 4, 0x24]);
-        match mode {
-            0x00 => {}
-            0x40 => self.emit(&[disp.to_le_bytes()[0]]),
-            _ => self.emit(&disp.to_le_bytes()),
-        }
     }
 
     /// The 8- and 16-bit forms write only part of the register, so they are
@@ -1506,13 +1209,8 @@ impl RawEncoder {
 
     /// `xchg [base], with`, which the processor locks without a prefix.
     fn exchange_memory(&mut self, base: Reg, with: Reg) {
-        assert!(
-            !matches!(base.low(), 4 | 5),
-            "a base without a displacement"
-        );
         self.step();
-        self.rex(RegisterWidth::Word, Some(with), base);
-        self.emit(&[0x87, (with.low() << 3) | base.low()]);
+        self.with_memory(&[0x87], RegisterWidth::Word, with, Address::at(base, 0));
     }
 
     /// An SSE instruction `0F opcode` reading a RIP-relative address into
@@ -1541,11 +1239,11 @@ impl RawEncoder {
         // Ordered x <= 0 clears either zero, leaving NaNs untouched.
         let tmp = Reg::Xmm10;
         let pp = 4 | u8::from(format.bits() == 64);
-        self.vex_float(tmp, tmp, None, Some(tmp), 4);
+        self.vex_float(tmp, tmp, Operand::Register(tmp), 4);
         self.emit(&[0x57, modrm(tmp, tmp)]);
-        self.vex_float(tmp, dst, None, Some(tmp), pp);
+        self.vex_float(tmp, dst, Operand::Register(tmp), pp);
         self.emit(&[0xc2, modrm(tmp, tmp), 2]);
-        self.vex_float(dst, tmp, None, Some(dst), pp);
+        self.vex_float(dst, tmp, Operand::Register(dst), pp);
         self.emit(&[0x55, modrm(dst, dst)]);
     }
 
@@ -1558,25 +1256,25 @@ impl RawEncoder {
         // Three-byte VEX encodes inverted register numbers. The left
         // operand of destructive operations also names the destination.
         match op {
-            Packed::Expand(_, addr, disp)
-            | Packed::EvenFloats(_, addr, disp)
-            | Packed::FloatMemory(_, addr, disp)
-            | Packed::LoadFloats(addr, disp)
-            | Packed::StoreFloats(addr, disp)
-            | Packed::LoadWide(addr, disp) => self.packed_memory(op, dst, src, addr, disp),
+            Packed::Expand(_, addr)
+            | Packed::EvenFloats(_, addr)
+            | Packed::FloatMemory(_, addr)
+            | Packed::LoadFloats(addr)
+            | Packed::StoreFloats(addr)
+            | Packed::LoadWide(addr) => self.packed_memory(op, dst, src, addr),
             Packed::Broadcast(format) => self.broadcast_float(format, dst, src),
             Packed::Positive(format) => self.positive(format, dst),
             Packed::Float(float, left) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
-                self.vex_float(dst, left, None, Some(src), pp);
+                self.vex_float(dst, left, Operand::Register(src), pp);
                 self.emit(&[float_opcode(float.operation), modrm(dst, src)]);
             }
-            Packed::StoreWide(addr, disp) => {
+            Packed::StoreWide(addr) => {
                 // Pack within each half, then bring the two low words together.
                 self.emit(&[0xc4, prefix, source, 0x67, modrm(dst, dst)]);
                 self.emit(&[0xc4, prefix | 2, 0xfd, 0x00, modrm(dst, dst), 0xd8]);
                 self.emit(&[0xc5, 0xf8, 0x77, 0xf3]);
-                self.emit_indexed(&[0x0f, 0x7f], RegisterWidth::Low32, dst, addr, disp);
+                self.with_memory(&[0x0f, 0x7f], RegisterWidth::Low32, dst, addr);
             }
             Packed::Words { op, wide } => self.words(op, wide, dst, src),
             Packed::BroadcastWords { wide } => self.broadcast_words(wide, dst, src),
@@ -1701,13 +1399,21 @@ impl RawEncoder {
             ByteVector::Load { dst, base, aligned } => {
                 // movdqa or movdqu.
                 self.emit(&[if aligned { 0x66 } else { 0xf3 }]);
-                self.rex(RegisterWidth::Low32, Some(dst), base);
-                self.emit_address(&[0x0f, 0x6f], dst, base, 0);
+                self.with_memory(
+                    &[0x0f, 0x6f],
+                    RegisterWidth::Low32,
+                    dst,
+                    Address::at(base, 0),
+                );
             }
             ByteVector::Store { src, base } => {
                 self.emit(&[0xf3]);
-                self.rex(RegisterWidth::Low32, Some(src), base);
-                self.emit_address(&[0x0f, 0x7f], src, base, 0);
+                self.with_memory(
+                    &[0x0f, 0x7f],
+                    RegisterWidth::Low32,
+                    src,
+                    Address::at(base, 0),
+                );
             }
             ByteVector::Copy { dst, src } => self.packed_binary(0x6f, dst, src),
             ByteVector::Equal { dst, right, .. } => self.packed_binary(0x74, dst, right),
@@ -1734,11 +1440,13 @@ impl RawEncoder {
             ByteVector::Load { dst, base, aligned } => {
                 let prefix = if aligned { OPERAND_SIZE } else { REPEAT };
                 self.vex_with(MAP_0F, prefix, true, dst, None, base);
-                self.emit_address(&[0x6f], dst, base, 0);
+                self.emit(&[0x6f]);
+                self.memory_operand(dst, Address::at(base, 0));
             }
             ByteVector::Store { src, base } => {
                 self.vex_with(MAP_0F, REPEAT, true, src, None, base);
-                self.emit_address(&[0x7f], src, base, 0);
+                self.emit(&[0x7f]);
+                self.memory_operand(src, Address::at(base, 0));
             }
             ByteVector::Copy { dst, src } => {
                 self.vex(MAP_0F, true, dst, None, src);
@@ -1783,8 +1491,7 @@ impl RawEncoder {
         &mut self,
         pattern: faun_machine::ir::byte_lanes::Pairing,
         dst: Reg,
-        addr: IndexedAddress,
-        disp: i32,
+        addr: Address,
         rex: u8,
     ) {
         use faun_machine::ir::byte_lanes::Pairing;
@@ -1792,48 +1499,37 @@ impl RawEncoder {
             Pairing::Centers => {
                 // Read exactly two centers and duplicate each one.
                 self.emit(&[0xc4, 0xe2 ^ rex, 0x7d, 0x1a]);
-                self.indexed_operand(dst, addr, disp);
+                self.memory_operand(dst, addr);
                 let both = if dst.is_extended() { 0xa0 } else { 0 };
                 self.emit(&[0xc4, 0xe3 ^ both, 0xfd, 0, modrm(dst, dst), 0x50]);
             }
             Pairing::Neighbors => {
                 // Neighbors of [j,j,j+1,j+1] are [j-1,j+1,j,j+2].
                 self.emit(&[0xc4, 0xe3 ^ rex, 0xfd, 0]);
-                self.indexed_operand(dst, addr, disp);
+                self.memory_operand(dst, addr);
                 self.emit(&[0xd8]);
             }
         }
     }
 
-    fn packed_memory(
-        &mut self,
-        op: super::machine::Packed,
-        dst: Reg,
-        src: Reg,
-        addr: IndexedAddress,
-        disp: i32,
-    ) {
+    fn packed_memory(&mut self, op: super::machine::Packed, dst: Reg, src: Reg, addr: Address) {
         use super::machine::Packed;
         let high = |r: Reg| u8::from(r.is_extended());
-        let rex = (high(dst) << 7) | (high(addr.index) << 6) | (high(addr.base) << 5);
+        let rex = (high(dst) << 7)
+            | (addr.index.map_or(0, |index| high(index.reg)) << 6)
+            | (high(addr.base) << 5);
         let (map, prefix, code) = match op {
             Packed::Expand(pattern, ..) => {
-                self.expand_pixels(pattern, dst, addr, disp, rex);
+                self.expand_pixels(pattern, dst, addr, rex);
                 return;
             }
             Packed::EvenFloats(format, ..) => {
                 // vshufp[sd] selects even elements within 128-bit halves.
                 // vpermq restores the two middle pairs to memory order.
                 let double = format.bits() == 64;
-                self.vex_float(
-                    dst,
-                    dst,
-                    Some(addr.index),
-                    Some(addr.base),
-                    4 | u8::from(double),
-                );
+                self.vex_float(dst, dst, Operand::Memory(addr), 4 | u8::from(double));
                 self.emit(&[0xc6]);
-                self.indexed_operand(dst, addr, disp);
+                self.memory_operand(dst, addr);
                 self.emit(&[if double { 0x0a } else { 0xd8 }]);
                 let rex = if dst.is_extended() { 0xa0 } else { 0 };
                 self.emit(&[0xc4, 0xe3 ^ rex, 0xfd, 0, modrm(dst, dst), 0xd8]);
@@ -1841,9 +1537,9 @@ impl RawEncoder {
             }
             Packed::FloatMemory(float, ..) => {
                 let pp = 4 | u8::from(float.format.bits() == 64);
-                self.vex_float(dst, src, Some(addr.index), Some(addr.base), pp);
+                self.vex_float(dst, src, Operand::Memory(addr), pp);
                 self.emit(&[float_opcode(float.operation)]);
-                return self.indexed_operand(dst, addr, disp);
+                return self.memory_operand(dst, addr);
             }
             Packed::LoadWide(..) => (0xe2, 0x7d, 0x30),
             Packed::LoadFloats(..) => (0xe1, 0x7c, 0x10),
@@ -1851,7 +1547,7 @@ impl RawEncoder {
             _ => unreachable!(),
         };
         self.emit(&[0xc4, map ^ rex, prefix, code]);
-        self.indexed_operand(dst, addr, disp);
+        self.memory_operand(dst, addr);
     }
 
     fn packed_shift(
@@ -1895,7 +1591,7 @@ impl RawEncoder {
             self.rex(RegisterWidth::Low32, Some(dst), right);
             self.emit(&[0x0F]);
         } else {
-            self.vex_float(dst, left, None, Some(right), 0);
+            self.vex_float(dst, left, Operand::Register(right), 0);
         }
         self.emit(&[opcode, modrm(dst, right)]);
     }
@@ -1907,7 +1603,12 @@ impl RawEncoder {
             FloatTest::Above => 0x1E,
             FloatTest::NotAbove => 0x1A,
         };
-        self.vex_float(dst, left, None, Some(right), if bits == 64 { 3 } else { 2 });
+        self.vex_float(
+            dst,
+            left,
+            Operand::Register(right),
+            if bits == 64 { 3 } else { 2 },
+        );
         self.emit(&[0xC2, modrm(dst, right), predicate]);
     }
 
@@ -1994,6 +1695,16 @@ const fn joined_opcode(op: Joined) -> (u8, u8) {
     }
 }
 
+/// The last operand of a float operation.
+#[derive(Clone, Copy)]
+enum Operand {
+    Register(Reg),
+    Memory(Address),
+    /// The number is in the program's data, and its address is relative to
+    /// `rip`.
+    Data,
+}
+
 struct ImmediateStore {
     opcode: u8,
     width: RegisterWidth,
@@ -2050,7 +1761,7 @@ fn encode_jump(bytes: &mut Vec<u8>, cc: Option<u8>, width: BranchWidth, step: i6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::Assembler;
+    use crate::machine::{Assembler, Memory};
 
     fn encoded(build: impl FnOnce(&mut Assembler)) -> Vec<u8> {
         let mut instructions = Assembler::default();
@@ -2105,14 +1816,10 @@ mod tests {
     fn expands_centers_and_neighbors_with_different_load_widths() {
         use crate::machine::Packed;
         use faun_machine::ir::byte_lanes::Pairing::{Centers, Neighbors};
-        let addr = IndexedAddress {
-            base: Reg::R12,
-            index: Reg::R9,
-            scale: 2,
-        };
+        let from = Address::at(Reg::R12, 24).indexed(Reg::R9, 2);
         let bytes = encoded(|a| {
-            a.packed(Packed::Expand(Centers, addr, 24), Reg::Xmm8, Reg::Xmm8);
-            a.packed(Packed::Expand(Neighbors, addr, 24), Reg::Xmm1, Reg::Xmm1);
+            a.packed(Packed::Expand(Centers, from), Reg::Xmm8, Reg::Xmm8);
+            a.packed(Packed::Expand(Neighbors, from), Reg::Xmm1, Reg::Xmm1);
         });
         assert_eq!(
             bytes,
@@ -2127,22 +1834,11 @@ mod tests {
     fn shuffles_alternate_pixels_across_the_half_vector_boundary() {
         use crate::machine::Packed;
         use barb::float::Format::{Binary32, Binary64};
-        let addr = |scale| IndexedAddress {
-            base: Reg::R12,
-            index: Reg::R9,
-            scale,
-        };
+        let doubles = Address::at(Reg::R12, 48).indexed(Reg::R9, 3);
+        let singles = Address::at(Reg::R12, 52).indexed(Reg::R9, 2);
         let bytes = encoded(|a| {
-            a.packed(
-                Packed::EvenFloats(Binary64, addr(3), 48),
-                Reg::Xmm8,
-                Reg::Xmm8,
-            );
-            a.packed(
-                Packed::EvenFloats(Binary32, addr(2), 52),
-                Reg::Xmm1,
-                Reg::Xmm1,
-            );
+            a.packed(Packed::EvenFloats(Binary64, doubles), Reg::Xmm8, Reg::Xmm8);
+            a.packed(Packed::EvenFloats(Binary32, singles), Reg::Xmm1, Reg::Xmm1);
         });
         assert_eq!(
             bytes,
@@ -2181,13 +1877,9 @@ mod tests {
         };
         let left = Reg::Xmm8;
         let right = Reg::Xmm9;
-        let addr = IndexedAddress {
-            base: Reg::R12,
-            index: Reg::R9,
-            scale: 3,
-        };
+        let address = Address::at(Reg::R12, 24).indexed(Reg::R9, 3);
         let bytes = encoded(|a| {
-            a.packed(Packed::LoadFloats(addr, 24), left, left);
+            a.packed(Packed::LoadFloats(address), left, left);
             a.packed(Packed::Broadcast(Binary64), right, Reg::R10);
             a.packed(Packed::Broadcast(Binary64), left, Reg::Xmm1);
             a.packed(Packed::Broadcast(Binary32), Reg::Xmm1, right);
@@ -2198,7 +1890,7 @@ mod tests {
                     right,
                 );
             }
-            a.packed(Packed::StoreFloats(addr, 24), left, left);
+            a.packed(Packed::StoreFloats(address), left, left);
         });
         assert_eq!(
             bytes,
@@ -2224,18 +1916,10 @@ mod tests {
                 format: Format::Binary32,
                 operation: Operation::Div,
             };
-            let high = IndexedAddress {
-                base: Reg::R12,
-                index: Reg::R9,
-                scale: 3,
-            };
-            let low = IndexedAddress {
-                base: Reg::Rax,
-                index: Reg::Rcx,
-                scale: 2,
-            };
-            a.packed(Packed::FloatMemory(double, high, 24), Reg::Xmm8, Reg::Xmm8);
-            a.packed(Packed::FloatMemory(single, low, 0), Reg::Xmm1, Reg::Xmm1);
+            let high = Address::at(Reg::R12, 24).indexed(Reg::R9, 3);
+            let low = Address::at(Reg::Rax, 0).indexed(Reg::Rcx, 2);
+            a.packed(Packed::FloatMemory(double, high), Reg::Xmm8, Reg::Xmm8);
+            a.packed(Packed::FloatMemory(single, low), Reg::Xmm1, Reg::Xmm1);
         });
         assert_eq!(
             bytes,
@@ -2250,11 +1934,7 @@ mod tests {
         use crate::machine::Packed;
         use faun_machine::ir::Direction::{Down, Up};
         let r = Reg::Xmm8;
-        let address = IndexedAddress {
-            base: Reg::R12,
-            index: Reg::R9,
-            scale: 0,
-        };
+        let address = Address::at(Reg::R12, 24).indexed(Reg::R9, 0);
         let bytes = encoded(|a| {
             a.packed(Packed::Zero, Reg::Xmm10, Reg::Xmm10);
             a.packed(Packed::Extend, r, Reg::Xmm10);
@@ -2266,11 +1946,11 @@ mod tests {
             a.packed(Packed::Shift(Up, 3), r, r);
             a.packed(Packed::Shift(Down, 4), r, r);
             a.packed(Packed::Pack, r, r);
-            a.packed(Packed::LoadWide(address, 24), r, r);
+            a.packed(Packed::LoadWide(address), r, r);
             a.packed(add(true), r, Reg::Xmm9);
             a.packed(Packed::ShiftWide(Up, 1), r, r);
             a.packed(Packed::ShiftWide(Down, 2), r, r);
-            a.packed(Packed::StoreWide(address, 24), r, r);
+            a.packed(Packed::StoreWide(address), r, r);
         });
         assert_eq!(
             bytes,
@@ -2475,7 +2155,7 @@ mod tests {
     /// Only a base of `rsp` or `r12` needs a SIB byte.
     #[test]
     fn base_plus_offset_avoids_sib_byte() {
-        let add = |dst, base, plus| encoded(|a| a.add3(dst, base, None, plus));
+        let add = |dst, base, plus| encoded(|a| a.lea(dst, Address::at(base, plus)));
         assert_eq!(add(Reg::Rcx, Reg::Rdx, 1), [0x48, 0x8D, 0x4A, 0x01]);
         assert_eq!(add(Reg::Rax, Reg::R13, 0), [0x49, 0x8D, 0x45, 0x00]);
         assert_eq!(add(Reg::Rax, Reg::R12, 8), [0x49, 0x8D, 0x44, 0x24, 0x08]);
@@ -2489,7 +2169,7 @@ mod tests {
     #[test]
     fn r13_plus_register_needs_no_displacement() {
         assert_eq!(
-            encoded(|a| a.add3(Reg::Rax, Reg::R13, Some(Reg::R12), 0)),
+            encoded(|a| a.lea(Reg::Rax, Address::at(Reg::R13, 0).indexed(Reg::R12, 0))),
             [0x4B, 0x8D, 0x04, 0x2C]
         );
     }
@@ -2500,7 +2180,7 @@ mod tests {
     fn a_sum_narrowed_to_32_bits_is_one_instruction() {
         let sum = |dst, base, index| {
             encoded(|a| {
-                a.add3(dst, base, Some(index), 0);
+                a.lea(dst, Address::at(base, 0).indexed(index, 0));
                 a.narrow(dst, 32);
             })
         };
@@ -2512,12 +2192,7 @@ mod tests {
     #[test]
     fn indexed_load_uses_sib_byte() {
         let load = |width, dst, base, index, disp| {
-            let address = IndexedAddress {
-                base,
-                index,
-                scale: 0,
-            };
-            encoded(|a| a.load_indexed(width, dst, address, disp))
+            encoded(|a| a.load(width, dst, Address::at(base, disp).indexed(index, 0)))
         };
         assert_eq!(
             load(MemoryWidth::Byte, Reg::Rax, Reg::Rax, Reg::R10, 0x38),
@@ -2542,12 +2217,7 @@ mod tests {
     #[test]
     fn indexed_store_uses_sib_byte() {
         let store = |width, src, base, index, disp| {
-            let address = IndexedAddress {
-                base,
-                index,
-                scale: 0,
-            };
-            encoded(|a| a.store_indexed(width, src, address, disp))
+            encoded(|a| a.store(width, src, Address::at(base, disp).indexed(index, 0)))
         };
         assert_eq!(
             store(MemoryWidth::Word, Reg::Rdx, Reg::Rdi, Reg::R10, 0x38),
@@ -2565,71 +2235,107 @@ mod tests {
 
     #[test]
     fn sib_byte_encodes_index_scale() {
-        let by_eight = IndexedAddress {
-            base: Reg::R13,
-            index: Reg::R9,
-            scale: 3,
-        };
+        let by_eight = Address::at(Reg::R13, 0x38).indexed(Reg::R9, 3);
         assert_eq!(
-            encoded(|a| a.load_indexed(MemoryWidth::Word, Reg::R13, by_eight, 0x38)),
+            encoded(|a| a.load(MemoryWidth::Word, Reg::R13, by_eight)),
             [0x4F, 0x8B, 0x6C, 0xCD, 0x38]
         );
-        let by_two = IndexedAddress {
-            base: Reg::Rsi,
-            index: Reg::Rdx,
-            scale: 1,
-        };
+        let by_two = Address::at(Reg::Rsi, 0x38).indexed(Reg::Rdx, 1);
         assert_eq!(
-            encoded(|a| a.load_indexed(MemoryWidth::Byte, Reg::Rax, by_two, 0x38)),
+            encoded(|a| a.load(MemoryWidth::Byte, Reg::Rax, by_two)),
             [0x48, 0x0F, 0xB6, 0x44, 0x56, 0x38]
         );
-        let by_four = IndexedAddress {
-            base: Reg::Rdi,
-            index: Reg::R10,
-            scale: 2,
-        };
+        let by_four = Address::at(Reg::Rdi, 0).indexed(Reg::R10, 2);
         assert_eq!(
-            encoded(|a| a.store_indexed(MemoryWidth::Word, Reg::Rdx, by_four, 0)),
+            encoded(|a| a.store(MemoryWidth::Word, Reg::Rdx, by_four)),
             [0x4A, 0x89, 0x14, 0x97]
         );
-        let number_by_four = Address {
-            base: Reg::Rax,
-            index: Some(Reg::Rcx),
-            scale: 2,
-        };
+        let number_by_four = Address::at(Reg::Rax, 0).indexed(Reg::Rcx, 2);
         assert_eq!(
-            encoded(|a| a.store_immediate(MemoryWidth::Byte, number_by_four, 0, 7)),
+            encoded(|a| a.store_immediate(MemoryWidth::Byte, number_by_four, 7)),
             [0xC6, 0x04, 0x88, 0x07]
         );
     }
 
     #[test]
     fn store_immediate_follows_address() {
-        let store = |width, base, index, disp, immediate| {
-            let address = Address {
-                base,
-                index,
-                scale: 0,
-            };
-            encoded(|a| a.store_immediate(width, address, disp, immediate))
-        };
+        let store = |width, to, immediate| encoded(|a| a.store_immediate(width, to, immediate));
         assert_eq!(
-            store(MemoryWidth::Byte, Reg::Rax, Some(Reg::Rcx), 0, 7),
+            store(
+                MemoryWidth::Byte,
+                Address::at(Reg::Rax, 0).indexed(Reg::Rcx, 0),
+                7
+            ),
             [0xC6, 0x04, 0x08, 0x07]
         );
         assert_eq!(
-            store(MemoryWidth::Word, Reg::Rdi, None, 8, -1),
+            store(MemoryWidth::Word, Address::at(Reg::Rdi, 8), -1),
             [0x48, 0xC7, 0x47, 0x08, 0xFF, 0xFF, 0xFF, 0xFF]
         );
         assert_eq!(
-            store(MemoryWidth::Bits16, Reg::R12, None, 0, 0x1234),
+            store(MemoryWidth::Bits16, Address::at(Reg::R12, 0), 0x1234),
             [0x66, 0x41, 0xC7, 0x04, 0x24, 0x34, 0x12]
         );
     }
 
+    /// Reads the operand of `lea rax, [address]` as the processor would.
+    fn decoded(bytes: &[u8]) -> Address {
+        let &[rex, 0x8D, modrm, ref rest @ ..] = bytes else {
+            panic!("not a `lea`: {bytes:x?}");
+        };
+        let reg = |high: u8, low: u8| {
+            let number = ((high & 1) << 3) | (low & 7);
+            Reg::from_index(usize::from(number)).unwrap()
+        };
+        let (base, index, rest) = if modrm & 7 == 4 {
+            let sib = rest[0];
+            let index = reg(rex >> 1, sib >> 3);
+            let index = (index != Reg::Rsp).then_some((index, sib >> 6));
+            (reg(rex, sib), index, &rest[1..])
+        } else {
+            (reg(rex, modrm), None, rest)
+        };
+        let displacement = match modrm >> 6 {
+            0 => {
+                assert_ne!(base.low(), 5, "no base, or one relative to `rip`");
+                assert!(rest.is_empty());
+                0
+            }
+            1 => i8::from_le_bytes(rest.try_into().unwrap()).into(),
+            2 => i32::from_le_bytes(rest.try_into().unwrap()),
+            _ => panic!("a register: {bytes:x?}"),
+        };
+        let address = Address::at(base, displacement);
+        index.map_or(address, |(reg, scale)| address.indexed(reg, scale))
+    }
+
+    #[test]
+    fn every_address_decodes_to_itself() {
+        let general = || (0..16).filter_map(Reg::from_index);
+        for base in general() {
+            for displacement in [0, 1, 127, 128, -128, -129, i32::MAX, i32::MIN] {
+                let address = Address::at(base, displacement);
+                let regs = general().filter(|&index| index != Reg::Rsp);
+                let indexed =
+                    regs.flat_map(|index| (0..=3).map(move |scale| address.indexed(index, scale)));
+                for sum in std::iter::once(address).chain(indexed) {
+                    let bytes = encoded(|a| {
+                        a.push(Inst::Lea {
+                            dst: Reg::Rax,
+                            sum,
+                            width: RegisterWidth::Word,
+                        });
+                    });
+                    assert_eq!(decoded(&bytes), sum, "{bytes:x?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn indirect_addresses_use_the_shortest_displacement() {
-        let load = |base, disp| encoded(|a| a.load(MemoryWidth::Word, Reg::Rax, base, disp));
+        let load =
+            |base, disp| encoded(|a| a.load(MemoryWidth::Word, Reg::Rax, Address::at(base, disp)));
         assert_eq!(load(Reg::Rdi, 0), [0x48, 0x8b, 0x07]);
         assert_eq!(load(Reg::R13, 0), [0x49, 0x8b, 0x45, 0]);
         assert_eq!(load(Reg::R12, 0), [0x49, 0x8b, 0x04, 0x24]);
@@ -2823,26 +2529,22 @@ mod tests {
         }
     }
 
-    const fn at(base: Reg, index: Option<Reg>, scale: u8) -> Address {
-        Address { base, index, scale }
-    }
-
     #[test]
     fn scalar_operations_on_memory_compute_into_their_left_operand() {
         use barb::float::Operation;
-        let cell = at(Reg::Rdi, Some(Reg::R9), 3);
+        let cell = Address::at(Reg::Rdi, 24).indexed(Reg::R9, 3);
         assert_eq!(
-            encoded(|a| a.float_load(double(Operation::Add), Reg::Xmm1, Reg::Xmm1, cell, 24)),
+            encoded(|a| a.float_load(double(Operation::Add), Reg::Xmm1, Reg::Xmm1, cell)),
             [0xF2, 0x42, 0x0F, 0x58, 0x4C, 0xCF, 0x18] // addsd 24(%rdi,%r9,8), %xmm1
         );
-        let high = at(Reg::R13, None, 0);
+        let high = Address::at(Reg::R13, 0);
         assert_eq!(
-            encoded(|a| a.float_load(double(Operation::Div), Reg::Xmm8, Reg::Xmm8, high, 0)),
+            encoded(|a| a.float_load(double(Operation::Div), Reg::Xmm8, Reg::Xmm8, high)),
             [0xF2, 0x45, 0x0F, 0x5E, 0x45, 0x00] // divsd 0(%r13), %xmm8
         );
-        let frame = at(Reg::Rbp, None, 0);
+        let frame = Address::at(Reg::Rbp, 8);
         assert_eq!(
-            encoded(|a| a.float_load(single(Operation::Sqrt), Reg::Xmm3, Reg::Xmm3, frame, 8)),
+            encoded(|a| a.float_load(single(Operation::Sqrt), Reg::Xmm3, Reg::Xmm3, frame)),
             [
                 0x66, 0x0F, 0xEF, 0xDB, // pxor %xmm3, %xmm3
                 0xF3, 0x0F, 0x51, 0x5D, 0x08, // sqrtss 8(%rbp), %xmm3
@@ -2853,19 +2555,19 @@ mod tests {
     #[test]
     fn scalar_operations_on_memory_take_any_result_under_vex() {
         use barb::float::Operation;
-        let low = at(Reg::Rax, Some(Reg::Rcx), 3);
+        let low = Address::at(Reg::Rax, 24).indexed(Reg::Rcx, 3);
         assert_eq!(
-            encoded(|a| a.float_load(double(Operation::Mul), Reg::Xmm2, Reg::Xmm0, low, 24)),
+            encoded(|a| a.float_load(double(Operation::Mul), Reg::Xmm2, Reg::Xmm0, low)),
             [0xC5, 0xFB, 0x59, 0x54, 0xC8, 0x18] // vmulsd 24(%rax,%rcx,8), %xmm0, %xmm2
         );
-        let cell = at(Reg::Rdi, Some(Reg::R9), 3);
+        let cell = Address::at(Reg::Rdi, 24).indexed(Reg::R9, 3);
         assert_eq!(
-            encoded(|a| a.float_load(double(Operation::Add), Reg::Xmm1, Reg::Xmm2, cell, 24)),
+            encoded(|a| a.float_load(double(Operation::Add), Reg::Xmm1, Reg::Xmm2, cell)),
             [0xC4, 0xA1, 0x6B, 0x58, 0x4C, 0xCF, 0x18] // vaddsd 24(%rdi,%r9,8), %xmm2, %xmm1
         );
-        let high = at(Reg::R12, None, 0);
+        let high = Address::at(Reg::R12, 0);
         assert_eq!(
-            encoded(|a| a.float_load(single(Operation::Sub), Reg::Xmm10, Reg::Xmm9, high, 0)),
+            encoded(|a| a.float_load(single(Operation::Sub), Reg::Xmm10, Reg::Xmm9, high)),
             [0xC4, 0x41, 0x32, 0x5C, 0x14, 0x24] // vsubss (%r12), %xmm9, %xmm10
         );
     }
@@ -2894,14 +2596,14 @@ mod tests {
 
     #[test]
     fn scalar_comparisons_read_memory() {
-        let field = at(Reg::Rsi, None, 0);
+        let field = Address::at(Reg::Rsi, 16);
         assert_eq!(
-            encoded(|a| a.float_compare_load(Reg::Xmm4, field, 16, 64)),
+            encoded(|a| a.float_compare_load(Reg::Xmm4, field, 64)),
             [0x66, 0x0F, 0x2E, 0x66, 0x10] // ucomisd 16(%rsi), %xmm4
         );
-        let cell = at(Reg::Rax, Some(Reg::R10), 2);
+        let cell = Address::at(Reg::Rax, 0).indexed(Reg::R10, 2);
         assert_eq!(
-            encoded(|a| a.float_compare_load(Reg::Xmm12, cell, 0, 32)),
+            encoded(|a| a.float_compare_load(Reg::Xmm12, cell, 32)),
             [0x46, 0x0F, 0x2E, 0x24, 0x90] // ucomiss (%rax,%r10,4), %xmm12
         );
     }
@@ -2910,7 +2612,7 @@ mod tests {
     fn comparisons_read_memory_on_either_side() {
         let compare =
             |width, memory, against| encoded(|a| a.compare_memory(width, memory, against));
-        let element = Memory::At(at(Reg::Rax, Some(Reg::R14), 3), 24);
+        let element = Memory::At(Address::at(Reg::Rax, 24).indexed(Reg::R14, 3));
         assert_eq!(
             compare(MemoryWidth::Word, element, Against::Left(Reg::R13)),
             [0x4E, 0x3B, 0x6C, 0xF0, 0x18] // cmp 24(%rax,%r14,8), %r13
@@ -2919,7 +2621,7 @@ mod tests {
             compare(MemoryWidth::Word, element, Against::Right(Reg::R13)),
             [0x4E, 0x39, 0x6C, 0xF0, 0x18] // cmp %r13, 24(%rax,%r14,8)
         );
-        let field = Memory::At(at(Reg::Rcx, None, 0), 4);
+        let field = Memory::At(Address::at(Reg::Rcx, 4));
         assert_eq!(
             compare(MemoryWidth::Bits32, field, Against::Right(Reg::Rdi)),
             [0x39, 0x79, 0x04] // cmp %edi, 4(%rcx)
@@ -2942,7 +2644,7 @@ mod tests {
     #[test]
     fn comparisons_of_memory_with_a_constant_are_as_short_as_it_allows() {
         let compare = |width, immediate| {
-            let first = Memory::At(at(Reg::R13, None, 0), 0);
+            let first = Memory::At(Address::at(Reg::R13, 0));
             encoded(|a| a.compare_memory(width, first, Against::Immediate(immediate)))
         };
         assert_eq!(

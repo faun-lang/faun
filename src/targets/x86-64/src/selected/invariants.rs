@@ -767,10 +767,12 @@ mod tests {
         assert_ne!(kept, holding(&selected, Opcode::Multiply));
         // A register is free throughout the loop, so nothing is spilled.
         let allocated = super::super::select_and_allocate(&hashing(2, false)).unwrap();
-        assert!(!allocated.instructions().iter().any(|inst| matches!(
-            inst,
-            crate::machine::Inst::StoreFrame { .. } | crate::machine::Inst::LoadFrame { .. }
-        )));
+        assert!(
+            !allocated
+                .instructions()
+                .iter()
+                .any(|inst| inst.is_spill() || inst.is_reload())
+        );
     }
 
     #[test]

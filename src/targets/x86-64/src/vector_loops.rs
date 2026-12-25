@@ -2,7 +2,7 @@
 //! At this point we know its back edge, all register assignments and
 //! whether another edge could enter after the invariant setup.
 
-use crate::machine::{Alu, ByteVector, Inst, Packed, Reg};
+use crate::machine::{Alu, ByteVector, Inst, Memory, Packed, Reg};
 use faun_machine::targets::code::Code;
 use faun_machine::targets::code::Label;
 use faun_machine::targets::jumps::landings;
@@ -62,7 +62,7 @@ fn fold_loads(code: &mut Code<Inst>, bodies: &[(Label, usize)]) {
         for at in start..end {
             let [
                 Inst::Packed {
-                    op: Packed::LoadFloats(addr, disp),
+                    op: Packed::LoadFloats(from),
                     dst,
                     ..
                 },
@@ -79,7 +79,7 @@ fn fold_loads(code: &mut Code<Inst>, bodies: &[(Label, usize)]) {
             if dst == src && dst == out && left != dst {
                 kept.get_or_insert_with(|| vec![true; code.insts().len()])[at] = false;
                 code.insts_mut()[at + 1] = Inst::Packed {
-                    op: Packed::FloatMemory(float, addr, disp),
+                    op: Packed::FloatMemory(float, from),
                     dst,
                     src: left,
                 };
@@ -139,9 +139,11 @@ fn setup_length(prefix: &[Inst], counter: Reg) -> Option<usize> {
             Inst::MoveImmediate64 { dst, .. }
             | Inst::MoveImmediate32 { dst, .. }
             | Inst::XorSelf { dst }
-            | Inst::LoadFrame { dst, .. }
-                if dst != counter && dst != Reg::Rsp && !dst.is_xmm() && invariants == at =>
-            {
+            | Inst::Load {
+                dst,
+                from: Memory::Frame(_),
+                ..
+            } if dst != counter && dst != Reg::Rsp && !dst.is_xmm() && invariants == at => {
                 invariants += 1;
             }
             Inst::Packed {
@@ -220,7 +222,7 @@ fn preserved(packed: &[Inst], at: usize, reg: Reg, from: Reg) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::{Assembler, Condition, IndexedAddress};
+    use crate::machine::{Address, Assembler, Condition, MemoryWidth};
     use barb::float::{Float, Format::Binary64, Operation::Sub};
 
     fn counted_loop(source: Reg, result: Reg, side_entry: bool) -> Vec<Inst> {
@@ -231,11 +233,7 @@ mod tests {
         let mut a = Assembler::default();
         let head = a.label();
         let load = a.label();
-        let address = IndexedAddress {
-            base: Reg::Rdi,
-            index: Reg::Rax,
-            scale: 3,
-        };
+        let address = Address::at(Reg::Rdi, 24).indexed(Reg::Rax, 3);
         if side_entry {
             a.jump_if(Condition::Below, load);
             a.mov_imm64(Reg::Rcx, 1);
@@ -245,14 +243,14 @@ mod tests {
             a.mov_imm64(Reg::Rdx, setup.to_bits());
         }
         a.bind(load);
-        a.packed(Packed::LoadFloats(address, 24), Reg::Xmm0, Reg::Xmm0);
+        a.packed(Packed::LoadFloats(address), Reg::Xmm0, Reg::Xmm0);
         a.packed(Packed::Broadcast(Binary64), Reg::Xmm1, source);
         let sub = Float {
             operation: Sub,
             format: Binary64,
         };
         a.packed(Packed::Float(sub, Reg::Xmm1), result, Reg::Xmm0);
-        a.packed(Packed::StoreFloats(address, 24), result, result);
+        a.packed(Packed::StoreFloats(address), result, result);
         a.alu_immediate(Alu::Add, Reg::Rax, 4, 64);
         a.alu(Alu::Compare, Reg::Rax, Reg::Rsi, 64);
         a.jump_if(Condition::NotEqual, head);
@@ -272,18 +270,20 @@ mod tests {
     #[test]
     fn accepts_only_invariant_integer_spill_reloads() {
         use crate::machine::FrameSlot;
-        let reload = |dst| Inst::LoadFrame {
+        let reload = |dst| Inst::Load {
+            width: MemoryWidth::Word,
             dst,
-            slot: FrameSlot::at(0),
+            from: Memory::Frame(FrameSlot::at(0)),
         };
         let setup = |dst| setup_length(&[reload(dst)], Reg::Rax);
         assert_eq!(setup(Reg::Rdx), Some(1));
         assert_eq!(setup(Reg::Xmm0), None);
         assert_eq!(setup(Reg::Rax), None);
         assert_eq!(setup(Reg::Rsp), None);
-        let write = Inst::StoreFrame {
+        let write = Inst::Store {
+            width: MemoryWidth::Word,
             src: Reg::Rcx,
-            slot: FrameSlot::at(0),
+            to: Memory::Frame(FrameSlot::at(0)),
         };
         assert_eq!(setup_length(&[reload(Reg::Rdx), write], Reg::Rax), None);
     }
