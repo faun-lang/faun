@@ -249,7 +249,7 @@ impl<F: Phase> Clause<F> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pattern {
     Wild,
     Bind(h::LocalId),
@@ -307,7 +307,7 @@ impl Pattern {
 }
 
 /// A split uses the concrete list type's `size`, `keep` and `drop`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Split {
     pub(crate) front: Pattern,
     pub(crate) last: Vec<Pattern>,

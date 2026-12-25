@@ -187,6 +187,51 @@ answer = pick(3)
     );
 }
 
+/// How many functions `clauses` compile to, after a clause for the empty list
+/// and before one for the rest.
+fn functions_of_clauses(clauses: &str) -> usize {
+    let source = format!(
+        "export {{answer}}
+
+pick : (List(U8), Nat) -> Nat
+pick([], size) -> size
+{clauses}
+pick(bytes, size) if size == 7 & bytes.size() == 2 then 5
+pick(bytes, size) if bytes.size() == size then 6
+pick([byte, *_], size) -> size + byte.to_nat()
+
+answer = pick([1], 2)
+"
+    );
+    let (program, checked) = compiled(&source);
+    let named = |function: &&Function| {
+        let name = checked.cx.symbols.text(function.key.name);
+        name.ends_with("$$pick")
+    };
+    program.functions.iter().filter(named).count()
+}
+
+/// A guard that fails after any of several first bytes leaves the same
+/// clauses.
+#[test]
+fn guards_after_different_heads_share_the_remaining_clauses() {
+    let guarded = |bytes: &[&str]| {
+        let clauses: Vec<_> = bytes
+            .iter()
+            .enumerate()
+            .map(|(at, byte)| {
+                format!("pick(['{byte}', *rest], _) if rest.size() == {at} then {at}")
+            })
+            .collect();
+        functions_of_clauses(&clauses.join("\n"))
+    };
+    let one = guarded(&["a"]);
+    assert_eq!(guarded(&["a", "b", "c", "d", "e"]), one);
+    // What is left after the first of two guards on one byte is not what is
+    // left after the second.
+    assert_eq!(guarded(&["a", "a"]), one + 1);
+}
+
 /// Compile `source` with `answer` as the entry.
 fn compiled(source: &str) -> (Program, crate::Checked) {
     let files = crate::scratch::Scratch::new("decisions");
