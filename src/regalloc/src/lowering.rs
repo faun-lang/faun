@@ -5,7 +5,7 @@
 //! and the blocks in which its frame is open. Emitting them is the target's.
 
 use crate::FunctionId;
-use crate::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move, MovePlan, Place};
+use crate::parallel_copy::{self, Move, MovePlan, Place};
 use crate::registers::{
     Allocation, BlockId, BlockPoints, InstId, InstPoints, Liveness, Location, Point, Terminator,
     Transition, VReg, place, successors,
@@ -235,7 +235,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             .map(|&transition| copy_of(transition))
             .collect();
         for at in inst.operands.range() {
-            let copy = ParallelCopy::between(
+            let copy = Move::between(
                 place(self.allocation.sources[at]),
                 place(self.allocation.operands[at]),
             );
@@ -434,14 +434,13 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     fn has_frame_moves(&self, from: BlockId, target: BlockId) -> bool {
         self.edge_moves(from, target).is_ok_and(|moves| {
             moves.iter().any(|movement| {
-                let CopySource::Place(source) = movement.source();
-                matches!(source, Place::Frame(_))
-                    || matches!(movement.destination(), Place::Frame(_))
+                let source = movement.source;
+                matches!(source, Place::Frame(_)) || matches!(movement.destination, Place::Frame(_))
             })
         })
     }
 
-    fn plan(&self, copies: &[ParallelCopy<R>], at: Point) -> Result<MovePlan<R>, String> {
+    fn plan(&self, copies: &[Move<R>], at: Point) -> Result<MovePlan<R>, String> {
         let temporary = match parallel_copy::temporary(copies, Some(self.copy_scratch)) {
             Place::Frame(_) if self.allocation.spill_slots[self.owner_at(at).index()] == 0 => None,
             temporary => Some(temporary),
@@ -450,8 +449,8 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     }
 }
 
-const fn copy_of<R: Register>(transition: Transition<R>) -> ParallelCopy<R> {
-    ParallelCopy::between(place(transition.from), place(transition.to))
+const fn copy_of<R: Register>(transition: Transition<R>) -> Move<R> {
+    Move::between(place(transition.from), place(transition.to))
 }
 
 /// Where each value is defined and how often it is read.

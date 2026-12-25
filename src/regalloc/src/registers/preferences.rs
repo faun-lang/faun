@@ -59,7 +59,7 @@ fn propagate(links: &[Link], mut learn: impl FnMut(usize, usize) -> bool) {
 fn first_tie<R: Register>(code: &Code<R>, inst: &Inst) -> Option<Link> {
     let result = inst.result?;
     let &input = code.operands[inst.operands.range()].first()?;
-    (code.spec(inst, 1)?.constraint == Constraint::Tied(0)).then_some(Link { input, result })
+    (code.spec(inst, 1)?.constraint == Constraint::Tied).then_some(Link { input, result })
 }
 
 fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec<Option<R>> {
@@ -200,7 +200,7 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
         for (&input, spec) in code.operands[inst.operands.range()].iter().zip(specs) {
             uses[input.index()].0 &= spec.allowed.0;
             agreed[input.index()] = narrowed(spec.allowed, agreed[input.index()]);
-            if spec.constraint == Constraint::Tied(0) {
+            if spec.constraint == Constraint::Tied {
                 ties.push(Link {
                     input,
                     result: inst.result.expect("verified tie"),

@@ -24,9 +24,7 @@ use called::Called;
 use distance::Distances;
 use preferences::{Banks, preferred_banks};
 
-use super::parallel_copy::{
-    self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place, TransitionCost,
-};
+use super::parallel_copy::{self, Move, Place};
 use super::{FrameOrder, FrameSlot, FunctionId, RegSet, Register};
 use barb::index::{Pool, Range, index};
 
@@ -36,8 +34,8 @@ index!(pub VReg, BlockId, InstId);
 pub enum Constraint<R> {
     Any,
     Fixed(R),
-    /// Only the first position is supported.
-    Tied(u8),
+    /// The first operand, which the result is written over.
+    Tied,
     /// The second operand of a commutative instruction whose first is tied
     /// to its result. The allocator ties this one instead where it is read
     /// for the last time and the first is read again, so the result is
@@ -47,21 +45,7 @@ pub enum Constraint<R> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    Def,
-    Use,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Timing {
-    Early,
-    Late,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperandSpec<R> {
-    pub role: Role,
-    pub timing: Timing,
     pub constraint: Constraint<R>,
     /// This set is independent of fixed and tied location constraints.
     pub allowed: RegSet,
@@ -155,7 +139,7 @@ pub enum Rounds {
 impl<R: Register> Code<R> {
     /// Returns where a cycle among `copies` is broken.
     #[must_use]
-    pub fn temporary(&self, copies: &[ParallelCopy<R>]) -> Place<R> {
+    pub fn temporary(&self, copies: &[Move<R>]) -> Place<R> {
         parallel_copy::temporary(copies, self.copy_scratch)
     }
 
@@ -275,7 +259,7 @@ pub struct Store<R> {
 pub struct EdgeMoves<R> {
     pub from: BlockId,
     pub target: BlockId,
-    pub moves: Vec<CopyMove<R>>,
+    pub moves: Vec<Move<R>>,
 }
 
 #[derive(Debug)]
@@ -286,15 +270,10 @@ pub struct Allocation<R> {
     /// [`Code::operands`]. A terminator's operand is where it is read.
     pub sources: Vec<Location<R>>,
     pub results: Vec<Option<Location<R>>>,
-    /// Where each block parameter is on entry, indexed as in
-    /// [`Code::block_params`].
-    pub params: Vec<Location<R>>,
     pub conditions: Vec<Option<Location<R>>>,
     /// The transitions are ordered by point.
     pub transitions: Vec<Transition<R>>,
     pub edge_moves: Vec<EdgeMoves<R>>,
-    pub edge_cost: TransitionCost,
-    pub edges: u32,
     pub spill_slots: Vec<u32>,
     /// The stores are ordered by point. A value never changes, so its slot
     /// contains it from then on. Every other value is written where it goes
@@ -732,7 +711,6 @@ struct Placed<R> {
     operands: Vec<Location<R>>,
     sources: Vec<Location<R>>,
     results: Vec<Option<Location<R>>>,
-    params: Vec<Location<R>>,
     conditions: Vec<Option<Location<R>>>,
 }
 
@@ -743,7 +721,6 @@ impl<R: Register> Placed<R> {
             operands: vec![unset; code.operands.len()],
             sources: vec![unset; code.operands.len()],
             results: vec![None; code.instructions.len()],
-            params: vec![unset; code.block_params.len()],
             conditions: vec![None; code.blocks.len()],
         }
     }
@@ -790,8 +767,6 @@ struct Allocator<'a, R: 'static> {
     transitions: Vec<Transition<R>>,
     occupancy: Vec<Occupancy>,
     edge_moves: Vec<EdgeMoves<R>>,
-    edge_cost: TransitionCost,
-    edges: u32,
     value_spills: Vec<Option<SpillSlot>>,
     owner: FunctionId,
     /// Slots are numbered within a function, so its frame contains only the
@@ -909,8 +884,6 @@ impl<'a, R: Register> Allocator<'a, R> {
             transitions: Vec::new(),
             occupancy: vec![Occupancy::default(); liveness.points()],
             edge_moves: Vec::new(),
-            edge_cost: TransitionCost::default(),
-            edges: 0,
             value_spills: vec![None; code.values],
             // Set as each block is allocated.
             owner: FunctionId::at(0),
@@ -946,13 +919,10 @@ impl<'a, R: Register> Allocator<'a, R> {
             operands: self.placed.operands,
             sources: self.placed.sources,
             results: self.placed.results,
-            params: self.placed.params,
             conditions: self.placed.conditions,
             transitions: self.transitions,
             occupancy: self.occupancy,
             edge_moves: self.edge_moves,
-            edge_cost: self.edge_cost,
-            edges: self.edges,
             spill_slots,
             stores,
             slot_uses,
@@ -1767,15 +1737,15 @@ impl<'a, R: Register> Allocator<'a, R> {
                 continue;
             }
             let constraint = match spec.constraint {
-                Constraint::Commutes if commuted => Constraint::Tied(0),
-                Constraint::Tied(0) if commuted => Constraint::Any,
+                Constraint::Commutes if commuted => Constraint::Tied,
+                Constraint::Tied if commuted => Constraint::Any,
                 Constraint::Commutes => Constraint::Any,
                 constraint => constraint,
             };
             let mut allowed = spec.allowed;
             let mut fixed = None;
             match constraint {
-                Constraint::Tied(0) => {
+                Constraint::Tied => {
                     let def = self.code.spec(&inst, 0).expect("verified tied result");
                     allowed.0 &= def.allowed.0;
                     if let Constraint::Fixed(reg) = def.constraint {
@@ -1783,9 +1753,6 @@ impl<'a, R: Register> Allocator<'a, R> {
                     }
                 }
                 Constraint::Any => {}
-                Constraint::Tied(other) => {
-                    return Err(format!("allocator does not support tie to operand {other}"));
-                }
                 Constraint::Fixed(_) | Constraint::Commutes => unreachable!(),
             }
             let reserved = read | inst.scratch.0;
@@ -1814,7 +1781,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
                 self.put_in_register(value, reg, protected)?;
                 reg
-            } else if constraint == Constraint::Tied(0)
+            } else if constraint == Constraint::Tied
                 && let Some(reg) = self.copy_for_result(
                     value,
                     inst.result,
@@ -1826,7 +1793,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             } else {
                 self.put_in_some_register(value, protected, RegSet(reserved | !allowed.0))?
             };
-            if constraint == Constraint::Tied(0) {
+            if constraint == Constraint::Tied {
                 if tied.is_some_and(|before| before != reg) {
                     return Err("tied operands require different registers".to_owned());
                 }
@@ -1897,8 +1864,8 @@ impl<'a, R: Register> Allocator<'a, R> {
                             )?;
                         }
                     }
-                    Constraint::Tied(other) => {
-                        return Err(format!("allocator does not support result tie {other}"));
+                    Constraint::Tied => {
+                        return Err("a result cannot be tied".to_owned());
                     }
                     Constraint::Commutes => {
                         return Err("a result cannot commute".to_owned());
@@ -2064,7 +2031,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         };
         let preferred = self.preferred_register(result);
         def.constraint == Constraint::Any
-            && tied.constraint == Constraint::Tied(0)
+            && tied.constraint == Constraint::Tied
             && other.constraint == Constraint::Commutes
             && left != right
             && !live.contains(right)
@@ -2275,14 +2242,6 @@ impl<'a, R: Register> Allocator<'a, R> {
 
     fn place_boundaries(&mut self) -> Result<(), String> {
         for layout in &self.liveness.blocks {
-            let block = self.code.blocks[layout.block];
-            for (at, &param) in block
-                .params
-                .range()
-                .zip(&self.code.block_params[block.params.range()])
-            {
-                self.placed.params[at] = self.location(layout.entry, param)?;
-            }
             self.place_terminator(layout)?;
         }
         Ok(())
@@ -2330,15 +2289,15 @@ impl<'a, R: Register> Allocator<'a, R> {
             if matches!(source, Location::Spill(_)) {
                 frame.sources.push(at);
             }
-            let copy = ParallelCopy::between(place(source), place(destination));
+            let copy = Move::between(place(source), place(destination));
             if distinct.new_copy(&copies, copy) {
                 copies.push(copy);
             }
         }
         let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
         for movement in plan.moves() {
-            let CopySource::Place(source) = movement.source();
-            for place in [source, movement.destination()] {
+            let source = movement.source;
+            for place in [source, movement.destination] {
                 if let Place::Frame(slot) = place {
                     frame.accesses.push(slot);
                 }
@@ -2362,7 +2321,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     .iter()
                     .zip(parameters)
                     .map(|(&source, &destination)| {
-                        Ok(ParallelCopy::between(
+                        Ok(Move::between(
                             place(self.location(layout.terminator, source)?),
                             place(self.location(target_layout.entry, destination)?),
                         ))
@@ -2391,32 +2350,17 @@ impl<'a, R: Register> Allocator<'a, R> {
                     {
                         continue;
                     }
-                    let copy = ParallelCopy::between(place(from), place(to));
+                    let copy = Move::between(place(from), place(to));
                     if distinct.new_copy(&copies, copy) {
                         copies.push(copy);
                     }
                 }
                 let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
-                let cost = plan.cost();
                 self.edge_moves.push(EdgeMoves {
                     from: layout.block,
                     target,
                     moves: plan.into_moves(),
                 });
-                self.edges = self
-                    .edges
-                    .checked_add(1)
-                    .ok_or_else(|| "edge count overflow".to_owned())?;
-                self.edge_cost.instructions = self
-                    .edge_cost
-                    .instructions
-                    .checked_add(cost.instructions)
-                    .ok_or_else(|| "edge-copy instruction cost overflow".to_owned())?;
-                self.edge_cost.memory_accesses = self
-                    .edge_cost
-                    .memory_accesses
-                    .checked_add(cost.memory_accesses)
-                    .ok_or_else(|| "edge-copy memory cost overflow".to_owned())?;
             }
         }
         Ok(())
@@ -2460,7 +2404,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         None,
                     )?,
                     Constraint::Any => {}
-                    Constraint::Tied(_) | Constraint::Commutes => {
+                    Constraint::Tied | Constraint::Commutes => {
                         return Err("block parameter has a tied constraint".to_owned());
                     }
                 }
@@ -2479,7 +2423,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     let constraint = spec.constraint;
                     verify_allowed(location, spec.allowed)?;
                     verify_constraint(location, constraint, tied)?;
-                    if constraint == Constraint::Tied(0) {
+                    if constraint == Constraint::Tied {
                         tied = Some(location);
                     }
                     if constraint == Constraint::Commutes {
@@ -2653,7 +2597,7 @@ fn verify_register_sets<R: Register>(code: &Code<R>) -> Result<(), String> {
         }
         for at in usize::from(inst.result.is_some())..inst.specs.len() {
             let spec = code.spec(inst, at).expect("operand spec");
-            if let Constraint::Tied(_) = spec.constraint {
+            if spec.constraint == Constraint::Tied {
                 let def = code.spec(inst, 0).ok_or("tie has no result")?;
                 if inst.result.is_none() || spec.allowed.0 & def.allowed.0 & file.0 == 0 {
                     return Err("tied operand and result have no common register".to_owned());
@@ -2775,7 +2719,7 @@ fn note_transitions<R: Register>(
         if code.copy_scratch.is_none() && frame[owner.index()].is_none() && group.len() > 1 {
             let copies: Vec<_> = group
                 .iter()
-                .map(|t| ParallelCopy::between(place(t.from), place(t.to)))
+                .map(|t| Move::between(place(t.from), place(t.to)))
                 .collect();
             let plan = parallel_copy::plan(&copies, Some(code.temporary(&copies)))?;
             note_moves(frame, owner, plan.moves());
@@ -2802,11 +2746,11 @@ fn note_points<R: Register>(
     }
 }
 
-fn note_moves<R: Register>(frame: &mut [Option<u32>], owner: FunctionId, moves: &[CopyMove<R>]) {
+fn note_moves<R: Register>(frame: &mut [Option<u32>], owner: FunctionId, moves: &[Move<R>]) {
     for movement in moves {
-        let CopySource::Place(source) = movement.source();
+        let source = movement.source;
         frame_note(frame, owner, source);
-        frame_note(frame, owner, movement.destination());
+        frame_note(frame, owner, movement.destination);
     }
 }
 
@@ -2825,10 +2769,9 @@ fn verify_constraint<R: Register>(
     let valid = match constraint {
         Constraint::Any | Constraint::Commutes => matches!(location, Location::Register(_)),
         Constraint::Fixed(reg) => location == Location::Register(reg),
-        Constraint::Tied(0) => {
+        Constraint::Tied => {
             matches!(location, Location::Register(_)) && tied.is_none_or(|tied| tied == location)
         }
-        Constraint::Tied(_) => false,
     };
     if valid {
         Ok(())
@@ -3171,14 +3114,9 @@ impl<R: Register> Allocation<R> {
         self.occupancy[point.index()].spilled
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the allocation boundary verifies ranges, transitions, moves, and costs"
-    )]
     fn verify(&self, code: &Code<R>, liveness: &Liveness) -> Result<(), String> {
         if [self.operands.len(), self.sources.len()] != [code.operands.len(); 2]
             || self.results.len() != code.instructions.len()
-            || self.params.len() != code.block_params.len()
             || self.conditions.len() != code.blocks.len()
             || self.occupancy.len() != liveness.points()
         {
@@ -3216,29 +3154,6 @@ impl<R: Register> Allocation<R> {
                 return Err("allocation contains an invalid split transition".to_owned());
             }
         }
-        if usize::try_from(self.edges).expect("edge count fits") != self.edge_moves.len() {
-            return Err("allocation omitted edge move plans".to_owned());
-        }
-        let mut cost = TransitionCost::default();
-        for movement in self.edge_moves.iter().flat_map(|edge| &edge.moves) {
-            let requirements = movement.requirements();
-            cost.instructions = cost
-                .instructions
-                .checked_add(u32::from(requirements.instructions))
-                .ok_or_else(|| "verified edge instruction cost overflow".to_owned())?;
-            cost.memory_accesses = cost
-                .memory_accesses
-                .checked_add(
-                    u32::from(requirements.memory_reads) + u32::from(requirements.memory_writes),
-                )
-                .ok_or_else(|| "verified edge memory cost overflow".to_owned())?;
-        }
-        if cost != self.edge_cost {
-            return Err("allocation edge cost disagrees with its moves".to_owned());
-        }
-        if self.edges > u32::try_from(liveness.blocks.len().saturating_mul(2)).unwrap_or(u32::MAX) {
-            return Err("allocation has too many CFG edges".to_owned());
-        }
         Ok(())
     }
 }
@@ -3269,8 +3184,6 @@ mod tests {
     }
 
     const ANY: OperandSpec<Two> = OperandSpec {
-        role: Role::Use,
-        timing: Timing::Early,
         constraint: Constraint::Any,
         allowed: RegSet(u64::MAX),
     };
@@ -3456,7 +3369,7 @@ mod tests {
             let x = VReg::at(0);
             let y = VReg::at(1);
             append(&mut code, &[x], Some(y));
-            code.specs.last_mut().unwrap().constraint = Constraint::Tied(0);
+            code.specs.last_mut().unwrap().constraint = Constraint::Tied;
             if read_again {
                 append(&mut code, &[x], None);
             }
@@ -4469,7 +4382,7 @@ mod tests {
         let [left, right, result] = [VReg::at(0), VReg::at(1), VReg::at(2)];
         append(&mut code, &[left, right], Some(result));
         let tied = code.specs.len() - 2;
-        code.specs[tied].constraint = Constraint::Tied(0);
+        code.specs[tied].constraint = Constraint::Tied;
         code.specs[tied + 1].constraint = Constraint::Commutes;
         let operation = code.order.len() - 1;
         append(&mut code, &[left], None);
@@ -4510,7 +4423,7 @@ mod tests {
         code.blocks = Pool::default();
         append(&mut code, &[VReg::at(0)], Some(VReg::at(1)));
         let tied = code.specs.len() - 1;
-        code.specs[tied].constraint = Constraint::Tied(0);
+        code.specs[tied].constraint = Constraint::Tied;
         append(&mut code, &[VReg::at(0)], None);
         append(&mut code, &[VReg::at(1)], None);
         close(&mut code, 0, Terminator::Halt);

@@ -97,6 +97,14 @@ impl<X> Opcode<X> {
     }
 }
 
+/// One of the values an instruction names, whose registers a target decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Result,
+    /// The first operand is at zero.
+    Operand(usize),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Immediate {
     None,

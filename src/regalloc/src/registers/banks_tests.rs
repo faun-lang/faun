@@ -26,8 +26,6 @@ const FP: RegSet = RegSet(3 << 32);
 
 fn spec(allowed: RegSet, constraint: Constraint<Reg>) -> OperandSpec<Reg> {
     OperandSpec {
-        role: Role::Use,
-        timing: Timing::Early,
         constraint,
         allowed,
     }
@@ -65,11 +63,6 @@ fn inst(
     code.operands.extend(uses.iter().copied().map(VReg::at));
     let spec_range = Range::of(code.specs.len(), specs.len());
     code.specs.extend_from_slice(specs);
-    if result.is_some() {
-        let def = &mut code.specs[spec_range.range().start];
-        def.role = Role::Def;
-        def.timing = Timing::Late;
-    }
     let id = code.instructions.push(Inst {
         operands,
         result: result.map(VReg::at),
@@ -92,10 +85,7 @@ fn block(
     let range = Range::of(code.block_params.len(), params.len());
     for &(value, allowed) in params {
         code.block_params.push(VReg::at(value));
-        code.block_param_specs.push(OperandSpec {
-            role: Role::Def,
-            ..spec(allowed, Constraint::Any)
-        });
+        code.block_param_specs.push(spec(allowed, Constraint::Any));
     }
     code.blocks.push(Block {
         owner: FunctionId::at(0),
@@ -136,7 +126,7 @@ fn tied_cross_bank_input_survives_overwrite() {
         &[0, 1],
         &[
             spec(FP, Constraint::Any),
-            spec(FP, Constraint::Tied(0)),
+            spec(FP, Constraint::Tied),
             spec(FP, Constraint::Any),
         ],
         RegSet::EMPTY,
@@ -377,7 +367,7 @@ fn rejects_unsatisfiable_masks_and_ties() {
         ),
         (
             spec(GP, Constraint::Fixed(Reg::G0)),
-            spec(FP, Constraint::Tied(0)),
+            spec(FP, Constraint::Tied),
         ),
         (
             spec(GP, Constraint::Any),
@@ -419,7 +409,7 @@ fn tied_chain_takes_consumer_bank() {
         &mut code,
         Some(1),
         &[0],
-        &[spec(both, Constraint::Any), spec(both, Constraint::Tied(0))],
+        &[spec(both, Constraint::Any), spec(both, Constraint::Tied)],
         RegSet::EMPTY,
     );
     inst(

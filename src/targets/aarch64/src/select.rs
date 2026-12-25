@@ -24,8 +24,8 @@ use faun_machine::ir::{DataId, Offset, Program, ValueId};
 use faun_machine::targets::find_routine;
 
 use faun_regalloc::registers;
-pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
-use faun_regalloc::selection::{self, Immediate, Machine, Selector, append, owner_of};
+pub(crate) use faun_regalloc::registers::{BlockId, InstId, VReg};
+use faun_regalloc::selection::{self, Immediate, Machine, Position, Selector, append, owner_of};
 
 /// What a sign operation does to the sign bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,7 +293,7 @@ pub(crate) fn call_clobbers() -> faun_regalloc::RegSet {
 /// Where the registers may place an instruction's operands.
 trait Placed {
     fn operand_spec(self, at: usize) -> Option<OperandSpec>;
-    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet;
+    fn allowed(self, position: Position) -> faun_regalloc::RegSet;
     fn clobbers(self) -> faun_regalloc::RegSet;
 }
 
@@ -308,10 +308,8 @@ impl Placed for Inst {
                 _ => result_constraint(self.opcode),
             };
             return Some(OperandSpec {
-                role: Role::Def,
-                timing: Timing::Late,
                 constraint,
-                allowed: self.allowed(Role::Def, 0),
+                allowed: self.allowed(Position::Result),
             });
         }
         let use_at = at.checked_sub(def)?;
@@ -326,28 +324,28 @@ impl Placed for Inst {
         // Every use is early because a result written before every operand
         // is read would overwrite one.
         Some(OperandSpec {
-            role: Role::Use,
-            timing: Timing::Early,
             constraint,
-            allowed: self.allowed(Role::Use, use_at),
+            allowed: self.allowed(Position::Operand(use_at)),
         })
     }
 
-    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet {
+    fn allowed(self, position: Position) -> faun_regalloc::RegSet {
         match self.opcode {
-            Opcode::Target(Extra::ForeignCall(foreign)) if role == Role::Use => {
-                foreign.allowed(use_at)
+            Opcode::Target(Extra::ForeignCall(foreign)) if let Position::Operand(at) = position => {
+                foreign.allowed(at)
             }
-            Opcode::FloatNotAbove if role == Role::Use => VECTORS,
-            Opcode::Call if role == Role::Use && use_at < self.immediate.float_arguments() => {
+            Opcode::FloatNotAbove if position != Position::Result => VECTORS,
+            Opcode::Call if matches!(position, Position::Operand(at) if at < self.immediate.float_arguments()) => {
                 VECTORS
             }
             Opcode::Float | FLOAT_CONSTANT | Opcode::Target(Extra::FloatSign(_)) => VECTORS,
             Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
             Opcode::Convert if self.immediate == Immediate::None => SCALARS,
-            Opcode::Load if role == Role::Def && self.immediate.fits_either_bank() => SCALARS,
+            Opcode::Load if position == Position::Result && self.immediate.fits_either_bank() => {
+                SCALARS
+            }
             Opcode::Store
-                if role == Role::Use && use_at == 1 && self.immediate.fits_either_bank() =>
+                if position == Position::Operand(1) && self.immediate.fits_either_bank() =>
             {
                 SCALARS
             }
