@@ -40,12 +40,12 @@ impl Checker<'_> {
     /// the numeral's location for any resulting method error.
     pub(in crate::check) fn mark_defaulted(
         &mut self,
-        start: usize,
+        methods: &[usize],
         written: ModuleSite,
         default: &Ty,
     ) -> Vec<usize> {
         let mut marked = Vec::new();
-        for index in start..self.work.pending_methods.len() {
+        for &index in methods {
             let pending = &self.work.pending_methods[index];
             if !pending.resolved
                 && pending.defaulted.is_none()

@@ -505,12 +505,14 @@ impl Checker<'_> {
         // Only spread genericity when there is a potential default. A method
         // on a generic receiver can keep its argument generic too.
         if !generic.is_empty() && self.next_default(marks, &generic).is_some() {
-            self.spread_generic(marks.methods, &mut generic);
+            let methods: Vec<_> = (marks.methods..self.work.pending_methods.len()).collect();
+            self.spread_generic(&methods, &mut generic);
         }
         // A top-level value's numerals wait for the program's uses of it.
         let waiting: HashSet<u32> = generic.union(held).copied().collect();
         // Settle one default at a time. In `-2 < 1`, choosing Int for -2
         // also decides the type of 1.
+        let mut related = Related::default();
         while let Some(candidate) = self.next_default(marks, &waiting) {
             let default = match (candidate.decimal, self.prelude.floats.first()) {
                 (true, Some(float)) => Ty::named(float.ty, Vec::new()),
@@ -520,17 +522,46 @@ impl Checker<'_> {
                 }
                 (false, _) => Ty::named(self.prelude.nat, Vec::new()),
             };
-            let marked = self.mark_defaulted(marks.methods, candidate.written, &default);
+            let variable = self.env.infer.resolve(candidate.ty);
+            let methods = self.related_methods(&mut related, marks, variable);
+            let marked = self.mark_defaulted(&methods, candidate.written, &default);
             self.unify_at(
                 candidate.site.module,
                 candidate.site.span,
                 &candidate.ty,
                 &default,
             )?;
-            self.settle_by(marks, Pass::Choosing, &generic)?;
+            let pushed = self.work.pending_methods.len();
+            if self.settle_related(marks, methods, &generic)? {
+                related.extend(variable, pushed..self.work.pending_methods.len());
+            } else {
+                related = Related::default();
+            }
             self.unmark(&marked);
         }
         Ok(generic)
+    }
+
+    /// Settle what a default decides. Everything else was settled before it, so
+    /// only the methods `related` to it can change, unless one of them decides
+    /// an update, a tag or a join, which could affect any method. Returns
+    /// whether none did.
+    fn settle_related(
+        &mut self,
+        marks: Marks,
+        related: Vec<usize>,
+        generic: &HashSet<u32>,
+    ) -> Result<bool, PassError> {
+        let mut updates = self.work.pending_updates[marks.updates..].iter();
+        let is_alone = updates.all(|pending| pending.resolved);
+        if is_alone {
+            self.settle_among(related, Pass::Choosing, generic)?;
+            if !self.settle_others(marks)? {
+                return Ok(true);
+            }
+        }
+        self.settle_by(marks, Pass::Choosing, generic)?;
+        Ok(false)
     }
 
     fn next_default(&self, marks: Marks, generic: &HashSet<u32>) -> Option<DefaultCandidate> {
@@ -684,7 +715,10 @@ fn without_names(ty: Ty) -> Ty {
 
 mod methods;
 mod numerals;
+mod related;
 mod tags;
+
+use related::Related;
 
 /// Whether an inferred type holds a function anywhere, itself included.
 fn contains_function(ty: &Ty) -> bool {

@@ -112,14 +112,19 @@ impl Checker<'_> {
         }
         loop {
             self.settle_methods(marks.methods, pass, generic)?;
-            let updates = self.settle_updates(marks.updates, false)?;
-            let bare = self.settle_bare(TagResolution::Wait)?;
-            let joins_changed =
-                self.resolve_join_inputs(marks, crate::check::joins::JoinResolution::Known)?;
-            if !updates && !bare && !joins_changed {
+            if !self.settle_others(marks)? {
                 return Ok(());
             }
         }
+    }
+
+    /// Settle the updates, bare tags and joins whose types are known now, and
+    /// return whether there were any.
+    pub(super) fn settle_others(&mut self, marks: Marks) -> Result<bool, PassError> {
+        let updates = self.settle_updates(marks.updates, false)?;
+        let bare = self.settle_bare(TagResolution::Wait)?;
+        let joins = self.resolve_join_inputs(marks, crate::check::joins::JoinResolution::Known)?;
+        Ok(updates || bare || joins)
     }
 
     /// At function type, a bare tag takes fields from the parameters. Otherwise

@@ -51,20 +51,45 @@ impl Checker<'_> {
         pass: Pass,
         generic: &HashSet<u32>,
     ) -> Result<(), PassError> {
+        let methods = (start..self.work.pending_methods.len()).collect();
+        self.settle_among(methods, pass, generic)
+    }
+
+    pub(super) fn settle_among(
+        &mut self,
+        mut methods: Vec<usize>,
+        pass: Pass,
+        generic: &HashSet<u32>,
+    ) -> Result<(), PassError> {
         let final_pass = pass == Pass::Final;
         let mut generic = generic.clone();
-        let mut unresolved: Vec<_> = (start..self.work.pending_methods.len())
+        let mut unresolved: Vec<_> = methods
+            .iter()
+            .copied()
             .filter(|index| !self.work.pending_methods[*index].resolved)
             .collect();
         loop {
             if pass != Pass::Waiting && self.may_spread(&unresolved, &generic) {
-                self.spread_generic(start, &mut generic);
+                self.spread_generic(&methods, &mut generic);
             }
             let mut progress = false;
             let mut next = Vec::new();
             let pushed = self.work.pending_methods.len();
             for index in unresolved {
-                let pending = self.work.pending_methods[index].clone();
+                // What waits for its receiver is most of what there is, so tell
+                // it before anything else.
+                let pending = &self.work.pending_methods[index];
+                let unknown = match self.env.infer.resolve(pending.receiver).view() {
+                    View::Var(variable) => Some(variable),
+                    _ => None,
+                };
+                let waits = unknown
+                    .is_some_and(|variable| pass == Pass::Waiting || generic.contains(&variable));
+                if waits && (pending.reach != Reach::Bare || !final_pass) {
+                    next.push(index);
+                    continue;
+                }
+                let pending = pending.clone();
                 let fields = self.field_candidates(&pending);
                 if let [field] = fields.as_slice() {
                     self.apply_field(&pending, field)?;
@@ -88,33 +113,18 @@ impl Checker<'_> {
                     }
                     Some(false) => {}
                 }
-                let owned = self.owned_methods(&pending);
                 // Wait for receiver inference before selecting among a
                 // numeral's types. A generic receiver needs a bound.
-                let unknown = matches!(
-                    self.env.infer.resolve(pending.receiver).view(),
-                    View::Var(_)
-                );
-                let generic_receiver = matches!(
-                    self.env.infer.resolve(pending.receiver).view(),
-                    View::Var(variable) if generic.contains(&variable)
-                );
-                let waits = unknown && (pass == Pass::Waiting || generic_receiver);
                 // Checking a known receiver's sole method gives an argument
                 // error at the call.
-                let candidates: Vec<_> = if waits {
+                let mut candidates = if waits {
                     Vec::new()
-                } else if let [only] = owned.as_slice()
-                    && (final_pass || !unknown)
-                {
-                    vec![only.clone()]
                 } else {
-                    owned
-                        .iter()
-                        .filter(|implementation| self.fits(&pending, implementation))
-                        .cloned()
-                        .collect()
+                    self.owned_methods(&pending)
                 };
+                if candidates.len() != 1 || !final_pass && unknown.is_some() {
+                    candidates.retain(|implementation| self.fits(&pending, implementation));
+                }
                 match candidates.as_slice() {
                     // A field read of a receiver of no known type reads the
                     // field of the type whose block it is written in, where
@@ -137,7 +147,7 @@ impl Checker<'_> {
                             next.push(index);
                         }
                     }
-                    [] if unknown => next.push(index),
+                    [] if unknown.is_some() => next.push(index),
                     // Wait for the result type before suggesting a complete
                     // bound.
                     [] if !final_pass => next.push(index),
@@ -175,6 +185,7 @@ impl Checker<'_> {
                     _ => next.push(index),
                 }
             }
+            methods.extend(pushed..self.work.pending_methods.len());
             next.extend(pushed..self.work.pending_methods.len());
             if next.is_empty() {
                 return Ok(());
@@ -1215,7 +1226,7 @@ impl Checker<'_> {
             })
     }
 
-    pub(in crate::check) fn spread_generic(&self, start: usize, generic: &mut HashSet<u32>) {
+    pub(in crate::check) fn spread_generic(&self, methods: &[usize], generic: &mut HashSet<u32>) {
         loop {
             let before = generic.len();
             let bound: Vec<u32> = generic
@@ -1223,7 +1234,8 @@ impl Checker<'_> {
                 .flat_map(|&variable| free_variables(self.env.infer.resolve(Ty::var(variable))))
                 .collect();
             generic.extend(bound);
-            for pending in &self.work.pending_methods[start..] {
+            for &index in methods {
+                let pending = &self.work.pending_methods[index];
                 let receiver = free_variables(self.env.infer.resolve(pending.receiver));
                 if receiver.iter().any(|variable| generic.contains(variable)) {
                     generic.extend(receiver);
