@@ -3,7 +3,9 @@
 //! `b0 | b1 << 8 | b2 << 16 | b3 << 24`, or the same with `+`, where each
 //! `bk` is the byte at `k` past where `b0` is read, is the 32-bit word at
 //! `b0` on a little-endian target; two bytes are a 16-bit word, and eight
-//! a 64-bit one. Each shift and each partial join is read only by the join.
+//! a 64-bit one. A partial join can be shifted whole, as in
+//! `(b1 << 8 | b0) << 8`, a multiplication by 256 being such a shift. Each
+//! shift and each partial join is read only by the join.
 //! Any of them can be read before a branch that leads to the join, as a match
 //! on a list reads each element after a test of the length, and other arms can
 //! read them too. Nothing on the way from the first read to the last writes
@@ -114,7 +116,7 @@ struct Byte {
     at: usize,
     address: ValueId,
     offset: i32,
-    shift: u8,
+    shift: u16,
 }
 
 /// Which of the bytes a join reads is its lowest.
@@ -153,9 +155,8 @@ impl Search<'_> {
         self.definitions.op(value)
     }
 
-    /// A byte read, shifted up by `shift`, through conversions that keep every
-    /// bit.
-    fn byte(&self, value: ValueId, shift: u8) -> Option<Byte> {
+    /// The byte `value` is read as, through conversions that keep every bit.
+    fn byte(&self, value: ValueId, shift: u16) -> Option<Byte> {
         match self.definitions.op(value)? {
             Op::Load {
                 width: Width::Byte,
@@ -167,17 +168,6 @@ impl Search<'_> {
                 offset,
                 shift,
             }),
-            Op::Shift {
-                direction: Direction::Up,
-                value: byte,
-                by,
-            } if shift == 0
-                && self.uses[value.index()] == 1
-                && by % 8 == 0
-                && self.holds(value, by.saturating_add(8)) =>
-            {
-                self.byte(byte, u8::try_from(by).ok()?)
-            }
             Op::Convert { value: byte } if self.program.keeps_number(byte, value) => {
                 self.byte(byte, shift)
             }
@@ -185,47 +175,41 @@ impl Search<'_> {
         }
     }
 
-    /// The bytes an `|` or `+` of bytes joins, through joins each read once, as
-    /// many as `most`. Fewer joins than bytes
-    /// join them, so a long sum of other things is given up early.
-    fn gather(&self, left: ValueId, right: ValueId, most: usize, bytes: &mut Vec<Byte>) -> bool {
-        let mut joins = most;
-        self.gather_within(left, right, most, &mut joins, bytes)
-    }
-
-    fn gather_within(
-        &self,
-        left: ValueId,
-        right: ValueId,
-        most: usize,
-        joins: &mut usize,
-        bytes: &mut Vec<Byte>,
-    ) -> bool {
-        for value in [left, right] {
-            if bytes.len() >= most {
-                return false;
+    /// Add to `bytes` those that `value`, shifted up by `shift`, joins with `|`
+    /// or `+`, through joins and shifts each read once. A sum of anything else
+    /// is given up at the first value that is not a byte. Answers how many bits
+    /// `value` has, where each value on the way keeps all of its own.
+    fn gather(&self, value: ValueId, shift: u16, bytes: &mut Vec<Byte>) -> Option<u16> {
+        if shift >= self.reads.widest || bytes.len() >= usize::from(self.reads.widest / 8) {
+            return None;
+        }
+        if let Some(byte) = self.byte(value, shift) {
+            bytes.push(byte);
+            return Some(8);
+        }
+        let bits = match self.once(value)? {
+            Op::Shift {
+                direction: Direction::Up,
+                value: low,
+                by,
+            } if by % 8 == 0 => {
+                let above = self.gather(low, shift.checked_add(by)?, bytes)?;
+                above.checked_add(by)?
             }
-            if let Some(byte) = self.byte(value, 0) {
-                bytes.push(byte);
-                continue;
+            Op::Convert { value: from } if self.program.keeps_number(from, value) => {
+                self.gather(from, shift, bytes)?
             }
-            let Some(Op::Binary {
+            Op::Binary {
                 op: Binary::Or | Binary::Add,
                 left,
                 right,
-            }) = self.once(value)
-            else {
-                return false;
-            };
-            if *joins == 0 {
-                return false;
+            } => {
+                let left = self.gather(left, shift, bytes)?;
+                left.max(self.gather(right, shift, bytes)?)
             }
-            *joins -= 1;
-            if !self.gather_within(left, right, most, joins, bytes) {
-                return false;
-            }
-        }
-        true
+            _ => return None,
+        };
+        self.holds(value, bits).then_some(bits)
     }
 
     /// The bytes a join reads, where they are adjacent and the join puts each
@@ -233,9 +217,8 @@ impl Search<'_> {
     fn adjacent(&self, left: ValueId, right: ValueId) -> Option<Joined> {
         let widest = self.reads.widest;
         let mut bytes = Vec::new();
-        if !self.gather(left, right, usize::from(widest / 8), &mut bytes) {
-            return None;
-        }
+        self.gather(left, 0, &mut bytes)?;
+        self.gather(right, 0, &mut bytes)?;
         if ![2, 4, 8].contains(&bytes.len()) || bytes.len() * 8 > usize::from(widest) {
             return None;
         }
