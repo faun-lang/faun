@@ -221,6 +221,7 @@ Walk = {at: Nat, row: U32, last: Result(Nat, [Missing])}
 longest : (Automaton, Entries, List(U8), Nat) -> Walk
 longest(dfa, begin, bytes, at) -> (
   row = entry(dfa, begin, bytes, at)
+  if row == dead return {at, row, last: Error(Missing)}
   walk = walked(dfa.cells, dfa.classes, bytes, at, row, Error(Missing))
   if walk.row == dead then walk else longest_from(dfa, bytes, walk)
 )
@@ -235,14 +236,17 @@ longest_from(dfa, bytes, {at, row, last}) -> (
 
 walked : (List(U32), Classes, List(U8), Nat, U32, Result(Nat, [Missing])) -> Walk
 walked(cells, classes, bytes, at, row, last) -> (
-  if row == dead return {at, row, last}
   byte = bytes.get(at)
   cell = cells.get(row.to_nat() + column_of(classes, byte)).ok_or(0)
   if cell == 0 return {at, row, last}
   last = if is_match(cell) then Ok(at) else last
-  if byte.is_error() return {at, row: dead, last}
+  if is_last(cell) | byte.is_error() return {at, row: dead, last}
   walked(cells, classes, bytes, at + 1, cell & !1, last)
 )
+
+# Whether nothing can match after the cell.
+is_last : U32 -> Bool
+is_last(cell) -> cell <= dead + 1
 
 is_match : U32 -> Bool
 is_match(cell) -> (cell & 1) != 0
@@ -250,7 +254,7 @@ is_match(cell) -> (cell & 1) != 0
 # Every place from `at` to `limit` where a match ends, in order.
 ends : (Automaton, Entries, List(U8), Nat, Nat) -> List(Nat)
 ends(dfa, begin, bytes, at, limit) ->
-  ends_from(dfa, bytes, at, limit, entry(dfa, begin, bytes, at), [])
+  ends_from(dfa, bytes, at, limit.min(bytes.size()), entry(dfa, begin, bytes, at), [])
 
 ends_from : (Automaton, List(U8), Nat, Nat, U32, List(Nat)) -> List(Nat)
 ends_from(dfa, bytes, at, limit, row, found) -> (
@@ -268,13 +272,18 @@ ends_from(dfa, bytes, at, limit, row, found) -> (
 # first, of the matches that end at `at` or, where the automaton skips text
 # first, before it.
 starts : (Automaton, Entries, List(U8), Nat, Nat) -> List(Nat)
-starts(dfa, finish, bytes, at, limit) ->
-  starts_from(dfa, bytes, limit, {at, row: entry(dfa, finish, bytes, at), found: []})
+starts(dfa, finish, bytes, at, limit) -> starts_from(
+  dfa,
+  bytes,
+  limit.min(bytes.size()),
+  {at: at.min(bytes.size()), row: entry(dfa, finish, bytes, at), found: []},
+)
 
 WalkBack = {at: Nat, row: U32, found: List(Nat)}
 
 starts_from : (Automaton, List(U8), Nat, WalkBack) -> List(Nat)
 starts_from(dfa, bytes, limit, {at, row, found}) -> (
+  if row == dead return found
   walk = walked_back(dfa.cells, dfa.classes, bytes, at, limit, row, found)
   if walk.row == dead return walk.found
   grown = stepped(dfa, walk.row, column_of(dfa.classes, byte_before(bytes, walk.at)))
@@ -283,13 +292,16 @@ starts_from(dfa, bytes, limit, {at, row, found}) -> (
 
 walked_back : (List(U32), Classes, List(U8), Nat, Nat, U32, List(Nat)) -> WalkBack
 walked_back(cells, classes, bytes, at, limit, row, found) -> (
-  if row == dead return {at, row, found}
   cell = cells.get(row.to_nat() + column_of(classes, byte_before(bytes, at))).ok_or(0)
   if cell == 0 return {at, row, found}
-  found = if is_match(cell) then found.append(at) else found
+  if is_last(cell) return {at, row: dead, found: with_match(found, cell, at)}
+  found = with_match(found, cell, at)
   if at <= limit return {at, row: dead, found}
   walked_back(cells, classes, bytes, at - 1, limit, cell & !1, found)
 )
+
+with_match : (List(Nat), U32, Nat) -> List(Nat)
+with_match(found, cell, at) -> if is_match(cell) then found.append(at) else found
 
 column_of : (Classes, Result(U8, _)) -> Nat
 column_of({of_byte, count}, byte) -> byte is (
