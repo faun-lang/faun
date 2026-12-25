@@ -357,6 +357,11 @@ impl Guard {
         })
     }
 
+    /// Whether either arm is straight-line code of at most `most`.
+    fn can_expand(&self, most: usize) -> bool {
+        self.costs.iter().flatten().any(|&cost| cost <= most)
+    }
+
     fn selected(&self, args: &[Bounds]) -> Option<usize> {
         let range = |a: Atom| args.iter().chain(&self.constants).nth(a.0.index()).copied();
         let [Some(a), Some(b)] = self.inputs.map(range) else {
@@ -412,7 +417,7 @@ pub(super) fn bounded(p: &mut Program, assumed: &Assumed) -> Option<Numeric> {
     let (guards, callers) = candidates(p, &recognised)?;
     let numeric = super::numeric::extract(p, &recognised, assumed);
     let ranges = super::solve::solve_calls(&numeric, &callers);
-    let changes = expanded_calls(p, &recognised, &ranges, &guards, &callers);
+    let changes = expanded_calls(p, &ranges, &guards, &callers);
     if changes.is_empty() {
         return Some(numeric);
     }
@@ -423,7 +428,6 @@ pub(super) fn bounded(p: &mut Program, assumed: &Assumed) -> Option<Numeric> {
 
 fn expanded_calls(
     p: &mut Program,
-    recognised: &Recognised,
     ranges: &[Vec<Bounds>],
     guards: &HashMap<FnId, Guard>,
     callers: &[usize],
@@ -432,11 +436,7 @@ fn expanded_calls(
     let mut changes = vec![];
     let mut total = limits.total;
     for id in callers.iter().copied().map(FnId::at) {
-        let Some(body) = p
-            .function(id)
-            .body()
-            .filter(|_| !recognised.is_recognised(id))
-        else {
+        let Some(body) = p.function(id).body() else {
             continue;
         };
         let mut left = limits.per_function.min(total);
@@ -473,18 +473,24 @@ fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Gua
     for callee in graph.calls.iter().flatten() {
         sites[callee.index()] += 1;
     }
-    guards.retain(|id, _| sites[id.index()] > 1 && !recursive[id.index()]);
+    let most = InlineLimits::for_program(p).max_callee;
+    guards.retain(|id, guard| {
+        sites[id.index()] > 1 && !recursive[id.index()] && guard.can_expand(most)
+    });
     if guards.is_empty() {
         return None;
     }
+    // Ranges are worked out over the whole program, so ask for them only
+    // where a call may be rewritten.
     let callers: Vec<_> = graph
         .calls
         .iter()
         .enumerate()
         .filter(|(_, calls)| calls.iter().any(|f| guards.contains_key(f)))
         .map(|(at, _)| at)
+        .filter(|&at| !recognised.is_recognised(FnId::at(at)))
         .collect();
-    Some((guards, callers))
+    (!callers.is_empty()).then_some((guards, callers))
 }
 
 fn expand(p: &mut Program, id: FnId, body: Body, sites: &HashMap<ExprId, Arm>) -> Body {
