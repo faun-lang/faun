@@ -448,6 +448,39 @@ impl Checker<'_> {
         matches!(self.env.infer.resolve(ty).view(), View::Var(variable) if held.contains(&variable))
     }
 
+    /// The unknown types of numerals whose method returns one of `generic`.
+    pub(in crate::check) fn numerals_of_generic_results(
+        &self,
+        marks: Marks,
+        generic: &HashSet<u32>,
+    ) -> HashSet<u32> {
+        let variable = |ty: Ty| match self.env.infer.resolve(ty).view() {
+            View::Var(variable) => Some(variable),
+            _ => None,
+        };
+        let generic: HashSet<u32> = generic
+            .iter()
+            .filter_map(|&generic| variable(Ty::var(generic)))
+            .collect();
+        let numerals_of = |is_decimal: bool| -> HashSet<u32> {
+            self.work.pending_numerals[marks.numerals..]
+                .iter()
+                .filter(|numeral| !numeral.resolved && numeral.scale.is_some() == is_decimal)
+                .filter_map(|numeral| variable(numeral.ty))
+                .collect()
+        };
+        let (integers, decimals) = (numerals_of(false), numerals_of(true));
+        // No type takes both, so `7 / 2.0` is left to be reported.
+        let is_numeral = |ty: &u32| integers.contains(ty) != decimals.contains(ty);
+        self.work.pending_methods[marks.methods..]
+            .iter()
+            .filter(|pending| !pending.resolved && pending.numeral.is_none())
+            .filter(|pending| variable(pending.result).is_some_and(|ty| generic.contains(&ty)))
+            .filter_map(|pending| variable(pending.receiver))
+            .filter(|receiver| is_numeral(receiver) && !generic.contains(receiver))
+            .collect()
+    }
+
     /// Use the method shape common to all candidates before defaulting. In
     /// `double(x) -> x.mul(2)`, that shape makes the numeral share the receiver
     /// type.

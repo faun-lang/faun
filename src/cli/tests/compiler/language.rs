@@ -1306,6 +1306,20 @@ const RUNNING: &[Program] = &[
         expected: 3 + 20 + 120,
     },
     Program {
+        name: "arithmetic between numerals in an unsigned function has the type of each call",
+        source: "delay(x) -> x + 60 * 60
+         nested(x) -> (1 + 2 * 3) * 4 + x
+         row(x) -> [x, 5 - 3]
+         halved(x) -> x + 6 / 2
+         main!(host) -> (
+           n = host.args!().size()
+           word = row(U8.wrap(n + 254)).fold(U8.wrap(0), |sum, x| sum + x)
+           below = delay(-3600 - n.to_int()) == -1 & nested(-n.to_int()) == 27
+           host.exit!(if below & halved(n) == 4 then word + 41 else 1)
+         )",
+        expected: 42,
+    },
+    Program {
         name: "a numeral negated through a name or a sum defaults to an Int",
         source: "below(k) -> (
            x = 5

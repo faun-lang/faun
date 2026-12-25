@@ -492,6 +492,14 @@ impl Checker<'_> {
         };
         let generic = self.generic_variables(types, names);
         self.link_shapes(marks.methods, &generic);
+        // `60 * 60` in `x + 60 * 60` has the type of its result, and so of `x`.
+        loop {
+            let numerals = self.numerals_of_generic_results(marks, &generic);
+            if numerals.is_empty() {
+                break;
+            }
+            self.link_shapes(marks.methods, &numerals);
+        }
         self.settle_by(marks, Pass::Choosing, &generic)?;
         Ok(generic)
     }
