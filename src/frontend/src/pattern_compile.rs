@@ -30,7 +30,7 @@ pub(crate) struct Program {
     pub(crate) entry: Option<FunctionKey>,
     pub(crate) functions: Vec<Function>,
     pub(crate) bodies: Bodies,
-    pub(crate) data: HashMap<Symbol, Data>,
+    pub(crate) data: Rc<HashMap<Symbol, Data>>,
 }
 
 #[derive(Clone, Debug)]

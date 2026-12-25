@@ -13,6 +13,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::Symbol;
 use crate::blessed::LiteralExpr;
 use crate::context::Context;
+use crate::declarations::Data;
 use crate::diagnostic::{ModuleSite, PassError, defect};
 use crate::specialize::FunctionKey;
 use crate::typed as t;
@@ -21,8 +22,12 @@ use faun_diagnostics::literals::{
     unreadable_conversion,
 };
 
+/// The program's definitions and types are shared with each conversion's own
+/// specializer.
 pub(crate) struct Narrowings<'a> {
-    program: &'a t::Program,
+    pub(crate) program: &'a t::Program,
+    pub(crate) definitions: Rc<HashMap<Symbol, &'a t::Function>>,
+    pub(crate) data: Rc<HashMap<Symbol, Data>>,
     cx: &'a Context,
     /// An empty cache entry marks a function being compiled and detects a
     /// conversion that reaches itself.
@@ -45,8 +50,11 @@ pub(crate) enum Narrowed {
 
 impl<'a> Narrowings<'a> {
     pub(crate) fn new(program: &'a t::Program, cx: &'a Context) -> Self {
+        let named = |function: &'a t::Function| (function.name, function);
         Self {
             program,
+            definitions: Rc::new(program.functions.iter().map(named).collect()),
+            data: Rc::new(program.data.clone()),
             cx,
             compiled_functions: RefCell::default(),
             results: RefCell::default(),
@@ -125,12 +133,7 @@ impl<'a> Narrowings<'a> {
 
     fn compile(self: &Rc<Self>, key: &FunctionKey, at: ModuleSite) -> Result<Narrowing, PassError> {
         let cx = self.cx;
-        let program = crate::specialize::monomorphize_definition(
-            self.program,
-            cx,
-            key.clone(),
-            Rc::clone(self),
-        )?;
+        let program = crate::specialize::monomorphize_definition(cx, key.clone(), Rc::clone(self))?;
         crate::second_class::check(&program, self.program, &cx.package, &cx.symbols)?;
         let program = crate::callbacks::lower(program)?;
         let program = crate::pattern_compile::compile(program, cx)?;

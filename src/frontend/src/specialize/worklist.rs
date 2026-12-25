@@ -114,25 +114,18 @@ impl<'a> Specializer<'a> {
     pub(super) fn new(program: &'a t::Program, cx: &'a Context) -> Self {
         // The canonical tag order depends on this compilation's symbols.
         CONCRETE.with(|cache| cache.borrow_mut().clear());
-        Self::within(program, cx, Rc::new(Narrowings::new(program, cx)))
+        Self::within(cx, Rc::new(Narrowings::new(program, cx)))
     }
 
-    pub(super) fn within(
-        program: &'a t::Program,
-        cx: &'a Context,
-        narrowings: Rc<Narrowings<'a>>,
-    ) -> Self {
+    pub(super) fn within(cx: &'a Context, narrowings: Rc<Narrowings<'a>>) -> Self {
+        let program = narrowings.program;
         Self {
             symbols: &cx.symbols,
             package: &cx.package,
             prelude: &cx.prelude,
             members: &program.members,
-            definitions: program
-                .functions
-                .iter()
-                .map(|function| (function.name, function))
-                .collect(),
-            data: program.data.clone(),
+            definitions: Rc::clone(&narrowings.definitions),
+            data: Rc::clone(&narrowings.data),
             work: Worklist::default(),
             structural: HashMap::default(),
             arithmetic: &program.arithmetic,

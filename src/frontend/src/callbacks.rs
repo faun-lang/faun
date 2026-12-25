@@ -869,7 +869,7 @@ answer = shift(3, |n| n + 1)
                     definition: Definition::Body(Vec::new()),
                 },
             ],
-            data: HashMap::default(),
+            data: HashMap::default().into(),
         })
         .unwrap();
         assert!(program.entry.is_none());

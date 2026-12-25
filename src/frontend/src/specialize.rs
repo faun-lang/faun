@@ -214,7 +214,7 @@ impl FirstOrder {
 pub(crate) struct Program<F: Phase = Callable> {
     pub(crate) entry: Option<FunctionKey>,
     pub(crate) functions: Vec<Function<F>>,
-    pub(crate) data: HashMap<Symbol, Data>,
+    pub(crate) data: Rc<HashMap<Symbol, Data>>,
 }
 
 #[derive(Clone, Debug)]
@@ -534,12 +534,11 @@ pub(crate) fn monomorphize_from_entry(
 
 /// Compile-time numeral evaluation shares the compilation's narrowing state.
 pub(crate) fn monomorphize_definition<'a>(
-    program: &'a t::Program,
     cx: &'a Context,
     key: FunctionKey,
     narrowings: Rc<Narrowings<'a>>,
 ) -> Result<Program, PassError> {
-    Specializer::within(program, cx, narrowings).specialize(Some(key), Vec::new())
+    Specializer::within(cx, narrowings).specialize(Some(key), Vec::new())
 }
 
 /// Specialize independently callable package definitions even if the entry
@@ -667,8 +666,8 @@ struct Specializer<'a> {
     package: &'a [ModuleId],
     prelude: &'a PreludeIds,
     members: &'a HashMap<(Symbol, Symbol), Symbol>,
-    definitions: HashMap<Symbol, &'a t::Function>,
-    data: HashMap<Symbol, Data>,
+    definitions: Rc<HashMap<Symbol, &'a t::Function>>,
+    data: Rc<HashMap<Symbol, Data>>,
     work: worklist::Worklist,
     structural: HashMap<FunctionKey, ModuleSite>,
     /// Generated literal tests use locals numbered separately from clause
