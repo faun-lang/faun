@@ -801,7 +801,7 @@ fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
 }
 
 fn execute(mut program: Allocated) -> Vec<u8> {
-    use faun_machine::targets::write_image;
+    use faun_machine::targets::ImageFile;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
@@ -816,7 +816,7 @@ fn execute(mut program: Allocated) -> Vec<u8> {
         &data,
         faun_machine::targets::SymbolTable::Omitted,
     );
-    write_image(&path, "", &image, true).unwrap();
+    ImageFile::Executable("").write(&image, &path).unwrap();
     let mut command = std::process::Command::new(&path);
     let output = unless_busy(|| command.output()).unwrap();
     std::fs::remove_file(path).unwrap();
@@ -955,7 +955,7 @@ fn rejects_wrong_register_banks() {
 
 /// Reading the bit pattern as input keeps every operand live in the frontend.
 fn difference_program(format: Format, expression: &str) -> Program {
-    use faun_machine::targets::Target;
+    use faun_machine::targets::prepare;
     let bits = format.bits();
     let bytes = if bits == 32 {
         "a,b,c,d"
@@ -983,9 +983,9 @@ main!(host) -> (
         bits / 8
     );
     let target = crate::X86_64_LINUX;
-    target
-        .prepare(&super::faun::lower(&source, &target).unwrap())
+    prepare(&target, &super::faun::lower(&source, &target).unwrap())
         .unwrap()
+        .into_program()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 use super::evaluate::{Error, Host, HostResult, Memory, Outcome};
 use super::*;
-use crate::targets::Target;
+use crate::targets::{Accepted, SymbolTable, Target, compile};
 use barb::constructor;
 use num_bigint::BigUint;
 
@@ -85,8 +85,8 @@ impl Target for Provider {
         });
         routines.with_word(self.0)
     }
-    fn emit(&self, _: &Program) -> Vec<u8> {
-        Vec::new()
+    fn emit(&self, _: Accepted<'_>, _: SymbolTable) -> Result<Vec<u8>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -131,8 +131,7 @@ fn validates_external_signatures_and_return_behavior() {
         call_external(&mut p, external);
         validate(&p).unwrap();
         assert!(
-            Provider(64)
-                .compile_machine_ir(&p)
+            compile(&Provider(64), &p, SymbolTable::Omitted)
                 .unwrap_err()
                 .contains("provider contract")
         );
@@ -146,14 +145,13 @@ fn accepts_only_target_word_width_for_abi() {
             let mut p = program();
             let external = p.external("count!", &[], Returns::Values(&[class]));
             call_external(&mut p, external);
-            Provider(bits).compile_machine_ir(&p).unwrap();
+            compile(&Provider(bits), &p, SymbolTable::Omitted).unwrap();
         }
         let mut p = program();
         let external = p.external("count!", &[], Returns::Values(&[Class::fixed(bits - 1)]));
         call_external(&mut p, external);
         assert!(
-            Provider(bits)
-                .compile_machine_ir(&p)
+            compile(&Provider(bits), &p, SymbolTable::Omitted)
                 .unwrap_err()
                 .contains("provider contract")
         );

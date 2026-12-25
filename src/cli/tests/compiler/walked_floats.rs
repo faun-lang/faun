@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use faun_machine::targets::{SymbolTable, Target};
+use faun_machine::targets::{SymbolTable, Target, compile};
 use faun_wasm32::Wasm32Wasi;
 use faun_x86_64::X86_64_LINUX;
 
@@ -118,7 +118,7 @@ fn build_for(source: &Path, target: &dyn Target, floats: Floats) -> Vec<u8> {
     }
     let program = faun_driver::optimize(program, target);
     let built = faun_machine::lower_to_machine_ir(&program, &target.routines())
-        .and_then(|ir| target.compile_machine_ir_with(&ir, SymbolTable::Omitted));
+        .and_then(|ir| compile(target, &ir, SymbolTable::Omitted));
     built.unwrap_or_else(|error| panic!("{} on {backend}: {error}", source.display()))
 }
 

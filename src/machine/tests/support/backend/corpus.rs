@@ -1,6 +1,6 @@
 use super::execution::PRODUCTS;
 use super::{EXIT_ZERO, Program, TARGET, execute, execute_counts, programs, read, status};
-use faun_machine::targets::Target as _;
+use faun_machine::targets::{Target as _, prepare};
 
 /// Every program here and what it leaves with. What a program answers is a
 /// fact about the program, so it is said once rather than once per
@@ -635,9 +635,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 fn returns_prepared_program_exit_statuses() {
     for (name, text, counts, expected) in PREPARED {
         let program = read(text).unwrap_or_else(|error| panic!("{name}: {error}\n{text}"));
-        let prepared = TARGET
-            .prepare(&program)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let prepared = prepare(&TARGET, &program).unwrap_or_else(|error| panic!("{name}: {error}"));
         let statuses: Vec<_> = execute_counts(&prepared, counts)
             .into_iter()
             .map(|(status, _)| status)

@@ -157,7 +157,7 @@ pub(crate) fn write(
     image: &[u8],
     output: &Path,
 ) -> Result<PathBuf, Diagnostic> {
-    target.write(image, output).map_err(|error| {
+    target.image_file().write(image, output).map_err(|error| {
         if error.kind() == io::ErrorKind::IsADirectory {
             let inside = output.join(output.file_name().unwrap_or_default());
             return commands::output_is_folder(output, &inside);

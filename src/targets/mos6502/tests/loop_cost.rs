@@ -13,7 +13,7 @@ use std::process::Command;
 
 use faun_machine::ir::Class::Word;
 use faun_machine::ir::{Binary, Program, Relation};
-use faun_machine::targets::Target;
+use faun_machine::programs::image;
 use faun_mos6502::Mos6502Sim65;
 
 /// The same loop as `for (i = 0; i < limit; i++) acc += i;` in C.
@@ -52,7 +52,7 @@ fn run(program: &Program) -> (u64, i32) {
     let dir = std::env::temp_dir().join(format!("faun-cost-{}-{at}", std::process::id()));
     fs::create_dir_all(&dir).expect("a scratch directory");
     let path = dir.join("image");
-    fs::write(&path, Mos6502Sim65.emit(program)).expect("the image");
+    fs::write(&path, image(&Mos6502Sim65, program)).expect("the image");
 
     let output = Command::new("sim65")
         .arg("-c")

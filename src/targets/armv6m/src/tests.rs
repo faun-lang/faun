@@ -8,8 +8,8 @@ use faun_machine::ir::evaluate::{Config, RejectHost, evaluate};
 use faun_machine::ir::{
     Binary, Builder, Class, FunctionId, Offset, Program, Relation, Returns, ValueId, Width,
 };
-use faun_machine::programs::{self, abi, arithmetic, control};
-use faun_machine::targets::Target;
+use faun_machine::programs::{self, abi, arithmetic, control, image};
+use faun_machine::targets::{Accepted, SymbolTable, Target, prepare};
 
 use crate::Armv6mMkr1010;
 
@@ -40,11 +40,10 @@ fn run(programs: &[Program]) -> Vec<String> {
         .iter()
         .enumerate()
         .map(|(at, program)| {
-            faun_machine::ir::validate(program).expect("a well-formed program");
-            Armv6mMkr1010.accepts(program).expect("an accepted program");
             let path = scratch.0.join(at.to_string());
             Armv6mMkr1010
-                .write(&Armv6mMkr1010.emit(program), &path)
+                .image_file()
+                .write(&image(&Armv6mMkr1010, program), &path)
                 .expect("an image written")
         })
         .collect();
@@ -115,9 +114,9 @@ fn computes_arithmetic_at_boundaries() {
 fn runs_frame_programs() {
     let mut cases = Vec::new();
     for (name, program, status) in programs::frames::all() {
-        let prepared = Armv6mMkr1010
-            .prepare(&program)
-            .expect("a program with frame slots");
+        let prepared = prepare(&Armv6mMkr1010, &program)
+            .expect("a program with frame slots")
+            .into_program();
         cases.push((format!("{name} as written"), program, u32::from(status)));
         cases.push((format!("{name} prepared"), prepared, u32::from(status)));
     }
@@ -131,13 +130,11 @@ fn runs_select_programs() {
     let mut programs = programs::selects::narrow().to_vec();
     programs.push(("frame slots", programs::selects::chooses_frame_slots(), 21));
     for (name, program, status) in programs {
-        assert!(
-            Armv6mMkr1010.accepts(&program).is_err(),
-            "{name} as written"
-        );
-        let prepared = Armv6mMkr1010
-            .prepare(&program)
-            .expect("a program that chooses");
+        let refused = Accepted::by(&Armv6mMkr1010, program.clone()).unwrap_err();
+        assert!(refused.contains("cannot run Select"), "{name}: {refused}");
+        let prepared = prepare(&Armv6mMkr1010, &program)
+            .expect("a program that chooses")
+            .into_program();
         cases.push((name.to_owned(), prepared, u32::from(status)));
     }
     assert_statuses(cases);
@@ -149,9 +146,9 @@ fn runs_tail_calls_in_constant_stack() {
     let cases = programs::tails::all(100_000)
         .into_iter()
         .map(|(name, program, status)| {
-            let prepared = Armv6mMkr1010
-                .prepare(&program)
-                .expect("a program that calls");
+            let prepared = prepare(&Armv6mMkr1010, &program)
+                .expect("a program that calls")
+                .into_program();
             let status = u32::try_from(status).expect("a status below 97");
             (name.to_owned(), prepared, status)
         })
@@ -172,9 +169,9 @@ fn shifts_by_runtime_distances() {
                     _ => (max, by),
                 })
                 .collect();
-            let program = Armv6mMkr1010
-                .prepare(&arithmetic::cases(bits, op, &pairs))
-                .expect("a supported program");
+            let program = prepare(&Armv6mMkr1010, &arithmetic::cases(bits, op, &pairs))
+                .expect("a supported program")
+                .into_program();
             cases.push((format!("{bits} {op:?}"), program, 0));
         }
     }
@@ -363,7 +360,8 @@ fn rejects_calls_deeper_than_memory() {
         let result = b.call_one(callee, &[one; 12]);
         b.ret(&[result]);
     });
-    let error = Armv6mMkr1010.accepts(&program).expect_err("no room");
+    let accepted = Accepted::by(&Armv6mMkr1010, program).expect("only its stack is too deep");
+    let error = accepted.emit(SymbolTable::Omitted).expect_err("no room");
     assert!(error.contains("bytes of stack"), "{error}");
 }
 

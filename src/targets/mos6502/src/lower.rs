@@ -6365,7 +6365,7 @@ impl Lowering<'_> {
             Op::Count { .. } => unreachable!("this target says it counts no bits itself"),
             Op::SwapBytes { .. } => unreachable!("this target says it swaps no bytes itself"),
             Op::Truncate { .. } => unreachable!("this target says it truncates no float itself"),
-            Op::Frame { .. } => unreachable!("target acceptance rejects frame slots"),
+            Op::Frame { .. } => unreachable!("this target says it has no frame slots"),
             Op::Block { .. } => unreachable!("preparation writes out block operations here"),
             Op::Select { .. } => unreachable!("target preparation writes a select as a branch"),
             Op::Cell { .. }

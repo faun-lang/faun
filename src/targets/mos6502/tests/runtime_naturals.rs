@@ -1,5 +1,5 @@
 use faun_machine::ir::{Class, Program};
-use faun_machine::targets::Target;
+use faun_machine::targets::{SymbolTable, compile};
 use faun_mos6502::Mos6502Sim65;
 
 /// Raw acceptance enforces the native convention, but the compilation
@@ -16,9 +16,7 @@ fn prepare_fits_programs_to_native_convention() {
         abi::region(abi::Transfer::LoopState, 3),
         abi::region(abi::Transfer::LoopResults, 3),
     ] {
-        let prepared = Mos6502Sim65.prepare(&p).unwrap();
-        Mos6502Sim65.accepts(&prepared).unwrap();
-        Mos6502Sim65.compile_machine_ir(&p).unwrap();
+        compile(&Mos6502Sim65, &p, SymbolTable::Omitted).unwrap();
     }
 }
 
@@ -31,7 +29,7 @@ fn runtime_naturals_compile_below_half_of_memory() {
         let result = b.convert(Class::Word, natural);
         b.ret(&[result]);
     });
-    Mos6502Sim65.compile_machine_ir(&p).unwrap();
+    compile(&Mos6502Sim65, &p, SymbolTable::Omitted).unwrap();
 }
 
 /// An object's address is even wherever it is, so data past `$8000`, and a
@@ -52,5 +50,5 @@ fn compiles_naturals_past_half_of_memory() {
         let result = b.convert(Class::Word, doubled);
         b.ret(&[result]);
     });
-    Mos6502Sim65.compile_machine_ir(&p).unwrap();
+    compile(&Mos6502Sim65, &p, SymbolTable::Omitted).unwrap();
 }
