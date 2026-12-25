@@ -244,6 +244,20 @@ fn reads_grid(evaluation: &Evaluation) -> bool {
     matches!(evaluation,Evaluation::Body(body) if super::walk::reads_coordinates(body))
 }
 
+fn multiplies(numeric: &Numeric) -> bool {
+    numeric.functions.iter().any(|function| {
+        let mut multiplies = false;
+        if let Evaluation::Body(body) = &function.evaluation {
+            super::visit(body, &mut |term| {
+                multiplies |= matches!(&term.kind, Kind::Call(call)
+                    if (call.recognition.arithmetic)
+                        .is_some_and(|known| known.operation == Operation::Mul));
+            });
+        }
+        multiplies
+    })
+}
+
 pub(super) fn solve(
     numeric: &Numeric,
     lengths: &[Option<Length>],
@@ -251,6 +265,15 @@ pub(super) fn solve(
     loops: &[Option<super::steps::Loop>],
 ) -> Extents {
     let count = numeric.functions.len();
+    let functions = numeric.functions.iter();
+    let mut extents = Extents {
+        coordinates: functions.map(|f| reads_grid(&f.evaluation)).collect(),
+        ..Extents::default()
+    };
+    // Without a product anywhere no value is said to be one.
+    if !multiplies(numeric) {
+        return extents;
+    }
     let divides_in_step = divides_in_step(numeric, loops);
     let mut flow = Flow {
         numeric,
@@ -268,25 +291,14 @@ pub(super) fn solve(
         }
     }
     flow.propagate(callers);
-    let coordinates: Vec<_> = numeric
-        .functions
-        .iter()
-        .map(|f| reads_grid(&f.evaluation))
-        .collect();
-    let mut observed = FxHashMap::default();
-    let mut factored = FxHashMap::default();
-    for (at, &reads) in coordinates.iter().enumerate() {
-        if reads || flow.enters_dividing_step(at) {
+    for at in 0..count {
+        if extents.coordinates(at) || flow.enters_dividing_step(at) {
             let scan = flow.scan(at, true);
-            observed.extend(scan.observed);
-            factored.extend(scan.factored);
+            extents.observed.extend(scan.observed);
+            extents.factored.extend(scan.factored);
         }
     }
-    Extents {
-        observed,
-        factored,
-        coordinates,
-    }
+    extents
 }
 
 /// The definitions that step a pair of parameters and divide: only there
