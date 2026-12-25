@@ -811,6 +811,50 @@ fn charges_each_inline_budget() {
     }
 }
 
+/// An entry that calls a large helper, and a small one that both call.
+fn small_and_large_helpers() -> Program {
+    let (mut program, ty, _, _) = super::tests::types();
+    let effect = program.declare("effect!", &[], ty);
+    let small = program.declare("small", &[], ty);
+    program.define(small, |b, _| b.call(effect, &[]));
+    let large = program.declare("large", &[], ty);
+    program.define(large, |b, _| {
+        for _ in 0..40 {
+            b.call(effect, &[]);
+        }
+        b.call(small, &[])
+    });
+    let entry = program.declare("entry", &[], ty);
+    program.define(entry, |b, _| {
+        b.call(large, &[]);
+        b.call(large, &[]);
+        b.call(small, &[])
+    });
+    program.set_entry(entry);
+    program
+}
+
+/// A helper copied into each of its callers is dropped, and one too large
+/// to copy is kept with its own helpers copied into it.
+#[test]
+fn inlines_only_into_what_the_entry_reaches() {
+    let mut program = small_and_large_helpers();
+    let limits = InlineLimits {
+        max_callee: 20,
+        ..Default::default()
+    };
+    super::normalize::inline_reached(&mut program, limits);
+    validate(&program).unwrap();
+    let mut names = program.functions().iter().map(|function| function.name);
+    assert!(names.all(|name| program.name(name) != "small"));
+    let effect = named(&program, "effect!");
+    assert_eq!(calls_to(&program, named(&program, "large"), effect), 41);
+    assert_eq!(calls_to(&program, program.entry(), effect), 1);
+    let mut trace = vec![];
+    run(&program, program.entry(), vec![], &mut trace);
+    assert_eq!(trace, vec![effect; 83]);
+}
+
 #[test]
 fn avoids_expanding_large_or_deep_helpers() {
     let (mut program, ty, _, _) = super::tests::types();
