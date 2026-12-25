@@ -15,9 +15,9 @@ enum Reads {
 struct Plan {
     parents: Vec<Option<(RegionId, usize)>>,
     reads: Vec<Reads>,
-    prefix: Vec<Vec<usize>>,
     moved: Vec<bool>,
-    moves: usize,
+    /// The arm each delayed instruction moves to, and where it was.
+    moves: Vec<(RegionId, usize)>,
     /// Loop bodies, which hold what they read but take nothing delayed.
     loops: Vec<bool>,
 }
@@ -32,16 +32,15 @@ pub(crate) fn sink(p: &mut Program) {
         let mut plan = Plan {
             parents: vec![None; p.regions.len()],
             reads: vec![Reads::None; p.values_count()],
-            prefix: vec![vec![]; p.regions.len()],
             moved: vec![false; p.ops.len()],
-            moves: 0,
+            moves: Vec::new(),
             loops: vec![false; p.regions.len()],
         };
         // Only what one round moved can the next move further.
         bodies.retain(|&body| {
-            let before = plan.moves;
+            let before = plan.moves.len();
             plan.visit(p, body);
-            plan.moves > before
+            plan.moves.len() > before
         });
         if bodies.is_empty() {
             return;
@@ -143,8 +142,7 @@ impl Plan {
                 _ => {
                     if let Some(arm) = self.destination(p, id, at, barrier) {
                         self.moved[at] = true;
-                        self.moves += 1;
-                        self.prefix[arm.index()].push(at);
+                        self.moves.push((arm, at));
                         here = arm;
                     }
                 }
@@ -164,13 +162,18 @@ impl Plan {
         self.visit(p, child)
     }
 
-    fn apply(self, p: &mut Program) {
+    fn apply(mut self, p: &mut Program) {
         let mut ops = Vec::with_capacity(p.ops.len());
         let mut results = Vec::with_capacity(p.ops.len());
-        for (region, prefix) in p.regions.iter_mut().zip(self.prefix) {
+        self.moves
+            .sort_unstable_by_key(|&(arm, at)| (arm.index(), at));
+        let mut moves = self.moves.into_iter().peekable();
+        for id in p.regions.ids() {
+            let region = &mut p.regions[id];
             let start = ops.len();
+            let delayed = std::iter::from_fn(|| moves.next_if(|&(arm, _)| arm == id));
             let kept = region.ops.range().filter(|&at| !self.moved[at]);
-            for at in prefix.into_iter().rev().chain(kept) {
+            for at in delayed.map(|(_, at)| at).chain(kept) {
                 ops.push(p.ops[at]);
                 results.push(p.results[at]);
             }

@@ -202,8 +202,9 @@ impl Walk<'_> {
                     self.region(else_region, looping);
                 }
                 _ => {
-                    let operands: Vec<_> = source.operands(op).collect();
-                    self.read_all(&operands);
+                    for value in source.operands(op) {
+                        self.read[value.index()] = true;
+                    }
                 }
             }
         }
