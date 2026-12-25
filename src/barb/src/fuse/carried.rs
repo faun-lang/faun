@@ -316,7 +316,7 @@ impl Carrying<'_> {
     fn only_reads(&self, id: FnId) -> bool {
         let program = &*self.fusion.program;
         self.reached(id).into_iter().all(|id| {
-            self.fusion.pure[id.index()]
+            self.fusion.pure.contains(id)
                 || program.function(id).body().is_some()
                 || crate::filled::filled_parameter(program, id).is_some()
                 || provided(program, id, "poll!")
@@ -327,7 +327,7 @@ impl Carrying<'_> {
     fn observable(&self, expr: ExprId) -> bool {
         let program = &*self.fusion.program;
         walk::nested(program, [expr]).any(|expr| {
-            matches!(program.expr(expr), Expr::Call(callee, _) if !self.fusion.pure[callee.index()])
+            matches!(program.expr(expr), Expr::Call(callee, _) if !self.fusion.pure.contains(callee))
         })
     }
 
@@ -442,7 +442,6 @@ impl Carrying<'_> {
         };
         let body = copy::body(program, body, locals, params.len(), Some(&mut edit));
         program.replace_body(id, body);
-        self.fusion.pure.push(false);
         self.carried.insert((build, fold), id);
         id
     }
@@ -458,7 +457,7 @@ impl Carrying<'_> {
     fn find_loop(&self, id: FnId) -> Option<Loop> {
         let program = &*self.fusion.program;
         let body = program.function(id).body()?;
-        let reads = program.function(id).in_library && !self.fusion.pure[id.index()];
+        let reads = program.function(id).in_library && !self.fusion.pure.contains(id);
         if !reads || !walk::calls(program, body, id) || !self.only_reads(id) {
             return None;
         }

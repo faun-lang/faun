@@ -69,6 +69,7 @@ pub mod places;
 mod prefix;
 mod pretty;
 mod program;
+mod pure;
 mod ranges;
 mod recognised;
 mod repeat;

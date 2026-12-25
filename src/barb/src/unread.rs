@@ -121,7 +121,7 @@ fn read(program: &Program) -> Vec<Vec<bool>> {
     let entry = program.entry();
     let mut reader = Reader {
         program,
-        inert: Inert::of(program, &known),
+        inert: Inert::of(program),
         read: program
             .functions()
             .iter()
