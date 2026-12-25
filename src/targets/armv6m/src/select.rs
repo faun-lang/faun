@@ -811,7 +811,7 @@ impl Selector<'_> {
             blocks: Pool::default(),
             functions: self.functions,
             registers: ALLOCATABLE.to_vec(),
-            copy_scratch: Some(crate::assembler::SCRATCH),
+            copy_scratch: crate::assembler::SCRATCH,
             deferred: Vec::with_capacity(self.blocks.len()),
             rounds: Vec::new(),
         };

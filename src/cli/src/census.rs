@@ -8,7 +8,7 @@ use std::os::fd::AsRawFd;
 use crate::{OnWarnings, Runner, report_warnings, resolve_packages};
 use faun_diagnostics::{Diagnostic, commands};
 use faun_machine::ir::census::{self, ACQUIRE, ARENA, END, EXTEND, MAPPED, RELEASE};
-use faun_machine::targets::Target;
+use faun_machine::targets::SymbolTable;
 use serde::Serialize;
 
 pub(crate) fn run(
@@ -29,12 +29,14 @@ pub(crate) fn run(
     rustix::io::fcntl_setfd(&read, rustix::io::FdFlags::CLOEXEC).map_err(commands::cannot_count)?;
     let fd = u64::try_from(write.as_raw_fd()).map_err(commands::cannot_count)?;
     let (program, sites) = if options.code {
-        census::code::prepare(&machine, target, fd).map(|(p, c)| (p, Sites::Code(c)))
+        census::code::prepare(target, &machine, fd).map(|(p, c)| (p, Sites::Code(c)))
     } else {
-        census::prepare(machine, target, fd).map(|(p, s)| (p, Sites::Heap(s)))
+        census::prepare(target, machine, fd).map(|(p, s)| (p, Sites::Heap(s)))
     }
     .map_err(commands::refused_by_target)?;
-    let image = target.emit(&program);
+    let image = program
+        .emit(SymbolTable::Omitted)
+        .map_err(commands::refused_by_target)?;
     let report = runner.execute(source, &image, |command| {
         let mut child = command.args(&options.args).spawn()?;
         drop(write);

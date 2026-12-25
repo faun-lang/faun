@@ -4,7 +4,7 @@
 //! or the result of which binding, reads a body through [`visit`], which
 //! keeps the origin of every local in scope as it goes.
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Program, Range};
 
 /// Where a local in scope came from.

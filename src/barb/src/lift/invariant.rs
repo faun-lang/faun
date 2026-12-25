@@ -7,7 +7,7 @@ use super::{Analysis, Level};
 use crate::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId, inline, walk};
 
 pub(crate) fn lift(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let graph = program.graph();
     let pure = graph.pure(program, &recognised);
     let mut walks = graph.recursive();

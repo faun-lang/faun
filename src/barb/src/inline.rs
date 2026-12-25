@@ -1,10 +1,11 @@
 //! Helper-expansion policy and budgets, separate from structural rebuilding.
 
+use super::Assumed;
+use super::recognised::Recognised;
 use super::{
     Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
     walk,
 };
-use super::{Assumed, facts::Recognised};
 use rustc_hash::FxHashMap as HashMap;
 
 /// Copied arena entries, rather than call count, bound helper expansion.
@@ -325,7 +326,7 @@ impl Guard {
             return None;
         };
         let test @ (Operation::LessThan { .. } | Operation::Equals { .. }) =
-            recognised.operations[cmp.index()]?
+            recognised.operation(cmp)?
         else {
             return None;
         };
@@ -405,7 +406,7 @@ fn expansion(
 /// Inline only the selected straight-line arm. Leave recursive functions
 /// intact for lowering to loops and for whole-function recognition.
 pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     let Some((guards, callers)) = candidates(p, &recognised) else {
         return;
     };

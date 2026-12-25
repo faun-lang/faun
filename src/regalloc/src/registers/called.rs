@@ -1,74 +1,51 @@
-//! Which registers each call overwrites.
+//! Finds which registers each call overwrites.
 //!
-//! Every function and call of the program is known, so functions are
-//! allocated after those they call. A call then overwrites only what its
-//! callee's allocation writes, and its caller keeps values in the rest.
-//! Functions that call each other are allocated in no useful order: a call
-//! of one not yet finished overwrites every register a call may.
+//! The whole program is known, so each function is allocated after the
+//! functions it calls. If a callee only uses two registers, its caller can
+//! keep values in the others across the call. When functions call each other,
+//! some call is allocated before its callee. That call is assumed to
+//! overwrite every register that the calling convention lets it overwrite.
 
 use barb::index::Pool;
 
-use super::{Block, BlockId, Code, InstId, RegSet, Register, Terminator};
-use crate::FunctionId;
+use super::{Code, Flow, InstId, Terminator};
+use crate::{FunctionId, RegSet, Register};
+
+/// The registers that each instruction overwrites, apart from its scratch
+/// registers and its result's.
+pub(super) type Clobbers = Pool<InstId, RegSet>;
 
 pub(super) struct Called {
-    /// Each function's blocks, in order.
-    blocks: Vec<Vec<BlockId>>,
-    /// What each instruction overwrites, narrowed as its function is entered.
-    clobbers: Pool<InstId, RegSet>,
-    /// What a call of each finished function may overwrite.
+    /// A call's set is narrowed when the function that contains it is
+    /// entered.
+    clobbers: Clobbers,
+    /// The registers that calling each function may overwrite, once the
+    /// function is allocated.
     writes: Vec<Option<RegSet>>,
 }
 
 impl Called {
     pub(super) fn new<R: Register>(code: &Code<R>) -> Self {
-        let functions = super::function_count(code);
-        let mut blocks = vec![Vec::new(); functions];
-        for (id, block) in code.blocks.iter_enumerated() {
-            blocks[block.owner.index()].push(id);
-        }
         Self {
-            blocks,
             clobbers: code.instructions.iter().map(|inst| inst.clobbers).collect(),
-            writes: vec![None; functions],
+            writes: vec![None; code.function_count()],
         }
     }
 
-    pub(super) fn blocks(&self, function: FunctionId) -> &[BlockId] {
-        &self.blocks[function.index()]
+    pub(super) const fn clobbers(&self) -> &Clobbers {
+        &self.clobbers
     }
 
-    pub(super) fn clobbers(&self, instruction: InstId) -> RegSet {
-        self.clobbers[instruction]
+    pub(super) fn into_clobbers(self) -> Clobbers {
+        self.clobbers
     }
 
-    /// Reorder `order`, in which `owner` names the function of each block, so
-    /// that a function comes after those it calls.
-    pub(super) fn callees_first<R: Register>(
-        &self,
-        code: &Code<R>,
-        order: &mut [usize],
-        owner: impl Fn(usize) -> FunctionId,
-    ) {
-        let calls: Vec<Vec<FunctionId>> = (self.blocks.iter())
-            .map(|blocks| {
-                let called = |&id: &BlockId| called_in(code, &code.blocks[id]);
-                blocks.iter().flat_map(called).collect()
-            })
-            .collect();
-        let mut rank = vec![0; calls.len()];
-        for (at, function) in barb::rounds(&calls).into_iter().flatten().enumerate() {
-            rank[function.index()] = at;
-        }
-        order.sort_by_key(|&at| rank[owner(at).index()]);
-    }
-
-    /// Narrow what the calls in `function` overwrite, before it is allocated.
-    pub(super) fn enter<R: Register>(&mut self, code: &Code<R>, function: FunctionId) {
-        for &id in &self.blocks[function.index()] {
-            for &at in &code.order[code.blocks[id].instructions.range()] {
-                let inst = &code.instructions[at];
-                if let Some(callee) = inst.calls {
+    /// Narrows the sets of the calls in `function` to what their callees use.
+    /// This must run before `function` is allocated.
+    pub(super) fn enter<R: Register>(&mut self, code: &Code<R>, flow: &Flow, function: FunctionId) {
+        for &block in &flow.functions[function.index()] {
+            for &at in code.instructions_in(block) {
+                if let Some(callee) = code.instructions[at].calls {
                     let overwritten = self.overwritten(callee);
                     self.clobbers[at] &= overwritten;
                 }
@@ -76,23 +53,23 @@ impl Called {
         }
     }
 
-    /// Record that `function`, now allocated, writes `written` itself.
+    /// Records what a call of `function` overwrites. `written` contains the
+    /// registers that its own allocation uses.
     pub(super) fn finish<R: Register>(
         &mut self,
         code: &Code<R>,
+        flow: &Flow,
         function: FunctionId,
         mut written: RegSet,
     ) {
-        for &id in &self.blocks[function.index()] {
-            let block = &code.blocks[id];
-            for &at in &code.order[block.instructions.range()] {
-                let scratch = code.instructions[at].scratch;
-                written = written.union(self.clobbers[at]).union(scratch);
+        for &block in &flow.functions[function.index()] {
+            for &at in code.instructions_in(block) {
+                written |= self.clobbers[at].union(code.instructions[at].scratch);
             }
             if let Terminator::Return {
                 becomes: Some(next),
                 ..
-            } = block.terminator
+            } = code.blocks[block].terminator
             {
                 written |= self.overwritten(next);
             }
@@ -103,15 +80,4 @@ impl Called {
     fn overwritten(&self, callee: FunctionId) -> RegSet {
         (self.writes.get(callee.index()).copied().flatten()).unwrap_or(RegSet::ALL)
     }
-}
-
-fn called_in<R: Register>(code: &Code<R>, block: &Block<R>) -> impl Iterator<Item = FunctionId> {
-    let becomes = match block.terminator {
-        Terminator::Return { becomes, .. } => becomes,
-        _ => None,
-    };
-    code.order[block.instructions.range()]
-        .iter()
-        .filter_map(|&at| code.instructions[at].calls)
-        .chain(becomes)
 }

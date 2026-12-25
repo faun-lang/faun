@@ -11,7 +11,7 @@ use std::path::Path;
 use faun_diagnostics::{Diagnostic, commands};
 use faun_driver::memory;
 use faun_machine::ir::{Detail, Program, Rendering, Report};
-use faun_machine::targets::Target;
+use faun_machine::targets::{self, Target};
 
 use crate::args::{EmitCommand, Stage};
 use crate::diagnostics::colors_stdout;
@@ -35,7 +35,7 @@ impl Stage {
             Self::Barb => barb::pass_names().chain(["for-target"]).collect(),
             Self::Machine => faun_machine::pass_names().collect(),
             Self::Claims => vec!["place"],
-            Self::Target => faun_machine::targets::pass_names().collect(),
+            Self::Target => targets::pass_names().collect(),
             // A summary of the whole compilation, with no passes of its own.
             Self::Storage => vec![],
         }
@@ -91,13 +91,14 @@ fn visit(
     }
     let machine = faun_driver::lower_to_machine_ir(&optimized, target)?;
     observe("input", View::Machine(&machine));
-    let mut watch = |name, program: &Program| observe(name, View::Machine(program));
     if stage == Stage::Claims {
-        target.with_claims_watched(&machine, &mut watch);
+        let claimed = targets::with_claims(target, &machine);
+        observe("place", View::Machine(&claimed));
     } else {
-        target
-            .prepare_watched(&machine, &mut watch)
-            .map_err(commands::refused_by_target)?;
+        targets::prepare_watched(target, &machine, &mut |name, program| {
+            observe(name, View::Machine(program));
+        })
+        .map_err(commands::refused_by_target)?;
     }
     Ok(())
 }

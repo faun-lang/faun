@@ -1,16 +1,23 @@
-use faun_machine::ir::{Binary, Class, Program, validate};
+use faun_machine::ir::{Binary, Class, Program};
 use faun_machine::programs::abi::{self, Transfer};
-use faun_machine::targets::Target;
+use faun_machine::targets::{Accepted, SymbolTable, prepare};
 
 use crate::Mos6502Sim65;
 
+/// The image of `program`, without preparing it first.
+fn emit(program: &Program) -> Result<Vec<u8>, String> {
+    Accepted::by(&Mos6502Sim65, program.clone())?.emit(SymbolTable::Omitted)
+}
+
 #[test]
 fn rejects_functions_beyond_calling_convention() {
-    for (params, returns, diagnostic) in [(17, 1, "17 parameters"), (0, 5, "5 results")] {
+    for (params, returns, diagnostic) in [
+        (17, 1, "at most 16 parameters"),
+        (0, 5, "at most 4 results"),
+    ] {
         let program = abi::function(params, returns);
-        validate(&program).unwrap();
-        let error = Mos6502Sim65.accepts(&program).unwrap_err();
-        assert!(error.contains("mos6502-sim65 function `wide`"), "{error}");
+        let error = emit(&program).unwrap_err();
+        assert!(error.contains("`wide`"), "{error}");
         assert!(error.contains(diagnostic), "{error}");
     }
 }
@@ -19,14 +26,10 @@ fn rejects_functions_beyond_calling_convention() {
 fn accepts_up_to_four_results() {
     for returns in 1..=4 {
         let program = abi::function(16, returns);
-        validate(&program).unwrap();
-        Mos6502Sim65.accepts(&program).unwrap();
-        Mos6502Sim65.emit(&program);
+        emit(&program).unwrap();
     }
     let program = abi::pointer_pair();
-    validate(&program).unwrap();
-    Mos6502Sim65.accepts(&program).unwrap();
-    Mos6502Sim65.emit(&program);
+    emit(&program).unwrap();
 }
 
 /// A call of sixteen parameters passes each in its own pair, and one of
@@ -34,7 +37,7 @@ fn accepts_up_to_four_results() {
 #[test]
 fn passes_sixteen_parameters_without_a_cell() {
     let cells = |params| {
-        let prepared = Mos6502Sim65.prepare(&abi::function(params, 1)).unwrap();
+        let prepared = prepare(&Mos6502Sim65, &abi::function(params, 1)).unwrap();
         prepared.render().contains("nat.allocate")
     };
     assert!(!cells(16));
@@ -45,15 +48,11 @@ fn passes_sixteen_parameters_without_a_cell() {
 #[test]
 fn accepts_region_edges_beyond_call_limit() {
     let program = abi::function(4, 1);
-    validate(&program).unwrap();
-    Mos6502Sim65.accepts(&program).unwrap();
-    Mos6502Sim65.emit(&program);
+    emit(&program).unwrap();
     for kind in [Transfer::If, Transfer::LoopState, Transfer::LoopResults] {
         for count in [2, 3, 9, 40] {
             let program = abi::region(kind, count);
-            validate(&program).unwrap();
-            Mos6502Sim65.accepts(&program).unwrap();
-            Mos6502Sim65.emit(&program);
+            emit(&program).unwrap();
         }
     }
 }
@@ -81,12 +80,9 @@ fn checks_actual_spill_plan_before_emission() {
     // one value at a time. Sixteen pages contain 2048 slots; 600 slots take
     // five pages, as many as fit beside the code that fills them.
     let fitting = frame(16 + 600);
-    validate(&fitting).unwrap();
-    Mos6502Sim65.accepts(&fitting).unwrap();
-    Mos6502Sim65.emit(&fitting);
+    emit(&fitting).unwrap();
     let oversized = frame(16 + 2049);
-    validate(&oversized).unwrap();
-    let error = Mos6502Sim65.accepts(&oversized).unwrap_err();
+    let error = emit(&oversized).unwrap_err();
     assert!(
         error.contains("function `main`: frame exceeds 4096 bytes"),
         "{error}"

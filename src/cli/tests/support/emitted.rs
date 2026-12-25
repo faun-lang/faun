@@ -7,6 +7,7 @@ use faun_machine::ir::{
     Binary, Class, Detail, Exit, Offset, Op, Program, RegionId, Relation, Rendering, ValueId,
     Width, block::BlockKind,
 };
+use faun_machine::targets::{prepare, with_claims};
 
 #[path = "../../src/targets.rs"]
 mod targets;
@@ -109,8 +110,8 @@ impl Emitted {
         let optimized = faun_driver::optimize(barb, target);
         let machine = faun_driver::lower_to_machine_ir(&optimized, target).unwrap();
         Self(match stage {
-            Stage::Claims => target.with_claims(&machine),
-            Stage::Target => target.prepare(&machine).unwrap(),
+            Stage::Claims => with_claims(target, &machine),
+            Stage::Target => prepare(target, &machine).unwrap().into_program(),
         })
     }
 

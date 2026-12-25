@@ -22,7 +22,7 @@ use select::WORD_BITS;
 use faun_machine::ir::Program;
 use faun_machine::ir::natural::{Heap, WordAccess};
 use faun_machine::targets::code::Label;
-use faun_machine::targets::{ImageFile, Instructions, Target, find_routine};
+use faun_machine::targets::{Accepted, ImageFile, Instructions, SymbolTable, Target, find_routine};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Armv6mMkr1010;
@@ -59,16 +59,14 @@ impl Target for Armv6mMkr1010 {
     fn instructions(&self) -> Instructions {
         Instructions {
             shifts: faun_machine::ir::RegisterShifts::Supported,
+            frame_slots: true,
             ..Instructions::default()
         }
     }
 
-    fn limits(&self, program: &Program) -> Result<(), String> {
-        image::image(program).map(|_| ())
-    }
-
-    fn emit(&self, program: &Program) -> Vec<u8> {
-        image::image(program).expect("an accepted program fits the board")
+    /// A flash image has no table of symbols.
+    fn emit(&self, program: Accepted<'_>, _symbols: SymbolTable) -> Result<Vec<u8>, String> {
+        image::image(&program)
     }
 
     fn image_file(&self) -> ImageFile {

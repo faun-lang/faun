@@ -31,8 +31,8 @@
 //! parameter nothing reads is handed is pure work nothing needs, which a pass
 //! may leave out even where it would not have come back.
 
-use super::cleanup::Inert;
 use super::copy::{self, Scope};
+use super::inert::Inert;
 use super::program::FunctionBody;
 use super::{Atom, Body, Expr, ExprId, FnId, Local, Program};
 
@@ -116,9 +116,8 @@ fn replacement(
 }
 
 /// Which parameters of each definition are read, by definition.
-fn read(program: &mut Program) -> Vec<Vec<bool>> {
-    let known = program.recognised().clone();
-    let program = &*program;
+fn read(program: &Program) -> Vec<Vec<bool>> {
+    let known = program.recognised();
     let entry = program.entry();
     let mut reader = Reader {
         program,
@@ -160,7 +159,7 @@ fn read(program: &mut Program) -> Vec<Vec<bool>> {
 
 struct Reader<'a> {
     program: &'a Program,
-    inert: Inert,
+    inert: Inert<'a>,
     /// Indexed by definition, then parameter: whether it is read so far.
     read: Vec<Vec<bool>>,
 }
@@ -206,7 +205,7 @@ impl Reader<'_> {
                 }
             }
             Expr::Call(callee, args) => {
-                if use_result == ResultUse::Required || !self.inert.pure[callee.index()] {
+                if use_result == ResultUse::Required || !self.inert.is_pure(callee) {
                     for (atom, &read) in program.atoms(args).iter().zip(&self.read[callee.index()])
                     {
                         if read {
@@ -216,7 +215,7 @@ impl Reader<'_> {
                 }
             }
             Expr::Match(on, arms) => {
-                if use_result == ResultUse::Required || !self.inert.is(program, id) {
+                if use_result == ResultUse::Required || !self.inert.is(id) {
                     locals[on.0.index()] = true;
                     for arm in program.arms(arms) {
                         let fields = program.fields(arm.ctor).len();

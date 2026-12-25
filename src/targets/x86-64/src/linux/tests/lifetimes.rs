@@ -2,7 +2,7 @@ use super::{TARGET, shared};
 use faun_machine::ir;
 use faun_machine::ir::{Binary, Class, FunctionId, Program, ShapeId};
 use faun_machine::programs::{self, CELLS};
-use faun_machine::targets::Target;
+use faun_machine::targets::prepare;
 
 const W: Class = Class::Word;
 const C: Class = Class::Cell(CELLS);
@@ -105,7 +105,7 @@ fn regions_survive_loop_and_early_return() {
             b.continue_(&[left, total]);
         });
     });
-    let prepared = TARGET.prepare(&p).unwrap();
+    let prepared = prepare(&TARGET, &p).unwrap();
     assert!(
         prepared
             .functions()
@@ -131,7 +131,7 @@ fn returned_child_survives_new_construction() {
         let result = b.binary(Binary::Add, new_sum, old_sum);
         b.ret(&[result]);
     });
-    let prepared = TARGET.prepare(&p).unwrap();
+    let prepared = prepare(&TARGET, &p).unwrap();
     assert!(
         !prepared
             .functions()
@@ -213,7 +213,7 @@ fn nullable_regions_preserve_tags_and_fields() {
             b.ret(&[pass]);
         });
         assert!(p.render().contains("# chain encodes empty as null"));
-        assert_eq!(shared::status(&TARGET.prepare(&p).unwrap()), 1);
+        assert_eq!(shared::status(&prepare(&TARGET, &p).unwrap()), 1);
     }
 }
 
@@ -234,7 +234,7 @@ fn ordinary_cell_reader_keeps_tagged_layout() {
     let dump = p.render();
     assert!(dump.contains("# chain builds in a caller-owned region"));
     assert!(!dump.contains("encodes empty as null"));
-    assert_eq!(shared::status(&TARGET.prepare(&p).unwrap()), 46);
+    assert_eq!(shared::status(&prepare(&TARGET, &p).unwrap()), 46);
 }
 
 #[test]
@@ -262,5 +262,5 @@ fn payload_only_and_tagged_trees_coexist() {
         b.ret(&[pass]);
     });
     assert_eq!(p.render().matches("encodes empty as null").count(), 1);
-    assert_eq!(shared::status(&TARGET.prepare(&p).unwrap()), 1);
+    assert_eq!(shared::status(&prepare(&TARGET, &p).unwrap()), 1);
 }
