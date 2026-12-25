@@ -548,7 +548,7 @@ started!(host, Error(error), Error(_), app, _) ->
 
 failed! : (Host, s, Str) => (s, U8)
 failed!(host, app, message) -> (
-  _ = host.stderr.write!("${message}\n".to_utf8())
+  host.eprintln!(message)
   (app, 1)
 )
 

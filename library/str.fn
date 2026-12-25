@@ -262,9 +262,44 @@ Str : List(U8).(
   expect "hi".to_utf8() == ['h', 'i']
   expect "é".to_utf8() == [0xc3, 0xa9]
 
+  # Returns the text's Unicode scalars, the code points of its characters.
+  #
+  # An accent can be a scalar of its own, so a character that a reader sees may
+  # give several. See also `from_scalars`, which converts back, and `size`,
+  # which counts bytes.
+  to_scalars : Str -> List(Nat)
+  to_scalars(Str(bytes)) -> scalars_of(bytes)
+  expect "é🦌".to_scalars() == [0xe9, 0x1f98c]
+  expect "héllo".to_scalars().size() == 5
+
+  expect "".to_scalars() == []
+  expect "\0\u{7f}\u{80}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}".to_scalars()
+    == [0, 0x7f, 0x80, 0x7ff, 0x800, 0xffff, 0x10000, 0x10ffff]
+
+  # Returns the text with the given Unicode scalars, or `Error(NotScalar)` when
+  # a number is a surrogate, from 0xD800 through 0xDFFF, or above 0x10FFFF.
+  #
+  # See also `to_scalars`.
+  from_scalars : List(Nat) -> Result(Str, [NotScalar])
+  from_scalars(numbers) ->
+    if numbers.all(is_scalar) then Ok(Str(numbers.flat_map(encoded)))
+    else Error(NotScalar)
+  expect Str.from_scalars([0xe9, 0x1f98c]) == Ok("é🦌")
+  expect Str.from_scalars([0xd800]) == Error(NotScalar)
+
+  expect Str.from_scalars([]) == Ok("")
+  expect [0xd7ff, 0xe000, 0x10ffff].all(|n|
+    Str.from_scalars([n]).map(.to_scalars()) == Ok([n])
+  )
+  expect [0xdfff, 0x110000].all(|n| Str.from_scalars([n]) == Error(NotScalar))
+  expect [0, 0x7f, 0x80, 0x7ff, 0x800, 0xffff, 0x10000, 0x10ffff].all(|n|
+    Str.from_scalars([n]).map(|text| Str.is_utf8(text.to_utf8())) == Ok(True)
+  )
+
   # Returns the bytes as hexadecimal text, two lowercase digits to a byte.
   #
-  # No bytes give `""`.
+  # No bytes give `""`. See also `Nat.from_digits`, which reads a number in base
+  # 16.
   hex : List(U8) -> Str
   hex(bytes) -> Str(bytes.flat_map(|byte| [hex_digit(byte / 16), hex_digit(byte % 16)]))
   expect Str.hex([0x0f, 0xa0]) == "0fa0"
@@ -320,6 +355,41 @@ utf8([0xf4, *rest], 0, _, _) -> utf8(rest, 3, 128, 143)
 utf8([byte, *rest], Succ(owed), low, high) if between(byte, low, high) then
   utf8(rest, owed, 128, 191)
 utf8(_, _, _, _) -> False
+
+# The bytes are well-formed, so the first byte of a scalar gives its length.
+scalars_of : List(U8) -> List(Nat)
+scalars_of([a, *rest]) if a < 0x80 then [a.to_nat(), *scalars_of(rest)]
+scalars_of([a, b, *rest]) if a < 0xe0 then
+  [(a.to_nat() - 0xc0) * 64 + low_bits(b), *scalars_of(rest)]
+scalars_of([a, b, c, *rest]) if a < 0xf0 then
+  [((a.to_nat() - 0xe0) * 64 + low_bits(b)) * 64 + low_bits(c), *scalars_of(rest)]
+scalars_of([a, b, c, d, *rest]) -> [
+  (((a.to_nat() - 0xf0) * 64 + low_bits(b)) * 64 + low_bits(c)) * 64 + low_bits(d),
+  *scalars_of(rest),
+]
+scalars_of(_) -> []
+
+low_bits : U8 -> Nat
+low_bits(byte) -> byte.to_nat() % 64
+
+is_scalar : Nat -> Bool
+is_scalar(number) -> number < 0xd800 | (number > 0xdfff & number <= 0x10ffff)
+
+encoded : Nat -> List(U8)
+encoded(scalar)
+  if scalar < 0x80 then [U8.wrap(scalar)]
+  if scalar < 0x800 then [U8.wrap(0xc0 + scalar / 64), continuation(scalar)]
+  if scalar < 0x10000 then
+    [U8.wrap(0xe0 + scalar / 4096), continuation(scalar / 64), continuation(scalar)]
+  else [
+    U8.wrap(0xf0 + scalar / 262144),
+    continuation(scalar / 4096),
+    continuation(scalar / 64),
+    continuation(scalar),
+  ]
+
+continuation : Nat -> U8
+continuation(bits) -> U8.wrap(0x80 + bits % 64)
 
 strip_prefix : (List(U8), List(U8)) -> Result(List(U8), [Mismatch])
 strip_prefix(bytes, []) -> Ok(bytes)

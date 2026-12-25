@@ -55,8 +55,10 @@ WaylandWindow : [WaylandWindow(DisplaySocket, SharedMemory, State)].(
   present! : (WaylandWindow, List(U32)) => (WaylandWindow, Result({}, PresentError))
   present!(WaylandWindow(socket, memory, state), pixels)
     if !is_drawable(state) then (WaylandWindow(socket, memory, state), Error(NotReady))
-    if pixels.size() != state.width * state.height then
-      (WaylandWindow(socket, memory, state), Error(WrongSize))
+    if pixels.size() != state.width * state.height then (
+      WaylandWindow(socket, memory, state),
+      Error(WrongSize({expected: state.width * state.height, found: pixels.size()})),
+    )
   present!(WaylandWindow(socket, memory, state), pixels) -> (
     fitted = fitted(state)
     grown!(memory, fitted.pool, state.pool)

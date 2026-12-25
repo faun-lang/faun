@@ -498,23 +498,6 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   expect [1, 2, 3].windows(3) == [[1, 2, 3]]
 
-  # Returns the elements whose index is a multiple of the step.
-  #
-  # A non-empty list's first element is always among them. A step of zero gives
-  # the first element alone, since zero is the only multiple of zero. An empty
-  # list gives `[]`.
-  step_by : (List(a), Nat) -> List(a)
-  step_by(values, 0) -> keep(values, 1)
-  step_by([], _) -> []
-  step_by([head, *tail], step) -> [head, *step_by(drop(tail, step - 1), step)]
-  expect List.range(10).step_by(4) == [0, 4, 8]
-  expect [1, 2, 3].step_by(5) == [1]
-  expect [1, 2, 3].step_by(0) == [1]
-
-  expect ["a", "b", "c", "d"].drop(1).step_by(2) == ["b", "d"]
-  expect [1, 2, 3].step_by(1) == [1, 2, 3]
-  expect [].step_by(2) == [] & [].step_by(0) == []
-
   # Combines the elements from left to right, starting from an initial value.
   #
   # The function takes the current state and an element and returns the

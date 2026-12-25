@@ -1806,7 +1806,7 @@ fn a_fold_over_mapped_rows_carries_its_state_across_row_boundaries() {
 #[test]
 fn nested_products_map_without_a_list_and_respect_a_shared_result() {
     let source = "
-        import faun.combinatorics {product3}
+        product3(xs, ys, zs) -> xs.flat_map(|x| ys.flat_map(|y| zs.map(|z| (x, y, z))))
 
         app(input) -> (
           n = input.stdin.size()
