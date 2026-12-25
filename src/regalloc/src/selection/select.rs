@@ -967,8 +967,8 @@ impl<M: Machine> Selector<'_, M> {
         operands: &[ValueId],
         immediate: Immediate,
     ) {
-        let operands: Vec<_> = operands.iter().map(|&value| self.vreg(value)).collect();
-        self.emit_vregs(block, opcode, result.map(vreg), &operands, immediate);
+        let operands = self.operands_of(operands);
+        self.emit_range(block, opcode, result.map(vreg), operands, immediate);
     }
 
     /// [`Selector::emit`] over virtual registers, which a routine may have
@@ -982,6 +982,17 @@ impl<M: Machine> Selector<'_, M> {
         immediate: Immediate,
     ) {
         let operands = append(&mut self.draft.operands, operands);
+        self.emit_range(block, opcode, result, operands, immediate);
+    }
+
+    fn emit_range(
+        &mut self,
+        block: BlockId,
+        opcode: Opcode<M::Extra>,
+        result: Option<VReg>,
+        operands: Range,
+        immediate: Immediate,
+    ) {
         let id = self.draft.instructions.push(Inst {
             opcode,
             result,
@@ -1114,9 +1125,14 @@ impl<M: Machine> Selector<'_, M> {
         append(&mut self.draft.operands, &returned)
     }
 
-    fn edge_args(&mut self, values: &[ValueId]) -> Range {
-        let values: Vec<_> = values.iter().map(|&value| self.vreg(value)).collect();
-        append(&mut self.draft.operands, &values)
+    /// What `values` read as, as operands.
+    fn operands_of(&mut self, values: &[ValueId]) -> Range {
+        let start = self.draft.operands.len();
+        for &value in values {
+            let read = self.vreg(value);
+            self.draft.operands.push(read);
+        }
+        Range::of(start, values.len())
     }
 
     /// Select a region. What is selected after it is at no line until the
@@ -1315,14 +1331,15 @@ impl<M: Machine> Selector<'_, M> {
                         offset,
                     ) = self.memory_address(address, offset);
                     let (base, offset) = M::memory_base(self, base, offset, index.is_some());
-                    let operands: Vec<VReg> = std::iter::once(base)
-                        .chain(index.map(|index| self.vreg(index)))
-                        .collect();
+                    let operands: &[VReg] = match index {
+                        Some(index) => &[base, self.vreg(index)],
+                        None => &[base],
+                    };
                     self.emit_vregs(
                         block,
                         Opcode::Load,
                         results.first().copied().map(vreg),
-                        &operands,
+                        operands,
                         Immediate::Memory {
                             width,
                             offset,
@@ -1345,15 +1362,16 @@ impl<M: Machine> Selector<'_, M> {
                         offset,
                     ) = self.memory_address(address, offset);
                     let (base, offset) = M::memory_base(self, base, offset, index.is_some());
-                    let operands: Vec<VReg> = [base, self.vreg(value)]
-                        .into_iter()
-                        .chain(index.map(|index| self.vreg(index)))
-                        .collect();
+                    let value = self.vreg(value);
+                    let operands: &[VReg] = match index {
+                        Some(index) => &[base, value, self.vreg(index)],
+                        None => &[base, value],
+                    };
                     self.emit_vregs(
                         block,
                         Opcode::Store,
                         None,
-                        &operands,
+                        operands,
                         Immediate::Memory {
                             width,
                             offset,
@@ -1399,12 +1417,12 @@ impl<M: Machine> Selector<'_, M> {
                     block: operation,
                     operands,
                 } => {
-                    let operands = source.values(operands).to_vec();
+                    let operands = source.values(operands);
                     self.emit(
                         block,
                         Opcode::Block,
                         results.first().copied(),
-                        &operands,
+                        operands,
                         Immediate::Block(operation),
                     );
                 }
@@ -1423,12 +1441,12 @@ impl<M: Machine> Selector<'_, M> {
                     Immediate::Bits(format.bits()),
                 ),
                 SourceOp::Float { float, operands } => {
-                    let operands = source.values(operands).to_vec();
+                    let operands = source.values(operands);
                     self.emit(
                         block,
                         Opcode::Float,
                         results.first().copied(),
-                        &operands,
+                        operands,
                         Immediate::Float(float),
                     );
                 }
@@ -1555,7 +1573,7 @@ impl<M: Machine> Selector<'_, M> {
                     self.draft.blocks[head].rounds = rounds::rounds(source, body);
                     let exit = self.result_block(owner, results);
                     self.set_preheaders(exit, flow.preheader, flow.loop_preheader);
-                    let args = self.edge_args(source.values(initial));
+                    let args = self.operands_of(source.values(initial));
                     self.terminate(block, Terminator::Jump { target: head, args });
                     self.region(
                         owner,
@@ -1597,21 +1615,21 @@ impl<M: Machine> Selector<'_, M> {
                 let target = flow
                     .join
                     .ok_or_else(|| format!("{} yield has no selected join", M::NAME))?;
-                let args = self.edge_args(values);
+                let args = self.operands_of(values);
                 self.terminate(block, Terminator::Jump { target, args });
             }
             Exit::Continue => {
                 let target = flow
                     .repeat
                     .ok_or_else(|| format!("{} continue has no selected loop", M::NAME))?;
-                let args = self.edge_args(values);
+                let args = self.operands_of(values);
                 self.terminate(block, Terminator::Jump { target, args });
             }
             Exit::Break => {
                 let target = flow
                     .exit
                     .ok_or_else(|| format!("{} break has no selected loop", M::NAME))?;
-                let args = self.edge_args(values);
+                let args = self.operands_of(values);
                 self.terminate(block, Terminator::Jump { target, args });
             }
             Exit::Return => {
