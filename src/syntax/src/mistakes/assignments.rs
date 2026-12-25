@@ -75,7 +75,7 @@ impl Unexpected<'_> {
     }
 
     /// Returns `(a, b)` for a line `a, b = …` of a block, or for `a, b := …`.
-    /// `at` is a token after the names, or the last comma.
+    /// `at` is the index of a comma between the names, or of the operator.
     pub(super) fn bare_tuple(&self, at: usize) -> Option<String> {
         let is_part = |at| {
             matches!(
@@ -96,8 +96,8 @@ impl Unexpected<'_> {
         Some(format!("({})", names.text(self.code.source)))
     }
 
-    /// Returns the fix for `n += 1`. A `/=` that doesn't begin with a name, as
-    /// in `f(x) /= 1`, is how some languages write `!=`.
+    /// Returns the fix for `n += 1`. A `/=` inside an expression, as in
+    /// `f(x) -> x /= 1`, is how some languages write `!=`.
     pub(super) fn assignment(&self, operator: Part<'_>) -> Option<Fix> {
         let changed = self.bound_again(operator, |name| {
             self.changed_value(operator, name)
@@ -130,9 +130,9 @@ impl Unexpected<'_> {
         })
     }
 
-    /// Returns the fix that binds a name again, `n = n + 1`, or copies a
-    /// record, for the operator of a line that begins with `n` or `r.x`.
-    /// `value` returns the new value for `n` or `r.x`.
+    /// Returns the fix `n = n + 1` for the `+=` of `n += 1`, and
+    /// `r = {x: r.x + 1, *r}` for `r.x += 1`. `value` returns the new value for
+    /// `n` or for `r.x`.
     pub(super) fn bound_again(
         &self,
         operator: Part<'_>,
@@ -162,7 +162,8 @@ impl Unexpected<'_> {
     }
 }
 
-/// Whether `n outer (a inner b)` is the same without the parentheses.
+/// Whether `n outer a inner b` needs no parentheses. `n + a * b` doesn't, but
+/// `n * (a + b)` does.
 fn binds_tighter(inner: Kind, outer: &str) -> bool {
     let is_product = matches!(inner, Kind::Star | Kind::Slash | Kind::Percent);
     match outer {

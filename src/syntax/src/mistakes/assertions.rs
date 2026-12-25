@@ -28,8 +28,8 @@ impl Unexpected<'_> {
         Some(foreign::assertion_outside_function(written.as_deref()))
     }
 
-    /// Whether `test` or `assert` begins a test, and not a definition such as
-    /// `test a = …`.
+    /// Whether `test …` or `assert …` is a test, as in `test a == b`.
+    /// `test a = …` defines a function.
     pub(super) fn begins_test(&self) -> bool {
         self.begins_operand(0) && !self.code.row_from(self.at).contains(Kind::Eq)
     }

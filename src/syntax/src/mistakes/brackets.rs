@@ -41,13 +41,13 @@ impl Unexpected<'_> {
         Some(SyntaxError::new(self.span(-1, 0), message))
     }
 
-    /// Whether the token is the right bracket to close the one at `open`.
     fn is_closed_here(&self, open: usize) -> bool {
         partner(self.code.tokens[open]) == self.text(0)
     }
 
-    /// `open` is the innermost open bracket. In `[f(a]`, the `]` closes the
-    /// one outside it, so its `)` is missing. In `(a, b]`, the `]` is wrong.
+    /// Returns the error for a wrong closing bracket. In `(a, b]`, the `]` is
+    /// wrong. In `[f(a]`, it closes the `[`, so the `)` of the innermost
+    /// bracket, `open`, is missing.
     fn mismatched(&self, open: usize) -> SyntaxError {
         let outside = Unexpected { at: open, ..*self }.opener();
         let bracket = self.code.tokens[open];
@@ -71,7 +71,6 @@ impl Unexpected<'_> {
     }
 }
 
-/// Returns the error for a bracket that is never closed.
 pub(crate) fn unclosed(open: Token, source: &str) -> SyntaxError {
     SyntaxError::new(
         open.span(),

@@ -54,7 +54,7 @@ impl Unexpected<'_> {
         }
     }
 
-    /// Whether the line begins with `f :`.
+    /// Whether the line is a signature, such as `f : Nat -> Nat`.
     fn is_signature(&self) -> bool {
         let line = self.code.line;
         matches!(self.code.kind_at(line), Kind::Ident | Kind::EffectIdent)
@@ -204,7 +204,8 @@ impl Unexpected<'_> {
         ))
     }
 
-    /// Returns `A` for `(A)`. `(A, B)` is a tuple and stays as it is.
+    /// Returns `A` for the parameter type `(A)`, whose parentheses do nothing.
+    /// `(A, B)` is a tuple and stays as it is.
     fn without_group<'a>(&'a self, ty: Part<'a>) -> Part<'a> {
         let is_group = self.code.kind_at(ty.first) == Kind::LParen
             && self.code.closing_of(ty.first) == ty.end.checked_sub(1);

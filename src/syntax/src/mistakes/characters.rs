@@ -11,9 +11,9 @@ use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::{fixes, foreign, tokens};
 
 impl Unexpected<'_> {
-    /// Explains `// text`, `/* text */` and `-- text`. The parser can read the
-    /// `--` as two signs and stop later on the row, so this checks where the
-    /// row begins too.
+    /// Explains `// text`, `/* text */` and `-- text`. The parser reads
+    /// `-- a b` as `-(-a)` and stops at the `b`, so this checks where the row
+    /// begins too.
     pub(super) fn comment(&self) -> Option<SyntaxError> {
         let row = (self.code.line..=self.at)
             .rev()
@@ -34,7 +34,6 @@ impl Unexpected<'_> {
         })
     }
 
-    /// Explains a token that the lexer couldn't read.
     pub(super) fn unreadable(&self) -> SyntaxError {
         let text = self.text(0);
         let message = match text.chars().next() {

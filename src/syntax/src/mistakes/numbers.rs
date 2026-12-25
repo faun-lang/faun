@@ -15,10 +15,6 @@ const NUMBER_TYPES: [&str; 20] = [
     "f64", "f", "F", "L", "u", "U", "n",
 ];
 
-/// Up to this many digits, an `f64` has the exact value of a hexadecimal
-/// number.
-const LONGEST_EXACT: usize = 12;
-
 impl Unexpected<'_> {
     /// Explains `.5`, and `.name` that isn't an argument.
     pub(super) fn misplaced_dot(&self) -> Option<SyntaxError> {
@@ -78,8 +74,8 @@ impl Unexpected<'_> {
     }
 }
 
-/// Returns `12.0` for `0x1` and `8p3`, the parts of C's `0x1.8p3`: 1.5 times 2
-/// to the power of 3.
+/// Returns `12.0` for `0x1` and `8p3`, the parts of `0x1.8p3`. In C, that is
+/// 1.5 times 2 to the power of 3.
 fn decimal_of(whole: &str, fraction: &str) -> Option<String> {
     let (radix, base) = if whole.starts_with("0x") {
         (16, 16.0)
@@ -91,10 +87,8 @@ fn decimal_of(whole: &str, fraction: &str) -> Option<String> {
         None => (fraction, 0),
     };
     let digits = format!("{}{fraction}", &whole[2..]);
-    if digits.len() > LONGEST_EXACT {
-        return None;
-    }
     let places = i32::try_from(fraction.len()).ok()?;
+    // An `f64` has the exact value of every `u32`.
     let digits = u32::from_str_radix(&digits, radix).ok()?;
     let value = f64::from(digits) / f64::powi(base, places) * f64::powi(2.0, exponent);
     value.is_finite().then(|| format!("{value:?}"))

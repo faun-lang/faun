@@ -9,7 +9,7 @@ use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::{blocks, foreign};
 
 impl Unexpected<'_> {
-    /// `open` is the brace of the record that the token is in.
+    /// Explains a mistake in a record, where `open` is the index of its `{`.
     pub(super) fn record_mistake(&self, kind: Kind, open: usize) -> Option<SyntaxError> {
         let message = match kind {
             Kind::Bar => self.bar_in_braces(open)?,

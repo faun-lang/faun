@@ -92,8 +92,8 @@ impl<'a> Unexpected<'a> {
         ))
     }
 
-    /// Returns the `is` that the token's arm belongs to. The one in
-    /// `if x is A then b` has no arms.
+    /// Returns the `is` of `x is A then b`, whose `then` is the token. Returns
+    /// `None` for `if x is A then b`, where the `then` belongs to the `if`.
     fn matching_is(&self) -> Option<usize> {
         let mut at = self.at;
         while at > self.code.line {
@@ -188,7 +188,7 @@ impl<'a> Unexpected<'a> {
         Some(self.here(message))
     }
 
-    /// Explains `a ? b : c`, whose `b` is the token. The parser reads `a?`,
+    /// Explains `[a ? b : c]`, whose `b` is the token. The parser reads `a?`,
     /// which is valid.
     pub(super) fn ternary(&self) -> Option<SyntaxError> {
         if self.kind(-1) != Kind::Question || !self.begins_operand(0) {
@@ -256,8 +256,8 @@ impl<'a> Unexpected<'a> {
             .shown()
     }
 
-    /// Returns `b` for the token of `return b`, unless `b` is the pattern of
-    /// another arm.
+    /// Returns `b` for `return b`, whose `return` is the token. Returns `None`
+    /// if a `then` follows, because `b` is the pattern of the next arm.
     fn returned(&self) -> Option<Part<'a>> {
         self.code
             .expression_from(self.at + 1)
@@ -295,8 +295,8 @@ impl<'a> Unexpected<'a> {
         Some(format!("{condition} then {result}"))
     }
 
-    /// Returns `a else return c` for the `return` of
-    /// `if a then b else return c`.
+    /// Returns the early return `a else return c` for
+    /// `if a then b else return c`, whose `return` is the token.
     pub(crate) fn early_return_of_else(&self) -> Option<String> {
         let condition = self.code.expression_from(self.last_if()? + 1)?.shown()?;
         let returned = self.code.part(self.at..self.returned()?.end).shown()?;

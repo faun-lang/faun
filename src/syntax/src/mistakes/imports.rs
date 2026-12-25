@@ -64,7 +64,6 @@ impl Unexpected<'_> {
         })
     }
 
-    /// Returns what is between the `import` and the token at `end`.
     fn module_before(&self, end: usize) -> Option<&str> {
         self.code.part(self.code.line + 1..end).shown()
     }

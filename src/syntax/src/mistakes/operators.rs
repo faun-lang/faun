@@ -130,8 +130,8 @@ impl<'a> Unexpected<'a> {
         ))
     }
 
-    /// Returns `None` if the code around the operator doesn't show what was
-    /// meant.
+    /// Returns the fix for the operator `written`, or `None` if the code around
+    /// it doesn't show what was meant.
     fn fix_for(&self, operator: Part<'_>, written: &str) -> Option<Fix> {
         let whole = self.code.expression_around(operator.first);
         let whole = whole.as_deref();

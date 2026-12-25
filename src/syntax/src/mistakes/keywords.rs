@@ -71,8 +71,8 @@ impl Unexpected<'_> {
         })
     }
 
-    /// Whether the token is an argument, or in a list or a record. A keyword is
-    /// less likely there than two names without a comma between them.
+    /// Whether the token is in a call, a list or a record. In `[a, for x]`, a
+    /// missing comma is more likely than a loop.
     fn is_in_list(&self) -> bool {
         self.opener().is_some_and(|open| {
             matches!(

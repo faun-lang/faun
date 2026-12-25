@@ -12,8 +12,8 @@ use faun_diagnostics::syntax::foreign::{self, Index};
 /// The names that an error suggests for the members of a tuple.
 const MEMBERS: [&str; 3] = ["first", "second", "third"];
 
-/// A function whose tuple parameter is replaced by a pattern: `(_, second)`
-/// and `second` for the `p` and the `p.1` of `|p| p.1`.
+/// The parameters `(_, second)` and the body `second` of
+/// `|(_, second)| second`, which replaces `|p| p.1`.
 struct WithPattern {
     parameters: String,
     body: String,
@@ -53,7 +53,8 @@ impl<'a> Unexpected<'a> {
         SyntaxError::new(span, message)
     }
 
-    /// `written` is what is in the brackets, and `new` is `1` for `xs[0] = 1`.
+    /// Returns the kind of index. `written` is what is in the brackets, and
+    /// `new` is `1` for `xs[0] = 1`.
     fn index<'b>(&self, written: Option<&'b str>, new: Option<&'b str>) -> Index<'b> {
         let is_key = matches!(self.kind(1), Kind::StrStart | Kind::Char);
         match (written, new) {
@@ -154,8 +155,8 @@ impl<'a> Unexpected<'a> {
         is_short(&written).then_some(written)
     }
 
-    /// Returns the parameters of the innermost lambda that has one called
-    /// `name` and that the token is in.
+    /// Returns the parameters `p, q` of the lambda `|p, q| …` around the token.
+    /// If there are several, it is the innermost with a parameter `name`.
     fn lambda_with(&self, name: &str) -> Option<Part<'a>> {
         (self.code.line..self.at).rev().find_map(|close| {
             if !self.code.is_lambda_bar(close) || self.code.begins_lambda(close) {
@@ -189,8 +190,9 @@ impl<'a> Unexpected<'a> {
         is_short(&written).then_some(written)
     }
 
-    /// Returns `None` if `tuple` isn't one of the parameters, or if the code
-    /// already uses one of the [`MEMBERS`]. `body` is the body's first token.
+    /// Replaces the parameter `p` with `(_, second)`, and `p.1` in the body
+    /// with `second`. `body` is the body's first token. Returns `None` if the
+    /// code already uses one of the [`MEMBERS`].
     fn with_pattern(&self, tuple: &str, parameters: Part<'_>, body: usize) -> Option<WithPattern> {
         let body = self.code.expression_from(body)?;
         let is_used =
@@ -212,8 +214,8 @@ impl<'a> Unexpected<'a> {
         })
     }
 
-    /// Returns `body` with `first` for `tuple.0`, and adds `first` to `names`.
-    /// Returns `None` if `body` uses `tuple` in another way.
+    /// Returns `body` with `first` for `tuple.0`, and puts `first` in
+    /// `names[0]`. Returns `None` if `body` uses `tuple` in another way.
     fn name_members(
         &self,
         tuple: &str,

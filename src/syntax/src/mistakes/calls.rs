@@ -8,7 +8,7 @@ use crate::lex::Kind;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::foreign;
 
-/// The functions that write a line in other languages.
+/// The functions that print in other languages.
 const PRINTERS: [&str; 5] = ["print", "println", "printf", "puts", "echo"];
 
 /// The length of the longest string that `print "text"` is explained with.
@@ -77,7 +77,8 @@ impl Unexpected<'_> {
     fn named_argument(&self, open: usize) -> Option<SyntaxError> {
         let is_argument =
             self.kind(-1) == Kind::Ident && self.code.begins_argument(self.at.checked_sub(1)?);
-        // The `:` of `f(x: Nat) -> x`, `f : T(x: Nat)` or `T(a: Nat) : …`.
+        // These aren't calls, and the `:` is before a type: `f(x: Nat) -> x`,
+        // `f : T(x: Nat)` and `T(a: Nat) : …`.
         let is_declared = open == self.code.line + 1
             || self.code.kind_at(self.code.line) == Kind::TypeIdent
             || self.code.kind_at(self.code.line + 1) == Kind::Colon;
@@ -98,7 +99,8 @@ impl Unexpected<'_> {
         Some(SyntaxError::new(self.span(-1, 0), message))
     }
 
-    /// Whether the file contains `Tag({…`. The type of `Tag` isn't known yet.
+    /// Whether the file calls `Tag({…})` somewhere, which suggests that `Tag`
+    /// contains a record.
     fn takes_record(&self, tag: &str) -> bool {
         (0..self.code.tokens.len()).any(|at| {
             self.code.text_at(at) == tag
@@ -193,7 +195,8 @@ impl Unexpected<'_> {
         (ends_row && text.len() <= LONGEST_STRING).then_some(text)
     }
 
-    /// Returns the first token of `a.b.c`, which ends before the token.
+    /// Returns the first token of `a.b.c`, the function of `a.b.c x`, whose `x`
+    /// is the token.
     fn called_name(&self) -> Option<usize> {
         let is_dot = |at| self.code.kind_at(at) == Kind::Dot;
         let mut first = self.at.checked_sub(1)?;

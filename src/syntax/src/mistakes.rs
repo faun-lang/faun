@@ -59,13 +59,14 @@ impl Unexpected<'_> {
         self.known_mistake().unwrap_or_else(|| self.by_kind())
     }
 
-    /// Returns `None` if the error would only name the expected tokens.
+    /// Returns the error if it explains a mistake, and `None` if it would only
+    /// name the expected tokens.
     pub(crate) fn mistake(&self) -> Option<SyntaxError> {
         self.known_mistake()
             .or_else(|| self.likely_mistake().map(|_| self.by_kind()))
     }
 
-    /// Finds a mistake that doesn't depend on what kind of token this is.
+    /// Finds a mistake that is certain from the code, such as `&&`.
     pub(crate) fn known_mistake(&self) -> Option<SyntaxError> {
         self.unfinished_line()
             .or_else(|| self.braced_block())
@@ -90,7 +91,7 @@ impl Unexpected<'_> {
     }
 
     /// Finds a mistake at a token that is valid elsewhere, such as the `=` of
-    /// `if a = b`.
+    /// `if a = b`. It is used after [`Self::known_mistake`] finds none.
     pub(crate) fn likely_mistake(&self) -> Option<SyntaxError> {
         let kind = self.kind(0);
         let open = self.opener();
@@ -124,14 +125,15 @@ impl Unexpected<'_> {
         }
     }
 
-    /// Whether the row before the token is complete, but the parser expected
-    /// more of it, as in `x = (a` where the next row begins with `b`.
+    /// Whether the token begins a new row, but the parser expected more of the
+    /// row before it, as for the `b` in `x = (a`, a newline and `b`.
     fn ends_row_early(&self) -> bool {
         self.follows_operand() && !self.kind(0).is_closing() && self.code.begins_row(self.at)
     }
 
     fn end_of_row(&self) -> SyntaxError {
-        // A row that isn't indented can't be in the bracket.
+        // In `x = (a`, a newline and `b = 2`, the `b` isn't indented, so the
+        // `(` was never closed.
         if let Some(open) = self.opener()
             && self.expects("`,`")
             && self.code.column(self.at) == 0
@@ -212,7 +214,8 @@ impl Unexpected<'_> {
             .map_or("", |at| self.code.text_at(at))
     }
 
-    /// Returns the span from the token at offset `first` to the one at `last`.
+    /// Returns the span of several tokens: `span(-1, 0)` contains the token and
+    /// the one before it.
     fn span(&self, first: isize, last: isize) -> Span {
         let token = |offset| {
             let at = self.at.checked_add_signed(offset);
@@ -222,12 +225,10 @@ impl Unexpected<'_> {
         token(first).span().through(token(last).span())
     }
 
-    /// Returns an error at the token.
     fn here(&self, message: Message) -> SyntaxError {
         SyntaxError::new(self.span(0, 0), message)
     }
 
-    /// Whether there is no space between the token and the one before.
     fn touches_previous(&self) -> bool {
         self.at > 0 && self.code.touches_next(self.at - 1)
     }
@@ -240,7 +241,6 @@ impl Unexpected<'_> {
         self.kind(offset).begins_expression()
     }
 
-    /// Whether the token at `offset` is the last on its row.
     fn ends_row(&self, offset: isize) -> bool {
         self.at
             .checked_add_signed(offset + 1)

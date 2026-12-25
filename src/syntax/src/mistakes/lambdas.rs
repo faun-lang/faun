@@ -93,7 +93,7 @@ impl<'a> Unexpected<'a> {
         })
     }
 
-    /// Returns the first token of `part` that isn't in `x, y, _`.
+    /// Returns the first token after the parameters: the `:` of `x, y: x + y`.
     fn after_parameters(&self, part: Part<'_>) -> Option<usize> {
         (part.first..part.end).find(|&at| {
             !matches!(
@@ -205,8 +205,8 @@ impl<'a> Unexpected<'a> {
         blocks::lambda_with_name(function, &read, calls_effect)
     }
 
-    /// Returns the names in a lambda's `body` that this definition binds:
-    /// `n` in `g(n) -> (f = |x| x + n …)`.
+    /// Returns the names that a lambda's `body` reads from the function around
+    /// it: `n` for `f = |x| x + n` in `g(n) -> …`.
     fn names_read(&self, parameters: Span, body: Span) -> Vec<&'a str> {
         let first = self.code.line + 1;
         let head_end = (first..self.at)

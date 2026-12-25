@@ -45,7 +45,8 @@ impl Unexpected<'_> {
         let word = self.code.text_at(first);
         let is_alias = word == "type" && self.code.text_at(next) == "alias";
         let fix = match word {
-            // The parser reads the `let x = 1` above an `in x` as its own line.
+            // In `let x = 1`, a newline and `in x`, the `in` begins a line of
+            // its own.
             "in" => fixes::bind_in_block(None),
             _ if self.at == first => return None,
             _ if is_alias => self.type_named(next + 1)?,
@@ -244,7 +245,8 @@ impl Unexpected<'_> {
         Some(fixes::start_with_type(self.code.text_at(name), meaning))
     }
 
-    /// Returns `f` for the `async` of `async fn f(x)`.
+    /// Returns `f` for `async fn f(x)`, where `first` is the index of the
+    /// `async`.
     pub(super) fn declared_name(&self, first: usize) -> Option<&str> {
         let row = self.code.row_from(first);
         let name = (row.first..row.end).find(|&at| {

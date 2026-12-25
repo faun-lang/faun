@@ -12,8 +12,9 @@ use faun_diagnostics::syntax::foreign;
 /// The methods that call a lambda with each element.
 const LOOPS: [&str; 5] = ["each!", "each", "for_each", "forEach", "map"];
 
-/// The length of the longest line `total = xs.fold(…)` that an error shows. It
-/// can be longer than an expression, because it is on a row of its own.
+/// The length of the longest `total = xs.fold(…)` that an error shows. It can
+/// be longer than an expression in a sentence, because the error prints it on a
+/// row of its own.
 const LONGEST_LINE: usize = 80;
 
 impl Unexpected<'_> {
@@ -112,8 +113,8 @@ impl Unexpected<'_> {
         is_short(&written).then_some(written)
     }
 
-    /// Explains `|x| total = total + x`. A lambda such as `|x| y = x + 1`,
-    /// whose value doesn't contain `y`, was more likely meant to bind `y`.
+    /// Explains `|x| total = total + x`. Returns `None` for `|x| y = x + 1`,
+    /// which doesn't read `y`, so it was meant to bind a new name.
     pub(super) fn binding_in_lambda(&self) -> Option<Message> {
         let name = self.name_bound_in_lambda(self.at)?;
         let value = self.code.expression_from(self.at + 1)?;
