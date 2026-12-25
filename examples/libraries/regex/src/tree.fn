@@ -20,15 +20,23 @@ Tree : [
 
 Most = Result(Nat, [Unbounded])
 
-# Why a pattern is not one.
+# What is wrong with a pattern.
 Problem = [
+  # A `(` has no `)`, or a `)` no `(`.
   Unbalanced,
+  # A `[` has no `]`.
   UnclosedClass,
+  # A `*`, `+`, `?` or `{` follows nothing.
   NothingToRepeat,
+  # A repetition directly follows another, as in `a**`.
   RepeatedRepeat,
+  # The braces have no count, one over a thousand, or a most below the least.
   InvalidRepeat,
+  # A backslash is followed by something that has no meaning there.
   InvalidEscape,
+  # A range in a class ends before it starts, or an end is not one character.
   InvalidRange,
+  # Other engines know this form, such as `(?=a)`, and this one does not.
   Unsupported,
 ]
 
