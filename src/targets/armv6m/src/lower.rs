@@ -14,9 +14,7 @@ use faun_machine::ir::{Direction, FrameLayout, FunctionId, Program, Width};
 use faun_machine::targets::code::Label;
 use faun_regalloc::layout;
 use faun_regalloc::parallel_copy::{self, Move, Place};
-use faun_regalloc::registers::{
-    self, BlockId, BlockPoints, InstPoints, Liveness, Location, Point, SpillSlot, VReg, place,
-};
+use faun_regalloc::registers::{self, BlockId, BlockPoints, InstPoints, Liveness, Point, VReg};
 use faun_regalloc::{FrameOrder, FrameSlot, FunctionId as Owner, RegSet};
 
 type Allocation = registers::Allocation<Reg>;
@@ -389,9 +387,9 @@ impl Lowering<'_> {
         });
     }
 
-    fn slot_offset(&self, owner: Owner, slot: u32) -> u32 {
+    fn slot_offset(&self, owner: Owner, slot: FrameSlot) -> u32 {
         let frame = &self.frames[owner.index()];
-        (frame.outgoing + frame.locals + frame.order.slot(FrameSlot::at(slot))) * WORD_BYTES
+        (frame.outgoing + frame.locals + frame.order.slot(slot)) * WORD_BYTES
     }
 
     fn incoming_offset(&self, owner: Owner, slot: u32) -> u32 {
@@ -399,8 +397,8 @@ impl Lowering<'_> {
     }
 
     fn stores(&mut self, point: Point, owner: Owner) {
-        let stores: Vec<(Reg, SpillSlot)> = self.allocation.stores_at(point).collect();
-        for (reg, SpillSlot(slot)) in stores {
+        let stores: Vec<(Reg, FrameSlot)> = self.allocation.stores_at(point).collect();
+        for (reg, slot) in stores {
             self.stack_store(reg, self.slot_offset(owner, slot));
         }
     }
@@ -416,7 +414,7 @@ impl Lowering<'_> {
             .transitions_at(point)
             .iter()
             .filter(|transition| chosen(transition))
-            .map(|transition| Move::between(place(transition.from), place(transition.to)))
+            .map(|transition| Move::between(transition.from, transition.to))
             .collect();
         self.copies(&copies, owner)
     }
@@ -432,15 +430,15 @@ impl Lowering<'_> {
             match (movement.source, movement.destination) {
                 (Place::Register(src), Place::Register(dst)) => self.asm.mov(dst, src),
                 (Place::Frame(src), Place::Register(dst)) => {
-                    self.stack_load(dst, self.slot_offset(owner, src.number()));
+                    self.stack_load(dst, self.slot_offset(owner, src));
                 }
                 (Place::Register(src), Place::Frame(dst)) => {
-                    self.stack_store(src, self.slot_offset(owner, dst.number()));
+                    self.stack_store(src, self.slot_offset(owner, dst));
                 }
                 (Place::Frame(src), Place::Frame(dst)) if src == dst => {}
                 (Place::Frame(src), Place::Frame(dst)) => {
-                    self.stack_load(SCRATCH, self.slot_offset(owner, src.number()));
-                    self.stack_store(SCRATCH, self.slot_offset(owner, dst.number()));
+                    self.stack_load(SCRATCH, self.slot_offset(owner, src));
+                    self.stack_store(SCRATCH, self.slot_offset(owner, dst));
                 }
             }
         }
@@ -457,13 +455,10 @@ impl Lowering<'_> {
             .allocation
             .transitions_at(points.early)
             .iter()
-            .map(|transition| Move::between(place(transition.from), place(transition.to)))
+            .map(|transition| Move::between(transition.from, transition.to))
             .collect();
         for at in inst.operands.range() {
-            let copy = Move::between(
-                place(self.allocation.sources[at]),
-                place(self.allocation.operands[at]),
-            );
+            let copy = Move::between(self.allocation.sources[at], self.allocation.operands[at]);
             if !copies.contains(&copy) {
                 copies.push(copy);
             }
@@ -823,12 +818,12 @@ impl Lowering<'_> {
 }
 
 const fn leaves_register(transition: &Transition) -> bool {
-    matches!(transition.from, Location::Register(_))
+    matches!(transition.from, Place::Register(_))
 }
 
-fn register(location: Location<Reg>) -> Result<Reg, String> {
+fn register(location: Place<Reg>) -> Result<Reg, String> {
     match location {
-        Location::Register(reg) => Ok(reg),
-        Location::Spill(_) => Err("an operand the instruction reads is in memory".to_owned()),
+        Place::Register(reg) => Ok(reg),
+        Place::Frame(_) => Err("an operand the instruction reads is in memory".to_owned()),
     }
 }

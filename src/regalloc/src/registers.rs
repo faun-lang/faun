@@ -59,7 +59,7 @@ mod states;
 mod tests;
 mod verify;
 
-pub use allocation::{Allocation, Location, SpillSlot, Store, Transition, place};
+pub use allocation::{Allocation, Store, Transition};
 pub use code::{
     Block, Code, Constraint, Function, Inst, OperandSpec, Rounds, Terminator, successors,
 };

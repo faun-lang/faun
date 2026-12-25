@@ -7,7 +7,8 @@ use super::preferences::{Preferences, find_hazards};
 use super::spills::Write;
 use super::states::{Spot, States};
 use super::*;
-use crate::{FunctionId, RegSet};
+use crate::parallel_copy::Place;
+use crate::{FrameSlot, FunctionId, RegSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Two {
@@ -44,10 +45,7 @@ fn last_use_of_repeated_operand_frees_register_for_result() {
     close(&mut code, 0, Terminator::Halt);
     let (_, allocation) = allocate(&code).unwrap();
     assert!(allocation.transitions().is_empty());
-    assert_eq!(
-        allocation.results,
-        vec![Some(Location::Register(Two::A)); 3]
-    );
+    assert_eq!(allocation.results, vec![Some(Place::Register(Two::A)); 3]);
 }
 
 pub(super) fn under_pressure(count: usize) -> Code<Two> {
@@ -223,7 +221,7 @@ fn value_copied_for_a_tie_leaves_a_scratch_register() {
     let (_, allocation) = allocate(&code).unwrap();
     assert_eq!(
         allocation.results[tied.index()],
-        Some(Location::Register(Two::B))
+        Some(Place::Register(Two::B))
     );
 }
 
@@ -400,8 +398,8 @@ fn single_spill_stores_at_eviction() {
         .iter()
         .filter(|transition| {
             transition.value == VReg::at(0)
-                && matches!(transition.from, Location::Register(_))
-                && matches!(transition.to, Location::Spill(_))
+                && matches!(transition.from, Place::Register(_))
+                && matches!(transition.to, Place::Frame(_))
         })
         .count();
     assert_eq!(written, 1, "{:?}", allocation.transitions());
@@ -495,15 +493,13 @@ fn slot_used_most_is_numbered_first() {
         let transitions = allocation.transitions().iter();
         let mut moved = transitions.filter(|transition| transition.value == VReg::at(value));
         moved.find_map(|transition| match (transition.from, transition.to) {
-            (Location::Spill(SpillSlot(slot)), _) | (_, Location::Spill(SpillSlot(slot))) => {
-                Some(slot)
-            }
+            (Place::Frame(slot), _) | (_, Place::Frame(slot)) => Some(slot),
             _ => None,
         })
     };
     assert_eq!(
         [slot(3), slot(0)],
-        [Some(1), Some(2)],
+        [1, 2].map(|at| Some(FrameSlot::at(at))),
         "{:?}",
         allocation.transitions()
     );
@@ -1187,6 +1183,34 @@ fn loop_parameter_leaves_a_register_that_another_value_is_read_in() {
     }
 }
 
+/// `v0 = call; v1 = result; v2 = result`, once with the results right after
+/// the call and once with another instruction between them. `v1` is in `A` and
+/// `v2` in `B`, so `B` must stay free while `v1` is named, but only if `v2`
+/// comes from the same call.
+#[test]
+fn call_results_wait_in_their_registers() {
+    for is_split in [false, true] {
+        let mut code = defines_then_reads(1, &[]);
+        let mut results = Vec::new();
+        for (at, reg) in [Two::A, Two::B].into_iter().enumerate() {
+            if is_split {
+                append(&mut code, &[], None);
+            }
+            append(&mut code, &[], Some(VReg::at(at + 1)));
+            code.specs.last_mut().unwrap().constraint = Constraint::Fixed(reg);
+            results.push(*code.order.last().unwrap());
+        }
+        code.reserve_call_results(|id| results.contains(&id));
+        let first = if is_split {
+            RegSet::just(Two::A)
+        } else {
+            RegSet::of(&[Two::A, Two::B])
+        };
+        assert_eq!(code.instructions[results[0]].scratch, first);
+        assert_eq!(code.instructions[results[1]].scratch, RegSet::just(Two::B));
+    }
+}
+
 /// One instruction reads `v0` in any register and `v1` in `A`, so `v0` is
 /// defined in `B`.
 #[test]
@@ -1196,7 +1220,7 @@ fn operand_avoids_the_fixed_register_of_another() {
     code.specs.last_mut().unwrap().constraint = Constraint::Fixed(Two::A);
     code.blocks[BlockId::at(0)].instructions = Range::of(0, code.order.len());
     let (_, allocation) = allocate(&code).unwrap();
-    assert_eq!(allocation.results[0], Some(Location::Register(Two::B)));
+    assert_eq!(allocation.results[0], Some(Place::Register(Two::B)));
     assert!(allocation.transitions().is_empty());
 }
 
@@ -1388,7 +1412,7 @@ fn evicted_value_avoids_clobbered_register() {
 /// Allocates `v2 = v0 op v1` for a commutative `op`, followed by reads of
 /// `v0` and `v2`, and of `v1` with `read_right_again`. Returns where the
 /// result is and where `v1` was.
-fn commuted(read_right_again: bool) -> (Allocation<Two>, Location<Two>, Location<Two>) {
+fn commuted(read_right_again: bool) -> (Allocation<Two>, Place<Two>, Place<Two>) {
     let mut code = defines_then_reads(2, &[]);
     code.values = 3;
     code.blocks = Pool::default();

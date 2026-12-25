@@ -113,6 +113,45 @@ fn branches_directly_on_comparison() {
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
+/// Branches on whether `make`'s tag is `expected`.
+fn asking_tag(expected: u64, make: impl Fn(&mut super::Builder) -> ValueId) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let tag = make(b);
+        let expected = b.constant(BIT, expected);
+        let asks = b.compare(Relation::Equal, tag, expected);
+        let answer = arms(b, asks);
+        b.ret(&[answer]);
+    });
+    p
+}
+
+/// After legalization, `if (value & 1) == 1` branches on the bit. Before it,
+/// passes look for the comparison. A tag that is loaded is always compared.
+#[test]
+fn branches_on_an_extracted_bit_without_comparing_it() {
+    let compares = |p: &Program| count(p, |op| matches!(*op, Op::Compare { .. }));
+    let legalized = super::Optimization::Legalized {
+        constant_division_bits: 0,
+        software_division: false,
+    };
+    for (expected, answer) in [(1, 10u8), (0, 20)] {
+        let extracted = settled(&asking_tag(expected, |b| {
+            let three = unknown(b, Class::Word, 3);
+            b.convert(BIT, three)
+        }));
+        assert_eq!(compares(&extracted), 1);
+        let held = super::prune::prune(super::simplify(&extracted, legalized));
+        assert_eq!(compares(&held), 0, "{held:?}");
+        assert_eq!(returns(&held), BigUint::from(answer));
+
+        let loaded = settled(&asking_tag(expected, |b| unknown(b, BIT, 1)));
+        let held = super::prune::prune(super::simplify(&loaded, legalized));
+        assert_eq!(compares(&held), 1, "{held:?}");
+        assert_eq!(returns(&held), BigUint::from(answer));
+    }
+}
+
 /// Constructor order can differ from the order used by the comparison.
 #[test]
 fn preserves_tag_arm_order_when_fusing() {

@@ -5,15 +5,11 @@
 
 mod lower;
 
-use super::{
-    Constraint, FramePointers, Immediate, Inst, Opcode, OperandSpec, Placed, RESULT_REGISTERS, Reg,
-    Selected,
-};
+use super::{Constraint, FramePointers, Inst, Opcode, OperandSpec, Placed, Reg, Selected};
 use crate::Options;
 use crate::machine::Allocated;
 use crate::system::System;
 use barb::index::Range;
-use faun_regalloc as codegen;
 use faun_regalloc::layout;
 use faun_regalloc::registers::{self, Code};
 use lower::COPY_SCRATCH;
@@ -21,7 +17,6 @@ use lower::COPY_SCRATCH;
 pub(super) use registers::{BlockPoints, InstPoints, Liveness, Point};
 
 type Allocation = registers::Allocation<Reg>;
-type Location = registers::Location<Reg>;
 
 /// Nothing outside the program calls into it, so no register needs
 /// preserving for a caller. `r11` and `rsp` have their own jobs.
@@ -105,7 +100,7 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
             entry: function.entry,
         })
         .collect();
-    Code {
+    let mut code = Code {
         values: selected.widths.len(),
         operands: selected.operands.clone(),
         instructions,
@@ -122,7 +117,9 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
         copy_scratch: COPY_SCRATCH,
         deferred: selected.call_blocks(),
         rounds: selected.rounds.clone(),
-    }
+    };
+    code.reserve_call_results(|id| selected.instructions[id].opcode == Opcode::CallResult);
+    code
 }
 
 /// Whether a constant writes each value.
@@ -160,22 +157,9 @@ fn allocator_inst(inst: &Inst, commutes: bool, specs: &mut Vec<OperandSpec>) -> 
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, count),
-        scratch: inst.scratch().union(call_result_scratch(inst)),
+        scratch: inst.scratch(),
         clobbers: inst.clobbers(),
         calls: inst.calls(),
-    }
-}
-
-/// Between the call and where this result is named, nothing else may be
-/// placed in the registers of this result and the results after it. It
-/// would overwrite what the call left there.
-fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
-    match (inst.opcode, inst.immediate) {
-        (Opcode::CallResult, Immediate::Integer(place)) => {
-            let place = usize::try_from(place).unwrap_or(usize::MAX);
-            codegen::RegSet::of(RESULT_REGISTERS.get(place..).unwrap_or_default())
-        }
-        _ => codegen::RegSet::EMPTY,
     }
 }
 
@@ -184,6 +168,7 @@ mod tests {
     use super::*;
     use crate::selected::select_plain as select;
     use faun_machine::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
+    use faun_regalloc::parallel_copy::Place;
 
     #[test]
     fn loops_record_results_and_edge_moves() {
@@ -218,7 +203,7 @@ mod tests {
             allocation.operands[selected.instructions[registers::InstId::at(multiply)]
                 .operands
                 .range()],
-            [Location::Register(Reg::Rax), Location::Register(Reg::Rcx)]
+            [Place::Register(Reg::Rax), Place::Register(Reg::Rcx)]
         );
         let uses = selected.instructions[registers::InstId::at(multiply)]
             .operands
@@ -307,8 +292,8 @@ mod tests {
             let (_, allocation) =
                 registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
             let spilled = allocation.transitions().iter().any(|transition| {
-                matches!(transition.from, Location::Register(_))
-                    && matches!(transition.to, Location::Spill(_))
+                matches!(transition.from, Place::Register(_))
+                    && matches!(transition.to, Place::Frame(_))
             });
             assert_eq!(spilled, recursive);
         }

@@ -20,13 +20,13 @@ use super::numbers::Numbers;
 use super::scan::Scanned;
 use super::spills::Stores;
 use super::states::Spot;
-use super::{BlockId, Input, Location, SpillSlot, VReg, place};
+use super::{BlockId, Input, VReg};
 use crate::parallel_copy::Place;
 use crate::{FrameSlot, FunctionId, Register};
 
 /// The slot of each spilled value, numbered within its function. Slot zero is
 /// reserved for breaking cycles of moves.
-pub(super) struct Slots(Vec<Option<SpillSlot>>);
+pub(super) struct Slots(Vec<Option<FrameSlot>>);
 
 impl Slots {
     /// The slot of `value`.
@@ -34,19 +34,15 @@ impl Slots {
     /// # Panics
     ///
     /// Panics if `value` is never spilled.
-    pub(super) fn of(&self, value: VReg) -> SpillSlot {
+    pub(super) fn of(&self, value: VReg) -> FrameSlot {
         self.0[value.index()].expect("a value in memory has a slot")
     }
 
-    pub(super) fn locate<R>(&self, value: VReg, spot: Spot<R>) -> Location<R> {
+    pub(super) fn place<R>(&self, value: VReg, spot: Spot<R>) -> Place<R> {
         match spot {
-            Spot::Register(reg) => Location::Register(reg),
-            Spot::Memory => Location::Spill(self.of(value)),
+            Spot::Register(reg) => Place::Register(reg),
+            Spot::Memory => Place::Frame(self.of(value)),
         }
-    }
-
-    pub(super) fn place<R: Register>(&self, value: VReg, spot: Spot<R>) -> Place<R> {
-        place(self.locate(value, spot))
     }
 }
 
@@ -72,13 +68,13 @@ index!(Spilled);
 index!(SlotIndex);
 
 impl SlotIndex {
-    const fn slot(self) -> SpillSlot {
-        SpillSlot(self.0 + 1)
+    const fn slot(self) -> FrameSlot {
+        FrameSlot::at(self.0 + 1)
     }
 
     /// Returns `None` for slot zero.
-    fn of(SpillSlot(slot): SpillSlot) -> Option<Self> {
-        slot.checked_sub(1).map(Self)
+    fn of(slot: FrameSlot) -> Option<Self> {
+        slot.number().checked_sub(1).map(Self)
     }
 }
 
@@ -221,10 +217,7 @@ impl Shared {
         for edge in &mut edges {
             let order = &orders[input.code.blocks[edge.from].owner.index()];
             for movement in &mut edge.moves {
-                *movement = movement.with_frame_slots(|slot| {
-                    let SpillSlot(slot) = order.renumber(SpillSlot(slot.number()));
-                    FrameSlot::at(slot)
-                });
+                *movement = movement.with_frame_slots(|slot| order.renumber(slot));
             }
         }
         Ordered {
@@ -271,7 +264,7 @@ impl Shared {
         for edge in edges {
             for place in (edge.moves.iter()).flat_map(|copy| [copy.source, copy.destination]) {
                 if let Place::Frame(slot) = place {
-                    count(code.blocks[edge.from].owner, SpillSlot(slot.number()));
+                    count(code.blocks[edge.from].owner, slot);
                 }
             }
         }
@@ -327,7 +320,7 @@ impl Order {
         }
     }
 
-    fn renumber(&self, slot: SpillSlot) -> SpillSlot {
+    fn renumber(&self, slot: FrameSlot) -> FrameSlot {
         SlotIndex::of(slot).map_or(slot, |slot| self.numbers[slot.index()].slot())
     }
 }

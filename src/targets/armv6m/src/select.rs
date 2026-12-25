@@ -128,14 +128,6 @@ impl Operation {
             RegSet::EMPTY
         }
     }
-
-    /// The call's later results stay in their registers until each is named.
-    fn scratch(self) -> RegSet {
-        match self {
-            Self::CallResult(at) => RegSet::of(&CALL_REGISTERS[at..]),
-            _ => RegSet::EMPTY,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -824,6 +816,9 @@ impl Selector<'_> {
             );
             push_block(&mut code, &draft);
         }
+        code.reserve_call_results(|id| {
+            matches!(self.instructions[id].operation, Operation::CallResult(_))
+        });
         Selected {
             reads: reads(&code),
             instructions: self.instructions,
@@ -866,7 +861,7 @@ fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst 
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, specs.len() - start),
-        scratch: inst.operation.scratch(),
+        scratch: RegSet::EMPTY,
         clobbers: inst.operation.clobbers(),
         calls: None,
     }

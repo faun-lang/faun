@@ -8,8 +8,8 @@
 use crate::FunctionId;
 use crate::parallel_copy::{self, Move, MovePlan, Place};
 use crate::registers::{
-    Allocation, BlockId, BlockPoints, InstId, InstPoints, Liveness, Location, Point, Terminator,
-    Transition, VReg, place, successors,
+    Allocation, BlockId, BlockPoints, InstId, InstPoints, Liveness, Point, Terminator, Transition,
+    VReg, successors,
 };
 use crate::selection::{Immediate, Opcode, Selected};
 use crate::{FrameOrder, RegSet, Register};
@@ -231,10 +231,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             .map(|&transition| copy_of(transition))
             .collect();
         for at in inst.operands.range() {
-            let copy = Move::between(
-                place(self.allocation.sources[at]),
-                place(self.allocation.operands[at]),
-            );
+            let copy = Move::between(self.allocation.sources[at], self.allocation.operands[at]);
             if !copies.contains(&copy) {
                 copies.push(copy);
             }
@@ -255,7 +252,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         let copies: Vec<_> = transitions
             .iter()
             .filter(|transition| {
-                let before = matches!(transition.from, Location::Register(_));
+                let before = matches!(transition.from, Place::Register(_));
                 before == (side == Side::Before)
             })
             .map(|&transition| copy_of(transition))
@@ -435,7 +432,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
 }
 
 const fn copy_of<R: Register>(transition: Transition<R>) -> Move<R> {
-    Move::between(place(transition.from), place(transition.to))
+    Move::between(transition.from, transition.to)
 }
 
 /// Whether some cycle of calls grows the stack. A cycle of tail calls doesn't,

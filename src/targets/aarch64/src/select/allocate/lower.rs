@@ -7,7 +7,7 @@
 //! register with these. As on x86-64, a function opens its frame only on the
 //! paths that need it.
 
-use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
+use super::{Allocation, BlockPoints, InstPoints, Liveness, Point};
 use crate::import::Import;
 use crate::machine::{
     ADDRESS_SCRATCH, AddImmediate, AddOp, Address, Alu, BitfieldKind, Builder, COPY, Cond, FloatOp,
@@ -25,7 +25,6 @@ use faun_machine::ir::{Direction, Offset, Width};
 use faun_regalloc::FunctionId;
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{Move, MovePlan, Place};
-use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FrameSlot};
 
@@ -697,8 +696,8 @@ impl<'a> Lowering<'a> {
             return;
         }
         let owner = self.code.owner_at(point);
-        for (reg, SpillSlot(slot)) in stores {
-            let offset = self.frame_offset(owner, FrameSlot::at(slot));
+        for (reg, slot) in stores {
+            let offset = self.frame_offset(owner, slot);
             self.asm.store(MemWidth::B64, reg, Reg::SP, offset);
         }
     }
@@ -764,13 +763,13 @@ impl<'a> Lowering<'a> {
         let uses = &self.allocation.operands[inst.operands.range()];
         let written = self.asm.code.insts().len();
         let reg = |at: usize| match uses[at] {
-            Location::Register(reg) => Ok(reg),
-            Location::Spill(_) => Err("aarch64 instruction operand is spilled".to_owned()),
+            Place::Register(reg) => Ok(reg),
+            Place::Frame(_) => Err("aarch64 instruction operand is spilled".to_owned()),
         };
         let result_reg = self.allocation.results[points.instruction.index()]
             .map(|location| match location {
-                Location::Register(reg) => Ok(reg),
-                Location::Spill(_) => Err("aarch64 instruction result is spilled".to_owned()),
+                Place::Register(reg) => Ok(reg),
+                Place::Frame(_) => Err("aarch64 instruction result is spilled".to_owned()),
             })
             .transpose()?;
         let result = || result_reg.ok_or_else(|| "aarch64 instruction has no result".to_owned());
@@ -1547,8 +1546,8 @@ impl<'a> Lowering<'a> {
                     .take()
                     .filter(|&(value, _)| value == condition);
                 let register = match self.allocation.conditions[layout.block.index()] {
-                    Some(Location::Register(reg)) => reg,
-                    Some(Location::Spill(_)) => {
+                    Some(Place::Register(reg)) => reg,
+                    Some(Place::Frame(_)) => {
                         return Err("aarch64 branch condition is spilled".to_owned());
                     }
                     None => return Err("aarch64 branch has no condition".to_owned()),
