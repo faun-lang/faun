@@ -1,0 +1,7 @@
+error: `?` can return an `Error` early, but this body never returns
+ --> an_early_return_needs_a_body_that_returns.fn:2:7
+  |
+2 |   n = Nat.from_str("1")?
+  |       ^^^^^^^^^^^^^^^^^^
+  |
+  = help: leave with an exit instead: `result is Ok(value) else return host.exit!(1)`

@@ -6,7 +6,7 @@ use std::path::Path;
 use super::{Interface, Loader, Root, existing_folder, module_path};
 use crate::ast::Exposure;
 use crate::lex::{Kind, lex};
-use crate::spelling::closest;
+use crate::spelling::{closest, familiar_type};
 use crate::{Symbol, Symbols};
 
 /// The path to write in place of `parts`, which `importer` imports and which
@@ -91,9 +91,16 @@ pub(super) fn imported_name(
         .keys()
         .chain(face.constructors.keys())
         .filter(|_| !exposure.constructors);
+    let exported = exposure.exported.text(source);
+    let familiar = familiar_type(exported)
+        .and_then(|familiar| symbols.find(familiar))
+        .filter(|familiar| face.types.contains_key(familiar));
+    if let Some(familiar) = familiar {
+        return Some(symbols.text(familiar).to_owned());
+    }
     let names = face.types.keys().chain(others);
     closest(
-        exposure.exported.text(source),
+        exported,
         names.map(|&name| symbols.text(name)).filter(keeps_kind),
     )
     .map(str::to_owned)

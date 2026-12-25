@@ -42,14 +42,15 @@ Bytes = List(U8)
 # A block of bytes or the end of a stream.
 Chunk = [Data(List(U8)), End]
 
-# How a file to write is opened.
+# The mode for opening a file to write.
 #
 # `Overwrite` empties the file and `Append` writes at its end. Both create a
 # missing file. `CreateNew` fails with `Error(AlreadyExists)` if the file
 # exists.
 OutputMode : [Overwrite, Append, CreateNew]
 
-# Whether opening a file to edit fails on a missing one, or creates it.
+# The mode for opening a file to edit. `Existing` fails if the file is missing,
+# and `ExistingOrNew` creates it.
 EditMode : [Existing, ExistingOrNew]
 
 # A directory entry with its name and kind.
@@ -63,7 +64,7 @@ Kind = [Regular, Folder, Link, Special]
 # the length of the target path in bytes.
 Info = {kind: Kind, size: Nat}
 
-# A failure to open a file or directory.
+# A failure to open a file or directory, or to rename or remove a file.
 OpenError = [
   Missing,
   Denied,

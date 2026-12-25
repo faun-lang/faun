@@ -288,7 +288,7 @@ impl ClauseResolver<'_> {
                     || matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
                         && self.is_value_reference(&applied.kind)
                 {
-                    return Err(self.called_value(tree[head].span));
+                    return Err(self.called_value(tree[head].span, tree[arguments].len()));
                 }
                 let mut arguments = self.parts(tree[arguments].iter().copied())?;
                 // A tag's identity follows its values.
@@ -336,7 +336,7 @@ impl ClauseResolver<'_> {
                     let found = found?;
                     if matches!(found, h::ExprKind::Global(global) if self.values.contains(&global))
                     {
-                        return Err(self.called_value(tree[head].span.through(member.0)));
+                        return Err(self.called_value(tree[head].span.through(member.0), 0));
                     }
                     let arguments = self.parts(tree[arguments].iter().copied())?;
                     h::ExprKind::Call(
@@ -459,12 +459,13 @@ impl ClauseResolver<'_> {
         let before = self.locals.clone();
         let condition = self.condition(condition);
         let yes = condition.and_then(|condition| {
-            let yes = self.apart(|resolver| resolver.body(yes, &before))?;
+            let yes =
+                self.apart(|resolver| resolver.branch(|resolver| resolver.body(yes, &before)))?;
             Ok((condition, yes))
         });
         self.hide(&before, HiddenPlace::If);
         self.locals.clone_from(&before);
-        let no = yes.and_then(|yes| Ok((yes, self.expr(no)?)));
+        let no = yes.and_then(|yes| Ok((yes, self.branch(|resolver| resolver.expr(no))?)));
         self.locals = before;
         let ((condition, yes), no) = no?;
         Ok(h::ExprKind::If(
@@ -683,12 +684,13 @@ impl ClauseResolver<'_> {
                 && matches!(definition.kind, h::ExprKind::Global(global) if self.values.contains(&global)))
     }
 
-    pub(super) fn called_value(&self, span: s::Span) -> PassError {
+    pub(super) fn called_value(&self, span: s::Span, arguments: usize) -> PassError {
         error(
             self.module,
             span,
             NameError::CalledValue {
                 written: span.text(self.source).to_owned(),
+                arguments,
             },
         )
     }

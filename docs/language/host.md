@@ -74,6 +74,10 @@ The NES has a picture and a controller, and the board has pins and a timer.
 - What a file is opened for is its type: `open!` returns an `InputFile`,
   `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
   method that opening it that way would refuse.
+- `rename!` replaces what is at the new path in one step, so a program that
+  writes a new file and renames it over the old one never leaves half a file.
+  It and `remove!` act on a link itself. They do not flush the disk, so a power
+  cut can still lose what was just written.
 - `read_at!` and `write_at!` take a place, and leave alone where the next read in
   order starts. sim65 has neither, since its system only reads and writes in order.
 - A `Directory` takes names of one part and does not follow links, so a walk

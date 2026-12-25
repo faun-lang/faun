@@ -1,0 +1,16 @@
+error: `number` is not in scope here
+ --> a_name_of_a_test_on_a_line_of_its_own.fn:3:6
+  |
+3 |   Ok(number / 2)
+  |      ^^^^^^ only that `is` can read `number`
+  |
+  = note: `is` tests a value, and `=` binds one
+  = help: bind it: `number = …`
+
+error: `v` is not in scope here
+ --> a_name_of_a_test_on_a_line_of_its_own.fn:8:3
+  |
+8 |   v + 1
+  |   ^ the test that binds `v` might not succeed here
+  |
+  = help: leave the block where the test fails: `r is Ok(v) else return …`

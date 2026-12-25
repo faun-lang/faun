@@ -1,0 +1,9 @@
+error: `Int` has no method `and`
+ --> bits_of_an_int_or_a_fraction.fn:1:7
+  |
+1 | low = -5 & 3
+  |       ^^^^^^
+  |       -- this number defaults to `Int`
+  |
+  = note: this operator calls `and`
+  = help: work on the bits of a `Nat`, or of a word such as `U32`

@@ -618,6 +618,20 @@ impl Program {
         }
     }
 
+    /// Whether two pairs are of the same values or constants, in either order.
+    pub(super) fn are_same(&self, pair: [ValueId; 2], other: [ValueId; 2]) -> bool {
+        let is_same = |a: ValueId, b: ValueId| {
+            a == b
+                || self
+                    .constant_value(a)
+                    .is_some_and(|a| self.constant_value(b) == Some(a))
+        };
+        let [first, second] = other;
+        [[first, second], [second, first]]
+            .iter()
+            .any(|&other| is_same(pair[0], other[0]) && is_same(pair[1], other[1]))
+    }
+
     #[must_use]
     pub const fn values_count(&self) -> usize {
         self.classes.len()

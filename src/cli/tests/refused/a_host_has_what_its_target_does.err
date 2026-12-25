@@ -1,0 +1,7 @@
+error: `Host` has no field `led`
+ --> a_host_has_what_its_target_does.fn:2:3
+  |
+2 |   host.led.set!(True)
+  |   ^^^^^^^^
+  |
+  = note: what the host has depends on the program's target

@@ -109,8 +109,12 @@ struct Reading {
     list: Atom,
     /// None for the first element, read without dropping any.
     index: Option<Atom>,
-    /// What was matched, the list from the element on, and the list past it.
-    rest: [Atom; 2],
+    /// The local that holds the element.
+    element: Atom,
+    /// The list from the element on, which was matched.
+    from: Atom,
+    /// The list past the element, where the element is in its scope.
+    after: Option<Atom>,
     opened: Vec<Opened>,
 }
 
@@ -177,8 +181,10 @@ impl<'a> Finder<'a> {
             let reached = self.around.pop();
             exprs = reached.expect("the body being read").exprs;
             for reading in changed {
-                // Past the arm that read it, an element is out of scope.
-                if reading.rest[1].0.index() >= outer || self.taken.contains(&reading.matched) {
+                // An arm may leave an element that only it had in scope.
+                if reading.element.0.index() >= self.origins.len()
+                    || self.taken.contains(&reading.matched)
+                {
                     continue;
                 }
                 if let Some(take) = self.take(&reading, &exprs[at..]) {
@@ -241,8 +247,10 @@ impl<'a> Finder<'a> {
     /// The element `part` is, or was matched out of.
     fn reading(&self, part: Atom) -> Option<Reading> {
         let program = self.program;
-        let Origin::Field { matched, ctor, at } = self.origins[part.0.index()] else {
-            return None;
+        let (matched, ctor, at) = match self.origins[part.0.index()] {
+            Origin::Parameter => return None,
+            Origin::Binding(matched) => return self.returned(matched, part),
+            Origin::Field { matched, ctor, at } => (matched, ctor, at),
         };
         let Expr::Match(on, _) = program.expr(matched) else {
             return None;
@@ -258,17 +266,47 @@ impl<'a> Finder<'a> {
             });
             return Some(reading);
         };
-        let onward = Atom(Local::at(part.0.index() - at + list.recursive));
+        let after = Atom(Local::at(part.0.index() - at + list.recursive));
+        Some(self.read(matched, on, part, Some(after)))
+    }
+
+    /// The element that the match `matched`, bound as `element`, returns
+    /// where the list has one, and otherwise something in its place.
+    fn returned(&self, matched: ExprId, element: Atom) -> Option<Reading> {
+        let program = self.program;
+        let Expr::Match(from, arms) = program.expr(matched) else {
+            return None;
+        };
+        let arm = program.arms(arms).iter().find(|arm| {
+            sequence(program, program.ctor(arm.ctor).owner)
+                .is_some_and(|list| list.push == arm.ctor)
+        })?;
+        let list = sequence(program, program.ctor(arm.ctor).owner)?;
+        // The fields of the arm take the levels from the match's own on.
+        let fields = element.0.index()..element.0.index() + program.fields(arm.ctor).len();
+        let Expr::Atom(Atom(result)) = program.expr(arm.body.tail) else {
+            return None;
+        };
+        (arm.body.bindings.is_empty()
+            && fields.contains(&result.index())
+            && result.index() != fields.start + list.recursive)
+            .then(|| self.read(matched, from, element, None))
+    }
+
+    /// The element `element`, read by the match `matched` on `from`.
+    fn read(&self, matched: ExprId, from: Atom, element: Atom, after: Option<Atom>) -> Reading {
         let (list, index) = self
-            .dropped(on)
-            .map_or((on, None), |[list, index]| (list, Some(index)));
-        Some(Reading {
+            .dropped(from)
+            .map_or((from, None), |[list, index]| (list, Some(index)));
+        Reading {
             matched,
             list,
             index,
-            rest: [on, onward],
+            element,
+            from,
+            after,
             opened: Vec::new(),
-        })
+        }
     }
 
     /// The list and count `rest` is what dropping leaves of.
@@ -328,9 +366,9 @@ impl<'a> Finder<'a> {
             let from = nested(program, exprs.iter().copied().chain(later));
             reads(program, from, atom.0.index())
         };
-        let mut rest = reading
-            .rest
+        let mut rest = [Some(reading.from), reading.after]
             .into_iter()
+            .flatten()
             .filter(|&rest| rest != reading.list);
         let claimed = |write| {
             self.found

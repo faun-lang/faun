@@ -193,6 +193,7 @@ fn copied_target_modules_agree() {
         ("clocks.fn", &everywhere),
         ("entropy.fn", &everywhere),
         ("network.fn", &networked),
+        ("paths.fn", &networked),
     ] {
         let copies: Vec<_> = among
             .iter()

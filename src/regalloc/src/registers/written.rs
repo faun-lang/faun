@@ -10,8 +10,8 @@
 //! something else there.
 
 use super::{
-    Allocator, BlockPoints, CopyMove, Location, Place, PointState, Range, Register, SpillSlot,
-    Store, VReg, edges,
+    Allocator, BlockPoints, Location, Move, Place, PointState, Range, Register, SpillSlot, Store,
+    VReg, edges,
 };
 
 /// What a slot contains where paths meet.
@@ -42,7 +42,7 @@ struct Write {
 struct Incoming<'a, R> {
     from: usize,
     args: Range,
-    moves: &'a [CopyMove<R>],
+    moves: &'a [Move<R>],
 }
 
 impl<R: Register> Allocator<'_, R> {
@@ -201,7 +201,7 @@ impl<R: Register> Allocator<'_, R> {
         }
         let expected = self.state(target.entry);
         for movement in edge.moves {
-            if let Place::Frame(slot) = movement.destination() {
+            if let Place::Frame(slot) = movement.destination {
                 let written = Location::Spill(SpillSlot(slot.number()));
                 let found = expected
                     .and_then(|state| state.values().find(|&(_, location)| location == written));

@@ -290,6 +290,8 @@ pub(crate) fn lower(program: &Program) -> Code {
         "fd_pread",
         "fd_pwrite",
         "path_open",
+        "path_rename",
+        "path_unlink_file",
         "fd_close",
         "random_get",
         "fd_filestat_get",
@@ -1634,6 +1636,21 @@ impl Lowering<'_> {
         self.set_result_from_errno(result);
     }
 
+    /// Calls `import` with each path, as its address and length after the
+    /// directory it is beneath. WASI returns zero for no error.
+    fn change_paths(&mut self, import: &str, paths: &[ValueId], result: ValueId) {
+        self.constant_i32(0);
+        for &[address, length] in paths.as_chunks().0 {
+            self.constant_i32(PREOPENED);
+            self.push(address);
+            self.push(length);
+        }
+        let change = self.import(import).expect("a change imports its function");
+        self.call(change);
+        self.body.byte(I32_SUB);
+        self.set(result);
+    }
+
     /// WASI returns zero for no error.
     fn close_fd(&mut self, fd: ValueId, result: ValueId) {
         self.constant_i32(0);
@@ -2168,6 +2185,18 @@ impl Site<'_, '_> {
     pub(crate) fn open(&mut self) {
         let result = self.result();
         self.lowering.open_at(self.operands, result);
+    }
+
+    pub(crate) fn rename(&mut self) {
+        let result = self.result();
+        self.lowering
+            .change_paths("path_rename", self.operands, result);
+    }
+
+    pub(crate) fn remove(&mut self) {
+        let result = self.result();
+        self.lowering
+            .change_paths("path_unlink_file", self.operands, result);
     }
 
     pub(crate) fn close(&mut self) {

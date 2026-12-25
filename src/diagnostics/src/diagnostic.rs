@@ -89,6 +89,8 @@ pub struct Advice {
     pub(crate) types: Option<Box<Types>>,
     pub(crate) notes: Vec<String>,
     pub(crate) help: Vec<String>,
+    /// Whether one change mends every error of this message in its module.
+    pub(crate) has_one_fix: bool,
 }
 
 impl Advice {
@@ -127,6 +129,13 @@ pub trait HasAdvice: Sized {
 
 /// Words an error's advice, which only this crate does.
 pub(crate) trait Advised: HasAdvice {
+    /// Shows only the first error of this message in its module.
+    #[must_use]
+    fn with_one_fix(mut self) -> Self {
+        self.advice().has_one_fix = true;
+        self
+    }
+
     #[must_use]
     fn label(mut self, label: impl Into<String>) -> Self {
         self.advice().label = checked(label, DETAIL);

@@ -4,5 +4,5 @@ error: `?` cannot return early from the right side of `&` or `|`
 2 | masked(n, text) -> Ok(n & Nat.from_str(text)?)
   |                           ^^^^^^^^^^^^^^^^^^^
   |
-  = note: on a `Bool`, this side runs only where the left does not decide
+  = note: the rule is one for every type, because a `Bool` on the left can decide alone
   = help: bind the value with `?` on the line above, and use its name here

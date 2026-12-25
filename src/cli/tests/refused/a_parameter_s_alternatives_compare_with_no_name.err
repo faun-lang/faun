@@ -1,0 +1,8 @@
+error: this alternative cannot contain `==a`
+ --> a_parameter_s_alternatives_compare_with_no_name.fn:1:7
+  |
+1 | f(3 | ==a, a) -> a
+  |       ^^^
+  |
+  = note: the comparison guards the whole pattern, not one alternative
+  = help: write a clause for each alternative

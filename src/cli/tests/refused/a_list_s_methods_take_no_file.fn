@@ -1,0 +1,14 @@
+import faun.host {InputFile}
+
+first! : (InputFile) => Nat
+first!(file) -> (
+  files = [file]
+  files.get(0) is Ok(opened) else return 2
+  _ = opened.close!()
+  3
+)
+
+main!(host) -> (
+  host.files.open!("a") is Ok(file) else return host.exit!(1)
+  host.exit!(U8.wrap(first!(file)))
+)

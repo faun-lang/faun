@@ -1,0 +1,15 @@
+error: this `if` needs parentheses
+ --> an_if_with_an_effect_as_an_arm_s_result.fn:3:17
+  |
+3 |   Error(_) then if ready!(3) then 1 else 0
+  |                 ^^
+  |
+  = help: group it: `then (if ready!(3) then 1 else 0)`
+
+error: this `if` cannot follow an arm's `then`
+ --> an_if_with_an_effect_as_an_arm_s_result.fn:7:17
+  |
+7 |   Error(_) then if r.is_ok() then 1 else 0
+  |                 ^^
+  |
+  = help: remove the `then`: `pattern if r.is_ok() then 1 else 0`

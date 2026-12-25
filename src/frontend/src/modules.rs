@@ -547,13 +547,15 @@ impl Loader {
                             })?
                             .to_path_buf()
                     } else {
-                        module_base(directory, &crate::standard::join(directory, &written))
-                            .map_err(|error| {
-                                reject(LoadError::DependencyModule {
-                                    name: name.clone(),
-                                    error,
-                                })
-                            })?
+                        let base = crate::standard::join(directory, &written);
+                        module_base(directory, &base).map_err(|error| {
+                            let has_main = crate::standard::is_module(&base.join("main.fn"));
+                            reject(LoadError::DependencyModule {
+                                name: name.clone(),
+                                error,
+                                main: has_main.then(|| format!("{written}/main")),
+                            })
+                        })?
                     };
                     if let Some(&first) = named.get(&name) {
                         return Err(reject(LoadError::RepeatedDependency { name, first }));

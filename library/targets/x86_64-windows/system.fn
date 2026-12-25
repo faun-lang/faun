@@ -6,7 +6,7 @@
 # `calls` reads it. Bytes are passed where they lie, and a read fills the
 # room after the list it is passed, returned beside its number.
 
-export {Opened.*, Stream.*, open!, random!, clock!, sleep!, exit!, command_unit!}
+export {Opened.*, Stream.*, open!, open_with!, random!, clock!, sleep!, exit!, command_unit!}
 
 # Something open, by Windows's number for it, until it is closed.
 Opened : [Opened(U32)].(
@@ -17,6 +17,9 @@ Opened : [Opened(U32)].(
   write_at! : (Opened, List(U8), U64) => Nat
   size! : Opened => Nat
   close! : Opened => Nat
+  # What is open changed by a structure of `NtSetInformationFile`, of the class
+  # with the number. Its bytes must be no more than 65534.
+  set_information! : (Opened, List(U8), Nat) => Nat
 )
 
 # One of the streams a program starts with, which it never closes: 0, 1 and 2.
@@ -28,6 +31,9 @@ Stream : [Stream(U32)].(
 )
 
 open! : (List(U8), Nat, Nat) => Nat
+# What is at a path, a file or not, opened with an access and the options of
+# `NtCreateFile`.
+open_with! : (List(U8), Nat, Nat) => Nat
 random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 sleep! : (Nat, U64) => Nat

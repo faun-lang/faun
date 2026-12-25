@@ -1,7 +1,7 @@
 use super::{
     BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashSet,
-    MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Reach,
-    Requirement, Scheme, Symbol, Ty, TypePair, View, apply_signature, argument_at, defect,
+    MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Places,
+    Reach, Requirement, Scheme, Symbol, Ty, TypePair, View, apply_signature, argument_at, defect,
     free_variables, h, n, show, show_pair,
 };
 use crate::ModuleId;
@@ -33,6 +33,23 @@ struct TypeMember {
 struct Derivable<'a> {
     member: Derived,
     data: &'a n::Data,
+}
+
+/// The record at `at` of the `count` values that `constructor` holds.
+struct HeldRecord<'a> {
+    constructor: &'a str,
+    at: usize,
+    count: usize,
+}
+
+/// What was meant by a call with an argument too many.
+enum Meant {
+    /// Another method of the type, which takes that many.
+    Method(String),
+    /// The argument is what to use in place of an `Error`.
+    Fallback(Span),
+    /// The arguments are parts of one string.
+    OneString,
 }
 
 /// Parameter `at` of the `count` that `function` takes.
@@ -275,9 +292,12 @@ impl Checker<'_> {
             if let Some(error) = self.uncalled(error.clone(), pending, *receiver) {
                 return error;
             }
-            if let Some(constructor) = self.misnamed_wrapper(pending.name, receiver) {
+            if let Some(held) = self.held_record(pending.name, receiver) {
                 let owner = show(receiver, &self.names);
-                return records::misnamed_wrapper(error, &owner, constructor);
+                return match held.count {
+                    1 => records::misnamed_wrapper(error, &owner, held.constructor),
+                    _ => records::take_record_out(error, held.constructor, held.at, held.count),
+                };
             }
         }
         if let Some(data) = self.record_to_order(pending.name, receiver) {
@@ -303,11 +323,17 @@ impl Checker<'_> {
             }
             return methods::call_inspect(error, value);
         }
+        if let Some(error) = self.meant_as_list(error.clone(), *receiver) {
+            return error;
+        }
         let help = self
             .joined(pending)
             .or_else(|| self.taken_out(pending))
             .or_else(|| self.destructured(pending, *receiver))
-            .or_else(|| self.converted(pending));
+            .or_else(|| self.converted(pending))
+            .or_else(|| self.called_on_type(pending, *receiver))
+            .or_else(|| self.function_of_module(pending))
+            .or_else(|| self.foreign_method(pending, *receiver));
         if let Some(help) = help {
             return error.rewritten(help);
         }
@@ -581,6 +607,11 @@ impl Checker<'_> {
         if !names_member(pending) || pending.required_by.is_some() {
             return error;
         }
+        let is_host = self.symbols.spelling(owner) == "Host"
+            && (self.declaration(owner)).is_some_and(|data| !self.package.contains(&data.module));
+        if is_host {
+            return methods::lacks_on_target(error);
+        }
         let is_sealed = self.sealed_record(receiver, reader(pending)).is_some();
         let fields = if is_sealed {
             Vec::new()
@@ -697,6 +728,66 @@ impl Checker<'_> {
         Some(conversion.of(places.receiver))
     }
 
+    /// A method that other languages have on a list or a string, and that Faun
+    /// writes with others.
+    fn foreign_method(&self, pending: &PendingMethod, receiver: Ty) -> Option<Rewrite> {
+        let places = pending.places.as_ref()?;
+        places.member?;
+        let name = spelling::snake_case(self.symbols.text(pending.name));
+        let call = methods::ForeignCall {
+            name: &name,
+            receiver: places.receiver,
+            arguments: &places.arguments,
+        };
+        match receiver.view() {
+            View::Named(owner, _) if owner == self.prelude.list => call.on_list(),
+            _ if self.is_text(receiver) => call.on_text(),
+            _ => None,
+        }
+    }
+
+    /// `x.sqrt()` for `Math.sqrt(x)`, where nothing is named `Math`.
+    fn called_on_type(&self, pending: &PendingMethod, receiver: Ty) -> Option<Rewrite> {
+        if !matches!(receiver.view(), View::Variants([(_, fields)], _) if fields.is_empty()) {
+            return None;
+        }
+        let places = pending.places.as_ref()?;
+        places.member?;
+        let [first, rest @ ..] = places.arguments.as_slice() else {
+            return None;
+        };
+        let taker = self.env.infer.resolve(*pending.arguments.first()?);
+        let name = self.symbols.text(pending.name);
+        let has_it = match taker.view() {
+            View::Named(owner, _) => self.has_method(owner, name),
+            _ => self.env.methods.contains_key(&pending.name),
+        };
+        let rest = rest.first().map(|first| Span {
+            start: first.start,
+            end: pending.span.end,
+        });
+        has_it.then(|| methods::call_on_first(*first, name, rest))
+    }
+
+    /// `norm(p)` for `p.norm()`, where the module defines `norm`.
+    fn function_of_module(&self, pending: &PendingMethod) -> Option<Rewrite> {
+        let places = pending.places.as_ref()?;
+        let member = places.member?;
+        let name = self.symbols.text(pending.name);
+        let takes = places.arguments.len() + 1;
+        let mut functions = self.program.functions.iter();
+        let is_defined = functions.any(|function| {
+            function.module == pending.module
+                && self.symbols.spelling(function.name) == name
+                && (function.clauses.first()).is_some_and(|clause| clause.patterns.len() == takes)
+        });
+        let rest = places.arguments.first().map(|first| Span {
+            start: first.start,
+            end: pending.span.end,
+        });
+        is_defined.then(|| methods::call_as_function(member, places.receiver, rest))
+    }
+
     /// The value in a `Result` whose own type has the method.
     fn taken_out(&self, pending: &PendingMethod) -> Option<Rewrite> {
         let value = self.success(self.env.infer.resolve(pending.receiver))?;
@@ -769,7 +860,15 @@ impl Checker<'_> {
                 error
             }
         } else if pending.places.is_some() && !names_member(pending) {
-            methods::because_of_operator(error, name)
+            let error = methods::because_of_operator(error, name);
+            let receiver = self.env.infer.resolve(pending.receiver);
+            let is_number = matches!(receiver.view(), View::Named(owner, _)
+                if matches!(self.symbols.spelling(owner), "Int" | "F64" | "F32"));
+            if is_number && matches!(name, "and" | "or") {
+                methods::no_bits(error)
+            } else {
+                error
+            }
         } else {
             error
         }
@@ -795,10 +894,11 @@ impl Checker<'_> {
         (self.prelude.compare == Some(member) && is_wrapper()).then_some(data)
     }
 
-    /// The constructor of a type of one constructor, holding one record
-    /// with the field, that is named otherwise than its type, so the type is
-    /// no wrapper and the field is not read through it.
-    fn misnamed_wrapper(&self, field: Symbol, receiver: &Ty) -> Option<&str> {
+    /// The record with the field that the one constructor of the receiver's
+    /// type holds. The type is no wrapper that the field is read through: the
+    /// constructor holds more than the record, or is named otherwise than its
+    /// type.
+    fn held_record(&self, field: Symbol, receiver: &Ty) -> Option<HeldRecord<'_>> {
         let View::Named(owner, _) = receiver.view() else {
             return None;
         };
@@ -807,16 +907,18 @@ impl Checker<'_> {
             return None;
         };
         let scheme = self.env.constructors.get(&only.name)?;
-        let View::Function([record], _) = scheme.ty.view() else {
+        let View::Function(held, _) = scheme.ty.view() else {
             return None;
         };
-        let View::Record(fields, _) = record.view() else {
-            return None;
+        let has_field = |ty: &Ty| {
+            matches!(ty.view(), View::Record(fields, _)
+                if fields.iter().any(|(name, _)| *name == field))
         };
-        fields
-            .iter()
-            .any(|(name, _)| *name == field)
-            .then(|| self.symbols.spelling(only.name))
+        Some(HeldRecord {
+            constructor: self.symbols.spelling(only.name),
+            at: held.iter().position(has_field)?,
+            count: held.len(),
+        })
     }
 
     /// The member of `receiver`'s type that the compiler would derive, if the
@@ -1768,6 +1870,7 @@ impl Checker<'_> {
                 callee: Some(name),
                 given: &given,
                 types: missing,
+                at: &(given.len()..given.len() + missing.len()).collect::<Vec<_>>(),
             };
             calls::missing_arguments(error, missing)
         };
@@ -1793,7 +1896,21 @@ impl Checker<'_> {
                     ty: ty.clone(),
                 })
                 .collect();
-            return calls::extra_arguments(error, &extra);
+            let marked = calls::mark_extra_arguments(error, &extra);
+            return match self.meant_by_extra(pending, places, parameter_count) {
+                Some(Meant::Method(similar)) => marked.did_you_mean(Some(&similar)),
+                Some(Meant::Fallback(fallback)) => marked.rewritten(calls::fallback_after(
+                    Span {
+                        start: pending.span.start,
+                        end: places.arguments[parameter_count - 1].end,
+                    },
+                    fallback,
+                )),
+                Some(Meant::OneString) => {
+                    marked.rewritten(self.arguments_as_string(module, &places.arguments))
+                }
+                None => calls::remove_extra_arguments(marked, extra.len()),
+            };
         }
         let parenthesized = Span {
             start: member.end,
@@ -1806,11 +1923,91 @@ impl Checker<'_> {
         missing_after(error, Some(list), &places.arguments)
     }
 
+    /// What a call with more arguments than its method takes was meant to be.
+    fn meant_by_extra(
+        &self,
+        pending: &PendingMethod,
+        places: &Places,
+        parameter_count: usize,
+    ) -> Option<Meant> {
+        let receiver = self.env.infer.resolve(pending.receiver);
+        let View::Named(owner, _) = receiver.view() else {
+            return None;
+        };
+        let name = self.symbols.text(pending.name);
+        let extra = &pending.arguments[parameter_count..];
+        let is_function =
+            |ty: &Ty| matches!(self.env.infer.resolve(*ty).view(), View::Function(..));
+        if extra.iter().any(is_function) {
+            let similar = ["on", "if", "while", "or"].map(|kind| format!("{name}_{kind}"));
+            return similar
+                .into_iter()
+                .find(|similar| {
+                    let symbol = self.symbols.find(similar);
+                    self.has_method(owner, similar)
+                        && symbol.is_some_and(|symbol| {
+                            self.can_take(symbol, receiver, pending.arguments.len())
+                        })
+                })
+                .map(Meant::Method);
+        }
+        if matches!(name, "println!" | "print!" | "eprintln!" | "eprint!") {
+            return Some(Meant::OneString);
+        }
+        let returns_result = self.env.methods.get(&pending.name)?.iter().any(|method| {
+            method.owner == owner
+                && matches!(method.scheme.ty.view(), View::Function(_, result)
+                    if self.success(result).is_some())
+        });
+        match places.arguments.get(parameter_count..)? {
+            [fallback] if returns_result && parameter_count > 0 => Some(Meant::Fallback(*fallback)),
+            _ => None,
+        }
+    }
+
+    /// The one lambda of a call that is passed too early. No type variable is
+    /// a function, so the value after it was meant to be before it.
+    fn lambda_too_early(
+        &self,
+        pending: &PendingMethod,
+        implementation: &MethodImpl,
+    ) -> Option<PassError> {
+        let places = pending.places.as_ref()?;
+        places.member?;
+        let View::Function([_, parameters @ ..], _) = implementation.scheme.ty.view() else {
+            return None;
+        };
+        let is_function =
+            |ty: &Ty| matches!(self.env.infer.resolve(*ty).view(), View::Function(..));
+        let ([first, second], [taken_first, taken_second]) =
+            (pending.arguments.as_slice(), parameters)
+        else {
+            return None;
+        };
+        let is_swapped = is_function(first)
+            && !is_function(second)
+            && !is_function(taken_first)
+            && is_function(taken_second);
+        is_swapped.then(|| {
+            calls::lambda_last(
+                ModuleSite {
+                    module: pending.module,
+                    span: places.arguments[0],
+                },
+                self.symbols.text(pending.name),
+                places.arguments[1],
+            )
+        })
+    }
+
     pub(in crate::check) fn apply_method(
         &mut self,
         pending: &PendingMethod,
         implementation: &MethodImpl,
     ) -> Result<(), PassError> {
+        if let Some(error) = self.lambda_too_early(pending, implementation) {
+            return Err(error);
+        }
         let replacements = apply_signature(
             &mut self.env.infer,
             pending,

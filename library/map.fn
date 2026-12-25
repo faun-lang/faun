@@ -451,10 +451,10 @@ resized(Map({hasher, slots, index, size})) if (
 )
 resized(map) -> map
 
-# Sixteenths of an index of `room` places that may name slots. A walk through
-# an emptier index ends sooner, and more often where the processor expects.
-# So one that has grown is kept less than half full, which 2^n keys would
-# fill, until it takes over a megabyte: then memory counts for more.
+# The most slots an index of `room` places may name, in sixteenths of `room`.
+# Lookups are faster when it's less than half full, and 2^n keys would fill
+# exactly half, so the limit is 7. An index over a megabyte uses 12 to save
+# memory, and one of 16 places uses 12 because 7 slowed down small maps.
 share_of : Nat -> Nat
 share_of(room) -> if room > 16 & room <= 0x20000 then 7 else 12
 
