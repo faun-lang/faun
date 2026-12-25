@@ -49,6 +49,35 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_utf8([43]) == Error(Malformed)
   expect Nat.from_utf8([49, 255]) == Error(Malformed)
 
+  # Parses a natural from its digits in a base, most significant first. Returns
+  # `Error(Malformed)` unless there is at least one byte and every byte is a
+  # digit below the base.
+  #
+  # The digits after 9 are the ASCII letters from `a` to `z`, in either case, so
+  # the largest useful base is 36. Accepts leading zeros but no sign. See also
+  # `from_utf8`.
+  from_digits : (List(U8), Nat) -> Result(Nat, [Malformed])
+  from_digits([], _) -> Error(Malformed)
+  from_digits(digits, base) -> digits.try_fold(0, |value, byte|
+    digit_value(byte).try_map(|digit|
+      if digit < base then Ok(value * base + digit) else Error(Malformed)
+    )
+  )
+  expect Nat.from_digits("fF".to_utf8(), 16) == Ok(255)
+  expect Nat.from_digits("102".to_utf8(), 2) == Error(Malformed)
+  expect Nat.from_digits([], 16) == Error(Malformed)
+
+  expect Nat.from_digits("zZ".to_utf8(), 36) == Ok(1295)
+  expect Nat.from_digits("007".to_utf8(), 8) == Ok(7)
+  expect Nat.from_digits("10000000000000000".to_utf8(), 16) == Ok(2.pow(64))
+  expect ["g", "+1", "-1", "0x1", " 1", "1_0", "/", ":", "@", "`", "{"].all(|text|
+    Nat.from_digits(text.to_utf8(), 16) == Error(Malformed)
+  )
+  expect ["/", ":", "@", "[", "`", "{"].all(|text|
+    Nat.from_digits(text.to_utf8(), 36) == Error(Malformed)
+  )
+  expect Nat.from_digits(['0'], 0) == Error(Malformed)
+
   # Returns the natural in `Ok`. This conversion always succeeds.
   #
   # Generic code can require `from_nat` even for types that represent only
@@ -291,6 +320,13 @@ nat_digits([], value) -> Ok(value)
 nat_digits([byte, *rest], value) if byte.is_ascii_digit() then
   nat_digits(rest, value * 10 + (byte.to_nat() - '0'))
 nat_digits(_, _) -> Error(Malformed)
+
+digit_value : U8 -> Result(Nat, [Malformed])
+digit_value(byte)
+  if byte is '0'..'9' then Ok(byte.to_nat() - '0')
+  if byte is 'a'..'z' then Ok(byte.to_nat() - 'a' + 10)
+  if byte is 'A'..'Z' then Ok(byte.to_nat() - 'A' + 10)
+  else Error(Malformed)
 
 and_bits : (Nat, Nat, Nat, Nat) -> Nat
 and_bits(0, _, _, built) -> built

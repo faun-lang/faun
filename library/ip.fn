@@ -127,17 +127,8 @@ last_groups([first, *rest]) ->
 hex_group : Str -> Result(Nat, [Malformed])
 hex_group(text) -> (
   digits = text.to_utf8()
-  if digits.is_empty() | digits.size() > 4 then Error(Malformed)
-  else
-    digits.try_fold(0, |group, digit| hex_value(digit).map(|value| group * 16 + value))
+  if digits.size() > 4 then Error(Malformed) else Nat.from_digits(digits, 16)
 )
-
-hex_value : U8 -> Result(Nat, [Malformed])
-hex_value(digit)
-  if digit.is_ascii_digit() then Ok(digit.to_nat() - 48)
-  if digit is 'a'..'f' then Ok(digit.to_nat() - 87)
-  if digit is 'A'..'F' then Ok(digit.to_nat() - 55)
-  else Error(Malformed)
 
 v6_text : List(Nat) -> Str
 v6_text(groups) -> (

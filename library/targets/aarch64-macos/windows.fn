@@ -102,8 +102,10 @@ Window : [Window(Parts)].(
   present! : (Window, List(U32)) => (Window, Result({}, PresentError))
   present!(Window(parts), pixels)
     if !parts.is_offered then (Window(parts), Error(NotReady))
-    if pixels.size() != parts.width * parts.height then
-      (Window(parts), Error(WrongSize))
+    if pixels.size() != parts.width * parts.height then (
+      Window(parts),
+      Error(WrongSize({expected: parts.width * parts.height, found: pixels.size()})),
+    )
   present!(Window(parts), pixels) -> (
     pool = pool!({})
     image = draw!(parts.bitmap, pixels)
