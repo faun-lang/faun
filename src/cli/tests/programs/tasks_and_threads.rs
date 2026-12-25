@@ -65,6 +65,25 @@ fn constants_last_when_a_thread_is_used_again() {
     assert_eq!(ran.stdout, "2100\n", "{}", ran.stderr);
 }
 
+/// Expectations start no thread, so the entry that runs them is an ordinary one.
+#[test]
+fn expectations_run_in_a_package_with_threads() {
+    let source = "names : List(Str)
+        names = [\"a text too long to lie in the list itself\", \"b\"]
+
+        expect names.map(.size()).sum() == 42
+
+        main!(host) -> (
+          _ = host.cores.run!(2, |n| n + 1)
+          started = host.workers.start!(2, |n| n + 1)
+          _ = if started is Ok(worker) then worker.join!() else 0
+          host.exit!(0)
+        )";
+    let package = Package::new("threads-expectations", source);
+    let ran = support::faun(&["test"], &package.entry(), &[], b"");
+    assert_eq!(ran.stdout, "1 expectation passes\n", "{}", ran.stderr);
+}
+
 /// The numbers after `start` on the lines of `output` that begin with it, in order.
 fn numbers_after(start: &str, output: &str) -> Vec<usize> {
     let after = output.lines().filter_map(|line| line.strip_prefix(start));
@@ -141,7 +160,7 @@ fn every_order_goes_through_work_on_other_threads() {
         main!(host) -> (
           still = {connecting: [], reading: [], typing: [], can_stop: True}
           late = try_every_order!(still, |_| counted!(host, add_late!), |count| count == 2)
-          host.println!(\"${late.outcome.is_ok()} ${late.states > 3}\")
+          host.println!(\"${late.outcome}\")
           once = try_every_order!(still, |_| counted!(host, add_at_once!), |count| count <= 2)
           host.println!(\"${once.outcome.is_ok()} ${once.states > 3}\")
           host.exit!(0)
@@ -173,7 +192,9 @@ fn every_order_goes_through_work_on_other_threads() {
         )";
     let package = Package::new("tasks-tried-elsewhere", source);
     let ran = support::faun(&["run"], &package.entry(), &[], b"");
-    assert_eq!(ran.stdout, "False True\nTrue True\n", "{}", ran.stderr);
+    // Both sleep at once, so both add to the count as it was at the start.
+    let expected = "Error(Wrong([\"1000 ms passed\", \"0 ms passed\"]))\nTrue True\n";
+    assert_eq!(ran.stdout, expected, "{}", ran.stderr);
 }
 
 /// The type of its error has no values, and so no constructor to tell states apart by.

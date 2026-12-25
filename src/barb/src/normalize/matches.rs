@@ -340,6 +340,9 @@ impl Rewrite<'_> {
     /// The scrutinee's match is written again, with each returned tag replaced
     /// by the result of this match. Cleanup removes the original, which nothing
     /// reads any more.
+    ///
+    /// Returns `None` if one of those arms has an effect, because cleanup keeps
+    /// effects and this one would run twice.
     fn composed_within(&mut self, scope: &mut Scope, site: &Matching) -> Option<MatchStep> {
         let level = site.scrutinee.0.index();
         let Expr::Match(on, inner) = self.written_as(site.scrutinee)? else {
@@ -347,6 +350,9 @@ impl Rewrite<'_> {
         };
         let outer = self.tag_map(site.arms)?;
         let inner = self.program.arms(inner).to_vec();
+        if !inner.iter().all(|arm| self.is_quiet_before_its_end(arm)) {
+            return None;
+        }
         let leaves = TAG_TREE_LEAVES / inner.len().max(1);
         let trees = inner
             .iter()
@@ -576,6 +582,12 @@ impl Rewrite<'_> {
         let arm = *outer.iter().find(|arm| arm.ctor == ctor)?;
         builds.reached.push(Build { arm, fields });
         Some(())
+    }
+
+    /// Returns whether everything `arm` evaluates before its result has no effect.
+    fn is_quiet_before_its_end(&self, arm: &Arm) -> bool {
+        let bindings = self.program.bindings(arm.body.bindings);
+        bindings.iter().all(|&binding| self.quiet(binding))
     }
 
     /// Returns whether evaluating `expr` has no observable effect.

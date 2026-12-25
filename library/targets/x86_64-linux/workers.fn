@@ -7,7 +7,7 @@
 
 import shared.types {WatchError}
 import system {End.*, unmap_memory!, map_memory!, load!, store!, exchange!, copy_out!}
-import calls {Queue, outcome, register_event!, is_tried!}
+import calls {Queue, outcome, register_event!, is_tried!, open_watcher!}
 import packing {packed, unpacked}
 import threads {
   Running.*,
@@ -24,6 +24,7 @@ import tasks {
   or_alone!,
   wait_for_number!,
   forget_number!,
+  forget_numbers!,
   others_go_on!,
   run_until!,
   pair!,
@@ -46,7 +47,10 @@ Workers : [Workers].(
   # function captures. Pass a resource, such as the end of a channel, as the
   # value.
   start! : (Workers, a, a => r) => Result(Worker(r), [NoRoom(a)])
-  start!(_, value, run!) -> run_apart!(value, run!).map(Worker).map_error(NoRoom)
+  start!(_, value, run!) -> (
+    forget_numbers!({})
+    run_apart!(value, run!).map(Worker).map_error(NoRoom)
+  )
 
   # Calls the function with the value on another thread, and returns what it returned.
   # Other tasks go on here meanwhile. A stop of this task stops that one.
@@ -138,23 +142,36 @@ Worker(r) : [Worker(Running(r))].(
 )
 
 run_elsewhere! : (a, a => r) => r
-run_elsewhere!(value, work!) -> open_event!({}) is (
+run_elsewhere!(value, work!) -> open_watcher!({}) is (
   Error(_) then work!(value)
-  Ok(event) then (
-    told = U64.wrap(event)
-    result = run_told!(told, value, work!)
-    close_event!(told)
-    result
+  Ok(queue) then open_event!({}) is (
+    Error(_) then (
+      queue.close!()
+      work!(value)
+    )
+    Ok(event) then (
+      told = U64.wrap(event)
+      result = run_told!(told, queue, value, work!)
+      close_event!(told)
+      result
+    )
   )
 )
 
-# Runs it on another thread, where adding to the event tells it to stop.
-run_told! : (U64, a, a => r) => r
-run_told!(told, value, work!) -> run_apart!((told, value), |(event, given)|
-  run_until!(event.to_nat(), given, work!)
-) is (
-  Ok(running) then running.join_or_stop!(told.to_nat())
-  Error((_, returned)) then work!(returned)
+# Runs it on another thread, where adding to the event tells it to stop. The queue is for
+# what its tasks wait for, opened here since nothing can be done there without one.
+run_told! : (U64, Queue, a, a => r) => r
+run_told!(told, queue, value, work!) -> (
+  forget_numbers!({})
+  run_apart!((told, queue, value), |(event, watching, given)|
+    run_until!(watching, event.to_nat(), given, work!)
+  ) is (
+    Ok(running) then running.join_or_stop!(told.to_nat())
+    Error((_, unused, returned)) then (
+      unused.close!()
+      work!(returned)
+    )
+  )
 )
 
 # ---- Items for every processor
@@ -237,6 +254,7 @@ handed_out!(crews, sent, next!) -> (
   next!({}) is (
     Ok(item) then (
       channel = crews.crews.get(at).ok_or(0)
+      forget_numbers!({})
       hand!(channel, packed(item))
       handed_out!(crews, sent.update(at, |count| count + 1), next!)
     )
@@ -548,6 +566,7 @@ say_closed!(channel) -> (
 sending! : (End, List(U8)) => Result({}, [Closed(a), Unsent(a)])
 sending!(end, message) -> (
   if may_go_on!({}).is_error() return Error(Unsent(unpacked(message)))
+  forget_numbers!({})
   try_send!(where_is(end), message) is (
     Sent then Ok({})
     Gone then Error(Closed(unpacked(message)))
@@ -568,6 +587,7 @@ WatchedSender(a) : [WatchedSender(End)].(
   # room, and in `Error(Closed(value))` where the receiver is closed.
   send! : (WatchedSender(a), a) => Result({}, [WouldWait(a), Closed(a)])
   send!(WatchedSender(end), value) -> (
+    forget_numbers!({})
     message = packed(value)
     try_send!(where_is(end), message) is (
       Sent then Ok({})
@@ -578,7 +598,7 @@ WatchedSender(a) : [WatchedSender(End)].(
 
   # Closes the sender, as `Sender.close!` does.
   close! : WatchedSender(a) => List(a)
-  close!(WatchedSender(end)) -> give_up!(end, message_awaited, message_event)
+  close!(WatchedSender(end)) -> Sender(end).close!()
 )
 
 # The end of a channel that receives. Call `close!` when finished.
@@ -638,7 +658,7 @@ WatchedReceiver(a) : [WatchedReceiver(End)].(
 
   # Closes the receiver, as `Receiver.close!` does.
   close! : WatchedReceiver(a) => List(a)
-  close!(WatchedReceiver(end)) -> give_up!(end, room_awaited, room_event)
+  close!(WatchedReceiver(end)) -> Receiver(end).close!()
 )
 
 # The first report comes at once, since what is there may have come before.

@@ -69,11 +69,16 @@ pub(crate) fn check(
     facts.reject_captured_by_worker(package)?;
     facts.reject_state_that_leaves(package)?;
     let settled = settling::settle(&facts);
-    // Check lambdas first, so that a fault in a lambda is reported there and
-    // not in the definition that calls it.
-    let (lambdas, written): (Vec<_>, Vec<_>) =
-        (0..program.functions.len()).partition(|&at| program.functions[at].captured > 0);
-    for at in lambdas.into_iter().chain(written) {
+    // Check lambdas first, so that a fault in a lambda is reported there and not
+    // in the definition that calls it. Check the package's functions before a
+    // library's, so that the error points to the program.
+    let mut functions: Vec<usize> = (0..program.functions.len()).collect();
+    functions.sort_by_key(|&at| {
+        let function = &program.functions[at];
+        let is_lambda = function.captured > 0;
+        (!is_lambda, !package.contains(&function.site.module))
+    });
+    for at in functions {
         let mut found = Vec::new();
         facts.walk(at, &settled, Some(&mut found));
         if let Some(first) = found.into_iter().next() {

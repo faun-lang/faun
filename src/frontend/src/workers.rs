@@ -16,7 +16,7 @@
 //! This runs after resources are checked, since a value that contains one is
 //! given up by `pack` and is whole again after `unpack`.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use num_bigint::BigUint;
 
@@ -50,7 +50,7 @@ pub(crate) fn lower(
         }
         writer.program.functions.push(function);
     }
-    if !workers.is_empty() {
+    if writer.can_start(&workers) {
         writer.entry(&workers)?;
     }
     while let Some(part) = writer.waiting.pop() {
@@ -61,6 +61,8 @@ pub(crate) fn lower(
 }
 
 struct Worker {
+    /// The `start_worker!` that starts it.
+    start: FunctionKey,
     run: FunctionKey,
     /// Reads the bytes of what `run` captured from what the worker was sent.
     captured: FunctionKey,
@@ -175,6 +177,7 @@ impl<'a> Writer<'a> {
                     return Err(defect("a worker is started with nine functions").at(site));
                 };
                 workers.push(Worker {
+                    start: function.key.clone(),
                     run: run.clone(),
                     captured: captured.clone(),
                     leaves: Leaves {
@@ -255,9 +258,41 @@ impl<'a> Writer<'a> {
         Ok(body(site, binds(parameters.len()), Vec::new(), result))
     }
 
+    /// Whether the program's entry can reach a call that starts a worker. The
+    /// entry of a package's tests cannot, since expectations have no effects,
+    /// although `main!` is in the program too. The target then sets up no
+    /// thread that could ask which worker it is.
+    fn can_start(&self, workers: &[Worker]) -> bool {
+        let Some(entry) = &self.program.entry else {
+            return false;
+        };
+        let functions: HashMap<_, _> = (self.program.functions.iter())
+            .map(|function| (&function.key, &function.definition))
+            .collect();
+        let mut seen = HashSet::from_iter([entry]);
+        let mut waiting = vec![entry];
+        while let Some(key) = waiting.pop() {
+            if workers.iter().any(|worker| worker.start == *key) {
+                return true;
+            }
+            let Some(d::Definition::Body(clauses)) = functions.get(key) else {
+                continue;
+            };
+            for expression in clauses.iter().flat_map(d::Clause::exprs) {
+                expression.for_each_within(&mut |inner| {
+                    if let ExprKind::DirectCall(called, _) = &inner.kind
+                        && seen.insert(called)
+                    {
+                        waiting.push(called);
+                    }
+                });
+            }
+        }
+        false
+    }
+
     /// The program's entry, which runs what its thread was started for.
     fn entry(&mut self, workers: &[Worker]) -> Result<(), PassError> {
-        // A package's tests start no worker, since they have no effects.
         let Some(entry) = self.program.entry.clone() else {
             return Ok(());
         };
@@ -313,6 +348,7 @@ impl<'a> Writer<'a> {
             captured,
             leaves,
             site,
+            ..
         } = worker;
         let site = *site;
         let mut fresh = || {

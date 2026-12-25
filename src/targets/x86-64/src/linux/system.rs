@@ -60,8 +60,11 @@ impl Linux {
     pub(crate) fn for_selection(selection: &Selection, program: &mut Program) -> Self {
         // What is a thread's own is what the program itself has, so it comes
         // before what the start keeps, which the threads share.
+        // A program whose last start of a thread was optimized away may still ask
+        // which thread runs, which only the first thread's block can say.
         let threads = selection
-            .selects(Raw::Clone)
+            .raw()
+            .any(|raw| matches!(raw, Raw::Clone | Raw::Thread(_)))
             .then(|| threads::Threads::in_program(program));
         let shared_words = selection
             .selects(Raw::Kept(threads::SHARED))
