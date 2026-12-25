@@ -1,6 +1,6 @@
-# What a program can do outside itself. `main!` is passed a `Host`, whose
-# fields are capabilities: a function can open a file or read the time only
-# if it is passed the capability to.
+# A program's access to everything outside it. `main!` is passed a `Host`, and
+# each of its fields is a capability. A function can open a file or read the
+# time only if you pass it that capability.
 #
 # To name a type from here in a signature, import it from `faun.host`.
 #
@@ -163,7 +163,7 @@ start!(main!) -> main!(Host({
   display: Display,
 }))
 
-# What `main!` is passed: the capabilities a program has on its target.
+# The capabilities that `main!` is passed, which depend on the target.
 #
 # ```faun
 # main!(host) -> (

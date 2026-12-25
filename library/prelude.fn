@@ -1,8 +1,8 @@
-# What every module sees without an import. Adding a name here adds it to
-# every program, so a type the standard package offers is listed here only
+# The names every module can use without an import. Adding a name here adds it
+# to every program, so a type the standard package offers is listed here only
 # when nearly every program needs it; the rest are imported from `faun`.
-# Numbers and lists have a syntax of their own, so their constructors are
-# among the rest, and leave words such as `Zero` and `Pos` to programs.
+# Numbers and lists have a syntax of their own, so their constructors are among
+# the rest, and leave words such as `Zero` and `Pos` to programs.
 
 import bool {Bool.*}
 import order {Order.*}
