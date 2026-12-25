@@ -58,30 +58,109 @@ pub(super) fn recognise(program: &Program) -> Vec<Option<Operation>> {
     let mut unknown: Vec<_> = (0..found.len())
         .map(FnId::at)
         .filter(|&id| combines_naturals(program, id))
-        .map(|id| (id, comes_back(program, id)))
+        .map(|id| Candidate::of(program, id))
         .collect();
+    let mut recognised = Vec::new();
     // Arithmetic dependencies can be declared in either order.
     loop {
-        let before = unknown.len();
-        unknown.retain(|&(id, comes_back)| {
-            if program.params(id).len() > 2 {
+        let before = recognised.len();
+        unknown.retain_mut(|candidate| {
+            if !candidate.worth_trying(&recognised) {
+                return true;
+            }
+            let id = candidate.id;
+            let known = if program.params(id).len() > 2 {
                 let walk = || {
                     accumulator(program, id, &found).or_else(|| exponentiation(program, id, &found))
                 };
-                walks[id.index()] = comes_back.then(walk).flatten();
-                return walks[id.index()].is_none();
-            }
-            let equation = || {
-                recognise_one(program, id, &found)
-                    .or_else(|| recognise_columns(program, id, &found))
+                walks[id.index()] = candidate.comes_back.then(walk).flatten();
+                walks[id.index()]
+            } else {
+                let equation = || recognise_equation(program, id, &found);
+                let starts = || {
+                    (candidate.may_reach(|callee| walks[callee.index()].is_some()))
+                        .then(|| started(program, id, &found, &walks))
+                        .flatten()
+                };
+                found[id.index()] = (candidate.comes_back.then(equation).flatten()).or_else(starts);
+                found[id.index()]
             };
-            found[id.index()] = (comes_back.then(equation).flatten())
-                .or_else(|| started(program, id, &found, &walks));
-            found[id.index()].is_none()
+            if known.is_some() {
+                recognised.push(id);
+            }
+            known.is_none()
         });
-        if unknown.len() == before {
+        if recognised.len() == before {
             return found;
         }
+    }
+}
+
+fn recognise_equation(
+    program: &Program,
+    id: FnId,
+    facts: &[Option<Operation>],
+) -> Option<Operation> {
+    recognise_one(program, id, facts).or_else(|| recognise_columns(program, id, facts))
+}
+
+/// A definition that may be an operation on naturals.
+struct Candidate {
+    id: FnId,
+    /// Whether it may call itself, itself or through what it calls. Every
+    /// equation but that of starting a walk needs it to.
+    comes_back: bool,
+    /// What its equation may read: what it calls, and what that calls, or
+    /// `None` where that is too much to look through.
+    reached: Option<Vec<FnId>>,
+    /// How many definitions were recognized when it was last tried.
+    tried: Option<usize>,
+}
+
+impl Candidate {
+    fn of(program: &Program, id: FnId) -> Self {
+        /// The most definitions looked through.
+        const REACHED: usize = 32;
+        let mut candidate = Self {
+            id,
+            comes_back: false,
+            reached: None,
+            tried: None,
+        };
+        let mut reached = vec![id];
+        let mut at = 0;
+        while let Some(&from) = reached.get(at) {
+            at += 1;
+            let Some(body) = program.function(from).body() else {
+                continue;
+            };
+            for expr in within(program, body) {
+                let Expr::Call(callee, _) = program.expr(expr) else {
+                    continue;
+                };
+                candidate.comes_back |= callee == id;
+                if !reached.contains(&callee) {
+                    if reached.len() == REACHED {
+                        candidate.comes_back = true;
+                        return candidate;
+                    }
+                    reached.push(callee);
+                }
+            }
+        }
+        candidate.reached = Some(reached);
+        candidate
+    }
+
+    fn may_reach(&self, is: impl Fn(FnId) -> bool) -> bool {
+        (self.reached.as_ref()).is_none_or(|reached| reached.iter().any(|&callee| is(callee)))
+    }
+
+    /// Whether it is untried, or may read something in `recognised` that was
+    /// not there when it was tried.
+    fn worth_trying(&mut self, recognised: &[FnId]) -> bool {
+        let since = self.tried.replace(recognised.len());
+        since.is_none_or(|since| self.may_reach(|callee| recognised[since..].contains(&callee)))
     }
 }
 
@@ -96,33 +175,6 @@ fn combines_naturals(program: &Program, id: FnId) -> bool {
         && rest.iter().all(|other| other == ty)
         && (rest.len() == 1 || answers == *ty)
         && natural(program, *ty).is_some()
-}
-
-/// Whether `id` may call itself, itself or through what it calls. Every
-/// equation but that of starting a walk needs it to.
-fn comes_back(program: &Program, id: FnId) -> bool {
-    /// The most definitions looked through.
-    const REACHED: usize = 32;
-    let mut reached = vec![id];
-    let mut at = 0;
-    while let Some(&from) = reached.get(at) {
-        at += 1;
-        let Some(body) = program.function(from).body() else {
-            continue;
-        };
-        for expr in within(program, body) {
-            let Expr::Call(callee, _) = program.expr(expr) else {
-                continue;
-            };
-            if callee == id || reached.len() == REACHED {
-                return true;
-            }
-            if !reached.contains(&callee) {
-                reached.push(callee);
-            }
-        }
-    }
-    false
 }
 
 fn recognise_one(program: &Program, id: FnId, facts: &[Option<Operation>]) -> Option<Operation> {
@@ -376,10 +428,13 @@ fn distribute(term: Term) -> Term {
     }
 }
 
+/// `term` with each operation in `by` replaced by its number.
 fn replace(term: &Term, by: &[(&Term, u8)]) -> Term {
-    let canon = canonical(term.clone());
-    if let Some((_, n)) = by.iter().find(|(from, _)| **from == canon) {
-        return Term::Number(BigUint::from(*n));
+    if let Term::Known(..) = term {
+        let canon = canonical(term.clone());
+        if let Some((_, n)) = by.iter().find(|(from, _)| **from == canon) {
+            return Term::Number(BigUint::from(*n));
+        }
     }
     let each = |args: &[Term]| args.iter().map(|arg| replace(arg, by)).collect();
     match term {
