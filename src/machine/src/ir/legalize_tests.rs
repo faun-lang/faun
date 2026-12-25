@@ -2882,6 +2882,58 @@ fn replacing(shared: bool) -> (Program, FunctionId) {
     (p, main)
 }
 
+/// The heap fits the shared slice and its header, but not a second slice's
+/// worth of spare slots. Replacing an element leaves the length unchanged.
+#[test]
+fn replacing_in_a_shared_byte_slice_needs_no_spare_room() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[byte]);
+        let table = known_bytes(b, shape, &[7; 321]);
+        let [zero, one, len] = [0, 1, 320].map(|n| b.constant(Class::Word, n));
+        let nine = b.constant(byte, 9);
+        let slice = BufferSlice::new(table, one, len);
+        let written = b.buffer_replace(slice, zero, shape, &[nine]);
+        let first = b.buffer_field(byte, shape, written.into(), 0);
+        let answer = b.convert(Class::Word, first);
+        b.ret(&[answer]);
+    });
+    for bits in [16, 32, 64] {
+        let config = fixed_heap(bits, 512);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], bits);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(9u8)]);
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
+/// A short copy still leaves room for an append.
+#[test]
+fn appending_after_a_short_replacement_reuses_the_copy() {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[byte]);
+        let table = known_bytes(b, shape, b"abcdefgh");
+        let zero = b.constant(Class::Word, 0);
+        let len = b.constant(Class::Word, 8);
+        let nine = b.constant(byte, 9);
+        let slice = BufferSlice::new(table, zero, len);
+        let [copy, from] = b.buffer_replace(slice, zero, shape, &[nine]);
+        let longer = b.buffer_append(BufferSlice::new(copy, from, len), shape, &[nine]);
+        let first = b.buffer_field(byte, shape, longer.into(), 0);
+        let answer = b.convert(Class::Word, first);
+        b.ret(&[answer]);
+    });
+    let config = fixed_heap(64, 512);
+    let legalized = legalize(&p, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(9u8)]);
+    assert_eq!(calls_to(&legalized, &evaluation, "nat.allocate"), 1);
+    no_live_objects(&legalized, &evaluation, config);
+}
+
 /// A list that is copied so that an element can be replaced starts at the
 /// beginning of its new buffer. A list that is changed in place keeps its
 /// start.

@@ -414,32 +414,27 @@ impl Library {
         BufferSlice { buffer, start, len }: BufferSlice,
         index: ValueId,
     ) -> [ValueId; 3] {
-        let own = self.routines[&(Growth::Replace, key(element))];
+        let slice = BufferSlice::new(buffer, start, len);
+        // Keep spare slots for a known short list: appending after the
+        // replacement could otherwise copy it again immediately.
+        if self.giving == SmallPaths::Inline
+            && element.claims().next().is_none()
+            && !b
+                .constant_value(len)
+                .is_some_and(|n| n <= minimum_capacity(element.packed.size))
+        {
+            // Keep the start returned by the ownership check instead of
+            // comparing the two buffers again.
+            let [owned, first] = self.own(b, element, slice);
+            return self.replace_unique(b, element, BufferSlice::new(owned, first, len), index);
+        }
         let owned = if self.giving == SmallPaths::Call || element.claims().count() > INLINE_GIVING {
+            let own = self.routines[&(Growth::Replace, key(element))];
             b.call_one(own, &[buffer, start, len, index])
-        } else if element.claims().next().is_some() {
-            self.replace_existing(b, element, BufferSlice::new(buffer, start, len), index)
         } else {
-            let refs = b.load(Width::Word, buffer, Offset::Words(1));
-            let one = number(b, 1);
-            let alone = b.compare(Relation::Equal, refs, one);
-            b.if_(
-                alone,
-                &[A],
-                |b| b.yield_(&[buffer]),
-                |b| {
-                    let fresh = b.call_one(own, &[buffer, start, len, index]);
-                    b.yield_(&[fresh]);
-                },
-            )[0]
+            self.replace_existing(b, element, slice, index)
         };
-        self.replaced_at(
-            b,
-            element,
-            BufferSlice::new(buffer, start, len),
-            owned,
-            index,
-        )
+        self.replaced_at(b, element, slice, owned, index)
     }
 
     /// Returns `owned`, where the sequence starts in it, and the address of
@@ -546,7 +541,7 @@ impl Library {
     }
 
     /// Returns the buffer to write element `index` in, for elements that hold
-    /// claims.
+    /// claims or for a short list that may grow.
     ///
     /// In an unshared buffer, the old element's claims are released here, one
     /// leaf at a time, which avoids calling the routine. A shared buffer is
