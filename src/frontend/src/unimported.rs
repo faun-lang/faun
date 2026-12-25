@@ -5,6 +5,7 @@
 //! or that none does.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use serde::{Deserialize, Serialize};
 
 use crate::diagnostic::HasAdvice;
 use crate::modules::{ImportSource, Interface, LoadedModule};
@@ -43,17 +44,19 @@ pub(crate) struct QualifiedWord {
 
 impl UnimportedConstructor {
     /// Those that `module`'s import sources export and its `scope` lacks, and
-    /// the sealed ones of the types they export.
+    /// the `sealed` ones of each module's types.
     pub(crate) fn all(
         module: &LoadedModule,
         scope: &Interface,
         modules: &[LoadedModule],
+        sealed: &[Vec<SealedConstructor>],
         symbols: &Symbols,
     ) -> Vec<Self> {
         let visible: HashSet<Symbol> = scope.constructors.values().flatten().copied().collect();
         let mut unimported = Vec::new();
         for source in &module.import_sources {
-            unimported.extend(sealed(source, modules));
+            let sealed = sealed[source.module.index()].iter();
+            unimported.extend(sealed.map(|sealed| sealed.unimported(source)));
             for (&spelling, constructors) in &source.interface(modules).constructors {
                 let word = symbols.text(spelling);
                 let hidden = constructors.iter().filter(|found| !visible.contains(found));
@@ -100,35 +103,56 @@ pub(crate) fn sealed_type<'a>(
     })
 }
 
-/// The constructors that no module exports, of the types that `source` does.
-fn sealed<'a>(
-    source: &'a ImportSource,
-    modules: &'a [LoadedModule],
-) -> impl Iterator<Item = UnimportedConstructor> + 'a {
-    let is_public = |spelling: Symbol, constructor: Symbol| {
-        modules.iter().any(|module| {
-            let exported = module.public.constructors.get(&spelling);
-            exported.is_some_and(|exported| exported.contains(&constructor))
-        })
-    };
-    let types = source.interface(modules).types.iter();
-    let sealed = types.filter(|(_, ty)| !ty.is_alias() && ty.constructors.is_empty());
-    let declared = sealed.filter_map(|(name, ty)| {
-        let mut known = modules
-            .iter()
-            .filter_map(|module| module.scope.types.get(name));
-        known.find(|own| own.canonical == ty.canonical && !own.constructors.is_empty())
-    });
-    declared
-        .flat_map(|ty| &ty.constructors)
-        .filter(move |(spelling, constructor)| !is_public(**spelling, **constructor))
-        .map(|(&spelling, &constructor)| UnimportedConstructor {
-            constructor,
-            spelling,
+/// A constructor that no module exports, of a type that one does.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(crate) struct SealedConstructor {
+    constructor: Symbol,
+    spelling: Symbol,
+}
+
+impl SealedConstructor {
+    /// Those of the types that `module` exports. The modules from `first` on
+    /// were loaded with it, and only they can export what they declare.
+    pub(crate) fn all(
+        module: &LoadedModule,
+        modules: &[LoadedModule],
+        first: usize,
+        symbols: &Symbols,
+    ) -> Vec<Self> {
+        let types = module.public.types.iter();
+        let sealed = types.filter(|(_, ty)| !ty.is_alias() && ty.constructors.is_empty());
+        let constructors = sealed.flat_map(|(name, ty)| {
+            let beside = &modules[first..];
+            let is_own = beside.iter().any(|it| it.declares(ty.canonical, symbols));
+            let candidates = if is_own { beside } else { modules };
+            let mut known = (candidates.iter()).filter_map(|it| it.scope.types.get(name));
+            let own =
+                known.find(|own| own.canonical == ty.canonical && !own.constructors.is_empty());
+            let constructors = own.into_iter().flat_map(|own| &own.constructors);
+            constructors.filter(|&(spelling, constructor)| {
+                !candidates.iter().any(|it| {
+                    let exported = it.public.constructors.get(spelling);
+                    exported.is_some_and(|exported| exported.contains(constructor))
+                })
+            })
+        });
+        constructors
+            .map(|(&spelling, &constructor)| Self {
+                constructor,
+                spelling,
+            })
+            .collect()
+    }
+
+    fn unimported(self, source: &ImportSource) -> UnimportedConstructor {
+        UnimportedConstructor {
+            constructor: self.constructor,
+            spelling: self.spelling,
             access: Access::Sealed {
                 module: source.path.clone(),
             },
-        })
+        }
+    }
 }
 
 impl UnimportedMember {

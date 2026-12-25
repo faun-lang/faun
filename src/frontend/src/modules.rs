@@ -143,6 +143,16 @@ pub struct LoadedModule {
     pub import_sources: Vec<ImportSource>,
 }
 
+impl LoadedModule {
+    /// Whether this is the module that declares `global`.
+    pub(crate) fn declares(&self, global: Symbol, symbols: &Symbols) -> bool {
+        let within = symbols
+            .text(global)
+            .strip_prefix(symbols.text(self.namespace));
+        within.is_some_and(|name| name.starts_with("$$"))
+    }
+}
+
 /// A module that another can certainly import from: one it already does,
 /// `faun`, or `faun.host`.
 #[derive(Clone, Debug, Serialize, Deserialize)]

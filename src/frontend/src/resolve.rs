@@ -20,7 +20,9 @@ use super::modules::{
     Interface, LoadedModule, LoadedSources, ModuleId, TypeBinding, TypeKind, name_clash,
 };
 use super::spelling::closest;
-use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
+use super::unimported::{
+    QualifiedWord, SealedConstructor, UnimportedConstructor, UnimportedMember,
+};
 use super::warnings::Warnings;
 use super::{Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
@@ -42,6 +44,8 @@ pub(crate) struct Resolution {
     constraint_aliases: ConstraintAliases,
     #[serde(serialize_with = "crate::sorted::map")]
     expanded: Aliases,
+    /// By the module that exports their types.
+    sealed: Vec<Vec<SealedConstructor>>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +60,7 @@ struct ModuleScope<'a> {
     values: &'a Values,
     /// Every loaded module, by ID.
     modules: &'a [LoadedModule],
+    sealed: &'a [Vec<SealedConstructor>],
     package: &'a [ModuleId],
 }
 
@@ -145,6 +150,9 @@ impl Resolution {
                 None => scope,
             });
         }
+        let first = self.resolved_modules;
+        let sealed = |module| SealedConstructor::all(module, modules, first, symbols);
+        self.sealed.extend(part.iter().map(sealed));
         values(part, &scopes, sources, symbols, &mut self.values);
         let mut errors = PassErrors::default();
         for (module, scope) in part.iter().zip(&scopes) {
@@ -159,6 +167,7 @@ impl Resolution {
                     scope,
                     values: &self.values,
                     modules,
+                    sealed: &self.sealed,
                     package,
                 },
                 ResolutionIds {
@@ -339,7 +348,8 @@ fn resolve_module(
     let mut visible_constructors: Vec<_> = scope.constructors.values().flatten().copied().collect();
     visible_constructors.sort_unstable();
     visible_constructors.dedup();
-    let unimported_constructors = UnimportedConstructor::all(module, scope, names.modules, symbols);
+    let unimported_constructors =
+        UnimportedConstructor::all(module, scope, names.modules, names.sealed, symbols);
     Ok(h::Module {
         source: module.id,
         visible_methods,
@@ -1338,6 +1348,7 @@ fn resolve_branch(
         values,
         modules,
         package,
+        ..
     }: ModuleScope<'_>,
     methods: Option<&TypeBinding>,
     ResolutionIds {
