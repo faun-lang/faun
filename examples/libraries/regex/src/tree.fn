@@ -26,9 +26,9 @@ Problem = [
   UnclosedClass,
   NothingToRepeat,
   RepeatedRepeat,
-  BadRepeat,
-  BadEscape,
-  BadRange,
+  InvalidRepeat,
+  InvalidEscape,
+  InvalidRange,
   Unsupported,
 ]
 
@@ -153,7 +153,7 @@ complemented(source, at) -> (
   (one, after) = atom(source, at)?
   repetition(source.bytes, after) is (
     Ok({least, most, end}) then (
-      if repetition(source.bytes, end) is (Ok(_) | Error({problem: BadRepeat, *}))
+      if repetition(source.bytes, end) is (Ok(_) | Error({problem: InvalidRepeat, *}))
         return Error({at: end, problem: RepeatedRepeat})
       Ok((Repeat(one, least, most), end))
     )
@@ -170,7 +170,7 @@ repetition(bytes, at) -> bytes.get(at) is (
   Ok('+') then Ok({least: 1, most: Error(Unbounded), end: at + 1})
   Ok('?') then Ok({least: 0, most: Ok(1), end: at + 1})
   Ok('{') then (
-    bad = {at, problem: BadRepeat}
+    bad = {at, problem: InvalidRepeat}
     (least, after) = number(bytes, at + 1).set_error(bad)?
     if bytes.get(after) == Ok('}') return Ok({least, most: Ok(least), end: after + 1})
     if bytes.get(after) != Ok(',') return Error(bad)
@@ -239,7 +239,7 @@ member(bytes, at) -> (
 # What an escape stands for, from after its backslash.
 escape : (List(U8), Nat) -> Result((Scalars, Nat), Failure)
 escape(bytes, at) -> (
-  bad = {at, problem: BadEscape}
+  bad = {at, problem: InvalidEscape}
   byte = bytes.get(at).set_error(bad)?
   if byte == 'x' return hexadecimal(bytes, at + 1).set_error(bad)
   scalars = byte is (
@@ -321,7 +321,7 @@ members(bytes, at, first, found, opened) -> (
   if bytes.get(after) != Ok('-') | bytes.get(after + 1) is (Ok(']') | Error(_)) return
     members(bytes, after, first, found | low, opened)
   (high, end) = member(bytes, after + 1)?
-  bad = {at, problem: BadRange}
+  bad = {at, problem: InvalidRange}
   from = low.single().set_error(bad)?
   to = high.single().set_error(bad)?
   if from > to return Error(bad)
