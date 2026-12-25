@@ -27,7 +27,7 @@ main!(host) -> asked(host.args!()) is (
     host.exit!(0)
   )
   Error(_) then (
-    _ = host.stderr.write!("usage: lookup SERVER NAME...\n".to_utf8())
+    host.eprintln!("usage: lookup SERVER NAME...")
     host.exit!(2)
   )
 )

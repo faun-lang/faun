@@ -44,7 +44,7 @@ main!(host) -> (
       host.exit!(0)
     )
     Error(error) then (
-      _ = host.stderr.write!("cannot listen: ${error}\n".to_utf8())
+      host.eprintln!("cannot listen: ${error}")
       host.exit!(1)
     )
   )
