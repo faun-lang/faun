@@ -279,7 +279,7 @@ pub fn derive_member(
     });
     let hasher = (derived == Derived::HashInto).then(|| "Hasher(h)".to_owned());
     let bounds: Vec<String> = hasher.into_iter().chain(bounds).collect();
-    error.help(if bounds.is_empty() {
+    error.with_one_fix().help(if bounds.is_empty() {
         format!("derive it in the block of `{owner}`: `{member}`")
     } else {
         let bounds = bounds.join(" & ");

@@ -703,8 +703,26 @@ impl From<NameError> for Message {
 }
 
 impl NameError {
+    /// Whether one import, definition or correction mends every use of the name.
+    const fn has_one_fix(&self) -> bool {
+        matches!(
+            self,
+            Self::Unknown { .. }
+                | Self::UnimportedType { .. }
+                | Self::UndeclaredOrUnimportedType { .. }
+                | Self::UndeclaredType { .. }
+                | Self::UnimportedName { .. }
+                | Self::UnimportedModule { .. }
+                | Self::UnimportedConstructor { .. }
+                | Self::MissingMember { .. }
+        )
+    }
+
     #[must_use]
     pub fn at(self, module: ModuleId, span: Span) -> PassError {
+        if self.has_one_fix() {
+            return Message::from(self).at(module, span).with_one_fix();
+        }
         match self {
             Self::UnmarkedEffect {
                 ref defined, at, ..

@@ -13,7 +13,7 @@ pub struct MissingImport {
 
 #[must_use]
 pub fn unknown(owner: &str, tag: &str) -> Message {
-    Message::new(format!("type `{owner}` has no constructor `{tag}`"))
+    Message::new(format!("type `{owner}` has no constructor `{tag}`")).with_one_fix()
 }
 
 /// `tag` is written where a `Result` is needed.

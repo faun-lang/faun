@@ -1,0 +1,7 @@
+error: unknown name `colr`
+ --> a_repeated_mistake_names_its_last_line.fn:1:25
+  |
+1 | f(xs) -> xs.map(|x| x + colr)
+  |                         ^^^^
+  |
+  = note: 3 more lines have the same error, from line 3 to line 7
