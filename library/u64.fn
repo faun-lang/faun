@@ -385,7 +385,7 @@ U64 : Nat.(
   )
   expect U64.wrap(0x8001020304050607).to_be_bytes() == (0x80, 1, 2, 3, 4, 5, 6, 7)
 
-  # Feeds the word to the hasher as one word, and returns the hasher.
+  # Returns the hasher after writing the word.
   hash_into : (U64, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(a)
 

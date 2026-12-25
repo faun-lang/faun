@@ -282,8 +282,7 @@ Str : List(U8).(
   expect "app".compare("apple") == Lt
   expect "Zebra" < "apple"
 
-  # Feeds the text's bytes to the hasher with `write_bytes`, and returns the
-  # hasher.
+  # Returns the hasher after writing the text's bytes with `write_bytes`.
   hash_into : (Str, h) -> h where Hasher(h)
   hash_into(Str(bytes), hasher) -> hasher.write_bytes(bytes)
 

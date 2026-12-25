@@ -126,7 +126,7 @@ Result(a, e) : [Ok(a), Error(e)].(
   # structural.
   equals : (Result(a, e), Result(a, e)) -> Bool where Equatable(a) & Equatable(e)
 
-  # Returns the hasher with the result's tag fed to it, then its value or error.
+  # Returns the hasher after writing the result's tag, then its value or error.
   hash_into : (Result(a, e), h) -> h
     where Hasher(h) & a.hash_into : (a, h) -> h & e.hash_into : (e, h) -> h
 

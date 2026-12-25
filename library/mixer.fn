@@ -11,7 +11,7 @@ export {Mixer, mixer_seeded, mixer_finish}
 # The hasher used by `Map` and `Set`. A key can feed it words and bytes
 # through `hash_into`. Only the container can read the digest.
 Mixer : {state: U64, point: U64, high_point: U64}.(
-  # Returns the hasher with the word fed to it.
+  # Returns the hasher after writing the word.
   write_u64 : (Mixer, U64) -> Mixer
   # The words are a polynomial's coefficients modulo 2^61 - 1, evaluated at a
   # secret point. The last word is added without a multiplication. A word's top
@@ -29,7 +29,7 @@ Mixer : {state: U64, point: U64, high_point: U64}.(
     != mixer_finish(mixer_seeded(0).write_u64(2).write_u64(1))
   expect mixer_finish(mixer_seeded(0)) != mixer_finish(mixer_seeded(0).write_u64(0))
 
-  # Returns the hasher with the byte string fed to it: its length, then its
+  # Returns the hasher after writing the byte string's length and then its
   # bytes.
   #
   # Feeding the count first makes two byte strings written in sequence hash

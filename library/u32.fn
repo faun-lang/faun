@@ -368,7 +368,7 @@ U32 : Nat.(
   )
   expect U32.wrap(0x80010203).to_be_bytes() == (0x80, 1, 2, 3)
 
-  # Feeds the word to the hasher, widened to a `U64`, and returns the hasher.
+  # Returns the hasher after writing the word, widened to a `U64`.
   hash_into : (U32, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.wrap(to_nat(a)))
 

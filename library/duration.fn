@@ -112,7 +112,7 @@ Duration : [Duration(Int)].(
   # A negative length is before zero.
   compare : (Duration, Duration) -> Order
 
-  # Feeds the length's nanoseconds to the hasher, and returns the hasher.
+  # Returns the hasher after writing the duration's nanoseconds.
   hash_into : (Duration, h) -> h where Hasher(h)
 )
 

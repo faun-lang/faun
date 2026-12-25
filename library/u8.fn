@@ -355,7 +355,7 @@ U8 : Nat.(
   expect 'q'.to_ascii_upper() == 'Q'
   expect '1'.to_ascii_upper() == '1'
 
-  # Feeds the word to the hasher, widened to a `U64`, and returns the hasher.
+  # Returns the hasher after writing the word, widened to a `U64`.
   hash_into : (U8, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.wrap(to_nat(a)))
 
