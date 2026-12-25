@@ -40,17 +40,19 @@ use super::{Atom, Body, CtorId, Expr, FnId, Local, Operation, Program, TypeId, T
 
 /// Rewrite every definition of that shape.
 pub(crate) fn descend(program: &mut Program) {
+    let found: Vec<_> = program
+        .function_ids()
+        .filter_map(|id| Some((id, descent(program, id)?)))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
     let recognised = program.recognised().clone();
-    let count = program.functions().len();
     let mut bodies = Vec::new();
-    for at in 0..count {
-        let id = FnId::at(at);
+    for (id, found) in found {
         if recognised.is_recognised(id) {
             continue;
         }
-        let Some(found) = descent(program, id) else {
-            continue;
-        };
         let monus = monus(program, &recognised, found.number);
         bodies.push(FunctionBody::new(id, rewritten(program, id, &found, monus)));
     }

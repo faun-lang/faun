@@ -40,22 +40,24 @@ use super::{TypeShape, type_shape};
 /// Rewrite every walk building a list on the way out to build it front to
 /// back.
 pub(crate) fn forward(program: &mut Program) {
+    let found: Vec<_> = program
+        .function_ids()
+        .filter_map(|id| Some((id, walk(program, id)?)))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
     let recognised = program.recognised().clone();
-    let count = program.functions().len();
     let mut writer = Writer {
         recognised,
         helpers: HashMap::default(),
         program,
     };
     let mut bodies = Vec::new();
-    for at in 0..count {
-        let id = FnId::at(at);
+    for (id, walk) in found {
         if writer.recognised.is_recognised(id) {
             continue;
         }
-        let Some(walk) = walk(writer.program, id) else {
-            continue;
-        };
         bodies.push(FunctionBody::new(id, writer.rewrite(id, &walk)));
     }
     writer.program.replace_bodies(bodies);

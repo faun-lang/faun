@@ -37,6 +37,9 @@ pub(crate) fn swaps(program: &mut Program) {
         .map(FnId::at)
         .filter_map(|id| Some((id, Swap::of(program, id)?)))
         .collect();
+    if found.is_empty() {
+        return;
+    }
     let recognised = program.recognised().clone();
     for (id, swap) in found {
         if let Some(operations) = Operations::for_list(program, &recognised, swap.list)

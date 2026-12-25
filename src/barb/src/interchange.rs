@@ -20,17 +20,16 @@ use crate::{
 pub const ROUNDS_WRITTEN: usize = 16;
 
 pub(super) fn interchange(program: &mut Program) {
+    let mut found: Vec<_> = program
+        .function_ids()
+        .filter_map(|id| Some((id, repeated_map(program, id)?)))
+        .collect();
+    if found.is_empty() {
+        return;
+    }
     let recognised = program.recognised().clone();
     let pure = program.graph().pure(program, &recognised);
-    let found: Vec<_> = program
-        .function_ids()
-        .filter_map(|id| {
-            if recognised.is_recognised(id) || !pure[id.index()] {
-                return None;
-            }
-            Some((id, repeated_map(program, id)?))
-        })
-        .collect();
+    found.retain(|(id, _)| !recognised.is_recognised(*id) && pure[id.index()]);
     for (id, step) in found {
         rewrite(program, id, step);
     }
