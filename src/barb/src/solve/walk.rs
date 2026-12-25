@@ -1208,7 +1208,7 @@ impl FunctionWalk<'_> {
                 } else if self.no_more(at, atom) && !values[at].is_nothing() {
                     values[at] = values[at]
                         .high
-                        .map_or(Bounds::new(self.state.values[at].low, None), Bounds::at)
+                        .map_or_else(|| Bounds::new(self.state.values[at].low, None), Bounds::at)
                         .among(values[at]);
                 }
             }

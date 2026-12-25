@@ -62,7 +62,7 @@ pub(super) struct Function {
 
 #[derive(Debug)]
 pub(super) enum Evaluation {
-    Body(Block),
+    Body(Box<Block>),
     Known(Bounds),
     /// The first argument, capped at the given bounds: a forwarded list
     /// length, or a natural converted to another natural type.
@@ -336,7 +336,7 @@ pub(super) fn extract(
                         params: params.len(),
                         tested: &mut tested,
                     };
-                    Evaluation::Body(reading.block(body))
+                    Evaluation::Body(Box::new(reading.block(body)))
                 }
             };
             Function {
