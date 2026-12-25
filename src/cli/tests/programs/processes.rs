@@ -43,7 +43,7 @@ impl Built {
             .arg("-c")
             .arg(script.replace("{}", "./program"))
             .current_dir(self.0.root())
-            .env("HOME", "/home/person")
+            .env("HOME", self.0.root())
             .stdin(Stdio::null())
             .output()
             .unwrap();
