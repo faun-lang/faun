@@ -945,10 +945,10 @@ impl Library {
                 [buffer, number(b, 0)]
             }
             JoinBuffer::FirstView => {
-                self.place(b, element, then, [first], super::reserved::End::Front)
+                self.place(b, element, then, &[first], super::reserved::End::Front)
             }
             JoinBuffer::LastView => {
-                self.place(b, element, first, [then], super::reserved::End::Back)
+                self.place(b, element, first, &[then], super::reserved::End::Back)
             }
             JoinBuffer::ShortStatic => self.append_short(b, element, first, then),
             JoinBuffer::Shared => self.extended(b, element, first, then, Joining::Run),
@@ -972,12 +972,12 @@ impl Library {
 
     /// Reserve at the writable end of the owned slice before copying
     /// borrowed byte ranges. The holder lives through the copy.
-    pub(super) fn place<const N: usize>(
+    pub(super) fn place(
         &self,
         b: &mut Builder,
         element: Element<'_>,
         first: BufferSlice,
-        parts: [BufferSlice; N],
+        parts: &[BufferSlice],
         end: super::reserved::End,
     ) -> [ValueId; 2] {
         let mut count = parts[0].len;
@@ -993,7 +993,7 @@ impl Library {
             }
         };
         let mut into = element.address(b, room, offset, self.word_bits);
-        for part in parts {
+        for &part in parts {
             let address = element.address(b, part.buffer, part.start, self.word_bits);
             self.moving.copy(
                 b,

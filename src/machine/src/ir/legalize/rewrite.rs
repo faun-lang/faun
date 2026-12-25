@@ -28,6 +28,17 @@ struct Piece<'a> {
     borrowed: bool,
 }
 
+/// Slices appended to one list, one after another.
+struct PieceRun<'a> {
+    pieces: Vec<Piece<'a>>,
+    /// The length before each piece but the first.
+    sums: Vec<ValueId>,
+    /// Which operations are the literals laid out between the appends.
+    known: Vec<usize>,
+    /// How many operations the run takes up.
+    ops: usize,
+}
+
 struct Sum {
     left: ValueId,
     right: ValueId,
@@ -107,6 +118,8 @@ pub(super) struct Pass<'a> {
     pub(super) library: Library,
     pub(super) uses: std::cell::OnceCell<Vec<usize>>,
     pub(super) immortal: std::cell::OnceCell<Vec<bool>>,
+    /// What each loop carries from one round to the next.
+    pub(super) carried: std::cell::OnceCell<rustc_hash::FxHashSet<ValueId>>,
     /// The claims a replacement keeps from the element it replaces, each
     /// by where the program would take it, so none is taken there.
     pub(super) kept_claims: std::cell::OnceCell<rustc_hash::FxHashSet<(RegionId, usize)>>,
@@ -139,6 +152,17 @@ pub(super) struct Pass<'a> {
     pub(super) blocks: RefCell<HashMap<Site, Block>>,
     /// What is known of each cell's tag where the code being written runs.
     pub(super) tags: RefCell<KnownTags>,
+}
+
+fn carried(source: &Program) -> rustc_hash::FxHashSet<ValueId> {
+    let bodies = source.ops.iter().filter_map(|op| match *op {
+        Op::Loop { body, .. } => Some(body),
+        _ => None,
+    });
+    bodies
+        .flat_map(|body| source.values(source.region(body).params))
+        .copied()
+        .collect()
 }
 
 /// The tag of each cell known where the code being written runs: one built
@@ -1421,58 +1445,115 @@ impl Pass<'_> {
         if self.write_digits(b, &ops[at..]) {
             return Some(1);
         }
-        self.write_pair(b, region, &ops[at..])
+        self.write_pieces(b, region, &ops[at..])
             .or_else(|| self.write_sum(b, &self.source.ops(region)[at..], ops[at].1))
     }
 
-    // A separator and a piece appended on the same back edge need only
-    // one capacity check. A slice claimed solely to give it to the join
-    // can be borrowed through the copy, since no other operation intervenes.
-    fn write_pair(
+    /// Appends one after another need only one capacity check. A slice
+    /// claimed solely to give it to a join can be borrowed through the copy,
+    /// since no other operation intervenes.
+    fn write_pieces(
         &self,
         b: &mut Builder,
         region: RegionId,
         ops: &[(&Op, &[ValueId])],
     ) -> Option<usize> {
-        // Three slice lengths fit in one word on 64-bit targets.
+        // Sums of slice lengths fit in one word on 64-bit targets.
         if self.source.word().bits() != 64
             || !matches!(ops[0].0, Op::Claim { .. } | Op::BufferExtend { .. })
-            || self.source.region(region).terminator?.exit != Exit::Continue
         {
             return None;
         }
+        let run = self.pieces(region, ops)?;
+        // A claim that comes first has no place of its own.
+        let place = ops[..run.ops]
+            .iter()
+            .find_map(|(op, results)| self.source.written_at(**op, results));
+        b.in_place_of(place, |b| {
+            for &at in &run.known {
+                let (op, results) = ops[at];
+                let fresh = self.op(b, *op, results);
+                for (&old, new) in results.iter().zip(fresh) {
+                    self.mapped(old, new);
+                }
+            }
+            self.record_change(b, Storage::Join, run.pieces[0].values[0]);
+            self.emit_pieces(b, &run);
+        });
+        Some(run.ops - 1)
+    }
+
+    /// The appends `ops` starts with, each to what the one before made.
+    fn pieces<'a>(
+        &'a self,
+        region: RegionId,
+        ops: &[(&Op, &'a [ValueId])],
+    ) -> Option<PieceRun<'a>> {
         let mut at = 0;
         let first = self.piece(ops, &mut at)?;
-        let (
-            Op::Binary {
+        let list = first.values[0];
+        if !self.can_extend(&first) || !self.can_place(region, list, &first) {
+            return None;
+        }
+        let mut run = PieceRun {
+            pieces: vec![first],
+            sums: Vec::new(),
+            known: Vec::new(),
+            ops: at,
+        };
+        while let Some((piece, sum, known)) = self.next_piece(ops, &mut at, run.pieces.last()?)
+            && piece.values[3] != list
+            && self.can_place(region, list, &piece)
+        {
+            run.pieces.push(piece);
+            run.sums.push(sum);
+            run.known.extend(known);
+            run.ops = at;
+        }
+        // Two slices alone are joined by the routine, which is less code.
+        let is_short = |piece: &Piece| self.is_short_piece(piece);
+        (run.pieces.len() > 1 && run.pieces.iter().take(2).any(is_short)).then_some(run)
+    }
+
+    /// The append to what `last` made that `ops` has next, the sum that is
+    /// the length it appends at, and where the literals between are.
+    fn next_piece<'a>(
+        &'a self,
+        ops: &[(&Op, &'a [ValueId])],
+        at: &mut usize,
+        last: &Piece,
+    ) -> Option<(Piece<'a>, ValueId, Vec<usize>)> {
+        let mut known = Vec::new();
+        let mut skip = |at: &mut usize| {
+            while let Some((Op::Known(_) | Op::Constant { .. }, _)) = ops.get(*at) {
+                known.push(*at);
+                *at += 1;
+            }
+        };
+        skip(at);
+        let &(
+            &Op::Binary {
                 op: Binary::Add,
                 left,
                 right,
             },
-            [sum],
-        ) = ops.get(at)?
+            &[sum],
+        ) = ops.get(*at)?
         else {
             return None;
         };
-        at += 1;
-        let last = self.piece(ops, &mut at)?;
-        let [x, y] = [first.values[2], first.values[5]];
-        if ![[x, y], [y, x]].contains(&[*left, *right])
-            || !self.can_pair(region, &first, &last, *sum)
-        {
-            return None;
-        }
-        // A claim that comes first has no place of its own.
-        let mut run = ops[..at].iter();
-        let place = run.find_map(|(op, results)| self.source.written_at(**op, results));
-        b.in_place_of(place, |b| {
-            self.record_change(b, Storage::Join, first.values[0]);
-            let [x, y] = [x, y].map(|v| word(b, self.value(v)));
-            let length = b.binary(Binary::Add, x, y);
-            self.mapped(*sum, length);
-            self.emit_pair(b, first, last);
-        });
-        Some(at - 1)
+        *at += 1;
+        skip(at);
+        let piece = self.piece(ops, at)?;
+        let lengths = [last.values[2], last.values[5]];
+        let uses = self.uses.get_or_init(|| self.source.use_counts());
+        let follows = (lengths == [left, right] || lengths == [right, left])
+            && self.source.class(sum) == Class::Word
+            && piece.values[2] == sum
+            && piece.values[..2] == *last.results
+            && piece.shape == last.shape
+            && last.results.iter().all(|v| uses[v.index()] == 1);
+        follows.then_some((piece, sum, known))
     }
 
     fn piece<'a>(&'a self, ops: &[(&Op, &'a [ValueId])], at: &mut usize) -> Option<Piece<'a>> {
@@ -1498,36 +1579,43 @@ impl Pass<'_> {
         })
     }
 
-    fn can_pair(&self, region: RegionId, first: &Piece, last: &Piece, sum: ValueId) -> bool {
-        let p = self.source;
-        let short = |v| {
-            p.constant_value(v)
-                .is_some_and(|n| n != 0 && crate::ir::block::is_short(n, p.word().bits()))
-        };
-        let a = first.values;
-        let b = last.values;
-        // Prefer an inline reserve for a separator followed by a piece,
-        // or when appending a borrowed slice with a short suffix.
-        if !(short(a[5]) || (first.borrowed || self.byte_borrows.contains(a[3])) && short(b[5]))
-            || self.byte_borrows.contains(a[0])
-            || a[0] == a[3]
-            || a[0] == b[3]
-            || first.shape != last.shape
-            || !self.shapes.plain(first.shape)
-            || self.shapes.packed(first.shape).size != 1
-            || self.list_form(a[0]) != super::ListForm::Slice
-            || p.class(sum) != Class::Word
-            || b[2] != sum
-            || b[..2] != *first.results
-            || !p.outgoing(region).windows(2).any(|v| v == last.results)
-        {
-            return false;
-        }
-        let uses = self.uses.get_or_init(|| p.use_counts());
-        first.results.iter().all(|v| uses[v.index()] == 1)
+    /// Whether the list `first` appends to can be made its own once, for a
+    /// run of bytes.
+    fn can_extend(&self, first: &Piece) -> bool {
+        let list = first.values[0];
+        !self.byte_borrows.contains(list)
+            && list != first.values[3]
+            && self.shapes.plain(first.shape)
+            && self.shapes.packed(first.shape).size == 1
+            && self.list_form(list) == super::ListForm::Slice
     }
 
-    fn emit_pair(&self, b: &mut Builder, first: Piece, last: Piece) {
+    fn is_short_piece(&self, piece: &Piece) -> bool {
+        self.source
+            .constant_value(piece.values[5])
+            .is_some_and(|n| n != 0 && crate::ir::block::is_short(n, self.source.word().bits()))
+    }
+
+    /// Whether `piece` is best written after what `list` starts. The join
+    /// may instead write the list before a longer slice it is given, so text
+    /// built outwards is not copied at every step.
+    fn can_place(&self, region: RegionId, list: ValueId, piece: &Piece) -> bool {
+        // A loop that adds to its own list copies that only as it grows.
+        let is_accumulator = || {
+            let end = self.source.region(region).terminator;
+            end.is_some_and(|end| end.exit == Exit::Continue)
+                && self
+                    .carried
+                    .get_or_init(|| carried(self.source))
+                    .contains(&list)
+        };
+        piece.borrowed
+            || self.byte_borrows.contains(piece.values[3])
+            || self.is_short_piece(piece)
+            || is_accumulator()
+    }
+
+    fn emit_pieces(&self, b: &mut Builder, run: &PieceRun) {
         let s = self.sequences.as_ref().expect("sequence helpers");
         let slice = |b: &mut Builder, v: &[ValueId]| {
             BufferSlice::new(
@@ -1536,14 +1624,25 @@ impl Pass<'_> {
                 word(b, self.value(v[2])),
             )
         };
+        let first = &run.pieces[0];
         let base = slice(b, first.values);
-        let parts = [slice(b, &first.values[3..]), slice(b, &last.values[3..])];
+        let parts: Vec<_> = run
+            .pieces
+            .iter()
+            .map(|piece| slice(b, &piece.values[3..]))
+            .collect();
+        let mut length = base.len;
+        for (part, &sum) in parts.iter().zip(&run.sums) {
+            length = b.binary(Binary::Add, length, part.len);
+            self.mapped(sum, length);
+        }
         let element = self.element(first.values[0], first.shape);
-        let out = s.place(b, element, base, parts, End::Back);
+        let out = s.place(b, element, base, &parts, End::Back);
+        let last = &run.pieces[run.pieces.len() - 1];
         for (&old, new) in last.results.iter().zip(out) {
             self.mapped(old, new);
         }
-        for piece in [first, last] {
+        for piece in &run.pieces {
             let value = piece.values[3];
             if !piece.borrowed
                 && !self.immortal.get_or_init(|| super::immortal(self.source))[value.index()]
