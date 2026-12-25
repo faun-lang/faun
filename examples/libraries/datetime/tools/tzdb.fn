@@ -57,9 +57,7 @@ written!(host, ((Ok(index), Ok(data)), (Ok(version), Ok(links))), Ok(root)) -> (
   wrote!(host, outcome)
 )
 written!(host, _, _) -> (
-  _ = host.stderr.write!(
-    "run from the library's root, with tools/input as tools/tzdb.fn says\n".to_utf8()
-  )
+  host.eprintln!("run from the library's root, with tools/input as tools/tzdb.fn says")
   1
 )
 
@@ -91,7 +89,7 @@ wrote!(host, Ok((module, root))) -> (
   U8.wrap(status)
 )
 wrote!(host, Error(why)) -> (
-  _ = host.stderr.write!("${why}\n".to_utf8())
+  host.eprintln!(why)
   1
 )
 

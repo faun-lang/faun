@@ -106,7 +106,7 @@ valid_name(name) -> (
   parts = name.split("/")
   allowed = name
     .to_utf8()
-    .all(|b| b.is_ascii_letter() | b.is_ascii_digit() | b is ('_' | '-' | '+' | '/'))
+    .all(|b| b.is_ascii_alphanumeric() | b is ('_' | '-' | '+' | '/'))
   allowed & parts.all(|part| part != "" & part != "." & part != "..")
 )
 expect valid_name("America/Argentina/Buenos_Aires") & valid_name("Etc/GMT+5")

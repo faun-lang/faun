@@ -264,8 +264,9 @@ WindowEvent : [
 
 # A failure to show a picture. `NotReady` means there is no pending `Draw`
 # or all buffers are busy. `WrongSize` means the pixel count differs from
-# the latest `Draw`. `NoSpace` means there is too little memory.
-PresentError = [NotReady, WrongSize, NoSpace]
+# the latest `Draw`, and contains both counts. `NoSpace` means there is too
+# little memory.
+PresentError = [NotReady, WrongSize({expected: Nat, found: Nat}), NoSpace]
 
 # What `dbg(value)` is in a program from `faun build`: `value`, which must be
 # one that `faun run` could write.
