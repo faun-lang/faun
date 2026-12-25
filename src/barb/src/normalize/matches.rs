@@ -582,7 +582,7 @@ impl Rewrite<'_> {
     fn quiet(&self, expr: ExprId) -> bool {
         match self.program.expr(expr) {
             Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => true,
-            Expr::Call(callee, _) => self.pure.get(callee.index()).copied().unwrap_or(false),
+            Expr::Call(callee, _) => self.pure.contains(callee),
             Expr::Match(_, arms) => self.program.arms(arms).iter().all(|arm| {
                 self.program
                     .bindings(arm.body.bindings)

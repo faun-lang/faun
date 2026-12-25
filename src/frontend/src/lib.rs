@@ -66,10 +66,12 @@ mod spelling;
 mod standard;
 pub mod survey;
 pub mod symbol;
+mod tasks;
 pub mod typed;
 mod unimported;
 mod unused_definitions;
 mod warnings;
+mod workers;
 
 pub use analysis::{
     CheckedProgram, ResolvedPackage, analyze_package, check_resolved, checked, resolve_package,

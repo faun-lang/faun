@@ -9,6 +9,7 @@
 
 mod overwrite;
 
+use super::pure::Pure;
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -26,7 +27,7 @@ const UNREAD: Atom = Atom(Local(u32::MAX));
 
 pub(crate) fn positions(program: &mut Program) {
     let recognised = program.recognised();
-    let pure = program.graph().pure(program, &recognised);
+    let pure = Pure::of(program);
     let mut indexed = Indexed {
         recognised,
         pure,
@@ -232,7 +233,7 @@ struct Site {
 struct Indexed<'a> {
     program: &'a mut Program,
     recognised: Rc<Recognised>,
-    pure: Vec<bool>,
+    pure: Pure,
     producers: HashMap<FnId, Option<Producer>>,
     readers: HashMap<(FnId, usize), Option<Reader>>,
     elements: HashMap<FnId, Element>,
@@ -360,7 +361,7 @@ impl Indexed<'_> {
     fn find_producer(&self, id: FnId) -> Option<Producer> {
         // A definition written after the facts were computed has no entry in
         // `pure`.
-        if !self.pure.get(id.index()).copied()? || self.recognised.is_recognised(id) {
+        if !self.pure.contains(id) || self.recognised.is_recognised(id) {
             return None;
         }
         let program = &*self.program;

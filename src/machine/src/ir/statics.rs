@@ -17,7 +17,9 @@
 //! refers to. The arena stores each address as an offset from its own start,
 //! and a table in the data lists where those offsets are. Before anything else
 //! runs, the entry goes through the table and adds the arena's address to each
-//! one. If no object refers to another, the entry does nothing.
+//! one. If no object refers to another, the entry does nothing. A new thread
+//! also starts at the entry. It finds that the address was already added, and
+//! leaves the arena as it is.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -50,6 +52,9 @@ struct Relocation {
     datum: DataId,
     entry: Width,
     count: u64,
+    /// How many bytes the arena has, which each place within it is below and
+    /// each address is not.
+    arena_bytes: u64,
 }
 
 #[derive(Default)]
@@ -132,9 +137,9 @@ impl Statics {
         // Each object starts on a word, so the arena must too.
         pad(output, Origin::Globals, word_bits);
         let arena = output.global(&layout.bytes);
-        places.extend(locations(source, header, arena, layout.offsets));
         let relocation = (!layout.addresses.is_empty())
-            .then(|| relocation_table(output, arena, &layout.addresses, word_bits));
+            .then(|| relocation_table(output, arena, &layout, word_bits));
+        places.extend(locations(source, header, arena, layout.offsets));
         Ok(Self { places, relocation })
     }
 
@@ -152,14 +157,16 @@ impl Statics {
         b.convert(Class::Address, at)
     }
 
-    /// Adds the arena's address to every stored offset. This must run once, at
-    /// the start of the program, before any of them is read.
+    /// Adds the arena's address to every stored offset, unless that was done
+    /// already. This must run at the start of the program, before any of them
+    /// is read.
     pub(super) fn relocate(&self, b: &mut Builder) {
         let Some(Relocation {
             arena,
             datum: table,
             entry,
             count,
+            arena_bytes,
         }) = self.relocation
         else {
             return;
@@ -171,6 +178,7 @@ impl Statics {
         let step = b.constant(Class::Word, u64::from(entry.bytes(64)));
         let end = b.constant(Class::Word, count * u64::from(entry.bytes(64)));
         let end = b.binary(Binary::Add, table, end);
+        let arena_bytes = b.constant(Class::Word, arena_bytes);
         b.loop_(&[table], &[], |b, state| {
             let at = state[0];
             let more = b.compare(Relation::Less, at, end);
@@ -180,6 +188,8 @@ impl Statics {
             let place = b.binary(Binary::Add, base, place);
             let place = b.convert(Class::Address, place);
             let known = b.load(Width::Word, place, Offset::Bytes(0));
+            let is_place = b.compare(Relation::Less, known, arena_bytes);
+            b.exit_unless(is_place, |b| b.break_(&[]));
             let known = b.binary(Binary::Add, known, base);
             b.store(Width::Word, place, Offset::Bytes(0), known);
             let next = b.binary(Binary::Add, at, step);
@@ -295,9 +305,10 @@ fn lay(
 fn relocation_table(
     output: &mut Program,
     arena: DataId,
-    places: &[u64],
+    layout: &ObjectLayout,
     word_bits: u16,
 ) -> Relocation {
+    let places = &layout.addresses;
     let entry = if word_bits == 16 {
         Width::Bits16
     } else {
@@ -313,6 +324,7 @@ fn relocation_table(
         datum: output.intern(&laid),
         entry,
         count: u64::try_from(places.len()).expect("a count fits"),
+        arena_bytes: u64::try_from(layout.bytes.len()).expect("a size fits"),
     }
 }
 

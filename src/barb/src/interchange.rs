@@ -14,6 +14,7 @@
 //! twelve times as long. A `Nat` has no fixed size, and its value is often
 //! bounded or summed across the rounds.
 
+use super::pure::Pure;
 use crate::{
     Atom, Expr, ExprId, FnId, Local, Program, TypeShape, numeric,
     scoped::{self, Origin},
@@ -25,11 +26,11 @@ pub const ROUNDS_WRITTEN: usize = 16;
 
 pub(super) fn interchange(program: &mut Program) {
     let recognised = program.recognised();
-    let pure = program.graph().pure(program, &recognised);
+    let pure = Pure::of(program);
     let found: Vec<_> = program
         .function_ids()
         .filter_map(|id| {
-            if recognised.is_recognised(id) || !pure[id.index()] {
+            if recognised.is_recognised(id) || !pure.contains(id) {
                 return None;
             }
             Some((id, repeated_map(program, id)?))

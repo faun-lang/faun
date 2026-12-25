@@ -1511,29 +1511,33 @@ impl Split {
         let source = rebuild.source();
         let olds = source.values(source.region(body).params).to_vec();
         let state: Vec<_> = olds.iter().map(|&param| source.class(param)).collect();
-        let initial: Vec<_> = source
-            .values(initial)
-            .iter()
-            .zip(&state)
-            .flat_map(|(&value, &class)| match self.widths.words(class) {
+        let mut start = Vec::new();
+        let mut held = Vec::new();
+        for (&value, &class) in source.values(initial).iter().zip(&state) {
+            match self.widths.words(class) {
                 // A loop iterates at the classes it was written with.
                 1 => {
-                    let value = self.narrow(rebuild, value);
-                    vec![if b.class(value) == class {
-                        value
-                    } else {
-                        b.convert(class, value)
-                    }]
+                    start.push(self.narrow(rebuild, value));
+                    held.push(class);
                 }
-                n => self.words(rebuild, b, value, n),
-            })
-            .collect();
+                n => {
+                    let words = self.words(rebuild, b, value, n);
+                    held.extend(words.iter().map(|&word| b.class(word)));
+                    start.extend(words);
+                }
+            }
+        }
         let classes = rebuild.classes(results);
         self.loops.push((state.clone(), classes.clone()));
-        let returned = b.loop_(&initial, &self.widths.expanded(&classes), |b, params| {
-            let standing = self.opened(&olds, &state, params);
-            rebuild.region(b, body, &standing, self);
-        });
+        let returned = b.loop_at(
+            &held,
+            &start,
+            &self.widths.expanded(&classes),
+            |b, params| {
+                let standing = self.opened(&olds, &state, params);
+                rebuild.region(b, body, &standing, self);
+            },
+        );
         self.loops.pop();
         self.grouped(rebuild, results, &classes, &returned);
     }

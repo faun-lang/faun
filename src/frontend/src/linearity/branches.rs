@@ -398,8 +398,11 @@ impl Walk<'_, '_> {
                     State::Gone(gone)
                 }
                 (State::Gone(gone), _) | (_, State::Gone(gone)) => State::Gone(gone),
-                (State::Unknown, _) | (_, State::Unknown) => State::Unknown,
-                (State::Available, State::Available) => State::Available,
+                // A branch that calls the function being settled agrees with
+                // whatever the others do. Left unknown, the function's
+                // callers would never learn that it lends.
+                (State::Available, _) | (_, State::Available) => State::Available,
+                (State::Unknown, State::Unknown) => State::Unknown,
             };
         }
     }

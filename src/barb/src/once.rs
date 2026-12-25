@@ -37,6 +37,7 @@
 //! shows that it returns. If not, it is still called where it was.
 
 use super::program::FunctionBody;
+use super::pure::Pure;
 use crate::parameter;
 use std::collections::BTreeSet;
 
@@ -96,7 +97,7 @@ pub(super) fn once(program: &mut Program) {
 fn constants(program: &Program, entry: FnId, reached: &[bool]) -> Vec<FnId> {
     let recognised = program.recognised();
     let graph = program.graph();
-    let pure = graph.pure(program, &recognised);
+    let pure = Pure::of(program);
     let recursive = graph.recursive();
     graph
         .callees_first()
@@ -104,7 +105,7 @@ fn constants(program: &Program, entry: FnId, reached: &[bool]) -> Vec<FnId> {
             let function = program.function(id);
             id != entry
                 && reached[id.index()]
-                && pure[id.index()]
+                && pure.contains(id)
                 && !recursive[id.index()]
                 && !recognised.is_recognised(id)
                 && program.params(id).is_empty()

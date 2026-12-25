@@ -1,0 +1,263 @@
+# Serve WebSockets to many clients at once. A program is a step from its state and
+# what happened to its next state and what to send, so it is tested without a
+# network.
+
+package {
+  uses: {
+    poller: "../../../poller/src/poller",
+    websocket: "../../src/websocket",
+  },
+}
+
+import faun.host {Host, Address, BindError, TcpListener}
+import poller {Poller, Id, Source, Event, Next.*}
+import websocket {Message, CloseCode}
+import request {Request}
+import client_event {Client, ClientEvent.*}
+import peer {
+  Limits,
+  default_limits,
+  News.*,
+  Phase.*,
+  Peer,
+  connecting,
+  arrived,
+  resumed,
+  ended,
+  fell_silent,
+  sending,
+  disconnecting,
+  gone,
+  taken_outbox,
+  sent,
+  has_room,
+}
+
+export {
+  serve!, serve_with!, Limits, default_limits, Client, ClientEvent.*, Action, Request
+}
+
+# What a program does: send a message to a client, or disconnect one, with a code
+# and a reason.
+Action = [Send(Client, Message), Disconnect(Client, CloseCode, Str)]
+
+# Serves WebSockets on the address until the program is asked to stop, and returns
+# the last state. `step!` is called with one event at a time, and its actions are
+# done in order. Every client waits while it runs.
+#
+# A request to stop disconnects each client with `going_away`. A second one ends
+# the program. Returns an error only where it cannot listen, before any event.
+serve! : (Host, Address, s, (s, ClientEvent) => (s, List(Action))) =>
+  Result(s, BindError)
+serve!(host, address, state, step!) ->
+  serve_with!(host, address, default_limits, state, step!)
+
+# Serves as `serve!` does, with other limits.
+serve_with! : (Host, Address, Limits, s, (s, ClientEvent) => (s, List(Action))) =>
+  Result(s, BindError)
+serve_with!(host, address, limits, state, step!) -> (
+  (poller, listener) = open!(host, address)?
+  waiting = poller
+    .add!(Source.Accept(listener, Listening))
+    .add!(Source.StopRequest(host.stop_requests, Stopping))
+  room = {
+    poller: waiting,
+    listener,
+    is_stopping: False,
+    peers: [],
+    count: 0,
+    news: [],
+    limits,
+  }
+  Ok(loop!(room, state, step!))
+)
+
+open! : (Host, Address) => Result((Poller(Purpose), Id(TcpListener)), BindError)
+open!(host, address) -> (
+  poller = Poller.open!(host.watchers, host.monotonic_clock)?
+  host.listeners.open!(address) is (
+    Error(error) then (
+      _ = poller.close!()
+      Error(error)
+    )
+    Ok(bound) then poller.add_listener!(bound) is (
+      (watching, Ok(listener)) then Ok((watching, listener))
+      (watching, Error(error)) then (
+        _ = watching.close!()
+        Error(error)?
+      )
+    )
+  )
+)
+
+# What each source that the poller waits for is for.
+Purpose = [
+  Listening, Stopping, Reading(Client), Writing(Client), Overdue(Client, Phase)
+]
+
+# `peers` has a place for each slot of the poller, and `count` of them have a client.
+Room = {
+  poller: Poller(Purpose),
+  listener: Id(TcpListener),
+  is_stopping: Bool,
+  peers: List(Result(Peer, [Missing])),
+  count: Nat,
+  news: List(News),
+  limits: Limits,
+}
+
+loop! : (Room, s, (s, ClientEvent) => (s, List(Action))) => s
+loop!(room, state, step!)
+  if room.is_stopping & room.count == 0 then (
+    _ = room.poller.close!()
+    state
+  )
+  else room.poller.wait!() is (
+    Empty(poller) then (
+      _ = poller.close!()
+      state
+    )
+    Fired(poller, event) then (
+      (told, next) = tell!(handled!({poller, *room}, event), state, step!)
+      loop!(told, next, step!)
+    )
+  )
+
+# Passes the program each thing that happened, and does what it returns, which may
+# make more happen.
+tell! : (Room, s, (s, ClientEvent) => (s, List(Action))) => (Room, s)
+tell!(room, state, step!) -> room.news is (
+  [] then (room, state)
+  [Resume(client), *rest] then
+    tell!(changed!({news: rest, *room}, client, resumed), state, step!)
+  [Tell(event), *rest] then (
+    (next, actions) = step!(state, event)
+    tell!(act!({news: rest, *room}, actions), next, step!)
+  )
+)
+
+act! : (Room, List(Action)) => Room
+act!(room, []) -> room
+act!(room, [Send(client, message), *rest]) ->
+  act!(changed!(room, client, |peer| sending(peer, message)), rest)
+act!(room, [Disconnect(client, code, reason), *rest]) ->
+  act!(changed!(room, client, |peer| disconnecting(peer, code, reason)), rest)
+
+handled! : (Room, Event(Purpose)) => Room
+handled!(room, Event.Accepted(listener, accepted, _)) -> (
+  accepting = {poller: room.poller.add!(Source.Accept(listener, Listening)), *room}
+  accepted is (
+    Ok(stream) then connected!(accepting, Client.of_stream(stream))
+    Error(_) then accepting
+  )
+)
+handled!(room, Event.Received(_, bytes, result, Reading(client))) ->
+  changed!(room, client, |peer| (
+    heard = {is_receiving: False, *peer}
+    result is (
+      Ok(_) then arrived(heard, bytes)
+      Error(TimedOut) then fell_silent(heard)
+      Error(_) then ended(heard)
+    )
+  ))
+handled!(room, Event.Sent(_, result, Writing(client))) ->
+  changed!(room, client, |peer| if result.is_ok() then sent(peer) else gone(peer))
+handled!(room, Event.Elapsed(_, Overdue(client, phase))) ->
+  changed!(room, client, |peer| if peer.phase == phase then gone(peer) else peer)
+handled!(room, Event.StopRequested(_, _)) -> disconnect_all!(
+  {is_stopping: True, poller: room.poller.close_socket!(room.listener), *room},
+  room.peers,
+)
+# Each kind of source is started for the purpose above, so no other pair comes here.
+handled!(room, _) -> room
+
+disconnect_all! : (Room, List(Result(Peer, [Missing]))) => Room
+disconnect_all!(room, []) -> room
+disconnect_all!(room, [Error(_), *rest]) -> disconnect_all!(room, rest)
+disconnect_all!(room, [Ok(peer), *rest]) -> disconnect_all!(
+  changed!(room, peer.client, |leaving| disconnecting(leaving, CloseCode.going_away, "")),
+  rest,
+)
+
+connected! : (Room, Client) => Room
+connected!(room, client) -> (
+  places = List.repeat(Error(Missing), client.stream().slot() + 1 - room.peers.size())
+  poller = room.poller.add!(Source.After(longest_asking, Overdue(client, Asking)))
+  joined = {poller, peers: room.peers.concat(places), count: room.count + 1, *room}
+  settled!(joined, Asking, connecting(client, room.limits))
+)
+
+# How long a client may take to send its request, and to close once it is to leave.
+longest_asking : Duration
+longest_asking = Duration.of_seconds(10)
+
+longest_leaving : Duration
+longest_leaving = Duration.of_seconds(5)
+
+# Changes a client, unless it has left, and does what the change calls for.
+changed! : (Room, Client, Peer -> Peer) => Room
+changed!(room, client, change) -> (
+  (found, peers) = room.peers.replace(client.stream().slot(), Error(Missing))
+  found is (
+    Ok(peer) if peer.client == client then
+      settled!({peers, *room}, peer.phase, change(peer))
+    Ok(other) then {peers: peers.set(client.stream().slot(), Ok(other)), *room}
+    Error(_) then {peers, *room}
+  )
+)
+
+# Starts what a client's connection should do now, and closes it once the client is
+# gone.
+settled! : (Room, Phase, Peer) => Room
+settled!(room, before, peer) -> (
+  told = {news: peer.news.concat(room.news), *room}
+  if peer.phase == Gone return {
+    poller: told.poller.close_socket!(peer.client.stream()),
+    count: told.count - 1,
+    *told,
+  }
+  timed =
+    if peer.phase == Leaving & before != Leaving then
+      told.poller.add!(Source.After(longest_leaving, Overdue(peer.client, Leaving)))
+    else told.poller
+  (written, peer) = written!(timed, {news: [], *peer})
+  (poller, peer) = read!(written, peer)
+  {poller, peers: told.peers.set(peer.client.stream().slot(), Ok(peer)), *told}
+)
+
+# Sends what waits. Once a client that is leaving was sent everything, no more is
+# written, and it is read from until it ends its own side: closing at once could
+# discard what it has not received.
+written! : (Poller(Purpose), Peer) => (Poller(Purpose), Peer)
+written!(poller, peer)
+  if peer.is_sending then (poller, peer)
+  if peer.queued > 0 then (
+    (pieces, next) = taken_outbox(peer)
+    source = Source.Send(
+      {stream: peer.client.stream(), pieces, within: peer.limits.idle},
+      Writing(peer.client),
+    )
+    (poller.add!(source), next)
+  )
+  if peer.phase == Leaving & !peer.has_finished then
+    (poller.finish_writing!(peer.client.stream()), {has_finished: True, *peer})
+  else (poller, peer)
+
+read! : (Poller(Purpose), Peer) => (Poller(Purpose), Peer)
+read!(poller, peer) if is_receiving_next(peer) then (
+  source = Source.Receive(
+    {
+      stream: peer.client.stream(),
+      onto: peer.asked,
+      most: if peer.phase == Asking then 4096 else 65536,
+      within: peer.limits.idle,
+    },
+    Reading(peer.client),
+  )
+  (poller.add!(source), {is_receiving: True, asked: [], *peer})
+)
+read!(poller, peer) -> (poller, peer)
+
+is_receiving_next : Peer -> Bool
+is_receiving_next(peer) -> !peer.is_receiving
+  & (if peer.phase == Leaving then peer.has_finished else has_room(peer))

@@ -1,0 +1,94 @@
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f4f5f2, #14171a);
+  --panel: light-dark(#ffffff, #1d2125);
+  --ink: light-dark(#1b2023, #e6e9e6);
+  --quiet: light-dark(#5f6a6d, #96a19f);
+  --line: light-dark(#dde1dc, #2e3539);
+  --accent: light-dark(#0d6e5f, #5cc8b2);
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font: 15px/1.45 system-ui, sans-serif;
+}
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 768px) minmax(260px, 360px);
+  gap: 16px;
+  justify-content: center;
+  padding: 24px 16px;
+}
+section, dl {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  cursor: zoom-in;
+  background: #0c1016;
+}
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+}
+.talk { display: flex; flex-direction: column; position: relative; min-height: 380px; }
+header { padding: 14px; border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; font-weight: 650; }
+#link { color: var(--accent); }
+#link.off { color: var(--quiet); }
+#said {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  padding: 10px 14px;
+}
+#said li { padding: 3px 0; overflow-wrap: anywhere; }
+#said b { font-weight: 600; margin-right: 6px; }
+#said .note { color: var(--quiet); }
+form { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); }
+input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  font: inherit;
+  color: inherit;
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+button {
+  padding: 7px 12px;
+  font: inherit;
+  color: inherit;
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+form button { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+dl {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+}
+dl div { padding: 12px 14px; }
+dt { color: var(--quiet); font-size: 13px; }
+dd { font-size: 20px; font-variant-numeric: tabular-nums; }
+@media (max-width: 860px) {
+  main { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+}

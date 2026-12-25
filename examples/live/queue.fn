@@ -1,0 +1,28 @@
+# A channel between tasks, which only needs a list that they share.
+
+import faun.host {Shared, with_shared!}
+
+export {Queue, with_queue!}
+
+Queue(a) : {items: Shared(List(a)), limit: Nat}.(
+  # Adds the item, after waiting for room.
+  send! : (Queue(a), a) => Result({}, _)
+  send!(queue, item) -> queue.items.change_when!(|items|
+    if items.size() < queue.limit then (items.append(item), Ok({}))
+    else (items, Error(NotYet))
+  )
+
+  # Waits for an item, and removes the oldest.
+  receive! : Queue(a) => Result(a, _)
+  receive!(queue) -> queue.items.change_when!(|items| items is (
+    [item, *rest] then (rest, Ok(item))
+    [] then ([], Error(NotYet))
+  ))
+)
+
+# Runs `use!` with a queue that has room for `limit` items.
+with_queue! : (Nat, Queue(a) => r) => r
+with_queue!(limit, use!) -> (
+  (result, _) = with_shared!([], |items| use!(Queue({items, limit})))
+  result
+)

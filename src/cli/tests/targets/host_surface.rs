@@ -3,7 +3,7 @@
 //! A program that uses only what several hosts share must build for each of
 //! them. Each file under `host-surface/` lists a tier's methods with their
 //! types. The tiers are the streams that every host has, the additions of an
-//! operating system, and sockets.
+//! operating system, sockets, tasks, workers and cores.
 //!
 //! Each target in a tier must accept its file, and each target outside must
 //! reject it. The test fails if a method's type changes on one host, or if a
@@ -29,7 +29,7 @@ fn targets() -> Vec<String> {
     targets
 }
 
-const TIERS: [(&str, &[&str]); 3] = [
+const TIERS: [(&str, &[&str]); 6] = [
     (
         "streams",
         &[
@@ -50,6 +50,9 @@ const TIERS: [(&str, &[&str]); 3] = [
         ],
     ),
     ("network", &["x86_64-linux", "aarch64-macos"]),
+    ("tasks", &["x86_64-linux", "aarch64-macos"]),
+    ("workers", &["x86_64-linux"]),
+    ("cores", &["x86_64-linux"]),
 ];
 
 #[test]
@@ -117,6 +120,7 @@ fn target_expectations_hold() {
         "shared/shared.fn",
         "x86_64-linux/host.fn",
         "x86_64-windows/text.fn",
+        "x86_64-windows/environment.fn",
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["test"])
@@ -188,16 +192,27 @@ fn copied_target_modules_agree() {
     let targets = targets();
     // sim65 has no way to read or write at a position in a file.
     let hosted = ["x86_64-windows", "wasm32-wasi"];
-    // Only the hosts with a network can wait for standard input.
+    // Only the hosts with a network have tasks and can wait for standard input.
     let networked = ["x86_64-linux", "aarch64-macos"];
     let everywhere: Vec<_> = targets.iter().map(String::as_str).collect();
+    let without_tasks: Vec<_> = everywhere
+        .iter()
+        .copied()
+        .filter(|target| !networked.contains(target))
+        .collect();
     for (module, among) in [
-        ("streams.fn", &networked[..]),
-        ("streams.fn", &[&hosted[..], &["mos6502-sim65"]].concat()),
+        (
+            "streams.fn",
+            &[&hosted[..], &["mos6502-sim65"]].concat()[..],
+        ),
         ("files.fn", &[hosted, networked].concat()),
-        ("clocks.fn", &everywhere),
+        ("streams.fn", &networked),
+        ("clocks.fn", &without_tasks),
+        ("clocks.fn", &networked),
+        ("tasks.fn", &networked),
+        ("orders.fn", &networked),
         ("entropy.fn", &everywhere),
-        ("network.fn", &networked),
+        ("environment.fn", &networked),
         ("paths.fn", &networked),
     ] {
         let copies: Vec<_> = among

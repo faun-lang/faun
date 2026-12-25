@@ -1,0 +1,8 @@
+# How many variables this program was started with, and what some of them are.
+
+main!(host) -> (
+  environment = host.environment!()
+  values = ["A", "EMPTY", "MISSING", "a", "TWICE"].map(|name| environment.get(name))
+  host.println!("${environment.entries().size()} ${values}")
+  host.exit!(0)
+)

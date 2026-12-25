@@ -121,25 +121,11 @@ impl Lowering<'_> {
         statics: &[Option<Fact>],
         element: Class,
     ) -> ByteRun {
-        if let Some(Known { value, skip }) = statics[atom.0.index()].as_ref().and_then(Fact::bytes)
-        {
-            let bytes = self.bytes(value);
-            let known = u64::try_from(bytes.len()).expect("a length fits 64 bits");
-            let data = b.data(&bytes);
-            let at = b.address_of(data);
-            let len = b.data_len(data);
-            let [address, len] = skip.map_or([at, len], |count| {
-                let skipped = Self::skipped(b, Self::scalar(locals, count), len, Some(known));
-                let start = b.convert(Class::Word, at);
-                let start = b.binary(Binary::Add, start, skipped);
-                let rest = b.binary(Binary::Sub, len, skipped);
-                [b.convert(Class::Address, start), rest]
-            });
-            return ByteRun {
-                address,
-                len,
-                buffer: None,
-            };
+        // A known list of wider numbers lies in its buffer as any other does.
+        let is_wide = element.width().is_some_and(|bits| bits > 8);
+        let known = statics[atom.0.index()].as_ref().and_then(Fact::bytes);
+        if !is_wide && let Some(known) = known {
+            return self.known_run(b, known, locals);
         }
         let lowered = locals[atom.0.index()]
             .as_ref()
@@ -149,7 +135,7 @@ impl Lowering<'_> {
         let address = b.buffer_at(BufferPosition::new(buffer, start), shape);
         // The length of a list of wider numbers is passed in bytes: the
         // distance from its first element to its end.
-        let len = if element.width().is_some_and(|bits| bits > 8) {
+        let len = if is_wide {
             let end = b.binary(Binary::Add, start, len);
             let end = b.buffer_at(BufferPosition::new(buffer, end), shape);
             let end = b.convert(Class::Word, end);
@@ -162,6 +148,26 @@ impl Lowering<'_> {
             address,
             len,
             buffer: Some(buffer),
+        }
+    }
+
+    fn known_run(&self, b: &mut Builder, Known { value, skip }: Known, locals: &Locals) -> ByteRun {
+        let bytes = self.bytes(value);
+        let known = u64::try_from(bytes.len()).expect("a length fits 64 bits");
+        let data = b.data(&bytes);
+        let at = b.address_of(data);
+        let len = b.data_len(data);
+        let [address, len] = skip.map_or([at, len], |count| {
+            let skipped = Self::skipped(b, Self::scalar(locals, count), len, Some(known));
+            let start = b.convert(Class::Word, at);
+            let start = b.binary(Binary::Add, start, skipped);
+            let rest = b.binary(Binary::Sub, len, skipped);
+            [b.convert(Class::Address, start), rest]
+        });
+        ByteRun {
+            address,
+            len,
+            buffer: None,
         }
     }
 

@@ -13,6 +13,10 @@ pub enum ResourceError {
         resource: Resource,
         callee: Owner,
     },
+    /// Tasks that run at once may wait for it in the same way.
+    SharedByTasks {
+        resource: Resource,
+    },
     CapturedByLambda {
         resource: Resource,
         by: GoneBy,
@@ -65,6 +69,7 @@ pub enum ResourceError {
 #[derive(Clone, Debug)]
 pub enum Resource {
     Named(String),
+    StandardInput,
     Unnamed,
 }
 
@@ -72,6 +77,7 @@ impl Resource {
     fn with_article(&self) -> String {
         match self {
             Self::Named(name) => with_article(name),
+            Self::StandardInput => self.to_string(),
             Self::Unnamed => "a resource".to_owned(),
         }
     }
@@ -81,6 +87,7 @@ impl fmt::Display for Resource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Named(name) => write!(f, "`{name}`"),
+            Self::StandardInput => f.write_str("standard input"),
             Self::Unnamed => f.write_str("resource"),
         }
     }
@@ -244,9 +251,10 @@ impl ResourceError {
                 };
                 close_before(error, end.kind, extent, &resource, close)
             }
-            Self::GoneInGuard { .. } | Self::CapturedByLambda { .. } | Self::NamedWhole { .. } => {
-                error
-            }
+            Self::GoneInGuard { .. }
+            | Self::CapturedByLambda { .. }
+            | Self::NamedWhole { .. }
+            | Self::SharedByTasks { .. } => error,
         }
     }
 
@@ -254,6 +262,9 @@ impl ResourceError {
     /// the reader's own package calls `callee`, which leads to that code.
     #[must_use]
     pub fn at_call(&self, call: Place, callee: &str) -> PassError {
+        if let Self::SharedByTasks { resource } = self {
+            return shared_by_tasks(resource).at(call.module, call.span);
+        }
         let (resource, note) = match self {
             Self::UsedAgain { resource, .. } => {
                 (resource, "it uses the value more than once on some path")
@@ -266,6 +277,7 @@ impl ResourceError {
             Self::GoneInLambda { resource, .. }
             | Self::CapturedByLambda { resource, .. }
             | Self::GoneInGuard { resource, .. }
+            | Self::SharedByTasks { resource }
             | Self::NamedWhole { resource } => (resource, "it copies or drops the value"),
         };
         let error = Message::new(format!(
@@ -295,6 +307,7 @@ impl ResourceError {
                     .help(format!("call {callee} in the clause's body"))
             }
             Self::CapturedByLambda { resource, by } => captured(resource, by),
+            Self::SharedByTasks { resource } => shared_by_tasks(resource),
             Self::GoneInLambda {
                 resource,
                 function,
@@ -370,6 +383,17 @@ fn gone_in_lambda(resource: &Resource, function: &str, by: &GoneBy) -> Message {
             "return what is read from it, since `{function}` uses it after the lambda returns"
         )),
     }
+}
+
+fn shared_by_tasks(resource: &Resource) -> Message {
+    let resource = match resource {
+        Resource::StandardInput => resource.to_string(),
+        Resource::Named(_) => format!("one {resource}"),
+        Resource::Unnamed => "one resource".to_owned(),
+    };
+    Message::new(format!("tasks that run at once wait for {resource}"))
+        .note("at most one task may read from it at a time, and at most one write to it")
+        .help("let one task use it, and pass the values on through a `Shared`")
 }
 
 fn captured(resource: &Resource, by: &GoneBy) -> Message {

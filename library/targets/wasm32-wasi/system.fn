@@ -17,6 +17,8 @@ export {
   exit!,
   argument_count!,
   argument_byte!,
+  environment_count!,
+  environment_byte!,
 }
 
 # An open descriptor on WASI, which can be used until it is closed.
@@ -27,7 +29,9 @@ Handle : [Handle(U32)].(
   read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
   write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
-  size! : Handle => Nat
+  # The size, or an error as its negative.
+  size! : Handle => U64
+  sync! : Handle => Nat
   close! : Handle => Nat
 )
 
@@ -36,7 +40,7 @@ Stream : [Stream(U32)].(
   read! : (Stream, List(U8), Nat) => (List(U8), Nat)
   write! : (Stream, List(U8)) => Nat
   write_pieces! : (Stream, List(List(U8))) => Nat
-  size! : Stream => Nat
+  size! : Stream => U64
 )
 
 open! : (List(U8), Nat, Nat) => Nat
@@ -57,3 +61,7 @@ exit! : U8 => []
 # reading them is an effect.
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
+
+# The same of the environment's entries, each `NAME=value`.
+environment_count! : {} => Nat
+environment_byte! : (Nat, Nat) => U8

@@ -1,0 +1,24 @@
+# Closing a connection so that the last of what was sent arrives.
+
+import faun.host {Host, TcpStream}
+
+export {close_after_writing!}
+
+# Writes the pieces, waits for the client to hang up and closes the connection, all
+# within a second. To close it with something unread would drop what is on its way.
+close_after_writing! : (Host, TcpStream, List(List(U8))) => {}
+close_after_writing!(host, client, pieces) -> (
+  _ = host.monotonic_clock.finish_within!(Duration.of_seconds(1), |_| (
+    client.write_pieces!(pieces)?
+    client.finish_writing!()?
+    read_to_end!(client)
+  ))
+  _ = client.close!()
+  {}
+)
+
+read_to_end! : TcpStream => Result({}, _)
+read_to_end!(client) -> client.read_some!(4096)? is (
+  Data(_) then read_to_end!(client)
+  End then Ok({})
+)

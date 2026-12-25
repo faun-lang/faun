@@ -42,8 +42,8 @@ use super::contract::{Effects, Passing};
 use super::model::Parameter;
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{
-    Alignment, Builder, Class, Exit, FRAME_LIMIT, FunctionId, Offset, Op, Program, RegionId,
-    Returns, Slot, Terminator, ValueId, Width,
+    Alignment, Builder, Class, Exit, FRAME_LIMIT, FrameLayout, FunctionId, Offset, Op, Program,
+    RegionId, Returns, Slot, Terminator, ValueId, Width,
 };
 
 /// The most words in one function's block, which is well below the frame limit.
@@ -648,17 +648,10 @@ fn calls(source: &Program, body: Option<RegionId>) -> Vec<FunctionId> {
         .collect()
 }
 
+/// The bytes that the slots take where a block lies before them.
 fn frame_bytes(source: &Program, body: Option<RegionId>) -> u32 {
-    let Some(body) = body else {
-        return 0;
-    };
-    source
-        .walk_within(body)
-        .map(|(op, _)| match *op {
-            Op::Frame { bytes, align } => bytes + align.bytes(),
-            _ => 0,
-        })
-        .sum()
+    let slots = body.map_or(0, |body| FrameLayout::of(source, body).bytes());
+    slots.next_multiple_of(8)
 }
 
 /// Returns the size in bytes of the block that each function needs in its frame
@@ -1230,12 +1223,14 @@ impl FrameCalls {
         let breaks = homes.results.clone();
         let answers: Vec<_> = answered.iter().map(|&k| source.class(results[k])).collect();
         let starting: Vec<_> = carried.iter().map(|&m| initial[m]).collect();
+        let held = rebuild.held(body);
+        let held: Vec<_> = carried.iter().map(|&m| held[m]).collect();
         let depth = self.regions.len();
         let before = self.known.clone();
         self.loops.push(homes);
         self.written.push(rustc_hash::FxHashSet::default());
         let pass = std::cell::RefCell::new(&mut *self);
-        let fresh = b.loop_(&starting, &answers, |b, new| {
+        let fresh = b.loop_at(&held, &starting, &answers, |b, new| {
             let mut pass = pass.borrow_mut();
             pass.known.clear();
             let mut old = vec![None; params.len()];

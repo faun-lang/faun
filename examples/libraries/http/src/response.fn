@@ -1,0 +1,92 @@
+import header {Header}
+
+export {
+  Response, bytes, text, html, json, not_found, redirect, with_header, status_line
+}
+
+# What a server returns for a request. The connection writes how the body is
+# delimited, so its headers may not. A client's response has its headers' names
+# in lowercase.
+Response = {status: Nat, headers: List(Header), body: List(U8)}
+
+# Returns a response with a body of a media type, such as `"image/png"`.
+bytes : (Nat, Str, List(U8)) -> Response
+bytes(status, media_type, body) ->
+  {status, headers: [("Content-Type", media_type)], body}
+expect bytes(200, "image/gif", [1])
+  == {status: 200, headers: [("Content-Type", "image/gif")], body: [1]}
+
+# Returns a response with plain text.
+text : (Nat, Str) -> Response
+text(status, body) -> bytes(status, "text/plain; charset=utf-8", body.to_utf8())
+
+# Returns a response with an HTML page.
+html : (Nat, Str) -> Response
+html(status, body) -> bytes(status, "text/html; charset=utf-8", body.to_utf8())
+
+# Returns a response with JSON text.
+json : (Nat, Str) -> Response
+json(status, body) -> bytes(status, "application/json", body.to_utf8())
+
+# The response where nothing is at a path, `404 Not Found`.
+not_found : Response
+not_found = text(404, "not found\n")
+
+# Returns the response that sends a client to get another location, `303 See
+# Other`.
+redirect : Str -> Response
+redirect(location) -> {status: 303, headers: [("Location", location)], body: []}
+
+# Returns the response with a header added after its others.
+with_header : (Response, Str, Str) -> Response
+with_header(response, name, value) ->
+  {headers: response.headers.append((name, value)), *response}
+expect with_header(redirect("/a"), "Vary", "Cookie").headers
+  == [("Location", "/a"), ("Vary", "Cookie")]
+
+# A response's first line. The reason may be empty, and no program reads it.
+status_line : Nat -> List(U8)
+status_line(status) -> "HTTP/1.1 ${status} ${reason(status)}\r\n".to_utf8()
+expect status_line(404) == "HTTP/1.1 404 Not Found\r\n".to_utf8()
+expect status_line(299) == "HTTP/1.1 299 \r\n".to_utf8()
+
+reason : Nat -> Str
+reason(100) -> "Continue"
+reason(101) -> "Switching Protocols"
+reason(200) -> "OK"
+reason(201) -> "Created"
+reason(202) -> "Accepted"
+reason(204) -> "No Content"
+reason(206) -> "Partial Content"
+reason(301) -> "Moved Permanently"
+reason(302) -> "Found"
+reason(303) -> "See Other"
+reason(304) -> "Not Modified"
+reason(307) -> "Temporary Redirect"
+reason(308) -> "Permanent Redirect"
+reason(400) -> "Bad Request"
+reason(401) -> "Unauthorized"
+reason(403) -> "Forbidden"
+reason(404) -> "Not Found"
+reason(405) -> "Method Not Allowed"
+reason(406) -> "Not Acceptable"
+reason(408) -> "Request Timeout"
+reason(409) -> "Conflict"
+reason(410) -> "Gone"
+reason(411) -> "Length Required"
+reason(412) -> "Precondition Failed"
+reason(413) -> "Content Too Large"
+reason(414) -> "URI Too Long"
+reason(415) -> "Unsupported Media Type"
+reason(416) -> "Range Not Satisfiable"
+reason(422) -> "Unprocessable Content"
+reason(426) -> "Upgrade Required"
+reason(429) -> "Too Many Requests"
+reason(431) -> "Request Header Fields Too Large"
+reason(500) -> "Internal Server Error"
+reason(501) -> "Not Implemented"
+reason(502) -> "Bad Gateway"
+reason(503) -> "Service Unavailable"
+reason(504) -> "Gateway Timeout"
+reason(505) -> "HTTP Version Not Supported"
+reason(_) -> ""

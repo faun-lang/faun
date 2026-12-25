@@ -127,3 +127,47 @@ fn cell_read_from_a_leaf_holding_two_types_is_read_as_its_own() {
     assert_eq!(status, Some(0), "{stdout}");
     assert_eq!(stdout.lines().last(), Some(expected));
 }
+
+/// `Going` starts with a tree in the slot where `Done` has counts, and only a
+/// later round holds counts there. The loop carries the slot, not a tree.
+#[test]
+fn loop_started_with_one_type_of_a_slot_may_go_on_with_another() {
+    let package = Package::new(
+        "slot-in-a-loop",
+        r#"
+        import faun.host {Host}
+
+        Turn : [Going(Tree, SortedMap(Nat, Nat), Nat), Done(SortedMap(Nat, Nat))]
+        Tree : [Leaf, Node(Tree, Nat, Tree)]
+
+        grown : (Tree, Nat) -> Tree
+        grown(Leaf, n) -> Node(Leaf, n, Leaf)
+        grown(Node(left, m, right), n) -> if n < m then Node(grown(left, n), m, right)
+          else Node(left, m, grown(right, n))
+
+        sum : Tree -> Nat
+        sum(Leaf) -> 0
+        sum(Node(left, n, right)) -> sum(left) + n + sum(right)
+
+        turns! : (Host, Turn) => SortedMap(Nat, Nat)
+        turns!(_, Done(counts)) -> counts
+        turns!(host, Going(tree, counts, left)) -> (
+          turn = host.stdin.read_some!(2) is (
+            Ok(Data(bytes)) if left > 0 then
+              Going(grown(tree, bytes.size()), counts.insert(left, sum(tree)), left - 1)
+            _ then Done(counts)
+          )
+          turns!(host, turn)
+        )
+
+        main!(host) -> (
+          counts = turns!(host, Going(Node(Leaf, 5, Leaf), SortedMap.empty, 9))
+          host.println!("${counts}")
+          host.exit!(0)
+        )
+        "#,
+    );
+    let Ran { status, stdout, .. } = faun(&["run"], &package.entry(), &[], b"abcde");
+    assert_eq!(status, Some(0), "{stdout}");
+    assert_eq!(stdout, "SortedMap.of_list([(7, 9), (8, 7), (9, 5)])\n");
+}

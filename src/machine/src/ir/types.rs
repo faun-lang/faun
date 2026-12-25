@@ -36,9 +36,14 @@ pub(super) fn check(program: &Program) -> Result<(), String> {
         slot(program, ty)?;
     }
     let mut built = Built::default();
-    for body in program.functions().iter().filter_map(super::Function::body) {
+    for function in program.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
         for (op, results) in program.walk_within(body) {
-            built.op(program, *op, results)?;
+            built
+                .op(program, *op, results)
+                .map_err(|error| format!("in {}, {error}", program.name(function.name)))?;
         }
     }
     Ok(())
@@ -83,18 +88,28 @@ fn slot(program: &Program, ty: TypeId) -> Result<(), String> {
 }
 
 /// Returns whether one leaf can hold both `a` and `b`. They must be the same
-/// class, or belong to one slot type.
+/// class, or there must be one slot type that an object of either may belong
+/// to.
+///
+/// Not every object of `a` or `b` has to be of that type. Code that knows what
+/// a wider slot holds may read it as a narrower class.
 fn share_a_slot(program: &Program, a: Class, b: Class) -> bool {
     let (Some(first), Some(second)) = (a.object_type(), b.object_type()) else {
         return a == b;
     };
-    let within = |slot: TypeId| {
-        let members = &program.type_(slot).members;
-        [first, second]
-            .iter()
-            .all(|ty| *ty == slot || members.contains(ty))
+    let types = &program.types;
+    let holds_both = |slot: TypeId| types.overlap(first, slot) && types.overlap(second, slot);
+    a == b || a.is_cell() == b.is_cell() && program.type_ids().any(holds_both)
+}
+
+/// The class with the names of the types its objects may be of.
+fn spelled(program: &Program, class: Class) -> String {
+    let Some(ty) = class.object_type() else {
+        return format!("{class:?}");
     };
-    a == b || a.is_cell() == b.is_cell() && program.type_ids().any(within)
+    let members = program.types.members(&ty).iter();
+    let names: Vec<_> = members.map(|&ty| &*program.type_(ty).name).collect();
+    format!("{class:?} of `{}`", names.join(" | "))
 }
 
 /// A leaf of an object, identified by the object's type, tag and shape. The
@@ -156,8 +171,10 @@ impl Built {
         match *self.held.entry(leaf).or_insert(class) {
             held if share_a_slot(p, held, class) => Ok(()),
             held => Err(format!(
-                "`{}` is built holding {held:?} and {class:?} at leaf {} of {:?}",
+                "`{}` is built holding {} and {} at leaf {} of {:?}",
                 p.type_(leaf.ty).name,
+                spelled(p, held),
+                spelled(p, class),
                 leaf.index,
                 leaf.shape
             )),

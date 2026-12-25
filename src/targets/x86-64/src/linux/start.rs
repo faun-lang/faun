@@ -4,10 +4,13 @@
 use crate::emitter::Emitter;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
 
-use super::system::{SYS_EXIT, SYS_WRITE, SignalStack};
+use super::system::{SYS_WRITE, SignalStack};
 
 const SYS_RT_SIGACTION: u64 = 13;
 const SIGPIPE: u64 = 13;
+const SIGCHLD: u64 = 17;
+const SIG_DFL: i8 = 0;
+const SIG_IGN: i8 = 1;
 const SIGSET_BYTES: u64 = 8;
 const SYS_SIGALTSTACK: u64 = 131;
 const SIGSEGV: u64 = 11;
@@ -32,14 +35,18 @@ const STDERR: u64 = 2;
 ///
 /// A child inherits this, so its parent must restore the default in it.
 pub(crate) fn ignore_broken_pipes(out: &mut Emitter) {
+    set_signal(out, SIGPIPE, SIG_IGN);
+}
+
+fn set_signal(out: &mut Emitter, signal: u64, action: i8) {
     // Zero also says no old action is to be written.
     out.materialize(Reg::Rdx, 0);
     for _ in 0..3 {
         out.asm.push_reg(Reg::Rdx);
     }
-    out.asm.push_imm8(1);
+    out.asm.push_imm8(action);
     out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
-    out.materialize(Reg::Rdi, SIGPIPE);
+    out.materialize(Reg::Rdi, signal);
     out.materialize(Reg::R10, SIGSET_BYTES);
     out.materialize(Reg::Rax, SYS_RT_SIGACTION);
     out.asm.syscall();
@@ -47,8 +54,16 @@ pub(crate) fn ignore_broken_pipes(out: &mut Emitter) {
     out.forget_all();
 }
 
-/// This reports a stack overflow rather than end with a bare `SIGSEGV`.
-pub(crate) fn report_stack_overflow(out: &mut Emitter, stack: &SignalStack) {
+/// How a program this one starts ended is kept until it is asked for only
+/// where `SIGCHLD` is not ignored, as it is where whoever ran this program
+/// ignored it.
+pub(crate) fn keep_ended_programs(out: &mut Emitter) {
+    set_signal(out, SIGCHLD, SIG_DFL);
+}
+
+/// This reports a stack overflow rather than end with a bare `SIGSEGV`, and
+/// ends the program with the system call `exit`.
+pub(crate) fn report_stack_overflow(out: &mut Emitter, stack: &SignalStack, exit: u64) {
     // Zero is the flags, and also says no old stack is to be written.
     out.materialize(Reg::Rsi, 0);
     match *stack {
@@ -83,7 +98,7 @@ pub(crate) fn report_stack_overflow(out: &mut Emitter, stack: &SignalStack) {
     let install = out.asm.label();
     // The call steps over the handler, so it pushes the handler's address.
     out.asm.call(install);
-    handle_stack_fault(out);
+    handle_stack_fault(out, exit);
     out.asm.bind(install);
     out.forget_all();
     out.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
@@ -98,7 +113,7 @@ pub(crate) fn report_stack_overflow(out: &mut Emitter, stack: &SignalStack) {
 
 /// On any other fault the handler faults in turn, with `SIGSEGV` held back
 /// while it runs, so the kernel ends the program with it as before.
-fn handle_stack_fault(out: &mut Emitter) {
+fn handle_stack_fault(out: &mut Emitter, exit: u64) {
     out.forget_all();
     let other = out.asm.label();
     out.asm
@@ -124,7 +139,7 @@ fn handle_stack_fault(out: &mut Emitter) {
     out.asm.syscall();
     out.forget_all();
     out.materialize(Reg::Rdi, STACK_OVERFLOW_STATUS);
-    out.materialize(Reg::Rax, SYS_EXIT);
+    out.materialize(Reg::Rax, exit);
     out.asm.syscall();
     out.asm.bind(other);
     out.asm.halt();

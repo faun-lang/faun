@@ -1,12 +1,14 @@
 //! What is Linux's own: how a program starts, its system calls and the ELF
 //! image.
 
+pub(crate) mod child;
 mod dwarf;
 mod elf;
 mod start;
 mod system;
 #[cfg(test)]
 mod tests;
+mod threads;
 mod vdso;
 
 use crate::features::Level;
@@ -15,6 +17,7 @@ use crate::{Options, generate, select};
 use faun_machine::targets::{Accepted, SymbolTable};
 use system::Linux;
 pub(crate) use system::ROUTINES;
+pub(crate) use threads::{clone_thread, end_thread, restart_thread};
 
 pub(crate) fn emit(
     program: Accepted<'_>,

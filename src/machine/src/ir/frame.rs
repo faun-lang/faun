@@ -4,7 +4,7 @@
 //! [`FrameLayout`] gives each such reservation, called a slot, a fixed offset,
 //! so the total size is known when the function is compiled.
 
-use super::{Op, Program, RegionId, ValueId};
+use super::{Class, Exit, Op, Program, RegionId, ValueId};
 
 /// The most bytes of slots that one function's frame can have.
 ///
@@ -68,21 +68,44 @@ impl FrameLayout {
     /// Lays out the slots of the function whose body is `body`, in the order
     /// they appear. The first is at offset zero, which a target aligns to its
     /// word.
+    ///
+    /// Only one arm of a branch runs, so the slots of both take the same bytes,
+    /// unless an address may leave the arm that made it.
     #[must_use]
     pub fn of(program: &Program, body: RegionId) -> Self {
         let mut layout = Self::default();
-        for (op, results) in program.walk_within(body) {
-            let (&Op::Frame { bytes, align }, &[slot]) = (op, results) else {
-                continue;
-            };
-            let at = (layout.bytes)
-                .checked_next_multiple_of(align.bytes())
-                .unwrap_or(u32::MAX);
-            layout.offsets.push((slot, at));
-            layout.bytes = at.saturating_add(bytes);
-        }
+        layout.bytes = layout.place(program, body, 0);
         layout.offsets.sort_unstable_by_key(|&(slot, _)| slot);
         layout
+    }
+
+    /// Places the slots of a region from `at` on, and returns where they end.
+    fn place(&mut self, program: &Program, region: RegionId, mut at: u32) -> u32 {
+        for (op, results) in program.walk(region) {
+            match *op {
+                Op::Frame { bytes, align } => {
+                    let start = at
+                        .checked_next_multiple_of(align.bytes())
+                        .unwrap_or(u32::MAX);
+                    self.offsets.push((results[0], start));
+                    at = start.saturating_add(bytes);
+                }
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    let end = self.place(program, then_region, at);
+                    let is_shared = end == at
+                        || [then_region, else_region].map(|arm| keeps(program, arm)) == [true; 2];
+                    let start = if is_shared { at } else { end };
+                    at = end.max(self.place(program, else_region, start));
+                }
+                Op::Loop { body, .. } => at = self.place(program, body, at),
+                _ => {}
+            }
+        }
+        at
     }
 
     /// Returns the offset of the slot whose address is `slot`.
@@ -104,4 +127,34 @@ impl FrameLayout {
     pub const fn bytes(&self) -> u32 {
         self.bytes
     }
+}
+
+/// Whether no address of a slot leaves the arm of a branch, as its value or to
+/// a loop that the branch is in.
+fn keeps(program: &Program, arm: RegionId) -> bool {
+    let passes_none = |region| {
+        let mut passed = program.outgoing(region).iter();
+        !passed.any(|&value| program.class(value) == Class::Frame(Slot::Own))
+    };
+    passes_none(arm) && keeps_from_loops(program, arm, &passes_none)
+}
+
+/// Whether nothing under `region` passes a slot to a loop outside it.
+fn keeps_from_loops(
+    program: &Program,
+    region: RegionId,
+    passes_none: &impl Fn(RegionId) -> bool,
+) -> bool {
+    program.walk(region).all(|(op, _)| match *op {
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => [then_region, else_region].into_iter().all(|arm| {
+            let exit = program.region(arm).terminator.map(|last| last.exit);
+            (exit == Some(Exit::Yield) || passes_none(arm))
+                && keeps_from_loops(program, arm, passes_none)
+        }),
+        _ => true,
+    })
 }

@@ -96,6 +96,12 @@ struct Carrying<'a> {
     carried: HashMap<(FnId, FnId), FnId>,
 }
 
+/// Whether `id` is the routine every target that provides it calls `name`.
+fn provided(program: &Program, id: FnId, name: &str) -> bool {
+    let provider = program.function(id).provider();
+    provider.is_some_and(|provider| program.name(provider) == name)
+}
+
 fn local(level: usize) -> Atom {
     Atom(Local::at(level))
 }
@@ -311,25 +317,28 @@ impl Carrying<'_> {
         let Expr::Call(callee, args) = program.expr(expr) else {
             return false;
         };
-        let provider = program.function(callee).provider();
-        provider.is_some_and(|name| program.name(name) == "close!")
+        provided(program, callee, "close!")
             && matches!(program.atoms(args), [handle] if read.contains(&handle.0.index()))
     }
 
-    /// Returns whether the only effects `id` can have are reads by the target.
+    /// Returns whether the only effects that `id` can have are reads by the
+    /// target and waits until there is something to read. Such a wait only
+    /// takes time.
     fn only_reads(&self, id: FnId) -> bool {
         let program = &*self.fusion.program;
         self.reached(id).into_iter().all(|id| {
-            self.fusion.pure[id.index()]
+            self.fusion.pure.contains(id)
                 || program.function(id).body().is_some()
                 || crate::filled::filled_parameter(program, id).is_some()
+                || provided(program, id, "poll!")
+                || provided(program, id, "wait_readable!")
         })
     }
 
     fn observable(&self, expr: ExprId) -> bool {
         let program = &*self.fusion.program;
         walk::nested(program, [expr]).any(|expr| {
-            matches!(program.expr(expr), Expr::Call(callee, _) if !self.fusion.pure[callee.index()])
+            matches!(program.expr(expr), Expr::Call(callee, _) if !self.fusion.pure.contains(callee))
         })
     }
 
@@ -445,7 +454,6 @@ impl Carrying<'_> {
         };
         let body = copy::body(program, body, locals, params.len(), Some(&mut edit));
         program.replace_body(id, body);
-        self.fusion.pure.push(false);
         self.carried.insert((build, fold), id);
         id
     }
@@ -461,7 +469,7 @@ impl Carrying<'_> {
     fn find_loop(&self, id: FnId) -> Option<Loop> {
         let program = &*self.fusion.program;
         let body = program.function(id).body()?;
-        let reads = program.function(id).in_library && !self.fusion.pure[id.index()];
+        let reads = program.function(id).in_library && !self.fusion.pure.contains(id);
         if !reads || !walk::calls(program, body, id) || !self.only_reads(id) {
             return None;
         }

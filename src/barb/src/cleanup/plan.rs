@@ -67,7 +67,7 @@ impl<'a> Planner<'a> {
         Self {
             program,
             lists: Lists::new(program, recognised),
-            inert: Inert::of(program, recognised),
+            inert: Inert::of(program),
         }
     }
 

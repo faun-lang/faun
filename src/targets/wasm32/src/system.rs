@@ -9,7 +9,7 @@
     reason = "a method of `Site` does not take every lifetime, as a `Body` must"
 )]
 
-use crate::lower::Site;
+use crate::lower::{Site, Strings};
 use barb::float::Operation;
 use faun_machine::platform::WideFloat;
 
@@ -89,6 +89,7 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
         performs(|site| site.remove(), &["path_unlink_file"]),
     ),
     ("close!", performs(|site| site.close(), &["fd_close"])),
+    ("sync!", performs(|site| site.sync(), &["fd_sync"])),
     ("random!", performs(|site| site.random(), &["random_get"])),
     ("clock!", performs(|site| site.clock(), &["clock_time_get"])),
     ("sleep!", performs(|site| site.sleep(), &["poll_oneoff"])),
@@ -100,11 +101,32 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
     // needs both functions.
     (
         "argument_count!",
-        performs(|site| site.argument_count(), &["args_sizes_get"]),
+        performs(
+            |site| site.string_count(Strings::Arguments),
+            &["args_sizes_get"],
+        ),
     ),
     (
         "argument_byte!",
-        performs(|site| site.argument_byte(), &["args_sizes_get", "args_get"]),
+        performs(
+            |site| site.string_byte(Strings::Arguments),
+            &["args_sizes_get", "args_get"],
+        ),
+    ),
+    // The environment's entries are read as the arguments are.
+    (
+        "environment_count!",
+        performs(
+            |site| site.string_count(Strings::Environment),
+            &["environ_sizes_get"],
+        ),
+    ),
+    (
+        "environment_byte!",
+        performs(
+            |site| site.string_byte(Strings::Environment),
+            &["environ_sizes_get", "environ_get"],
+        ),
     ),
     // A binary64 number is wider than a word on this target, so the compiler
     // asks for its arithmetic by name. Each operation is one `f64` instruction,

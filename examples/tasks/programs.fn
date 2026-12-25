@@ -1,0 +1,56 @@
+# Runs two programs at once, reads what one of them writes as it comes, and stops waiting
+# for the other after a second.
+#
+#     faun run examples/tasks/programs.fn
+
+import faun.host {Host, InputPipe, Process, Status, both!, command, shell}
+
+main!(host) -> (
+  done = both!(
+    |_| count!(host),
+    |_| Ok(host.monotonic_clock.within!(Duration.of_seconds(1), |_| sleep!(host))),
+  )
+  host.println!("${done}")
+  host.exit!(0)
+)
+
+count! : Host => Result(Str, _)
+count!(host) -> (
+  {reader, writer} = host.programs.open_pipe!()?
+  script = "for i in 1 2 3; do echo $i; sleep 0.2; done"
+  started = host.programs.start!(
+    shell(script, [], host.environment!()),
+    {stdin: Null, stdout: ToPipe(writer), stderr: Inherited},
+  )
+  said = each_piece!(host, reader)
+  _ = reader.close!()
+  ended = ended!(started?)
+  said?
+  Ok("counted, ${ended}")
+)
+
+ended! : Process => Result(Status, _)
+ended!(process) -> (
+  ended = process.wait!()
+  _ = process.close!()
+  ended
+)
+
+each_piece! : (Host, InputPipe) => Result({}, _)
+each_piece!(host, reader) -> reader.read_some!(4096)? is (
+  End then Ok({})
+  Data(bytes) then (
+    host.println!("said ${Str.from_utf8(bytes).map(.trim())}")
+    each_piece!(host, reader)
+  )
+)
+
+sleep! : Host => Result(Str, _)
+sleep!(host) -> (
+  sleeping = host.programs.start!(
+    command("sleep", ["2"], host.environment!()),
+    {stdin: Null, stdout: Null, stderr: Inherited},
+  )?
+  ended = ended!(sleeping)?
+  Ok("slept, ${ended}")
+)

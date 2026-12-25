@@ -88,13 +88,15 @@ impl Target for Aarch64Macos {
     fn emit(&self, program: Accepted<'_>, symbols: SymbolTable) -> Result<Vec<u8>, String> {
         let mut program = program.into_program();
         let mut selected = select::select(&program)?;
-        // dyld passes the arguments' count and address in registers, so the
-        // start keeps them in two words of globals for the program to read.
+        // dyld passes the arguments' count and address and the environment's
+        // address in registers, so the start keeps them in three words of
+        // globals for the program to read. A fourth is the program's own, which
+        // `set_tried!` sets.
         // dyld writes the address of each imported function to a word of
         // globals, which the program calls through.
         let imports = selected.imports();
         if selected.reads_arguments() {
-            selected.arguments = Some(program.global(&[0; 16]));
+            selected.arguments = Some(program.global(&[0; 32]));
         }
         if !imports.is_empty() {
             let table = vec![0; imports.functions.len() * 8];

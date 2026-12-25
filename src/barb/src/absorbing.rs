@@ -14,13 +14,14 @@
 //!   arm for the constant returns it and skips the pure work of the test.
 
 use super::program::FunctionBody;
+use super::pure::Pure;
 use super::walk;
 use super::walk::top_match;
 use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range};
 
 pub(super) fn stop(program: &mut Program) {
     let recognised = program.recognised();
-    let pure = program.graph().pure(program, &recognised);
+    let pure = Pure::of(program);
     let bodies = program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id))
@@ -29,7 +30,7 @@ pub(super) fn stop(program: &mut Program) {
     program.replace_bodies(bodies);
 }
 
-fn shorten(program: &mut Program, pure: &[bool], id: FnId) -> Option<Body> {
+fn shorten(program: &mut Program, pure: &Pure, id: FnId) -> Option<Body> {
     let body = program.function(id).body()?;
     let input = top_match(program, body)?;
     let mut arms = program.arms(input.arms).to_vec();
@@ -62,7 +63,7 @@ fn shorten(program: &mut Program, pure: &[bool], id: FnId) -> Option<Body> {
 
 pub(super) fn branch(
     program: &mut Program,
-    pure: &[bool],
+    pure: &Pure,
     id: FnId,
     input: usize,
     empty: Body,
@@ -115,7 +116,7 @@ pub(super) fn branch(
 /// step as it is now if that isn't possible.
 fn prepared(
     program: &mut Program,
-    pure: &[bool],
+    pure: &Pure,
     id: FnId,
     mut step: Body,
     state: Atom,
@@ -247,7 +248,7 @@ fn recalled(
 /// work for the other constructors.
 fn settled(
     program: &mut Program,
-    pure: &[bool],
+    pure: &Pure,
     id: FnId,
     step: Body,
     state: Atom,
@@ -286,7 +287,7 @@ fn settled(
 /// the state. Each arm must return either the state or the constant.
 fn absorbed(
     program: &Program,
-    pure: &[bool],
+    pure: &Pure,
     id: FnId,
     update: ExprId,
     work: &[ExprId],
@@ -313,7 +314,7 @@ fn absorbed(
     });
     let work_reads = walk::nested(program, work.iter().copied()).any(|expr| {
         walk::operands(program, expr).any(|a| a == state)
-            || matches!(program.expr(expr), Expr::Call(callee, _) if !pure[callee.index()])
+            || matches!(program.expr(expr), Expr::Call(callee, _) if !pure.contains(callee))
     });
     if test == state
         || !kept

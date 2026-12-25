@@ -1,0 +1,99 @@
+# Runs many short lives of workers and channels and counts what went wrong.
+# The first argument is how many.
+
+import faun.host {Host, Sender, Receiver, WatchedReceiver, Watcher}
+
+main!(host) -> (
+  rounds = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+  wrong = lives!(host, rounds, 0)
+  host.println!("${rounds} rounds, ${wrong} wrong")
+  host.exit!(if wrong == 0 then 0 else 1)
+)
+
+lives! : (Host, Nat, Nat) => Nat
+lives!(_, 0, wrong) -> wrong
+lives!(host, round, wrong) -> lives!(host, round - 1, wrong + life!(host, round))
+
+# What a round does follows from its number: how many messages of what sizes,
+# whether the receiver waits or watches, and whether it closes early.
+life! : (Host, Nat) => Nat
+life!(host, round) -> (
+  count = round * 7919 % 97
+  taken = if round % 5 == 0 then count / 2 else count
+  host.workers.channel!() is (
+    Error(_) then 1
+    Ok((sender, receiver)) then
+      host.workers.start!((sender, round, count), |(out, seed, number)| (
+        sent = send_all!(out, seed, 0, number)
+        (sent, out.close!().size())
+      )) is (
+        Error(NoRoom((unsent, _, _))) then (
+          unsent.close!()
+          receiver.close!()
+          1
+        )
+        Ok(worker) then (
+          got =
+            if round % 2 == 0 then received!(receiver, round, 0, taken)
+            else watching!(host, receiver, round, taken)
+          (sent, unread) = worker.join!()
+          # Each message that was sent was received, or given back to the end
+          # that closed last.
+          if got.is_wrong
+            | (taken == count & sent != count)
+            | got.seen + got.left + unread != sent then 1
+          else 0
+        )
+      )
+  )
+)
+
+Got = {seen: Nat, left: Nat, is_wrong: Bool}
+
+message : (Nat, Nat) -> (Nat, List(U8))
+message(seed, k) -> (
+  size = (seed * 31 + k * 1009) % 700 * (if k % 13 == 12 then 40 else 1)
+  (k, List.repeat(U8.wrap(seed + k), size))
+)
+
+send_all! : (Sender((Nat, List(U8))), Nat, Nat, Nat) => Nat
+send_all!(_, _, k, count) if k == count then k
+send_all!(out, seed, k, count) -> out.send!(message(seed, k)) is (
+  Ok(_) then send_all!(out, seed, k + 1, count)
+  Error(Closed(back) | Unsent(back)) then (if back == message(seed, k) then k else 0)
+)
+
+received! : (Receiver((Nat, List(U8))), Nat, Nat, Nat) => Got
+received!(receiver, _, k, count)
+  if k == count then {seen: k, left: receiver.close!().size(), is_wrong: False}
+received!(receiver, seed, k, count) -> receiver.receive!() is (
+  Ok(value) if value == message(seed, k) then received!(receiver, seed, k + 1, count)
+  _ then {seen: k, left: receiver.close!().size(), is_wrong: True}
+)
+
+watching! : (Host, Receiver((Nat, List(U8))), Nat, Nat) => Got
+watching!(host, receiver, seed, count) -> host.watchers.open!() is (
+  Error(_) then {seen: 0, left: receiver.close!().size(), is_wrong: True}
+  Ok(watcher) then (
+    got = receiver.watch_with!(watcher, 1) is (
+      Error(Unwatched(unwatched, _)) then
+        {seen: 0, left: unwatched.close!().size(), is_wrong: True}
+      Ok(watched) then drained!(watcher, watched, seed, 0, count)
+    )
+    _ = watcher.close!()
+    got
+  )
+)
+
+drained! : (Watcher, WatchedReceiver((Nat, List(U8))), Nat, Nat, Nat) => Got
+drained!(_, receiver, _, k, count)
+  if k == count then {seen: k, left: receiver.close!().size(), is_wrong: False}
+drained!(watcher, receiver, seed, k, count) -> receiver.receive!() is (
+  Ok(value) if value == message(seed, k) then
+    drained!(watcher, receiver, seed, k + 1, count)
+  Error(WouldWait) then (
+    _ = watcher.wait!()
+    drained!(watcher, receiver, seed, k, count)
+  )
+  _ then {seen: k, left: receiver.close!().size(), is_wrong: True}
+)

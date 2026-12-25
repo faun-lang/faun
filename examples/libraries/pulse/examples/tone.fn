@@ -1,0 +1,78 @@
+# Play a tone for a second, or for as many milliseconds as the first argument says.
+#
+#     faun run tone.fn -- 250
+
+package {
+  uses: {
+    pulse: "../src/pulse",
+  },
+}
+
+import faun.host {Host, Watcher}
+import pulse {PulseStream, Frame}
+
+main!(host) -> (
+  milliseconds = Nat.from_utf8(host.args!().get(1).ok_or([])).ok_or(1000)
+  opened = PulseStream.open!(host.sound, "Tone", {
+    frames_per_second, latency: Duration.of_milliseconds(50)
+  })
+  opened is (
+    Ok(stream) then
+      host.exit!(watched!(host, stream, milliseconds * frames_per_second / 1000))
+    Error(error) then (
+      host.println!("could not open a stream: ${error}")
+      host.exit!(1)
+    )
+  )
+)
+
+frames_per_second : Nat
+frames_per_second = 48000
+
+# Plays the tone and returns the program's status.
+watched! : (Host, PulseStream, Nat) => U8
+watched!(host, stream, frames) -> host.watchers.open!() is (
+  Ok(watcher) then (
+    (result, watching) = stream.watch_with!(watcher, 0)
+    status = result is (
+      Ok(watched) then played!(host, watching, watched, 0, frames)
+      Error(_) then 1
+    )
+    _ = watching.close!()
+    status
+  )
+  Error(_) then (
+    stream.close!()
+    1
+  )
+)
+
+# Plays the frames from `from` to `end` as the stream needs them.
+played! : (Host, Watcher, PulseStream, Nat, Nat) => U8
+played!(host, watcher, stream, from, end) -> (
+  watcher.wait!()
+  (heard, events) = stream.events!()
+  events.each!(|event| if event is Underrun then host.println!("too late") else {})
+  if events.contains(Finished) | events.contains(Disconnected) return (
+    heard.close!()
+    if events.contains(Finished) then 0 else 1
+  )
+  needed = events.fold(0, |known, event| if event is Needs(count) then count else known)
+  next = (from + needed).min(end)
+  (playing, _) = heard.play!(List.range(next - from).map(|at| tone(from + at)))
+  if from < end & next == end then played!(host, watcher, playing.finish!(), end, end)
+  else played!(host, watcher, playing, next, end)
+)
+
+# A 440 Hz tone at a fifth of full volume.
+tone : Nat -> Frame
+tone(at) -> (
+  sample = F32.round_of_f64(
+    F64.sin(
+      F64.round_of_nat(at * 440 % frames_per_second) * 2.0 * F64.pi / F64.round_of_nat(
+        frames_per_second
+      ),
+    ) * 0.2,
+  )
+  {left: sample, right: sample}
+)

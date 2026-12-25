@@ -2,9 +2,16 @@
 # `system` declares.
 
 import shared.types {
-  OutputMode.*, EditMode.*, OpenError, ReadError, WriteError, CloseError
+  OutputMode.*,
+  EditMode.*,
+  OpenError,
+  ReadError,
+  WriteError,
+  SyncError,
+  CloseError,
 }
-import system {Opened.*, Stream.*, sleep!}
+import environment {Environment, entries_in}
+import system {Opened.*, Stream.*, open!, EnvironmentCopy.*, copy_environment!, sleep!}
 import text {located, utf8_lossy}
 
 export {
@@ -17,16 +24,16 @@ export {
   longest_append,
   sleep!,
   outcome,
-  opened,
+  sized,
   is_passing,
-  path,
-  Access.*,
-  flags,
-  rights,
   open_error,
+  Access.*,
+  open_file!,
+  sync_file!,
   read_error,
   write_error,
   close_error,
+  read_environment!,
 }
 
 # An open file, with the methods that reading and writing files need. It can be
@@ -46,6 +53,9 @@ Handle : [Handle(Opened)].(
 
   size! : Handle => Nat
   size!(Handle(held)) -> held.size!()
+
+  sync! : Handle => Nat
+  sync!(Handle(held)) -> held.sync!()
 
   close! : Handle => Nat
   close!(Handle(held)) -> held.close!()
@@ -131,13 +141,17 @@ errors = Output(Stream(2))
 # The target returns an error as its number negated, and no error is more than
 # 65535. So a result in the last 65535 values of a word is an error.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer)
-  if answer < 18446744073709486081 then Ok(answer)
-  else Error(18446744073709551615 - (answer - 1))
+outcome(result)
+  if result < 18446744073709486081 then Ok(result)
+  else Error(18446744073709551615 - (result - 1))
+
+# Converts the result of asking for a size to the size, or an error.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
 
 # Converts the result of a call that opens something to its handle, or an error.
 opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
+opened(result) -> handled(outcome(result))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(Opened(U32.wrap(number))))
@@ -154,13 +168,6 @@ longest_append = 2147479552
 # Returns `False`, because no error here means that the call can be tried again.
 is_passing : Nat -> Bool
 is_passing(_) -> False
-
-# Returns a relative path in UTF-16.
-path : Str -> Result(List(U8), OpenError)
-path(name) -> (
-  path = located(name)?
-  Ok(path)
-)
 
 # The access that a file is opened with.
 Access : [Reading, Writing(OutputMode), Editing(EditMode)]
@@ -181,6 +188,11 @@ rights(Writing(Overwrite)) -> 0x120116
 rights(Writing(Append)) -> 0x120114
 rights(Writing(CreateNew)) -> 0x120116
 rights(_) -> 0x12019f
+
+# Opens a file beneath where the program runs.
+open_file! : (Str, Access) => Result(Handle, OpenError)
+open_file!(name, access) ->
+  opened(open!(located(name)?, flags(access), rights(access))).map_error(open_error)
 
 # An error from opening, renaming or removing a file is the low half of an
 # `NTSTATUS`. A file that another program has opened without sharing it is
@@ -210,6 +222,35 @@ write_error(232) -> BrokenPipe
 write_error(233) -> BrokenPipe
 write_error(code) -> Other(code)
 
+sync_file! : Handle => Result({}, SyncError)
+sync_file!(handle) -> outcome(handle.sync!()).map(|_| {}).map_error(sync_error)
+
+sync_error : Nat -> SyncError
+sync_error(code) -> close_error(code)
+
 close_error : Nat -> CloseError
 close_error(112) -> NoSpace
 close_error(code) -> Other(code)
+
+# The variables the program was started with.
+read_environment! : {} => Environment
+read_environment!(_) -> (
+  copy = copy_environment!({})
+  units = units!(copy)
+  copy.release!()
+  Environment.of_entries(entries_in(units))
+)
+
+units! : EnvironmentCopy => List(U8)
+units!(EnvironmentCopy(address)) if address == U64.zero then []
+units!(copy) -> units_from!(copy, 0, 0, [])
+
+# The units from a place on, two bytes each, after `units`, up to the second of
+# two zeros. `before` is the unit before them.
+units_from! : (EnvironmentCopy, Nat, U16, List(U8)) => List(U8)
+units_from!(copy, at, before, units) -> (
+  unit = copy.environment_unit!(at)
+  if unit == 0 & before == 0 return units
+  (high, low) = unit.to_be_bytes()
+  units_from!(copy, at + 1, unit, units.append(low).append(high))
+)

@@ -37,27 +37,26 @@ run!(host, window) -> Poller.open!(host.watchers, host.monotonic_clock) is (
 )
 
 listened! : (Host, Poller({}), w) => U8 where Window(w)
-listened!(host, poller, window) -> host.listeners.open!({
-  ip: Ip.loopback, port: 8080
-}) is (
-  Ok(bound) then poller.watch!(bound) is (
-    (watching, Ok(listener)) then looped!(
-      host,
-      watching.add!(Accept(listener, {})),
-      window,
-      {lit: 0, asked: Unasked, shown: Unasked},
+listened!(host, poller, window) ->
+  host.listeners.open!({ip: Ip.loopback, port: 8080}) is (
+    Ok(bound) then poller.add_listener!(bound) is (
+      (watching, Ok(listener)) then looped!(
+        host,
+        watching.add!(Accept(listener, {})),
+        window,
+        {lit: 0, asked: Unasked, shown: Unasked},
+      )
+      (watching, Error(_)) then (
+        ended!(watching, window)
+        1
+      )
     )
-    (watching, Error(_)) then (
-      ended!(watching, window)
+    Error(_) then (
+      host.println!("port 8080 is in use")
+      ended!(poller, window)
       1
     )
   )
-  Error(_) then (
-    host.println!("port 8080 is in use")
-    ended!(poller, window)
-    1
-  )
-)
 
 # The number of connections that light the window, the picture that the window
 # has asked for, and the last one shown.
@@ -91,9 +90,10 @@ looped!(host, poller, window, room) -> poller.wait!() is (
     )
   )
   Fired(next, Accepted(listener, Ok(stream), _)) then (
-    _ = stream.close!()
     host.println!("knock")
-    waiting = next.add!(Accept(listener, {})).add!(After(Duration.of_seconds(1), {}))
+    waiting = next
+      .close_socket!(stream)
+      .add!(Accept(listener, {})).add!(After(Duration.of_seconds(1), {}))
     refreshed!(host, waiting, window, {lit: room.lit + 1, *room})
   )
   Fired(next, Accepted(listener, Error(_), _)) then
@@ -107,10 +107,7 @@ looped!(host, poller, window, room) -> poller.wait!() is (
     ended!(next, window)
     0
   )
-  Fired(next, other) then (
-    other.close!()
-    looped!(host, next, window, room)
-  )
+  Fired(next, _) then looped!(host, next, window, room)
   Empty(next) then (
     ended!(next, window)
     0

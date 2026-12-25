@@ -7,19 +7,22 @@ package {
   },
 }
 
-import faun {Ip}
-import faun.host {Host, Address, WatchedTcpStream}
-import poller {Poller, Source.*, Event.*, Next.*}
+import faun {Ip.*}
+import faun.host {Host, Address, TcpStream}
+import poller {Poller, Id, Source.*, Event.*, Next.*}
 
 main!(host) -> (
   shown!(host, "timers", timers!)
   shown!(host, "unused", unused!)
   shown!(host, "refused", refused!)
+  shown!(host, "failing", failing!)
   shown!(host, "datagrams", datagrams!)
   shown!(host, "ended", |known, poller| connected!(known, poller, ended!))
   shown!(host, "silent", |known, poller| connected!(known, poller, silent!))
   shown!(host, "cancelled", |known, poller| connected!(known, poller, cancelled!))
   shown!(host, "both ways", |known, poller| connected!(known, poller, both_ways!))
+  shown!(host, "closed", |known, poller| connected!(known, poller, closed!))
+  shown!(host, "in turn", |known, poller| connected!(known, poller, in_turn!))
   shown!(host, "input", input!)
   host.exit!(0)
 )
@@ -55,8 +58,7 @@ with_poller!(host, scene!) -> Poller.open!(host.watchers, host.monotonic_clock) 
         _ = empty.close!()
         said
       )
-      Fired(next, event) then (
-        event.close!()
+      Fired(next, _) then (
         _ = next.close!()
         "${said}, and more"
       )
@@ -83,54 +85,31 @@ timers!(host, poller) -> (
   (last, "${said} ${on_time}")
 )
 
-# Waits for the next event, closes its sockets and adds its description to
-# `said`.
+# Waits for the next event and adds its description to `said`.
 next! : ((Scene, Str)) => (Scene, Str)
 next!((poller, said)) -> poller.wait!() is (
   Fired(next, event) then (
-    described = described!(event)
-    (next, "${said}${described};")
+    (next, "${said}${described(event)};")
   )
   Empty(next) then (next, "${said}empty;")
 )
 
-described! : Event(Name) => Str
-described!(event) -> event is (
+described : Event(Name) -> Str
+described(event) -> event is (
   Elapsed(result, name) then "${name} ${result}"
   WindowChanged(result, name) then "${name} ${result}"
   StopRequested(result, name) then "${name} ${result}"
-  Received(stream, bytes, result, name) then (
-    _ = stream.close!()
-    "${name} ${bytes} ${result}"
-  )
-  Sent(stream, result, name) then (
-    _ = stream.close!()
-    "${name} ${result}"
-  )
+  Received(_, bytes, result, name) then "${name} ${bytes} ${result}"
+  Sent(_, result, name) then "${name} ${result}"
   Connected(Error(error), name) then "${name} ${error}"
-  Connected(Ok(stream), name) then (
-    _ = stream.close!()
-    "${name} connected"
-  )
-  DatagramReceived(socket, result, name) then (
-    _ = socket.close!()
+  Connected(Ok(_), name) then "${name} connected"
+  DatagramReceived(_, result, name) then (
     bytes = result.map(|datagram| datagram.bytes)
     "${name} ${bytes}"
   )
-  InputRead(input, bytes, result, name) then (
-    input.close!()
-    "${name} ${bytes} ${result}"
-  )
-  Accepted(listener, accepted, name) then (
-    _ = listener.close!()
-    accepted is (
-      Ok(stream) then (
-        _ = stream.close!()
-        "${name} accepted"
-      )
-      Error(error) then "${name} ${error}"
-    )
-  )
+  InputRead(bytes, result, name) then "${name} ${bytes} ${result}"
+  Accepted(_, Ok(_), name) then "${name} accepted"
+  Accepted(_, Error(error), name) then "${name} ${error}"
 )
 
 refused! : (Host, Scene) => (Scene, Str)
@@ -138,161 +117,194 @@ refused!(host, poller) -> (
   host.listeners.open!(anywhere) is Ok(listener) else return (poller, "no listener")
   address = listener.address!().ok_or(anywhere)
   _ = listener.close!()
-  next!((poller.add!(Connect(host.connections, address, second, "nobody")), ""))
+  next!((
+    poller.add!(Connect(
+      {connections: host.connections, address, within: second}, "nobody"
+    )),
+    "",
+  ))
+)
+
+# A source that fails as it starts, and is started again each time, does not
+# keep a timer waiting.
+failing! : (Host, Scene) => (Scene, Str)
+failing!(host, poller) -> failed!(
+  host,
+  connecting!(host, poller.add!(After(Duration.of_milliseconds(1), "timer"))),
+  1000000,
+)
+
+connecting! : (Host, Scene) => Scene
+connecting!(host, poller) -> poller.add!(Connect(
+  {
+    connections: host.connections,
+    address: {ip: V4(0xffffffff), port: 9},
+    within: second,
+  },
+  "broadcast",
+))
+
+failed! : (Host, Scene, Nat) => (Scene, Str)
+failed!(_, poller, 0) -> (
+  (next, _) = next!((poller, ""))
+  (next, "the timer waited")
+)
+failed!(host, poller, left) -> poller.wait!() is (
+  Fired(next, Connected(Error(_), _)) then
+    failed!(host, connecting!(host, next), left - 1)
+  Fired(next, event) then (
+    (last, _) = next!((next, ""))
+    (last, described(event))
+  )
+  Empty(next) then (next, "nothing")
 )
 
 datagrams! : (Host, Scene) => (Scene, Str)
 datagrams!(host, poller) -> (
   host.datagrams.open!(anywhere) is Ok(opened) else return (poller, "no socket")
   address = opened.address!().ok_or(anywhere)
-  poller.watch!(opened) is (
-    (watching, Ok(socket)) then (
-      sent = socket.send!(address, [1, 2])
-      next!((watching.add!(ReceiveDatagram(socket, "self")), "${sent} "))
-    )
-    (watching, Error(error)) then (watching, "${error}")
+  (watching, added) = poller.add_socket!(opened)
+  added is Ok(socket) else return (watching, "unwatched")
+  (sending, sent) = watching.send_datagram!(socket, address, [1, 2])
+  heard = sending
+    .add!(ReceiveDatagram({socket, longest: 512, within: second}, "self"))
+    .wait!()
+  heard is (
+    Fired(next, event) then next!((
+      next.add!(ReceiveDatagram(
+        {socket, longest: 512, within: Duration.of_milliseconds(5)}, "none"
+      )),
+      "${sent} ${described(event)};",
+    ))
+    Empty(next) then (next, "nothing")
   )
 )
 
-# Opens a connection and runs a scene with its two ends. The scene closes them.
-connected! : (
-  Host, Scene, (Scene, WatchedTcpStream, WatchedTcpStream) => (Scene, Str)
-) => (Scene, Str)
+# Opens a connection and runs a scene with its two ends.
+connected! :
+  (Host, Scene, (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)) => (Scene, Str)
 connected!(host, poller, scene!) -> (
   host.listeners.open!(anywhere) is Ok(opened) else return (poller, "no listener")
   address = opened.address!().ok_or(anywhere)
-  poller.watch!(opened) is (
-    (watching, Ok(listener)) then (
-      waiting = watching
-        .add!(Accept(listener, "accept"))
-        .add!(Connect(host.connections, address, second, "connect"))
-      paired!(waiting.wait!(), scene!)
-    )
-    (watching, Error(error)) then (watching, "${error}")
+  (watching, added) = poller.add_listener!(opened)
+  added is Ok(listener) else return (watching, "unwatched")
+  paired!(
+    watching.add!(Accept(listener, "accept"))
+      .add!(Connect(
+        {connections: host.connections, address, within: second}, "connect"
+      ))
+      .wait!(),
+    scene!,
   )
 )
 
-paired! : (Next(Name), (Scene, WatchedTcpStream, WatchedTcpStream) => (Scene, Str)) =>
+paired! : (Next(Name), (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)) =>
   (Scene, Str)
-paired!(Fired(poller, Accepted(listener, Ok(server), _)), scene!) -> (
-  _ = listener.close!()
-  poller.wait!() is (
-    Fired(next, Connected(Ok(client), _)) then scene!(next, client, server)
-    Fired(next, event) then (
-      _ = server.close!()
-      (next, described!(event))
-    )
-    Empty(next) then (
-      _ = server.close!()
-      (next, "unconnected")
-    )
+paired!(Fired(poller, first), scene!) -> poller.wait!() is (
+  Fired(next, second) then (first, second) is (
+    (Accepted(_, Ok(server), _), Connected(Ok(client), _))
+      | (Connected(Ok(client), _), Accepted(_, Ok(server), _)) then
+      scene!(next, client, server)
+    _ then (next, "${described(first)}, ${described(second)}")
   )
+  Empty(next) then (next, described(first))
 )
-paired!(Fired(poller, Connected(Ok(client), _)), scene!) -> (poller.wait!() is (
-  Fired(next, Accepted(listener, Ok(server), _)) then (
-    _ = listener.close!()
-    scene!(next, client, server)
-  )
-  Fired(next, event) then (
-    _ = client.close!()
-    (next, described!(event))
-  )
-  Empty(next) then (
-    _ = client.close!()
-    (next, "unaccepted")
-  )
-))
-paired!(Fired(poller, event), _) -> (poller, described!(event))
 paired!(Empty(poller), _) -> (poller, "nothing")
 
 # A peer sends bytes and then finishes. Both arrive together, without waiting
 # for the deadline.
-ended! : (Scene, WatchedTcpStream, WatchedTcpStream) => (Scene, Str)
+ended! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
 ended!(poller, client, server) -> (
-  poller
-    .add!(Receive(server, [], 100, second, "first"))
-    .add!(Send(client, [[1], [], [2, 3]], second, "send"))
-    .wait!() is (
-      Fired(next, Sent(sender, sent, _)) then (
-        _ = sender.close!()
-        next.add!(After(Duration.of_milliseconds(20), "later")).wait!() is (
-          Fired(last, Received(receiver, bytes, result, _)) then next!(next!((
-            last.add!(Receive(receiver, bytes, 100, second, "then")),
-            "${sent} ${bytes} ${result};",
-          )))
-          Fired(last, event) then (last, described!(event))
-          Empty(last) then (last, "nothing")
-        )
-      )
-      Fired(next, event) then (next, described!(event))
-      Empty(next) then (next, "nothing")
-    )
-)
-
-silent! : (Scene, WatchedTcpStream, WatchedTcpStream) => (Scene, Str)
-silent!(poller, client, server) -> (
-  heard = next!((
-    poller.add!(Receive(server, [7], 100, Duration.of_milliseconds(20), "receive")), ""
+  (sent, said) = next!((
+    poller.add!(receive(server, [], second, "first")).add!(Send(
+      {stream: client, pieces: [[1], [], [2, 3]], within: second}, "send"
+    )),
+    "",
   ))
-  _ = client.close!()
-  heard
+  waiting = sent
+    .close_socket!(client)
+    .add!(After(Duration.of_milliseconds(20), "later"))
+    .wait!()
+  waiting is (
+    Fired(next, Received(_, bytes, result, _)) then next!(next!((
+      next.add!(receive(server, bytes, second, "then")),
+      "${said}${bytes} ${result};",
+    )))
+    Fired(next, event) then (next, described(event))
+    Empty(next) then (next, "nothing")
+  )
 )
 
-# Cancelling a source returns its socket, which can then wait again.
-cancelled! : (Scene, WatchedTcpStream, WatchedTcpStream) => (Scene, Str)
+receive : (Id(TcpStream), List(U8), Duration, Name) -> Source(Name)
+receive(stream, onto, within, name) ->
+  Receive({stream, onto, most: 100, within}, name)
+
+silent! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
+silent!(poller, _, server) -> next!((
+  poller.add!(receive(server, [7], Duration.of_milliseconds(20), "receive")), ""
+))
+
+# A stream whose source was cancelled can be waited on again.
+cancelled! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
 cancelled!(poller, client, server) -> (
-  (waiting, receiving) = poller.start!(Receive(server, [7], 100, second, "receive"))
-  waiting.cancel(receiving).wait!() is (
-    Fired(next, Received(again, bytes, result, _)) then (
-      wrote = client.write_some!([8])
-      heard = next!((
-        next.add!(Receive(again, bytes, 100, second, "again")), "${result} ${wrote};"
-      ))
-      _ = client.close!()
-      heard
-    )
-    Fired(next, event) then (
-      _ = client.close!()
-      (next, described!(event))
-    )
-    Empty(next) then (
-      _ = client.close!()
-      (next, "nothing")
-    )
-  )
+  (waiting, receiving) = poller.start!(receive(server, [7], second, "receive"))
+  (next, said) = next!((waiting.cancel(receiving), ""))
+  next!(next!((
+    next.add!(Send({stream: client, pieces: [[8]], within: second}, "send")).add!(
+      receive(server, [7], second, "again")
+    ),
+    said,
+  )))
+)
+
+# One source at a time waits on each way of a stream. Once that is closed what waited
+# on it is forgotten, and nothing else can wait on it.
+closed! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
+closed!(poller, client, server) -> (
+  (next, said) = next!((
+    poller.add!(receive(server, [], second, "first")).add!(receive(
+      server, [7], second, "second"
+    )),
+    "",
+  ))
+  (last, address) = next.close_socket!(server)
+    .close_socket!(server)
+    .peer_address!(server)
+  next!(next!((
+    last.add!(receive(server, [7], second, "late")).add!(receive(
+      client, [], second, "client"
+    )),
+    "${said}${address};",
+  )))
+)
+
+# Sends on one stream take turns. Once one fails, those after it are cancelled.
+in_turn! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
+in_turn!(poller, client, server) -> (
+  brief = Duration.of_milliseconds(20)
+  next!(next!(next!(next!((
+    poller.add!(Send({stream: client, pieces: [[1]], within: second}, "first"))
+      .add!(Send({stream: client, pieces: [[2]], within: second}, "second"))
+      .add!(Send({stream: server, pieces: [message, message], within: brief}, "long"))
+      .add!(Send({stream: server, pieces: [[3]], within: brief}, "after")),
+    "",
+  )))))
 )
 
 # Each end sends more than the system's buffers hold while it also receives as
 # much. This finishes only if both ends send and receive at the same time.
-both_ways! : (Scene, WatchedTcpStream, WatchedTcpStream) => (Scene, Str)
-both_ways!(poller, client, server) -> (
-  (first, client_copy) = poller.duplicate!(client)
-  (second, server_copy) = first.duplicate!(server)
-  (client_copy, server_copy) is (
-    (Ok(to_server), Ok(to_client)) then exchanged!(
-      second
-        .add!(Receive(client, [], 65536, limit, "client"))
-        .add!(Receive(server, [], 65536, limit, "server"))
-        .add!(Send(to_server, [message, message], limit, "send"))
-        .add!(Send(to_client, [message, message], limit, "send")),
-      [],
-    )
-    (to_server, to_client) then (
-      close_copy!(to_server)
-      close_copy!(to_client)
-      _ = client.close!()
-      _ = server.close!()
-      (second, "no copies")
-    )
-  )
+both_ways! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
+both_ways!(poller, client, server) -> exchanged!(
+  poller.add!(receive_long(client, []))
+    .add!(receive_long(server, []))
+    .add!(Send({stream: client, pieces: [message, message], within: limit}, "send"))
+    .add!(Send({stream: server, pieces: [message, message], within: limit}, "send")),
+  [],
 )
 
-close_copy! : Result(WatchedTcpStream, e) => {}
-close_copy!(Ok(stream)) -> (
-  _ = stream.close!()
-  {}
-)
-close_copy!(Error(_)) -> {}
+receive_long : (Id(TcpStream), List(U8)) -> Source(Name)
+receive_long(stream, onto) ->
+  Receive({stream, onto, most: 65536, within: limit}, "receive")
 
 limit : Duration
 limit = Duration.of_seconds(20)
@@ -301,43 +313,34 @@ message : List(U8)
 message = List.range(3000001).map(|at| U8.wrap(at / 250))
 
 exchanged! : (Scene, List(Bool)) => (Scene, Str)
-exchanged!(poller, whole) if whole.size() == 2 then (poller, "${whole}")
 exchanged!(poller, whole) -> poller.wait!() is (
-  Fired(next, Received(stream, bytes, Ok(_), name)) if bytes.size()
+  Fired(next, Received(stream, bytes, Ok(_), _)) if bytes.size()
     < message.size() * 2 then
-    exchanged!(next.add!(Receive(stream, bytes, 65536, limit, name)), whole)
-  Fired(next, Received(stream, bytes, Ok(_), _)) then (
-    _ = stream.close!()
-    exchanged!(next, whole.append(bytes == message.concat(message)))
-  )
-  Fired(next, Sent(stream, Ok(_), _)) then (
-    _ = stream.close!()
-    exchanged!(next, whole)
-  )
-  Fired(next, event) then (next, described!(event))
-  Empty(next) then (next, "nothing")
+    exchanged!(next.add!(receive_long(stream, bytes)), whole)
+    else exchanged!(next, whole.append(bytes == message.concat(message)))
+  Fired(next, Sent(_, Ok(_), _)) then exchanged!(next, whole)
+  Fired(next, event) then (next, described(event))
+  Empty(next) then (next, "${whole}")
 )
 
 # Standard input is read as it arrives, while a timer also runs.
 input! : (Host, Scene) => (Scene, Str)
-input!(host, poller) -> poller.watch!(host.stdin) is (
-  (watching, Ok(input)) then read!(
-    watching
-      .add!(ReadInput(input, [], 100, "input"))
-      .add!(After(Duration.of_milliseconds(1), "timer")),
-    "",
-  )
-  (watching, Error(error)) then (watching, "${error}")
+input!(host, poller) -> read!(
+  host,
+  poller.add!(ReadInput({input: host.stdin, onto: [], most: 100}, "input")).add!(After(
+    Duration.of_milliseconds(1), "timer"
+  )),
+  "",
 )
 
-read! : (Scene, Str) => (Scene, Str)
-read!(poller, said) -> poller.wait!() is (
-  Fired(next, InputRead(input, bytes, Ok(_), name)) then
-    read!(next.add!(ReadInput(input, bytes, 100, name)), said)
-  Fired(next, Elapsed(_, _)) then read!(next, said)
-  Fired(next, event) then (
-    described = described!(event)
-    read!(next, "${said}${described}")
+read! : (Host, Scene, Str) => (Scene, Str)
+read!(host, poller, said) -> poller.wait!() is (
+  Fired(next, InputRead(bytes, Ok(_), name)) then read!(
+    host,
+    next.add!(ReadInput({input: host.stdin, onto: bytes, most: 100}, name)),
+    said,
   )
+  Fired(next, Elapsed(_, _)) then read!(host, next, said)
+  Fired(next, event) then read!(host, next, "${said}${described(event)}")
   Empty(next) then (next, said)
 )

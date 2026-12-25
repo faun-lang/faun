@@ -1,0 +1,32 @@
+export {date_of_second}
+
+# What a `Date` header calls the second, counted from the start of 1970 in UTC. It has
+# room for years of four digits, so any other gives "".
+date_of_second : Int -> Str
+date_of_second(second) -> (
+  text = Timestamp.of_unix_seconds(second).to_rfc3339().drop_suffix("Z")
+  text.split("T") is [date, time] else return ""
+  date.split("-") is [year, month, day] else return ""
+  year.size() == 4 else return ""
+  weekday = nth(weekdays, ((second / 86400 + 4) % 7).abs())
+  named = nth(months, Nat.from_utf8(month.to_utf8()).ok_or(0))
+  "${weekday}, ${day} ${named} ${year} ${time} GMT"
+)
+expect date_of_second(784111777) == "Sun, 06 Nov 1994 08:49:37 GMT"
+expect date_of_second(0) == "Thu, 01 Jan 1970 00:00:00 GMT"
+expect date_of_second(-1) == "Wed, 31 Dec 1969 23:59:59 GMT"
+expect date_of_second(951782400) == "Tue, 29 Feb 2000 00:00:00 GMT"
+expect date_of_second(253402300799) == "Fri, 31 Dec 9999 23:59:59 GMT"
+expect date_of_second(253402300800) == ""
+
+weekdays : List(Str)
+weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+# The months by their numbers, which start at 1.
+months : List(Str)
+months = [
+  "", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+]
+
+nth : (List(Str), Nat) -> Str
+nth(names, at) -> names.get(at).ok_or("")

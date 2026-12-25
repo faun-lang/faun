@@ -23,6 +23,7 @@
 //! Only pure definitions are copied, because the program must not be able to
 //! observe the skipped work.
 
+use super::pure::Pure;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap as HashMap;
@@ -132,7 +133,7 @@ fn sites(program: &Program, recognised: &Recognised) -> HashMap<ExprId, Reading>
     let mut finder = Finder {
         program,
         recognised,
-        pure: program.graph().pure(program, recognised),
+        pure: Pure::of(program),
         sites: HashMap::default(),
     };
     for id in (0..program.functions().len()).map(FnId::at) {
@@ -148,7 +149,7 @@ fn sites(program: &Program, recognised: &Recognised) -> HashMap<ExprId, Reading>
 struct Finder<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
-    pure: Vec<bool>,
+    pure: Pure,
     sites: HashMap<ExprId, Reading>,
 }
 
@@ -174,7 +175,7 @@ impl Finder<'_> {
     }
 
     fn takes_part(&self, id: FnId) -> bool {
-        self.pure[id.index()] && !self.recognised.is_recognised(id)
+        self.pure.contains(id) && !self.recognised.is_recognised(id)
     }
 
     /// Returns whether `id` returns a join of two lists on some path.

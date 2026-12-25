@@ -18,6 +18,9 @@
 //! A pattern that matches can move resources into the names it binds. If the
 //! match fails, the value holds what it held before. When only the tested case
 //! could hold a resource, a failed match shows that there is none.
+//!
+//! The module [`sharing`] checks what tasks that run at the same time may each
+//! use.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
@@ -29,20 +32,22 @@ use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Instance, Pattern, Type, TypeKind};
 use crate::{ModuleId, Symbol, Symbols};
+use faun_diagnostics::functions::{state_that_leaves, worker_with_resource};
 use faun_diagnostics::resources::{
     Disagreement, Extent, GoneBy, JoinKind, Leaving, Owner, PathEnd, Resource, ResourceError,
 };
 
 /// Returns whether the target's routine `name` consumes its first argument.
 /// `close!` closes a handle, and `release!` gives up a claim on an object of a
-/// library.
+/// library. `pack` and `wrap` move what a value holds into another value.
 fn consumes(name: &str) -> bool {
-    matches!(name, "close!" | "release!")
+    matches!(name, "close!" | "release!" | "pack" | "wrap")
 }
 
 mod closing;
 mod settling;
 mod shapes;
+mod sharing;
 
 /// Checks how the whole program uses resources.
 ///
@@ -61,6 +66,8 @@ pub(crate) fn check(
     if facts.resources.is_empty() {
         return Ok(());
     }
+    facts.reject_captured_by_worker(package)?;
+    facts.reject_state_that_leaves(package)?;
     let settled = settling::settle(&facts);
     // Check lambdas first, so that a fault in a lambda is reported there and
     // not in the definition that calls it.
@@ -73,7 +80,7 @@ pub(crate) fn check(
             return Err(facts.worded(first, at, package));
         }
     }
-    Ok(())
+    facts.reject_shared_by_tasks(package)
 }
 
 /// Returns every type that `close!` or `release!` consumes, even if the program
@@ -129,6 +136,7 @@ struct Facts<'a> {
     declared: &'a crate::typed::Program,
     symbols: &'a Symbols,
     result: Symbol,
+    ok: Symbol,
     opaque: &'a HashSet<Symbol>,
     resources: HashSet<Symbol>,
     functions: HashMap<&'a FunctionKey, usize>,
@@ -152,9 +160,7 @@ impl<'a> Facts<'a> {
             .functions
             .iter()
             .map(|function| {
-                let d::Definition::External(provider) = function.definition else {
-                    return None;
-                };
+                let provider = function.definition.provider()?;
                 consumes(symbols.text(provider)).then_some(0)
             })
             .collect();
@@ -163,6 +169,7 @@ impl<'a> Facts<'a> {
             declared,
             symbols,
             result: prelude.result,
+            ok: prelude.result_ok,
             opaque,
             resources: resources(declared, symbols),
             functions: program
@@ -185,6 +192,61 @@ impl<'a> Facts<'a> {
         if package.contains(&found.at.module) {
             return found.error.at(found.at);
         }
+        match self.package_call(at, package) {
+            Some((call, callee)) => found.error.at_call(call, self.name(callee)),
+            None => found.error.at(found.at),
+        }
+    }
+
+    /// Whoever lent a resource to a function closes it, perhaps while a worker
+    /// that runs the function still uses it.
+    fn reject_captured_by_worker(&self, package: &[ModuleId]) -> Result<(), PassError> {
+        for (at, function) in self.program.functions.iter().enumerate() {
+            let d::Definition::External(provider) = function.definition else {
+                continue;
+            };
+            let parameters = &function.key.signature.parameters;
+            if self.symbols.text(provider) == "start_worker!"
+                && parameters.iter().any(|ty| self.carries(*ty))
+            {
+                let call = self.package_call(at, package);
+                let Place { module, span } = call.map_or(function.site, |(call, _)| call);
+                return Err(worker_with_resource().at(module, span));
+            }
+        }
+        Ok(())
+    }
+
+    /// A type that holds something wrapped is of a state that tasks share, which
+    /// is only where the function it was passed to runs. Whatever leaves that is
+    /// wrapped, as a task's result is, or packed for another thread.
+    fn reject_state_that_leaves(&self, package: &[ModuleId]) -> Result<(), PassError> {
+        let external = |function: &d::Function| {
+            let provider = function.definition.provider()?;
+            Some(self.symbols.text(provider))
+        };
+        let functions = &self.program.functions;
+        let wrap = functions
+            .iter()
+            .find(|&each| external(each) == Some("wrap"));
+        let Some(wrapped) = wrap.map(|wrap| wrap.key.signature.result) else {
+            return Ok(());
+        };
+        let leaves = |ty: &Type| self.contains(*ty, |each| each == wrapped);
+        for (at, function) in functions.iter().enumerate() {
+            let is_way_out = matches!(external(function), Some("wrap" | "pack" | "start_worker!"));
+            if is_way_out && function.key.signature.parameters.iter().any(leaves) {
+                let call = self.package_call(at, package);
+                let Place { module, span } = call.map_or(function.site, |(call, _)| call);
+                return Err(state_that_leaves().at(module, span));
+            }
+        }
+        Ok(())
+    }
+
+    /// The package's nearest call that reaches the function `at`, and what it
+    /// calls.
+    fn package_call(&self, at: usize, package: &[ModuleId]) -> Option<(Place, usize)> {
         let mut reached = HashSet::from_iter([at]);
         let mut waiting = VecDeque::from([at]);
         while let Some(callee) = waiting.pop_front() {
@@ -193,14 +255,14 @@ impl<'a> Facts<'a> {
                     continue;
                 };
                 if package.contains(&call.module) {
-                    return found.error.at_call(call, self.name(callee));
+                    return Some((call, callee));
                 }
                 if reached.insert(caller) {
                     waiting.push_back(caller);
                 }
             }
         }
-        found.error.at(found.at)
+        None
     }
 
     fn given(&self) -> Vec<Vec<Contract>> {
@@ -212,9 +274,7 @@ impl<'a> Facts<'a> {
                 let count = function.key.signature.parameters.len();
                 (0..count)
                     .map(|at| match (&function.definition, uses_up) {
-                        (d::Definition::External(_), Some(taken)) if *taken == at => {
-                            Contract::Taken
-                        }
+                        (_, Some(taken)) if *taken == at => Contract::Taken,
                         (d::Definition::External(_), _) => Contract::Lent,
                         (d::Definition::Body(_), _) => Contract::Unknown,
                     })
@@ -233,7 +293,10 @@ impl<'a> Facts<'a> {
                     .parameters
                     .iter()
                     .any(|p| self.carries(*p));
-                if matches!(function.definition, d::Definition::External(_)) || !takes_any {
+                if matches!(function.definition, d::Definition::External(_))
+                    || self.uses_up[at].is_some()
+                    || !takes_any
+                {
                     known[at].clone()
                 } else {
                     self.walk(at, known, None)
@@ -249,7 +312,7 @@ impl<'a> Facts<'a> {
         mut found: Option<&mut Vec<Found>>,
     ) -> Vec<Contract> {
         let function = &self.program.functions[at];
-        if matches!(function.definition, d::Definition::External(_)) {
+        if matches!(function.definition, d::Definition::External(_)) || self.uses_up[at].is_some() {
             return known[at].clone();
         }
         let parameters = &function.key.signature.parameters;
@@ -368,6 +431,35 @@ impl<'a> Facts<'a> {
         matches!(ty.kind(), TypeKind::Named(name, _) if self.resources.contains(name))
     }
 
+    /// Whether a value of the type has in it one of a type that `is_it` says.
+    fn contains(&self, ty: Type, is_it: impl Fn(Type) -> bool) -> bool {
+        let mut waiting = vec![ty];
+        let mut seen = HashSet::default();
+        while let Some(next) = waiting.pop() {
+            if is_it(next) {
+                return true;
+            }
+            if seen.insert(next) {
+                waiting.extend(self.within(next));
+            }
+        }
+        false
+    }
+
+    /// The types directly within one.
+    fn within(&self, ty: Type) -> Vec<Type> {
+        match ty.kind() {
+            TypeKind::Named(..) => self.fields_of_every(ty),
+            TypeKind::Function(..) => Vec::new(),
+            TypeKind::Variants(tags) => {
+                let fields = tags.iter().flat_map(|(_, fields)| fields.iter().copied());
+                fields.collect()
+            }
+            TypeKind::Record(fields) => fields.iter().map(|(_, f)| *f).collect(),
+            TypeKind::Tuple(members) => members.clone(),
+        }
+    }
+
     /// Returns whether a value of `ty` can contain a resource, looking through
     /// every field.
     ///
@@ -397,13 +489,7 @@ impl<'a> Facts<'a> {
                     found = true;
                     break;
                 }
-                TypeKind::Named(..) => waiting.extend(self.fields_of_every(next)),
-                TypeKind::Function(..) => {}
-                TypeKind::Variants(tags) => {
-                    waiting.extend(tags.iter().flat_map(|(_, fields)| fields.iter().copied()));
-                }
-                TypeKind::Record(fields) => waiting.extend(fields.iter().map(|(_, f)| *f)),
-                TypeKind::Tuple(members) => waiting.extend(members.iter().copied()),
+                _ => waiting.extend(self.within(next)),
             }
         }
         let mut known = self.carries.borrow_mut();

@@ -40,6 +40,21 @@ pub fn lambda_must_be_pure(effect: &str) -> Message {
 }
 
 #[must_use]
+pub fn worker_with_resource() -> Message {
+    Message::new("this function captures a resource and runs on another thread")
+        .note("whoever lent the resource to it may close it before it runs")
+        .help("pass the resource to the worker as what it starts with")
+}
+
+#[must_use]
+pub fn state_that_leaves() -> Message {
+    Message::new("a `Shared` state is only for the function it is passed to")
+        .label("this takes it somewhere else")
+        .note("it cannot be returned, kept in another state or used on another thread")
+        .help("take what is needed from it with `read!`")
+}
+
+#[must_use]
 pub fn effect_as_argument(callee: Callee<'_>, effect: &str) -> Message {
     Message::new(format!("{callee} cannot take the effect `{effect}`"))
         .note(CALLBACK_NOTE)
