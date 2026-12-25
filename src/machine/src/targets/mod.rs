@@ -175,6 +175,9 @@ impl ImageFile {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
         }
+        // Only Unix marks a file executable.
+        #[cfg(not(unix))]
+        let _ = self;
         Ok(())
     }
 }
