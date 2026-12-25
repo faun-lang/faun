@@ -64,21 +64,47 @@ impl<T: Copy + PartialEq> Shared<T> {
     }
 
     /// Where the values below `len` differ from those of `other`.
-    pub(super) fn changed(&self, other: &Self, len: usize) -> impl Iterator<Item = usize> {
+    pub(super) fn changed<'a>(
+        &'a self,
+        other: &'a Self,
+        len: usize,
+    ) -> impl Iterator<Item = usize> + 'a {
         debug_assert!(len <= self.len && len <= other.len, "values both hold");
         let chunks = self.chunks.iter().zip(&other.chunks).enumerate();
         chunks
             .filter(|(_, (chunk, other))| !Rc::ptr_eq(chunk, other))
-            .flat_map(|(at, _)| at * CHUNK..(at + 1) * CHUNK)
-            .take_while(move |&at| at < len)
-            .filter(|&at| self[at] != other[at])
+            .flat_map(move |(at, (chunk, other))| {
+                let level = at * CHUNK;
+                let pairs = chunk.iter().zip(other.iter()).enumerate();
+                pairs
+                    .take(len.saturating_sub(level))
+                    .filter(|(_, (value, other))| value != other)
+                    .map(move |(slot, _)| level + slot)
+            })
     }
 
     /// Replace each value that differs from the one of `other` in its place.
     pub(super) fn merge(&mut self, other: &Self, merged: impl Fn(T, T) -> T) {
-        let changed: Vec<_> = self.changed(other, self.len.min(other.len)).collect();
-        for at in changed {
-            self.set(at, merged(self[at], other[at]));
+        for (at, chunk) in self.chunks.iter_mut().enumerate() {
+            let len = self.len.min(other.len).saturating_sub(at * CHUNK);
+            let Some(other) = other
+                .chunks
+                .get(at)
+                .filter(|other| !Rc::ptr_eq(chunk, other))
+            else {
+                continue;
+            };
+            for (slot, &other) in other.iter().take(len).enumerate() {
+                let value = chunk[slot];
+                let merged = if value == other {
+                    value
+                } else {
+                    merged(value, other)
+                };
+                if merged != value {
+                    Rc::make_mut(chunk)[slot] = merged;
+                }
+            }
         }
     }
 }
