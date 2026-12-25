@@ -145,23 +145,34 @@ impl Said {
     }
 }
 
+/// The most subjects [`both_said`] looks through before it hashes them.
+const SCANNED: usize = 16;
+
 type Implications = Vec<(Bounds, Vec<Said>)>;
 
 /// Everything `first` and `second` say, once of each subject. A chain of
 /// selections would otherwise repeat every earlier one's.
 fn both_said(first: &[Said], second: impl Iterator<Item = Said>) -> Vec<Said> {
     let mut both = first.to_vec();
-    let mut places: HashMap<Said, usize> = first
-        .iter()
-        .enumerate()
-        .map(|(at, said)| (said.subject(), at))
-        .collect();
+    let mut places: HashMap<Said, usize> = HashMap::default();
     for said in second {
-        let place = *places.entry(said.subject()).or_insert(both.len());
-        if let Some(known) = both.get_mut(place) {
-            *known = known.and(said);
+        let subject = said.subject();
+        let place = if both.len() <= SCANNED {
+            both.iter().rposition(|known| known.subject() == subject)
+        } else {
+            if places.is_empty() {
+                let subjects = both.iter().map(|known| known.subject());
+                places.extend(subjects.zip(0..));
+            }
+            places.get(&subject).copied()
+        };
+        if let Some(place) = place {
+            both[place] = both[place].and(said);
         } else {
             both.push(said);
+            if !places.is_empty() {
+                places.insert(subject, both.len() - 1);
+            }
         }
     }
     both
