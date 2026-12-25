@@ -16,13 +16,15 @@
 //! A family whose cells hold no claims needs no routine, unless cells are kept
 //! in runs, where freeing a cell depends on its size.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::super::natural::Counted;
 use super::super::packing::{CELL, NATURAL, SCALAR};
 use super::super::{
     Binary, Builder, FunctionId, Offset, Program, Relation, ShapeId, ValueId, Width,
 };
-use super::{A, Built, Cells, Claims, Families, Family, Last, number};
+use super::nest::Candidate;
+use super::{A, Built, Cells, Claims, Families, Family, Last, Member, Nest, number};
 
 /// The routine that releases an object of each family.
 ///
@@ -33,6 +35,7 @@ pub(in crate::ir) struct Releases {
     plain: Vec<bool>,
     block: FunctionId,
     buffers: Vec<(FunctionId, Family)>,
+    nests: Vec<Nest>,
 }
 
 impl Releases {
@@ -58,11 +61,23 @@ impl Releases {
         &self.buffers
     }
 
+    /// Returns the nest that the class of `release` belongs to, if any.
+    pub(in crate::ir) fn nest(&self, release: FunctionId) -> Option<(&Nest, Member)> {
+        self.nests
+            .iter()
+            .find_map(|nest| Some((nest, nest.member(release)?)))
+    }
+
     pub(super) fn append(program: &mut Program, claims: Claims, cells: Cells<'_>) -> Self {
         let block = claims.naturals;
         let classes = Classes::of(cells);
         let routines = classes.declare(program, cells);
         let families = cells.families;
+        let nests = if claims.counting.is_some() {
+            classes.nests(program, cells, &routines)
+        } else {
+            Vec::new()
+        };
         let mut releases = Self {
             by_family: families
                 .all()
@@ -74,6 +89,7 @@ impl Releases {
                 .collect(),
             block,
             buffers: Vec::new(),
+            nests,
         };
         for (&family, routine) in classes.members.iter().zip(&routines) {
             let Some(routine) = *routine else { continue };
@@ -87,7 +103,22 @@ impl Releases {
                 releases: &releases,
             };
             let cases = Cases::of(cells, family);
-            release.define_family(program, routine, family, &cases);
+            let plain = cells.codes.is_plain(family);
+            let Some((nest, member)) = releases.nest(routine) else {
+                program.define(routine, |b, args| {
+                    release.define(b, args[0], (&cases, plain));
+                });
+                continue;
+            };
+            nest.define_release(program, claims, routine, plain.then_some(0));
+            program.define(member.free, |b, args| {
+                let cell = Freed {
+                    cell: args[0],
+                    waiting: args[1],
+                    nest,
+                };
+                release.define_free(b, cell, (&cases, plain));
+            });
         }
         releases
     }
@@ -171,6 +202,109 @@ impl Classes {
                 })
             })
             .collect()
+    }
+}
+
+/// What an object of a class holds of its own nest.
+#[derive(Default)]
+struct Holds {
+    /// The classes of the objects that a shape or an element holds, in order,
+    /// for each shape and element.
+    children: Vec<Vec<usize>>,
+    reached: BTreeSet<usize>,
+}
+
+impl Classes {
+    /// Declares a nest for each group of classes that can hold each other. A
+    /// chain of cells that are each the last field of another needs none,
+    /// because a tail call releases it.
+    fn nests(
+        &self,
+        program: &mut Program,
+        cells: Cells<'_>,
+        routines: &[Option<FunctionId>],
+    ) -> Vec<Nest> {
+        let is_buffer = |class: usize| {
+            let family = self.members[class];
+            cells.families.elements(family).next().is_some()
+        };
+        let mut holds: Vec<Holds> = self
+            .members
+            .iter()
+            .map(|&family| self.held_by(&Cases::of(cells, family)))
+            .collect();
+        reach_all(&mut holds);
+        let mut nested = BTreeSet::new();
+        let mut nests = Vec::new();
+        for class in 0..holds.len() {
+            if !holds[class].reached.contains(&class) || !nested.insert(class) {
+                continue;
+            }
+            let group: Vec<usize> = holds[class]
+                .reached
+                .iter()
+                .copied()
+                .filter(|&other| holds[other].reached.contains(&class))
+                .collect();
+            nested.extend(&group);
+            let beside: BTreeSet<usize> = group
+                .iter()
+                .flat_map(|&class| &holds[class].children)
+                .flat_map(|children| {
+                    let inner = children.iter().filter(|child| group.contains(child));
+                    let inner: Vec<usize> = inner.copied().collect();
+                    let count = inner.len().saturating_sub(1);
+                    inner.into_iter().take(count)
+                })
+                .collect();
+            let candidates: Vec<Candidate> = group
+                .iter()
+                .map(|&class| Candidate {
+                    release: routines[class].expect("a class that holds claims"),
+                    buffer: is_buffer(class),
+                    waits: is_buffer(class) || beside.contains(&class),
+                })
+                .collect();
+            nests.extend(Nest::declare(program, cells.header, &candidates));
+        }
+        nests
+    }
+
+    fn held_by(&self, cases: &Cases) -> Holds {
+        let shapes = cases.list.iter().map(|case| &case.leaves);
+        let elements = cases.elements.holding.iter().map(|element| &element.leaves);
+        let children: Vec<Vec<usize>> = shapes
+            .chain(elements)
+            .map(|leaves| {
+                let children = leaves.iter().filter_map(|leaf| leaf.child);
+                children.map(|child| self.of[child.index()]).collect()
+            })
+            .collect();
+        Holds {
+            reached: children.iter().flatten().copied().collect(),
+            children,
+        }
+    }
+}
+
+/// Adds to what each class reaches all that those classes reach.
+fn reach_all(holds: &mut [Holds]) {
+    loop {
+        let mut grew = false;
+        for class in 0..holds.len() {
+            let further: BTreeSet<usize> = holds[class]
+                .reached
+                .iter()
+                .flat_map(|&child| &holds[child].reached)
+                .copied()
+                .collect();
+            let before = holds[class].reached.len();
+            holds[class].reached.extend(further);
+            grew |= holds[class].reached.len() > before;
+        }
+        if !grew {
+            return;
+        }
     }
 }
 
@@ -371,18 +505,6 @@ struct Release<'a> {
 }
 
 impl Release<'_> {
-    fn define_family(
-        &self,
-        program: &mut Program,
-        routine: FunctionId,
-        family: Family,
-        cases: &Cases,
-    ) {
-        program.define(routine, |b, args| {
-            self.define(b, args[0], (cases, self.cells.codes.is_plain(family)));
-        });
-    }
-
     /// Writes the body of the routine for `cases`.
     ///
     /// `cell` can hold a tag in its low bits. If the family is `plain`, a cell
@@ -397,15 +519,7 @@ impl Release<'_> {
         let one = number(b, 1);
         let last = b.compare(Relation::Equal, refs, one);
         let choose = |b: &mut Builder<'_>| {
-            let varies = arms
-                .iter()
-                .flat_map(|arm| &arm.which)
-                .any(|w| w.variant.is_some());
-            let read = Read {
-                object,
-                tag: (arms.len() > 1).then(|| header.tag(b, cell)),
-                variant: varies.then(|| header.variant(b, cell)),
-            };
+            let read = self.read(b, (cell, object), &arms);
             match self.ending() {
                 Ending::Return => self.choose_and_return(b, read, &arms),
                 Ending::Join => self.choose(b, read, &arms),
@@ -417,6 +531,74 @@ impl Release<'_> {
         }
         b.call(self.claims.naturals, &[object]);
         b.ret(&[]);
+    }
+
+    /// Writes the body of `free` for `cases`. The claims in the fields that hold
+    /// objects of the nest are given up last, once the block is free.
+    fn define_free(&self, b: &mut Builder<'_>, freed: Freed<'_>, (cases, plain): (&Cases, bool)) {
+        let arms: Vec<Arm> = cases.plain.iter().chain(&cases.list).collect();
+        let object = self
+            .cells
+            .header
+            .block(b, freed.cell, plain.then_some(0))
+            .at;
+        let read = self.read(b, (freed.cell, object), &arms);
+        let (&last, tested) = arms.split_last().expect("a family has a shape");
+        for &case in tested {
+            let is = read.is_one_of(b, &case.which);
+            b.exit_if(is, |b| self.free(b, object, case, freed));
+        }
+        self.free(b, object, last, freed);
+    }
+
+    fn free(&self, b: &mut Builder<'_>, object: ValueId, case: &Case, freed: Freed<'_>) {
+        let mut inner = Vec::new();
+        for leaf in &case.leaves {
+            let value = self.load(b, object, leaf);
+            let last = self.releases.of(leaf.child);
+            match freed.nest.member(last.routine) {
+                Some(member) if leaf.kind != NATURAL => {
+                    inner.push((self.counted(b, leaf, value), member));
+                }
+                _ => self.release(b, leaf, value),
+            }
+        }
+        self.free_block(b, object, case);
+        freed.nest.give_all(b, self.claims, &inner, freed.waiting);
+    }
+
+    fn counted(&self, b: &mut Builder<'_>, leaf: &HeldLeaf, value: ValueId) -> Counted {
+        let value = b.convert(A, value);
+        if leaf.kind == CELL {
+            let code = self.releases.of(leaf.child).code;
+            self.cells.header.counted(b, value, code, false)
+        } else {
+            Counted::block(value)
+        }
+    }
+
+    fn free_block(&self, b: &mut Builder<'_>, object: ValueId, case: &Case) {
+        match (self.cells.runs, case.size) {
+            (Some(runs), Some(size)) => runs.free(b, object, size),
+            _ => {
+                b.call(self.claims.naturals, &[object]);
+            }
+        }
+    }
+
+    /// Reads the parts of the header of `cell`, whose block is `object`, that
+    /// tell `arms` apart.
+    fn read(&self, b: &mut Builder<'_>, (cell, object): (ValueId, ValueId), arms: &[Arm]) -> Read {
+        let header = self.cells.header;
+        let varies = arms
+            .iter()
+            .flat_map(|arm| &arm.which)
+            .any(|w| w.variant.is_some());
+        Read {
+            object,
+            tag: (arms.len() > 1).then(|| header.tag(b, cell)),
+            variant: varies.then(|| header.variant(b, cell)),
+        }
     }
 
     /// Returns how a case ends. A target that counts claims by calls has
@@ -494,12 +676,7 @@ impl Release<'_> {
                 self.release(b, leaf, value);
             }
         }
-        match (self.cells.runs, case.size) {
-            (Some(runs), Some(size)) => runs.free(b, object, size),
-            _ => {
-                b.call(self.claims.naturals, &[object]);
-            }
-        }
+        self.free_block(b, object, case);
         let Some(tail) = tail else {
             b.ret(&[]);
             return;
@@ -521,6 +698,14 @@ impl Release<'_> {
         let at = Offset::Bytes(i32::try_from(at).expect("checked object layout"));
         b.load(Width::Word, object, at)
     }
+}
+
+/// A cell whose last claim is gone, and the objects of its nest that wait.
+#[derive(Clone, Copy)]
+struct Freed<'a> {
+    cell: ValueId,
+    waiting: ValueId,
+    nest: &'a Nest,
 }
 
 type Arm<'a> = &'a Case;

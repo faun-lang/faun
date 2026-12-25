@@ -1,6 +1,8 @@
 use crate::ir::block::{Block, BlockKind, Overlap, Placement, is_short};
+use crate::ir::cell::{Member, Nest};
+use crate::ir::natural::Counted;
 use crate::ir::natural::WordAccess;
-use crate::ir::packing::BUFFER;
+use crate::ir::packing::{BUFFER, NATURAL};
 use crate::ir::{Class, Direction, Slot};
 
 use super::{
@@ -840,6 +842,109 @@ pub(super) fn define_release(
     });
 }
 
+/// Defines `free(object, waiting)` for a buffer that holds objects of its own
+/// nest. The buffer itself waits while an element of it is released.
+pub(super) fn define_free(
+    program: &mut Program,
+    runtime: Runtime,
+    (nest, member): (&Nest, Member),
+    (elements, scalars): (&[Element<'_>], bool),
+) {
+    program.define(member.free, |b, args| {
+        let freed = FreedBuffer {
+            object: args[0],
+            member,
+            nest,
+        };
+        let finish = |b: &mut Builder<'_>, waiting| {
+            b.call(runtime.block, &[freed.object]);
+            nest.go_on(b, waiting);
+        };
+        if scalars {
+            let described = Header::is_described(b, freed.object, runtime.word_bits());
+            b.exit_unless(described, |b| finish(b, args[1]));
+        }
+        let (last, tested) = elements.split_last().expect("a buffer that holds claims");
+        if !tested.is_empty() {
+            let variant = b.load(Width::Word, freed.object, Offset::Words(VARIANT));
+            for element in tested {
+                let expected = element.held.variant;
+                let expected = number(b, expected.expect("each of several has a variant"));
+                let is = b.compare(Relation::Equal, variant, expected);
+                b.exit_if(is, |b| {
+                    let waiting = free_elements(b, runtime, freed, *element, args[1]);
+                    finish(b, waiting);
+                });
+            }
+        }
+        let waiting = free_elements(b, runtime, freed, *last, args[1]);
+        finish(b, waiting);
+    });
+}
+
+/// A buffer whose last claim is gone.
+#[derive(Clone, Copy)]
+struct FreedBuffer<'a> {
+    object: ValueId,
+    member: Member,
+    nest: &'a Nest,
+}
+
+/// Releases the claims in the elements that `freed` still holds. An object that
+/// this leaves without claims is freed by a tail call, and the buffer goes on
+/// from the next element afterwards. Returns what waits after the last element.
+fn free_elements(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    freed: FreedBuffer<'_>,
+    element: Element<'_>,
+    waiting: ValueId,
+) -> ValueId {
+    let claims = runtime.claims;
+    let counting = claims.counting.expect("a nest counts in place");
+    let object = freed.object;
+    let low = b.load(Width::Word, object, Offset::Words(LOW));
+    let high = b.load(Width::Word, object, Offset::Words(HIGH));
+    let stride = number(b, element.form.step(element.packed));
+    b.loop_(&[low, waiting], &[W], |b, state| {
+        let (at, mut waiting) = (state[0], state[1]);
+        let more = b.compare(Relation::Less, at, high);
+        b.exit_unless(more, |b| b.break_(&[waiting]));
+        let header = element.form.header(element.packed);
+        let place = element_at(b, object, header, stride, at, runtime.word_bits());
+        let mut inner = Vec::new();
+        for ((offset, kind), last) in element.claims() {
+            let offset = Offset::Bytes(i32::try_from(offset).expect("checked object layout"));
+            let value = b.load(Width::Word, place, offset);
+            match freed.nest.member(last.routine) {
+                Some(member) if kind != NATURAL => {
+                    let value = b.convert(A, value);
+                    let counted = if kind == BUFFER {
+                        Counted::block(value)
+                    } else {
+                        claims.header.counted(b, value, last.code, false)
+                    };
+                    inner.push((counted, member));
+                }
+                _ => claims.release(b, kind, value, last),
+            }
+        }
+        let one = number(b, 1);
+        let next = b.binary(Binary::Add, at, one);
+        if let Some(((last, member), others)) = inner.split_last() {
+            for &(object, member) in others {
+                waiting = Nest::put(b, claims, object, (member, waiting));
+            }
+            counting.give_or_exit(b, *last, |b| {
+                b.store(Width::Word, object, Offset::Words(LOW), next);
+                let waiting = Nest::pause(b, freed.member, object, waiting);
+                b.tail_call(member.free, &[last.passed, waiting]);
+            });
+        }
+        b.continue_(&[next, waiting]);
+    })[0]
+}
+
 /// Releases the elements with the routine that matches the buffer's variant.
 /// The last kind is not tested, because it is the only one left.
 fn give_one_of(
@@ -924,9 +1029,7 @@ pub(super) fn define_reserve(
 fn naturals_only(element: Element<'_>) -> bool {
     element.held.variant.is_none()
         && element.claims().next().is_some()
-        && element
-            .claims()
-            .all(|((_, kind), _)| kind == super::super::packing::NATURAL)
+        && element.claims().all(|((_, kind), _)| kind == NATURAL)
 }
 
 /// Like [`Runtime::claim_slots`] for the one slot before a sequence whose
