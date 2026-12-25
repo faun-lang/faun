@@ -67,8 +67,8 @@ rotations only on words. A shift by a word's width or more is zero.
 
 ## Floats
 
-- `+`, `-`, `*`, `/`, `sqrt`, `fma`, `sin` and `cos` return the exact result
-  rounded once, with ties to even.
+- `+`, `-`, `*`, `/`, `sqrt`, `fma`, `exp`, `log`, `tanh`, `sin` and `cos` return
+  the exact result rounded once, with ties to even.
 - A result has the same bits on every target and at compile time. `a * b + c` is
   never fused into one operation. Call `fma` for that.
 - There are no rounding modes and no flags. An invalid operation returns the NaN.
@@ -79,7 +79,7 @@ rotations only on words. A shift by a word's width or more is zero.
   standard's own comparisons are `numeric_equals` and `partial_compare`.
 - `inspect` writes the shortest text that reads back as the same value.
 - A float cannot be a pattern. Test it in a guard.
-- Only `F64` has `sin` and `cos`, and neither type has `exp`, `log` or `tan`.
+- Only `F64` has `sin` and `cos`, and neither type has `tan` or `pow`.
 
 ```ruby
 expect F64.nan == F64.nan & !F64.nan.numeric_equals(F64.nan)

@@ -1,6 +1,9 @@
-//! A closed region tree with one nullary tag and one payload tag can use
-//! the null pointer for the first. Non-null pointers identify reservations
-//! containing only fields. Every caller of a reader must agree on the layout.
+//! Finds trees in regions whose empty constructor can be a null pointer.
+//!
+//! The tree must have one tag without fields and one with fields, and nothing
+//! outside may build its nodes. A null pointer then stands for the first tag,
+//! and any other pointer refers to a node that holds only its fields. Every
+//! caller of a function that reads the tree must agree on this layout.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -41,8 +44,8 @@ fn tags(p: &Program, id: FunctionId) -> Option<Tags> {
     let mut empty = None;
     let mut payload = None;
     for op in p.every(p.function(id).body()?) {
-        // An object laid out before the program runs is laid out as any
-        // other is, header and all, which no node of this layout has.
+        // An object laid out before the program runs has a header like any
+        // other object, but nodes in this layout have none.
         if matches!(op, Op::Known(_)) {
             return None;
         }
@@ -80,9 +83,11 @@ fn calls(p: &Program) -> Calls {
     calls
 }
 
-/// Follow a single borrowed cell parameter through immutable projections.
-/// A recursive call can only continue from such a value. Calls from outside
-/// must all supply roots of this same constructor.
+/// Returns the cells that `reader` reaches from its only cell parameter by
+/// reading fields.
+///
+/// Recursive calls have to pass one of these cells. Calls from elsewhere have
+/// to pass a root that `from` built.
 fn reader_cells(
     p: &Program,
     reader: FunctionId,
@@ -105,7 +110,8 @@ fn reader_cells(
     }
     let mut descendants = std::iter::once(param).collect::<HashSet<_>>();
     for (op, results) in p.walk_within(body) {
-        // A loop's parameter would be a node this does not follow.
+        // A loop's parameter could be a node of the tree, and loops aren't
+        // followed here.
         if matches!(op, Op::Loop { .. }) && p.operands(op).any(|v| p.class(v).is_cell()) {
             return None;
         }
@@ -132,8 +138,9 @@ pub(in crate::ir) struct Layout {
 }
 
 impl Layout {
-    /// `headed` is the groups a root of which may be an object with a
-    /// header: a branch's result, or a tree several functions build.
+    /// `headed` lists the groups with a root that may be an object with a
+    /// header. That is the case for the result of a branch, and for a tree that
+    /// several functions build.
     pub(super) fn of(
         p: &Program,
         roots: &HashMap<ValueId, FunctionId>,

@@ -70,8 +70,8 @@ fn total(p: &mut Program, w: &Trails) -> FnId {
     total
 }
 
-/// An entry calling each of `called` with the empty trail and the number
-/// it is passed, so that all of them are reached.
+/// Adds an entry that calls each function in `called`, so that all of them are
+/// reachable. It passes the empty trail and its own parameter.
 fn enter(p: &mut Program, w: &Trails, called: &[FnId]) {
     let entry = p.declare("entry", &[w.nat], w.nat);
     let signatures: Vec<Vec<TypeId>> = called.iter().map(|&id| p.params(id).to_vec()).collect();
@@ -97,8 +97,8 @@ fn is_chain(p: &Program, w: &Trails) -> bool {
     }
 }
 
-/// The program with `define` adding definitions beside `fork` and `total`,
-/// which it is passed, and whether its trail was made a chain.
+/// Returns whether the trail becomes a chain in a program with `fork`, `total`
+/// and the definitions that `define` adds. `define` is given `total`.
 fn chained_with(define: impl FnOnce(&mut Program, &Trails, FnId) -> Vec<FnId>) -> bool {
     let (mut p, w) = trails();
     let total = total(&mut p, &w);
@@ -146,7 +146,7 @@ fn a_trail_built_once_and_folded_stays_a_sequence() {
 #[test]
 fn a_trail_passed_to_a_callee_that_extends_it_and_read_again_makes_a_chain() {
     let (mut p, w) = trails();
-    // longer(n, trail) = Step(n, trail), which `pass` calls with its own.
+    // longer(n, trail) = Step(n, trail), which `pass` calls with its own trail.
     let longer = p.declare("longer", &[w.nat, w.trail], w.trail);
     p.define(longer, |b, args| b.con(w.step, &[args[0], args[1]]));
     let pass = p.declare("pass", &[w.trail, w.nat], w.trail);
@@ -161,10 +161,12 @@ fn a_trail_passed_to_a_callee_that_extends_it_and_read_again_makes_a_chain() {
     assert!(is_chain(&p, &w));
 }
 
-/// Whether a trail is a chain where `choose(trail, n)` builds a step on
-/// `trail` in one arm of a match, returns `trail` in the other, and pairs
-/// the match's result with what `after` returns for the trail and that
-/// result. `other` swaps the arms.
+/// Returns whether the trail becomes a chain in a program with
+/// `choose(trail, n)`.
+///
+/// One arm of a match in `choose` adds a step to `trail` and the other returns
+/// `trail`. `choose` pairs that result with the result of `after`, which is
+/// given the trail and the chosen value. `other` swaps the arms.
 fn chooses(after: impl Fn(&mut Builder, Atom, Atom) -> Atom, other: bool) -> bool {
     let (mut p, w) = trails();
     let choose = p.declare("choose", &[w.trail, w.nat], w.pair);

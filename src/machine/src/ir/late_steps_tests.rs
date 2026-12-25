@@ -4,18 +4,16 @@ use super::{
     Binary, Builder, Class, FunctionId, Offset, Op, Program, Relation, ValueId, Width, validate,
 };
 
-/// What a loop over the bytes at 0 to 3 does after its step is written.
+/// The operation that follows the step in a loop with the indexes 0 to 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum After {
-    /// Writes a byte at the index.
     Stores,
-    /// Writes a byte at the index only if it is not 2.
+    /// Writes a byte at the index, only if the index is not 2.
     StoresInAnArm,
     /// Writes the next index as a byte at the index.
     StoresTheStep,
     /// Writes a byte at the next index.
     StoresAtTheStep,
-    /// Branches on the index.
     Compares,
 }
 
@@ -29,7 +27,8 @@ fn write(b: &mut Builder, base: ValueId, at: ValueId, value: ValueId) {
     b.store(Width::Byte, address, Offset::Bytes(0), value);
 }
 
-/// Loops over an index, stepping it first, and returns the word it wrote.
+/// A program with a loop that steps its index first and then does `after`. It
+/// returns the word that the loop wrote.
 fn stepped(after: After) -> (Program, FunctionId) {
     let (mut p, main) = Program::new("main");
     let memory = p.global(&[0; 8]);
@@ -70,8 +69,8 @@ fn stepped(after: After) -> (Program, FunctionId) {
     (p, main)
 }
 
-/// The program after the pass, and whether its step is written after the
-/// first store or branch of the loop.
+/// Runs the pass and returns whether it moved the step after the first store or
+/// branch of the loop.
 fn moves(after: After) -> bool {
     let (p, main) = stepped(after);
     let late = late_steps(p.clone());

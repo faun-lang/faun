@@ -1,5 +1,5 @@
-# `n` rows of 0 to 15 numbers in a list of lists, an eighth of them replaced
-# by a row as long.
+# Builds a list of `n` rows. A row is a list of 0 to 15 numbers. Replaces an
+# eighth of the rows with rows of the same length.
 
 package {}
 

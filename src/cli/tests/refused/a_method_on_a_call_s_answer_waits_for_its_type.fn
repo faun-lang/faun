@@ -1,5 +1,5 @@
-# `Str` alone has `pad_start`. The inner call is the one rejected, not the
-# outer one taken as `Str`'s and told its argument is no width.
+# Only `Str` has `pad_start`, so the inner call on a list is the mistake. The
+# error must not be about the outer call and its argument `"x"`.
 padded : List(Nat) -> Str
 padded(xs) -> xs.pad_start(3).pad_start("x")
 

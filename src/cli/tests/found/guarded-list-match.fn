@@ -1,8 +1,7 @@
-# A list both matched on and joined, read by `all`: the copy that stops
-# at the first half's answer read that answer where the match wanted the
-# list, so every build panicked "sequence representation must be a buffer,
-# start offset and length", and Barb's evaluator "an exhaustive match" where
-# the tree was a constant. Seed 447.
+# `h2` matches on the list `r` and also joins to it, and `all` reads the result.
+# The compiler makes a copy of `h2` that stops as soon as it knows what `all`
+# returns. In that copy the match on `r` was given the answer of `all` in place
+# of the list, and every build panicked.
 
 package {}
 

@@ -1,5 +1,6 @@
-//! The language as Ori defines it, case by case: what a program returns.
-//! Why a program is rejected is in `refused/`, beside the program.
+//! Tests the language as Ori defines it, one case at a time, by what a program
+//! returns. The programs that must be rejected are in `refused/`, each with the
+//! reason beside it.
 
 use crate::support::Package;
 
@@ -2138,7 +2139,8 @@ const RUNNING: &[Program] = &[
     },
 ];
 
-/// Each reads a value whose class a pass once gave too high a least.
+/// Programs that read a value below the lower bound that a pass could wrongly
+/// give it.
 const BELOW_THE_LEAST: &[Program] = &[
     Program {
         name: "each term of a sum may be below the least of the sum",

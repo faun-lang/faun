@@ -1,9 +1,9 @@
-//! What each definition of a package names, so what a set of them reaches.
+//! Finds which definitions of a package others can reach.
 //!
-//! The edges are what a definition names: a global, a constructor, a type,
-//! and, since a method is found by its type, every method of the package
-//! spelled as a member it asks for. Over-approximating them only widens what
-//! is reached.
+//! A definition leads to the globals, constructors and types that it names.
+//! Which method a call uses depends on the receiver's type, which isn't known
+//! here. So a call leads to every method of the package with that name. The
+//! extra ones can only add to what is reached.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -12,7 +12,7 @@ use crate::context::Context;
 use crate::hir as h;
 use crate::modules::LoadedProgram;
 
-/// The canonical methods of the package that each spelling may name.
+/// The package's methods, by the name that a call uses.
 pub(crate) struct Methods(HashMap<Symbol, Vec<Symbol>>);
 
 impl Methods {
@@ -31,11 +31,11 @@ impl Methods {
 
 /// The definitions of a program's package.
 pub(crate) struct Package {
-    /// What each definition names.
+    /// The names that each definition uses.
     definitions: HashMap<Symbol, Vec<Symbol>>,
-    /// Each definition's name, in the order the package writes them.
+    /// The names of the definitions, in source order.
     pub(crate) order: Vec<Symbol>,
-    /// The type each constructor of the package makes.
+    /// The type that each constructor of the package builds.
     owners: HashMap<Symbol, Symbol>,
     pub(crate) expectations: Vec<Symbol>,
 }
@@ -67,7 +67,7 @@ impl Package {
         package
     }
 
-    /// The definitions reached by a definition that names `names`.
+    /// Returns the definitions that a definition using `names` leads to.
     fn edges(&self, names: &[Symbol], methods: &Methods) -> Vec<Symbol> {
         let mut next = Vec::new();
         for name in names {
@@ -78,7 +78,7 @@ impl Package {
         next
     }
 
-    /// The definitions `roots` reach, themselves included.
+    /// Returns the definitions that `roots` can reach, including `roots`.
     pub(crate) fn reach(&self, roots: &[Symbol], methods: &Methods) -> HashSet<Symbol> {
         let mut reached = HashSet::default();
         let mut pending = roots.to_vec();
@@ -92,7 +92,7 @@ impl Package {
     }
 }
 
-/// Record what `item` defines and names.
+/// Records what `item` defines and the names that it uses.
 fn item_names(
     item: &h::Item,
     definitions: &mut HashMap<Symbol, Vec<Symbol>>,

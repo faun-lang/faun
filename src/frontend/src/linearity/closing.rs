@@ -1,4 +1,5 @@
-//! The call of `close!` that a help writes on a reader's own name.
+//! Builds the `close!` call that an error suggests, with the name that the
+//! source gives the resource.
 
 use super::{Closable, ExprKind, Facts, Instance, LocalId, Place, Type, d};
 use crate::Symbol;
@@ -9,7 +10,8 @@ use crate::typed as t;
 use faun_diagnostics::resources::{CloseCall, CloseResult};
 
 impl Facts<'_> {
-    /// What the `close!` of `ty` returns, where the type has one.
+    /// Returns the result type of the method `close!` of `ty`, if the type has
+    /// one that takes only the value.
     pub(super) fn closing(&self, ty: Type) -> Option<Ty> {
         let TypeKind::Named(owner, _) = ty.kind() else {
             return None;
@@ -42,7 +44,7 @@ impl Facts<'_> {
         Some(CloseCall { name, result })
     }
 
-    /// Whether the function can return every tag of `error` with `?`.
+    /// Returns whether the function can return every tag of `error` with `?`.
     fn returns_error(&self, function: usize, error: Ty) -> bool {
         let TypeKind::Named(name, arguments) =
             self.program.functions[function].key.signature.result.kind()
@@ -59,8 +61,8 @@ impl Facts<'_> {
         *name == self.result && tags.iter().all(|(tag, _)| is_returned(*tag))
     }
 
-    /// Where the reader wrote the name of `local`: where it is used, or in
-    /// the binding of a value that nothing uses.
+    /// Returns the place where the source names `local`: its first use, or its
+    /// binding if nothing uses it.
     fn name_of(&self, function: usize, local: LocalId) -> Option<Span> {
         let function = &self.program.functions[function];
         let d::Definition::Body(clauses) = &function.definition else {
@@ -91,7 +93,8 @@ impl Facts<'_> {
         })
     }
 
-    /// The name that a line gives to the value at `bound`.
+    /// Returns the name that a line such as `name = value` binds to the value
+    /// at `bound`.
     fn binding_name(&self, bound: Place) -> Option<Span> {
         let mut name = None;
         let mut find = |binding: &t::Binding| {

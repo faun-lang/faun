@@ -1,13 +1,13 @@
-//! Frame slots: memory a function reserves in its own frame, written,
-//! lent to a callee and read back. Each program exits with the status its
-//! name gives.
+//! Programs with frame slots, which are memory that a function reserves in its
+//! own frame, writes, lends to a callee and reads back. [`all`] lists each one
+//! that returns with its exit status.
 
 use crate::ir::Class::Word;
 use crate::ir::{
     Alignment, Binary, Builder, Class, FunctionId, Offset, Program, Relation, Slot, ValueId, Width,
 };
 
-/// Two words on every target that has frame slots.
+/// At least two words on every target that has frame slots.
 const BYTES: u32 = 16;
 
 fn slot(b: &mut Builder) -> ValueId {
@@ -18,7 +18,7 @@ fn slot_of(b: &mut Builder, bytes: u32) -> ValueId {
     b.frame(bytes, Alignment::new(4).expect("a power of two"))
 }
 
-/// `add(slot, n)` adds `n` to the word at `slot`.
+/// Defines `add(slot, n)`, which adds `n` to the word at `slot`.
 fn declare_add(program: &mut Program) -> FunctionId {
     let add = program.declare("add", &[Class::Frame(Slot::Borrowed), Word], &[]);
     program.define(add, |b, args| {
@@ -30,7 +30,7 @@ fn declare_add(program: &mut Program) -> FunctionId {
     add
 }
 
-/// A slot holding 40, lent to a callee that adds 2 to it: 42.
+/// Returns 42: a slot holds 40, and a callee adds 2 to it.
 #[must_use]
 pub fn lends_a_slot() -> Program {
     let (mut program, main) = Program::new("main");
@@ -47,8 +47,9 @@ pub fn lends_a_slot() -> Program {
     program
 }
 
-/// Two slots of one function, and the second word of one reached by moving
-/// its address: 1, 2 and 3 read back as 123.
+/// Returns 123, from the numbers 1, 2 and 3 in two slots. The third number is
+/// in the second half of the second slot, at an address computed from the
+/// slot's.
 #[must_use]
 pub fn keeps_slots_apart() -> Program {
     let (mut program, main) = Program::new("main");
@@ -77,11 +78,11 @@ pub fn keeps_slots_apart() -> Program {
     program
 }
 
-/// A slot reserved in each of five rounds of a loop: 10.
+/// Returns 10 by reserving a slot in each of five rounds.
 ///
-/// Each round writes its count through the address it reserved and reads it
-/// through the one the round before reserved, so the sum is 1 + 2 + 3 + 4
-/// only where every round's slot is the same.
+/// Each round writes its count through its own address and reads it through the
+/// address from the round before. The sum is only 0 + 1 + 2 + 3 + 4 if every
+/// round gets the same slot.
 #[must_use]
 pub fn reuses_a_slot_in_a_loop() -> Program {
     let (mut program, main) = Program::new("main");
@@ -111,8 +112,8 @@ pub fn reuses_a_slot_in_a_loop() -> Program {
     program
 }
 
-/// `sum(n)` keeps `n` in a slot across its call of `sum(n - 1)`, so every
-/// activation needs its own: 1 + 2 + 3 + 4 + 5 = 15.
+/// Returns 15. `sum(n)` keeps `n` in a slot while it calls `sum(n - 1)`, so
+/// every call needs a slot of its own.
 #[must_use]
 pub fn keeps_a_slot_across_recursion() -> Program {
     let (mut program, main) = Program::new("main");
@@ -148,9 +149,9 @@ pub fn keeps_a_slot_across_recursion() -> Program {
     program
 }
 
-/// `outer` returns what `read` returns, where a call whose result is
-/// returned is a jump on some targets. `read` reads `outer`'s own slot, so
-/// that call must stay a call, and the slot hold 7.
+/// Returns 7. `outer` returns the result of `read`, and some targets compile
+/// such a call to a jump. `read` uses a slot in the frame of `outer`, so here
+/// it has to stay a call.
 #[must_use]
 pub fn returns_what_a_borrower_returns() -> Program {
     let (mut program, main) = Program::new("main");
@@ -174,10 +175,10 @@ pub fn returns_what_a_borrower_returns() -> Program {
     program
 }
 
-/// As [`returns_what_a_borrower_returns`], through `forward`: 9.
+/// Returns 9, like [`returns_what_a_borrower_returns`] but through `forward`.
 ///
-/// The slot lies in `outer`'s frame, so `forward`'s call of `read` may be a
-/// jump, and `outer`'s call of `forward` may not.
+/// The slot is in the frame of `outer`. The call to `read` in `forward` may be
+/// a jump, but the call to `forward` in `outer` may not.
 #[must_use]
 pub fn passes_on_a_borrowed_slot() -> Program {
     let (mut program, main) = Program::new("main");
@@ -206,8 +207,8 @@ pub fn passes_on_a_borrowed_slot() -> Program {
     program
 }
 
-/// A slot past a large one, further from the stack pointer than an
-/// instruction's immediate reaches on some targets, lent and read back: 5.
+/// Returns 5, from a slot behind a large one. On some targets it is further
+/// from the stack pointer than an instruction's immediate can reach.
 #[must_use]
 pub fn reaches_a_far_slot() -> Program {
     let (mut program, main) = Program::new("main");
@@ -294,9 +295,8 @@ pub fn keeps_a_slot_that_leaves_its_arm() -> Program {
     program
 }
 
-/// `deeper` keeps the most bytes of slots a frame may have and calls itself
-/// without end, so the stack runs out: a target reports it as it reports any
-/// deep stack.
+/// Runs out of stack. `deeper` uses the largest frame allowed and calls itself
+/// without end. The target must report it like any other stack overflow.
 #[must_use]
 pub fn recurses_without_end() -> Program {
     let (mut program, main) = Program::new("main");
@@ -319,7 +319,7 @@ pub fn recurses_without_end() -> Program {
     program
 }
 
-/// Every program here, with the status it exits with.
+/// Returns every program here that finishes, with its exit status.
 #[must_use]
 pub fn all() -> [(&'static str, Program, u8); 9] {
     [

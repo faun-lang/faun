@@ -1,6 +1,5 @@
-# The lowest set bit of each of `n` words a generator steps through, summed:
-# a word kept by `w & (0 - w)`, as a bit trick writes it. `0 - w` is the
-# word's negation, evaluated in the word.
+# Adds up the lowest set bit of `n` words from a generator. `word & (0 - word)`
+# keeps only that bit. `0 - word` is the negation of the word and wraps around.
 
 package {}
 

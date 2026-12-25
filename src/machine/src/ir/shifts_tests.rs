@@ -5,7 +5,7 @@ use super::{RegisterShifts, expand_shifts};
 use crate::ir::test_support::returned;
 use crate::ir::{Binary, Class, Program, evaluate, validate};
 
-/// A value of no bits is zero, moved any distance either way.
+/// A value with a width of zero bits stays zero when it is shifted.
 #[test]
 fn moves_zero_width_value_any_distance() {
     for op in [Binary::ShiftUp, Binary::ShiftDown] {
@@ -23,8 +23,8 @@ fn moves_zero_width_value_any_distance() {
     }
 }
 
-/// Moved a place at a time, one goes up through numbers below the least
-/// of the result, and the count goes down to zero below its own.
+/// This target shifts by one place at a time. The value passes through numbers
+/// below the result's lower bound, and the count goes below its own.
 #[test]
 fn moves_a_place_at_a_time_below_the_least() {
     let count = Class::Bounded(Bounds {

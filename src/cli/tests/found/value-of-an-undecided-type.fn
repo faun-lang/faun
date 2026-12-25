@@ -1,5 +1,5 @@
-# Nothing decides what the list or the map contains, nor how `one` could
-# fail: "specialization left an unresolved type variable".
+# Nothing decides what the list or the map contains, or which error `one` could
+# hold. The build failed with "specialization left an unresolved type variable".
 
 package {}
 

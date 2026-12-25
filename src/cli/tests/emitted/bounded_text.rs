@@ -227,8 +227,9 @@ fn passes_a_view_to_the_shared_byte_writer() {
 
 #[test]
 fn keeps_the_abi_of_flat_values_without_a_storage_slot() {
-    // Inspect the tree as well as folding it. A single reader lets
-    // Barb fuse the fold into the parser and removes this ABI entirely.
+    // The program must inspect the tree as well as fold it. If the fold were
+    // the only reader, Barb would fuse it into the parser and no function would
+    // pass the tree.
     let parsed = include_str!("../probes/parsed.fn").replace(
         "Ok((expr, [])) then value(expr)",
         "Ok((Number(n), [])) then n\n  Ok((expr, [])) then value(expr)",

@@ -1,11 +1,12 @@
-//! Tests that a branch on a number just converted to a fixed width reads the
-//! number, on every target: x86-64 narrows to 8 and 16 bits
-//! with a zero extension, which sets no flags, so a branch that read the
-//! flags there read what a print or a list walk before it had left.
+//! Tests that a branch on a number that was just converted to a fixed width
+//! tests that number, on every target.
+//!
+//! x86-64 narrows to 8 and 16 bits with a zero extension, which sets no flags.
+//! A branch that read the flags there would read what an earlier print or list
+//! walk had left.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// What the program prints on each target, with the target's name.
 fn printed_everywhere(package: &Package, argument: &str) -> Vec<(&'static str, String)> {
     MACHINES
         .iter()
@@ -26,8 +27,8 @@ fn printed_everywhere(package: &Package, argument: &str) -> Vec<(&'static str, S
         .collect()
 }
 
-/// The program the fuzzer found: the walk of an empty list and the print
-/// leave flags that say "not equal", and the 16-bit zero is compared after.
+/// A program that the fuzzer found. The walk of an empty list and the print
+/// leave flags that say "not equal", and then the 16-bit zero is compared.
 #[test]
 fn compares_converted_number_after_walk_and_print() {
     let package = Package::new(
@@ -53,8 +54,9 @@ fn compares_converted_number_after_walk_and_print() {
 
 const WIDTHS: [(&str, u32); 4] = [("U8", 8), ("U16", 16), ("U32", 32), ("U64", 64)];
 
-/// Compares the argument at one width with zero both ways, then one more
-/// than it, which a later print also reads.
+/// Returns code that compares the argument at one width with zero, using `==`
+/// and `!=`. It then compares the argument plus one, which a later print also
+/// reads.
 fn comparisons_at(width: &str) -> String {
     format!(
         r#"
@@ -82,8 +84,9 @@ fn printed_at(width: &str, bits: u32, number: u128) -> String {
     )
 }
 
-/// Each width compared with zero after a print, a list walk and an
-/// allocation, with the number used once and held for a later print.
+/// Each width is compared with zero after a print, a list walk and an
+/// allocation. The number is used once in some comparisons, and held for a
+/// later print in another.
 #[test]
 fn compares_each_width_with_zero_after_other_work() {
     let lines: Vec<String> = WIDTHS
@@ -126,8 +129,8 @@ fn compares_each_width_with_zero_after_other_work() {
     }
 }
 
-/// A place a branch bounds fits the word the system reads, though the loop that
-/// moves it holds a natural.
+/// A branch bounds the position, so it fits the word that the system reads. The
+/// loop that advances the position still holds a natural.
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn passes_bounded_natural_to_the_system() {

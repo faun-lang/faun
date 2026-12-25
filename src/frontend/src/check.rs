@@ -1,11 +1,18 @@
-//! [`type_check`] runs polymorphic inference and resolves methods.
+//! [`type_check`] infers the type of every definition and finds the method that
+//! each call uses.
 //!
-//! Algorithm W keeps unsigned recursive groups monomorphic until the
-//! whole group is checked.
-//! Tag rows use Rémy's unification. A signature's result row is closed
-//! in the body, and callers may widen it: specialization builds each
-//! returned value in the caller's row, or widens it there.
-//! Structural `where` bounds defer member selection until specialization.
+//! Inference is Algorithm W. Definitions without a signature that may call each
+//! other are inferred together, and each has a single type until the whole
+//! group is checked.
+//!
+//! The tags of a variant type and the fields of a record form a row, and rows
+//! are unified by Rémy's method. While a body is checked, a row in the result
+//! of its signature is closed, so the body can only return what is written
+//! there. A caller may ask for a wider row. Specialization then builds each
+//! returned value in the caller's row, or widens it.
+//!
+//! When a member is required by a structural `where` bound, specialization
+//! chooses the method.
 
 #![allow(
     clippy::too_many_lines,
@@ -37,7 +44,7 @@ pub struct InferredScheme {
     pub bounds: Vec<InferredBound>,
 }
 
-/// The receiver is the first parameter of a method's type.
+/// The first parameter of a method's type is its receiver.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InferredBound {
     pub owner: Ty,
@@ -50,7 +57,8 @@ pub struct InferredBound {
 const LEAVING_GUARD: &str = "a guard returns early";
 const UNDECLARED_CONSTRUCTOR: &str = "a constructor has no declared type";
 
-/// Dense site IDs allow a vector in place of a hash table.
+/// A map from sites to values. The IDs of sites are dense, so a vector is
+/// enough and no hash table is needed.
 #[derive(Debug)]
 struct SiteMap<T> {
     first: u32,
@@ -103,7 +111,9 @@ impl<T> FromIterator<(h::SiteId, T)> for SiteMap<T> {
     }
 }
 
-// Later passes receive typed HIR without looking up inference side tables.
+// What inference found at each site and for each definition.
+// `elaborate::finish` copies it into the typed HIR, so that later passes don't
+// need these tables.
 #[derive(Default)]
 struct Facts {
     values: HashMap<Symbol, InferredScheme>,
@@ -114,7 +124,8 @@ struct Facts {
     projections: HashMap<h::SiteId, Symbol>,
     bound_sites: HashMap<h::SiteId, BoundMember>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
-    /// These conversions wait until the numeral's type is known.
+    /// Numerals to evaluate with their type's `from_nat` once that function has
+    /// been checked.
     narrowed: Vec<crate::typed::Written>,
     deciding_uses: HashMap<Symbol, ModuleSite>,
     unsigned_members: HashMap<(Symbol, Symbol), Symbol>,
@@ -158,12 +169,14 @@ use survey::Survey;
 pub use survey::{Member, Surveyed};
 pub(crate) use survey::{Selected, survey};
 
-/// `ty` as a program writes it.
+/// Returns `ty` as Faun code, such as `List(Nat)`.
 pub(crate) fn written(ty: Ty, symbols: &Symbols) -> String {
     show(ty, &TypeNames::new(symbols))
 }
-/// A definition's inferred type as a signature writes it, with its variables
-/// named `a`, `b`, … in the order they appear and its bounds in a `where`.
+/// Returns a definition's inferred type as a signature would write it.
+///
+/// The type variables are named `a`, `b` and so on in the order they appear,
+/// and any bounds follow in a `where`.
 #[must_use]
 pub fn written_scheme(scheme: &InferredScheme, symbols: &Symbols) -> String {
     let mut names = TypeNames::new(symbols);
@@ -197,7 +210,8 @@ pub fn written_scheme(scheme: &InferredScheme, symbols: &Symbols) -> String {
     }
 }
 
-/// The quantified variables in `ty`, in the order a reader meets them.
+/// Adds the quantified variables in `ty` to `seen`, in the order they are
+/// printed.
 fn appearance(ty: Ty, quantified: &[Ty], seen: &mut Vec<Ty>) {
     if quantified.contains(&ty) && !seen.contains(&ty) {
         seen.push(ty);
@@ -215,7 +229,7 @@ fn appearance(ty: Ty, quantified: &[Ty], seen: &mut Vec<Ty>) {
 }
 
 use private_fields::FieldUse;
-use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
+use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, replaced, substitute};
 use unimported::{SuspectTag, SuspectWord};
 
 /// Checks a program and elaborates it into typed HIR.
@@ -230,13 +244,16 @@ pub fn type_check(
         .map(|inferred| inferred.program)
 }
 
-/// Later inference variables continue numbering after this environment's.
+/// What is known about the definitions that have been checked. Checking more
+/// definitions can continue from here, and numbers its new inference variables
+/// after these.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Environment {
     infer: Infer,
     #[serde(serialize_with = "crate::sorted::map")]
     values: HashMap<Symbol, Scheme>,
-    /// Generalization only needs to inspect open schemes for free variables.
+    /// The values whose types have free variables. Generalization only has to
+    /// look at these to find the variables it can't quantify.
     #[serde(serialize_with = "crate::sorted::set")]
     open: HashSet<Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
@@ -245,7 +262,7 @@ pub(crate) struct Environment {
     methods: HashMap<Symbol, Vec<MethodImpl>>,
     #[serde(serialize_with = "crate::sorted::map")]
     fields: HashMap<Symbol, Vec<FieldImpl>>,
-    /// Each type that wraps a record, with its constructor, so an update can
+    /// For each type that wraps a record, its constructor. An update uses it to
     /// copy the fields of a wrapped record.
     #[serde(serialize_with = "crate::sorted::map")]
     record_wrappers: HashMap<Symbol, Symbol>,
@@ -253,7 +270,8 @@ pub(crate) struct Environment {
     bounds: HashMap<Symbol, Vec<Bound>>,
     #[serde(serialize_with = "crate::sorted::maps")]
     variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
-    /// A partial signature constrains inference while leaving its holes open.
+    /// The signatures that contain a `_`. They constrain inference, which finds
+    /// the type for each `_`.
     #[serde(serialize_with = "crate::sorted::map")]
     partial: HashMap<Symbol, h::SignatureDecl>,
     /// A definition's site is its signature or first clause.
@@ -287,7 +305,26 @@ impl Environment {
         self.defined.retain(|name, _| kept(name));
     }
 
-    /// Snapshots store resolved types.
+    /// The types of a constructor's fields in its declared type at `arguments`.
+    pub(crate) fn field_types(&self, constructor: Symbol, arguments: &[Ty]) -> Vec<Ty> {
+        let View::Function(fields, result) = self.constructors[&constructor].ty.view() else {
+            return Vec::new();
+        };
+        let View::Named(_, parameters) = result.view() else {
+            unreachable!("a constructor returns its declared type")
+        };
+        let argument = |leaf| {
+            let at = parameters.iter().position(|parameter| *parameter == leaf)?;
+            Some(arguments[at])
+        };
+        fields
+            .iter()
+            .map(|field| replaced(field, &argument))
+            .collect()
+    }
+
+    /// Replaces every type by its resolved form, because a snapshot doesn't
+    /// store what inference variables are bound to.
     pub(crate) fn close(&mut self) {
         let infer = &self.infer;
         let close = |scheme: &mut Scheme| scheme.ty = infer.resolve(scheme.ty);
@@ -384,11 +421,14 @@ struct Bound {
     reach: Reach,
     through: Option<Symbol>,
     numeral: Option<NumeralOperation>,
-    /// The source site lets later uses point back to the inferred bound.
+    /// The place that led to an inferred bound, so that an error in a later use
+    /// can point to it.
     origin: Option<ModuleSite>,
 }
 
-/// The numeral syntax determines the operation, independent of names.
+/// What a numeral requires of its type: `5` is natural, `1.5` is a decimal, and
+/// `-5` needs a negation. This comes from the syntax, whatever the type's
+/// methods are called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NumeralOperation {
     Natural,
@@ -414,7 +454,8 @@ impl Bound {
 enum Finish<'t> {
     /// The rest of the definition may still resolve pending requirements.
     Binding,
-    /// Signed clauses must resolve every requirement with rigid variables.
+    /// Each clause of a signed definition must resolve all its requirements,
+    /// with the signature's type variables held rigid.
     Signed,
     /// Pending requirements on generalized variables become bounds.
     Unsigned(&'t [Ty], &'t HashSet<Symbol>),
@@ -442,10 +483,11 @@ struct PendingMethod {
     parent_requirement: Option<usize>,
     numeral: Option<NumeralOperation>,
     origin: Option<ModuleSite>,
-    /// The type whose block the read is written in, whose own fields a read
-    /// of a value of no known type means.
+    /// The type whose block contains this read. If the receiver's type is
+    /// unknown, `value.name` is taken to read this type's own field `name`.
     block: Option<Symbol>,
-    /// The numeral's default explains why the receiver lacks a member.
+    /// Set if the receiver got its type from a numeral's default, so that an
+    /// error about a missing member can say so.
     defaulted: Option<Defaulted>,
     places: Option<Places>,
 }
@@ -559,11 +601,11 @@ fn callback_counts(expected_type: &Ty, given: &Ty) -> Option<CallbackCounts> {
 
 enum CallMismatch {
     Defect(&'static str),
-    /// Argument positions include the receiver first.
+    /// `at` counts the receiver as position 0.
     Argument {
         at: usize,
         parameter: Ty,
-        /// These exclude the receiver's.
+        /// The parameters after the receiver.
         parameters: &'static [Ty],
         reason: Mismatch,
     },
@@ -571,7 +613,8 @@ enum CallMismatch {
         returned: Ty,
         reason: Mismatch,
     },
-    /// The member has no parameters, so it belongs to its type.
+    /// The member has no parameter for a receiver, so it's reached through its
+    /// type.
     TypeMember,
     Count {
         parameter_count: usize,
@@ -580,31 +623,33 @@ enum CallMismatch {
     },
 }
 
-/// How a bound's member is reached from its owner.
+/// The way that code reaches a bound's member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reach {
     Called,
     /// A field read, `v.name`, which never calls a method.
     Bare,
-    /// An associated member, named through its type.
+    /// A member reached through its type, such as `a.zero`.
     Type,
 }
 
-/// A record update whose copied value's type is not known yet, as a
-/// lambda's parameter is until the call it is passed to is checked. It
-/// waits, since a wrapper is copied only by its own constructor's update.
+/// An update such as `{count: 1, *fields}` where the type of `fields` isn't
+/// known yet. For example, `fields` may be a lambda's parameter while the call
+/// that takes the lambda is being checked.
+///
+/// The update waits for the type, because a type that wraps a record can only
+/// be copied inside its own constructor.
 #[derive(Clone, Debug)]
 struct PendingUpdate {
     at: ModuleSite,
-    /// The copied value as written, with the type it has.
+    /// The place of the copied value in the source, and its type.
     base: TypedSpan,
-    /// The constructor the update is the sole argument of, whose wrapper it
-    /// may copy.
+    /// The constructor whose only argument is this update. The update may copy
+    /// a value that this constructor built.
     constructor: Option<Symbol>,
     fields: Vec<(Symbol, h::Expr)>,
-    /// An open record of the fields as they are written.
+    /// An open record of the fields that the update writes.
     shape: Ty,
-    /// The record the update builds.
     result: Ty,
     resolved: bool,
 }
@@ -676,7 +721,8 @@ struct FunctionInputs {
 
 #[derive(Clone, Debug)]
 struct PendingNumeral {
-    /// Only expressions record literal elaboration.
+    /// Absent for a numeral that isn't an expression, such as one in a pattern.
+    /// Only expressions have their literals recorded.
     site: Option<h::SiteId>,
     module: ModuleId,
     span: super::ast::Span,
@@ -720,7 +766,6 @@ fn passable(ty: &h::Type) -> bool {
 struct Checker<'a> {
     program: &'a n::Program,
     earlier: &'a HashMap<Symbol, n::Data>,
-    /// The source text, which an error quotes and marks parts of.
     cx: &'a Context,
     symbols: &'a Symbols,
     prelude: &'a PreludeIds,
@@ -731,7 +776,7 @@ struct Checker<'a> {
     untyped: Untyped,
     names: TypeNames<'a>,
     work: InferenceWork<'a>,
-    /// Present only in a survey, which errors do not stop.
+    /// Present only in a survey, which carries on after an error.
     survey: Option<Survey>,
 }
 
@@ -740,15 +785,16 @@ struct InferenceWork<'a> {
     pending_methods: Vec<PendingMethod>,
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
-    /// Where the methods and the numerals of the component being checked
-    /// begin.
+    /// The lengths of `pending_methods` and `pending_numerals` when the current
+    /// component began. Later entries belong to the component.
     component_methods: usize,
     component_numerals: usize,
-    /// Numerals of earlier components that a top-level value's uses decide.
+    /// Numerals of earlier components that are still unresolved, because later
+    /// uses of a top-level value may decide their types.
     held_numerals: Vec<usize>,
     pending_updates: Vec<PendingUpdate>,
-    /// Updates written as a constructor's sole argument, by their sites,
-    /// with the constructor.
+    /// The updates that are the only argument of a constructor, with that
+    /// constructor.
     constructed_updates: HashMap<h::SiteId, Symbol>,
     pending_bare: Vec<PendingBare>,
     suspect_tags: Vec<SuspectTag>,
@@ -758,11 +804,12 @@ struct InferenceWork<'a> {
     pending_join_inputs: Vec<Option<PendingJoinInput>>,
     current: Vec<Bound>,
     bound_sites: Vec<BoundSite>,
-    /// The innermost result join comes last, and a guard has none.
+    /// The result joins of the enclosing functions, innermost last. A guard has
+    /// `None`, because it can't return early.
     return_joins: Vec<Option<usize>>,
     /// The signature of the definition being checked.
     signature: Option<&'a h::SignatureDecl>,
-    /// The type whose block holds the definition being checked.
+    /// The type whose block contains the definition being checked.
     block: Option<Symbol>,
     causes: HashMap<ModuleSite, Cause>,
     clause_marks: Option<Marks>,
@@ -771,23 +818,26 @@ struct InferenceWork<'a> {
     function_inputs: Vec<FunctionInputs>,
     component_uses: Vec<ComponentUse>,
     clause_types: Vec<ClauseType>,
-    /// The signed definition's type with its result rows open to callers,
-    /// while its body is checked against the closed rows it writes.
+    /// The type of the signed definition being checked, with the rows in its
+    /// result open to callers. The body is checked against closed rows.
     opened: Option<Ty>,
-    /// Top-level values, which are monomorphic: their uses across the
-    /// program decide what their numerals and members are.
+    /// The top-level values without a signature. They aren't generic, so their
+    /// uses across the whole program decide the types of their numerals and
+    /// members.
     held: HashSet<Symbol>,
-    /// The unknown types each held value had when the last component ended.
+    /// The type variables that were still unknown in each held value when the
+    /// last component ended.
     undecided: HashMap<Symbol, Vec<u32>>,
-    /// The uses of held values in this component, while a type was unknown.
+    /// The uses of held values in this component that were checked while part
+    /// of the value's type was unknown.
     held_uses: Vec<HeldUse>,
-    /// Every top-level value, with the type its own body gives it.
+    /// The type that each held value gets from its own body.
     values: HashMap<Symbol, Ty>,
-    /// Members left waiting on a held value's types, settled once every
+    /// Members whose types depend on a held value. They are settled once every
     /// definition is checked.
     held_methods: Vec<usize>,
-    /// The rests that the `*`s of signatures with `_` stand for while the
-    /// component is checked, quantified when it is generalized.
+    /// The rigid variable for each `*` in a signature that also has a `_`. They
+    /// are quantified when the component is generalized.
     partial_rests: HashSet<u32>,
     checked: Facts,
 }
@@ -798,8 +848,8 @@ mod inference;
 mod patterns;
 mod rows;
 
-/// Unify a field or method call with `scheme`. A mismatch says which
-/// argument does not fit, as what was wanted and what was given.
+/// Unifies the use of a field or method with `scheme`. If an argument doesn't
+/// fit, the error has its position and the type that was wanted.
 fn apply_signature(
     infer: &mut Infer,
     pending: &PendingMethod,
@@ -813,16 +863,17 @@ fn apply_signature(
     let View::Function(parameters, result) = instantiated.view() else {
         return Err(CallMismatch::Defect("a method's type is not a function"));
     };
-    // A member reached through its type takes no receiver; its answer is a
-    // value of that type.
+    // A member reached through its type has no receiver, so every parameter is
+    // an argument.
     let through_type = pending.reach == Reach::Type;
     let receiver = usize::from(!through_type);
     if parameters.len() < receiver {
         return Err(CallMismatch::TypeMember);
     }
     if parameters.len() != pending.arguments.len() + receiver {
-        // What it takes beyond what it is passed is shown as far as what it
-        // is passed says, as its receiver says what `a` is.
+        // Show the types of the missing parameters. Unify the given arguments
+        // first, on trial, so that a parameter of type `a` is shown as what the
+        // receiver says `a` is.
         let argument_types: Vec<&Ty> = std::iter::once(&pending.receiver)
             .skip(usize::from(through_type))
             .chain(&pending.arguments)

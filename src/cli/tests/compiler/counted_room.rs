@@ -1,6 +1,8 @@
-//! Tests that a loop counting down as it writes a list gets room for all
-//! of it before it begins, and writes only its own copy: a list something
-//! else still holds is left as it was, at either end.
+//! Tests that a loop that counts down while it writes a list reserves room for
+//! every element before it starts. The loop must write only to its own copy.
+//!
+//! If something else still holds the list, that list must not change at either
+//! end.
 
 use crate::support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
 
@@ -52,8 +54,8 @@ fn counted_loops_write_their_own_lists() {
     }
 }
 
-/// Each element is worked out from one the loop wrote itself, or from the
-/// list it was handed, which something else still holds.
+/// Each new element depends on one that the loop has already written, or on the
+/// list passed in, which something else still holds.
 #[test]
 fn counted_loops_read_what_they_write() {
     let package = Package::new(
@@ -93,8 +95,8 @@ fn counted_loops_read_what_they_write() {
     }
 }
 
-/// What the program prints given `calls` bytes of input, and the fuel it
-/// burned.
+/// Returns what the program prints for `calls` bytes of input, and the fuel it
+/// uses.
 fn joined(package: &Package, calls: usize) -> (String, u64) {
     let Counted {
         status,
@@ -105,9 +107,9 @@ fn joined(package: &Package, calls: usize) -> (String, u64) {
     (written.trim().to_owned(), fuel)
 }
 
-/// A list handed to a counted loop call after call keeps as much room
-/// again as it holds, at either end, so a call writes its few elements and
-/// does not copy the list.
+/// A list passed to a counted loop many times keeps as much spare room as it
+/// has elements, at either end. Each call then writes its few elements without
+/// copying the list.
 #[test]
 fn list_passed_to_counted_loop_keeps_doubling() {
     for (end, write) in [

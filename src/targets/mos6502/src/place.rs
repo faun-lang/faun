@@ -1,42 +1,52 @@
-//! Where each run of code goes, so that fewer branches cross a page.
+//! Chooses the order of the code in the image, so that fewer branches cross a
+//! page.
 //!
-//! A taken branch to another page costs a cycle more, and a loop's back
-//! branch is taken on every turn, so a loop that straddles a page boundary
-//! pays a cycle a turn for nothing but where it happened to land. Which
-//! branches run most is not known here, so every one counts the same.
+//! A page is 256 bytes. A branch that is taken costs one cycle more if its
+//! target is on another page. A loop's branch is taken on every iteration but
+//! the last, so a loop that crosses a page boundary pays that cycle again and
+//! again. How often each loop runs isn't known here, so all loops count the
+//! same.
 //!
-//! The image is cut into runs that nothing falls into and no branch leaves:
-//! the start, which the reset routine falls through and which is where the
-//! image is entered wherever it goes, then whole functions and tables, and
-//! the further pieces of each, which follow it in order. Runs keep the order
-//! they were written in, so an image whose branches cross no page is laid
-//! out as written. A run with a branch that would cross where it comes up
-//! waits until the runs after it bring the end to a place where none does. A piece that may not wait goes
-//! after the smallest run still to place that ends just where none of the
-//! piece's branches cross. Runs are laid end to end with nothing between them,
-//! so the image is as large as it was written: what still crosses once every
-//! run is placed is left crossing.
+//! The image is cut into runs. Execution never falls from one run into the
+//! next, so runs can be reordered. The first run is the program's start, which
+//! can move like any other. The others are functions and tables, and a long
+//! function may be several runs. The later pieces of a function are called
+//! joined, and they follow its first piece in order.
+//!
+//! Runs are placed one after another, in the order they were written unless a
+//! branch would cross a page:
+//!
+//! - If a function's first piece or a table would cross a page at the current
+//!   end of the image, it waits. It is placed when later runs have moved the
+//!   end to an address where fewer of its branches cross.
+//! - A joined piece can't wait. If it would cross a page, another whole
+//!   function or table is placed before it to move it, if one has the right
+//!   size.
+//!
+//! There is no padding between runs, so the image doesn't grow. Some branches
+//! may still cross a page.
 
-/// A branch is the bytes between just past it and its target, the lower
-/// first, measured from the start of its run.
+/// The distance that a branch covers: the offsets of its target and of the byte
+/// after the branch, with the lower one first. Offsets are measured from the
+/// start of the run.
 pub(crate) type Span = (usize, usize);
 
-/// How many of a run's loops, then of its other branches, cross a page.
+/// The number of loops and of other branches in a run that cross a page. Costs
+/// are compared in that order, so loops matter more.
 type Cost = (usize, usize);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Run {
     pub(crate) size: usize,
-    /// The branches back to a head at or before them.
+    /// The backward branches.
     pub(crate) loops: Vec<Span>,
     pub(crate) forward: Vec<Span>,
 }
 
 impl Run {
-    /// What the run's branches cost with the run at `at`. A loop is taken
-    /// on every turn but the last, so it counts before any other branch.
-    /// One spanning a page or more crosses one wherever it goes, so it is
-    /// left out.
+    /// Returns the cost of the run if it starts at address `at`. A branch that
+    /// covers 256 bytes or more crosses a page at any address, so it isn't
+    /// counted.
     fn cost(&self, at: usize) -> Cost {
         let crossing = |spans: &[Span]| {
             spans
@@ -47,7 +57,7 @@ impl Run {
         (crossing(&self.loops), crossing(&self.forward))
     }
 
-    /// The least the run's branches cost wherever it goes in a page.
+    /// Returns the lowest cost of the run at any address.
     fn least(&self) -> Cost {
         let mut least = self.cost(0);
         for at in 1..0x100 {
@@ -60,10 +70,9 @@ impl Run {
     }
 }
 
-/// Where each run starts, from `base`, the image's first address. Runs keep
-/// the order they were written in unless a branch would cross a page. A
-/// `joined` run is the next piece of the run before it, and follows it in
-/// order.
+/// Returns the offset of each run from `base`, the address where the image is
+/// loaded. A run whose `joined` flag is set continues the function of the run
+/// before it, and is placed after that run.
 pub(crate) fn place(base: usize, runs: &[Run], joined: &[bool]) -> Vec<usize> {
     let mut layout = Placing {
         runs,
@@ -76,7 +85,8 @@ pub(crate) fn place(base: usize, runs: &[Run], joined: &[bool]) -> Vec<usize> {
     for at in 0..runs.len() {
         layout.next(at);
     }
-    // What still waits goes at the end, crossing as it must.
+    // The end never reached a good address for these runs, so they are placed
+    // last.
     while !layout.waiting.is_empty() {
         let (at, _) = layout.waiting.remove(0);
         layout.put(at);
@@ -93,29 +103,29 @@ struct Placing<'a> {
     runs: &'a [Run],
     joined: &'a [bool],
     end: usize,
-    /// The least each run's branches cost wherever it goes.
+    /// The lowest cost of each run at any address.
     least: Vec<Cost>,
     placed: Vec<Option<usize>>,
-    /// Runs whose branches would cost more than their least where they came
-    /// up, waiting for the end to reach a place where they cost no more.
-    /// Each with what it would have cost there.
+    /// The runs that would have cost more than their lowest cost when their
+    /// turn came, and the cost they would have had then.
     waiting: Vec<(usize, Cost)>,
 }
 
 impl Placing<'_> {
-    /// Places the run at `at` at the end.
+    /// Places a run at the end of the image.
     fn put(&mut self, at: usize) {
         debug_assert!(self.placed[at].is_none(), "each run placed once");
         self.placed[at] = Some(self.end);
         self.end += self.runs[at].size;
     }
 
-    /// Whether the run at `at` costs its least at `address`.
+    /// Returns whether the run has its lowest cost at `address`.
     fn fits(&self, at: usize, address: usize) -> bool {
         self.runs[at].cost(address) == self.least[at]
     }
 
-    /// A run with no pieces joined to it, which may go anywhere whole.
+    /// Returns whether the run is a whole function or table, rather than one of
+    /// several pieces.
     fn single(&self, at: usize) -> bool {
         !self.joined[at] && self.joined.get(at + 1) != Some(&true)
     }
@@ -124,8 +134,6 @@ impl Placing<'_> {
         if self.placed[at].is_some() || self.joined[at] {
             return;
         }
-        // A run that would cost more than its least where it came up waits
-        // for the end to reach a place where it does not, moving only itself.
         if !self.fits(at, self.end) {
             self.waiting.push((at, self.runs[at].cost(self.end)));
             return;
@@ -135,10 +143,12 @@ impl Placing<'_> {
         self.wake();
     }
 
-    /// Places the pieces joined to the run at `at`, each in turn at the end.
-    /// One that would cost more than its least there first takes the
-    /// smallest run that costs its least at the end and ends just where the
-    /// piece costs its least.
+    /// Places the remaining pieces of the function whose first piece is `at`.
+    ///
+    /// If a piece doesn't have its lowest cost at the end, a whole run may be
+    /// placed before it. That run must have its own lowest cost there and must
+    /// end at an address where the piece has its lowest cost. The smallest such
+    /// run is used.
     fn follow(&mut self, at: usize) {
         let mut piece = at + 1;
         while self.joined.get(piece) == Some(&true) {
@@ -162,9 +172,12 @@ impl Placing<'_> {
         }
     }
 
-    /// A waiting run goes as soon as the end is a place it costs its least,
-    /// or where its loops cost their least and crossed more where it came up:
-    /// a loop counts before any other branch.
+    /// Places a waiting run if it has its lowest cost at the end, and repeats
+    /// until no run is ready.
+    ///
+    /// A run is also ready if only its loops are at their lowest, as long as
+    /// fewer loops cross a page than when its turn came, and no more of its
+    /// other branches do.
     fn wake(&mut self) {
         let end = self.end;
         let ready = self.waiting.iter().position(|&(at, arrival)| {
@@ -210,7 +223,8 @@ mod tests {
 
     #[test]
     fn waits_for_the_end_to_reach_a_place_no_loop_crosses() {
-        // Neither table alone moves the loop past 0x100, so it waits for both.
+        // One table isn't enough to move the loop past 0x100, so it waits for
+        // both.
         let runs = [
             run(0xF0, &[]),
             run(0x40, &[(0, 0x20)]),
@@ -231,14 +245,15 @@ mod tests {
 
     #[test]
     fn leaves_a_loop_crossing_when_nothing_after_it_helps() {
-        // Nothing follows the loop, and nothing pads it past the page.
+        // There is no later run to place before the loop.
         let runs = [run(0xF0, &[]), run(0x40, &[(0, 0x20)])];
         assert_eq!(place(0, &runs, &[false, false]), [0, 0xF0]);
     }
 
     #[test]
     fn leads_a_piece_of_a_function_in_with_a_smaller_run() {
-        // The function's second piece would cross, so the table goes first.
+        // The function's second piece would cross a page, so the table goes
+        // before it.
         let runs = [
             run(0x10, &[]),
             run(0xE0, &[]),
@@ -251,8 +266,8 @@ mod tests {
 
     #[test]
     fn places_a_waiting_run_once_when_a_piece_leads_in_with_it() {
-        // Both functions wait; once the first goes at the end, its second
-        // piece takes the other as its lead-in, which then waits no more.
+        // Both functions wait. When the first is placed at the end, the second
+        // is used to move its second piece, and must then no longer be waiting.
         let runs = [
             run(0xF0, &[]),
             run(0x10, &[(0x08, 0x10)]),
@@ -265,8 +280,8 @@ mod tests {
 
     #[test]
     fn goes_once_its_loop_crosses_no_page_though_another_branch_still_does() {
-        // Where it comes up both the loop and a branch out of it cross; past
-        // the table the loop crosses nothing, and one branch still crosses.
+        // When its turn comes, the loop and one other branch cross a page.
+        // After the table, only one branch does.
         let looping = Run {
             size: 0x40,
             loops: vec![(0, 0x20)],

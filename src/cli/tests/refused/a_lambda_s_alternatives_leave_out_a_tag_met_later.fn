@@ -1,4 +1,4 @@
-# The lambda's parameter has a type only at the argument after it.
+# Only the second argument shows the type of the lambda's parameter.
 applied : (a -> Nat, a) -> Nat
 applied(f, x) -> f(x)
 

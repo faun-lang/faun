@@ -33,7 +33,7 @@ is_found(xs, n) -> xs.get(n) == xs.get(n)
 counted : List(Nat) -> Nat
 counted(xs) -> xs.count(|n| n >= 0)
 
-# Each of these can be true or false, or says that it was meant.
+# No warning for these. Each can be true or false, or is plainly deliberate.
 Parity : Nat.(
   equals : (Parity, Parity) -> Bool
   equals(Parity(a), Parity(b)) -> a % 2 == b % 2 & a > 1

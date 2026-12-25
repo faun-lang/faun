@@ -1,7 +1,7 @@
-//! Collects what the compiler warns of.
+//! Collects the compiler's warnings.
 //!
-//! A stage adds a [`Warning`] with its facts to the [`Warnings`] of the
-//! [`Context`](crate::context::Context) and goes on.
+//! A stage adds a [`Warning`] to the [`Warnings`] of the
+//! [`Context`](crate::context::Context) and continues.
 
 use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::warnings::{Warning, last_shown};
@@ -10,8 +10,8 @@ use rustc_hash::FxHashSet as HashSet;
 use crate::diagnostic::{Diagnostic, ModuleSite};
 use crate::{ModuleId, Source, Symbol};
 
-/// A type whose method inference chose for an unknown receiver, because
-/// `module` has the type in scope.
+/// A type whose method inference chose for a receiver of unknown type. It
+/// considered the type because `module` has it in scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct VisibleOwner {
     pub(crate) module: ModuleId,
@@ -25,8 +25,8 @@ pub(crate) struct Warnings(Vec<PlacedWarning>);
 struct PlacedWarning {
     at: ModuleSite,
     warning: Warning,
-    /// The type an unused import names. Inference may need its methods in
-    /// scope where no code names it.
+    /// The type that an unused import names. Inference may need the type's
+    /// methods in scope even if no code names the type.
     provides: Option<Symbol>,
 }
 
@@ -39,14 +39,16 @@ impl Warnings {
         });
     }
 
-    /// Leaves out a warning of code that has one, which says more.
+    /// Adds a warning unless the code at `at` already has one. The earlier
+    /// warning says more.
     pub(crate) fn add_unless_warned(&mut self, at: ModuleSite, warning: Warning) {
         if self.0.iter().all(|earlier| earlier.at != at) {
             self.add(at, warning);
         }
     }
 
-    /// Warns of an import of `name`, the type `provides` where it is one.
+    /// Warns of an unused import of `name`. If `name` is a type, `provides` is
+    /// that type.
     pub(crate) fn add_unused_import(
         &mut self,
         at: ModuleSite,
@@ -72,8 +74,8 @@ impl Warnings {
         });
     }
 
-    /// The warnings of the package's own modules, in source order. A reader
-    /// cannot fix a dependency.
+    /// Returns the warnings of the package's own modules, in source order. The
+    /// rest are left out, because the reader can't fix a dependency.
     pub(crate) fn into_diagnostics<'s>(
         mut self,
         package: &[ModuleId],

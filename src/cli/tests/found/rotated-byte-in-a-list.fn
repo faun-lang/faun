@@ -1,6 +1,6 @@
-# A byte rotated by the size, kept in a list only on one branch and then
-# searched: before #349 lowering read the list as a byte string and every
-# target's build stopped with "`stop` reads a byte string".
+# A rotated byte is put in a list on only one branch, and then the list is
+# searched. Lowering read the list as a byte string, and the build for every
+# target stopped with "`stop` reads a byte string" (#349).
 
 package {}
 

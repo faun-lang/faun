@@ -10,7 +10,7 @@ pub(super) struct EnclosingLoop {
     destination: ReturnTo,
 }
 
-/// What a loop starts with, and the classes it holds that at.
+/// The arguments a loop starts with, and the classes of its parameters.
 #[derive(Clone, Copy)]
 pub(super) struct LoopStart<'a> {
     pub(super) held: &'a [Class],
@@ -18,8 +18,9 @@ pub(super) struct LoopStart<'a> {
 }
 
 impl Lowering<'_> {
-    /// Materialize leading constant tables at loop entry. Their managed views
-    /// can be borrowed on every iteration and still escape through a result.
+    /// Writes a function's body as a loop. Constant tables at the start of the
+    /// body are built once, before the loop. Each iteration can borrow them,
+    /// and the result can still refer to them.
     fn source_loop(
         &self,
         b: &mut Builder,
@@ -54,7 +55,7 @@ impl Lowering<'_> {
         left
     }
 
-    /// The constant byte tables that `body` begins with, written before it.
+    /// Writes the constant tables of byte strings that `body` starts with.
     fn leading_tables(&self, b: &mut Builder, body: barb::Body) -> Vec<LoweredValue> {
         let mut prefix = Vec::new();
         for &binding in self.barb.bindings(body.bindings) {
@@ -79,11 +80,12 @@ impl Lowering<'_> {
         prefix
     }
 
-    /// A function calling itself in tail position, which iterates again
-    /// instead: the body is a loop over the parameters, and it leaves by
-    /// returning. However deep the recursion, the stack is one frame deep.
-    /// So too where a loop it holds calls it: that call iterates again,
-    /// from inside the held loop.
+    /// Lowers a function that calls itself in tail position to a loop over its
+    /// parameters.
+    ///
+    /// The recursion then uses one stack frame. A loop nested in the function
+    /// may also call the function in tail position, and that call continues the
+    /// outer loop.
     pub(super) fn looped(
         &self,
         machine: &mut Program,
@@ -128,9 +130,11 @@ impl Lowering<'_> {
         defined
     }
 
-    /// The loops `body` holds where it answers, each written there, that go
-    /// on to another round of `id` by calling it, and only in tail position:
-    /// what [`can_nest_loop`] says, for a loop being lowered.
+    /// Returns the functions that `body` calls in tail position and that can be
+    /// written as nested loops.
+    ///
+    /// Each one calls `id`, and only in tail position. See `can_nest_loop`,
+    /// which makes the same choice for the whole program.
     pub(super) fn nested_loops(&self, id: barb::FnId, body: barb::Body) -> Vec<barb::FnId> {
         tails(self.barb, body)
             .into_iter()
@@ -149,9 +153,8 @@ impl Lowering<'_> {
             .collect()
     }
 
-    /// The function being lowered as a loop, where `id` is a loop it holds
-    /// that continues to its next round: what that round takes, and how the
-    /// function answers.
+    /// Returns the function being lowered as a loop, if `id` is a loop nested
+    /// in it that continues it.
     pub(super) fn enclosing_loop(&self, id: barb::FnId) -> Option<EnclosingLoop> {
         let round = self.round.borrow();
         let round = round.last().filter(|round| round.nested.contains(&id))?;
@@ -162,12 +165,13 @@ impl Lowering<'_> {
         })
     }
 
-    /// A loop held where the function lowered as a loop answers, which goes
-    /// on to the function's next round by calling it: written as a loop
-    /// there, left with the next round's arguments, after which the function
-    /// iterates. What else it answers, the function answers, from inside
-    /// it. Calling the function from inside would leave a frame on the
-    /// stack for every round of the function.
+    /// Writes a nested loop that can continue the loop around it.
+    ///
+    /// The nested loop calls the outer function in tail position. That call
+    /// breaks out of the nested loop with the new arguments, and the outer loop
+    /// then continues with them. Any other result is returned from the outer
+    /// function directly. A real call would use a stack frame for each
+    /// iteration.
     pub(super) fn lower_nested_loop(
         &self,
         b: &mut Builder,
@@ -185,7 +189,7 @@ impl Lowering<'_> {
         let Callee::Inline { params: own, .. } = &self.callees[id.index()] else {
             unreachable!("a nested loop must be emitted at its call site");
         };
-        // It may hold loops of its own, which go on to its next round.
+        // This loop can contain loops that continue it in turn.
         self.round.borrow_mut().push(Round {
             id,
             nested: self.nested_loops(id, body),
@@ -209,17 +213,18 @@ impl Lowering<'_> {
         *self.looping.borrow_mut() = looping;
         *self.onward.borrow_mut() = leaving;
         self.round.borrow_mut().pop();
-        // What is known of its arguments may leave no path to the next round.
+        // The known argument values may rule out every path that continues the
+        // outer loop.
         if b.loop_breaks() {
             b.continue_(&next);
         }
     }
 
-    /// Whether `expr` is a call of the function being lowered as a loop, to
-    /// itself in tail position, which iterates again.
-    /// A loop called from one place, as a loop there: iterating where it
-    /// calls itself, and leaving it with what it returns. `None` where no
-    /// path through it returns, so nothing after it is reached.
+    /// Writes a function that is called from one place as a loop there.
+    ///
+    /// The loop continues where the function calls itself and breaks with the
+    /// function's result. Returns `None` if no path returns, since the code
+    /// after the call is never reached.
     pub(super) fn inlined(
         &self,
         b: &mut Builder,
@@ -229,8 +234,8 @@ impl Lowering<'_> {
     ) -> Option<Vec<ValueId>> {
         let body = self.barb.function(id).body().expect("a loop has a body");
         let tails = self.tail_calls(id, body);
-        // The place calling it may be iterating a loop of its own, which
-        // it goes back to once this one is left.
+        // The caller may itself be in the middle of a loop, so its tail calls
+        // are restored afterwards.
         let outer = self.looping.replace(tails);
         let mut leaves = true;
         let left = self.source_loop(b, id, body, start, returns, |b, result| match result {
@@ -251,9 +256,9 @@ impl Lowering<'_> {
         leaves.then_some(left)
     }
 
-    /// Whether any path through the loop `id`, written where it is called,
-    /// returns: what [`Self::inlined`] finds by lowering it, for whatever
-    /// decides what the call is before then.
+    /// Returns whether any path through the loop `id` returns.
+    /// [`Self::inlined`] finds the same by writing the loop, but some choices
+    /// about the call are made before that.
     pub(super) fn leaves(&self, id: barb::FnId) -> bool {
         let body = self.barb.function(id).body().expect("a loop has a body");
         let mut carried: Vec<_> = self
@@ -272,12 +277,14 @@ impl Lowering<'_> {
         !matches!(result, ReturnValue::Never)
     }
 
+    /// Returns whether `expr` is a tail call of the current loop's function to
+    /// itself, which continues the loop.
     pub(super) fn is_loop_back_edge(&self, expr: barb::ExprId) -> bool {
         self.looping.borrow().contains(&expr)
     }
 
-    /// The calls of `id` to itself in tail position: a body's tail, and
-    /// the tails of each arm of a match there.
+    /// Returns the calls of `id` to itself in tail position, including those in
+    /// the arms of a match at the end of the body.
     pub(super) fn tail_calls(&self, id: barb::FnId, body: barb::Body) -> Vec<barb::ExprId> {
         tail_calls(self.barb, id, body)
     }

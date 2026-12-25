@@ -4,14 +4,15 @@ use super::{
     validate,
 };
 
-/// A natural nothing outside a loop knows the value of.
+/// Writes a natural whose value the compiler can't see.
 fn opaque(b: &mut Builder, value: u64) -> ValueId {
     let held = b.constant(Class::Word, value);
     let word = b.loop_(&[held], &[Class::Word], |b, state| b.break_(&[state[0]]))[0];
     b.convert(Class::Natural, word)
 }
 
-/// `at + 1` and `at` as a word where `at < bound`, and 0 where not.
+/// Adds `at + 1` and `at`, read as a word, if `at < bound`. Otherwise returns
+/// 0.
 fn guarded(bound: impl FnOnce(&mut Builder) -> ValueId) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -40,7 +41,8 @@ fn guarded(bound: impl FnOnce(&mut Builder) -> ValueId) -> Program {
     p
 }
 
-/// Under `at < 100`, `at` is a number below 100, held fitted.
+/// In the arm where `at < 100`, `at` is a small number, so its conversion is
+/// fitted.
 #[test]
 fn reads_a_natural_below_a_small_bound_as_a_number() {
     let constant = guarded(|b| b.constant(Class::Natural, 100));
@@ -53,8 +55,8 @@ fn reads_a_natural_below_a_small_bound_as_a_number() {
     }
 }
 
-/// A bound past half a word does not make `at` a number: a natural that
-/// large is an object.
+/// A bound above half of a word doesn't make `at` a small number, because a
+/// natural that large is an object.
 #[test]
 fn leaves_a_natural_below_a_large_bound() {
     let most = (1 << 63) + 1;

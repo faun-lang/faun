@@ -1,4 +1,4 @@
-# The rest a caller chooses shows as `*`, so the record it holds reads
-# apart from the closed one wanted.
+# The caller chooses what `*` stands for. The message shows the `*`, so the
+# reader can tell this record from the closed one in the result.
 first : List({x: Nat, *}) -> List({x: Nat})
 first(items) -> items

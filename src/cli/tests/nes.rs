@@ -1,11 +1,9 @@
-//! The Nintendo Entertainment System target, through the real CLI.
+//! Tests of the Nintendo Entertainment System target, through the `faun`
+//! command.
 //!
-//! The tests that play a cartridge run it in Mesen, which few have
-//! installed, so they are ignored unless asked for:
-//!
-//! ```sh
-//! cargo test -p faun --test nes -- --include-ignored
-//! ```
+//! The tests that play a cartridge run it in Mesen, an emulator that few people
+//! have installed. They are ignored unless you ask for them with
+//! `cargo test -p faun --test nes -- --include-ignored`.
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -39,8 +37,8 @@ struct Played {
     said: String,
 }
 
-/// Mesen opens a setup window wherever it finds no settings, so it gets a
-/// home of its own that has some.
+/// Mesen opens a setup window if it finds no settings, so the test gives it a
+/// home directory with a settings file.
 fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> Played {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/nes")
@@ -71,9 +69,9 @@ fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> Played {
     }
 }
 
-/// A cartridge is a sixteen-byte header and the 32 KiB the console reads.
-/// Its last six bytes are the vectors, which point into the cartridge's own
-/// routines at its start.
+/// A cartridge is a sixteen-byte header and the 32 KiB that the console reads.
+/// Its last six bytes are the three interrupt vectors, which point to routines
+/// at the start of the cartridge.
 #[test]
 fn cartridge_layout() {
     let package = Package::new("nes-cartridge", "main!(host) -> host.exit!(0)");
@@ -115,8 +113,8 @@ fn console_has_no_streams() {
     assert!(said.contains("println!"), "{said}");
 }
 
-/// Brick breaker's rules name nothing of the console, so the reference
-/// interpreter checks them.
+/// The rules of Brick breaker use nothing from the console, so the reference
+/// interpreter can test them.
 #[test]
 fn brick_breaker_fits_cartridge() {
     let Checked { failed, count } = support::test_file(&example("bricks/game.fn"));
@@ -135,8 +133,8 @@ fn ball_follows_controller() {
     assert_eq!(status, Some(0), "{said}");
 }
 
-/// The controller decides the status, so nothing is known of it before the
-/// program runs.
+/// The status depends on the controller, so the compiler can't compute it
+/// before the program runs.
 #[test]
 #[ignore = "plays a cartridge in Mesen"]
 fn exits_with_computed_status() {
@@ -157,8 +155,9 @@ fn exits_with_computed_status() {
     assert_eq!(status, Some(29), "{said}");
 }
 
-/// Writes over all of the program's memory are ignored, so its list and its
-/// stack are as they were.
+/// The program writes to every address of its own memory through `host.bus`.
+/// Those writes must be ignored, so that its list and its stack stay as they
+/// were.
 #[test]
 #[ignore = "plays a cartridge in Mesen"]
 fn bus_leaves_memory_alone() {
@@ -195,11 +194,11 @@ fn brick_breaker_full_speed() {
     assert_eq!(status, Some(0), "{said}");
 }
 
-/// The cycles exclude those of a cartridge that only starts; the kernels'
-/// README sets them beside `NESFab`.
+/// The cycles of each kernel, without the cycles of a cartridge that only
+/// starts. The README of the kernels compares them with `NESFab`.
 ///
-/// A change to the code generator shows here as the kernels it sped and
-/// slowed, and is recorded by writing the new counts down.
+/// If a change to the code generator makes a kernel faster or slower, the test
+/// of the kernels fails. Write the new counts here to record the change.
 const KERNELS: [Kernel; 8] = [
     kernel("array", 128, 851_777),
     kernel("band", 160, 793_485),

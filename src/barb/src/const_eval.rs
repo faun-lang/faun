@@ -1,11 +1,11 @@
-//! What a definition answers on naturals known before the program runs,
-//! for a frontend that must know: a numeral is its type's `from_nat` of
-//! the number written, evaluated where it is compiled.
+//! Evaluate a definition on known naturals at compile time.
 //!
-//! This is the evaluator the schedule folds with, asked directly. Nothing
-//! is rewritten for it but each body alone, so that arithmetic is
-//! recognized and a comparison of two naturals costs their size, not their
-//! value.
+//! The frontend needs this for number literals. A literal's value is `from_nat`
+//! of its type applied to the number, and the frontend must know the result.
+//!
+//! This is the evaluator that the optimizer folds with. Before it runs, each
+//! body is simplified on its own so that arithmetic is recognized. A comparison
+//! of two naturals then takes time in proportion to their number of digits.
 
 use num_bigint::BigUint;
 
@@ -14,33 +14,34 @@ use super::constant::{Constant, OwnedConstant};
 use super::evaluate::{CannotFold, Evaluator};
 use super::{FnId, LimitExceeded, Program, ValidationError};
 
-/// A program whose definitions can be asked what they answer.
+/// A program prepared for evaluating its definitions.
 #[derive(Debug)]
 pub struct ConstEvaluator {
     program: Program,
 }
 
-/// What a definition answered: a constant of the program asked.
+/// The result of [`ConstEvaluator::evaluate`]. It belongs to the program that
+/// evaluated it.
 #[derive(Clone, Debug)]
 pub struct EvaluatedConstant {
     value: OwnedConstant,
 }
 
-/// Why a definition gave no answer before the program runs.
+/// The reason a definition couldn't be evaluated at compile time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstEvalError {
-    /// The result turns on something outside the program: a routine of the
-    /// host's, or a value only a run supplies.
+    /// The result depends on a routine of the host or on a value that is only
+    /// known at run time.
     NeedsRuntime,
-    /// Working it out took more than evaluation is allowed.
+    /// The evaluation reached a limit.
     Limit(LimitExceeded),
 }
 
 impl ConstEvaluator {
-    /// `program` made ready to be asked.
+    /// Prepares `program` for evaluation.
     ///
     /// # Errors
-    /// Where `program` is not a valid Barb program.
+    /// If `program` isn't valid Barb.
     pub fn new(mut program: Program) -> Result<Self, ValidationError> {
         super::validate(&program)?;
         super::canonical(&mut program);
@@ -48,13 +49,14 @@ impl ConstEvaluator {
         Ok(Self { program })
     }
 
-    /// What `function` answers on `arguments`.
+    /// Returns the result of `function` on `arguments`.
     ///
     /// # Errors
-    /// Where the result is not to be had here; see [`ConstEvalError`].
+    /// If the result can't be computed at compile time. See [`ConstEvalError`].
     ///
     /// # Panics
-    /// Where `function` takes other than these many naturals.
+    /// If `function` doesn't take this many parameters, or one of them isn't a
+    /// natural.
     pub fn evaluate(
         &self,
         function: FnId,
@@ -83,7 +85,6 @@ impl ConstEvaluator {
         }
     }
 
-    /// View the evaluated constant from this program.
     #[must_use]
     pub fn view<'a>(&'a self, result: &'a EvaluatedConstant) -> Constant<'a> {
         result.value.as_constant(self.program.type_info())
@@ -99,9 +100,9 @@ mod tests {
     use crate::fixture::Library;
     use crate::{ConstantView, CtorId, FnId};
 
-    /// `narrow(n, limit)`, which is `Fits(n)` where `n < limit` and
-    /// `TooBig` otherwise: the shape of a word's `from_nat`. With it,
-    /// `TooBig` and `Fits`.
+    /// Declares `narrow(n, limit)`, which returns `Fits(n)` if `n < limit` and
+    /// `TooBig` otherwise, like the `from_nat` of a machine word. Also returns
+    /// the constructors `TooBig` and `Fits`.
     fn narrowing() -> (ConstEvaluator, FnId, CtorId, CtorId) {
         let Library {
             mut program,
@@ -136,7 +137,7 @@ mod tests {
     #[test]
     fn narrows_constants_beyond_word_width() {
         let (evaluator, narrow, too_big, fits) = narrowing();
-        // Walked as `Succ` chains, either comparison would never end.
+        // Counting down to zero one step at a time would never finish.
         let limit = BigUint::from(1_u8) << 64_u32;
         let largest = &limit - 1_u8;
         let result = evaluator

@@ -1,6 +1,6 @@
-# What a host with sockets provides: listening, connections, datagrams, a watcher
-# that says which are ready, and requests to stop the program, each field's and
-# method's type spelled out.
+# Checks the types of what a host with sockets provides: listeners, connections,
+# datagrams, a watcher that reports which of them are ready, and requests to
+# stop the program. Each definition writes out the type of one field or method.
 
 import faun.host {
   Host,

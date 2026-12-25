@@ -1,0 +1,36 @@
+# Sums of two `F64`s, high and low, for about twice the precision of one. The
+# elementary functions compute with them. The standard library doesn't export
+# this module.
+
+export {fast_two_sum, mul_dd, settled, step_towards}
+
+# `a + b` as a sum and its error, for `|a| >= |b|`.
+fast_two_sum : (F64, F64) -> (F64, F64)
+fast_two_sum(a, b) -> (
+  s = a + b
+  (s, b - (s - a))
+)
+
+# The double-double product `(xh + xl)(ch + cl)`, without `xl * cl`.
+mul_dd : (F64, F64, F64, F64) -> (F64, F64)
+mul_dd(xh, xl, ch, cl) -> (
+  h = xh * ch
+  (h, (xh * cl + xl * ch) + xh.product_error(ch))
+)
+
+# Rounds `(-1)^negative (high + low)`, or returns `Error(Unsettled)` when
+# `low - bound` and `low + bound` round differently. Rounding to nearest is
+# symmetric, so the sign is applied afterwards.
+settled : (F64, F64, Bool, F64) -> Result(F64, [Unsettled])
+settled(high, low, negative, bound) -> (
+  below = high + (low - bound)
+  above = high + (low + bound)
+  if below != above then Error(Unsettled)
+  else Ok(if negative then -below else below)
+)
+
+# The next `F64` after `x` in the direction of the sign of `rest`.
+step_towards : (F64, F64) -> F64
+step_towards(x, rest) -> F64.of_bits(
+  if x.sign_bit() == rest.sign_bit() then x.to_bits() + 1 else x.to_bits() - 1
+)

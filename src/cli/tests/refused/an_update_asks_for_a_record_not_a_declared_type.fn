@@ -1,5 +1,5 @@
-# Reading a declared type's field is open to anyone, but building one is its
-# constructor's: an update would make a `Point` without it.
+# Anyone can read the fields of a `Point`, but only its constructor can build
+# one. The update in `bumped` would build a `Point` without the constructor.
 Point : {x: Nat, y: Nat}.(
   of(x, y) -> Point({x, y})
 )

@@ -1,11 +1,11 @@
-//! Steps, a `?` or an effect's call, run left to right and inner before
-//! outer wherever they stand in an expression, so what a program prints
-//! is the order its steps are written in.
+//! Tests that steps run in the order they are written. A step is a `?` or a
+//! call of an effect. Steps run from left to right and inner before outer,
+//! anywhere in an expression.
 
 use crate::support::{Package, run_file};
 
-/// `say!` prints its text and answers its length, and `failed!` prints its
-/// text and fails.
+/// `say!` prints its text and returns the length of the text. `failed!` prints
+/// its text and fails.
 const SAYING: &str = r"
     import faun.host {Host}
 
@@ -25,7 +25,8 @@ const SAYING: &str = r"
     pair(a, b) -> a * 10 + b
 ";
 
-/// What `main!`'s body prints, and the status it exits with, on `input`.
+/// Returns what the body of `main!` prints for `input`, and the status it exits
+/// with.
 fn printed(name: &str, definitions: &str, main: &str, input: &[u8]) -> (String, u32) {
     let source = format!("{SAYING}\n{definitions}\n    main!(host) -> (\n{main}\n    )\n");
     let package = Package::new(name, &source);
@@ -49,7 +50,8 @@ fn arguments_run_left_to_right_and_inner_before_outer() {
     assert_eq!(status, 21 + 1);
 }
 
-/// `f(a!(), b?)` runs `a!` before `b?` returns early, and nothing after.
+/// In `f(a!(), b?)`, `a!` runs before `b?` returns early. Nothing after the `?`
+/// runs.
 #[test]
 fn an_effect_runs_before_a_later_question_mark() {
     let (written, _) = printed(
@@ -71,8 +73,8 @@ fn an_effect_runs_before_a_later_question_mark() {
     assert_eq!(written, "abc");
 }
 
-/// A branch, a record and an interpolation in an argument keep their place among
-/// the effects beside them.
+/// An argument can contain a branch, a record or an interpolation. The effects
+/// inside it run in order with the effects beside it.
 #[test]
 fn branches_records_and_interpolations_keep_their_place() {
     let (written, _) = printed(
@@ -106,8 +108,6 @@ fn branches_records_and_interpolations_keep_their_place() {
     assert_eq!(written, "abcdefghi11jkl");
 }
 
-/// A lambda's body, and a callback called inside an expression, run their
-/// effects in order too.
 #[test]
 fn lambdas_and_callbacks_call_effects_inside_expressions() {
     let (written, status) = printed(
@@ -128,8 +128,8 @@ fn lambdas_and_callbacks_call_effects_inside_expressions() {
     assert_eq!(status, 2);
 }
 
-/// An effect heads a chain of methods, and is a condition inside an
-/// argument.
+/// A chain of methods can start with an effect. An effect can also be part of a
+/// condition inside an argument.
 #[test]
 fn an_effect_heads_a_method_chain() {
     let (written, status) = printed(

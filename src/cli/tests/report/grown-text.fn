@@ -1,6 +1,6 @@
-# A tree whose weights grow by the length of their own text. The step
-# calls a helper that returns a string, which it could keep, so the
-# children are not mapped in place.
+# The step adds the length of a weight's text. To get the text it calls a helper
+# that returns a string. The helper could keep that string, so the children are
+# not mapped in place.
 Node : {weight: F32, children: List(Node)}
 
 leaf : F32 -> Node

@@ -382,13 +382,22 @@ pub fn uncovered_alone(
 #[derive(Clone, Copy, Debug)]
 pub enum Overlap {
     /// One earlier clause matches the same values.
-    Same,
+    Same(Earlier),
     /// One earlier clause matches these values and more.
-    Narrower,
-    /// It matches every value of one earlier clause. That clause could not run
-    /// if it came after this one.
+    Narrower(Earlier),
+    /// Several earlier clauses together match its values. It matches every value
+    /// of one of them, so that one could not run if it came later.
     Wider,
     Partial,
+}
+
+impl Overlap {
+    const fn earlier(self) -> Option<Earlier> {
+        match self {
+            Self::Same(earlier) | Self::Narrower(earlier) => Some(earlier),
+            Self::Wider | Self::Partial => None,
+        }
+    }
 }
 
 /// The earlier clause or arm that matches every value of a later one.
@@ -404,12 +413,12 @@ pub struct Earlier {
 pub fn unreachable(
     branch: Branch,
     ModuleSite { module, span }: ModuleSite,
-    earlier: Option<Earlier>,
     overlap: Overlap,
 ) -> PassError {
     let error = Message::new(format!("this {branch} cannot run"))
         .label(format!("earlier {branch}s match all of these values"))
         .at(module, span);
+    let earlier = overlap.earlier();
     let error = match earlier {
         Some(earlier) => error.also(module, earlier.span, "this matches them"),
         None => error,
@@ -422,8 +431,8 @@ pub fn unreachable(
             ))
             .help(format!("match the constructor: `{constructor}`")),
         None => error.help(match overlap {
-            Overlap::Same => format!("remove one of the two {branch}s"),
-            Overlap::Narrower => {
+            Overlap::Same(_) => format!("remove one of the two {branch}s"),
+            Overlap::Narrower(_) => {
                 format!("move this {branch} above the one that matches them, or remove it")
             }
             Overlap::Wider => format!("remove this {branch}"),

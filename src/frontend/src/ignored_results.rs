@@ -1,8 +1,8 @@
-//! Warn of a line whose value is a `Result` that nothing looks at.
+//! Warns about a line whose value is a `Result` that nothing looks at.
 //!
-//! A generic definition may not say what a line returns. An unsigned
-//! `save!(file)` does not for `file.close!()`. Its callers do, so
-//! [`warn`] looks at the specialized program too.
+//! In a generic definition, the type of a line may be unknown. For example, an
+//! unsigned `save!(file)` that calls `file.close!()` doesn't say what the call
+//! returns. Its callers do, so [`warn`] also looks at the specialized program.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -80,7 +80,7 @@ struct BareLine<'a> {
     value: &'a t::Expr,
 }
 
-/// The package's lines that are a value alone.
+/// Returns the lines of the package that only have a value and bind nothing.
 fn bare_lines<'a>(program: &'a t::Program, cx: &Context) -> Vec<BareLine<'a>> {
     let mut lines = Vec::new();
     for function in &program.functions {

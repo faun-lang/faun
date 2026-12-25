@@ -1,7 +1,7 @@
-# `n` items, item `i` scoring `i * 7919 % 101`, in order of score, then of
-# position, and the positions so ordered hashed: a merge sort written over
-# lists, which halves the list, sorts each half, and merges the two by
-# putting the lesser first element before what is built, reversed at the end.
+# Sorts `n` items by score and then by position, and hashes the positions in
+# that order. Item `i` scores `i * 7919 % 101`. This is a merge sort over lists.
+# It halves the list, sorts each half and merges the two. The merge puts each
+# element before the ones already built and reverses the result.
 
 package {}
 

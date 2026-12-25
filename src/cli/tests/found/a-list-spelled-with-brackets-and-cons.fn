@@ -1,0 +1,17 @@
+# The clauses are complete together, though neither spelling is alone.
+import faun {Cons}
+
+total : List(Nat) -> Nat
+total([]) -> 0
+total(Cons(first, rest)) -> first + total(rest)
+
+start : List(Nat) -> Str
+start(Cons(0, _)) -> "zero"
+start([_, *_]) -> "other"
+start([]) -> "none"
+
+main!(host) -> (
+  host.println!("${total([1, 2, 3])}")
+  host.println!("${start([0, 1])} ${start([4])} ${start([])}")
+  host.exit!(0)
+)

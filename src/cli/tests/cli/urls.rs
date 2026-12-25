@@ -1,6 +1,8 @@
-//! URL dependencies, end to end: `faun bundle` writes a package as a file
-//! named by its hash, a server on this computer serves it, and `faun`
-//! fetches it into a cache of its own and builds against it.
+//! Tests URL dependencies from end to end.
+//!
+//! `faun bundle` writes a package as a file named by its hash, and a server on
+//! this computer serves it. `faun` fetches it into a cache made for the test
+//! and builds against it.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};

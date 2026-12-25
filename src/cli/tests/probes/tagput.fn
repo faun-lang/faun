@@ -1,5 +1,5 @@
-# `n` events, each a tick, a key or a message with a sender and a text, in a
-# list of tagged values, an eighth of them replaced by another event.
+# Builds a list of `n` events. An event is a tick, a key, or a message with a
+# sender and a text. Replaces an eighth of them with other events.
 
 package {}
 
@@ -11,12 +11,10 @@ size(i) -> 3 + i * 7 % 10
 
 Event : [Tick, Key(U8), Message({from: Nat, text: Str})]
 
-# A text of `length` letters.
 spelled : (Nat, Nat) -> Str
 spelled(length, seed) ->
   Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")
 
-# Half are ticks, three in eight keys and one in eight a message.
 event : Nat -> Event
 event(i) -> i % 8 is (
   0..3 then Tick

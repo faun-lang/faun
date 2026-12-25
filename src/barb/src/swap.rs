@@ -1,5 +1,4 @@
-//! Taking an element out of a list and leaving another is a read and a
-//! replacement.
+//! Rewrites a recursive replacement in a list to use the list operations.
 //!
 //! ```text
 //! swap(list, index, value) = match list
@@ -11,10 +10,13 @@
 //!       (found, cons(head, rest))
 //! ```
 //!
-//! which is how the library's `List.replace` is written, uses each element once, so
-//! a program may write it over open files and other values it may not copy.
-//! Once that is checked the list can be read twice, so it is written here
-//! with the operations that walk nothing:
+//! `swap` returns the element at `index` and the list with `value` in its
+//! place. The library's `List.replace` is written this way. It uses each
+//! element once, so it also works for values that a program may not copy, such
+//! as open files.
+//!
+//! That rule applies only to source code. Barb may read the list twice, so this
+//! pass writes the definition without a loop:
 //!
 //! ```text
 //! found = match drop(list, index)
@@ -23,7 +25,7 @@
 //! (found, replace(list, index, value))
 //! ```
 //!
-//! Nothing is recognized by name, as for the operations themselves.
+//! The definition is recognized by its body, so its name doesn't matter.
 
 use super::inplace::Operations;
 use super::sequence::{SequenceConstructors, sequence};
@@ -51,7 +53,7 @@ struct Swap {
     list: TypeId,
     shape: SequenceConstructors,
     pair: CtorId,
-    /// Which field of the pair is the list.
+    /// The position of the list in the pair.
     rest: usize,
 }
 
@@ -81,8 +83,8 @@ impl Swap {
         swap.walks(program, id, body, count).then_some(swap)
     }
 
-    /// Whether `body` is the walk above. The parameters are its locals
-    /// nought to two, and each arm's fields and bindings the next.
+    /// Returns whether `body` is the recursive `swap` above. Locals 0 to 2 are
+    /// the parameters. The fields and bindings of each arm come next.
     fn walks(&self, program: &Program, id: FnId, body: Body, count: TypeId) -> bool {
         const VALUE: usize = 2;
         let TypeShape::Natural {
@@ -115,14 +117,15 @@ impl Swap {
             && self.steps(program, id, step, [head, tail, VALUE])
     }
 
-    /// Whether an arm is the value passed and an empty list.
+    /// Returns whether an arm returns the pair of `value` and an empty list.
     fn leaves_empty(&self, program: &Program, arm: Arm, value: usize) -> bool {
         let is_empty = |expr: ExprId| program.constructor_of(expr) == Some(self.shape.empty);
         let same = arm.body.bindings.is_empty() && self.is_pair(program, arm.body.tail, value, 0);
         same || self.pairs(program, arm, 3, value, is_empty)
     }
 
-    /// Whether the last arm swaps in the tail and puts the head back.
+    /// Returns whether an arm swaps in the tail and puts the head back in
+    /// front.
     fn steps(
         &self,
         program: &Program,
@@ -152,8 +155,8 @@ impl Swap {
             })
     }
 
-    /// Whether an arm binds a list at `level` and is the pair of `first` and
-    /// it.
+    /// Returns whether an arm binds a list at `level` that `list` accepts, and
+    /// returns the pair of `first` and that list.
     fn pairs(
         &self,
         program: &Program,
@@ -192,8 +195,9 @@ impl Swap {
                     fields[1 - self.shape.recursive]
                 }
             });
-            // Out of bounds, replacement already returns the input. Keeping
-            // the write outside the match exposes a later overwrite.
+            // If the index is out of bounds, `replace` returns the list
+            // unchanged. Calling it outside the match lets a later pass see
+            // that the list is overwritten.
             let written = b.call(operations.replace, &[whole, index, value]);
             let mut fields = [found, written];
             if self.rest == 0 {
@@ -208,7 +212,8 @@ fn local(at: usize) -> Atom {
     Atom(Local::at(at))
 }
 
-/// Whether `expr` is `ctor` of two locals, `list` its field `place`.
+/// Returns whether `expr` constructs `ctor` from the locals `first` and `list`,
+/// with `list` as field `place`.
 fn builds(
     program: &Program,
     expr: ExprId,

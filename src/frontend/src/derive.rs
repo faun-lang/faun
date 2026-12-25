@@ -1,8 +1,9 @@
-//! Generate structural members requested by bodyless signatures.
+//! Generates the members that a type requests with a signature and no body.
 //!
-//! Derive `equals`, `compare`, `inspect`, and `hash_into` from constructors or a
-//! wrapped representation. A type with `compare` derives equality from it.
-//! Generated bodies are checked against their written signatures and bounds.
+//! These can be `equals`, `compare`, `inspect` and `hash_into`. The code
+//! follows the type's constructors, or the value in a wrapper. A type with
+//! `compare` also gets an `equals` that calls it. Generated bodies are checked
+//! against their signatures and bounds, as written ones are.
 
 use crate::ast::Arrow;
 use crate::ast::{BinaryOp, Span};
@@ -16,7 +17,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::{Symbol, Symbols};
 
-/// Generate requested members and equality for ordered types.
+/// Adds the requested members, and `equals` for each type with `compare`.
 ///
 /// # Errors
 /// Rejects signatures that do not match the structural member and explicit
@@ -59,7 +60,8 @@ pub(crate) fn requested(
     Ok(program)
 }
 
-/// Derive equality from `compare(a, b).eq()` using its canonical binding.
+/// Adds an `equals` to each type with `compare`, as `compare(a, b).eq()`. It
+/// calls the `eq` of the standard `Order`.
 fn ordered(program: &mut n::Program, cx: &mut Context) -> Result<(), Diagnostic> {
     let (Some(compare), Some(equals)) = (cx.prelude.compare, cx.prelude.equals) else {
         return Ok(());
@@ -112,7 +114,8 @@ fn owned_members(program: &n::Program, symbols: &Symbols) -> HashMap<(Symbol, Sy
     members
 }
 
-/// Reuse the ordering signature's bounds for derived equality.
+/// Returns the `equals` that calls the `compare` at index `at`. It has the same
+/// parameters and bounds as `compare`.
 fn equals_of(program: &n::Program, cx: &mut Context, at: usize, equals: Symbol) -> n::Function {
     let order = &program.functions[at];
     let (module, owner, order_name, span) =
@@ -207,8 +210,8 @@ impl Member {
         }
     }
 
-    /// A requested signature must use the declared type for the member's
-    /// operands.
+    /// Returns whether `signature` is the one that this member must have. Each
+    /// operand must have the type that is declared.
     fn fits(self, signature: &h::SignatureDecl, data: &n::Data, prelude: &PreludeIds) -> bool {
         let own = |ty: &h::Type| matches!(ty, h::Type::Named(name, _) if *name == data.name);
         let named = |expected_name: Symbol| matches!(&signature.result, h::Type::Named(name, arguments) if *name == expected_name && arguments.is_empty());
@@ -253,7 +256,6 @@ fn derive(
         spelling: signature.spelling,
     };
     let clauses = match member {
-        // A wrapper is written as the one constructor it is short for.
         Member::ToStr => constructors(data)
             .iter()
             .map(|shape| {
@@ -273,7 +275,8 @@ struct ConstructorShape {
     arity: usize,
 }
 
-/// Treat a wrapper as one constructor with one field.
+/// Returns the constructors of `data`. A wrapper has one constructor with one
+/// field.
 fn constructors(data: &n::Data) -> Vec<ConstructorShape> {
     data.wrapper.as_ref().map_or_else(
         || {
@@ -329,14 +332,15 @@ struct Writer<'a> {
     sites: &'a mut h::Sites,
     prelude: &'a PreludeIds,
     span: Span,
-    /// Use the member's spelling to ask each field for its corresponding
-    /// operation.
+    /// The full name of the generated definition. `spelling` is the name of the
+    /// member alone, which is also the member called on each field.
     name: Symbol,
     spelling: Symbol,
 }
 
 impl Writer<'_> {
-    /// Equality compares fields only within the same constructor.
+    /// Compares the fields if both values have the same constructor. Values
+    /// with different constructors are unequal.
     fn equals(&mut self, constructors: &[ConstructorShape]) -> Vec<h::Clause> {
         let mut clauses = Vec::with_capacity(constructors.len() + 1);
         for &ConstructorShape {
@@ -368,7 +372,8 @@ impl Writer<'_> {
         clauses
     }
 
-    /// Order constructors by declaration and their fields lexicographically.
+    /// Compares the constructors by the order they are declared in, and then
+    /// the fields from first to last.
     fn compare(&mut self, constructors: &[ConstructorShape]) -> Vec<h::Clause> {
         let mut clauses = Vec::with_capacity(constructors.len() * 3);
         for (
@@ -405,8 +410,8 @@ impl Writer<'_> {
         clauses
     }
 
-    /// Hash the constructor index before its fields when there are several
-    /// constructors.
+    /// Hashes the fields in order. If the type has several constructors, the
+    /// index of the constructor is hashed first.
     fn hash_into(&mut self, constructors: &[ConstructorShape]) -> Vec<h::Clause> {
         let write_u64 = self
             .prelude
@@ -449,8 +454,8 @@ impl Writer<'_> {
         clauses
     }
 
-    /// Render constructor fields as in `Filled(1, 2)` and omit parentheses for
-    /// nullary constructors.
+    /// Shows a value as in `Filled(1, 2)`. A constructor without fields is
+    /// shown without parentheses.
     fn constructor_inspect(&mut self, constructor: Symbol, name: &str, count: usize) -> h::Clause {
         let mut parts = Vec::with_capacity(count * 2 + 1);
         if count == 0 {
@@ -519,7 +524,8 @@ impl Writer<'_> {
     }
 }
 
-/// Bind all left fields before the right fields.
+/// Returns the patterns for two values with the same constructor. The locals of
+/// the left one's fields are numbered first, then those of the right one's.
 fn pair(constructor: Symbol, count: usize) -> (h::Pattern, h::Pattern) {
     (
         h::Pattern::Constructor(constructor, binds(0..count)),

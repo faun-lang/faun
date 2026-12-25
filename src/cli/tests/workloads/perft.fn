@@ -1,17 +1,16 @@
-# Count the paths of legal chess moves to a depth from two positions, the
-# start and Kiwipete, through the chess library: perft, the count that
-# checks a move generator.
+# Counts the paths of legal chess moves to a given depth, from the start
+# position and from Kiwipete, with the chess library. This count, called perft,
+# is the usual check for a move generator.
 
 package {uses: {chess: "../../../../examples/libraries/chess/src/chess"}}
 
 import chess {Position, perft}
 
-# Peter McKenzie's Kiwipete, a position with castling, en passant, pins
-# and promotions near at forward both sides.
+# Peter McKenzie's Kiwipete position. It has castling, en passant, pins and
+# promotions within a few moves for both sides.
 kiwipete : Str
 kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
 
-# Each position's perft to `depth`, a line each.
 counts : Nat -> Str
 counts(depth) -> (
   tricky = Position.from_fen(kiwipete).ok_or(Position.start)

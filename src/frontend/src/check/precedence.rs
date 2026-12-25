@@ -1,16 +1,15 @@
-//! What an error says of precedence.
+//! Hints for errors that come from operator precedence.
 //!
-//! `&`, `|` and `^` bind looser than the comparisons, so a mask test
-//! written as C writes it unparenthesized, `flags & 4 == 0`, is
-//! `flags & (4 == 0)`: a `Nat` and a `Bool` passed to one `and`. The
-//! refusal is a type's, at the operand, and says nothing of why; where it
-//! falls on the operand of a bitwise operator one of whose sides is a
-//! comparison written without parentheses, this adds the reading the author
-//! likely meant.
+//! `&`, `|` and `^` bind looser than the comparisons. So `flags & 4 == 0` means
+//! `flags & (4 == 0)`, which passes a `Nat` and a `Bool` to one `and`. The type
+//! error marks an operand and says nothing about precedence. If one side of the
+//! bitwise operator is a comparison without parentheses, this adds the version
+//! that the author probably meant, `(flags & 4) == 0`.
 //!
-//! A `|` also ends a lambda's parameters, so the alternatives of one need
-//! parentheses. Without them, `|A(n) | B(n)| n` passes `B(n)` and `n` to one
-//! `or`, and an error of that is replaced.
+//! A `|` also ends a lambda's parameters, so alternatives there need
+//! parentheses. Without them, `|A(n) | B(n)| n` has the parameter `A(n)` and
+//! the body `B(n) | n`. An error in that body is replaced by one about the
+//! alternatives.
 
 use crate::ast::{BinaryOp, Span};
 use crate::declarations as n;
@@ -19,9 +18,11 @@ use crate::hir as h;
 use faun_diagnostics::operators::{self, Regrouped};
 use faun_syntax::ungrouped::{self, Ungrouped};
 
-/// `error`, with what to write instead where it says that the right of a
-/// bitwise operator differs from its left, and either is an unparenthesized
-/// comparison, or the error of a lambda's ungrouped alternatives.
+/// Adds a hint to `error` if it says that the operands of a bitwise operator
+/// differ, and one of them is a comparison without parentheses.
+///
+/// If the error comes from a lambda's alternatives without parentheses, it's
+/// replaced.
 pub(super) fn add_hint(error: PassError, program: &n::Program, text: &str) -> PassError {
     let module = error.at.module;
     if let Some(found) = ungrouped_alternatives(&error, text) {
@@ -42,7 +43,7 @@ pub(super) fn add_hint(error: PassError, program: &n::Program, text: &str) -> Pa
     }
 }
 
-/// The lambda whose alternatives are the operands that `error` marks.
+/// Returns the lambda whose alternatives are the operands that `error` marks.
 fn ungrouped_alternatives(error: &PassError, text: &str) -> Option<Ungrouped> {
     let others = error.secondary.iter().map(|label| label.site);
     let marked: Vec<Span> = std::iter::once(error.at)
@@ -59,8 +60,8 @@ fn ungrouped_alternatives(error: &PassError, text: &str) -> Option<Ungrouped> {
     })
 }
 
-/// Whether a `|` comes before `span`, as it does before each operand of a
-/// lambda's body that is a `|`.
+/// Returns whether a `|` comes just before `span`. This is so for the operands
+/// in the body of `|A(n) | B(n)| n`.
 fn follows_bar(span: Span, text: &str) -> bool {
     let before = Span {
         start: 0,
@@ -69,8 +70,8 @@ fn follows_bar(span: Span, text: &str) -> bool {
     before.text(text).trim_end().ends_with('|')
 }
 
-/// What to write for `expression`, a bitwise operator whose operands `error`
-/// marks, where one side is a comparison.
+/// Returns what to write for `expression`, if it's a bitwise operator whose
+/// operands `error` marks and one side is a comparison.
 fn hint(expression: &h::Expr, error: &PassError, text: &str) -> Option<Regrouped> {
     let marks_left = |left: Span| error.secondary.iter().any(|label| label.site.span == left);
     if let h::ExprKind::Binary(operator, left, right) = &expression.kind
@@ -79,7 +80,7 @@ fn hint(expression: &h::Expr, error: &PassError, text: &str) -> Option<Regrouped
         && marks_left(left.span)
     {
         let written = |span: Span| span.text(text);
-        // A shift beside the bitwise operator takes parentheses with it.
+        // A shift next to the bitwise operator gets parentheses in the hint.
         let beside = |side: &h::Expr| {
             let written = side.span.text(text);
             if shifts(side, text) {
@@ -88,7 +89,7 @@ fn hint(expression: &h::Expr, error: &PassError, text: &str) -> Option<Regrouped
                 written.to_owned()
             }
         };
-        // `flags & 4 == 0`, read `flags & (4 == 0)`.
+        // `flags & 4 == 0` means `flags & (4 == 0)`.
         if let Some(Comparison {
             operator: compared,
             left: low,
@@ -107,7 +108,7 @@ fn hint(expression: &h::Expr, error: &PassError, text: &str) -> Option<Regrouped
                 code,
             });
         }
-        // `0 == flags & 4`, read `(0 == flags) & 4`.
+        // `0 == flags & 4` means `(0 == flags) & 4`.
         if let Some(Comparison {
             operator: compared,
             left: low,
@@ -139,7 +140,7 @@ const fn bitwise(operator: BinaryOp) -> Option<&'static str> {
     }
 }
 
-/// Whether `expression` is a shift written without parentheses.
+/// Returns whether `expression` is a shift written without parentheses.
 fn shifts(expression: &h::Expr, text: &str) -> bool {
     matches!(
         expression.kind,
@@ -153,8 +154,7 @@ struct Comparison<'a> {
     right: &'a h::Expr,
 }
 
-/// The operator of a comparison written without parentheses, and its two
-/// sides.
+/// Returns the parts of a comparison written without parentheses.
 fn comparison<'a>(expression: &'a h::Expr, text: &str) -> Option<Comparison<'a>> {
     let h::ExprKind::Binary(operator, left, right) = &expression.kind else {
         return None;
@@ -178,8 +178,8 @@ fn comparison<'a>(expression: &'a h::Expr, text: &str) -> Option<Comparison<'a>>
     })
 }
 
-/// Whether `written` is one parenthesized expression: its first `(`
-/// closes at its end, as in `(4 == 0)` and not `(a) == (b)`.
+/// Returns whether `written` is one parenthesized expression. The first `(`
+/// closes at the end of `(4 == 0)`, but earlier in `(a) == (b)`.
 fn parenthesized(written: &str) -> bool {
     if !written.starts_with('(') {
         return false;

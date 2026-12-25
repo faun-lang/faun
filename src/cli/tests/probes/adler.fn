@@ -1,4 +1,4 @@
-# Adler-32's sums over `n` bytes, a byte at a time.
+# Computes the two sums of Adler-32 over `n` bytes, one byte at a time.
 
 package {}
 

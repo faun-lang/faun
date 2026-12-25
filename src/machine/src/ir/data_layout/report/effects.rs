@@ -1,6 +1,9 @@
-//! Follow legalized calls, including helper calls and tail calls. A runtime
-//! helper is part of its caller's implementation. A call to another reported
-//! function is a boundary, so we retain a witness for inherited effects.
+//! Finds the effects of each reported function by following its calls, after
+//! legalization.
+//!
+//! The effects of a runtime helper count as effects of its caller. If an effect
+//! comes from a call to another reported function, the report names that
+//! function.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::{self, Display, Formatter};
@@ -28,7 +31,8 @@ pub enum Effect {
 
 #[derive(Debug, Default)]
 pub(super) struct Summary {
-    // None means local. Otherwise record one immediate callee on a path to the effect.
+    // The value is `None` if the function has the effect itself. Otherwise it
+    // is the name of the first reported function on a path to the effect.
     effects: BTreeMap<Effect, Option<String>>,
 }
 
@@ -116,7 +120,8 @@ impl Report {
             if let Some(alloc) = library.heap_entry {
                 graph.seed(alloc.index(), Effect::Heap);
             }
-            // Listed cells can take a free block without calling the general allocator.
+            // This routine can take a cell from a free list without calling the
+            // general allocator, so it needs the effect itself.
             if let Some(CellBlocks::Listed(alloc)) = library.shared_cell {
                 graph.seed(alloc.index(), Effect::Heap);
             }
@@ -173,7 +178,8 @@ impl Calls {
         self.pending.push_back((id, effect));
     }
 
-    // A fact can only go from absent to inherited to local, even in a cycle.
+    // An effect can only go from absent to inherited to local, so this ends
+    // even if functions call each other in a cycle.
     fn propagate(&mut self) {
         while let Some((id, effect)) = self.pending.pop_front() {
             let via = if id < self.boundary {

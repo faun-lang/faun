@@ -1,14 +1,13 @@
 use super::rewrite::{Pass, Rebuild, rebuild};
 use super::{At, Binary, Builder, Class, FunctionId, Op, Program, ValueId, validate};
 
-/// What a value converted to `through` and then to `to` is a conversion of.
+/// The value that the builder converts when it converts a value to `through`
+/// and then to `to`.
 #[derive(Debug, PartialEq, Eq)]
 enum Converted {
-    /// The value itself, with nothing converted.
+    /// Neither: the result is the value itself.
     Unchanged,
-    /// The value, converted once.
     Original,
-    /// The value's conversion to `through`.
     Through,
 }
 
@@ -60,11 +59,12 @@ fn converts_original_where_first_conversion_kept_every_bit() {
         (byte, word, Class::Natural, Converted::Original),
         (byte, Class::Natural, byte, Converted::Unchanged),
         (byte, Class::Natural, word, Converted::Original),
-        // The low byte of a word is not the word.
+        // Converting a word to a byte drops bits, so both conversions are
+        // needed.
         (word, byte, word, Converted::Through),
         (half, byte, half, Converted::Through),
         (half, byte, Class::fixed(4), Converted::Through),
-        // An address is converted to a number only as a word.
+        // An address can only be converted to a number through a word.
         (address, word, byte, Converted::Through),
         (byte, word, address, Converted::Through),
     ];
@@ -92,7 +92,7 @@ fn returns_value_already_at_class() {
     );
 }
 
-/// The instruction that wrote what `main` returns, built by `build`.
+/// Returns the instruction that wrote the value which `build` returns.
 fn written(build: impl FnOnce(&mut Builder) -> ValueId) -> (Op, Class) {
     let (mut program, main) = Program::new("main");
     let mut returned = None;
@@ -194,7 +194,7 @@ fn definitions_distinguish_parameters_and_results_of_one_instruction() {
     assert_eq!(size_of::<Option<super::definitions::InstructionId>>(), 4);
 }
 
-/// Writes each call and each binary operation as a call of the function.
+/// Replaces each call and each binary operation by a call of the function.
 struct Through(FunctionId);
 
 impl Pass for Through {
@@ -210,7 +210,7 @@ impl Pass for Through {
     }
 }
 
-/// The line of each call in the entry, in order.
+/// Returns the line of each call in the entry, in order.
 fn call_lines(program: &Program) -> Vec<Option<u32>> {
     let body = program.function(program.entry()).body().unwrap();
     let line = |op: &Op| match op {
@@ -244,7 +244,7 @@ fn what_is_written_in_place_of_an_operation_is_at_its_line() {
     validate(&program).unwrap();
     assert_eq!(call_lines(&program), [Some(7)]);
 
-    // The sum was written at no line, and so is the call in its place.
+    // The sum has no line, so the call that replaces it has none either.
     let rebuilt = rebuild(&program, &mut Through(through));
     validate(&rebuilt).unwrap();
     assert_eq!(call_lines(&rebuilt), [Some(7), Some(9), None]);

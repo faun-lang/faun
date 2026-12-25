@@ -1,6 +1,7 @@
-# What an operating-system host provides beyond streams: places in files,
-# changes to their names, the generator, the monotonic clock, the wall clock and
-# the environment, each field's and method's type spelled out.
+# Checks the types of what an operating-system host provides beyond streams:
+# reading and writing at a position in a file, renaming files, random bytes, the
+# monotonic clock, the wall clock and the environment. Each definition writes
+# out the type of one field or method.
 
 import faun.host {
   Host,

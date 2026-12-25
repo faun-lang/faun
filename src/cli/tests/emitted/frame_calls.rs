@@ -1,14 +1,15 @@
-//! A function taking more words than a call passes in registers takes them
-//! in a block of its caller's frame, and answers in the same block.
+//! Tests that a function with too many results for the result registers uses a
+//! block in its caller's frame. It takes some of its parameters in the block,
+//! and returns results in the same block.
 
 use faun_machine::ir::{Class, Width};
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// A record of thirteen words threaded through a recursion that changes
-/// one list a step, so every word comes back. `undo` calls it on each turn
-/// and then answers either what it answered or the record it was given.
+/// A record of thirteen words, and `fill`, a recursion that changes one of its
+/// lists on each step. `undo` calls `fill`, and returns either the result or
+/// the record that it passed to `fill`.
 const LEDGER: &str = r#"
 Ledger = {a: List(Nat), b: List(Nat), c: List(Nat), d: List(Nat), total: Nat}
 
@@ -54,8 +55,7 @@ fn takes_a_block(emitted: &Emitted, name: &str) -> bool {
 
 #[test]
 fn passes_a_wide_record_in_a_frame_block() {
-    // Seven words come back, past the six result registers, on each turn
-    // of `undo`.
+    // `fill` returns seven words, and x86-64 has six result registers.
     let emitted = Emitted::of_target(Stage::Target, "x86_64-linux", LEDGER);
     assert!(takes_a_block(&emitted, "fill"));
 }
@@ -64,7 +64,8 @@ fn passes_a_wide_record_in_a_frame_block() {
 fn passes_what_fits_in_registers_as_it_was() {
     let emitted = Emitted::of(Stage::Target, LEDGER);
     assert!(!takes_a_block(&emitted, "count"));
-    // Called once, it would copy into a block what it saves on no other call.
+    // A block saves copies between repeated calls. `undo` isn't called
+    // repeatedly, so a block would cost more than it saves.
     assert!(!takes_a_block(&emitted, "undo"));
     // Eight result registers carry the seven words back.
     let emitted = Emitted::of_target(Stage::Target, "aarch64-macos", LEDGER);
@@ -96,9 +97,9 @@ fn a_record_passed_in_a_block_prints_alike_on_every_target() {
     }
 }
 
-/// Eight words turned over by a fold, as a hash's rounds turn its state,
-/// in a function called twice that takes them in a block, too long to be
-/// written out where it is called.
+/// A fold updates eight words, as the rounds of a hash function update its
+/// state. `stir` is called twice and is too long to be inlined, so it takes the
+/// words in a block.
 const ROUNDS: &str = r#"
 Words = {a: U32, b: U32, c: U32, d: U32, e: U32, f: U32, g: U32, h: U32}
 
@@ -119,7 +120,7 @@ main!(host) -> (
 )
 "#;
 
-/// Reads of the block's words on each turn of the fold.
+/// Returns how many words each step of the fold reads from the block.
 fn block_reads_in_the_fold(source: &str) -> usize {
     Emitted::of_target(Stage::Target, "x86_64-linux", source)
         .function("List.map2.forward+List.fold")
@@ -133,13 +134,13 @@ fn a_loop_keeps_in_registers_what_each_turn_replaces() {
 
 #[test]
 fn a_loop_keeps_in_the_block_what_a_turn_passes_on() {
-    // `h` comes back as it went, so it stays in its word of the block.
+    // `h` never changes, so it stays in its word of the block.
     let kept = ROUNDS.replace("h: g}", "h: h}");
     assert_eq!(block_reads_in_the_fold(&kept), 1);
 }
 
-/// The fold steps the words only where the key is odd, and passes them on
-/// as they were where it is even.
+/// Changes the fold in `source` so that it updates the words only if the key is
+/// odd. If the key is even, it passes them on unchanged.
 fn skipping(source: &str) -> String {
     source.replace(
         "|words, (k, w)| step(words, k, w)",
@@ -149,8 +150,8 @@ fn skipping(source: &str) -> String {
 
 #[test]
 fn a_loop_keeps_in_the_block_what_a_branch_passes_on() {
-    // Where the key is even, every word comes back as it went, so all stay
-    // in the block and that arm writes none of them.
+    // If the key is even, every word is passed on unchanged. So all the words
+    // stay in the block, and that arm writes none of them.
     assert!(block_reads_in_the_fold(&skipping(ROUNDS)) > 0);
 }
 
@@ -179,8 +180,8 @@ fn turned_words_print_alike_on_every_target() {
     }
 }
 
-/// Three lists and a count threaded through a recursion that calls itself
-/// twice, the lists in other places each time, as the towers of Hanoi do.
+/// Three lists and a count, and a recursion that calls itself twice. Each call
+/// passes the lists in a different order, as in the towers of Hanoi.
 const PILES: &str = r#"
 Piles = {from: List(U64), to: List(U64), via: List(U64), moves: U64}
 
@@ -201,8 +202,9 @@ main!(host) -> (
 )
 "#;
 
-/// Most words of each call are already in the block the function was given,
-/// so it passes that on, with no block of its own to copy them to.
+/// Most of the words that each call needs are already in the block that the
+/// function was given. So the function passes on that block, and doesn't copy
+/// the words to a block of its own.
 #[test]
 fn a_call_given_what_its_caller_was_reuses_the_block() {
     let emitted = Emitted::of_target(Stage::Target, "x86_64-linux", PILES);
@@ -210,8 +212,9 @@ fn a_call_given_what_its_caller_was_reuses_the_block() {
     assert_eq!(emitted.function("move").count(Pattern::Frame(80, 8)), 0);
 }
 
-/// The same recursion failing where a larger disk would go on a smaller
-/// one: the second call takes nothing where the first left it.
+/// The same recursion, but it fails if a larger disk would go on a smaller one.
+/// The second call needs none of its words in the place where the first call
+/// left them.
 const CHECKED: &str = r#"
 Piles = {from: List(U64), to: List(U64), via: List(U64), moves: U64}
 
@@ -245,8 +248,8 @@ main!(host) -> (
 )
 "#;
 
-/// Each call takes lists of its own, and what the function was given is
-/// often answered after it.
+/// Each call takes new lists, and the function often returns its own parameters
+/// after the call.
 const KEPT: &str = r#"
 Piles = {from: List(U64), to: List(U64), via: List(U64), moves: U64}
 
@@ -266,8 +269,9 @@ main!(host) -> (
 )
 "#;
 
-/// Once a function reads nothing more of what it was given, its calls take
-/// that block whatever lies in it, and until then one of its own.
+/// Once a function has read everything it needs from its block, it can pass
+/// that block to its calls, whatever is in it. Until then, a call needs a block
+/// of its own.
 #[test]
 fn a_call_reuses_a_block_nothing_is_read_from() {
     for (source, name, bytes, blocks) in [(CHECKED, "move", 80, 0), (KEPT, "nested", 64, 1)] {

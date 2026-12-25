@@ -1,5 +1,6 @@
-//! A list literal of any length compiles on a test thread's stack, for every
-//! target, and runs to the same result on each target that tests run on.
+//! Tests that a list literal of any length compiles for every target on the
+//! stack of a test thread, and gives the same result on each target that the
+//! tests can run.
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use faun_x86_64::X86_64_WINDOWS;
 
 use crate::support::{Package, Ran, faun};
 
-/// The 6502 holds no list longer than its 64 KiB of memory.
+/// A list on the 6502 has to fit in its 64 KiB of memory.
 const ELEMENTS_6502: u32 = 20_000;
 const ELEMENTS: u32 = 100_000;
 
@@ -25,7 +26,8 @@ fn long_literal(elements: u32) -> Package {
     Package::new("long-list-literal", &source)
 }
 
-/// Below 126, the greatest status `wasmtime` lets a program exit with.
+/// Returns the exit status. It is kept below 126 because `wasmtime` rejects
+/// higher statuses.
 fn expected(elements: u32) -> i32 {
     let sum: u32 = (0..elements).map(|n| n % 7).sum();
     i32::try_from(sum % 100).unwrap()
@@ -53,9 +55,9 @@ fn long_list_literal_compiles_on_a_test_thread_for_every_target() {
     assert_eq!(long.run(), u32::try_from(expected(ELEMENTS)).unwrap());
 }
 
-/// No list on the 6502 is this long, so building it could only fail as the
-/// program ran. It is refused where it is written, on every target that
-/// shares the limit and on no other.
+/// The 6502 can't hold a list this long, so building it could only fail while
+/// the program runs. The compiler rejects the literal instead, on every target
+/// with the same limit and on no others.
 #[test]
 fn list_literal_longer_than_any_list_is_refused_at_the_literal() {
     let package = long_literal(70_000);
@@ -89,8 +91,9 @@ fn long_list_literal_runs_on_every_machine() {
     }
 }
 
-/// A literal with an element known only when the program runs in every
-/// thousand, so the program builds it, a cell at a time.
+/// Returns a program whose literal has an element in every thousand that is
+/// known only when the program runs. So the program builds the list, one
+/// element at a time.
 fn built_at_run_time(elements: u32) -> Package {
     let elements: Vec<String> = (0..elements)
         .map(|n| {
@@ -119,9 +122,8 @@ fn compile_time(package: &Package) -> Duration {
     start.elapsed()
 }
 
-/// Eight times the elements take about eight times as long, and well under
-/// the 64 times a quadratic pass would. One that asked every push about the
-/// rest of its body once took 48 s for 100,000 elements.
+/// Eight times the elements should take about eight times as long. A quadratic
+/// pass would take 64 times as long.
 #[test]
 fn literal_built_at_run_time_compiles_in_linear_time() {
     let small_package = built_at_run_time(10_000);

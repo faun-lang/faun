@@ -22,7 +22,8 @@ pub(super) struct Runtime {
     pub(super) word_bits: u16,
 }
 
-/// The routines that walk the claims the elements of one layout hold.
+/// The routines that take and release the claims in the elements of one
+/// layout.
 #[derive(Clone, Copy)]
 pub(super) struct Walkers {
     /// `seq.give.n(object, from, to)`.
@@ -35,15 +36,18 @@ pub(super) struct Walkers {
     stale: FunctionId,
 }
 
-/// Below this, a buffer grows by a copy without asking to grow where it
-/// lies: a block this small is seldom the last made, and its size's list
-/// takes it back. Asking for every buffer cost Goose `respond` 2% more.
+/// The smallest buffer, in bytes, that tries to grow without moving.
+///
+/// Smaller blocks are seldom the last one in the heap, so the attempt would
+/// usually fail. A small block that is freed also goes on the list for its
+/// size and is soon reused. Trying it for every buffer cost Goose `respond` 2%
+/// more.
 const IN_PLACE_BYTES: u64 = 256;
 
 #[derive(Clone, Copy)]
 pub(super) struct ElementLayout<'a> {
     pub(super) element: Element<'a>,
-    /// What walks the claims the elements hold, where they hold any.
+    /// `None` if the elements hold no claims.
     pub(super) walkers: Option<Walkers>,
 }
 
@@ -89,7 +93,6 @@ struct Span {
     to: ValueId,
 }
 
-/// Which end of a sequence grows.
 #[derive(Clone, Copy)]
 enum End {
     First,
@@ -109,8 +112,10 @@ impl Span {
 }
 
 impl Runtime {
-    // Compact targets omit the queue move and keep the single-result
-    // extension helper. Only a moved suffix needs a new start in place.
+    // Returns whether `seq.after` can move a sequence to the front of its own
+    // buffer. The routine then has to return the new start as well. Compact
+    // targets, and elements without claims, leave the move out and return only
+    // the buffer.
     pub(super) const fn slides(self, layout: ElementLayout<'_>) -> bool {
         self.inline_small && layout.walkers.is_some()
     }
@@ -119,12 +124,13 @@ impl Runtime {
         self.word_bits
     }
 
-    /// Count elements `from` up to `to` of `object` as holding claims from
-    /// now on, giving up what any of them held before.
+    /// Adds the slots in `span` to the range of slots that hold claims, which
+    /// the buffer's header records. Claims already in those slots are
+    /// released.
     ///
-    /// Slots beside those counted held nothing, so growing a sequence at
-    /// the `grown` end it was last grown at, which is nearly every time,
-    /// only moves that end.
+    /// Slots outside the recorded range hold no claims. A sequence usually
+    /// grows at the same end as last time, so `span` directly adjoins that
+    /// end of the range. It is then enough to move the end.
     fn claim_slots(b: &mut Builder<'_>, walkers: Walkers, object: ValueId, span: Span, grown: End) {
         let (counted, beside, to) = match grown {
             End::Last => (HIGH, span.from, span.to),
@@ -146,8 +152,8 @@ impl Runtime {
         );
     }
 
-    /// A buffer of `layout` with room for `capacity` elements. Scalar
-    /// layouts can use a fixed slot before asking the arena to grow.
+    /// Allocates a buffer with room for `capacity` elements. Short scalar
+    /// buffers can use one of the fixed slots of [`scalar_workspace`].
     pub(super) fn destination(
         self,
         b: &mut Builder,
@@ -194,11 +200,14 @@ impl Runtime {
         fresh
     }
 
-    /// Make `object` larger without copying its elements, where nothing
-    /// else holds it, its sequence starts at its first element, and it is
-    /// the heap's last block or a mapping of its own, and return it where it
-    /// now lies: with room for `total` elements as a new buffer would have,
-    /// and the slots past the sequence counted as holding claims.
+    /// Tries to grow `object` without copying its elements, and if that works,
+    /// returns the buffer's address from the routine being built.
+    ///
+    /// It only tries if the buffer would be large and the sequence starts at
+    /// its first element. `extend` succeeds if `object` is unshared and is
+    /// either the heap's last block or a mapping of its own. The buffer then
+    /// has room for `capacity` elements, and the slots after the sequence are
+    /// counted as holding claims.
     fn grow_in_place(
         self,
         b: &mut Builder<'_>,
@@ -235,8 +244,9 @@ impl Runtime {
         });
     }
 
-    /// A buffer of `layout` with `room` whose sequence of `len` elements,
-    /// not yet written, lies where `placed` says, and where that starts.
+    /// Allocates a buffer for `total` elements and returns it with the
+    /// position where the caller must write its `len` elements, which `placed`
+    /// decides.
     pub(super) fn placed(
         self,
         b: &mut Builder<'_>,
@@ -246,8 +256,6 @@ impl Runtime {
         placed: Placed,
     ) -> [ValueId; 2] {
         let Destination { fresh, capacity } = self.destination(b, capacity, layout);
-        // Use the buffer end or element count directly to avoid recomputing the
-        // end.
         let (first, at, high) = match placed {
             Placed::AtEnd => {
                 let first = b.binary(Binary::Sub, capacity, total);
@@ -265,10 +273,11 @@ impl Runtime {
         [fresh, at]
     }
 
-    /// A buffer of `layout` with `room`, holding the `len` elements
-    /// from `start` of `object` where `placed` says, with claims to what
-    /// they hold; the `total` less `len` beside them are counted as holding
-    /// claims and free to write. `object` is given up.
+    /// Copies the `len` elements from `start` of `object` to a new buffer,
+    /// with their claims, and releases `object`.
+    ///
+    /// The other `total - len` slots are counted as holding claims, so the
+    /// caller must write them.
     fn grown(
         self,
         b: &mut Builder<'_>,
@@ -284,8 +293,8 @@ impl Runtime {
         let [fresh, at] = self.placed(b, room, len, layout, placed);
         let element = layout.element.packed;
         let stride = number(b, element.size);
-        // Removed elements may still have claims, even when no live
-        // elements remain to copy. Always release the original buffer.
+        // `object` is released even if `len` is zero, since slots outside the
+        // sequence may still hold claims.
         let header = layout.element.header();
         let from = element_at(b, object, header, stride, start, self.word_bits());
         let to = element_at(b, fresh, header, stride, at, self.word_bits());
@@ -300,8 +309,11 @@ impl Runtime {
     }
 }
 
-/// The caller borrows each (address, length) until all pieces have been
-/// copied. At least one piece is nonempty, so the result needs a real buffer.
+/// Defines `seq.concat_bytes`, which joins a table of byte slices, each an
+/// address and a length.
+///
+/// The caller keeps the slices alive until the call returns. At least one
+/// slice must be nonempty, because the result is always a new buffer.
 pub(super) fn define_concat(
     program: &mut Program,
     runtime: Runtime,
@@ -358,8 +370,8 @@ fn write_piece(
     };
     let copy = |b: &mut Builder<'_>| {
         let address = b.convert(A, data);
-        // The writer is itself shared. Emit one native copy here
-        // instead of calling another routine for each piece.
+        // This routine is already shared by every concatenation, so it copies
+        // here instead of calling another shared routine for each piece.
         let mover = match mover {
             Mover::Shared { .. } => Mover::Block,
             other => other,
@@ -467,8 +479,7 @@ fn concat_length(
     })[0]
 }
 
-/// The width a scalar `size` bytes wide is read and written as, where it
-/// is one.
+/// Returns the width that loads a scalar of `size` bytes in one instruction.
 pub(super) fn scalar_width(size: u64, word_bits: u16) -> Option<Width> {
     match size {
         1 => Some(Width::Byte),
@@ -479,11 +490,11 @@ pub(super) fn scalar_width(size: u64, word_bits: u16) -> Option<Width> {
     }
 }
 
-/// Copy `count` elements, each one scalar of `width` and `stride` bytes
-/// apart, from `read` to `write`, front to back where they are written:
-/// read last first where `backward`, and otherwise in order, which a run
-/// moved towards its front within one buffer may be, each read before it
-/// is written over.
+/// The direction in which [`copy_run`] reads. It always writes from the first
+/// element to the last.
+///
+/// `Forward` can also move a run towards the front of its own buffer, since
+/// each element is read before its slot is overwritten.
 #[derive(Clone, Copy)]
 pub(super) enum CopyOrder {
     Forward,
@@ -521,9 +532,11 @@ pub(super) fn copy_run(
     });
 }
 
-/// Room for `total` elements, `len` of them copied from a smaller buffer,
-/// and for as many again as are copied. So a sequence grown many times is
-/// copied a bounded number of times, and one written once has no spare room.
+/// Returns the capacity for a buffer of `total` elements, `len` of them copied
+/// from an older buffer. It leaves `len` slots spare.
+///
+/// A sequence that grows many times is therefore copied a bounded number of
+/// times, and one that is written once gets no spare room.
 pub(super) fn room_for(
     b: &mut Builder<'_>,
     len: ValueId,
@@ -534,7 +547,8 @@ pub(super) fn room_for(
     least_room(b, room, element)
 }
 
-/// `capacity`, or what the smallest buffer has room for where that is more.
+/// Returns `capacity`, or the smallest capacity a buffer may have if that is
+/// larger.
 pub(super) fn least_room(b: &mut Builder<'_>, capacity: ValueId, element: &Packed) -> ValueId {
     let least = number(b, minimum_capacity(element.size));
     greater(b, capacity, least)
@@ -545,12 +559,13 @@ fn greater(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
     b.if_(less, &[W], |b| b.yield_(&[right]), |b| b.yield_(&[left]))[0]
 }
 
-/// Whether `count` elements from `from_start` of `from`, reversed before the
-/// `len` from `start` of `buffer`, are turned round where they lie: where
-/// the other is empty and nothing else holds `from`, or where they are the
-/// very elements in front of the other in the same buffer, which nothing
-/// but the two holds, as a list's own front turned round before its rest
-/// is: `p.take(n).reverse().concat(p.drop(n))`.
+/// Returns whether `from.reverse().concat(buffer)` can reverse the `from`
+/// slice in place.
+///
+/// There are two cases. If `buffer`'s slice is empty, `from` must be unshared.
+/// Otherwise both slices must be in one buffer that nothing else uses, with
+/// `from`'s slice directly before the other. An example is
+/// `p.keep(n).reverse().concat(p.drop(n))`.
 pub(super) fn in_place(
     b: &mut Builder<'_>,
     BufferSlice { buffer, start, len }: BufferSlice,
@@ -591,11 +606,12 @@ pub(super) fn in_place(
 pub(super) const SMALL_BYTES: u64 = 256;
 const SCALAR_BUFFERS: u64 = 3;
 
-/// A bounded alternative to arena growth for short scalar sequences.
-/// Slots share the regular buffer header and are outside the heap arena ring. A
-/// claim of
-/// zero makes a slot available. Every other count has its normal ownership
-/// meaning, including in-place writes when only one sequence holds the slot.
+/// Defines `seq.small`, which gives short scalar sequences one of a few fixed
+/// buffers outside the heap, or a heap block if all of them are in use.
+///
+/// A slot has the usual buffer header. A count of zero marks it as free. Any
+/// other count is an ordinary reference count, so a slot with one claim is
+/// written in place.
 pub(super) fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId {
     let slot_bytes = Header::Scalar.words() * 8 + SMALL_BYTES;
     let data = p.global(&vec![
@@ -634,11 +650,11 @@ fn allocated_stride(b: &mut Builder<'_>, stride: ValueId) -> ValueId {
     b.binary(Binary::Add, stride, none)
 }
 
-/// The words of a block the allocator counts itself.
+/// The words at the start of a block that the allocator includes itself.
 const BLOCK_WORDS: u64 = 3;
 
-/// The bytes a buffer asks the allocator for: its elements, and what its
-/// header has beyond the allocator's own words.
+/// Returns the size to request from the allocator, which adds its own
+/// [`BLOCK_WORDS`] words.
 fn buffer_bytes(
     b: &mut Builder,
     capacity: ValueId,
@@ -656,8 +672,8 @@ fn buffer_bytes(
     b.binary(Binary::Add, elements, fixed)
 }
 
-/// Allocate a buffer with room for `capacity` scalars one `stride` apart,
-/// holding none of them yet.
+/// Allocates an empty buffer with room for `capacity` scalars of `stride`
+/// bytes.
 pub(in crate::ir) fn allocate(
     b: &mut Builder<'_>,
     allocate: FunctionId,
@@ -671,9 +687,12 @@ pub(in crate::ir) fn allocate(
     object
 }
 
-/// How the runtime copies a run of bytes: a block copy where the target
-/// selects one, in place or in a routine of one block copy for each way
-/// the runs may lie, and otherwise a call to `seq.move`'s loops.
+/// How the runtime copies bytes.
+///
+/// `Block` writes a block copy where it is needed. `Shared` calls a routine
+/// that contains one, `disjoint` or `downward`, except for short copies of a
+/// known length. `Routine` calls the loops of `seq.move`, for a target without
+/// block copies.
 #[derive(Clone, Copy)]
 pub(super) enum Mover {
     Block,
@@ -698,7 +717,6 @@ impl Mover {
         }
     }
 
-    /// Copy the `count` bytes from `from` to `to`.
     pub(super) fn copy(self, b: &mut Builder<'_>, run: BufferMove, overlap: Overlap) {
         let BufferMove { from, count, to } = run;
         let routine = match self {
@@ -724,8 +742,7 @@ impl Mover {
     }
 }
 
-/// `name(source, dest, bytes)`: one block copy whose runs lie as `overlap`
-/// says.
+/// Defines `name(source, dest, bytes)`, which contains one block copy.
 fn define_block_move(program: &mut Program, name: &str, overlap: Overlap) -> FunctionId {
     let id = program.declare(name, &[A, A, W], &[]);
     program.define(id, |b, args| {
@@ -735,10 +752,11 @@ fn define_block_move(program: &mut Program, name: &str, overlap: Overlap) -> Fun
     id
 }
 
-/// `seq.move(source, dest, bytes)`: copy a run of bytes, a word at a time
-/// while a word is left and a byte at a time after. A sequence of bytes can
-/// start anywhere, so a processor that loads only aligned words copies one
-/// by bytes.
+/// Defines `seq.move(source, dest, bytes)`, which copies whole words and then
+/// the remaining bytes.
+///
+/// If the processor only loads aligned words, a run that isn't aligned is
+/// copied byte by byte. A byte slice can start at any address.
 fn define_move(program: &mut Program, word_bits: u16, access: WordAccess) -> FunctionId {
     let word = u64::from(word_bits / 8);
     let id = program.declare("seq.move", &[A, A, W], &[]);
@@ -785,10 +803,12 @@ fn are_aligned(b: &mut Builder<'_>, addresses: [ValueId; 2], word: u64) -> Value
     b.compare(Relation::Equal, past, zero)
 }
 
-/// Define `release`, which gives up a buffer that is one of `elements`,
-/// each with what gives up the claims it holds: where this is the last
-/// claim, every element the buffer holds claims for, then the block. A
-/// buffer that may be one of several says which in its header.
+/// Defines `release`, which releases one claim to a buffer. With the last
+/// claim, it first releases the claims in the elements and then the block.
+///
+/// `elements` lists the kinds of element that such a buffer can hold, and the
+/// header says which one it holds if there are several. `scalars` says that
+/// some of the buffers hold elements without claims.
 pub(super) fn define_release(
     program: &mut Program,
     runtime: Runtime,
@@ -820,8 +840,8 @@ pub(super) fn define_release(
     });
 }
 
-/// Call the routine of the first of `elements` whose variant the buffer
-/// holds. It holds one of them, so the last is not tested.
+/// Releases the elements with the routine that matches the buffer's variant.
+/// The last kind is not tested, because it is the only one left.
 fn give_one_of(
     b: &mut Builder<'_>,
     elements: &[(Option<u64>, Walkers)],
@@ -852,7 +872,8 @@ fn give_one_of(
     );
 }
 
-/// The returned buffer must be unshared with space before the sequence.
+/// Defines a routine that returns an unshared buffer with a free slot directly
+/// before the sequence.
 pub(super) fn define_reserve(
     program: &mut Program,
     id: FunctionId,
@@ -873,8 +894,8 @@ pub(super) fn define_reserve(
             both,
             &[A],
             |b| {
-                // The unshared buffer can still own a claim left by a longer
-                // sequence.
+                // The slot may still hold a claim from a longer sequence that
+                // used this buffer before.
                 if let Some(walkers) = layout.walkers {
                     let slot = b.binary(Binary::Sub, start, one);
                     if naturals_only(layout.element) {
@@ -898,8 +919,8 @@ pub(super) fn define_reserve(
     });
 }
 
-/// Whether every leaf of `element` holding a claim is a natural, of an
-/// element its buffer's family holds alone.
+/// Returns whether all the claims in `element` are to naturals. It is false if
+/// the buffer's header has to say which kind of element it holds.
 fn naturals_only(element: Element<'_>) -> bool {
     element.held.variant.is_none()
         && element.claims().next().is_some()
@@ -908,12 +929,13 @@ fn naturals_only(element: Element<'_>) -> bool {
             .all(|((_, kind), _)| kind == super::super::packing::NATURAL)
 }
 
-/// Count `slot`, just before a sequence of `element`s whose every claim
-/// is a natural, as holding claims, giving up what it held, as
-/// [`Runtime::claim_slots`] does. A slot already counted that holds only
-/// naturals small enough to hold no claim has nothing to give up, and
-/// nearly every push onto a list popped before finds one so, so it is
-/// written without walking it.
+/// Like [`Runtime::claim_slots`] for the one slot before a sequence whose
+/// elements only hold claims to naturals.
+///
+/// If the slot already counts as holding claims, its old element often holds
+/// only immediate naturals, which have no claim to release. A push onto a list
+/// that was popped before usually finds such a slot, so this case is tested
+/// here and avoids a call.
 fn claim_small_slot(
     b: &mut Builder<'_>,
     walkers: Walkers,
@@ -955,7 +977,7 @@ fn claim_small_slot(
     );
 }
 
-/// Whether every natural `slot` of `object` holds is immediate.
+/// Returns whether all the naturals in `slot` are immediate.
 fn immediate_at(
     b: &mut Builder<'_>,
     element: Element<'_>,
@@ -988,14 +1010,14 @@ pub(super) fn define_copies(program: &mut Program, runtime: Runtime, reversed: &
     }
 }
 
-/// `seq.room.n(target, start, len, count)`: a buffer nothing else holds with
-/// room for `count` elements of `element` before the sequence of `len` from
-/// `start` of `target`, whose claim this takes, and those elements counted
-/// as holding claims and free to write.
+/// Defines `seq.room.n(target, start, len, count)`, which returns an unshared
+/// buffer with `count` slots before the sequence. It consumes the claim to
+/// `target`.
 ///
-/// One nothing else holds with that room is written in place, giving up
-/// whatever claims a longer sequence left there. Otherwise its elements are
-/// copied to the end of one with the room [`room_for`] gives, as a push would.
+/// The caller must write the new slots, which are counted as holding claims.
+/// If `target` is unshared and has the room, it is returned itself, and old
+/// claims in those slots are released. Otherwise the elements are copied to
+/// the end of a buffer with the capacity that [`room_for`] gives.
 pub(super) fn define_room(
     program: &mut Program,
     id: FunctionId,
@@ -1040,10 +1062,10 @@ fn reuse_front(
         len,
     } = slice;
     let header = layout.element.form.header(layout.element.packed);
-    // A queue can run out of room at the back while the front
-    // holds discarded elements. Move a live suffix only when
-    // the discarded prefix is at least as long, paying for the
-    // move and keeping source and destination disjoint.
+    // A queue can run out of room at the back while its front holds elements
+    // that were already removed. The sequence is moved to the front only if
+    // the removed part is at least as long. That pays for the move, and the
+    // source and destination can't overlap.
     if runtime.inline_small
         && let Some(walkers) = layout.walkers
     {
@@ -1079,16 +1101,18 @@ fn reuse_front(
     }
 }
 
-/// `seq.after.n(object, start, len, count)`: a buffer nothing else holds
-/// with room for `count` elements of `element` after the sequence of `len`
-/// from `start` of `object`, whose claim this takes, and those elements
-/// counted as holding claims and free to write.
+/// Defines `seq.after.n(object, start, len, count)`, which returns an unshared
+/// buffer with `count` slots after the sequence. It consumes the claim to
+/// `object`.
 ///
-/// One nothing else holds with that room is written in place, giving up
-/// whatever claims a longer sequence left there. Otherwise its elements are
-/// moved to the front if a discarded prefix can hold them, or copied
-/// to the start of one with the room [`room_for`] gives, so a run of appends
-/// copies each element a bounded number of times.
+/// The caller must write the new slots, which are counted as holding claims.
+/// If `object` is unshared and has the room, it is returned itself, and old
+/// claims in those slots are released. If the removed elements at its front
+/// leave enough room, the sequence is moved there.
+///
+/// Otherwise the elements are copied to the start of a buffer with the
+/// capacity that [`room_for`] gives, so a run of appends copies each element a
+/// bounded number of times.
 pub(super) fn define_after(
     program: &mut Program,
     id: FunctionId,
@@ -1133,7 +1157,9 @@ pub(super) fn define_after(
     });
 }
 
-/// Copy before replacing an element if another sequence shares the buffer.
+/// Defines a routine that prepares a buffer for replacing the element at
+/// `index`. It copies a shared buffer and releases the claims in the old
+/// element.
 pub(super) fn define_own(
     program: &mut Program,
     id: FunctionId,
@@ -1167,9 +1193,9 @@ pub(super) fn define_own(
     });
 }
 
-/// `seq.copy_reversed(last, dest, count, stride)`: copy `count` elements
-/// `stride` bytes apart ending with the one at `last`, last first. No claim
-/// is taken.
+/// Defines `seq.copy_reversed(last, dest, count, stride)`, which copies
+/// `count` elements in reverse order, starting with the one at `last`. The
+/// caller has to take the claims for the copies.
 fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime, strides: &[u64]) {
     program.define(id, |b, args| {
         let (last, dest, count, stride) = (args[0], args[1], args[2], args[3]);
@@ -1201,14 +1227,9 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime,
     });
 }
 
-/// `seq.reverse(first, count, stride)`: turn round, where they lie, the
-/// `count` elements `stride` bytes apart from `first`: the first and last
-/// exchanged, then the second and the one before the last, until they meet.
-/// Nothing is claimed or given up, since every element is still held once.
-/// One element of `stride` bytes moved from `read` to `write`: an element
-/// one, two, four or a word's bytes wide, of the widths `strides` says
-/// elements copied so have, is read and written as one, and any other moved
-/// by a call.
+/// Copies one element of `stride` bytes. An element as wide as a scalar in
+/// `strides` is copied by one load and store, and any other by the general
+/// copy.
 fn moved(b: &mut Builder<'_>, runtime: Runtime, copy: ElementCopy, strides: &[u64]) {
     // On a 16-bit target, the call is smaller than the width tests it replaces.
     let widths: Vec<Chunk> = [
@@ -1239,8 +1260,8 @@ fn moved(b: &mut Builder<'_>, runtime: Runtime, copy: ElementCopy, strides: &[u6
     each(b, runtime, copy, &widths);
 }
 
-/// `moved` by the first of `widths` from the last, and by a call where
-/// none is as wide as an element.
+/// Tests `stride` against the widest of `widths` first, and falls back to the
+/// general copy.
 fn each(b: &mut Builder<'_>, runtime: Runtime, copy: ElementCopy, widths: &[Chunk]) {
     let ElementCopy {
         source: read,
@@ -1333,9 +1354,8 @@ fn exchange(
     });
 }
 
-/// Take or give up the claims each element from `from` up to `to` holds,
-/// where `place` says each lies: each leaf at its place in the layout, by
-/// what gives it up.
+/// Takes or releases every claim in the elements `from..to`. `place` returns
+/// the address of an element.
 fn each_claim(
     b: &mut Builder<'_>,
     claims: Claims,
@@ -1363,9 +1383,9 @@ fn each_claim(
     });
 }
 
-/// The routines that take claims to what the elements of one layout hold.
-/// They ask nothing of what gives a claim up, so every type of element
-/// laid out alike shares them.
+/// The routines that take claims for the elements of one layout. They don't
+/// depend on how a claim is released, so all element types with the same
+/// layout share them.
 #[derive(Clone, Copy)]
 pub(super) struct Takers {
     /// `seq.claim.n(dest, count)`.
@@ -1374,9 +1394,9 @@ pub(super) struct Takers {
     carry: FunctionId,
 }
 
-/// Define the routines taking claims to what elements laid out as
-/// `element` hold, the `n`th layout to hold any: `seq.claim.n(dest, count)`
-/// takes a claim to what each of the `count` elements at `dest` holds.
+/// Defines the [`Takers`] of `element`'s layout, the `n`th that holds claims.
+/// `seq.claim.n(dest, count)` takes every claim in the `count` elements at
+/// `dest`.
 pub(super) fn define_takers(
     program: &mut Program,
     runtime: Runtime,
@@ -1403,10 +1423,9 @@ pub(super) fn define_takers(
     takers
 }
 
-/// Define the routines that give up what the elements of one type hold,
-/// the `n`th to hold any, beside those that take claims to it:
-/// `seq.give.n(object, from, to)` gives up what the elements `from` up to
-/// `to` of `object` hold.
+/// Defines the routines that release the claims in elements of one type, the
+/// `n`th that holds any. `seq.give.n(object, from, to)` releases those in the
+/// elements `from..to`.
 pub(super) fn define_walkers(
     program: &mut Program,
     runtime: Runtime,
@@ -1441,13 +1460,14 @@ pub(super) fn define_walkers(
     walkers
 }
 
-/// `seq.carry.n(buffer, start, dest, count)`: count the claims of the
-/// `count` elements copied to `dest` from `start` of `buffer`, which is
-/// about to be given up.
+/// Defines `seq.carry.n(buffer, start, dest, count)`, which provides the
+/// claims for elements that were just copied to `dest`. The caller releases
+/// `buffer` afterwards.
 ///
-/// Where nothing else holds the buffer and it counts no other slot, the
-/// elements take their claims with them: the buffer is left counting none,
-/// so giving it up gives up no element. Otherwise each copy takes a claim.
+/// If `buffer` is unshared and only the copied slots hold claims, the copies
+/// take these claims over. The buffer's range of claims is then set to empty,
+/// so that releasing it leaves the elements alone. Otherwise the routine takes
+/// new claims.
 fn define_carry(program: &mut Program, takers: Takers) {
     program.define(takers.carry, |b, args| {
         let (buffer, start, dest, count) = (args[0], args[1], args[2], args[3]);
@@ -1474,15 +1494,15 @@ fn define_carry(program: &mut Program, takers: Takers) {
     });
 }
 
-/// `seq.stale.n(object, from, to)`: count the slots `from` up to `to` of
-/// `object` as holding claims, giving up what any of them held before.
+/// Defines `seq.stale.n(object, from, to)`, the general case of
+/// [`Runtime::claim_slots`].
 fn define_stale(program: &mut Program, walkers: Walkers) {
     program.define(walkers.stale, |b, args| {
         let (object, from, to) = (args[0], args[1], args[2]);
         let low = b.load(Width::Word, object, Offset::Words(LOW));
         let high = b.load(Width::Word, object, Offset::Words(HIGH));
-        // How far the slots counted start past the new ones, and end
-        // short of them: either is zero where they do not.
+        // The parts of `from..to` before and after the recorded range hold no
+        // claims, so only the rest is released.
         let later = b.binary(Binary::Monus, low, from);
         let shorter = b.binary(Binary::Monus, to, high);
         let stale_from = b.binary(Binary::Add, from, later);
@@ -1496,10 +1516,12 @@ fn define_stale(program: &mut Program, walkers: Walkers) {
     });
 }
 
-/// `seq.begin.n(object, total)`: what [`define_grow`]'s routine answers for
-/// a sequence of no elements, whose buffer, often the empty list in the
-/// image, is given up. That is only once the new one is allocated: a caller
-/// takes the same address for the sequence having stayed where it was.
+/// Defines `seq.begin.n(object, total)`, the case of [`define_grow`] for an
+/// empty sequence. `object` is often the constant empty list.
+///
+/// The new buffer is allocated before `object` is released, so that their
+/// addresses differ. Callers compare the two addresses to find out whether the
+/// sequence moved.
 fn define_begin(
     program: &mut Program,
     name: &str,
@@ -1523,9 +1545,11 @@ fn define_begin(
     id
 }
 
-/// `seq.grow.n(object, start, len, total)`: [`Runtime::grown`] for one
-/// layout and placement, so that each routine growing a sequence calls for
-/// a larger buffer and keeps nothing of its own across the call.
+/// Defines `seq.grow.n(object, start, len, total)`, which moves a sequence to
+/// a larger buffer, or grows its buffer in place.
+///
+/// This is a separate routine so that its callers have no values to keep in
+/// registers across the calls it makes.
 pub(super) fn define_grow(
     program: &mut Program,
     n: usize,
@@ -1534,8 +1558,9 @@ pub(super) fn define_grow(
     placed: Placed,
 ) -> FunctionId {
     let id = program.declare(&format!("seq.grow.{n}"), &[A, W, W, W], &[A]);
-    // A zero-byte move is valid. Keep to the one routine on targets with
-    // limited code space.
+    // An empty sequence needs no special case, because a move of zero bytes is
+    // valid. Targets with little room for code leave out the faster
+    // `seq.begin`.
     let begin = runtime
         .inline_small
         .then(|| define_begin(program, &format!("seq.begin.{n}"), layout, runtime, placed));

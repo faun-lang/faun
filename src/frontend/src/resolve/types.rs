@@ -125,8 +125,8 @@ fn resolve_representation(
                     Ok(h::ConstructorDecl { name, fields })
                 })
                 .collect::<Result<Vec<h::ConstructorDecl>, PassError>>()?;
-            // `T : [T(X)]` is what `T : X` is short for, so the two are one
-            // declaration: a wrapper, whose record fields read through.
+            // `T : X` is short for `T : [T(X)]`, so both declare a wrapper. The
+            // fields of a record in a wrapper can be read directly.
             let own = binding
                 .constructors
                 .get(&symbols.intern(data.name.text(source)));
@@ -215,7 +215,8 @@ pub(super) fn resolve_signature(
         .find_map(|&ty| handed_out_rest(tree, source, &is_alias, ty, Flow::In))
         .or_else(|| handed_out_rest(tree, source, &is_alias, signature.ty.result, Flow::Out))
         .or_else(|| {
-            // The caller supplies what a bound requires, as it does a callback.
+            // The caller supplies the member that a bound requires, as it
+            // supplies a callback.
             constraints.into_iter().find_map(|required| {
                 tree[required.parameters]
                     .iter()
@@ -353,7 +354,8 @@ pub(super) fn resolve_constraint(
     })
 }
 
-/// Only a function signature may contain a hole for its clauses to infer.
+/// Resolves a type that can't contain `_`. Only the signature of a function can
+/// leave a type for its clauses to infer.
 pub(super) fn written_type(
     module: ModuleId,
     ty: s::TypeId,
@@ -367,7 +369,7 @@ pub(super) fn written_type(
     resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
 }
 
-/// Which way a value crosses the definition's boundary.
+/// The direction in which a value passes between a definition and its caller.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Flow {
     /// The caller gives the value to the definition.
@@ -377,7 +379,8 @@ pub(super) enum Flow {
 }
 
 impl Flow {
-    /// A function's parameters cross the other way from the function.
+    /// The parameters of a function pass in the opposite direction to the
+    /// function itself.
     pub(super) const fn reversed(self) -> Self {
         match self {
             Self::In => Self::Out,
@@ -386,9 +389,11 @@ impl Flow {
     }
 }
 
-/// Find a row with `*` that the definition gives out: in its result, or in
-/// what it passes to a callback. An alias's arguments are left to the check
-/// after expansion, since the alias may pass them the other way.
+/// Finds a row with `*` in a type that the definition gives out, in its result
+/// or in an argument to a callback.
+///
+/// The arguments of an alias are skipped, because the alias may pass them in
+/// the other direction. They are checked after expansion.
 fn handed_out_rest(
     tree: &s::Tree,
     source: &str,

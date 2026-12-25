@@ -1,6 +1,7 @@
-# The words of a text of `n` words, split at its spaces: their number and a
-# sum over their lengths and first letters. Each word is built backwards a
-# byte at a time and reversed where it ends, and so is the list of words.
+# Splits a text of `n` words at its spaces. Prints the number of words and a sum
+# over their lengths and first letters. Builds each word backwards, one byte at
+# a time, and reverses it where it ends. The list of words is built backwards
+# and reversed too.
 
 package {}
 

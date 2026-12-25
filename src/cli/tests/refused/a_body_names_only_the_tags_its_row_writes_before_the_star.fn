@@ -1,6 +1,6 @@
-# The caller's rest may or may not hold `Denied`: the body cannot say, so
-# naming it is rejected, as reading a field a record with `*` does not
-# write is.
+# The caller chooses which other tags `*` stands for, so the body can't know
+# whether `Denied` is one of them. In the same way, a body can't read a field
+# that a record with `*` doesn't write.
 describe : [NotFound, *] -> Nat
 describe(NotFound) -> 1
 describe(Denied) -> 2

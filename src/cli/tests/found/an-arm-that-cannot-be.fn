@@ -1,4 +1,7 @@
-# `far` can never be 251, so that arm says nothing of the arm before it.
+# `far` is 0 or 500, so the arm for 251 never runs. A match records what the
+# result of each arm says about the values it came from. For an arm that can't
+# occur, this was added to the arm before it. A length was lost, and the program
+# printed an empty line for a zero.
 main!(host) -> (
   n = host.args!().size() + 6
   walked = List.range(n).fold(End, |_walked, _x| More(End, End))

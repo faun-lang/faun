@@ -1,4 +1,5 @@
-//! Sockets and the poller, as programs run on this machine.
+//! Tests programs that use sockets and the poller, on the machine that runs the
+//! tests.
 
 #![cfg(any(
     all(target_arch = "x86_64", target_os = "linux"),
@@ -14,8 +15,8 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Accepts each connection without the poller, and then waits on it with the one
-/// poller.
+/// Accepts each connection without the poller, then waits for it with a poller
+/// that is used for all of them.
 const REUSED_ID: &str = "import faun {Ip}
 import faun.host {TcpListener, TcpStream}
          import poller {Poller, Source.*, Event.*, Next.*}
@@ -157,7 +158,7 @@ impl Drop for Server {
     }
 }
 
-/// `source` with the poller library to use.
+/// Adds a header to `source` that imports the poller library.
 fn with_poller(name: &str, source: &str) -> support::Package {
     let poller = support::library("poller").join("src/poller");
     let package = support::Package::new(name, source);
@@ -257,8 +258,8 @@ fn poller_waits_for_connection_or_input() {
     assert_eq!(ran.stdout, "[104, 101, 121]\n", "{}", ran.stderr);
 }
 
-/// A connection is answered line by line: a greeting through a reader, then
-/// each line as it arrives.
+/// The server reads a greeting through a reader, then answers each line as it
+/// arrives.
 #[test]
 fn blocking_server_maps_lines() {
     let package = support::Package::new("map-connection", MAP_CONNECTION);
@@ -273,7 +274,8 @@ fn blocking_server_maps_lines() {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     stream.write_all(b"hello\n").unwrap();
-    // The reader would keep a line that arrived with the greeting.
+    // The test waits for the answer before it sends more lines, because the
+    // reader would keep any that arrived with the greeting.
     let mut answer = [0; 5];
     stream.read_exact(&mut answer).unwrap();
     assert_eq!(&answer, b"ready");
@@ -292,7 +294,7 @@ struct Echo {
     _built: support::BuiltExamples,
 }
 
-/// The poller's `echo` example, which may open `most` descriptors.
+/// Starts the poller's `echo` example with a limit of `most` open descriptors.
 fn start_echo(most: u32) -> Echo {
     let built = support::BuiltExamples::new("poller", &["echo"]);
     let port = find_free_port();
@@ -333,8 +335,8 @@ fn echo_serves_many_clients() {
     }
 }
 
-/// A client that reads nothing at first leaves the server with writes that the
-/// system takes only part of.
+/// The client reads nothing at first, so the system accepts only part of some
+/// of the server's writes.
 #[test]
 fn echo_sends_every_byte() {
     let echo = start_echo(256);
@@ -355,8 +357,8 @@ fn echo_sends_every_byte() {
     assert!(echoed == sent, "{} bytes came back", echoed.len());
 }
 
-/// Clients whose sockets are always ready keep no other waiting, nor a request to
-/// stop.
+/// Clients whose sockets are always ready must not keep the server from serving
+/// others or from handling a request to stop.
 #[test]
 fn busy_clients_starve_nothing() {
     let mut echo = start_echo(256);
@@ -402,7 +404,8 @@ fn echo_reads_past_urgent_data() {
     assert_eq!(&echoed, b"beforeafter");
 }
 
-/// A server with no descriptors left accepts again once some are closed.
+/// A server that has run out of descriptors must accept connections again once
+/// some are closed.
 #[test]
 fn echo_outlasts_its_descriptors() {
     let echo = start_echo(16);
@@ -415,9 +418,11 @@ fn echo_outlasts_its_descriptors() {
     assert_echoes(&mut connect(echo.port), "served again");
 }
 
-/// Ends what `client` sends, and waits for the server to close its side, so that
-/// the server has the descriptor again. Linux keeps a connection waiting that a
-/// server has no descriptor for, but macOS closes it.
+/// Closes the client's sending side and waits until the server closes its own,
+/// which frees the server's descriptor.
+///
+/// When the server has no descriptor for a connection, Linux keeps the
+/// connection waiting and macOS closes it.
 fn end_and_wait(client: &mut TcpStream) {
     let _ = client.shutdown(std::net::Shutdown::Write);
     match client.read(&mut [0]) {
@@ -426,8 +431,9 @@ fn end_and_wait(client: &mut TcpStream) {
     }
 }
 
-/// A socket's id is used again once it is closed, so a poller must tell its watcher
-/// of a new one that has an id it knows.
+/// The system reuses a socket's id after the socket is closed. The poller must
+/// register the new socket with the system's watcher, even though it has seen
+/// the id before.
 #[test]
 fn poller_watches_reused_ids() {
     let package = with_poller("reused-id", REUSED_ID);

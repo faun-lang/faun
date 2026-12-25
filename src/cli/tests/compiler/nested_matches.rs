@@ -1,14 +1,19 @@
-//! Tests that an arm many paths select, which becomes a function they call,
-//! runs as a copy of it would: it reads the names around it, calls effects in
-//! order, and returns early from the function it was written in.
+//! Tests an arm that many paths select. The compiler makes the arm a function
+//! that those paths call.
+//!
+//! The function must run as a copy of the arm would. It reads the names around
+//! it, calls effects in order, and returns early from the function that the arm
+//! was written in.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 use std::fmt::Write as _;
 
-/// Enough to share arms, whose copies would not fit the 6502.
+/// Deep enough that arms are shared. With copies of the arms, the program
+/// wouldn't fit the 6502.
 const DEPTH: usize = 8;
 
-/// These end at a match, at a `?` and at the last level.
+/// With these numbers, the walk ends at a match, at a `?` and at the last
+/// level.
 const NUMBERS: [usize; 4] = [0, 7, 9, 13];
 
 fn source() -> String {

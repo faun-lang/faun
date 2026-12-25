@@ -1,14 +1,15 @@
-//! Lists of bytes reach the target's routines a byte to an element, on every
-//! target, whatever Barb's ranges say of their elements. A rotation is one
-//! whose ranges are wider than a byte: its result is the sum of two parts,
-//! each bounded alone.
+//! Tests that a list of bytes is stored one byte per element when it is passed
+//! to a target's routines, whatever ranges Barb computes for the elements.
+//!
+//! A rotated byte is a good test. Its result is a sum of two parts that are
+//! bounded separately, so its range is wider than a byte.
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{Executable, MACHINES, Package, Ran, faun};
 use faun_machine::ir::block::Match;
 
-/// The fuzzer's program, as its shrinker left it: a list of rotated bytes
-/// under a condition, beside the arguments that `stop` would report.
+/// A program found by the fuzzer, after shrinking. It has a list of rotated
+/// bytes under a condition, beside the arguments that `stop` would report.
 const FOUND: &str = r#"
     import faun {Succ}
 
@@ -33,10 +34,12 @@ const FOUND: &str = r#"
     )
 "#;
 
-/// Every way a list of bytes is made, each written, opened as a path and read
-/// into, beside rotated bytes: one rotated byte, a list built at run time from
-/// one, a list that holds none, an empty list, a known list, a view, and what
-/// a read filled.
+/// Makes a list of bytes in every way: one rotated byte, a list built from it
+/// at run time, a list without rotated bytes, an empty list, a constant list, a
+/// view, and the result of a read.
+///
+/// The program writes each list to standard output beside rotated bytes. It
+/// also opens a file whose name is made of rotated bytes.
 const EVERY_LIST: &str = r#"
     import faun.host {InputFile}
 
@@ -75,8 +78,8 @@ const EVERY_LIST: &str = r#"
     )
 "#;
 
-/// What a read filled, beside rotated bytes, with no routine reading bytes, so
-/// only the exit status says which byte was read.
+/// Reads bytes into a list beside rotated bytes. No routine reads the list, so
+/// only the exit status shows which byte was read.
 const READ_ONLY: &str = r"
     main!(host) -> (
       args = host.args!()
@@ -217,9 +220,11 @@ fn only_unit_steps_can_skip_to_the_first_matching_byte() {
     }
 }
 
-/// A miss that passes every other argument on unchanged, or adds one to a
-/// single counter, skips to the first match. One that changes anything else,
-/// or does anything before calling again, is a plain loop.
+/// A loop can skip to the first match if each miss passes the other arguments
+/// on unchanged, or adds one to a single counter.
+///
+/// If a miss changes anything else, or does other work first, the loop reads
+/// one byte at a time.
 #[test]
 fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
     let source = r#"
@@ -251,10 +256,12 @@ fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
     }
 }
 
-/// However a test says which few bytes stop a walk, it skips to the first
-/// of them. A walk that counts them skips to the next where they are no more
-/// than four, since a count of one costs less than starting a search. One
-/// that stops at many bytes is a plain loop, since its runs are short.
+/// A search that stops at a few different bytes skips to the first, however the
+/// test is written. One that stops at many has short runs, so it reads byte by
+/// byte.
+///
+/// A loop that counts matches skips only for at most four different bytes.
+/// Starting a search costs more than counting one match.
 #[test]
 fn a_walk_skips_to_the_first_of_a_few_bytes() {
     let is_mark = |byte: u8| b",;\n".contains(&byte);
@@ -319,9 +326,11 @@ const SKIPPING: &str = r#"
     )
 "#;
 
-/// Runs `after`, whose miss calls `after(miss)`, on runs of misses of every
-/// length a vector meets, alone and followed by a match, and checks where
-/// each stops and what its arguments add up to.
+/// Runs `after` on inputs with runs of misses, where each miss calls
+/// `after(miss)`. The lengths of the runs cover the edges of a vector.
+///
+/// Each run is tried alone and followed by a match, and the test checks the
+/// stopping place and the final arguments.
 fn runs_past_misses(program: &Executable, miss: &str) {
     let step = |name: &str, n: usize| {
         [1, 2]
@@ -350,9 +359,9 @@ fn runs_past_misses(program: &Executable, miss: &str) {
     }
 }
 
-/// A search for a byte a parameter holds skips to it as a search for a
-/// literal does, where every miss passes the parameter on unchanged. One
-/// that passes another byte on is a plain loop.
+/// The byte to find can be a parameter instead of a literal, as long as each
+/// miss passes it on unchanged. If a miss passes a different byte, the loop
+/// reads one byte at a time.
 #[test]
 fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
     let source = r#"
@@ -384,7 +393,8 @@ fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
                 "{key} {n}"
             );
             data.extend_from_slice(b"!!x");
-            // Passing each byte on stops at the first byte equal to the one before.
+            // When the misses pass `byte` as the next key, the search stops at
+            // the first byte that equals the one before it.
             let stops = if key == "key" || n == 0 { 7 + n } else { 8 + n };
             assert_eq!(
                 program.run(&data).written,
@@ -395,8 +405,8 @@ fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
     }
 }
 
-/// `Str.split` searches for the separator's first byte, read from input,
-/// and keeps every piece, an empty one at either end included.
+/// The separator comes from input, and `Str.split` searches for its first byte.
+/// It keeps every piece, including empty ones at either end.
 #[test]
 fn split_searches_for_a_separator_read_from_input() {
     let source = r#"
@@ -426,7 +436,6 @@ fn split_searches_for_a_separator_read_from_input() {
     }
 }
 
-/// A search that prints each miss stays a loop of single bytes.
 #[test]
 fn misses_with_effects_do_not_skip() {
     let source = r#"

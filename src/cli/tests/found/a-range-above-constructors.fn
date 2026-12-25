@@ -1,0 +1,18 @@
+# The range matches every number, but it does not count as covering them, so
+# the clauses below it are needed.
+import faun {Succ, Zero}
+
+size : Nat -> Str
+size(0.._) -> "any"
+size(Zero) -> "none"
+size(Succ(_)) -> "some"
+
+# The rest of a list is matched at both ends.
+ends : List(Nat) -> Str
+ends([*([1, *_, 2])]) -> "one to two"
+ends(_) -> "other"
+
+main!(host) -> (
+  host.println!("${size(0)} ${ends([1, 2])} ${ends([1, 0, 2])} ${ends([1])}")
+  host.exit!(0)
+)
