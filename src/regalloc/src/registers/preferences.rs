@@ -141,9 +141,10 @@ fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -
     links
 }
 
-/// Adds to `hazards` the registers that are overwritten while each value of
-/// `function` is live. If its last use passes it to a parameter or ties it to
-/// a result, those that are overwritten while that one is live are added too.
+/// Adds to `hazards` the registers that each value of `function` can't stay
+/// in, because they are overwritten while the value is live. If its last use
+/// passes it to a parameter or ties it to a result, that one's hazards are
+/// added too.
 pub(super) fn find_hazards<R: Register>(
     input: Input<'_, R>,
     clobbers: &Clobbers,
@@ -167,12 +168,10 @@ pub(super) fn find_hazards<R: Register>(
             {
                 links.push(link);
             }
-            let mut disturbed = clobbers[points.instruction].union(inst.scratch);
-            for spec in &code.specs[inst.specs.range()] {
-                if let Constraint::Fixed(reg) = spec.constraint {
-                    disturbed.insert(reg);
-                }
-            }
+            keep_operands_apart(code, inst, hazards);
+            let disturbed = clobbers[points.instruction]
+                .union(inst.scratch)
+                .union(code.fixed_registers(inst));
             if disturbed.is_empty() {
                 continue;
             }
@@ -190,6 +189,21 @@ pub(super) fn find_hazards<R: Register>(
         hazards[input] |= added;
         !added.is_subset(before)
     });
+}
+
+/// Adds each register that `inst` reads an operand in to the hazards of its
+/// other operands. `mulx` reads one factor in rdx, so the other factor can't
+/// be there.
+fn keep_operands_apart<R: Register>(code: &Code<R>, inst: &Inst, hazards: &mut [RegSet]) {
+    let operands = code.reads(inst);
+    for (&fixed, spec) in operands.iter().zip(code.read_specs(inst)) {
+        let Constraint::Fixed(reg) = spec.constraint else {
+            continue;
+        };
+        for &value in operands.iter().filter(|&&value| value != fixed) {
+            hazards[value.index()].insert(reg);
+        }
+    }
 }
 
 /// The sets of registers that suit each value. On a machine with separate

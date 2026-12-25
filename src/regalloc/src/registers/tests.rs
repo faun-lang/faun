@@ -1127,6 +1127,19 @@ fn block_numbered_within_a_loop_is_not_part_of_it() {
     assert!(matches!(head.spot(VReg::at(0)), Some(Spot::Register(_))));
 }
 
+/// One instruction reads `v0` in any register and `v1` in `A`, so `v0` is
+/// defined in `B`.
+#[test]
+fn operand_avoids_the_fixed_register_of_another() {
+    let mut code = defines_then_reads(2, &[]);
+    append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+    code.specs.last_mut().unwrap().constraint = Constraint::Fixed(Two::A);
+    code.blocks[BlockId::at(0)].instructions = Range::of(0, code.order.len());
+    let (_, allocation) = allocate(&code).unwrap();
+    assert_eq!(allocation.results[0], Some(Location::Register(Two::B)));
+    assert!(allocation.transitions().is_empty());
+}
+
 fn exit_laid_out_first() -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 3;
