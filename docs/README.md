@@ -56,22 +56,22 @@ of the language changes the specification too, which is in
 | wildcard imports, import cycles                | the names, or a third module                       | [modules](language/modules.md)                                    |
 | layouts, intrinsics, inline assembly           | nothing: the compiler chooses                      | [architecture](architecture.md#why-this-shape)                    |
 
-Open, not rejected: calling C, concurrency
+Still undecided: calling C, concurrency
 ([effects](language/effects.md#open-questions)) and sizes in types
 ([types](language/types.md#why-no-dependent-types)).
 
 ## Keeping the notes
 
-- **One owner.** A topic is explained in one note. Others link to it.
-- **Reasons, not mechanics.** The [grammar](../src/syntax/src/grammar.ebnf),
+- Explain each topic in one note, and link to it from the others.
+- Explain why a rule exists. The [grammar](../src/syntax/src/grammar.ebnf),
   the rejected programs in `src/cli/tests/refused/`, and the
   [standard library](../library) with its `expect`s say exactly what is
   accepted, and are tested. Where a note disagrees with them, it is wrong.
-- **Few names of code, few measurements.** Both go out of date. Keep the
-  number a decision rests on.
-- **True today.** No history: git has it. A plan is a line under
+- Mention few names from the code and few measurements, because both go out of
+  date. Keep a number if a decision was based on it.
+- Describe Faun as it is today. Git has the history, and plans go under
   `## Open questions`.
-- **A change is argued in its note:** the reason, the cost, and the
-  alternative that was tried.
-- A fenced `` ```ruby `` block is run by `cargo test -p faun --test docs`.
-  Mark a fragment `` ```ruby ignore ``.
+- When you change a rule, give the reason, the cost and the alternatives you
+  tried in its note.
+- A fenced ` ```ruby ` block is run by `cargo test -p faun --test docs`.
+  Mark a fragment ` ```ruby ignore `.
