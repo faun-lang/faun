@@ -1933,14 +1933,22 @@ impl Lowering<'_> {
     /// bytes moves nothing that any instruction points at.
     fn finish_body(&mut self) -> FinishedBody {
         let mut code = std::mem::take(&mut self.body).finish();
-        for LocalSet { start, end, local } in self.kept.drain(..).rev() {
+        // Each write no read needs is closed over by the code after it.
+        let (mut written, mut read) = (0, 0);
+        for LocalSet { start, end, local } in self.kept.drain(..) {
             let at = usize::try_from(local).expect("a local index fits");
             if self.reads.get(at).copied().unwrap_or(0) == 0 {
-                code.drain(start..end);
+                code.copy_within(read..start, written);
+                written += start - read;
+                read = end;
                 self.sets[at] -= 1;
             } else {
                 code[start] = LOCAL_TEE;
             }
+        }
+        if read > 0 {
+            code.copy_within(read.., written);
+            code.truncate(written + code.len() - read);
         }
         let named = (0..self.reads.len().max(self.sets.len()))
             .rev()
