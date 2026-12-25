@@ -22,10 +22,10 @@ const DEPTH: usize = 3;
 pub(super) fn lift(program: &mut Program) {
     periodic::lift(program);
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).functions;
-    let once = super::once::find_single_calls(program, entry, &reached);
-    let recognised = program.recognised();
     let graph = program.graph();
+    let reached = graph.reached(entry);
+    let once = graph.run_once(entry);
+    let recognised = program.recognised();
     let pure = Pure::of(program);
     let recursive = graph.recursive();
     let mut lifter = Lifter {

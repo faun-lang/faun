@@ -20,7 +20,7 @@ use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Arm, Body, ConstId, CtorId, Expr, ExprId, FnId, TypeId};
-use super::{Assumed, Bounds, Program, TypeShape, type_shape};
+use super::{Assumed, Bounds, Intrinsic, Program, TypeShape, type_shape};
 
 /// Skip specialization beyond this many additional definitions.
 const COPIES: usize = 4096;
@@ -635,7 +635,7 @@ fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, id: FnId, po
     }
     starts.push(leaves.len());
     leaves.extend(flow.fresh_leaves(layouts, program.function(id).result));
-    if program.function(id).body().is_none() && !super::split::never_returns(program, id) {
+    if program.function(id).body().is_none() && program.intrinsic(id) != Some(Intrinsic::TooLong) {
         flow.pin(&leaves);
     } else {
         // Every call shares a tagged number's family, so that no family of
@@ -871,7 +871,7 @@ impl Walker<'_> {
         }
         let returned = self.flow.fresh_leaves(self.layouts, function.result);
         nodes.extend(returned.iter().copied());
-        if super::split::never_returns(self.program, callee) {
+        if self.program.intrinsic(callee) == Some(Intrinsic::TooLong) {
             // A diverging call needs no result families, so it can use the
             // caller's expected families.
         } else if function.body().is_none() {

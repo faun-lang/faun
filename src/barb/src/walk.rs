@@ -111,12 +111,15 @@ pub(super) fn bound(program: &Program, body: Body, base: usize, level: usize) ->
 /// Whether none of the bindings of `body` calls a function. A call could have an
 /// effect even if nothing reads its result.
 pub(super) fn only_builds_values(program: &Program, body: Body) -> bool {
-    (program.bindings(body.bindings).iter()).all(|&id| {
-        matches!(
-            program.expr(id),
-            Expr::Atom(_) | Expr::Con(..) | Expr::Static(_)
-        )
-    })
+    (program.bindings(body.bindings).iter()).all(|&id| builds_value(program, id))
+}
+
+/// Whether an expression neither calls a function nor matches.
+pub(super) fn builds_value(program: &Program, id: ExprId) -> bool {
+    matches!(
+        program.expr(id),
+        Expr::Atom(_) | Expr::Con(..) | Expr::Static(_)
+    )
 }
 
 /// Returns how often each binding of `body` is read. The fields of a

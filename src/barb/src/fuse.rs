@@ -18,9 +18,11 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope, UNREAD};
 use super::recognised::Recognised;
+use super::sequence::{self, SequenceConstructors};
 use super::walk;
 use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape,
+    Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Local, Program, SequenceOperation, TypeId,
+    TypeShape,
 };
 
 /// Fuses every producer whose list has exactly one reader.
@@ -287,7 +289,7 @@ impl Fusion<'_> {
             arms,
         } = walk::top_match(self.program, body)?;
         let params = self.program.params(id);
-        let crate::sequence::SequenceConstructors {
+        let SequenceConstructors {
             empty,
             push,
             recursive,
@@ -309,12 +311,10 @@ impl Fusion<'_> {
         // element.
         if acc >= arity && self.runs.is_some_and(|runs| runs.contains(&id)) {
             let (reverse, _) = ended?;
-            if !super::sequence::reverses(self.program, reverse)
-                || self.reads_after(nil_arm.body, arity, acc) != 1
-            {
+            if !self.reversal(reverse) || self.reads_after(nil_arm.body, arity, acc) != 1 {
                 return None;
             }
-            let built = super::sequence::sequence(self.program, self.program.function(id).result)?;
+            let built = sequence::sequence(self.program, self.program.function(id).result)?;
             let binding = walk::bound(self.program, nil_arm.body, arity, acc)?;
             let Expr::Con(ctor, fields) = self.program.expr(binding) else {
                 return None;
@@ -327,9 +327,9 @@ impl Fusion<'_> {
         if acc >= arity || acc == list {
             return None;
         }
-        let built = super::sequence::sequence(self.program, params[acc])?;
+        let built = sequence::sequence(self.program, params[acc])?;
         if let Some((reverse, onto)) = ended {
-            let ends = super::sequence::reverses(self.program, reverse)
+            let ends = self.reversal(reverse)
                 || self.recognised.sequence(reverse) == Some(SequenceOperation::Prepend);
             let onto = walk::bound(self.program, nil_arm.body, arity, onto.index())?;
             if !ends || self.program.constructor_of(onto) != Some(built.empty) {
@@ -351,8 +351,7 @@ impl Fusion<'_> {
             &mut recursive_paths,
             stopping,
         )?;
-        let reversed =
-            ended.is_some_and(|(reverse, _)| super::sequence::reverses(self.program, reverse));
+        let reversed = ended.is_some_and(|(reverse, _)| self.reversal(reverse));
         let mut exact = ended.is_none() && stops.paths == 0;
         let mut append_paths = 0;
         for &RecursivePath {
@@ -426,9 +425,9 @@ impl Fusion<'_> {
         &self,
         expr: ExprId,
         acc: usize,
-        crate::sequence::SequenceConstructors {
+        SequenceConstructors {
             push, recursive, ..
-        }: crate::sequence::SequenceConstructors,
+        }: SequenceConstructors,
     ) -> Option<Atom> {
         match self.program.expr(expr) {
             Expr::Con(ctor, fields) => {
@@ -497,11 +496,11 @@ impl Fusion<'_> {
         list: usize,
         own: Option<FnId>,
     ) -> Option<ConsumerStep> {
-        let crate::sequence::SequenceConstructors {
+        let SequenceConstructors {
             empty,
             push,
             recursive,
-        } = super::sequence::sequence(self.program, ty)?;
+        } = sequence::sequence(self.program, ty)?;
         let [nil_arm, push_arm] = walk::split_arms(self.program, arms, empty, push)?;
         if self.reads(nil_arm.body, list) + self.reads(push_arm.body, list) != 0 {
             return None;
@@ -619,7 +618,7 @@ impl Fusion<'_> {
         }
         let walk::TopMatch { arms: p_arms, .. } =
             walk::top_match(self.program, p_body).expect("a producer's match");
-        let crate::sequence::SequenceConstructors { empty, push, .. } =
+        let SequenceConstructors { empty, push, .. } =
             walked(self.program, self.program.params(producer)[pair.list])
                 .expect("a list or a number");
         let [_, p_step] = walk::split_arms(self.program, p_arms, empty, push).expect("two arms");
@@ -904,7 +903,7 @@ impl Fusion<'_> {
         );
         let ty = self.program.params(callee)[0];
         Deferred {
-            callee: self.prepending(ty, callee),
+            callee: self.prepending(ty),
             written: vec![prior.written[0], written[1]],
             args: vec![prior.args[0], args[1]],
         }
@@ -912,7 +911,7 @@ impl Fusion<'_> {
 
     /// If a producer counts through a number, that number was also bound by the
     /// longest list the target can store. The fused loop must still check it;
-    /// see `AS_LENGTH`.
+    /// see [`Intrinsic::AsLength`].
     fn checked_length(
         &mut self,
         producer: FnId,
@@ -937,7 +936,9 @@ impl Fusion<'_> {
         if let Some(&id) = self.as_lengths.get(&ty) {
             return id;
         }
-        let id = self.program.declare(super::split::AS_LENGTH, &[ty], ty);
+        let id = self
+            .program
+            .declare(Intrinsic::AsLength.symbol(), &[ty], ty);
         self.pure.insert(id);
         self.as_lengths.insert(ty, id);
         id
@@ -959,8 +960,8 @@ impl Fusion<'_> {
         let Some(onto) = walk::bound(self.program, body, base, call.written[1].0.index()) else {
             return false;
         };
-        let Some(crate::sequence::SequenceConstructors { empty, .. }) =
-            super::sequence::sequence(self.program, self.program.params(call.callee)[1])
+        let Some(SequenceConstructors { empty, .. }) =
+            sequence::sequence(self.program, self.program.params(call.callee)[1])
         else {
             return false;
         };
@@ -980,7 +981,7 @@ impl Fusion<'_> {
         })
     }
 
-    fn prepending(&mut self, ty: TypeId, reverse: FnId) -> FnId {
+    fn prepending(&mut self, ty: TypeId) -> FnId {
         if let Some(&id) = self.prepends.get(&ty) {
             return id;
         }
@@ -988,7 +989,12 @@ impl Fusion<'_> {
             self.recognised
                 .sequence_over(self.program, SequenceOperation::Prepend, &[ty, ty]);
         let id = found.unwrap_or_else(|| {
-            let id = super::sequence::write_prepend(self.program, ty, reverse);
+            let id = sequence::find_or_write(
+                self.program,
+                &self.recognised,
+                &sequence::PREPEND,
+                &[ty, ty],
+            );
             self.pure.insert(id);
             id
         });
@@ -1440,8 +1446,7 @@ impl Fusion<'_> {
         seed: Atom,
     ) -> Option<Producer> {
         let onto = walk::bound(self.program, body, base, seed.0.index())?;
-        let sequence =
-            super::sequence::sequence(self.program, self.program.params(id)[producer.acc])?;
+        let sequence = sequence::sequence(self.program, self.program.params(id)[producer.acc])?;
         (self.program.constructor_of(onto) == Some(sequence.empty)).then_some(producer)
     }
 
@@ -1492,7 +1497,7 @@ impl Fusion<'_> {
     }
 }
 
-fn walked(program: &Program, ty: TypeId) -> Option<crate::sequence::SequenceConstructors> {
+fn walked(program: &Program, ty: TypeId) -> Option<SequenceConstructors> {
     match super::type_shape(program, ty) {
         TypeShape::Natural {
             empty,
@@ -1504,7 +1509,7 @@ fn walked(program: &Program, ty: TypeId) -> Option<crate::sequence::SequenceCons
             push,
             recursive,
             ..
-        } => Some(crate::sequence::SequenceConstructors {
+        } => Some(SequenceConstructors {
             empty,
             push,
             recursive,

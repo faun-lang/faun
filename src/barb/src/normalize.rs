@@ -25,7 +25,8 @@ use super::inline::{InlineLimits, Inlining};
 use super::recognised::Recognised;
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
-    Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
+    Arm, Atom, Body, Expr, ExprId, FnId, Intrinsic, Local, Operation, Program, Range,
+    SequenceOperation,
 };
 
 /// The longest shape of a match worth looking up.
@@ -931,7 +932,7 @@ impl Rewrite<'_> {
         let Some(Expr::Call(called, args)) = self.written_as(value) else {
             return;
         };
-        if !super::split::as_length(self.program, called) {
+        if self.program.intrinsic(called) != Some(Intrinsic::AsLength) {
             return;
         }
         let unchecked = self.program.atoms(args)[0];
@@ -948,7 +949,9 @@ impl Rewrite<'_> {
             .chain(shadowed.map(|&(_, wrote)| wrote))
             .any(|wrote| match self.program.expr(wrote) {
                 Expr::Static(_) => true,
-                Expr::Call(called, _) => super::split::as_length(self.program, called),
+                Expr::Call(called, _) => {
+                    self.program.intrinsic(called) == Some(Intrinsic::AsLength)
+                }
                 _ => false,
             })
     }
@@ -956,7 +959,9 @@ impl Rewrite<'_> {
     /// Keep argument bindings so simplifying a call preserves eager evaluation.
     fn identity(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        if super::split::as_length(self.program, called) && self.is_checked_length(args[0]) {
+        if self.program.intrinsic(called) == Some(Intrinsic::AsLength)
+            && self.is_checked_length(args[0])
+        {
             return Some(Done(args[0]));
         }
         if let Some(op) = self.recognised.sequence(called) {

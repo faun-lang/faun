@@ -573,7 +573,7 @@ fn answers_nowhere_where_every_arm_is_too_long() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let choice = declare_tag_choice(&mut source);
-    let too_long = source.declare(barb::TOO_LONG, &[], nat);
+    let too_long = source.declare(barb::Intrinsic::TooLong.symbol(), &[], nat);
     let main = source.declare_named("main", &[parameter("choice", choice)], nat);
     source.define(main, |b, args| {
         b.match_(args[0], choice, |b, _, _| b.call(too_long, &[]))

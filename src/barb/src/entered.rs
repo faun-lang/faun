@@ -30,7 +30,8 @@ use super::recognised::Recognised;
 use super::scoped::{self, Origin};
 use super::walk::{TopMatch, split_arms, top_match};
 use super::{
-    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Operation, Program, TypeId, TypeShape, type_shape,
+    Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Intrinsic, Operation, Program, TypeId, TypeShape,
+    type_shape,
 };
 
 /// Puts each call of such a loop under a match on the parameter that it divides
@@ -235,7 +236,7 @@ fn nought_with(
     };
     let next = |count: Atom| nought_with(program, recognised, origins, count, by);
     match (program.atoms(args), recognised.operation(called)) {
-        (&[length], _) if super::split::as_length(program, called) => next(length),
+        (&[length], _) if program.intrinsic(called) == Some(Intrinsic::AsLength) => next(length),
         (&[left, right], Some(Operation::Mul)) => next(left) || next(right),
         (&[left, _], Some(Operation::Div | Operation::Mod)) => next(left),
         _ => false,

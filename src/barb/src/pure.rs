@@ -2,6 +2,7 @@
 
 use std::cell::OnceCell;
 
+use super::Intrinsic;
 use super::calls::Graph;
 use super::model::FnId;
 use super::program::Program;
@@ -43,7 +44,6 @@ impl Pure {
                     calls.all(|&called| pure.contains(called))
                 };
                 (recognised.is_recognised(id)
-                    || super::split::as_length(program, id)
                     || is_pure_routine(program, id)
                     || program.function(id).body().is_some() && calls_pure())
                     && !stops.on_purpose(id)
@@ -76,10 +76,11 @@ impl Pure {
 /// Whether `id` is implemented outside the program and has no `!` at the end of
 /// its name. The routine that reports a list as too long is not pure either.
 fn is_pure_routine(program: &Program, id: FnId) -> bool {
-    program.function(id).provider().is_some_and(|provider| {
-        let name = program.name(provider);
-        !name.ends_with('!') && name != super::split::TOO_LONG
-    })
+    program
+        .function(id)
+        .provider()
+        .is_some_and(|provider| !program.name(provider).ends_with('!'))
+        && program.intrinsic(id) != Some(Intrinsic::TooLong)
 }
 
 struct Stops<'a> {

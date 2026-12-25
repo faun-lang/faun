@@ -53,13 +53,13 @@ pub(super) fn once(program: &mut Program) {
     let named = program.functions().len();
     super::lift::lift(program);
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).functions;
+    let reached = program.graph().reached(entry);
     let candidates = constants(program, entry, &reached);
     if candidates.is_empty() {
         return;
     }
     let left = fold(program, candidates);
-    let mut hoisted = repeated(program, entry, &reached, &left);
+    let mut hoisted = repeated(program, entry, &left);
     let mut remaining = FINISHING.work;
     hoisted.retain(|id| id.index() < named || finishes(program, *id, &mut remaining));
     loop {
@@ -177,61 +177,14 @@ fn finishes(program: &Program, id: FnId, remaining: &mut u64) -> bool {
     result.is_ok()
 }
 
-/// Returns the constants that may be evaluated more than once. They have
-/// several calls, or one call in a definition that may itself run more than
-/// once.
-fn repeated(program: &Program, entry: FnId, reached: &[bool], constants: &[FnId]) -> Vec<FnId> {
-    let callers = callers(program, reached);
-    let once = find_single_calls(program, entry, reached);
-    constants
-        .iter()
-        .copied()
-        .filter(|id| !callers[id.index()].is_empty() && !once[id.index()])
+/// The functions in `constants` that the program calls and may call more than once.
+fn repeated(program: &Program, entry: FnId, constants: &[FnId]) -> Vec<FnId> {
+    let graph = program.graph();
+    let reached = graph.reached(entry);
+    let once = graph.run_once(entry);
+    (constants.iter().copied())
+        .filter(|id| reached[id.index()] && !once[id.index()])
         .collect()
-}
-
-/// Lists the callers of each definition among those `reached`, with one entry
-/// per call.
-fn callers(program: &Program, reached: &[bool]) -> Vec<Vec<FnId>> {
-    let mut callers: Vec<Vec<FnId>> = vec![Vec::new(); program.functions().len()];
-    for (at, &reached) in reached.iter().enumerate() {
-        let id = FnId::at(at);
-        let Some(body) = program.function(id).body().filter(|_| reached) else {
-            continue;
-        };
-        for expr in super::walk::within(program, body) {
-            if let Expr::Call(callee, _) = program.expr(expr) {
-                callers[callee.index()].push(id);
-            }
-        }
-    }
-    callers
-}
-
-/// Finds the definitions that run at most once: the entry, and any definition
-/// whose only call is in another of them.
-///
-/// A body runs each of its calls at most once, because a loop is a definition
-/// that calls itself.
-pub(super) fn find_single_calls(program: &Program, entry: FnId, reached: &[bool]) -> Vec<bool> {
-    let callers = callers(program, reached);
-    let mut once = vec![false; callers.len()];
-    once[entry.index()] = true;
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (at, callers) in callers.iter().enumerate() {
-            if !once[at]
-                && let [caller] = callers[..]
-                && caller.index() != at
-                && once[caller.index()]
-            {
-                once[at] = true;
-                changed = true;
-            }
-        }
-    }
-    once
 }
 
 /// Finds the constants that each definition must be passed, as positions in

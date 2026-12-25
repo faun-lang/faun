@@ -3,7 +3,7 @@
 use super::float::{Float, Format};
 use super::index::Pool;
 use super::{
-    BitCount, FnId, Operation, Program, Rotation, SequenceOperation, TagConversion, TypeId,
+    BitCount, CtorId, FnId, Operation, Program, Rotation, SequenceOperation, TagConversion, TypeId,
 };
 
 /// What a recognized function computes.
@@ -22,6 +22,15 @@ pub(super) enum Meaning {
     Rotation(Rotation),
     BitCount(BitCount),
     TagConversion(TagConversion),
+}
+
+/// A function that compares two values. It returns `yes` if the comparison holds,
+/// and otherwise `no`.
+#[derive(Clone, Copy)]
+pub(super) struct Comparison {
+    pub(super) callee: FnId,
+    pub(super) yes: CtorId,
+    pub(super) no: CtorId,
 }
 
 /// The meaning of each function that has been recognized.
@@ -139,6 +148,37 @@ impl Recognised {
     ) -> Option<FnId> {
         self.over(program, Meaning::Sequence(operation), params)
             .next()
+    }
+
+    /// The first function that computes `<` on two values of type `ty`.
+    pub(super) fn less_than(&self, program: &Program, ty: TypeId) -> Option<Comparison> {
+        self.comparison(program, ty, |operation| match operation {
+            Operation::LessThan { yes, no } => Some((yes, no)),
+            _ => None,
+        })
+    }
+
+    /// The first function that computes `==` on two values of type `ty`.
+    pub(super) fn equality(&self, program: &Program, ty: TypeId) -> Option<Comparison> {
+        self.comparison(program, ty, |operation| match operation {
+            Operation::Equals { yes, no } => Some((yes, no)),
+            _ => None,
+        })
+    }
+
+    fn comparison(
+        &self,
+        program: &Program,
+        ty: TypeId,
+        results: impl Fn(Operation) -> Option<(CtorId, CtorId)>,
+    ) -> Option<Comparison> {
+        self.iter().find_map(|(callee, meaning)| {
+            let Meaning::Arithmetic(operation) = meaning else {
+                return None;
+            };
+            let (yes, no) = results(operation)?;
+            (program.params(callee) == [ty, ty]).then_some(Comparison { callee, yes, no })
+        })
     }
 
     /// The functions with these parameters and this meaning.

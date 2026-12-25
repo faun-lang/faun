@@ -20,7 +20,7 @@
 use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
-use super::sequence::{write_drop, write_length, write_reverse_onto, write_take};
+use super::sequence;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId};
 
 pub(crate) fn filled(program: &mut Program) {
@@ -183,7 +183,7 @@ pub(super) fn filled_parameter(program: &Program, id: FnId) -> Option<usize> {
     };
     let params = program.params(id);
     let at = params.len().checked_sub(2)?;
-    (params[at] == list && super::sequence::sequence(program, list).is_some()).then_some(at)
+    (params[at] == list && sequence::sequence(program, list).is_some()).then_some(at)
 }
 
 /// The list that a call passes for one parameter.
@@ -202,7 +202,7 @@ impl Argument {
     }
 
     fn is_empty(self, program: &Program, written: &[Option<ExprId>]) -> bool {
-        let empty = super::sequence::sequence(program, self.ty).map(|shape| shape.empty);
+        let empty = sequence::sequence(program, self.ty).map(|shape| shape.empty);
         let bound = written.get(self.local.0.index()).copied().flatten();
         bound.is_some_and(|expr| program.constructor_of(expr) == empty && empty.is_some())
     }
@@ -282,20 +282,11 @@ struct Slices {
 impl Slices {
     fn of(program: &mut Program, list: TypeId, count: TypeId) -> Self {
         let recognised = program.recognised();
-        let known = |program: &Program, operation, params: &[TypeId]| {
-            recognised.sequence_over(program, operation, params)
-        };
-        let length = known(program, SequenceOperation::Length, &[list]);
-        let drop = known(program, SequenceOperation::Drop, &[list, count]);
-        let take = known(program, SequenceOperation::Take, &[list, count]);
-        let reverse = known(program, SequenceOperation::ReverseOnto, &[list, list]);
+        let params = [list, count];
         Self {
-            length: length.unwrap_or_else(|| write_length(program, list, count)),
-            drop: drop.unwrap_or_else(|| write_drop(program, list, count)),
-            take: take.unwrap_or_else(|| {
-                let reverse = reverse.unwrap_or_else(|| write_reverse_onto(program, list));
-                write_take(program, list, count, reverse)
-            }),
+            length: sequence::find_or_write_length(program, &recognised, list, count),
+            drop: sequence::find_or_write(program, &recognised, &sequence::DROP, &params),
+            take: sequence::find_or_write(program, &recognised, &sequence::TAKE, &params),
         }
     }
 }

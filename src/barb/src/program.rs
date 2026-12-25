@@ -281,11 +281,8 @@ impl Program {
 
     fn recognise(&self) -> Recognised {
         let mut found = super::arithmetic::recognise(self);
-        for (id, operation) in (self.function_ids()).zip(super::sequence::recognise(self, &found)) {
-            if let Some(operation) = operation {
-                found.insert(id, Meaning::Sequence(operation));
-            }
-        }
+        found
+            .search(|found, id| super::sequence::recognise(self, found, id).map(Meaning::Sequence));
         found.search(|found, id| {
             let function = self.function(id);
             (function.float.map(Meaning::Float))

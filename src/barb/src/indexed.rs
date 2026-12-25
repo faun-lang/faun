@@ -16,10 +16,13 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::UNREAD;
 use super::copy::{self, Scope};
-use super::recognised::{Meaning, Recognised};
-use super::split::{RecursiveArgument, scoped, self_calls};
+use super::program::FunctionBody;
+use super::recognised::{Comparison, Meaning, Recognised};
+use super::scoped;
+use super::sequence::SequenceConstructors;
+use super::split::{RecursiveArgument, self_calls};
 use super::{
-    Arm, Atom, Body, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
+    Arm, Atom, Body, ConstantView, Expr, ExprId, FnId, Local, Operation, Program,
     SequenceOperation, TypeShape, type_shape, walk,
 };
 
@@ -84,18 +87,6 @@ struct DropRead {
 enum Recursion {
     None,
     SelfCall,
-}
-
-struct SpineConstructors {
-    empty: CtorId,
-    push: CtorId,
-    recursive: usize,
-}
-
-struct Comparison {
-    callee: FnId,
-    yes: CtorId,
-    no: CtorId,
 }
 
 struct Read {
@@ -504,10 +495,9 @@ impl Indexed<'_> {
         // must be unread.
         if let Some(&DropRead { level, .. }) = drops.first()
             && !self.destructures(
-                body,
-                arity,
+                FunctionBody::new(id, body),
                 level,
-                SpineConstructors {
+                SequenceConstructors {
                     empty,
                     push,
                     recursive,
@@ -545,8 +535,8 @@ impl Indexed<'_> {
         let mut drops = Vec::new();
         let mut recursion = Recursion::None;
         let mut ok = true;
-        let arity = program.params(id).len();
-        scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+        let mut origins = scoped::parameters(program, id);
+        scoped::visit(program, body, &mut origins, &mut |expr, origins| {
             if !walk::operands(program, expr).any(|atom| atom.0.index() == list) {
                 return;
             }
@@ -570,7 +560,7 @@ impl Indexed<'_> {
                         && args[1].0.index() != list;
                     drop = Some(callee);
                     drops.push(DropRead {
-                        level: bound.len(),
+                        level: origins.len(),
                         position: args[1],
                     });
                 }
@@ -586,18 +576,18 @@ impl Indexed<'_> {
 
     fn destructures(
         &self,
-        body: Body,
-        arity: usize,
+        FunctionBody { function: id, body }: FunctionBody,
         level: usize,
-        SpineConstructors {
+        SequenceConstructors {
             empty,
             push,
             recursive,
-        }: SpineConstructors,
+        }: SequenceConstructors,
     ) -> bool {
         let program = &*self.program;
         let (mut matches, mut others, mut rest_read) = (0, 0, false);
-        scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+        let mut origins = scoped::parameters(program, id);
+        scoped::visit(program, body, &mut origins, &mut |expr, origins| {
             let reads = walk::operands(program, expr)
                 .filter(|atom| atom.0.index() == level)
                 .count();
@@ -610,7 +600,7 @@ impl Indexed<'_> {
                         others += 1;
                         return;
                     };
-                    let rest = bound.len() + recursive;
+                    let rest = origins.len() + recursive;
                     rest_read |= walk::reads(program, walk::within(program, cons.body), rest) > 0;
                     matches += 1;
                 }
@@ -700,7 +690,10 @@ impl Indexed<'_> {
         }
         let reader = self.reader(site.reader, site.list)?;
         let shape = self.producer(site.producer)?;
-        let less = self.less_than(self.program.params(site.producer)[shape.count])?;
+        let less = {
+            let count = self.program.params(site.producer)[shape.count];
+            self.recognised.less_than(self.program, count)?
+        };
         let element = self.element(site.producer);
         let program = &mut *self.program;
         let made_types: Vec<_> = program
@@ -758,19 +751,6 @@ impl Indexed<'_> {
         let copied = copy::body(program, body, locals, types.len(), Some(&mut edit));
         program.replace_body(id, copied);
         Some(id)
-    }
-
-    fn less_than(&self, ty: super::TypeId) -> Option<Comparison> {
-        self.recognised.iter().find_map(|(id, meaning)| {
-            let Meaning::Arithmetic(Operation::LessThan { yes, no }) = meaning else {
-                return None;
-            };
-            (self.program.params(id) == [ty, ty]).then_some(Comparison {
-                callee: id,
-                yes,
-                no,
-            })
-        })
     }
 }
 

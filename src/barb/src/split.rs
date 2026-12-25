@@ -7,10 +7,11 @@
 
 use super::copy::{self, Scope};
 use super::program::FunctionBody;
-use super::recognised::Recognised;
+use super::recognised::{Comparison, Recognised};
+use super::scoped::{self, Origin};
 use super::{
-    Arm, Atom, Body, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
-    Range, SequenceOperation, TypeId, TypeShape, type_shape, walk,
+    Arm, Atom, Body, ConstId, ConstantView, Expr, ExprId, FnId, Intrinsic, Local, Operation,
+    Program, Range, SequenceOperation, TypeShape, type_shape, walk,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +90,7 @@ fn declared(
         .iter()
         .map(|&at| {
             let ty = split.params(id)[at];
-            let less = less_than(split, recognised, ty)?;
+            let less = recognised.less_than(split, ty)?;
             let bound = split.intern_number(ty, below).ok()?;
             Some(Test { at, less, bound })
         })
@@ -99,8 +100,8 @@ fn declared(
     let result = split.function(id).result;
     let copy = split.declare(&name, &params, result);
     let dispatch = split.declare(&format!("{name}.asked"), &params, result);
-    let fails =
-        (found.fallback == Fallback::OutOfMemory).then(|| split.declare(TOO_LONG, &[], result));
+    let fails = (found.fallback == Fallback::OutOfMemory)
+        .then(|| split.declare(Intrinsic::TooLong.symbol(), &[], result));
     Some(Walk {
         id,
         copy,
@@ -128,7 +129,7 @@ fn redirect_calls(
             continue;
         }
         let arity = split.params(id).len();
-        let known = known_arguments(split, body, arity);
+        let known = known_arguments(split, FunctionBody::new(id, body));
         let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
         let mut edit = |program: &mut Program, scope: &mut Scope, from: ExprId, expr: Expr| {
             let Expr::Call(callee, args) = expr else {
@@ -213,36 +214,9 @@ struct Walk {
     fails: Option<FnId>,
 }
 
-/// The external that a loop calls if the list it would build is too long.
-///
-/// Lowering reports it as a failed allocation. It never returns, so the
-/// analysis gives it no result.
-pub const TOO_LONG: &str = "faun.too_long";
-
-/// The external that checks that a number fits as a list length on the target.
-///
-/// Fusion calls it when it removes a list, because building a list that is too
-/// long would have failed. Lowering reports a failed allocation if the number
-/// doesn't fit.
-pub const AS_LENGTH: &str = "faun.as_length";
-
-pub(crate) fn as_length(program: &Program, id: FnId) -> bool {
-    match &program.function(id).definition {
-        super::Definition::External { symbol } => program.name(*symbol) == AS_LENGTH,
-        super::Definition::Body(_) => false,
-    }
-}
-
-pub(crate) fn never_returns(program: &Program, id: FnId) -> bool {
-    match &program.function(id).definition {
-        super::Definition::External { symbol } => program.name(*symbol) == TOO_LONG,
-        super::Definition::Body(_) => false,
-    }
-}
-
 struct Test {
     at: usize,
-    less: (FnId, CtorId, CtorId),
+    less: Comparison,
     bound: ConstId,
 }
 
@@ -292,11 +266,11 @@ fn build_dispatch(
         return Expr::Call(walk.copy, operands);
     };
     let bound = copy::push(program, scope, Expr::Static(test.bound));
-    let (less, yes, no) = test.less;
+    let Comparison { callee, yes, no } = test.less;
     let compared = program
         .terms
         .store_atoms([args[test.at], bound].into_iter());
-    let below = copy::push(program, scope, Expr::Call(less, compared));
+    let below = copy::push(program, scope, Expr::Call(callee, compared));
     let mut inner = Scope::at(scope.level);
     let result = build_dispatch(program, &mut inner, walk, rest, args);
     let result = copy::push(program, &mut inner, result);
@@ -333,62 +307,26 @@ fn calls_a_walk(program: &Program, body: Body, id: FnId, walks: &[Walk]) -> bool
 
 fn known_arguments(
     program: &Program,
-    body: Body,
-    arity: usize,
+    FunctionBody { function: id, body }: FunctionBody,
 ) -> Vec<(ExprId, Vec<Option<ConstId>>)> {
     let mut found = Vec::new();
-    scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+    let mut origins = scoped::parameters(program, id);
+    scoped::visit(program, body, &mut origins, &mut |expr, origins| {
         if let Expr::Call(_, args) = program.expr(expr) {
             let known = program
                 .atoms(args)
                 .iter()
-                .map(|atom| match bound.get(atom.0.index()) {
-                    Some(Some(binding)) => match program.expr(*binding) {
+                .map(
+                    |atom| match program.expr(origins[atom.0.index()].binding()?) {
                         Expr::Static(value) => Some(value),
                         _ => None,
                     },
-                    _ => None,
-                })
+                )
                 .collect();
             found.push((expr, known));
         }
     });
     found
-}
-
-pub(super) fn scoped(
-    program: &Program,
-    body: Body,
-    bound: &mut Vec<Option<ExprId>>,
-    visit: &mut impl FnMut(ExprId, &[Option<ExprId>]),
-) {
-    let depth = bound.len();
-    for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
-        visit(expr, bound);
-        if let Expr::Match(_, arms) = program.expr(expr) {
-            for arm in program.arms(arms) {
-                let fields = program.fields(arm.ctor).len();
-                bound.extend(std::iter::repeat_n(None, fields));
-                scoped(program, arm.body, bound, visit);
-                bound.truncate(bound.len() - fields);
-            }
-        }
-        bound.push(Some(expr));
-    }
-    bound.truncate(depth);
-}
-
-fn less_than(
-    program: &Program,
-    recognised: &Recognised,
-    ty: TypeId,
-) -> Option<(FnId, CtorId, CtorId)> {
-    (0..program.functions().len()).map(FnId::at).find_map(|id| {
-        let Some(Operation::LessThan { yes, no }) = recognised.operation(id) else {
-            return None;
-        };
-        (program.params(id) == [ty, ty]).then_some((id, yes, no))
-    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -505,13 +443,14 @@ fn grows_a_list(program: &Program, recognised: &Recognised, id: FnId, body: Body
     let params = program.params(id);
     let arity = params.len();
     let mut grown: Vec<Vec<bool>> = Vec::new();
-    scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+    let mut origins = scoped::parameters(program, id);
+    scoped::visit(program, body, &mut origins, &mut |expr, origins| {
         if let Expr::Call(callee, args) = program.expr(expr)
             && callee == id
         {
             let args = program.atoms(args);
             let pushed = (0..arity)
-                .map(|at| pushes_onto(program, recognised, bound, args[at], at))
+                .map(|at| pushes_onto(program, recognised, origins, args[at], at))
                 .collect();
             grown.push(pushed);
         }
@@ -522,15 +461,15 @@ fn grows_a_list(program: &Program, recognised: &Recognised, id: FnId, body: Body
 fn pushes_onto(
     program: &Program,
     recognised: &Recognised,
-    bound: &[Option<ExprId>],
+    origins: &[Origin],
     atom: Atom,
     at: usize,
 ) -> bool {
-    let Some(Some(expr)) = bound.get(atom.0.index()) else {
+    let Some(expr) = origins[atom.0.index()].binding() else {
         return false;
     };
-    let is_param = |atom: Atom| atom.0.index() == at && matches!(bound.get(at), Some(None));
-    match program.expr(*expr) {
+    let is_param = |atom: Atom| atom.0.index() == at;
+    match program.expr(expr) {
         Expr::Con(ctor, fields) => {
             let owner = program.ctor(ctor).owner;
             let TypeShape::Sequence {
@@ -578,15 +517,15 @@ pub(super) fn self_calls(
     body: Body,
 ) -> Vec<Vec<RecursiveArgument>> {
     let mut calls = Vec::new();
-    let arity = program.params(id).len();
-    scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
+    let mut origins = scoped::parameters(program, id);
+    scoped::visit(program, body, &mut origins, &mut |expr, origins| {
         if let Expr::Call(callee, args) = program.expr(expr)
             && callee == id
         {
             let arguments = program
                 .atoms(args)
                 .iter()
-                .map(|&atom| argument_source(program, recognised, bound, atom))
+                .map(|&atom| argument_source(program, recognised, origins, atom))
                 .collect();
             calls.push(arguments);
         }
@@ -676,29 +615,32 @@ fn stepped_up(
 fn argument_source(
     program: &Program,
     recognised: &Recognised,
-    bound: &[Option<ExprId>],
+    origins: &[Origin],
     atom: Atom,
 ) -> RecursiveArgument {
     let level = atom.0.index();
-    let Some(Some(expr)) = bound.get(level) else {
+    let binding = |atom: Atom| origins[atom.0.index()].binding();
+    let Some(expr) = binding(atom) else {
         return RecursiveArgument::Local(level);
     };
-    let Expr::Call(callee, args) = program.expr(*expr) else {
+    let Expr::Call(callee, args) = program.expr(expr) else {
         return RecursiveArgument::Other;
     };
     if recognised.operation(callee) != Some(Operation::Add) {
         return RecursiveArgument::Other;
     }
     let constant = |atom: Atom| {
-        matches!(bound.get(atom.0.index()), Some(Some(expr))
-            if matches!(program.expr(*expr), Expr::Static(_)))
+        binding(atom).is_some_and(|expr| matches!(program.expr(expr), Expr::Static(_)))
     };
-    let param =
-        |atom: Atom| matches!(bound.get(atom.0.index()), Some(None)).then_some(atom.0.index());
+    let unbound = |atom: Atom| binding(atom).is_none().then_some(atom.0.index());
     match *program.atoms(args) {
-        [a, b] if constant(b) => param(a).map_or(RecursiveArgument::Other, RecursiveArgument::Step),
-        [a, b] if constant(a) => param(b).map_or(RecursiveArgument::Other, RecursiveArgument::Step),
-        [a, b] => match (param(a), param(b)) {
+        [a, b] if constant(b) => {
+            unbound(a).map_or(RecursiveArgument::Other, RecursiveArgument::Step)
+        }
+        [a, b] if constant(a) => {
+            unbound(b).map_or(RecursiveArgument::Other, RecursiveArgument::Step)
+        }
+        [a, b] => match (unbound(a), unbound(b)) {
             (Some(a), Some(b)) => RecursiveArgument::StepBy(a, b),
             _ => RecursiveArgument::Other,
         },

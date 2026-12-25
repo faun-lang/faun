@@ -1396,7 +1396,7 @@ fn a_checked_length_bounds_earlier_factors_only_on_return() {
     let mut lib = fixture::Library::new();
     let one = lib.number(1);
     let p = &mut lib.program;
-    let check = p.declare(AS_LENGTH, &[lib.nat], lib.nat);
+    let check = p.declare(Intrinsic::AsLength.symbol(), &[lib.nat], lib.nat);
     let entry = p.declare("padded_square", &[lib.nat, lib.nat], lib.nat);
     p.define(entry, |b, args| {
         let one = b.known(one);
@@ -1447,7 +1447,7 @@ fn a_square_guard_bounds_the_root_on_each_branch() {
 fn checking_a_rectangle_leaves_each_side_unbounded_when_the_other_can_be_zero() {
     let mut lib = fixture::Library::new();
     let p = &mut lib.program;
-    let check = p.declare(AS_LENGTH, &[lib.nat], lib.nat);
+    let check = p.declare(Intrinsic::AsLength.symbol(), &[lib.nat], lib.nat);
     let entry = p.declare("rectangle", &[lib.nat, lib.nat], lib.nat);
     p.define(entry, |b, args| {
         let area = b.call(lib.mul, args);

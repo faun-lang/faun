@@ -12,7 +12,7 @@ use super::facts::{Operation, SequenceOperation};
 use super::model::{Body, CtorId, Expr, ExprId, FnId, TypeId};
 use super::program::Program;
 use super::recognised::Recognised;
-use super::{Shape, shape, single_field};
+use super::{Intrinsic, Shape, shape, single_field};
 use crate::Bounds;
 
 /// Parameters occupy the first positions in scope.
@@ -304,10 +304,10 @@ pub(super) fn extract(
             });
             let evaluation = match program.function(id).body() {
                 // Allocation failure has no result because the program stops.
-                None if super::split::never_returns(program, id) => {
+                None if program.intrinsic(id) == Some(Intrinsic::TooLong) => {
                     Evaluation::Known(Bounds::NOTHING)
                 }
-                None if super::split::as_length(program, id) => {
+                None if program.intrinsic(id) == Some(Intrinsic::AsLength) => {
                     Evaluation::Capped(assumed.forwarded_length_bound.unwrap_or(Bounds::ANY))
                 }
                 None => {
