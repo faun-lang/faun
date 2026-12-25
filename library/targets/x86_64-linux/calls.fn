@@ -407,8 +407,10 @@ expect outcome(was_stopped) == Error(125)
 
 # Whether to accept again: a signal came first, or a client left before it was
 # accepted.
+# A signal, or the end of the one connection that would have been next, for which Linux
+# may return any network error (`man 2 accept`).
 accepts_again : Nat -> Bool
-accepts_again(code) -> code == 4 | code == 103
+accepts_again(code) -> [4, 64, 71, 92, 95, 100, 101, 103, 112, 113].contains(code)
 
 bind_error : Nat -> BindError
 bind_error(13) -> Denied
@@ -672,4 +674,3 @@ released!(handle) -> (
 
 unwatch_stop_number! : Nat => {}
 unwatch_stop_number!(number) -> WatchedStopRequests(handle_of(number)).close!()
-
