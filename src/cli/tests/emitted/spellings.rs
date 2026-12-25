@@ -375,3 +375,87 @@ fn joining_lists_of_known_keys_joins_nothing() {
     assert_eq!(step.calls_to("seq.join") / STEPS, 0);
     assert_eq!(step.allocations() / STEPS, 0);
 }
+
+/// Requests for a block for each search of a list `kept` builds of some of
+/// the elements of another.
+fn blocks_a_search(kept: &str) -> u64 {
+    let step = StepCost::of(&format!(
+        "
+    Slot : [Full(Nat, Nat), Gone]
+
+    kept : List(Slot) -> List((Nat, Nat))
+    {kept}
+
+    has : (List(Slot), Nat) -> Bool
+    has(slots, wanted) -> kept(slots).map(|(key, _)| key).any(|key| key == wanted)
+
+    app : {{stdin: List(U8), *}} -> Str
+    app({{stdin, *}}) -> (
+      slots = List.range(20).map(|n| if n == stdin.size() % 7 then Gone else Full(n, n))
+      (stdin.with_index().count(|(at, _)| has(slots, at % 30)) > 0).inspect()
+    )"
+    ));
+    step.allocations() / STEPS
+}
+
+/// However it says which elements to keep, a list only searched is not
+/// built.
+#[test]
+fn keeping_some_elements_builds_no_list_to_search() {
+    for kept in [
+        "kept(slots) -> slots.flat_map(|slot| slot is (
+          Full(key, value) then [(key, value)]
+          Gone then []
+        ))",
+        "kept(slots) -> slots.fold([], |built, slot| slot is (
+          Full(key, value) then built.append((key, value))
+          Gone then built
+        ))",
+        "kept(slots) -> slots.fold([], |built, slot| (
+          slot is Full(key, value) else return built
+          if key == 3 then built else [*built, (key, value)]
+        ))",
+        "kept(slots) -> onto(slots, [])
+
+        onto : (List(Slot), List((Nat, Nat))) -> List((Nat, Nat))
+        onto([], built) -> built
+        onto([slot, *rest], built) -> onto(rest, slot is (
+          Full(key, value) then built.concat([(key, value)])
+          Gone then built
+        ))",
+    ] {
+        assert_eq!(blocks_a_search(kept), 0, "{kept}");
+    }
+}
+
+/// What follows reads the list chosen twice, so it is built.
+#[test]
+fn a_kept_list_read_as_it_grows_is_built() {
+    let kept = "kept(slots) -> onto(slots, [], 0)
+
+    onto : (List(Slot), List((Nat, Nat)), Nat) -> List((Nat, Nat))
+    onto([], built, _) -> built
+    onto([slot, *rest], built, seen) -> (
+      next = slot is (
+        Full(key, value) then built.append((key, value + seen))
+        Gone then built
+      )
+      onto(rest, next, next.size())
+    )";
+    assert!(blocks_a_search(kept) > 0);
+}
+
+/// Looking through a map's keys reads its entries where they are.
+#[test]
+fn searching_the_keys_of_a_map_builds_no_list() {
+    let step = StepCost::of(
+        "
+    app : {stdin: List(U8), *} -> Str
+    app({stdin, *}) -> (
+      table = Map.of_list(List.range(12).map(|n| (n, n * stdin.size())))
+      found = stdin.with_index().count(|(at, _)| table.keys().any(|key| key == at % 30))
+      found.inspect()
+    )",
+    );
+    assert_eq!(step.allocations() / STEPS, 0);
+}

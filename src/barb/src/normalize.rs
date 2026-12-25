@@ -5,6 +5,7 @@
 //! Match composition requires each downstream arm to be reached from at most
 //! one upstream arm, so composition never duplicates a body.
 
+mod arms;
 mod locals;
 mod matches;
 mod semantic;
@@ -37,6 +38,8 @@ enum Rules {
     #[cfg(test)]
     Identities,
     Inline,
+    /// Repeating what follows a match in its arms, where [`arms`] says to.
+    Arms,
     #[cfg(any(test, feature = "test-support"))]
     Fold,
     Simplify,
@@ -50,7 +53,7 @@ impl Rules {
         match self {
             #[cfg(test)]
             Self::Identities => true,
-            Self::Inline | Self::Simplify | Self::Reread => true,
+            Self::Inline | Self::Arms | Self::Simplify | Self::Reread => true,
             _ => false,
         }
     }
@@ -130,6 +133,11 @@ pub(super) fn inline_with_identities(program: &mut Program, limits: InlineLimits
     let inlining = Inlining::new(program, limits);
     let rules = Rules::Inline;
     rewrite(program, inlining, rules, FoldLimits::default(), None);
+    let choosing = arms::choosing(program);
+    if !choosing.is_empty() {
+        let rules = Rules::Arms;
+        rewrite(program, None, rules, FoldLimits::default(), Some(&choosing));
+    }
 }
 
 /// Give each loop the helpers [`Inlining::loops`] finds for it, then
@@ -278,6 +286,7 @@ fn rewrite(
             inlining.begin_function();
         }
         rewrite.budget.begin_definition();
+        rewrite.arms_of = matches!(rules, Rules::Arms).then_some(id);
         let count = rewrite.program.params(id).len();
         rewrite.written.clear();
         rewrite.calls.clear();
@@ -367,6 +376,9 @@ struct Rewrite<'a> {
     /// The matches of the definition being rewritten that are the only
     /// reader of what they take apart, in the passes that read through.
     sole_readers: Vec<ExprId>,
+    /// The definition being rewritten, where [`arms`] repeats what follows a
+    /// match.
+    arms_of: Option<FnId>,
     /// Whether what is being written is an arm read through to.
     reading_through: bool,
     shapes: HashMap<Vec<usize>, (Atom, ExprId)>,
@@ -375,7 +387,14 @@ struct Rewrite<'a> {
 }
 
 /// What is left of a body from a binding on, with the locals it reads.
-struct Rest(Body, usize, Mark);
+#[derive(Clone, Copy)]
+struct Rest {
+    body: Body,
+    from: usize,
+    before: Mark,
+    /// Whether each way through the matches before it repeats it.
+    repeated: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Evaluated {
@@ -470,6 +489,7 @@ impl<'a> Rewrite<'a> {
             shapes: HashMap::default(),
             shadowed: Vec::new(),
             sole_readers: Vec::new(),
+            arms_of: None,
             reading_through: false,
         };
         (rewrite, order)
@@ -555,18 +575,24 @@ impl Rewrite<'_> {
                 return self.then(value, locals, scope, then);
             }
             let binding = self.program.terms.binding(at);
-            if let Some(arm) = self.floats(binding, locals) {
-                then.push(Rest(body, at + 1, locals.mark()));
-                return self.floated(binding, arm, locals, then, scope);
+            let repeats = self.repeats_in_arms(body, at, locals.len());
+            if let Some(arms) = repeats.or_else(|| self.floats(binding, locals, false)) {
+                then.push(Rest {
+                    body,
+                    from: at + 1,
+                    before: locals.mark(),
+                    repeated: repeats.is_some(),
+                });
+                return self.floated(binding, arms, locals, &then, scope);
             }
             let value = self.expr(binding, locals, scope);
             self.read_checked(locals, value);
             locals.push(value);
         }
-        if !then.is_empty()
-            && let Some(arm) = self.floats(body.tail, locals)
+        if let Some(rest) = then.last()
+            && let Some(arms) = self.floats(body.tail, locals, rest.repeated)
         {
-            return self.floated(body.tail, arm, locals, then, scope);
+            return self.floated(body.tail, arms, locals, &then, scope);
         }
         let value = self.expr(body.tail, locals, scope);
         self.then(value, locals, scope, then)
@@ -579,22 +605,22 @@ impl Rewrite<'_> {
         scope: &mut Scope,
         mut then: Vec<Rest>,
     ) -> Atom {
-        let Some(Rest(body, from, before)) = then.pop() else {
+        let Some(rest) = then.pop() else {
             return value;
         };
-        locals.restore(before);
+        locals.restore(rest.before);
         locals.push(value);
-        self.rest_of(body, from, locals, scope, then)
+        self.rest_of(rest.body, rest.from, locals, scope, then)
     }
 
-    fn floats(&self, binding: ExprId, locals: &Locals) -> Option<Arm> {
+    /// The arms of `binding` where what follows it goes into them: its one
+    /// arm, or each where that is `repeated`.
+    fn floats(&self, binding: ExprId, locals: &Locals, repeated: bool) -> Option<Range> {
         let Expr::Match(value, arms) = self.program.expr(binding) else {
             return None;
         };
-        let &[arm] = self.program.arms(arms) else {
-            return None;
-        };
-        (!self.decided(locals.read(value))).then_some(arm)
+        let one = self.program.arms(arms).len() == 1;
+        ((one || repeated) && !self.decided(locals.read(value))).then_some(arms)
     }
 
     fn decided(&self, atom: Atom) -> bool {
@@ -609,33 +635,48 @@ impl Rewrite<'_> {
     fn floated(
         &mut self,
         binding: ExprId,
-        arm: Arm,
+        arms: Range,
         locals: &mut Locals,
-        then: Vec<Rest>,
+        then: &[Rest],
         scope: &mut Scope,
     ) -> Atom {
         let Expr::Match(value, _) = self.program.expr(binding) else {
             unreachable!("a floated binding is a match");
         };
         let scrutinee = locals.read(value);
+        let before = locals.clone();
+        let mut written = Vec::with_capacity(arms.range().len());
+        for arm in self.program.arms(arms).to_vec() {
+            locals.clone_from(&before);
+            let body = self.continued(scrutinee, arm, locals, then.to_vec(), scope);
+            written.push(Arm { body, ..arm });
+        }
+        self.written.truncate(scope.level);
+        let arms = self.program.terms.store_arms(&written);
+        self.push(Expr::Match(scrutinee, arms), scope)
+    }
+
+    /// `arm` of a match on `scrutinee`, then each of `then`.
+    fn continued(
+        &mut self,
+        scrutinee: Atom,
+        arm: Arm,
+        locals: &mut Locals,
+        then: Vec<Rest>,
+        scope: &Scope,
+    ) -> Body {
         let fields = self.program.fields(arm.ctor).len();
         let taken: Vec<_> = (0..fields)
             .map(|at| Atom(Local::at(scope.level + at)))
             .collect();
         self.written.truncate(scope.level);
-        let rest = self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
+        self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
             rewrite.body_with(scope.level + fields, |rewrite, arm_scope| {
                 locals.extend(taken.iter().copied());
                 let from = arm.body.bindings.range().start;
                 rewrite.rest_of(arm.body, from, locals, arm_scope, then)
             })
-        });
-        self.written.truncate(scope.level);
-        let arms = self.program.terms.store_arms(&[Arm {
-            ctor: arm.ctor,
-            body: rest,
-        }]);
-        self.push(Expr::Match(scrutinee, arms), scope)
+        })
     }
 
     fn expr(&mut self, id: ExprId, locals: &mut Locals, scope: &mut Scope) -> Atom {
