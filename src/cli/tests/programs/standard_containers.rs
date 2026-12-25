@@ -87,6 +87,90 @@ fn sorted_keep_key_order() {
     );
 }
 
+/// Changes a map and a sorted list at random, and compares them.
+const CHANGES: &str = r"# Keys with one id are equal, whatever their mark.
+         Key : {id: Nat, mark: Nat}.(
+           compare : (Key, Key) -> Order
+           compare(Key({id: a, *}), Key({id: b, *})) -> a.compare(b)
+
+           fields : Key -> (Nat, Nat)
+           fields(Key({id, mark})) -> (id, mark)
+         )
+
+         Entries = List((Key, List(Nat)))
+         Run = {map: SortedMap(Key, List(Nat)), entries: Entries, old: SortedMap(Key, List(Nat)), old_entries: Entries, seed: U64, is_right: Bool}
+
+         same : (Entries, Entries) -> Bool
+         same(found, expected) ->
+           found.map(|(key, value)| (key.fields(), value)) == expected.map(|(key, value)| (key.fields(), value))
+
+         found : (Entries, Key) -> Result(List(Nat), [Missing])
+         found(entries, key) -> entries.find(|(other, _)| other == key).map(|(_, value)| value)
+
+         removed : (Entries, Key) -> Entries
+         removed(entries, key) -> entries.drop_if(|(other, _)| other == key)
+
+         set : (Entries, Key, List(Nat)) -> Entries
+         set(entries, key, value) -> entries.keep_if(|(other, _)| other < key)
+           .append((key, value))
+           .concat(entries.keep_if(|(other, _)| other > key))
+
+         updated : (Entries, Key, Nat) -> Entries
+         updated(entries, key, value)
+           if found(entries, key) is Ok(old) then set(entries, key, old.append(value))
+           else entries
+
+         # One of 16 choices, of which the first `inserts` insert.
+         changed : (Run, Nat, Nat, Key) -> Run
+         changed(run, inserts, choice, key)
+           if choice < inserts then {map: run.map.insert(key, [choice]), entries: set(run.entries, key, [choice]), *run}
+           if choice == 13 then {map: run.map.update(key, .append(1)), entries: updated(run.entries, key, 1), *run}
+           if choice == 14 then {
+             map: run.map.update_or(key, [2], .append(3)),
+             entries: set(run.entries, key, found(run.entries, key).ok_or([2]).append(3)),
+             *run
+           }
+           else {map: run.map.remove(key), entries: removed(run.entries, key), *run}
+
+         agrees : (Run, Key, Key) -> Bool
+         agrees({map, entries, old, old_entries, *}, low, high) ->
+           same(map.to_list(), entries)
+             & same(old.to_list(), old_entries)
+             & map.size() == entries.size()
+             & map.get(low) == found(entries, low)
+             & map.first().map(|(key, _)| key.fields()) == entries.first().map(|(key, _)| key.fields())
+             & same(map.range_from(low), entries.keep_if(|(key, _)| key >= low))
+             & same(map.range(low, high), entries.keep_if(|(key, _)| key >= low & key < high))
+             & map.fold(0, |sum, key, _| (sum * 7 + key.id) % 1009) == entries.fold(0, |sum, (key, _)| (sum * 7 + key.id) % 1009)
+
+         step : (Run, Nat, Nat) -> Run
+         step(run, inserts, at) -> (
+           seed = run.seed * 6364136223846793005 + 1442695040888963407
+           drawn = (seed >> 33).to_nat()
+           run = changed({seed, *run}, inserts, drawn % 16, Key({id: drawn / 16 % 400, mark: at}))
+           run = if at % 100 == 50 then {old: run.map, old_entries: run.entries, *run} else run
+           low = Key({id: drawn / 8192 % 400, mark: 0})
+           high = Key({id: drawn / 65536 % 400, mark: 0})
+           {is_right: run.is_right & (at % 20 != 0 | agrees(run, low, high)), *run}
+         )
+
+         ran : Run
+         ran = [12, 5, 0].fold(
+           {map: SortedMap.empty, entries: [], old: SortedMap.empty, old_entries: [], seed: 1, is_right: True},
+           |run, inserts| List.range(600).fold(run, |last, at| step(last, inserts, at)),
+         )
+
+         expect ran.is_right";
+
+/// A map with several levels of nodes grows, shrinks and empties by random
+/// changes, compared with those of a sorted list, while an older version is
+/// kept.
+#[test]
+fn sorted_map_changes_like_a_sorted_list() {
+    let package = Package::new("sorted-map-changes-like-a-sorted-list", CHANGES);
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(1));
+}
+
 #[test]
 fn hashed_keep_insertion_order() {
     let package = Package::new(
