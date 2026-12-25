@@ -1,8 +1,8 @@
-//! Which written names of record fields and tags are one, so that an editor
-//! can go between them or rename them all.
+//! Finds which names of record fields and tags in a package are the same label,
+//! so that an editor can go between them or rename them all.
 //!
-//! Two are one where the types of the program make them so. Two unrelated
-//! records that both have an `x` have two labels.
+//! Two names are the same label if the program's types make them so. If two
+//! unrelated records both have an `x`, those are two labels.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::Path;
@@ -17,22 +17,23 @@ use crate::resolve::labels::{Labels, UNWRITTEN};
 use crate::resolve::uses::Recording;
 use crate::{Diagnostic, ModuleId, Platform, Source, Symbol};
 
-/// The labels that a package and the modules it uses write.
+/// The labels written in a package and in the modules it uses.
 #[derive(Debug)]
 pub struct LabelSurvey {
     pub labels: Vec<Label>,
-    /// Whether no error can hide that two labels are one.
+    /// False if an error may hide that two labels are the same.
     pub is_certain: bool,
     context: Context,
     modules: Vec<LoadedModule>,
 }
 
-/// A field or a tag that the program's types make one.
+/// A record field or a tag, with every place that writes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Label {
-    /// In the order written.
+    /// Sorted by module, then by span.
     pub places: Vec<Place>,
-    /// Whether the checked standard library, which has no places, has it too.
+    /// Whether the checked standard library has this label too. Its places
+    /// there aren't known.
     pub is_library: bool,
 }
 
@@ -63,8 +64,8 @@ impl LabelSurvey {
     }
 }
 
-/// Finds the labels of the package at `source`. This checks it again, with
-/// types that no other survey has.
+/// Finds the labels of the package at `source`. This checks the package again,
+/// because the types of other surveys don't identify labels.
 ///
 /// # Errors
 /// Reports what keeps the package's modules from loading.
@@ -125,12 +126,13 @@ pub(super) fn written<'a>(labels: impl Iterator<Item = &'a Labels>) -> check::La
     check::Labels::new(identities, sites)
 }
 
-/// Sets of identities, each known by one of its own.
+/// Disjoint sets of identities. One member of each set represents it.
 #[derive(Default)]
 struct Joined {
     next: HashMap<Symbol, Symbol>,
-    /// The identity that all labels of the checked library share, so that it
-    /// joins none of those that meet it.
+    /// The identity shared by all labels of the checked library. A label that
+    /// meets it is marked as the library's and isn't joined with it, because
+    /// that would join all such labels with each other.
     unwritten: Option<Symbol>,
     library: HashSet<Symbol>,
 }
@@ -186,8 +188,8 @@ mod tests {
             }
         }
 
-        /// The labels spelled `name`, each by the lines that write it. The
-        /// program has no errors.
+        /// Returns the labels spelled `name`, each as the lines that write it.
+        /// The program must have no errors.
         fn lines(&self, name: &str) -> Vec<Vec<usize>> {
             assert!(self.survey.is_certain, "an error hides a label");
             let line = |place: &Place| {

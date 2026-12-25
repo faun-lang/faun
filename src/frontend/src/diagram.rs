@@ -26,16 +26,19 @@ const TAB: &str = "    ";
 /// A value near the right edge still gets this many columns.
 const VALUE: usize = WIDTH / 2;
 
-/// Two shorter values are compared by eye.
+/// If neither value is wider than this, the reader can compare them in the
+/// diagram.
 const COMPARED: usize = WIDTH / 2;
 
-/// How much that both sides share is shown before they differ.
+/// How much of the text that both values share is shown before the first
+/// difference.
 const SHARED: usize = WIDTH / 4;
 
-/// Paths up to this wide have what differs in one column.
+/// Differences are lined up in one column after paths that are at most this
+/// wide.
 const ALIGNED: usize = WIDTH / 3;
 
-/// More differences than this are counted.
+/// The most differences to list. The rest are only counted.
 const LISTED: usize = 10;
 
 const NOT_EVALUATED: &str = "(not evaluated)";
@@ -49,7 +52,6 @@ pub struct Failure {
     right: Option<String>,
 }
 
-/// Something to write beneath the source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
     /// Bytes of the expectation's source.
@@ -98,14 +100,15 @@ impl Failure {
                 usize::try_from(at.saturating_sub(self.expectation.start)).expect("u32 fits usize")
             };
             let at = offset(mark.span.start)..offset(mark.span.end);
-            // What encloses a part is seen after it, and replaces it.
+            // An enclosing expression is recorded after its parts. If a part
+            // starts at the same place, the enclosing expression replaces it.
             self.seen.retain(|seen| seen.at.start != at.start);
             self.seen.push(Seen { at, what });
         }
         self.seen.sort_by_key(|seen| seen.at.start);
     }
 
-    /// A path beneath `base` becomes relative.
+    /// Makes the path of the expectation relative to `base`, if it's inside it.
     #[must_use]
     pub fn relative_to(mut self, base: &Path) -> Self {
         self.expectation.location.make_relative_to(base);
@@ -125,7 +128,8 @@ impl Failure {
         for line in source.split_inclusive('\n') {
             let range = start..start + line.trim_end().len();
             start += line.len();
-            // The lines below the first keep their place beside it.
+            // Remove the first line's indentation from the later lines too, so
+            // that they stay aligned.
             let outer = if range.start == 0 {
                 0
             } else {
@@ -227,8 +231,11 @@ struct Note {
     text: String,
 }
 
-/// Each note goes in the first row where it ends before what is right of it:
-/// a note in the same row, or the bar of one in a lower row.
+/// Returns the row for each note.
+///
+/// Going from right to left, each note takes the first row where it ends before
+/// everything on its right. That may be a note in the same row, or the `|`
+/// above a note in a lower row.
 fn rows(notes: &[Note]) -> Vec<usize> {
     let mut rows = vec![0; notes.len()];
     for at in (0..notes.len()).rev() {
@@ -279,7 +286,7 @@ fn write_notes(f: &mut fmt::Formatter<'_>, notes: &[Note], paint: Paint) -> fmt:
     Ok(())
 }
 
-/// A line written from left to right at given columns.
+/// A line written from left to right, with each piece at a given column.
 #[derive(Default)]
 struct Line {
     text: String,
@@ -298,8 +305,9 @@ impl Line {
     }
 }
 
-/// Two long values are hard to tell apart in place, so list the parts that
-/// differ, or show both from just before their first difference.
+/// Compares two long values under the diagram, where they are hard to tell
+/// apart. It lists the parts that differ, or shows both from just before their
+/// first difference.
 fn write_difference(
     f: &mut fmt::Formatter<'_>,
     left: &str,
@@ -337,7 +345,8 @@ fn write_difference(
     }
 }
 
-/// What differs begins at `column`, unless the path to it is longer.
+/// Writes one difference. The values start at `column`, or after the path if
+/// it's longer.
 fn write_part(
     f: &mut fmt::Formatter<'_>,
     difference: &Difference<'_>,
@@ -371,7 +380,7 @@ fn write_part(
     write!(f, "\n{label}{space}{value} {remark}")
 }
 
-/// Both values, from just before their first difference.
+/// Writes both values, from just before their first difference.
 fn write_windows(
     f: &mut fmt::Formatter<'_>,
     left: &str,
@@ -382,7 +391,7 @@ fn write_windows(
     let pairs = left.chars().zip(right.chars());
     let shared = pairs.take_while(|(left, right)| left == right).count();
     let room = WIDTH - "right: ".len() - indent.len();
-    // A shared start that fits with what follows is shown whole.
+    // If both values fit whole, don't cut the start.
     let skipped = if cells(left).max(cells(right)) <= room {
         0
     } else {
@@ -400,8 +409,8 @@ fn write_windows(
     )
 }
 
-/// `code` without its first characters, cut to `width`, in the colours it has
-/// as a whole.
+/// Returns `code` without its first `skipped` characters, cut to `width`. The
+/// colours are the ones it has as a whole.
 fn highlighted_from(code: &str, skipped: usize, width: usize, paint: Paint) -> String {
     let rest: String = code.chars().skip(skipped).collect();
     let fitting = cut(&rest, width);
@@ -414,7 +423,7 @@ fn highlighted_from(code: &str, skipped: usize, width: usize, paint: Paint) -> S
     shown
 }
 
-/// `text`, or as much of it as fits before an ellipsis.
+/// Returns `text`, or if it's too wide, as much as fits before an ellipsis.
 fn cut(text: &str, width: usize) -> String {
     if cells(text) <= width {
         return text.to_owned();

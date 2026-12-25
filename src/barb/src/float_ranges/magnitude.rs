@@ -1,17 +1,19 @@
-//! The magnitudes a float can have, and what each operation makes of them.
+//! The magnitudes that a float can have, and how each operation changes them.
 //!
-//! Every operation is IEEE 754's, rounded to nearest, which is monotone:
-//! a bound on the exact result, rounded, bounds the result. So each rule
-//! bounds the exact result by powers of two and rounds the bounds.
+//! IEEE 754 operations round the exact result, and rounding never reverses the
+//! order of two numbers. So each rule bounds the exact result between powers of
+//! two and then rounds those bounds.
 
 #[cfg(test)]
 mod tests;
 
 use crate::float::{Format, Operation};
 
-/// The values a float can have, by magnitude: zero, every finite value by
-/// its exponent field, where the least is a subnormal's, and an infinity or
-/// the NaN. Signs are not kept.
+/// A set of floats, described by magnitude. It says whether zero is in the set,
+/// which exponent fields its nonzero finite values can have, and whether it has
+/// infinities and NaN. Signs are ignored.
+///
+/// Exponent field 0 stands for the subnormals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Magnitude {
     zero: bool,
@@ -25,7 +27,7 @@ struct Fields {
     most: u16,
 }
 
-/// Nonzero finite magnitudes: at least `2^least` and at most `2^most`.
+/// Bounds on nonzero finite magnitudes, from `2^least` to `2^most`.
 #[derive(Clone, Copy, Debug)]
 struct Span {
     least: i32,
@@ -34,7 +36,7 @@ struct Span {
 
 #[derive(Clone, Copy, Debug)]
 struct Layout {
-    /// The field of an infinity or the NaN.
+    /// The exponent field of infinities and NaN.
     top: u16,
     bias: i32,
     mantissa: i32,
@@ -56,25 +58,26 @@ impl Layout {
         }
     }
 
-    /// The exponent of the least subnormal.
+    /// The exponent of the smallest subnormal.
     const fn tiny(self) -> i32 {
         1 - self.bias - self.mantissa
     }
 
-    /// The field of `2^exponent`, rounded: a subnormal's below the normals
-    /// and an infinity's past the greatest finite value.
+    /// Returns the exponent field of `2^exponent` after rounding. It is 0 for a
+    /// subnormal, and `top` if the value overflows to infinity.
     fn field(self, exponent: i32) -> u16 {
         let field = (exponent + self.bias).clamp(0, i32::from(self.top));
         u16::try_from(field).expect("a field is clamped to the format's")
     }
 
-    /// The power of two every value of `span` is a multiple of.
+    /// Returns the exponent of a power of two that divides every value of
+    /// `span`.
     fn granule(self, span: Span) -> i32 {
         (span.least - self.mantissa).max(self.tiny())
     }
 }
 
-/// What a magnitude is made of, which each rule reads separately.
+/// A magnitude split up for the rules below.
 #[derive(Clone, Copy, Debug)]
 struct Parts {
     zero: bool,
@@ -99,19 +102,18 @@ impl Magnitude {
         ..Self::NOTHING
     };
 
-    /// The exponent field of an infinity or the NaN.
+    /// The exponent field of infinities and NaN.
     pub(crate) const fn top(format: Format) -> u16 {
         Layout::of(format).top
     }
 
-    /// The exponent field of `pattern`.
     pub(crate) fn field_of(format: Format, pattern: u64) -> u16 {
         let layout = Layout::of(format);
         let field = (pattern >> layout.mantissa) & u64::from(layout.top);
         u16::try_from(field).expect("a field is masked to the format's")
     }
 
-    /// Any value of `format`.
+    /// Returns the magnitude that includes every value of `format`.
     pub(crate) const fn any(format: Format) -> Self {
         Self {
             zero: true,
@@ -123,7 +125,6 @@ impl Magnitude {
         }
     }
 
-    /// The magnitude of the one value `pattern` encodes.
     pub(crate) fn of_pattern(format: Format, pattern: u64) -> Self {
         let layout = Layout::of(format);
         let pattern = pattern & format.greatest();
@@ -144,8 +145,8 @@ impl Magnitude {
         }
     }
 
-    /// The magnitudes of the patterns from `least` to `most`. Patterns of
-    /// one sign are ordered by magnitude.
+    /// Returns the magnitudes of the patterns from `least` to `most`. Patterns
+    /// with the same sign are ordered by magnitude.
     pub(crate) fn of_patterns(format: Format, least: u64, most: u64) -> Self {
         let greatest = format.greatest();
         if least > most || most > greatest {
@@ -176,7 +177,6 @@ impl Magnitude {
             .fold(Self::NOTHING, Self::join)
     }
 
-    /// The values both allow.
     #[must_use]
     pub(crate) fn meet(self, other: Self) -> Self {
         let fields = self.fields.zip(other.fields).and_then(|(a, b)| {
@@ -209,8 +209,9 @@ impl Magnitude {
         }
     }
 
-    /// Only the values whose field is from `least` to `most`: a zero's is
-    /// the least, and an infinity's or the NaN's the greatest.
+    /// Keeps only the values whose exponent field is from `least` to `most`.
+    /// The field of a zero is 0, and that of an infinity or NaN is the
+    /// greatest.
     #[must_use]
     pub(crate) fn within(self, format: Format, least: u16, most: u16) -> Self {
         let top = Layout::of(format).top;
@@ -228,7 +229,7 @@ impl Magnitude {
         }
     }
 
-    /// The magnitude in words, such as `zero or [2^-1, 2^57)`.
+    /// Describes the magnitude in words, such as `zero or [2^-1, 2^57)`.
     pub(crate) fn describe(self, format: Format) -> String {
         let layout = Layout::of(format);
         let mut parts = Vec::new();
@@ -254,11 +255,13 @@ impl Magnitude {
         parts.join(" or ")
     }
 
-    /// Whether Dekker's product of a binary64 of this magnitude and one of
-    /// `other`'s is the product's error exactly, as `F64.product_error`'s
-    /// `splits` tests it: both finite, normal and below `2^996`, with
-    /// exponents summing to between -970 and 1021. A zero factor makes
-    /// both zero.
+    /// Returns whether Dekker's product gives the exact error of multiplying
+    /// two binary64 numbers of these magnitudes.
+    ///
+    /// This is the test that `splits` makes for `F64.product_error`. Both
+    /// numbers must be finite, normal and below `2^996`, with exponents that
+    /// add up to between -970 and 1021. A zero factor is also fine, because the
+    /// product and its error are both zero.
     #[must_use]
     pub(crate) fn splits_exactly(self, other: Self) -> bool {
         let normal = |fields: Option<Fields>| {
@@ -287,7 +290,6 @@ impl Magnitude {
         }
     }
 
-    /// Only the zero and finite values.
     const fn finite(self) -> Self {
         Self {
             nonfinite: false,
@@ -296,7 +298,8 @@ impl Magnitude {
     }
 }
 
-/// The magnitudes of exact results from `2^least` to `2^most`, rounded.
+/// Returns the magnitudes of exact results from `2^least` to `2^most` after
+/// rounding.
 fn rounded(layout: Layout, least: i32, most: i32) -> Magnitude {
     let tiny = layout.tiny();
     let fields = Fields {
@@ -313,7 +316,7 @@ fn rounded(layout: Layout, least: i32, most: i32) -> Magnitude {
     }
 }
 
-/// What `operation` of `format` returns for operands of these magnitudes.
+/// Returns the possible results of `operation` on operands of these magnitudes.
 pub(crate) fn after(operation: Operation, format: Format, operands: &[Magnitude]) -> Magnitude {
     match (operation, operands) {
         (Operation::Add | Operation::Sub, &[x, y]) => sum(format, x, y),
@@ -351,12 +354,12 @@ fn sum(format: Format, x: Magnitude, y: Magnitude) -> Magnitude {
     result
 }
 
-/// The sum or difference of nonzero values of two spans, the least
-/// a multiple of `2^granule`, rounded.
+/// Returns the possible sums and differences of nonzero values of two spans,
+/// after rounding. All the values are multiples of `2^granule`.
 fn exact_sum(layout: Layout, a: Span, b: Span, granule: i32) -> Magnitude {
     let most = a.most.max(b.most) + 1;
-    // Where one is more than twice the other, the difference is at least
-    // half the greater.
+    // If one value is at least twice the other, their difference is at least
+    // half of the greater one.
     if b.most < a.least {
         rounded(layout, a.least - 1, most)
     } else if a.most < b.least {
@@ -402,7 +405,7 @@ fn root(format: Format, x: Magnitude) -> Magnitude {
     let layout = Layout::of(format);
     let a = x.parts(layout);
     let mut result = Magnitude::NOTHING;
-    // A negative number's root is the NaN.
+    // The square root of a negative number is NaN.
     if a.nonfinite || a.span.is_some() {
         result = result.join(Magnitude::NONFINITE);
     }
@@ -417,8 +420,8 @@ fn root(format: Format, x: Magnitude) -> Magnitude {
     result
 }
 
-/// A value rounded to an integer under any rule: zero or one from below
-/// one, and otherwise between the powers of two around it.
+/// Rounds to an integer in any rounding mode. A value below one becomes zero or
+/// one. Any other stays between the powers of two around it.
 fn integral(format: Format, x: Magnitude) -> Magnitude {
     let layout = Layout::of(format);
     let a = x.parts(layout);
@@ -438,7 +441,7 @@ fn integral(format: Format, x: Magnitude) -> Magnitude {
     result
 }
 
-/// `x * y + z` rounded once, whatever the signs.
+/// Bounds `x * y + z`, rounded once, for operands of any sign.
 fn fused(format: Format, x: Magnitude, y: Magnitude, z: Magnitude) -> Magnitude {
     let layout = Layout::of(format);
     let (left, right, addend) = (x.parts(layout), y.parts(layout), z.parts(layout));

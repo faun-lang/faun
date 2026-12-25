@@ -1,4 +1,4 @@
-//! Rendering a program as text, so that one can be read.
+//! Prints a program as text.
 
 mod facts;
 
@@ -15,14 +15,14 @@ enum IntrinsicTraversal {
 }
 
 impl Program {
-    /// The whole program: its types, then its functions.
+    /// Prints the types and then the functions.
     #[must_use]
     pub fn render(&self) -> String {
         self.rendered(None, None)
     }
 
-    /// The same, each definition `facts` recognizes as an operation shown
-    /// as that operation rather than its body.
+    /// Like [`Self::render`], but prints a definition that `facts` recognizes
+    /// as its operation, without its body.
     #[must_use]
     pub(crate) fn render_analyzed(&self, facts: &Facts) -> String {
         self.rendered(Some(facts), None)
@@ -62,14 +62,15 @@ impl Program {
         out
     }
 
-    /// Which definitions to render: all but those the entry reaches only
-    /// by going into an answered definition's body. Those are what an
-    /// answered operation's body is written with -- a target with the
-    /// instruction never walks them -- and are only named.
+    /// Returns which definitions to print.
+    ///
+    /// A definition is left out if the entry only reaches it through the body
+    /// of a recognized operation. Its name is still listed. A target that has
+    /// an instruction for the operation doesn't use it.
     fn shown(&self, facts: Option<&Facts>) -> Vec<bool> {
         let count = self.functions().len();
-        // Rendering is for looking, so a program still being built, with no
-        // entry yet, shows every definition.
+        // A program that is still being built has no entry, so print
+        // everything.
         let Some(entry) = self.entry else {
             return vec![true; count];
         };
@@ -82,8 +83,8 @@ impl Program {
             .collect()
     }
 
-    /// Which definitions `entry` reaches, going into answered definitions'
-    /// bodies only when they are included.
+    /// Returns which definitions `entry` reaches. The bodies of recognized
+    /// operations are only followed if `intrinsics` includes them.
     fn reached(
         &self,
         entry: FnId,
@@ -137,7 +138,6 @@ impl Program {
             })
             .collect();
         let name = self.name(self.type_(id).name);
-        // A type with no constructors has nothing to be written equal to.
         let _ = if ctors.is_empty() {
             writeln!(out, "{name}")
         } else {
@@ -190,10 +190,9 @@ impl Program {
         }
     }
 
-    /// What a definition is answered as rather than walked, where it is:
-    /// the IEEE 754 operation it is recognized as, or, where `facts`
-    /// are given, the operation it was recognized as. Its body is the
-    /// operation's equations and says nothing new, so it is not rendered.
+    /// Returns the operation that a definition is recognized as, such as a
+    /// float operation or one from `facts`. It is then printed without its
+    /// body, which only repeats the operation's equations.
     fn operation_name(&self, id: FnId, facts: Option<&Facts>) -> Option<String> {
         if let Some(float) = self.function(id).float {
             return Some(float.to_string());
@@ -231,8 +230,8 @@ impl Program {
         Some(name.to_owned())
     }
 
-    /// Each binding on its own line, then what the body answers.
-    /// A known value as what it stands for, not as its bytes.
+    /// Prints a constant as the number, text or constructor it represents.
+    /// Other constants are shown by their size or type.
     pub(super) fn render_known(&self, value: ConstId) -> String {
         let known = self.constant(value);
         match known.view() {
@@ -257,8 +256,9 @@ impl Program {
     }
 }
 
-// Local numbers are scoped to the current match arm. Keep their printed
-// names here so that substituting a literal never changes a later reference.
+// The names of the locals in scope. They are stored here, and not derived while
+// printing, so that replacing a local with a literal doesn't change the names
+// of later ones.
 struct BodyPrinter<'a> {
     program: &'a Program,
     locals: Vec<String>,

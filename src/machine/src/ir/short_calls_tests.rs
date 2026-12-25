@@ -4,22 +4,22 @@ use super::{
     validate,
 };
 
-/// How the function a loop calls leaves its own.
+/// The way that `found` returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leaves {
-    /// It returns from the loop it ends in.
+    /// From the loop that it ends in.
     Within,
-    /// The loop answers, and a branch after it returns.
+    /// From a branch after the loop, on the loop's result.
     Past,
-    /// It returns from a loop that is not the last thing it does.
+    /// From a loop that has more code after it.
     Early,
-    /// It calls another short function first.
+    /// Like `Within`, after a call to another short function.
     Calling,
-    /// It calls one that calls itself first.
+    /// Like `Within`, after a call to a function that calls itself.
     Recursing,
 }
 
-/// `found(from)`, the first number from `from` on that five divides.
+/// Writes `found(from)`, the first multiple of five from `from` up.
 #[expect(clippy::too_many_lines, reason = "one loop, left in each way")]
 fn found(b: &mut Builder, from: ValueId, leaves: Leaves, other: FunctionId) {
     let [zero, one, five] = [0, 1, 5].map(|value| b.constant(Class::Word, value));
@@ -67,7 +67,8 @@ fn found(b: &mut Builder, from: ValueId, leaves: Leaves, other: FunctionId) {
     }
 }
 
-/// `value`, or a hundred, which `other` answers itself if it recurses.
+/// Returns `value`, or a hundred if it is larger. The hundred comes from a call
+/// to `other` if `leaves` is [`Leaves::Recursing`].
 fn capped(b: &mut Builder, value: ValueId, leaves: Leaves, other: FunctionId) {
     let hundred = b.constant(Class::Word, 100);
     let over = b.compare(Relation::Less, hundred, value);
@@ -87,8 +88,9 @@ fn capped(b: &mut Builder, value: ValueId, leaves: Leaves, other: FunctionId) {
     b.ret(&answer);
 }
 
-/// A sum over the numbers below ten of what `found` answers for each, asked
-/// for `asked` times in the loop, and once before it if `outside`.
+/// A loop over the numbers below ten that adds up the results of `found`. It
+/// calls `found` `asked` times in each round, and once before the loop if
+/// `outside`.
 fn summing(leaves: Leaves, asked: usize, outside: bool) -> (Program, FunctionId) {
     let (mut p, main) = Program::new("main");
     let other = p.declare("other", &[Class::Word], &[Class::Word]);
@@ -125,9 +127,8 @@ fn calls(p: &Program) -> usize {
         .count()
 }
 
-/// Whether it loops or not, and calls another such or none. A function
-/// nothing else calls goes with the next pruning. One also called
-/// elsewhere stays, and is still called there.
+/// If only the loop calls the function, pruning removes it after it is inlined.
+/// If it is also called elsewhere, it stays and is still called there.
 #[test]
 fn writes_out_a_short_function_a_loop_calls() {
     for leaves in [Leaves::Within, Leaves::Past, Leaves::Calling] {
@@ -151,8 +152,7 @@ fn keeps_a_call_it_cannot_write_out() {
     }
 }
 
-/// Copies stop paying where there are many, and a call outside a loop is
-/// made once.
+/// Too many copies aren't worth it, and a call outside a loop runs only once.
 #[test]
 fn keeps_calls_whose_copies_add_too_much() {
     assert!(short_calls(&summing(Leaves::Within, 10, false).0).is_some());
@@ -160,8 +160,8 @@ fn keeps_calls_whose_copies_add_too_much() {
     assert!(short_calls(&summing(Leaves::Within, 0, true).0).is_none());
 }
 
-/// A loop whose last round asks `found`, in a function that `main` calls
-/// once, or in each round of a loop.
+/// A function `last` with a loop that calls `found` in its last round. `main`
+/// calls `last` once, or in each round of a loop if `each_round`.
 fn asking_last(each_round: bool) -> Program {
     let (mut p, main) = Program::new("main");
     let find = p.declare("found", &[Class::Word], &[Class::Word]);
@@ -199,8 +199,8 @@ fn asking_last(each_round: bool) -> Program {
     p
 }
 
-/// A call on the way out of a loop is made once, unless the function that
-/// makes it is itself called each round.
+/// A call on the way out of a loop runs once, unless its function is itself
+/// called in a loop.
 #[test]
 fn keeps_a_call_made_on_the_way_out_of_a_loop() {
     assert!(short_calls(&asking_last(false)).is_none());

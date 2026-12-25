@@ -1,5 +1,6 @@
-# A choice of one word or another, kept on the 6502 as whether it is the
-# first. The byte above that was left as it had been, and so read as true.
+# The 6502 stores a choice between two words as a flag that is true for the
+# first one. The byte above the flag kept its old contents, so the flag was read
+# as true.
 
 main!(host) -> (
   args = host.args!()

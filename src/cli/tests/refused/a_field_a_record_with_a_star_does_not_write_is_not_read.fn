@@ -1,4 +1,4 @@
-# The record's `*` is a caller's rest, which the message shows as the
-# signature writes it.
+# The caller chooses which other fields `*` stands for, so the body can't read
+# `age`. The message shows the `*` as the signature writes it.
 age : {name: Str, *} -> Nat
 age(person) -> person.age

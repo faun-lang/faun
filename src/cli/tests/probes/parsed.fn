@@ -1,5 +1,5 @@
-# `n` sums of digits, negations and groups, each parsed into a tree and the
-# tree then evaluated. One text in eight ends inside a group.
+# Parses `n` sums of digits, negations and groups into trees, and evaluates each
+# tree. One text in eight ends inside a group.
 
 package {}
 
@@ -41,7 +41,8 @@ value(Negate(inner)) -> 100 - value(inner)
 value(Group(inner)) -> value(inner)
 value(Add(a, b)) -> value(a) + value(b)
 
-# The text `seed` picks: `d+-(d+d)+d`, cut short where `seed` divides by 8.
+# Writes `d+-(d+d)+d`, with digits that depend on `seed`. If `seed` is a
+# multiple of 8, the text is cut short.
 written : U32 -> List(U8)
 written(seed) -> (
   text = [

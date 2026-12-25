@@ -1,8 +1,12 @@
-//! Unify values at branches, match arms, and function returns.
+//! Unifies the values of branches, match arms and function returns.
 //!
-//! Only returning paths constrain a join. If all paths have type `[]`, the join
-//! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
-//! defaulting, constrain remaining unknowns to the join type.
+//! Each `if`, `is` and body has a join, and the values it can return are the
+//! inputs of the join. A path that never returns, such as one that calls
+//! `host.exit!`, has the type `[]` and is ignored. If every path has that type,
+//! the join has it too.
+//!
+//! An input whose type could still resolve to `[]` is delayed. At defaulting,
+//! the inputs that are still unknown are unified with the join's type.
 
 use super::render::rigid_rest;
 use super::unify::Mismatch;
@@ -21,11 +25,11 @@ pub(super) struct Join {
     span: Span,
     kind: JoinKind,
     pub(super) result_ty: Ty,
-    /// The first input whose type was known explains a later mismatch.
+    /// The first input whose type was known. It explains a later mismatch.
     decided_by: Option<Span>,
-    /// The first `?` that returns to it early.
+    /// The first `?` that can return an `Error` to this join.
     tried: Option<Span>,
-    /// A signature or a returning input can determine the result.
+    /// Whether a signature or a returning input has determined the result type.
     result: JoinResult,
     waiting: usize,
     phase: JoinPhase,
@@ -49,7 +53,8 @@ pub(super) enum JoinKind {
     Arms,
     /// The value of a signed definition with no parameters.
     Value(WrittenResult),
-    /// What a clause returns, which its signature may say.
+    /// The value that a clause returns, with the result type in its signature
+    /// if there is one.
     Returns(Option<WrittenResult>),
     /// The span covers the parameters too.
     Lambda(Span),
@@ -68,8 +73,8 @@ pub(super) struct WrittenResult {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum JoinConstraint {
     Unified,
-    /// A result, which may be a closed row the signature's larger row
-    /// takes.
+    /// A returned value. Its type may be a closed row that has fewer tags than
+    /// the row in the signature.
     Subsumed,
 }
 
@@ -86,8 +91,8 @@ pub(super) fn is_never(ty: &Ty) -> bool {
     matches!(ty.view(), View::Variants(tags, None) if tags.is_empty())
 }
 
-/// A pending call may diverge. A constructor or tag application constructs a
-/// value.
+/// Returns whether an expression could still turn out to have the type `[]`. A
+/// call could, but applying a constructor or a tag always builds a value.
 pub(super) fn may_diverge(expression: &h::Expr) -> bool {
     match &expression.kind {
         h::ExprKind::Call(head, _) => {
@@ -112,7 +117,9 @@ pub(super) enum JoinResolution {
 }
 
 impl Checker<'_> {
-    /// A result fixed by a signature counts as a returning input.
+    /// Creates a join. If a signature already gives the result type, that
+    /// counts as a returning input, so the type doesn't become `[]` when no
+    /// path returns.
     pub(super) fn join(
         &mut self,
         module: ModuleId,
@@ -163,7 +170,7 @@ impl Checker<'_> {
         matches!(self.work.joins[join].kind, JoinKind::Expect)
     }
 
-    /// Whether the join is what a signature says its definition gives.
+    /// Returns whether a signature gives the type of the join.
     pub(super) fn has_written_result(&self, join: usize) -> bool {
         let kind = self.work.joins[join].kind;
         matches!(kind, JoinKind::Value(_) | JoinKind::Returns(Some(_)))
@@ -173,14 +180,16 @@ impl Checker<'_> {
         self.work.joins[join].result_ty
     }
 
-    /// An early `Error` counts as a returning input even though `?` continues
-    /// with the success value.
+    /// Records a `?` that can return an `Error` to the join. This counts as a
+    /// returning input, although the code after the `?` continues with the
+    /// success value.
     pub(super) fn record_try(&mut self, join: usize, span: Span) {
         self.work.joins[join].result = JoinResult::Constrained;
         self.work.joins[join].tried.get_or_insert(span);
     }
 
-    /// Skip a diverging input and defer one that may still diverge.
+    /// Adds a value to the join. A value that never returns is skipped, and one
+    /// that may still turn out to never return is delayed.
     pub(super) fn add_join_input(
         &mut self,
         join: usize,
@@ -233,7 +242,8 @@ impl Checker<'_> {
         let result_ty = self.work.joins[join].result_ty;
         let joined = match input.constraint {
             JoinConstraint::Unified => self.env.infer.unify(ty, result_ty),
-            // Specialization widens the value where its types are known.
+            // The value may have fewer tags than the result. Specialization
+            // widens it, since all types are known there.
             JoinConstraint::Subsumed => self.env.infer.subsume(ty, result_ty),
         };
         joined.map_err(|reason| {
@@ -261,7 +271,8 @@ impl Checker<'_> {
             ..
         } = self.work.joins[join];
         if self.gives_no_value(join) {
-            // `{}` is no value, so the other branch gives the one not used.
+            // The value in this branch is `{}`, which is allowed. The branch to
+            // mark is the one whose value isn't used.
             let is_empty = matches!(self.env.infer.resolve(ty).view(), View::Record([], None));
             if let Some(valued) = decided_by.filter(|_| is_empty) {
                 error.at.span = valued;
@@ -293,7 +304,8 @@ impl Checker<'_> {
         if !written && !matches!(kind, JoinKind::Returns(None)) {
             return error;
         }
-        // A value with a parameter's `*` cannot be a written result.
+        // A written result type can't name the rest of a parameter's row or
+        // record, which the parameter writes as `*`.
         let met_rest = matches!(
             reason,
             Mismatch::Conflict(Conflict::OtherRest | Conflict::NoRest)
@@ -310,7 +322,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether the join is that of an `if` or an `is` that is a whole line.
+    /// Returns whether the join is that of an `if` or an `is` on a line of its
+    /// own, where nothing uses the value.
     fn gives_no_value(&self, join: usize) -> bool {
         let module = self.work.joins[join].module;
         let cause = self
@@ -319,7 +332,8 @@ impl Checker<'_> {
         matches!(cause, Some(Cause::Language(Expectation::NoValue)))
     }
 
-    /// The expression whose own cause explains a join that no input decided.
+    /// Returns the expression whose recorded cause explains the join if no
+    /// input decided its type.
     pub(super) fn outer_span(&self, join: usize) -> Option<Span> {
         match self.work.joins[join].kind {
             JoinKind::Branches | JoinKind::Arms => Some(self.work.joins[join].span),
@@ -384,8 +398,9 @@ impl Checker<'_> {
         self.unify_at(module, span, &never_ty, &result_ty)
     }
 
-    /// Settle known inputs. In the final pass, constrain unresolved inputs to
-    /// the join type.
+    /// Adds the delayed inputs whose types are now known, and returns whether
+    /// there were any. With [`JoinResolution::Flush`], an input that is still
+    /// unknown is unified with the join's type.
     pub(super) fn resolve_join_inputs(
         &mut self,
         marks: Marks,

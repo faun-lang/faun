@@ -1,7 +1,7 @@
 use super::{Fields, Layout, Magnitude, after};
 use crate::float::{Float, Format, Operation};
 
-/// A xorshift generator, so that a failure repeats.
+/// A xorshift generator, so that a failure can be repeated.
 struct Random(u64);
 
 impl Random {
@@ -16,7 +16,7 @@ impl Random {
         self.next() % bound
     }
 
-    /// A field near an edge of the format more often than not.
+    /// Returns an exponent field, usually near one of the format's edges.
     fn field(&mut self, layout: Layout) -> u16 {
         let top = u64::from(layout.top);
         let bias = u64::try_from(layout.bias).expect("a positive bias");
@@ -43,7 +43,7 @@ impl Random {
         }
     }
 
-    /// A pattern of `magnitude`, of either sign.
+    /// Returns a pattern of `magnitude` with a random sign.
     fn pattern(&mut self, format: Format, magnitude: Magnitude) -> Option<u64> {
         let layout = Layout::of(format);
         let sign = (self.below(2)) << (format.bits() - 1);
@@ -70,7 +70,6 @@ impl Random {
             1 => fraction,
             _ => self.next() & fraction,
         };
-        // A zero fraction with a zero field is a zero, not a subnormal.
         let low = if field == 0 { low.max(1) } else { low };
         Some(sign | field << layout.mantissa | low)
     }
@@ -85,8 +84,8 @@ fn includes(outer: Magnitude, inner: Magnitude) -> bool {
     (outer.zero || !inner.zero) && (outer.nonfinite || !inner.nonfinite) && fields
 }
 
-/// Each operation, on operands of random magnitudes, returns a value of
-/// the magnitude the rule says, as the host computes it.
+/// Runs each operation on random operands with the host's arithmetic. The
+/// result must be in the magnitude that the rule returns.
 #[test]
 fn bounds_every_operation_by_the_hosts_arithmetic() {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
@@ -226,8 +225,8 @@ fn bounds_every_pattern_between_two() {
     }
 }
 
-/// Dekker's product, as lowering computes it without a fused instruction:
-/// each step rounded on its own, which is the point.
+/// Computes Dekker's product as lowering does for a target without a fused
+/// instruction. Each step is rounded separately.
 #[expect(clippy::suboptimal_flops, reason = "Dekker's product rounds each step")]
 fn dekker(x: f64, y: f64) -> f64 {
     let split = |a: f64| {
@@ -240,8 +239,8 @@ fn dekker(x: f64, y: f64) -> f64 {
     (((xh * yh - product) + xh * yl) + xl * yh) + xl * yl
 }
 
-/// Wherever two magnitudes split exactly, Dekker's product of any floats
-/// of them is the fused one, bit for bit.
+/// If `splits_exactly` accepts two magnitudes, Dekker's product of any floats
+/// in them must have the same bits as the fused result.
 #[test]
 fn splits_exactly_only_where_dekkers_product_is_exact() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);

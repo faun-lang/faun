@@ -1,21 +1,18 @@
-//! Constants, worked out once.
+//! Evaluates each constant once.
 //!
-//! A definition taking nothing is a constant: whatever calls it, it answers
-//! the same. Called as a definition it is worked out again at every call,
-//! and one named inside a walk, as a lookup table is, is built again every
-//! round. So each constant that does any work is settled here, before
-//! inlining can copy it into the walks that name it:
+//! A definition without parameters is a constant. It is written as a call, so a
+//! loop that uses a lookup table would build the table again in every round.
+//! This pass handles each constant that does any work, before inlining can copy
+//! it into the loops that read it:
 //!
-//! - **Folded,** where it can be worked out now within the folding budget:
-//!   its body becomes the value, and a tier below lays it out before the
-//!   program runs, as it does a literal.
-//! - **Left alone,** where it runs at most once anyway: named at one call,
-//!   in a definition itself made at most once, so in no walk. Inlining may
-//!   then copy it where it is read and fuse it with what reads it, as
-//!   `List.range(n).map(f).sum()` is fused.
-//! - **Handed down** otherwise. The entry works it out once, before what
-//!   reads it, and every definition reaching a call of it takes it as one
-//!   more parameter, reading that where it called the constant:
+//! - A constant that can be evaluated within the folding budget is folded. Its
+//!   body becomes the value, which is stored in the program as a literal is.
+//! - A constant that runs at most once is left alone. It has one call, in a
+//!   definition that itself runs at most once. Inlining can then copy it to
+//!   where it is read and fuse it, as with `List.range(n).map(f).sum()`.
+//! - Any other constant is evaluated once, at the start of the entry. Every
+//!   definition that reaches a call of it gets one more parameter for the
+//!   value, and reads that parameter instead of making the call:
 //!
 //! ```text
 //! k = table(..)                   main(h) = k = table(..); .. step(k, x) ..
@@ -23,24 +20,21 @@
 //! main(h) = .. step(x) ..
 //! ```
 //!
-//! A parameter passed on as it came is borrowed: the entry holds the
-//! constant, and every round reads it without counting it. Nothing is held
-//! in a static place, so nothing needs marking as never freed or never
-//! written: the count does what it does for any value, a write in place
-//! copying it while anything else still holds it, and the last claim
-//! freeing it once nothing still running can read it.
+//! A parameter that a loop passes on unchanged is borrowed, so the rounds don't
+//! count references to it. The constant isn't stored in a static place. It is
+//! reference counted like any other value: a write copies it if something else
+//! holds it, and it is freed after its last use.
 //!
-//! The entry binds each constant before the body it had, and cleanup then
-//! moves the binding into the one arm that reads it, where only one does.
-//! A constant only some paths read may still be worked out on a path that
-//! does not: that is the price of working it out once, as in a strict
-//! language's top-level bindings. It is pure, so it does nothing else; one
-//! that would not come back hangs the program before the work that read it.
+//! The entry evaluates its constants before the rest of its body. If only one
+//! arm reads a constant, cleanup then moves the evaluation into that arm.
+//! Otherwise a path that doesn't read the constant may still evaluate it.
+//! Constants are pure, so the only effect this can have is that a constant that
+//! never returns hangs the program earlier than it would have.
 //!
-//! Only a definition the source names may hang a program so. A computation
-//! lifted out of a body may stand in a branch never taken, so it is handed
-//! down only where working it out here, within [`FINISHING`], shows that it
-//! comes back. Any other is called where it stood.
+//! That is allowed only for a definition that the source names. A computation
+//! that `lift` took out of a body may come from a branch that is never taken.
+//! It is moved to the entry only if evaluating it here, within [`FINISHING`],
+//! shows that it returns. If not, it is still called where it was.
 
 use super::program::FunctionBody;
 use super::pure::Pure;
@@ -52,9 +46,9 @@ use super::copy::{self, Scope};
 use super::evaluate::Evaluator;
 use super::{Atom, Expr, ExprId, FnId, Local, Program};
 
-/// Lift closed computations into constants, then settle every constant the
-/// entry reaches: fold it, leave it to be inlined where it runs once, or
-/// work it out in the entry and hand it down.
+/// Lifts closed computations into constants. Then folds each constant the entry
+/// reaches, leaves it to be inlined, or evaluates it in the entry and passes it
+/// down.
 pub(super) fn once(program: &mut Program) {
     let named = program.functions().len();
     super::lift::lift(program);
@@ -73,8 +67,8 @@ pub(super) fn once(program: &mut Program) {
             return;
         }
         let needs = needs(program, &hoisted);
-        // A definition answered as what it was recognized as, rather than
-        // by its body, keeps the signature it was recognized by.
+        // Calls of a recognized definition may be replaced by the operation it
+        // was recognized as, so its parameters must not change.
         let recognised = program.recognised();
         let blocked: BTreeSet<usize> = needs
             .iter()
@@ -95,10 +89,11 @@ pub(super) fn once(program: &mut Program) {
     }
 }
 
-/// The constants the entry reaches that do some work: pure definitions
-/// taking nothing, calling something, and not reaching themselves. One
-/// answering a type no value has never answers at all, and stands where
-/// the program cannot go, so it is left there.
+/// Returns the constants that the entry reaches and that do some work. They are
+/// pure, have no parameters, call something and aren't recursive.
+///
+/// A constant whose type has no values can never return. It is on a path the
+/// program doesn't take, so it is left there.
 fn constants(program: &Program, entry: FnId, reached: &[bool]) -> Vec<FnId> {
     let recognised = program.recognised();
     let graph = program.graph();
@@ -126,8 +121,10 @@ fn constants(program: &Program, entry: FnId, reached: &[bool]) -> Vec<FnId> {
         .collect()
 }
 
-/// Work out each of `candidates` that can be within the folding budget,
-/// callees first, making its body the value; the rest, in the same order.
+/// Replaces the body of each candidate with its value, if it can be evaluated
+/// within the folding budget. Returns the other candidates.
+///
+/// Both lists have callees first.
 fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
     let mut budget = Budget::new(FoldLimits::default());
     let mut left = Vec::new();
@@ -154,8 +151,8 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
     left
 }
 
-/// What finding out which constants come back may take in all, about half a
-/// second. Their values are not kept, so only the work bounds their size.
+/// The total budget for finding out which constants return, about half a
+/// second. The values aren't kept, so their size is limited only by the work.
 const FINISHING: FoldLimits = FoldLimits {
     work: 96_000_000,
     work_per_function: 96_000_000,
@@ -163,8 +160,8 @@ const FINISHING: FoldLimits = FoldLimits {
     max_depth: 1024,
 };
 
-/// Whether the constant `id` is known to come back, found by working it out
-/// with what is left of `remaining`.
+/// Returns whether the constant `id` can be evaluated with the `remaining`
+/// work.
 fn finishes(program: &Program, id: FnId, remaining: &mut u64) -> bool {
     let mut budget = Budget::new(FoldLimits {
         work: *remaining,
@@ -180,9 +177,9 @@ fn finishes(program: &Program, id: FnId, remaining: &mut u64) -> bool {
     result.is_ok()
 }
 
-/// Which of `constants` may be evaluated more than once: named at more
-/// than one call, or at one in a definition that may itself be made more
-/// than once.
+/// Returns the constants that may be evaluated more than once. They have
+/// several calls, or one call in a definition that may itself run more than
+/// once.
 fn repeated(program: &Program, entry: FnId, reached: &[bool], constants: &[FnId]) -> Vec<FnId> {
     let callers = callers(program, reached);
     let once = find_single_calls(program, entry, reached);
@@ -193,7 +190,8 @@ fn repeated(program: &Program, entry: FnId, reached: &[bool], constants: &[FnId]
         .collect()
 }
 
-/// Each definition's callers among those `reached`, one entry per call.
+/// Lists the callers of each definition among those `reached`, with one entry
+/// per call.
 fn callers(program: &Program, reached: &[bool]) -> Vec<Vec<FnId>> {
     let mut callers: Vec<Vec<FnId>> = vec![Vec::new(); program.functions().len()];
     for (at, &reached) in reached.iter().enumerate() {
@@ -210,10 +208,11 @@ fn callers(program: &Program, reached: &[bool]) -> Vec<Vec<FnId>> {
     callers
 }
 
-/// Which definitions are made at most once, by definition. One is where it
-/// is the entry, or is called at one place only, by one made at most once;
-/// a body runs each of its calls at most once, since a walk is a definition
-/// calling itself.
+/// Finds the definitions that run at most once: the entry, and any definition
+/// whose only call is in another of them.
+///
+/// A body runs each of its calls at most once, because a loop is a definition
+/// that calls itself.
 pub(super) fn find_single_calls(program: &Program, entry: FnId, reached: &[bool]) -> Vec<bool> {
     let callers = callers(program, reached);
     let mut once = vec![false; callers.len()];
@@ -235,11 +234,14 @@ pub(super) fn find_single_calls(program: &Program, entry: FnId, reached: &[bool]
     once
 }
 
-/// For each definition, which of `hoisted` (by place) it must be passed:
-/// those it calls, and those what it calls must be passed, but for a
-/// constant passed down, which the definition reads rather than calls.
-/// Definitions the entry does not reach count too: every call of one given
-/// parameters must pass them, wherever it is, until the sweep.
+/// Finds the constants that each definition must be passed, as positions in
+/// `hoisted`.
+///
+/// A definition needs the constants it calls and those its callees need. The
+/// callees of a hoisted constant don't count, because the definition reads its
+/// value instead of calling it. Definitions that the entry doesn't reach are
+/// included, because their calls must also match the new signatures until they
+/// are swept.
 fn needs(program: &Program, hoisted: &[FnId]) -> Vec<BTreeSet<usize>> {
     let graph = program.graph();
     let mut needs = vec![BTreeSet::new(); graph.calls.len()];
@@ -264,8 +266,6 @@ fn needs(program: &Program, hoisted: &[FnId]) -> Vec<BTreeSet<usize>> {
     needs
 }
 
-/// What handing constants down needs to know: which constants, which each
-/// definition needs, and how many parameters each took before.
 struct Hoist<'a> {
     entry: FnId,
     hoisted: &'a [FnId],
@@ -273,10 +273,8 @@ struct Hoist<'a> {
     original: Vec<usize>,
 }
 
-/// Work out in the entry each of `hoisted` it needs, each after those it
-/// needs itself, and give every other definition needing some those as
-/// parameters, reading them where it called them and passing them on where
-/// it calls another needing them.
+/// Evaluates the hoisted constants in the entry, and adds them as parameters to
+/// every other definition that needs them.
 fn pass_hoisted_results(
     program: &mut Program,
     entry: FnId,
@@ -296,8 +294,8 @@ fn pass_hoisted_results(
         .filter(|&id| id == entry || !needs[id.index()].is_empty())
         .filter(|&id| program.function(id).body().is_some())
         .collect();
-    // Every definition needing one is given its parameters before any body
-    // is rewritten, so nothing is read in between.
+    // Extend every signature before rewriting any body. Nothing reads the
+    // program in between, while the calls and signatures don't match.
     for &id in rewritten.iter().filter(|&&id| id != entry) {
         let extra: Vec<_> = needs[id.index()]
             .iter()
@@ -320,8 +318,8 @@ fn pass_hoisted_results(
 }
 
 impl Hoist<'_> {
-    /// `id`'s body, rewritten: in the entry, evaluating first each
-    /// constant it needs; elsewhere, reading each from its parameters.
+    /// Rewrites the body of `id`. The entry first evaluates the constants it
+    /// needs, and any other definition reads them from its new parameters.
     fn body(&self, program: &mut Program, id: FnId, entry: FnId) -> super::Body {
         let body = program
             .function(id)
@@ -329,7 +327,6 @@ impl Hoist<'_> {
             .expect("a rewritten definition has a body");
         let params = self.original[id.index()];
         let locals: Vec<Atom> = (0..params).map(|at| Atom(Local::at(at))).collect();
-        // Where each constant this definition needs is held.
         let mut values: Vec<Option<Atom>> = vec![None; self.hoisted.len()];
         let mut scope;
         if id == entry {
@@ -355,8 +352,8 @@ impl Hoist<'_> {
         copy::close(program, scope, result)
     }
 
-    /// What `expr` becomes where each constant is `values`: a constant read
-    /// rather than called, and a definition needing some passed them.
+    /// Rewrites a call. A call of a constant becomes a read of its value, and a
+    /// call of a definition that needs constants also passes them.
     fn call(&self, program: &mut Program, values: &[Option<Atom>], expr: Expr) -> Expr {
         let Expr::Call(callee, args) = expr else {
             return expr;
@@ -364,7 +361,7 @@ impl Hoist<'_> {
         if let Some(place) = self.hoisted.iter().position(|&id| id == callee) {
             return Expr::Atom(values[place].expect("a hoisted constant must be bound at its use"));
         }
-        // The entry works its constants out itself, whoever calls it.
+        // The entry evaluates its own constants, so a call of it passes none.
         let needed = &self.needs[callee.index()];
         if needed.is_empty() || callee == self.entry {
             return expr;
@@ -378,7 +375,8 @@ impl Hoist<'_> {
         Expr::Call(callee, program.terms.store_atoms(atoms.into_iter()))
     }
 
-    /// The constants the entry `id` needs, each after those it needs.
+    /// Returns the constants that the entry `id` needs, each after the
+    /// constants that it needs itself.
     fn order(&self, id: FnId) -> Vec<usize> {
         let mut order = Vec::new();
         let mut placed = vec![false; self.hoisted.len()];
@@ -389,7 +387,6 @@ impl Hoist<'_> {
     }
 }
 
-/// Place `place` in `order` after every constant it needs.
 fn settle(
     place: usize,
     hoisted: &[FnId],

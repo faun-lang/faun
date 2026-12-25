@@ -1,3 +1,3 @@
-# The caller supplies the method, so the definition passes its argument.
+# `take` itself passes this argument, so the caller can't choose its other tags.
 take : a -> Nat where a.take : (a, [A, *]) -> Nat
 take(x) -> x.take(A)

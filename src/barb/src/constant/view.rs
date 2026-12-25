@@ -1,5 +1,5 @@
-//! Semantic views of validated constants. Views borrow only declaration metadata
-//! and an exact encoded value, never the whole program or mutable pool storage.
+//! Typed views of constants whose encoding has been checked. A view borrows the
+//! type declarations and the bytes of one value, but not the program.
 
 use crate::types::peeled;
 use num_bigint::BigUint;
@@ -15,8 +15,8 @@ use crate::budget::{Budget, LimitExceeded, SHARED_ABOVE};
 use crate::types::TypeInfo;
 use crate::{CtorId, TypeId};
 
-/// A borrowed, well-typed value. Obtain it from [`crate::Program::constant`]
-/// rather than attaching a type to bytes or replacing its validated encoding.
+/// A borrowed, well-typed value. Get one from [`crate::Program::constant`]. Its
+/// bytes can't be changed or paired with another type:
 ///
 /// ```compile_fail
 /// use barb::Constant;
@@ -29,7 +29,8 @@ pub struct Constant<'a> {
     bytes: &'a [u8],
 }
 
-/// Disjoint structural cases, independent of source type names.
+/// The kinds of value, by the shape of the type. The names in the source don't
+/// matter.
 #[derive(Clone, Copy, Debug)]
 pub enum ConstantView<'a> {
     Natural(NaturalView<'a>),
@@ -49,7 +50,7 @@ pub struct ConstructorView<'a> {
     ctor: CtorId,
 }
 
-/// A natural was valid, but did not fit the requested machine word.
+/// The natural is valid but doesn't fit in a `u64`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TooWide;
 
@@ -62,12 +63,11 @@ impl std::error::Error for TooWide {}
 
 impl NaturalView<'_> {
     /// # Errors
-    /// If this natural exceeds `u64`. No constructor chain is expanded.
+    /// If this natural doesn't fit in a `u64`.
     pub fn try_u64(self) -> Result<u64, TooWide> {
         read_u64(self.0.bytes).0.ok_or(TooWide)
     }
 
-    /// Read the magnitude, not its unary constructor chain.
     #[must_use]
     pub fn to_biguint(self) -> BigUint {
         read_natural(self.0.bytes).0
@@ -75,14 +75,14 @@ impl NaturalView<'_> {
 }
 
 impl<'a> SpineView<'a> {
-    /// Element count without traversing or expanding the spine.
+    /// Returns the number of elements, which the encoding stores.
     #[must_use]
     pub fn length(self) -> BigUint {
         read_natural(self.0.bytes).0
     }
 
-    /// Decode a spine whose one element field is a natural no greater than
-    /// 255. The shape, not a source type name, establishes byte capability.
+    /// Returns the elements as bytes. Returns `None` if the elements aren't
+    /// naturals, or one of them is above 255.
     #[must_use]
     pub fn to_bytes(self) -> Option<Vec<u8>> {
         let Shape::Spine {
@@ -102,11 +102,9 @@ impl<'a> SpineView<'a> {
         if elements.next().is_some() {
             return None;
         }
-        // A one-constructor, one-field wrapper encodes as the value it
-        // wraps: no tag is written where nothing else could have been
-        // there. So a spine of wrapped bytes is a spine of bytes, and
-        // saying otherwise would make `U8` a different run of bytes from
-        // the `Nat` it is.
+        // A type with one constructor and one field, such as `U8`, is encoded
+        // as its field. A list of `U8` therefore has the same bytes as a list
+        // of `Nat`.
         let element = peeled(self.0.types, element)?;
         let Shape::Spine { cons, .. } = shape(self.0.types, element) else {
             return None;
@@ -126,24 +124,23 @@ impl<'a> SpineView<'a> {
         (at == self.0.bytes.len()).then_some(bytes)
     }
 
-    /// Borrow each element's fields but the rest, first element first,
-    /// without materializing them.
+    /// Returns the fields of each element in order, without the field for the
+    /// rest of the spine.
     ///
     /// # Panics
-    /// If the spine has more elements than a word counts; never otherwise
-    /// for a constant the program holds, which was checked whole when it
-    /// was built.
+    /// If the number of elements doesn't fit in `usize`. Otherwise never,
+    /// because the constant was checked when it was built.
     #[must_use]
     pub fn elements(self) -> Vec<Vec<Constant<'a>>> {
         self.elements_within(&mut Budget::unlimited())
             .expect("a known spine's elements can be found")
     }
 
-    /// [`Self::elements`], within `budget`.
+    /// Does the same as [`Self::elements`], within `budget`.
     ///
     /// # Errors
-    /// If locating encoded field boundaries exceeds the budget, or the
-    /// spine has more elements than a word counts.
+    /// If finding the fields exceeds the budget, or the number of elements
+    /// doesn't fit in `usize`.
     pub(crate) fn elements_within(
         self,
         budget: &mut Budget,
@@ -186,21 +183,20 @@ impl<'a> ConstructorView<'a> {
         self.ctor
     }
 
-    /// Borrow fields without materializing their constructor trees.
+    /// Returns the constructor's fields in order.
     ///
     /// # Panics
-    /// Never for a constant the program holds, which was checked whole
-    /// when it was built.
+    /// Never, because the constant was checked when it was built.
     #[must_use]
     pub fn fields(self) -> Vec<Constant<'a>> {
         self.fields_within(&mut Budget::unlimited())
             .expect("a known constructor's fields can be found")
     }
 
-    /// [`Self::fields`], within `budget`.
+    /// Does the same as [`Self::fields`], within `budget`.
     ///
     /// # Errors
-    /// If locating encoded field boundaries exceeds the budget.
+    /// If finding the fields exceeds the budget.
     pub(crate) fn fields_within(
         self,
         budget: &mut Budget,
@@ -226,7 +222,8 @@ impl<'a> ConstructorView<'a> {
 }
 
 impl<'a> Constant<'a> {
-    // Only the codec and pool may establish this invariant, including field views.
+    // The caller must have checked that `bytes` encodes exactly one value of
+    // `owner`.
     pub(super) const fn new(types: TypeInfo<'a>, owner: TypeId, bytes: &'a [u8]) -> Self {
         Self {
             types,
@@ -259,13 +256,13 @@ impl<'a> Constant<'a> {
         }
     }
 
-    /// Identify the outer constructor without allocating or decoding a bigint.
+    /// Returns the outermost constructor. This is cheap even for a large
+    /// natural.
     #[must_use]
     pub fn constructor(self) -> CtorId {
         self.head().ctor
     }
 
-    /// How many bytes it is encoded in.
     pub(crate) const fn encoded_len(self) -> usize {
         self.bytes.len()
     }
@@ -316,8 +313,8 @@ impl<'a> Constant<'a> {
         }
     }
 
-    /// Split one value, charging before copies and while locating nested fields.
-    /// Only requesting a tail decodes and decrements its count.
+    /// Destructures one level of the value. The budget is charged before
+    /// anything is copied, and again for finding the ends of nested fields.
     pub(crate) fn parts(self, budget: &mut Budget) -> Result<DecodedConstructor, LimitExceeded> {
         budget.bytes(self.bytes.len())?;
         let Head { ctor, mut at, tail } = self.head();
@@ -333,8 +330,8 @@ impl<'a> Constant<'a> {
             }
         }
         if let Some(recursive) = tail {
-            // The head proved the count nonzero. No caller can request a
-            // predecessor for an empty spine through this branch.
+            // The count isn't zero, because `head` returns no `tail` for an
+            // empty spine.
             let count = read_natural(self.bytes).0 - BigUint::one();
             let mut bytes = Vec::new();
             write_natural(&count, &mut bytes);
@@ -350,7 +347,8 @@ pub(crate) struct DecodedConstructor {
     pub(crate) fields: Vec<OwnedConstant>,
 }
 
-/// Locate a field's end before creating a view of exactly one value.
+/// Returns the number of bytes at the start of `bytes` that encode a value of
+/// `owner`.
 fn field_extent(
     types: TypeInfo<'_>,
     owner: TypeId,
@@ -370,9 +368,9 @@ struct Head {
 }
 
 impl OwnedConstant {
-    /// Split it as [`Constant::parts`] does, except that a list's rest is
-    /// shared with the list: matching a list costs its first element, not
-    /// what follows it.
+    /// Does the same as [`Constant::parts`], except that the rest of a list
+    /// shares the list's encoding. Matching a list therefore costs only its
+    /// first element.
     pub(crate) fn parts(
         &self,
         types: TypeInfo<'_>,
@@ -395,7 +393,7 @@ impl OwnedConstant {
             return Ok(Self::element(cons, fields, recursive, rest));
         }
         let (count, list, start) = self.elements_from();
-        // A count past a word, as a large `Nat` has, is taken apart whole.
+        // A large `Nat` can have a count that doesn't fit in a `u64`.
         let Some(count) = count else {
             return self.as_constant(types).parts(budget);
         };
@@ -411,9 +409,11 @@ impl OwnedConstant {
         Ok(Self::element(cons, fields, recursive, rest))
     }
 
-    /// A spine's count, where a word holds it; the whole encoding its
-    /// elements are read from, unless it is this value's own; and where in
-    /// that they start. Not for a linked spine.
+    /// Returns the count of a spine, the encoding that contains its elements,
+    /// and the offset where they start.
+    ///
+    /// The count is `None` if it doesn't fit in a `u64`. The encoding is `None`
+    /// if it is the value's own. The spine must not be linked.
     fn elements_from(&self) -> (Option<u64>, Option<&Arc<Encoding>>, usize) {
         match &self.bytes {
             Held::Shared(encoding) => match &**encoding {
@@ -432,9 +432,9 @@ impl OwnedConstant {
         }
     }
 
-    /// The last `count` elements of this spine, which start at byte `at` of
-    /// `list`, or of this value's own encoding where `list` is `None`:
-    /// shared where they are long and copied where they are short.
+    /// Returns the last `count` elements of this spine, which start at byte
+    /// `at` of `list`. If `list` is `None`, they are in the value's own
+    /// encoding. A long rest is shared and a short one is copied.
     fn rest(
         &self,
         list: Option<&Arc<Encoding>>,
@@ -462,7 +462,7 @@ impl OwnedConstant {
         Ok(Self::new(self.owner, rest))
     }
 
-    /// A spine's element: its `fields` but the rest, and then `rest`.
+    /// Returns a spine's first element with `rest` inserted among its `fields`.
     fn element(
         cons: CtorId,
         mut fields: Vec<Self>,
@@ -473,8 +473,8 @@ impl OwnedConstant {
         DecodedConstructor { ctor: cons, fields }
     }
 
-    /// The fields but the rest of a spine's element encoded in `bytes`
-    /// from `at`, and where they end.
+    /// Returns the fields of the spine element at byte `at` of `bytes`, without
+    /// the rest, and the offset where they end.
     fn fields_of(
         types: TypeInfo<'_>,
         cons: CtorId,
@@ -497,8 +497,9 @@ impl OwnedConstant {
         Ok((fields, at))
     }
 
-    /// A spine's element on a rest long enough to share: the element's
-    /// fields are written, and the rest is held rather than copied.
+    /// Builds a spine from an element and a rest without copying the rest.
+    /// Returns `None` if the value isn't such a spine or the rest is too short
+    /// to share.
     fn linked(
         types: TypeInfo<'_>,
         ctor: CtorId,
@@ -546,8 +547,8 @@ impl OwnedConstant {
         Constant::new(types, self.owner, self.encoded())
     }
 
-    // Arithmetic recognition establishes this precondition. Public numeric
-    // construction instead returns the validation error at the pool boundary.
+    // The caller must know that `owner` is a natural type, for example because
+    // arithmetic on the type was recognized.
     pub(crate) fn number(types: TypeInfo<'_>, owner: TypeId, n: &BigUint) -> Self {
         checked::natural(types, owner).expect("a proven natural type");
         let mut bytes = Vec::new();
@@ -578,9 +579,9 @@ impl OwnedConstant {
         )?)
     }
 
-    /// Both construction entry points validate fields before entering here.
-    /// A cloned slice iterator permits sizing and tail lookup without collecting
-    /// field views or allocating an owned value for each field.
+    /// Encodes a constructor and its fields, which the caller must have
+    /// checked. The iterator is cloned to add up sizes and find the rest, which
+    /// avoids collecting the fields.
     #[expect(
         clippy::too_many_lines,
         reason = "one encoding dispatch with its conservative reservation"

@@ -1,10 +1,13 @@
-//! The memory routines of [`MemoryRoutine`], as a strict system would do them.
+//! The routines of [`MemoryRoutine`] for the interpreter, implemented as
+//! strictly as a system is allowed to be.
 //!
-//! Mappings lie far above the globals, a page apart, and growing one always
-//! moves it, so an address kept past an unmap or a move reads as no memory.
-//! The heap's end is the end of the globals, which grow from where the
-//! image ends; a `grow` since the heap last moved its end stands in its way,
-//! as another mapping would.
+//! Mappings are placed far above the globals, with an unmapped page after each.
+//! Growing a mapping always moves it. A program that uses an address after
+//! unmapping or moving its mapping therefore gets an error.
+//!
+//! The heap starts at the end of the image and is stored at the end of the
+//! globals. If the program calls `grow` after the heap's end was last set, the
+//! heap can't be moved any more, just as if another mapping were in the way.
 
 use std::collections::BTreeMap;
 
@@ -12,15 +15,16 @@ use super::{Error, Memory, Number};
 use crate::platform::memory::MemoryRoutine;
 
 const PAGE: u64 = 4096;
-/// Fewer bytes than a run's memory would hold: past this, a mapping or the
-/// heap fails as a system out of memory does.
+/// The most bytes that the mappings or the heap may have. Beyond it they fail
+/// as they do on a system that is out of memory.
 const MOST_BYTES: u64 = 1 << 30;
-/// What Linux returns for `ENOMEM`, an address no block fits above.
+/// The result of a Linux system call that fails with `ENOMEM`. No block fits
+/// above this address.
 const NO_MEMORY: u64 = 12u64.wrapping_neg();
 
 #[derive(Debug)]
 pub(super) struct SystemMemory {
-    /// Where mappings begin; none lies below it.
+    /// The lowest address of any mapping.
     base: u64,
     next: u64,
     mappings: BTreeMap<u64, Vec<u8>>,
@@ -34,8 +38,9 @@ struct HeapSpan {
 }
 
 impl SystemMemory {
-    /// A word narrower than 64 bits leaves no room for mappings between the
-    /// globals and the frame slots.
+    /// Creates an empty memory. Targets with words narrower than 64 bits have
+    /// no room for mappings between the globals and the frame slots, so theirs
+    /// always fail.
     pub(super) const fn new(word_bits: u16) -> Self {
         let base = if word_bits >= 64 { 1 << 40 } else { u64::MAX };
         Self {
@@ -58,7 +63,8 @@ impl SystemMemory {
         self.mappings.values().map(|bytes| size(bytes.len())).sum()
     }
 
-    /// The mapping holding `len` bytes from `address`, and where in it.
+    /// Returns the start of the mapping that holds `len` bytes from `address`,
+    /// and their range in it.
     fn find(&self, address: u64, len: usize) -> Result<(u64, std::ops::Range<usize>), Error> {
         let (&start, bytes) = self
             .mappings
@@ -98,13 +104,14 @@ impl SystemMemory {
             at,
             vec![0; usize::try_from(pages).expect("below the most bytes")],
         );
-        // A page left unmapped after each keeps an overrun from landing in
-        // the next.
+        // Leave a page unmapped, so that writing past the end of a mapping
+        // can't reach the next one.
         self.next = at + pages + PAGE;
         at
     }
 
-    /// Make the pages holding `bytes` from `at` a mapping of their own.
+    /// Splits a mapping so that the pages holding `bytes` from `at` are a
+    /// mapping of their own.
     fn separate(&mut self, at: u64, bytes: u64) -> Result<(), Error> {
         let pages = bytes.div_ceil(PAGE) * PAGE;
         if pages == 0 || !at.is_multiple_of(PAGE) {
@@ -162,7 +169,6 @@ fn size(len: usize) -> u64 {
 }
 
 impl Memory<'_> {
-    /// Perform `routine` on `args`, returning what it returns.
     pub(super) fn perform(
         &mut self,
         routine: MemoryRoutine,
@@ -182,7 +188,7 @@ impl Memory<'_> {
             (MemoryRoutine::Remap, &[at, bytes, new_bytes]) => {
                 vec![Number::from(system.remap(at, bytes, new_bytes)?)]
             }
-            // Advice, which a strict system ignores.
+            // This is only a hint, so it can be ignored.
             (MemoryRoutine::HugePages, &[_, _, _]) => Vec::new(),
             (MemoryRoutine::SetHeapEnd, &[at]) => vec![Number::from(self.set_heap_end(at)?)],
             _ => return Err(Error::InvalidProgram("a memory routine's arguments")),
@@ -209,7 +215,7 @@ impl Memory<'_> {
         Ok(at)
     }
 
-    /// Bytes added are zero.
+    /// Moves the end of the globals to the address `end`. Added bytes are zero.
     fn resize_globals(&mut self, end: u64) -> Result<(), Error> {
         let len = end
             .checked_sub(self.globals_base)

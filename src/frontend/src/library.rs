@@ -1,10 +1,13 @@
-//! The standard package never imports the host, and the host's package never
-//! imports a program, so what is checked of both serves every program for
-//! one target.
+//! Checks the standard package and a target's host, once for all programs.
 //!
-//! [`Library::check`] checks them in turn. The compiler build stores the
-//! result for each target with [`Library::write`] so later compiles can use
-//! [`Library::read`] to skip checking them again.
+//! The standard package never imports the host, and the host never imports a
+//! program. The result of checking the two is therefore the same for every
+//! program on one target.
+//!
+//! [`Library::check`] checks the standard package, and [`Library::check_host`]
+//! then checks a host. The build of the compiler stores the result for each
+//! target with [`Library::write`]. Later compiles load it with
+//! [`Library::read`] instead of checking both again.
 
 use crate::standard;
 use rustc_hash::FxHashSet as HashSet;
@@ -30,9 +33,9 @@ use faun_diagnostics::standard::unreadable_snapshot;
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Names {
     pub(crate) sites: h::Sites,
-    /// The prelude is available once the standard package has been checked.
+    /// Set once the standard package has been checked.
     pub(crate) prelude: Option<PreludeIds>,
-    /// The host is available once its package has been resolved.
+    /// Set once the host's package has been resolved.
     pub(crate) host: Option<HostIds>,
     pub(crate) resolution: Resolution,
 }
@@ -44,8 +47,8 @@ pub(crate) struct Types {
 }
 
 impl Types {
-    /// Forgets what only compiling a package itself needs: its expectations,
-    /// and the numerals to validate.
+    /// Removes what is only needed to compile the library itself, such as the
+    /// numerals to validate. `forgotten` has the names of its expectations.
     fn forget(&mut self, forgotten: &HashSet<Symbol>) {
         self.typed
             .functions
@@ -96,7 +99,8 @@ pub fn snapshots() -> Result<Vec<(&'static str, Vec<u8>)>, Diagnostic> {
         .collect()
 }
 
-/// Uses what [`snapshots`] wrote unless `FAUN_LIBRARY` selects other sources.
+/// Makes later compiles use these snapshots, unless `FAUN_LIBRARY` selects
+/// other sources.
 pub fn use_snapshots(snapshots: &'static [Snapshot]) {
     let _ = SNAPSHOTS.set(snapshots);
 }
@@ -132,7 +136,8 @@ impl Library {
         if !library.loader.contains(entry) {
             return Ok(library);
         }
-        // A package inside the library needs its own syntax and expectations.
+        // To compile a package that is part of the library, start from its
+        // source. The checked library has no syntax or expectations.
         Ok(Self {
             loader: Loader::standard(root, packages)?,
             names: Names::default(),
@@ -154,8 +159,7 @@ impl Library {
         self.check_loaded()
     }
 
-    /// Checks the modules loaded since the last that were, which form one
-    /// package.
+    /// Checks the modules loaded since the last check. They form one package.
     fn check_loaded(self) -> Result<Self, Diagnostic> {
         let Self {
             mut loader,
@@ -202,7 +206,8 @@ impl Library {
         let input = loader.parts();
         let modules = input.modules;
         let implicit = &modules[prelude_module.index()].public;
-        // Only the library's own packages report their warnings.
+        // The library's warnings are reported only when one of its own packages
+        // is compiled.
         let program = names.resolution.resolve(
             input,
             &[],
@@ -232,10 +237,10 @@ impl Library {
         Ok(ResolvedProgram { program, context })
     }
 
-    /// The snapshot stores resolved types.
+    /// Encodes the library as a snapshot. The types in it are resolved first.
     ///
     /// # Panics
-    /// Serializing a checked library to memory cannot fail.
+    /// Never panics, because writing to memory can't fail.
     fn write(mut self) -> Vec<u8> {
         self.types.environment.close();
         check::Ty::in_snapshot(|| postcard::to_allocvec(&self))
@@ -342,8 +347,8 @@ mod tests {
         }
     }
 
-    /// Compiling a program looks for a list too long for its target in every
-    /// function but the library's.
+    /// A compile looks for lists that are too long for its target, but skips
+    /// the library's functions. This test checks those.
     #[test]
     fn library_lists_fit_every_target() {
         for (target, written) in snapshots().unwrap() {

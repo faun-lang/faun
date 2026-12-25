@@ -1,8 +1,8 @@
-//! Writes the PE headers, then the sections they describe: the code, what is
-//! only read, and what is written.
+//! Writes a Windows executable: the PE headers, then a section each for the
+//! code, the read-only data and the writable data.
 //!
-//! Every address in the code is a displacement within the image, so the image
-//! loads anywhere without relocations.
+//! The code refers to data by its distance from the instruction, so the image
+//! can load at any address without relocations.
 
 use crate::Code;
 use faun_machine::ir::{DataId, Origin, Program};
@@ -14,16 +14,18 @@ use crate::windows::system::Windows;
 const PAGE: usize = 0x1000;
 const FILE_ALIGN: usize = 0x200;
 const BASE: u64 = 0x1_4000_0000;
-/// The DOS header, whose last word says that the PE header follows.
+/// The size of the DOS header. Its last word is the offset of the PE header.
 const DOS_BYTES: u32 = 64;
 const OPTIONAL_HEADER_BYTES: u16 = 240;
 const IMPORT_DESCRIPTOR_BYTES: usize = 20;
 const DATA_DIRECTORIES: u32 = 16;
-/// As much stack as Linux gives a program. All of it is committed, as code
-/// that moves down by more than a page would miss the guard page that commits
-/// the next one.
+/// The size of the stack, which is what Linux gives a program.
+///
+/// All of it is committed at the start. Otherwise Windows commits each page
+/// when the guard page below the last one is touched, and code that moves the
+/// stack down by more than a page could miss the guard page.
 const STACK_COMMIT: u64 = 8 << 20;
-/// The rest is where Windows puts the guard page.
+/// Leaves room below the committed stack for the guard page.
 const STACK_RESERVE: u64 = 9 << 20;
 
 const READ: u32 = 0x4000_0000;
@@ -35,7 +37,7 @@ const INITIALIZED: u32 = 0x40;
 struct Section {
     name: [u8; 8],
     flags: u32,
-    /// Where it is in memory, from the start of the image.
+    /// The offset in memory from the start of the image.
     address: usize,
     memory_len: usize,
     bytes: Vec<u8>,
@@ -53,7 +55,7 @@ impl Section {
 
 struct ImportTable {
     bytes: Vec<u8>,
-    /// Where the descriptors start in `bytes`.
+    /// The offset of the import descriptors in `bytes`.
     descriptors: usize,
     descriptors_len: usize,
 }
@@ -104,7 +106,6 @@ pub(crate) fn image(
     write(&[text, read_only, written], &directories)
 }
 
-/// The program's constants, then the import table at `tables`.
 fn read_only_section(
     program: &Program,
     constants: usize,
@@ -123,10 +124,13 @@ fn read_only_section(
     }
 }
 
-/// The slots of the program's imports and the console's code page, then the
-/// program's globals, then what its start keeps, which came after the slots.
-/// They may end in large buffers of zeros, which are left out of the file,
-/// and the loader fills in only slots that are in it.
+/// The writable data: first the slots, then the globals that came before the
+/// slots in the program, then those that came after. The slots hold the
+/// addresses of imports and the console's code page.
+///
+/// The globals may end in large buffers of zeros. The file leaves those out,
+/// but it has to contain all the slots, because the loader only fills in slots
+/// that are in the file.
 fn written_section(
     program: &Program,
     globals: usize,
@@ -139,7 +143,8 @@ fn written_section(
     let mut bytes = [slots, others, kept].concat();
     let memory_len = bytes.len();
     for (at, import) in imports.iter().enumerate() {
-        // Each slot first holds what its lookup does.
+        // Before the image is loaded, a slot has the same value as its lookup
+        // entry.
         let slot = usize::from(import.slot());
         bytes[slot..slot + 8].copy_from_slice(&table.bytes[at * 16..at * 16 + 8]);
     }
@@ -154,9 +159,10 @@ fn written_section(
     }
 }
 
-/// Where the global at `start` is in the written section: the slots come
-/// first, so what lay before them moves up past them, and what lay after
-/// them stays.
+/// Returns the offset in the writable section of the global at `start`.
+///
+/// The slots move to the front of the section, so the globals that were before
+/// them move up. Those after them stay where they were.
 fn written_at(program: &Program, slots: DataId, start: usize) -> usize {
     let slots = self::start(program, slots);
     if start < slots {
@@ -172,19 +178,19 @@ fn start(program: &Program, data: DataId) -> usize {
     usize::try_from(program.datum(data).start).expect("an offset in the image")
 }
 
-/// Each displacement counts from the end of its own instruction.
+/// Fills in the displacements in the code. Each is relative to the end of its
+/// own instruction.
 fn relocate(text: &mut Section, code: &Code, address: impl Fn(DataId) -> usize) {
     for reloc in &code.relocs {
         let from = text.address + reloc.offset + 4;
-        // All data follows the code.
         let distance = address(reloc.data) - from;
         let displacement = i32::try_from(distance).expect("data within 2 GiB of the code");
         text.bytes[reloc.offset..reloc.offset + 4].copy_from_slice(&displacement.to_le_bytes());
     }
 }
 
-/// A function's name follows a hint of where to look for it, and is padded to
-/// an even length.
+/// A function's name in the import table. Two bytes with a hint for the lookup
+/// come before it, and the entry is padded to an even length.
 fn hint_and_name(import: Import) -> Vec<u8> {
     let mut bytes = vec![0, 0];
     bytes.extend_from_slice(import.name().as_bytes());
@@ -208,8 +214,11 @@ fn import_table_len(imports: &[Import]) -> usize {
     imports.len() * 16 + (imports.len() + 1) * IMPORT_DESCRIPTOR_BYTES + names
 }
 
-/// Each function has a descriptor of its own, so that a program's table holds
-/// only those it calls while each keeps the same slot.
+/// Writes the import table.
+///
+/// Each function has a descriptor of its own. A table can then hold only the
+/// functions that a program calls, and every function's slot still has the same
+/// offset in every program.
 fn import_table(imports: &[Import], at: usize, slots: usize) -> ImportTable {
     let descriptors = imports.len() * 16;
     let descriptors_len = (imports.len() + 1) * IMPORT_DESCRIPTOR_BYTES;

@@ -1,9 +1,9 @@
-//! Find a test on numbers that is always true, or always false: `n >= 0` on a
-//! `Nat`, `x % 4 == 4`, `x != 1 | x != 2` and `x == x`.
+//! Finds a test that is always true or always false, such as `n >= 0` on a
+//! `Nat`, `x % 4 == 4`, `x != 1 | x != 2` or `x == x`.
 //!
-//! Only the operators are read, and only on the standard library's types. A
-//! type's own `equals` may do anything, and a call of `equals` or `compare` by
-//! name says that comparing a value with itself was meant.
+//! Only operators are checked, and only on the standard library's types. The
+//! `equals` of another type may do anything. If `equals` or `compare` is called
+//! by name, comparing a value with itself was probably meant.
 
 use num_bigint::BigInt;
 
@@ -38,7 +38,7 @@ struct Tests<'a, 'f> {
     found: &'f mut Vec<Found>,
 }
 
-/// What joins tests: `&` or `|` on `Bool`.
+/// An operator that joins tests: `&` or `|` on `Bool`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Joined {
     And,
@@ -104,14 +104,14 @@ impl Relation {
     }
 }
 
-/// `left < right`, as written.
+/// A comparison as written, such as `left < right`.
 struct Comparison<'a> {
     left: &'a t::Expr,
     relation: Relation,
     right: &'a t::Expr,
 }
 
-/// `value < limit`, where the limit is a number.
+/// A comparison of a value with a number, such as `value < 10`.
 struct Limited<'a> {
     test: Span,
     value: &'a t::Expr,
@@ -119,7 +119,7 @@ struct Limited<'a> {
     limit: BigInt,
 }
 
-/// The whole numbers that a value can be, but for some.
+/// The whole numbers from `least` to `greatest`, without those in `except`.
 #[derive(Clone)]
 struct Range {
     least: Option<BigInt>,
@@ -244,8 +244,11 @@ impl<'a> Tests<'a, '_> {
         })
     }
 
-    /// The operator written between two operands. A method's name is after
-    /// its first, and a pattern's `==name` before both.
+    /// Returns the operator written between two operands.
+    ///
+    /// This finds no operator in a method call such as `a.equals(b)`, where the
+    /// name is after the first operand, or in a pattern such as `==name`, where
+    /// the operator is before both.
     fn operator(&self, left: &t::Expr, right: &t::Expr) -> Option<&'a str> {
         let between = Span {
             start: left.span.end,
@@ -289,7 +292,7 @@ impl<'a> Tests<'a, '_> {
             relation,
             right,
         } = *comparison;
-        // `'a' == 97` and `[1] == [1]` test the equality itself.
+        // `'a' == 97` and `[1] == [1]` are tests of the equality itself.
         let is_certain = reads_a_name(left)
             && self.is_standard(left.ty)
             && is_same(left, right)
@@ -321,8 +324,8 @@ impl<'a> Tests<'a, '_> {
         })
     }
 
-    /// Whether the standard library alone says when two values of `ty` are
-    /// equal.
+    /// Returns whether only the standard library's code decides when two values
+    /// of `ty` are equal.
     fn is_standard(&self, ty: Ty) -> bool {
         let prelude = self.written.prelude;
         match ty.view() {
@@ -342,7 +345,7 @@ impl<'a> Tests<'a, '_> {
                     && arguments.iter().all(|&argument| self.is_standard(argument))
             }
             View::Tuple(members) => members.iter().all(|&member| self.is_standard(member)),
-            // Inference may leave a row open that has no other tag.
+            // Inference may leave a row open although it has no other tags.
             View::Variants(tags, rest)
                 if rest.is_none_or(|rest| matches!(rest.view(), View::Var(_))) =>
             {
@@ -377,7 +380,7 @@ impl<'a> Tests<'a, '_> {
         }
     }
 
-    /// The whole number that `expression` writes.
+    /// Returns the whole number that `expression` is written as.
     fn number(&self, expression: &t::Expr) -> Option<BigInt> {
         self.range_of_type(expression.ty)?;
         match &expression.kind {
@@ -431,7 +434,8 @@ impl<'a> Tests<'a, '_> {
         })
     }
 
-    /// The numbers that `value` can be. A remainder is Euclidean, so from 0.
+    /// Returns the numbers that `value` can be. A remainder is Euclidean, so
+    /// it's never below 0.
     fn range(&self, value: &t::Expr) -> Option<Range> {
         let range = self.range_of_type(value.ty)?;
         let Some(divisor) = self.divisor(value) else {
@@ -444,8 +448,8 @@ impl<'a> Tests<'a, '_> {
         })
     }
 
-    /// How large the number is that `value` is a remainder by. A remainder by
-    /// 0 is the whole number.
+    /// Returns the size of the divisor if `value` is a remainder by a number. A
+    /// remainder by 0 is the dividend itself, so the divisor doesn't limit it.
     fn divisor(&self, value: &t::Expr) -> Option<BigInt> {
         let [dividend, divisor] = operands(value)?;
         let divisor = self.number(divisor).filter(|_| {
@@ -479,7 +483,8 @@ impl<'a> Tests<'a, '_> {
         }
     }
 
-    /// `a < b` for `a - b < 0`, where a difference below 0 is 0.
+    /// Suggests `a < b` for `a - b < 0`. On `Nat`, a difference that would be
+    /// below 0 is 0.
     fn subtraction(&self, limited: &Limited<'_>) -> Option<String> {
         let [left, right] = operands(limited.value)?;
         let is_nat = matches!(limited.value.ty.view(),
@@ -492,8 +497,8 @@ impl<'a> Tests<'a, '_> {
         })
     }
 
-    /// Tests of one value that no number passes together, or that every number
-    /// passes one of.
+    /// Finds tests of one value that decide the whole: joined by `&`, no number
+    /// passes them all, or joined by `|`, every number passes one.
     fn decide_joined(&self, joined: Joined, expression: &'a t::Expr) -> Option<Found> {
         let mut leaves = Vec::new();
         self.leaves(joined, expression, &mut leaves);
@@ -528,14 +533,15 @@ impl<'a> Tests<'a, '_> {
         None
     }
 
-    /// The tests in `earlier` that decide the whole once `last` joins them.
+    /// Returns the tests in `earlier` that decide the whole together with
+    /// `last`.
     fn conflict<'l>(
         &self,
         joined: Joined,
         earlier: &[&'l Limited<'a>],
         last: &Limited<'_>,
     ) -> Option<Conflict<'l, 'a>> {
-        // `a | b` is always true where `!a & !b` never is.
+        // `a | b` is always true if `!a & !b` never is.
         let relation = |limited: &Limited<'_>| match joined {
             Joined::And => limited.relation,
             Joined::Or => limited.relation.negated(),
@@ -553,7 +559,7 @@ impl<'a> Tests<'a, '_> {
         range.is_empty().then_some(Conflict::WithAll)
     }
 
-    /// `pair` is the two tests that decide it, where two do.
+    /// `pair` is given if two tests alone decide the result.
     fn joined_warning(
         &self,
         joined: Joined,

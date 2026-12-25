@@ -1,32 +1,28 @@
-//! What the tiers below are entitled to assume of a program.
+//! Checks a program before it is optimized.
 //!
-//! [`parse`](super::parse) rejects what it cannot read; this rejects what it
-//! read and cannot mean. The two are different jobs and only one of them is
-//! about text: a program built rather than written reaches here too, and
-//! nothing about a builder makes a call give a name what it takes.
+//! A program can come from [`parse`](super::parse) or from a builder, and
+//! either can be malformed. This module checks that:
 //!
-//! Two things:
+//! - the program has an entry, and every declared type is defined
+//! - every call and construction has the right number of arguments, and every
+//!   local it reads is bound
+//! - every match has one arm for each constructor of its type, in declaration
+//!   order
 //!
-//! - every call and construction is saturated, and every name it reads is
-//!   one something bound
-//! - every match has an arm per constructor of what it takes apart, in the
-//!   order the declaration gave them
-//!
-//! Whether a definition stops is not asked: a pure computation that never
-//! comes back hangs the program where its answer is needed, and may be left
-//! out where it is not.
+//! It doesn't check that definitions terminate. A pure call that never returns
+//! hangs the program if its result is needed, and may be removed if not.
 
 use super::model::{Atom, Body, Expr, ExprId, FnId, Range};
 use super::program::Program;
 
-/// Why a program was rejected, and where in it.
+/// The reason a program was rejected.
 ///
-/// Barb knows no source, so a place is one of its own ids: a frontend that
-/// kept which source each came from maps them back to what was written.
+/// Barb has no source locations for errors, so this gives the id of a
+/// definition. A frontend can map it back to the source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidationError {
     pub message: String,
-    /// The definition rejected, when it is one definition's fault.
+    /// The rejected definition, if the error is in one.
     pub function: Option<FnId>,
 }
 
@@ -38,7 +34,6 @@ impl ValidationError {
         }
     }
 
-    /// A definition's fault, with nothing more to say than `message`.
     const fn of_function(message: String, function: FnId) -> Self {
         Self {
             message,
@@ -55,22 +50,22 @@ impl std::fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// An error told to someone is its message.
 impl From<ValidationError> for String {
     fn from(error: ValidationError) -> Self {
         error.message
     }
 }
 
-/// Reject a program the tiers below could not read rightly.
+/// Checks the invariants that later tiers rely on.
 ///
 /// # Errors
 ///
-/// Names the first thing wrong with it.
+/// Returns the first problem found.
 ///
 /// # Panics
 ///
-/// If the program outgrew the four billion names or arguments it may have.
+/// If a definition's parameters, a constructor's fields or a type's
+/// constructors don't fit in a `u32`.
 pub(crate) fn validate(program: &Program) -> Result<(), ValidationError> {
     if program.entry.is_none() {
         return Err(ValidationError::of_program(
@@ -98,7 +93,6 @@ pub(crate) fn validate(program: &Program) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Every term of one body: what it reads, and how much of it.
 fn shaped(program: &Program, name: &str, body: Body, level: u32) -> Result<(), String> {
     let mut level = level;
     for binding in program.bindings(body.bindings) {
@@ -134,8 +128,8 @@ fn term(program: &Program, name: &str, id: ExprId, level: u32) -> Result<(), Str
     }
 }
 
-/// A name a term reads is one something bound: a parameter, a binding
-/// before it, or a field of what an arm took apart.
+/// Checks that `atom` reads a parameter, an earlier binding or a field of an
+/// enclosing arm.
 fn bound(name: &str, atom: Atom, level: u32) -> Result<(), String> {
     if atom.0.0 < level {
         return Ok(());
@@ -143,8 +137,6 @@ fn bound(name: &str, atom: Atom, level: u32) -> Result<(), String> {
     Err(format!("{name} reads a name nothing bound"))
 }
 
-/// A call gives a name what it takes, and a constructor is given what it
-/// carries. Neither is a term a tier below could read half of.
 fn saturated(
     program: &Program,
     name: &str,
@@ -165,9 +157,8 @@ fn saturated(
         .try_for_each(|atom| bound(name, *atom, level))
 }
 
-/// A match has an arm per constructor of what it takes apart, in the order
-/// the declaration gave them. Exhaustive by shape rather than by checking,
-/// which is what lets a tier below read the arm it wants by tag.
+/// Checks that a match has one arm for each constructor of its type, in
+/// declaration order. Later tiers can then find an arm by its tag.
 fn covers(program: &Program, name: &str, arms: Range) -> Result<(), String> {
     let arms = program.arms(arms);
     let Some(first) = arms.first() else {

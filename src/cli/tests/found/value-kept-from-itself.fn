@@ -1,5 +1,5 @@
-# The fallback is never needed, so the value has a result though it names
-# itself.
+# `first` names itself in its fallback. `get(0)` always finds an element, so the
+# fallback is never needed and `first` has a value.
 first : Nat
 first = [4, 5].get(0).ok_or(first)
 

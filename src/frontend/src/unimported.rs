@@ -1,8 +1,8 @@
-//! Constructors that a module does not have in scope.
+//! Finds constructors that a module uses without importing them.
 //!
-//! The word for one is an ordinary tag until it is imported, so it fails only
-//! where its type is expected. These say which import makes it a constructor,
-//! or that none does.
+//! Without the import, the word is an ordinary tag, so the error only appears
+//! where the constructor's type is expected. The functions here find the import
+//! that makes it a constructor, or that the constructor isn't exported.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -21,13 +21,15 @@ pub struct UnimportedConstructor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Access {
     Import(MissingImport),
-    /// Its module exports the type alone. An import names the module so.
+    /// The module exports the type without its constructors. `module` is the
+    /// path that an import writes.
     Sealed {
         module: String,
     },
 }
 
-/// A constructor written after the name of a type that has none in scope.
+/// A constructor written after its type's name, such as `Nat.Zero`, when the
+/// type is in scope without its constructors.
 pub(crate) struct UnimportedMember {
     /// The import of its type, such as `import faun {Nat}`.
     missing: MissingImport,
@@ -42,8 +44,9 @@ pub(crate) struct QualifiedWord {
 }
 
 impl UnimportedConstructor {
-    /// Those that `module`'s import sources export and its `scope` lacks, and
-    /// the sealed ones of the types they export.
+    /// Returns the constructors that `module`'s imports export but its `scope`
+    /// lacks. This includes the ones that no module exports, for the types that
+    /// the imports do export.
     pub(crate) fn all(
         module: &LoadedModule,
         scope: &Interface,
@@ -77,8 +80,8 @@ pub(crate) struct SealedType<'a> {
     pub(crate) constructors: &'a HashMap<Symbol, Symbol>,
 }
 
-/// The type `ty`, which the reader's module names `owner` and has none of the
-/// constructors of.
+/// Finds the type `ty` if `reader` imports it as `owner` from a module that
+/// exports it without constructors.
 pub(crate) fn sealed_type<'a>(
     owner: Symbol,
     ty: Symbol,
@@ -100,7 +103,8 @@ pub(crate) fn sealed_type<'a>(
     })
 }
 
-/// The constructors that no module exports, of the types that `source` does.
+/// Returns the constructors that no module exports, for the types that `source`
+/// exports.
 fn sealed<'a>(
     source: &'a ImportSource,
     modules: &'a [LoadedModule],
@@ -158,7 +162,7 @@ impl UnimportedMember {
     }
 }
 
-/// The syntax that nearly always replaces the constructor.
+/// Returns the syntax that nearly always replaces the constructor.
 fn literal(source: &ImportSource, constructor: &str) -> Option<&'static str> {
     match (source.path.as_str(), constructor) {
         ("faun", "Zero") => Some("0"),

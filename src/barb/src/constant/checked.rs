@@ -1,5 +1,6 @@
-//! Checked boundaries. Only declaration metadata is needed to establish a
-//! constant's type and complete encoded extent; no access to program storage.
+//! Check that constants match their types.
+//!
+//! The checks only need the type declarations, not the rest of the program.
 
 use std::fmt;
 
@@ -35,7 +36,7 @@ impl fmt::Display for ConstructionError {
 }
 impl std::error::Error for ConstructionError {}
 
-/// Why an encoding's extent could not be walked.
+/// The reason that the length of an encoding couldn't be determined.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DecodeError {
     UndefinedType(TypeId),
@@ -84,8 +85,8 @@ pub(super) fn byte_spine(types: TypeInfo<'_>, owner: TypeId) -> Result<(), Const
     let Some((_, &element)) = elements.next() else {
         return Err(ConstructionError::NotByteSpine(owner));
     };
-    // A wrapper of a natural encodes as the natural, as reading one back
-    // says: a spine of `U8` is a spine of bytes.
+    // A type with one constructor and one field is encoded as its field, so a
+    // list of `U8` counts as a list of bytes.
     let element = crate::types::peeled(types, element);
     if elements.next().is_some() || element.is_none_or(|element| natural(types, element).is_err()) {
         return Err(ConstructionError::NotByteSpine(owner));
@@ -98,7 +99,8 @@ pub(super) fn tree(
     owner: TypeId,
     value: &Value,
 ) -> Result<(), ConstructionError> {
-    // Iterative validation also handles a large caller-built unary natural.
+    // A loop, because recursion could overflow the stack on a large natural
+    // written as nested constructors.
     let mut pending = vec![(owner, value)];
     while let Some((owner, value)) = pending.pop() {
         if !defined(types, owner) {
@@ -159,7 +161,8 @@ fn header(bytes: &[u8]) -> Result<usize, DecodeError> {
         .len())
 }
 
-// Evaluator scans charge visits as they walk an encoding's extent.
+// Returns the number of bytes that a value of `owner` takes at the start of
+// `bytes`. Each nested value costs work.
 pub(super) fn extent(
     types: TypeInfo<'_>,
     owner: TypeId,

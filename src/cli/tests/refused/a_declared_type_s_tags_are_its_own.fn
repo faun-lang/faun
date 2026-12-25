@@ -1,2 +1,2 @@
-# A declared type's constructors are all it has: no caller adds to them.
+# A declared type lists all of its tags, and a caller can't add any.
 Light : [Low, High, *]

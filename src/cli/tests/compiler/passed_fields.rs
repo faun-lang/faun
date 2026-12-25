@@ -1,12 +1,17 @@
-//! A record rebuilt in every arm of a match with a field passed through
-//! unchanged is read, after the match, as that field: work on it before the
-//! match and after it is seen to be the same work, as an order book's
-//! cancel looks an identifier up and then removes it from the same map.
+//! Tests a match whose arms all rebuild a record and pass one field through
+//! unchanged.
+//!
+//! After the match, the compiler treats that field as the original one, so work
+//! on it before and after the match is done once.
+//!
+//! An order book's cancel does this: it looks up an identifier in a map, then
+//! removes it from the same map.
 
 use crate::support::emitted::{Emitted, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// `kept` passes `items` through both arms; `changed` appends to it in one.
+/// `kept` passes `items` through both arms, and `changed` appends to it in one
+/// of them.
 fn tally(rebuilt: &str) -> String {
     format!(
         r#"

@@ -1,19 +1,22 @@
-//! Tests that a value crossing a function boundary is written once, into
-//! the place where it finally lives, with no temporary: a record or a
-//! tagged value returned by a call is its fields, and one appended to a
-//! list is stored once in the list's slot.
+//! Tests that a value returned by a call is written once, into its final place.
+//! A record or a tagged value is returned as its fields.
 //!
-//! A case is one test, measuring what 100 more steps of a small program
-//! cost through `StepCost`. Every callee calls itself outside tail position,
-//! to a depth the compiler does not know, so it is not inlined, and each test
-//! checks that it was called. A test
-//! named `gap_` checks a behaviour the compiler lacks, through `assert_gap`.
+//! One that is appended to a list is stored directly in the list's slot, with
+//! no temporary.
+//!
+//! Each test uses `StepCost` to measure what 100 more steps of a small program
+//! cost. The called function also calls itself outside tail position, to a
+//! depth the compiler doesn't know, so it can't be inlined. Each test checks
+//! that it was called.
+//!
+//! A test named `gap_` uses `assert_gap` to record an optimization that the
+//! compiler lacks.
 
 use crate::support::emitted::{Emitted, Pattern, Stage, bounded};
 use crate::support::step_cost::{STEPS, StepCost};
 
-/// An entry is stored as 9 bytes. `parse` returns one built from two more
-/// calls of itself.
+/// An entry takes 9 bytes in a list. `parse` calls itself twice and builds its
+/// entry from the two results.
 const ENTRY: &str = "
     Entry = {id: U32, score: U32, flags: U8}
 
@@ -36,8 +39,8 @@ const ENTRY: &str = "
     )
 ";
 
-/// A parsed entry is stored as 10 bytes, a tag before the entry.
-/// `try_parse` returns one built from two more calls of itself.
+/// A parsed entry takes 10 bytes in a list: a tag, then the entry. `try_parse`
+/// calls itself twice and builds its entry from the two results.
 const PARSED: &str = "
     Entry = {id: U32, score: U32, flags: U8}
 
@@ -79,7 +82,7 @@ fn record_from_a_call_is_stored_once_in_its_slot() {
         "
     ));
     assert_eq!(cost.printed(), "5830 4352 8327");
-    // The two calls that `parse` makes of itself are written into it.
+    // The two recursive calls in `parse` are inlined into it.
     assert_eq!(cost.calls_to("parse"), STEPS, "{cost:?}");
     assert_stored_once(&cost, 9);
 }
@@ -138,8 +141,8 @@ fn tagged_result_matched_by_its_caller_uses_no_memory() {
     assert_eq!(cost.stored_bytes(), 0, "{cost:?}");
 }
 
-/// The row's list is the one buffer a step builds: `Ok` of the row is no
-/// cell.
+/// Each step allocates one buffer, for the row's list. The `Ok` around the row
+/// needs no cell.
 #[test]
 fn tagged_result_containing_a_list_is_not_allocated() {
     let cost = StepCost::of(
@@ -174,8 +177,9 @@ fn tagged_result_containing_a_list_is_not_allocated() {
     assert_eq!(cost.allocations(), STEPS, "{cost:?}");
 }
 
-/// `HALVES` is a record of two lists. `try_halves` returns `Ok` of one, and
-/// `halves` one as it is, each from another call of itself.
+/// `Halves` is a record of two lists. The tests return one from recursive
+/// calls: `halves` returns the record itself, and `try_halves` wraps it in
+/// `Ok`.
 const HALVES: &str = "
     Halves = {id: U32, evens: List(U8), odds: List(U8)}
 
@@ -187,8 +191,8 @@ const HALVES: &str = "
       each.id + U32.wrap(each.evens.get(at % 2).ok_or(0)) + U32.wrap(each.odds.get(at % 2).ok_or(0))
 ";
 
-/// A tagged value containing two lists is eight leaves with its tag, so
-/// `Ok` of the halves is no cell.
+/// `Ok` of the halves is eight machine values, counting its tag. That is few
+/// enough to return without a cell.
 #[test]
 fn tagged_result_containing_two_lists_is_not_allocated() {
     let cost = StepCost::of(&format!(
@@ -220,8 +224,8 @@ fn tagged_result_containing_two_lists_is_not_allocated() {
     assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
 }
 
-/// A step builds two buffers, the halves, two calls down, and stores
-/// their handles in the list.
+/// Each step allocates two buffers, one for each list in the record. They are
+/// built two calls down, and the list stores only their handles.
 #[test]
 fn two_lists_in_a_record_from_a_call_are_built_once() {
     let cost = StepCost::of(&format!(
@@ -265,8 +269,8 @@ fn two_lists_in_a_record_from_a_call_are_built_once() {
 
 #[test]
 fn tagged_result_from_a_call_is_stored_once_in_its_slot() {
-    // Keep the printed fields the same width in both runs so that
-    // the difference in stores measures only the added slots.
+    // The printed numbers have the same width in both runs, so the difference
+    // in stores counts only the added slots.
     let cost = StepCost::of(&format!(
         "{PARSED}
         results : (List(Parsed), Nat) -> List(Parsed)
@@ -292,8 +296,9 @@ fn tagged_result_from_a_call_is_stored_once_in_its_slot() {
     assert_stored_once(&cost, 10);
 }
 
-/// A step builds one buffer, the name, two calls down, and stores its
-/// handle in the list: the buffer is never copied nor built again.
+/// Each step allocates one buffer, for the name. It is built two calls down,
+/// and the list stores only its handle. The buffer must not be copied or built
+/// again.
 #[test]
 fn list_in_a_record_from_a_call_is_built_once() {
     let cost = StepCost::of(
@@ -368,13 +373,14 @@ fn recursion_returning_a_record_uses_no_memory() {
         ",
     );
     assert_eq!(cost.printed(), "2902608024");
-    // All it calls of itself, two levels deep, is written into it.
+    // The recursive calls, two levels deep, are inlined into `span`.
     assert_eq!(cost.calls_to("span"), STEPS, "{cost:?}");
     assert_eq!(cost.allocations(), 0, "{cost:?}");
     assert!(cost.stored_bytes() < STEPS, "{cost:?}");
 }
 
-/// `find` returns one of three constructors from two more calls of itself.
+/// `find` calls itself twice and joins the results. It returns one of three
+/// constructors.
 const FOUND: &str = "
     Found : [Missing, Low(U32), Pair(U32, U32)]
 
@@ -414,8 +420,8 @@ fn recursion_returning_a_tagged_value_uses_no_memory() {
     assert_eq!(cost.stored_bytes(), 0, "{cost:?}");
 }
 
-/// x86-64 returns six results in registers: the tag and both numbers are
-/// three, so the function reads and writes no memory.
+/// x86-64 can return six results in registers. The tag and the two numbers need
+/// three, so the function uses no memory.
 #[test]
 fn tagged_value_is_returned_as_its_tag_and_fields() {
     let emitted = Emitted::of(
@@ -448,8 +454,9 @@ fn tagged_value_is_returned_as_its_tag_and_fields() {
     }
 }
 
-/// `find` returns the subtree under a key in `Found`, three leaves with its
-/// tag, and `Missing` fills the subtree's slot with the cell of no fields.
+/// `find` returns the subtree under a key, wrapped in `Found`. That is three
+/// machine values with its tag. For `Missing`, the subtree's slot holds the
+/// cell that stands for a constructor without fields.
 #[test]
 fn tagged_result_containing_a_tree_is_not_allocated() {
     let cost = StepCost::of(
@@ -492,7 +499,8 @@ fn tagged_result_containing_a_tree_is_not_allocated() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
-/// Three lists and a tag are ten leaves, which a sum holds by value.
+/// Three lists and a tag are ten machine values, which a sum can hold without a
+/// cell.
 #[test]
 fn tagged_result_containing_three_lists_is_not_allocated() {
     let cost = StepCost::of(
@@ -524,8 +532,9 @@ fn tagged_result_containing_three_lists_is_not_allocated() {
     assert_eq!(cost.calls_to("nat.allocate"), 0, "{cost:?}");
 }
 
-/// A scanner's widest state is ten numbers and a tag. The loop stepping it
-/// calls nothing, and carries the state as its leaves.
+/// The largest state of this scanner is ten numbers and a tag. The loop that
+/// steps it makes no calls and keeps every part of the state in a machine
+/// value.
 #[test]
 fn tagged_state_of_ten_numbers_carried_by_a_loop_uses_no_memory() {
     let cost = StepCost::of(
@@ -548,8 +557,9 @@ fn tagged_state_of_ten_numbers_carried_by_a_loop_uses_no_memory() {
     assert_eq!(cost.stored_bytes(), 0, "{cost:?}");
 }
 
-/// `Wide` is thirteen leaves with its tag, past the twelve a sum holds by
-/// value: every constructor would fill all thirteen, so it is a cell.
+/// `Wide` is thirteen machine values with its tag, and a sum holds at most
+/// twelve without a cell. Held by value, every constructor would have to fill
+/// all thirteen.
 #[test]
 fn tagged_result_wider_than_twelve_leaves_is_a_cell() {
     let cost = StepCost::of(

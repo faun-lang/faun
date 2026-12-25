@@ -1,4 +1,5 @@
-//! Discover the types and helpers needed by all bodies before assigning Barb IDs.
+//! Finds the types and helpers that all bodies need, before Barb IDs are
+//! assigned.
 
 use super::{
     Context, Decision, Defect, Expr, ExprKind, HashMap, LocateDefect, PassError, StepError, Symbol,
@@ -247,7 +248,8 @@ impl Collector<'_> {
         if from == to || self.plan.widenings.contains_key(&(from, to)) {
             return Ok(());
         }
-        // Recursive fields can refer to this conversion before it is complete.
+        // Insert the conversion before its cases are known, because a recursive
+        // field can refer to it.
         self.plan.widenings.insert((from, to), Vec::new());
         self.collect_type(from)?;
         self.collect_type(to)?;

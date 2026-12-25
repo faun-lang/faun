@@ -1,29 +1,33 @@
 //! A heap that asks the target for more memory as it fills.
 //!
-//! Its memory is a list of arenas, the newest first, each at least as large
-//! as the heap before it, so a program asks the target a number of times
-//! logarithmic in what it holds. An arena's blocks lie end to end, and a
-//! count that is not zero follows the last, so a block can be joined to a
-//! free one after it without asking whether it is the last.
+//! The memory is a list of arenas, newest first. Each arena is normally at
+//! least as large as the whole heap before it, so the number of requests is
+//! logarithmic in the memory the program holds. The blocks of an arena are next
+//! to each other. After the last one comes a count that is not zero. A block
+//! can therefore be joined to free blocks after it without a test for the end
+//! of the arena.
 //!
 //! A free block is in one of three places:
 //!
-//! - One of a size in [`SizeClasses`] is on that size's list, and holds a
-//!   count that says so. Another such request takes it, and nothing joins it.
-//! - A larger one is in a bin, a list of blocks between a power of two and
-//!   the next, linked both ways. It counts zero.
-//! - One is the front, which most new blocks are split from. It counts zero.
+//! - If it has one of the sizes in [`SizeClasses`], it is on that size's list.
+//!   Its count marks it as listed, and it isn't joined to its neighbours until
+//!   a sweep. The next request of that size takes it.
+//! - A larger block is in a bin, a list linked in both directions. Each bin
+//!   holds the sizes between a power of two and the next. The block's count is
+//!   zero.
+//! - One block is the front, which most new blocks are split from. Its count is
+//!   zero.
 //!
-//! A block freed that is too large for a size list is joined to the free
-//! blocks after it, as far as the first that does not count zero. Joining it
-//! to one before it would take a word at the end of each block. Instead,
-//! where nothing listed has room, the heap is swept: every run of free
-//! blocks becomes one, and all are listed again. A sweep passes every block,
-//! so it waits until enough was freed since the last to pay for it, and
-//! where too little was, the heap grows.
+//! When a block too large for a size list is freed, it is joined to the free
+//! blocks directly after it, up to the first block whose count is not zero.
+//! Joining it to a free block before it would need another word at the end of
+//! every block. Instead, if no list, bin or front has room, the heap is swept.
+//! A sweep joins every run of free blocks and lists all of them again. It
+//! passes every block, so it runs only if enough was freed since the last
+//! sweep. Otherwise the heap grows.
 //!
-//! A large size is rounded up, by at most a 64th, so that a block freed has
-//! room for the next request of nearly its size.
+//! A large size is rounded up by at most a 64th. When the block is freed, it
+//! then has room for the next request of nearly the same size.
 
 use super::heap::{
     Allocator, Arena, Claimed, KeptHeap, Place, SMALLEST_BLOCK, SizeClasses, block_size,
@@ -36,52 +40,56 @@ use super::{
 };
 use crate::ir::Direction;
 
-/// Words at the start of every arena: the next arena, zero after the
-/// oldest, and where its blocks end.
+/// The words at the start of every arena: the address of the next arena, which
+/// is zero in the oldest, and the offset at which its blocks end.
 pub(super) const ARENA_WORDS: u64 = 2;
-/// Words after an arena's blocks, laid out as a header: a size, which is
-/// never read, and a count that is not zero.
+/// The words after an arena's blocks. They are laid out like a block's header:
+/// a size, which is never read, and a count that is not zero.
 const END_WORDS: u64 = 2;
 
-/// Where a block in a bin holds the next, and the one before it. The first
-/// holds the address two words before its bin, so that it too is taken out
-/// by writing word 2 of the one before.
+/// The offsets in a binned block of the next block and the one before it.
+///
+/// The first block's `BEFORE` is the address two words before its bin. Word 2
+/// from there is the bin itself, so [`unlink`] can remove the first block with
+/// the same store as any other.
 const NEXT: Offset = Offset::Words(2);
 const BEFORE: Offset = Offset::Words(3);
 
-/// The first bin holds blocks of fewer words than this, and every other
-/// blocks of up to twice the one before, but the last, which holds all that
-/// are larger. No size list holds as many words.
+/// The first bin holds blocks of fewer words than this. The limit doubles for
+/// each bin after it, and the last bin holds everything larger. No size list
+/// holds blocks this large.
 const FIRST_BIN_WORDS: u64 = 64;
-/// How many blocks of the first bin that may have room are asked, before a
-/// block is taken from the next, where every one has.
+/// How many blocks that may be too small [`Requested::define_fit`] tries. After
+/// that it goes on to the next bin, where every block is large enough.
 const TRIES: u64 = 4;
-/// The part of a bin's upper limit that sizes in it are whole multiples of,
-/// as a shift: a 64th of the smallest.
+/// Large requests are rounded up to a multiple of their bin's upper limit,
+/// shifted down by this many bits. That is a 64th of the bin's smallest size.
 const ROUNDED: u16 = 7;
 
-/// A heap no larger than this is swept for anything freed: a small program
-/// holds no more than it needs.
+/// A heap up to this size is swept if anything at all was freed, so that a
+/// small program doesn't hold more memory than it needs.
 const SWEPT_FOR_ANY: u64 = 1 << 20;
-/// The part of a larger heap that must have been freed for a sweep to pay,
-/// as a shift.
+/// A larger heap is swept if the bytes freed are at least the part above
+/// [`SWEPT_FOR_ANY`], shifted down by this many bits.
 const WORTH_A_SWEEP: u16 = 4;
 
-/// The words of the heap's state: the newest arena.
+/// Word offsets into the heap's state. This one is the newest arena.
 const NEWEST: u8 = 0;
 /// The free block that new ones are split from, or zero.
 const FRONT: u8 = 1;
-/// How many bytes the heap holds, counting what it first asks for twice.
+/// The heap's size in bytes. It starts at the size of the first request, so
+/// that request is counted twice.
 const TOTAL: u8 = 2;
-/// How many bytes were freed since the last sweep, but for blocks on the
-/// size lists.
+/// The bytes freed since the last sweep, except for blocks on the size lists.
 const FREED: u8 = 3;
-/// How many bytes the last sweep left on the size lists.
+/// The bytes that the last sweep left on the size lists.
 const LEFT: u8 = 4;
-/// Where the blocks of the newest arena end, until the count there is
-/// written, and zero after. The front alone reaches it till then, and nothing
-/// asks what follows the front. So the last page of an arena is not touched
-/// before the rest is used up.
+/// The end of the newest arena's blocks, until the count that belongs there is
+/// written. After that it is zero.
+///
+/// Until then only the front reaches the end, and nothing reads the count after
+/// the front. Waiting to write it means that the arena's last page isn't
+/// touched until the rest is used.
 const UNENDED: u8 = 5;
 const STATE_WORDS: usize = 6;
 
@@ -93,19 +101,20 @@ pub(super) struct Requested {
     classes: SizeClasses,
     mapped: Option<Mapped>,
     free: FunctionId,
-    /// `nat.list(block)`: puts a free block, whose word 0 is its size, on
-    /// its size's list or in its bin.
+    /// `nat.list(block)` puts a free block on its size's list or in its bin.
+    /// Word 0 of the block must be its size.
     list: FunctionId,
-    /// `nat.bin(size)`: the word holding the first block of the size's bin,
-    /// and the bin's upper limit.
+    /// `nat.bin(size)` returns the address of the bin for a size, and the bin's
+    /// upper limit.
     bin: FunctionId,
-    /// `nat.fit(bin, requested)`: a block with room for `requested` bytes
-    /// taken out of `bin` or a later one, or zero.
+    /// `nat.fit(bin, requested)` takes a block with room for `requested` bytes
+    /// out of `bin` or a later one. It returns zero if there is none.
     fit: FunctionId,
 }
 
-/// The allocator of a heap that grows, whose first arena is `first_bytes`
-/// large. `sweep_cells` gives back the runs of cells found empty.
+/// Defines the allocator of a heap that grows. The first request to the target
+/// is for at least `first_bytes`. `sweep_cells` frees the runs of cells in
+/// which every cell is free.
 pub(super) fn requested(
     p: &mut Program,
     first_bytes: usize,
@@ -134,8 +143,8 @@ pub(super) fn requested(
         heap.allocate_large(b, args[0], args[1], search);
     });
     let allocate = declare(p, "nat.allocate", &[W], &[A]);
-    // Taking a listed block or splitting the front needs no frame, and the
-    // search takes the capacity first, where the request leaves it.
+    // The quick paths need no stack frame. `nat.search` takes `cap` first
+    // because `nat.allocate` does, so `cap` is already in the right register.
     p.define(allocate, |b, args| {
         let cap = args[0];
         let requested = block_size(b, cap, arena.word);
@@ -153,15 +162,16 @@ pub(super) fn requested(
     }
 }
 
-/// How many bins a heap of `word`-byte words has: the last holds the blocks
-/// that are as large as a mapped one.
+/// Returns the number of bins for a word of `word` bytes. The last bin starts
+/// at the size from which blocks are mapped, or at half the address space if
+/// that is smaller.
 pub(super) fn bin_count(word: u64) -> u64 {
     let largest = LARGE_BYTES.min(1 << (8 * word - 1));
     u64::from((largest / (FIRST_BIN_WORDS * word)).ilog2()) + 2
 }
 
 impl Requested {
-    /// The heap's state and bins, and its routines, not yet defined.
+    /// Adds the heap's state and declares its routines without defining them.
     fn append(
         p: &mut Program,
         first_bytes: usize,
@@ -204,33 +214,32 @@ impl Requested {
         b.store(Width::Word, at, Offset::Words(i32::from(state)), value);
     }
 
-    /// Make `block`, free and in no list, the front.
+    /// Makes `block` the front. It must be free and in no list.
     fn set_front(self, b: &mut Builder<'_>, block: ValueId) {
         let named = b.convert(W, block);
         self.store(b, FRONT, named);
     }
 
-    /// Leave no block the front.
     fn no_front(self, b: &mut Builder<'_>) {
         let nil = number(b, 0);
         self.store(b, FRONT, nil);
     }
 
-    /// The fewest bytes left of a free block that make a block of their own.
+    /// The size in bytes of the smallest block that can be split off.
     const fn smallest(self) -> u64 {
         SMALLEST_BLOCK * self.word
     }
 
-    /// Whether a free block of `size` bytes leaves room for another block
-    /// after `requested` bytes.
+    /// Returns whether a free block of `size` bytes has room for `requested`
+    /// bytes and another block after them.
     fn splits(self, b: &mut Builder<'_>, size: ValueId, requested: ValueId) -> ValueId {
         let short = number(b, self.smallest() - 1);
         let short = add(b, requested, short);
         lt(b, short, size)
     }
 
-    /// Return a block of `requested` bytes split from the front, where that
-    /// leaves at least the smallest block behind.
+    /// Returns from the routine with a block of `requested` bytes split from
+    /// the front, if at least the smallest block would be left.
     pub(super) fn split_front(self, b: &mut Builder<'_>, requested: ValueId, claimed: Claimed) {
         let front = self.load(b, FRONT);
         b.when(front, |b| {
@@ -246,8 +255,8 @@ impl Requested {
         });
     }
 
-    /// Return the front whole, claimed for `cap` bytes, where it has
-    /// `requested`.
+    /// Returns from the routine with the whole front, claimed for `cap` bytes,
+    /// if it has room for `requested` bytes.
     fn take_front(self, b: &mut Builder<'_>, requested: ValueId, cap: ValueId) {
         let front = self.load(b, FRONT);
         b.when(front, |b| {
@@ -262,8 +271,8 @@ impl Requested {
         });
     }
 
-    /// `nat.large(cap, requested)`: a block too large for a size list, from
-    /// the bins where one has room, and else from the front.
+    /// Defines `nat.large(cap, requested)`, which allocates a block too large
+    /// for a size list. It tries the bins first and then the front.
     fn allocate_large(
         self,
         b: &mut Builder<'_>,
@@ -298,8 +307,8 @@ impl Requested {
         b.tail_call(search, &[cap, requested]);
     }
 
-    /// `requested` bytes, of the bin whose limit is `limit`, rounded up, but
-    /// not to as many as a mapped block holds.
+    /// Rounds up `requested`, whose bin has the upper limit `limit`. A size
+    /// that would then be large enough to be mapped is not rounded.
     fn rounded(self, b: &mut Builder<'_>, requested: ValueId, limit: ValueId) -> ValueId {
         let unit = b.shift(W, Direction::Down, limit, ROUNDED);
         let one = number(b, 1);
@@ -321,9 +330,11 @@ impl Requested {
         )[0]
     }
 
-    /// `nat.search(cap, requested)`: a block where no list of its size gave
-    /// one. Where the front has no room, a block that has becomes the front,
-    /// for this request and those after it.
+    /// Defines `nat.search(cap, requested)`, which runs after the quicker ways
+    /// to allocate have failed.
+    ///
+    /// If the front has no room, a block that does have room becomes the front.
+    /// This request and later ones are then split from it.
     fn search(
         self,
         b: &mut Builder<'_>,
@@ -334,7 +345,8 @@ impl Requested {
     ) {
         b.loop_(&[], &[], |b, _| {
             self.split_front(b, requested, Claimed::Block { cap });
-            // From here on the front may be the block before another.
+            // Below, the front can become a block with another one after it, so
+            // the arena's end must have its count.
             self.end_arena(b);
             self.take_front(b, requested, cap);
             let bin = b.call(self.bin, &[requested])[0];
@@ -348,16 +360,17 @@ impl Requested {
                 self.classes.take(b, requested, cap, |b| b.yield_(&[]));
                 b.continue_(&[]);
             });
-            // What the target gives has room, so the front does next.
+            // The new memory has enough room, so the next round splits the
+            // front.
             let grown = b.call_one(grow, &[requested]);
             self.replace_front(b, grown);
             b.continue_(&[]);
         });
     }
 
-    /// Make the block at `found`, free and in no list, the front, and give
-    /// back the one that was. That is joined to the new one where it begins
-    /// at its end.
+    /// Makes the block at `found` the front, and frees the old front. `found`
+    /// must be free and in no list. If the new front starts where the old one
+    /// ends, freeing the old one joins them.
     fn replace_front(self, b: &mut Builder<'_>, found: ValueId) {
         let before = self.load(b, FRONT);
         self.store(b, FRONT, found);
@@ -402,7 +415,8 @@ impl Requested {
         let nil = number(b, 0);
         b.store(Width::Word, block, Offset::Words(1), nil);
         b.store(Width::Word, block, NEXT, first);
-        // Word 2 of what lies two words before a bin is the bin.
+        // `BEFORE` is the address two words before the bin, so that word 2 from
+        // there is the bin.
         let named = b.convert(W, bin);
         let two = number(b, 2 * self.word);
         let before = sub(b, named, two);
@@ -439,7 +453,8 @@ impl Requested {
                 unlink(b, block);
                 b.break_(&[named]);
             });
-            // The last bin has no next, and few blocks as large.
+            // Every block in the last bin is tried, since there is no bin after
+            // it. Few blocks are that large.
             let one = number(b, 1);
             let left = sub(b, tries, one);
             let goes_on = b.binary(Binary::Or, left, ends);
@@ -453,8 +468,8 @@ impl Requested {
         b.ret(&found);
     }
 
-    /// `nat.free(block)`: give back a block, whose word 0 is its size alone,
-    /// joined to the free blocks after it.
+    /// Defines `nat.free(block)`, which frees a block and joins it to the free
+    /// blocks after it. Word 0 of the block must be its size.
     fn define_free(self, b: &mut Builder<'_>, block: ValueId) {
         let size = b.load(Width::Word, block, Offset::Words(0));
         let freed = self.load(b, FREED);
@@ -485,12 +500,13 @@ impl Requested {
         b.ret(&[]);
     }
 
-    /// `nat.extend(block, cap)`: make the block at `block`, whose word 0 is
-    /// its size, hold `cap` bytes, more than it does, and return where it
-    /// lies now, or zero where it could not. A block in the heap can where
-    /// nothing else holds it and a free block with the room follows it. A
-    /// mapped block moves where its mapping cannot grow. Word 2 is the
-    /// caller's to write.
+    /// Defines `nat.extend(block, cap)`, which makes a block hold `cap` bytes,
+    /// more than it holds now. It returns the block's address, or zero if the
+    /// block can't grow.
+    ///
+    /// A block in the heap can grow if nothing else holds it and it is followed
+    /// by a free block with enough room. A mapped block may move. Word 0 of the
+    /// block must be its size. The caller writes the new capacity to word 2.
     pub(super) fn extending(self, p: &mut Program) -> FunctionId {
         let f = declare(p, "nat.extend", &[A, W], &[W]);
         p.define(f, |b, args| {
@@ -501,7 +517,8 @@ impl Requested {
                 mapped.extend(b, block, size, requested);
             }
             let nil = number(b, 0);
-            // A request so large it wraps is smaller than the block.
+            // If the request is so large that its size wrapped, it is less than
+            // the block's size.
             let short = lt(b, size, requested);
             b.exit_unless(short, |b| b.ret(&[nil]));
             let after = address(b, block, size);
@@ -526,8 +543,8 @@ impl Requested {
         f
     }
 
-    /// Give a block the front of the free block after it, or all of it where
-    /// too little would be left.
+    /// Extends a block into the free block after it. The block takes all of it
+    /// if the rest would be too small to be a block.
     fn take_after(self, b: &mut Builder<'_>, taken: Extended) {
         let Extended {
             block,
@@ -571,9 +588,9 @@ impl Requested {
         );
     }
 
-    /// `nat.sweep()`: join every run of free blocks and list all anew, where
-    /// what was freed since the last sweep pays for passing every block.
-    /// Returns whether it did.
+    /// Defines `nat.sweep()`, which joins every run of free blocks and lists
+    /// them all again. It does this only if enough was freed since the last
+    /// sweep, and returns whether it did.
     fn sweeping(self, p: &mut Program, sweep_cells: Option<FunctionId>) -> FunctionId {
         let f = declare(p, "nat.sweep", &[], &[W]);
         p.define(f, |b, _| {
@@ -601,8 +618,9 @@ impl Requested {
         f
     }
 
-    /// Whether [`WORTH_A_SWEEP`] of the heap past [`SWEPT_FOR_ANY`] was freed
-    /// since the last sweep, and anything at all.
+    /// Returns whether anything was freed since the last sweep, and at least
+    /// the part of the heap that [`SWEPT_FOR_ANY`] and [`WORTH_A_SWEEP`] ask
+    /// for.
     fn sweep_pays(self, b: &mut Builder<'_>) -> ValueId {
         let listed = self.classes.listed_bytes(b);
         let left = self.load(b, LEFT);
@@ -613,14 +631,15 @@ impl Requested {
         let for_any = number(b, SWEPT_FOR_ANY.min(self.max));
         let beyond = b.binary(Binary::Monus, total, for_any);
         let price = b.shift(W, Direction::Down, beyond, WORTH_A_SWEEP);
-        // At least the price, and more than nothing where that is zero.
+        // This is true if `freed` is at least `price` and also at least one,
+        // since `price` can be zero.
         let one = number(b, 1);
         let below = b.binary(Binary::Monus, price, one);
         lt(b, below, freed)
     }
 
-    /// Join and list the free blocks of `arena`. Returns `left` and the
-    /// bytes of those put on size lists.
+    /// Joins and lists the free blocks of `arena`. Returns `left` plus the
+    /// bytes that went on size lists.
     fn sweep_arena(self, b: &mut Builder<'_>, arena: ValueId, left: ValueId) -> ValueId {
         let end = b.load(Width::Word, arena, Offset::Words(1));
         let end = address(b, arena, end);
@@ -629,7 +648,7 @@ impl Requested {
         let first = address(b, arena, start);
         let first = b.convert(W, first);
         let nil = number(b, 0);
-        // Where the free blocks just before `at` begin, or zero.
+        // `run` is the start of the free blocks directly before `at`, or zero.
         b.loop_(&[first, nil, left], &[W], |b, state| {
             let (at, run, left) = (state[0], state[1], state[2]);
             let block = b.convert(A, at);
@@ -650,7 +669,8 @@ impl Requested {
                 },
                 |b| b.yield_(&[left]),
             )[0];
-            // The count after the last block is not zero, so no run passes it.
+            // The count after the last block is not zero, so a run always ends
+            // by there.
             let done = eq(b, at, end);
             b.exit_if(done, |b| b.break_(&[left]));
             let size = b.load(Width::Word, block, Offset::Words(0));
@@ -661,8 +681,8 @@ impl Requested {
         })[0]
     }
 
-    /// Make the `size` bytes at `run` one free block and list it. Returns
-    /// `left`, and the bytes where a size list took them.
+    /// Makes the `size` bytes at `run` one free block and lists it. Returns
+    /// `left`, plus `size` if the block went on a size list.
     fn list_run(self, b: &mut Builder<'_>, run: ValueId, size: ValueId, left: ValueId) -> ValueId {
         let block = b.convert(A, run);
         b.store(Width::Word, block, Offset::Words(0), size);
@@ -672,7 +692,9 @@ impl Requested {
         b.if_(kept, &[W], |b| b.yield_(&[more]), |b| b.yield_(&[left]))[0]
     }
 
-    /// Whether the block at `block` is free, on a size list or not.
+    /// Returns whether a block is free. A block on a size list has the count
+    /// `listed`. Any other free block, such as one in a bin, has a count of
+    /// zero.
     fn is_free(self, b: &mut Builder<'_>, block: ValueId) -> ValueId {
         let count = b.load(Width::Word, block, Offset::Words(1));
         let nil = number(b, 0);
@@ -682,8 +704,9 @@ impl Requested {
         b.binary(Binary::Or, in_bin, listed)
     }
 
-    /// `nat.grow(requested)`: a free block with room for `requested` bytes,
-    /// in no list, from the target.
+    /// Defines `nat.grow(requested)`, which gets memory from the target and
+    /// returns it as a free block with room for `requested` bytes. The block is
+    /// in no list.
     fn growing(self, p: &mut Program, fail: FunctionId) -> FunctionId {
         let ask = p.external("grow", &[W], crate::ir::Returns::Values(&[A]));
         let f = declare(p, "nat.grow", &[W], &[W]);
@@ -701,8 +724,8 @@ impl Requested {
                 |b| b.yield_(&[total]),
                 |b| b.yield_(&[least]),
             )[0];
-            // Refused as much as the heap so far, the target is asked for as
-            // much as is needed.
+            // The first request is for as much as the whole heap. If the target
+            // refuses that, ask for the least that is needed.
             let got = b.loop_(&[wanted], &[A, W], |b, state| {
                 let page = b.call_one(ask, &[state[0]]);
                 let refused = self.refused(b, page, state[0]);
@@ -723,8 +746,9 @@ impl Requested {
         f
     }
 
-    /// Whether the target had no `bytes` to give: it then answers an address
-    /// they would run past the end of the address space from.
+    /// Returns whether the target refused a request for `bytes`. It then
+    /// returns an address so high that the bytes would run past the end of the
+    /// address space.
     fn refused(self, b: &mut Builder<'_>, page: ValueId, bytes: ValueId) -> ValueId {
         let top = number(b, self.max);
         let room = sub(b, top, bytes);
@@ -732,12 +756,16 @@ impl Requested {
         lt(b, room, from)
     }
 
-    /// Return the free block of the `bytes` at `page`, a new arena.
+    /// Returns from the routine with a free block made of the `bytes` at
+    /// `page`. They become a new arena, or part of the newest one if they
+    /// follow it.
     fn add_arena(self, b: &mut Builder<'_>, page: ValueId, bytes: ValueId) {
         let newest = self.load(b, NEWEST);
         let around = number(b, END_WORDS * self.word);
         let from = b.convert(W, page);
-        // Linux, which maps large blocks, puts a new mapping below the last.
+        // Linux is the target that maps large blocks, and it puts each new
+        // mapping below the last one. New memory then never follows the newest
+        // arena.
         if self.mapped.is_none() {
             self.lengthen_arena(b, newest, from, bytes);
         }
@@ -751,9 +779,10 @@ impl Requested {
         self.lone_block(b, first, size);
     }
 
-    /// Where the target hands out memory in one run, the `bytes` at `from`
-    /// begin where the `newest` arena ends: make that longer, and return
-    /// them as a free block.
+    /// If the `bytes` at `from` start where the `newest` arena ends, adds them
+    /// to that arena and returns from the routine with them as a free block.
+    ///
+    /// This happens on targets that hand out their memory in order.
     fn lengthen_arena(self, b: &mut Builder<'_>, newest: ValueId, from: ValueId, bytes: ValueId) {
         b.when(newest, |b| {
             let arena = b.convert(A, newest);
@@ -770,8 +799,8 @@ impl Requested {
         });
     }
 
-    /// Write the count after the last block of the newest arena, where none is
-    /// yet.
+    /// Writes the count after the last block of the newest arena, if it isn't
+    /// written yet.
     fn end_arena(self, b: &mut Builder<'_>) {
         let end = self.load(b, UNENDED);
         b.when(end, |b| {
@@ -783,8 +812,8 @@ impl Requested {
         });
     }
 
-    /// Return the `size` bytes at `at` as a free block, the last of its
-    /// arena, which is to be the front.
+    /// Returns from the routine with the `size` bytes at `at` as a free block.
+    /// It is the last block of its arena, and the caller makes it the front.
     fn lone_block(self, b: &mut Builder<'_>, at: ValueId, size: ValueId) {
         let block = b.convert(A, at);
         let nil = number(b, 0);
@@ -796,8 +825,8 @@ impl Requested {
     }
 }
 
-/// Make what is left of `block`, of `size` bytes, past the first
-/// `requested` a free block, in no list yet.
+/// Splits a block of `size` bytes after its first `requested` bytes. Returns
+/// the part after them as a free block that is in no list.
 fn rest(b: &mut Builder<'_>, block: ValueId, size: ValueId, requested: ValueId) -> ValueId {
     let left = sub(b, size, requested);
     let rest = address(b, block, requested);
@@ -807,13 +836,12 @@ fn rest(b: &mut Builder<'_>, block: ValueId, size: ValueId, requested: ValueId) 
     rest
 }
 
-/// The first block of the bin at the address `bin`, or zero.
+/// Returns the first block of the bin at `bin`, or zero.
 fn first_in(b: &mut Builder<'_>, bin: ValueId) -> ValueId {
     let bin = b.convert(A, bin);
     b.load(Width::Word, bin, Offset::Words(0))
 }
 
-/// Take the free block at `block` out of its bin.
 fn unlink(b: &mut Builder<'_>, block: ValueId) {
     let next = b.load(Width::Word, block, NEXT);
     let before = b.load(Width::Word, block, BEFORE);
@@ -825,8 +853,9 @@ fn unlink(b: &mut Builder<'_>, block: ValueId) {
     });
 }
 
-/// A block, the free one at its end, how many bytes they come to, and how
-/// many of them the block is to hold.
+/// The sizes for extending `block` into `free`, the free block after it.
+/// `joined` is the size of both together, and `requested` is the size that
+/// `block` needs.
 #[derive(Clone, Copy)]
 struct Extended {
     block: ValueId,
@@ -835,8 +864,8 @@ struct Extended {
     requested: ValueId,
 }
 
-/// The size of `block`, whose word 0 is its size, after a return of zero
-/// where something else holds it.
+/// Returns the size of `block`, whose word 0 must be its size. If something
+/// else also holds the block, the routine returns zero instead.
 fn size_held_alone(b: &mut Builder<'_>, block: ValueId) -> ValueId {
     let refs = b.load(Width::Word, block, Offset::Words(1));
     let one = number(b, 1);

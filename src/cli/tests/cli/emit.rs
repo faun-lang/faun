@@ -36,7 +36,7 @@ fn printed(arguments: &[&str]) -> String {
     stdout
 }
 
-/// The names on the lines that begin a function's regions.
+/// Returns the names on the lines that begin a function's regions.
 fn functions(text: &str) -> Vec<&str> {
     text.lines()
         .filter_map(|line| line.strip_prefix("# f"))

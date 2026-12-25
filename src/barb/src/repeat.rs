@@ -1,23 +1,24 @@
-//! Functions that put one value before a sequence a counted number of
-//! times, as `List.repeat` does onto nothing: `f(x, 0, s) = s` and
-//! `f(x, n + 1, s) = f(x, n, [x, *s])`. Lowering builds the copies onto
-//! an empty sequence as one fill of a fresh buffer.
+//! Recognizes functions that put copies of one value in front of a sequence.
+//!
+//! `List.repeat` does this with an empty sequence. The definition is
+//! `f(x, 0, s) = s` and `f(x, n + 1, s) = f(x, n, [x, *s])`. If the sequence is
+//! empty, lowering allocates a buffer and fills it.
 
 use super::model::{Atom, Body, ConstId, CtorId, Expr, FnId, Local};
 use super::program::Program;
 use super::walk::{bound, split_arms, top_match};
 use super::{TypeShape, type_shape};
 
-/// The value a repeating function puts before its sequence each round.
+/// The value that a repeating function puts in front of its sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeated {
-    /// Its first parameter.
+    /// The first parameter.
     Parameter,
-    /// A value known outright, the same every round.
+    /// The same known value in every round.
     Constant(ConstId),
 }
 
-/// For each function, what it repeats, where it is of this kind.
+/// Returns the value that each function repeats, if it is such a function.
 pub(super) fn analyze(program: &Program) -> Vec<Option<Repeated>> {
     (0..program.functions().len())
         .map(|at| repeated(program, FnId::at(at)))
@@ -61,9 +62,12 @@ fn is_local(atom: Atom, level: usize) -> bool {
     atom.0 == Local::at(level)
 }
 
-/// What the step puts before the sequence, where it then calls `id` on the
-/// same value, the count less one and the longer sequence. The step binds
-/// the count less one at level 3, and its bindings follow.
+/// Returns the value that the step puts in front of the sequence. The step must
+/// then call `id` with the same value, a count one lower and the longer
+/// sequence.
+///
+/// The step's match binds the lower count at level 3. Its own bindings come
+/// after that.
 fn step_repeats(
     program: &Program,
     id: FnId,

@@ -1,8 +1,12 @@
-//! Tests that a declared type which steps with two or more fields beside
-//! its rest runs on every machine when a value of it is known before the
-//! program runs: alone, in a list long enough to grow, read back out of the
-//! list, as the default of a missing element, rebuilt, and dropped. Such a
-//! value is a chain of cells, where a step of one field is a buffer.
+//! Tests constant values of a recursive type whose step has two or more fields
+//! besides the rest, such as `Step(Nat, Nat, Steps)`. Such a value is a chain
+//! of cells.
+//!
+//! With only one other field it would be a buffer.
+//!
+//! The programs use a value alone, in a list long enough to grow, read back
+//! from the list, as the default for a missing element, rebuilt, and dropped.
+//! Every machine must run them.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
@@ -84,7 +88,6 @@ fn bumped(steps: &[(u64, u64)]) -> Steps {
     steps.iter().map(|&(a, b)| (a + 1, b)).collect()
 }
 
-/// What `held(at, n)` weighs.
 const fn weight(at: u64, n: u64) -> u64 {
     if at.is_multiple_of(2) {
         0
@@ -127,8 +130,8 @@ fn known_spines_of_wide_steps_run_everywhere() {
     }
 }
 
-/// The fuzzer's programs: only the empty constructor is ever built, and it
-/// is a list's element.
+/// Programs that the fuzzer found. They build only the empty constructor, as
+/// the element of a list.
 #[test]
 fn lists_of_only_the_empty_step_build_everywhere() {
     let repeated = Package::new(

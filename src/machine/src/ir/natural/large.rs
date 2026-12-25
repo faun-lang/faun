@@ -1,15 +1,15 @@
-//! Blocks of at least [`LARGE_BYTES`], each a mapping of its own.
+//! Blocks of at least [`LARGE_BYTES`], each in a mapping of its own.
 //!
-//! In a heap, a buffer that doubles leaves its old copy behind, resident,
-//! since the next copy is too large for the hole. A block this large is
-//! mapped alone instead. It grows by `remap`, which moves pages rather than
-//! bytes. No block in the heap is ever this large, so a block's size alone
-//! says where it lies.
+//! If a buffer that keeps doubling is in the heap, each copy leaves a hole that
+//! is too small for the next one, and those pages stay in memory. A block of
+//! this size is therefore mapped by itself. It grows with `remap`, which moves
+//! pages instead of copying bytes. No block in the heap is ever this large, so
+//! a block's size is enough to tell where it is.
 //!
-//! A few mappings released are kept, as [`super::kept`] says, for the next
-//! blocks and for blocks that grow. A loop that builds large values each
-//! round and drops those before then asks the system for nothing, even where
-//! a value doubles as it is built.
+//! When mappings are released, a few are kept for the next blocks and for
+//! blocks that grow. See [`super::kept`]. A loop that builds large values in
+//! each round, and drops the ones from the round before, then makes no system
+//! calls for memory, even if a value doubles while it is built.
 
 use super::heap::{SMALLEST_BLOCK, SizeWord};
 use super::kept::Kept;
@@ -20,26 +20,27 @@ use super::{
 use crate::ir::block::{Block, BlockKind, Overlap};
 use crate::ir::{Direction, Returns};
 
-/// The least size of a mapped block. Below it a block stays in the heap.
+/// The least size in bytes of a mapped block. Smaller blocks are in the heap.
 pub(in crate::ir) const LARGE_BYTES: u64 = 128 * 1024;
-/// A mapping's size is a whole number of these. A system with larger pages
-/// maps and unmaps whole pages of its own.
+/// The unit of a mapping's size in bytes. A system with larger pages maps and
+/// unmaps whole pages of its own size.
 pub(in crate::ir) const PAGE: u64 = 4096;
 pub(super) const LINE: u64 = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Mapped {
-    /// `nat.map(requested, cap)`: a mapped block of at least `requested`
+    /// `nat.map(requested, cap)` returns a mapped block of at least `requested`
     /// bytes, claimed once for `cap`.
     allocate: FunctionId,
     remap: FunctionId,
-    /// `nat.fill(at, held, bytes)`: tell the system that the fresh bytes of
-    /// the pages at `at`, past the first `held` of `bytes`, are about to be
-    /// filled.
+    /// `nat.fill(at, held, bytes)` tells the system that the program is about
+    /// to fill the `bytes` bytes of pages at `at`. The bytes after the first
+    /// `held` are new.
     fill: FunctionId,
     kept: Kept,
     word: u64,
-    /// The greatest word, near which the system's failures lie.
+    /// The greatest word. If a system call fails, it returns an address close
+    /// to this.
     max: u64,
 }
 
@@ -84,8 +85,8 @@ impl Mapped {
         mapped
     }
 
-    /// Return a mapped block, claimed for `cap`, where `requested` bytes are
-    /// too many for the heap.
+    /// Returns from the routine with a mapped block claimed for `cap`, if
+    /// `requested` bytes are too many for the heap.
     pub(super) fn take(self, b: &mut Builder<'_>, requested: ValueId, cap: ValueId) {
         let least = number(b, self.least_requested());
         let small = lt(b, requested, least);
@@ -95,8 +96,8 @@ impl Mapped {
         });
     }
 
-    /// Keep the mapping of `block`, of `size` bytes, whose last claim is
-    /// going, and return, where it is mapped.
+    /// If `block` is mapped, keeps its pages for later blocks and returns from
+    /// the routine. The block's last claim must have been released.
     pub(super) fn give(self, b: &mut Builder<'_>, block: ValueId, size: ValueId) {
         let mapped = is_mapped(b, size);
         b.exit_if(mapped, |b| {
@@ -109,18 +110,22 @@ impl Mapped {
         });
     }
 
-    /// [`Self::give`] for a block whose word 0 says its size as `sizes` read it.
+    /// Does the same as [`Self::give`] for a block whose size is in word 0 in
+    /// the form that `sizes` describes.
     pub(super) fn give_block(self, b: &mut Builder<'_>, block: ValueId, sizes: SizeWord) {
         let word = b.load(Width::Word, block, Offset::Words(0));
         let size = sizes.size(b, word);
         self.give(b, block, size);
     }
 
-    /// In `nat.extend(block, cap)`, where nothing else holds `block`, of
-    /// `size` bytes, and `requested` bytes would hold `cap`: where it is
-    /// mapped, return where it now lies, holding them, or zero where the
-    /// system could not move it; and return zero for a block in the heap
-    /// that would grow too large for it, so that it is copied to a mapping.
+    /// Emits the part of `nat.extend(block, cap)` that handles large blocks.
+    /// Nothing else may hold `block`, whose size is `size`.
+    ///
+    /// A mapped block grows, and the routine returns its new address, or zero
+    /// if the system can't move it. A block in the heap that would become too
+    /// large for the heap makes the routine return zero, so that the caller
+    /// copies it to a mapping. Any other block is left to the code that
+    /// follows.
     pub(super) fn extend(
         self,
         b: &mut Builder<'_>,
@@ -142,7 +147,8 @@ impl Mapped {
             let base = mapping.grow(b, self, bytes);
             let at = address(b, base, skip);
             let usable = sub(b, bytes, skip);
-            // Reclaim the prefix if growth needs the end of the last page.
+            // If the block needs the end of the last page, it moves to the
+            // start of the first one, over the skipped line.
             let short = lt(b, usable, requested);
             b.exit_if(short, |b| {
                 let copy = Block::new(BlockKind::Copy(Overlap::Downward));
@@ -156,8 +162,8 @@ impl Mapped {
         b.exit_unless(small, |b| b.ret(&[nil]));
     }
 
-    /// Tell the system that the `bytes` at `at`, all fresh, are about to be
-    /// filled.
+    /// Tells the system that the program is about to fill the `bytes` at `at`,
+    /// which are all new.
     pub(super) fn fill_fresh(self, b: &mut Builder<'_>, at: ValueId, bytes: ValueId) {
         let none = number(b, 0);
         b.call(self.fill, &[at, none, bytes]);
@@ -167,14 +173,15 @@ impl Mapped {
         self.kept
     }
 
-    /// The least request that is mapped: a free block in the heap may be
-    /// taken whole with up to a smallest block's bytes more than asked for.
+    /// Returns the smallest request that is mapped. A request in the heap can
+    /// get a block larger than it asked for by up to the smallest block's size,
+    /// and that must still be less than [`LARGE_BYTES`].
     pub(super) const fn least_requested(self) -> u64 {
         LARGE_BYTES - SMALLEST_BLOCK * self.word
     }
 
-    /// Whether `at` is the system's failure: a page there would run past
-    /// the end of the address space.
+    /// Returns whether `at` stands for a failed system call. A page at such an
+    /// address would run past the end of the address space.
     fn failed(self, b: &mut Builder<'_>, at: ValueId) -> ValueId {
         let last = number(b, self.max - PAGE);
         let from = b.convert(W, at);
@@ -182,8 +189,9 @@ impl Mapped {
     }
 }
 
-/// `nat.fill`, which only calls the target's routine: that is long, so its
-/// callers share one.
+/// Defines `nat.fill`, which only calls the target's routine. A target can emit
+/// that routine's code in place of the call, and the code is long, so callers
+/// share this one copy.
 fn filling(p: &mut Program) -> FunctionId {
     let huge_pages = p.external("huge_pages", &[A, W, W], Returns::Values(&[]));
     let fill = declare(p, "nat.fill", &[A, W, W], &[]);
@@ -194,7 +202,8 @@ fn filling(p: &mut Program) -> FunctionId {
     fill
 }
 
-/// The block in the `bytes` at `base`, claimed once for `cap`.
+/// Turns the `bytes` at `base` into a block claimed once for `cap`, and returns
+/// its address.
 fn claimed(
     b: &mut Builder<'_>,
     base: ValueId,
@@ -203,8 +212,8 @@ fn claimed(
     cap: ValueId,
 ) -> ValueId {
     let skip = prefix(b, base, bytes, requested);
-    // Kept pages may have held a block here, and a skipped line starts with
-    // zero.
+    // These pages may have held another block. If the first line is skipped,
+    // its first word must be zero.
     let zero = number(b, 0);
     b.store(Width::Word, base, Offset::Words(0), zero);
     let at = address(b, base, skip);
@@ -216,13 +225,11 @@ fn claimed(
     at
 }
 
-/// Whether a block of `size` bytes is a mapping of its own.
 fn is_mapped(b: &mut Builder<'_>, size: ValueId) -> ValueId {
     let below = number(b, LARGE_BYTES - 1);
     lt(b, below, size)
 }
 
-/// `bytes` rounded up to whole pages.
 fn pages(b: &mut Builder<'_>, bytes: ValueId) -> ValueId {
     let less = number(b, PAGE - 1);
     let up = add(b, bytes, less);
@@ -230,9 +237,13 @@ fn pages(b: &mut Builder<'_>, bytes: ValueId) -> ValueId {
     b.binary(Binary::And, up, whole)
 }
 
-/// Adjacent runs of an odd number of pages start on opposite page
-/// parities. Separate their streams by a cache line to avoid 4 KiB
-/// aliasing, but only where page rounding already paid for it.
+/// Returns the bytes to skip at the start of a mapping, either none or one
+/// cache line.
+///
+/// Memory accesses that are a multiple of 4 KiB apart can slow each other down.
+/// Skipping a line in every other page separates two neighbouring blocks that
+/// have an odd number of pages. This is only done if rounding up to whole pages
+/// left enough room.
 fn prefix(b: &mut Builder<'_>, base: ValueId, bytes: ValueId, requested: ValueId) -> ValueId {
     let at = b.convert(W, base);
     let shift = u16::try_from(PAGE.ilog2() - LINE.ilog2()).expect("word shift");
@@ -271,8 +282,9 @@ fn finish(b: &mut Builder<'_>, at: ValueId, size: ValueId) {
 }
 
 impl Mapping {
-    /// Where the mapping lies once it holds `bytes`: here, where it has them
-    /// or the kept pages that follow it do, or where the system moved it.
+    /// Makes the mapping hold `bytes` and returns its address. It stays in
+    /// place if it is large enough, or if the kept pages after it have room.
+    /// Otherwise the system may move it.
     fn grow(self, b: &mut Builder<'_>, mapped: Mapped, bytes: ValueId) -> ValueId {
         let grow = lt(b, self.bytes, bytes);
         b.if_(

@@ -1,33 +1,38 @@
-//! Passing what a call cannot carry in registers through a block in the
-//! caller's frame.
+//! Passes values that don't fit in registers through a block in the caller's
+//! frame.
 //!
-//! A target passes so many values in registers and the rest on the stack.
-//! A function threading a large record through itself, as an order book's
-//! `matching` takes and answers twenty-six words of book, copies each word
-//! several times a call: the caller from its spill slot to the stack, the
-//! callee from there to a slot of its own and back out as it returns, and
-//! the caller again into its spill slot.
+//! A target passes a fixed number of values in registers and the rest on the
+//! stack. Suppose a function takes a large record and returns it, changed or
+//! not, such as one that updates an order book. Each word of the record is then
+//! copied several times in a call. The caller copies it from its spill slot to
+//! the stack. The callee copies it from there to its own spill slot, and back
+//! out when it returns. The caller then copies the result into its spill slot.
 //!
-//! A function answering more than the target's result registers carry
-//! here takes those values in a block of its caller's frame, the way Rust
-//! passes `&mut self`. One that answers in registers keeps its signature:
-//! parameters past the registers alone go on the stack as cheaply. So does
-//! one called only once, which has no later call to save copies on, and
-//! one whose block would hold more than twice what the stack carries. It reads them from the block as
-//! it starts and answers into the same block, each result in the place of
-//! the parameter it answers unchanged on some path. A return is copied into
-//! the arms of the branches that end the function, so each writes only what
-//! its own path changed: a word passed through is already in place.
+//! This pass changes a function that returns more values than the result
+//! registers hold. Its caller passes the address of a block in the caller's
+//! frame, much as Rust passes `&mut self`. The function reads its parameters
+//! from the block and writes its results to the same block. If a result is an
+//! unchanged parameter on some path, it uses that parameter's word. The return
+//! is copied into the arms of the branches that end the function, so each path
+//! writes only the words that it changed.
 //!
-//! The caller writes the block before the call and reads what it needs back
-//! after, from one block in its own frame that all its calls share, since
-//! one call finishes reading the block before the next writes it. A caller
-//! done with what it was given in a block passes that block on instead.
+//! A function keeps its signature in these cases:
 //!
-//! A tail call passes on the block it was given, so a function calling
-//! itself in tail position keeps one block for the whole recursion. A tail
-//! call between two different functions would hand one function's block to
-//! the other, laid out for the first, so neither end of one is changed.
+//! - Its results fit in registers. Parameters that don't fit cost no more on
+//!   the stack than in a block.
+//! - It isn't called repeatedly, so there are too few calls to save copies on.
+//! - Its block would hold more than twice as many words as the stack would.
+//! - It makes a tail call to a different function that returns, or receives
+//!   one. A tail call passes on the block that the function was given, and that
+//!   block is laid out for the first function.
+//!
+//! A function that calls itself in tail position uses one block for the whole
+//! recursion.
+//!
+//! All the calls in a caller share one block in its frame, because the results
+//! of one call are read before the next call writes its arguments. If the
+//! caller was itself given a block and has finished with the values in it, it
+//! can pass that block instead.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -41,19 +46,19 @@ use super::{
     RegionId, Returns, Slot, Terminator, ValueId, Width,
 };
 
-/// The most words of block one function takes, well inside a frame.
+/// The most words in one function's block, which is well below the frame limit.
 const MOST_WORDS: usize = 128;
 
-/// How one function's values cross its calls.
 #[derive(Clone, Debug, Default)]
 struct Plan {
-    /// Parameters passed in registers, by position, then the block.
+    /// Positions of the parameters passed in registers. The block's address is
+    /// passed after them.
     kept_params: Vec<usize>,
-    /// Parameters passed in the block, by position, and the word each takes.
+    /// Positions of the parameters passed in the block, each with its word.
     block_params: Vec<(usize, usize)>,
-    /// Results answered in registers, by position.
+    /// Positions of the results returned in registers.
     kept_results: Vec<usize>,
-    /// Results answered in the block, by position, and the word each takes.
+    /// Positions of the results returned in the block, each with its word.
     block_results: Vec<(usize, usize)>,
     words: usize,
 }
@@ -64,11 +69,11 @@ impl Plan {
     }
 }
 
-/// `source` with each function answering more values than the target
-/// answers in registers given them in its caller's frame instead.
+/// Rewrites `source` so that functions with too many results for registers
+/// return them in a block in the caller's frame.
 ///
-/// `arguments` and `results` are how many values a call passes and answers
-/// in registers. Nothing changes where every function fits them.
+/// `arguments` and `results` are the numbers of values that a call passes and
+/// returns in registers. Returns `None` if no function changes.
 #[must_use]
 pub(crate) fn pass_in_frames(
     source: &Program,
@@ -112,7 +117,7 @@ fn writers(source: &Program) -> Vec<Option<(usize, usize)>> {
     writers
 }
 
-/// Every region of a body, the body first.
+/// Returns every region of a body, with the body first.
 fn regions(source: &Program, body: RegionId) -> Vec<RegionId> {
     let mut found = vec![body];
     let mut at = 0;
@@ -133,7 +138,6 @@ fn regions(source: &Program, body: RegionId) -> Vec<RegionId> {
     found
 }
 
-/// Which functions to change and how, by function.
 fn plans(source: &Program, arguments: usize, results: usize) -> Vec<Option<Plan>> {
     let wide: Vec<_> = source
         .functions
@@ -145,8 +149,8 @@ fn plans(source: &Program, arguments: usize, results: usize) -> Vec<Option<Plan>
         })
         .collect();
     let mut tracer = Tracer::new(source);
-    // A function answering what a call answers learns it from the callee,
-    // so each round reaches one call further.
+    // If a function returns the result of a call, its threads depend on the
+    // callee's. Each round follows one more call.
     for _ in 0..3 {
         for &(id, body) in &wide {
             let threads = tracer.threads(id, body);
@@ -177,8 +181,8 @@ fn plans(source: &Program, arguments: usize, results: usize) -> Vec<Option<Plan>
     plans
 }
 
-/// Which functions make or take a tail call to another function that
-/// returns, by function.
+/// Marks the functions that make or receive a tail call to a different
+/// function, unless that function never returns.
 fn tail_calls_between(source: &Program) -> Vec<bool> {
     let mut excluded = vec![false; source.functions.len()];
     for (id, function) in source.functions.iter_enumerated() {
@@ -201,9 +205,10 @@ fn tail_calls_between(source: &Program) -> Vec<bool> {
     excluded
 }
 
-/// Which functions are called again and again, by function: from a loop,
-/// from a function that calls itself, or from one of those. A block saves
-/// copies on each call, so a function called once has nothing to gain.
+/// Marks the functions that are called repeatedly: from a loop, from a function
+/// that calls itself, or from another function marked here.
+///
+/// A block saves copies between calls, so a single call has nothing to gain.
 fn repeated(source: &Program) -> Vec<bool> {
     let mut repeated = vec![false; source.functions.len()];
     let mut callees = vec![Vec::new(); source.functions.len()];
@@ -247,9 +252,10 @@ fn repeated(source: &Program) -> Vec<bool> {
     repeated
 }
 
-/// Drops the plans of every callee of a function whose frame the blocks
-/// would take past the limit: a block lies in every caller's frame beside
-/// the slots it already has.
+/// Drops plans until every frame fits the limit.
+///
+/// Each caller's frame holds a block beside the slots that it already has. If a
+/// frame would be too large, every function it calls loses its plan.
 fn within_frames(source: &Program, plans: &mut [Option<Plan>]) {
     loop {
         let frames = caller_frames(source, plans);
@@ -284,8 +290,8 @@ fn plan(
     let function = source.function(id);
     let params = source.signature(function.params);
     let answers = source.signature(function.returns.classes());
-    // What fits the result registers comes back cheaper in them, and a
-    // block costs a register and an address where the stack would do.
+    // Results that fit in registers are cheaper there. For parameters alone, a
+    // block needs a register and an address, and the stack doesn't.
     if carried(answers) <= results {
         return None;
     }
@@ -315,8 +321,9 @@ fn plan(
     let mut kept: Vec<usize> = (0..params.len())
         .filter(|&param| placed[param].is_none())
         .collect();
-    // What a call to itself in tail position passes anew each time stays in
-    // a register: in the block it would be written and read back each time.
+    // If a tail call to itself changes a parameter each time, the parameter
+    // stays in a register if there's room. In the block it would be written and
+    // read back each time.
     let varying = varying(source, id, body);
     let room = arguments - 1;
     while kept.len() > room {
@@ -334,15 +341,16 @@ fn plan(
         .enumerate()
         .filter_map(|(param, word)| word.map(|word| (param, word)))
         .collect();
-    // Each word of the block is written and read on a call as a word on
-    // the stack would be: a block far larger than what the stack carries
-    // copies more than it saves.
+    // Each word in the block is written and read once per call, as it would be
+    // on the stack. A block much larger than the stack arguments and results
+    // would copy more than it saves.
     let stacked = carried(params).saturating_sub(arguments) + carried(answers) - results;
     (plan.words > 0 && plan.words <= MOST_WORDS && plan.words <= 2 * stacked).then_some(plan)
 }
 
-/// Which results a function answers in the block: those threading a
-/// parameter, then from the last, any the result registers cannot carry.
+/// Chooses the results returned in the block. These are the ones that thread a
+/// parameter, and then as many of the last others as don't fit in the result
+/// registers.
 fn results_plan(answers: &[Class], threaded: &[Option<usize>], results: usize) -> Option<Plan> {
     let mut unthreaded: Vec<usize> = (0..answers.len())
         .filter(|&result| threaded[result].is_none())
@@ -372,8 +380,7 @@ fn results_plan(answers: &[Class], threaded: &[Option<usize>], results: usize) -
     Some(plan)
 }
 
-/// Which parameters a call to itself in tail position passes something
-/// other than the parameter itself in, by position.
+/// Marks the parameters that some tail call of the function to itself changes.
 fn varying(source: &Program, id: FunctionId, body: RegionId) -> Vec<bool> {
     let params = source.values(source.region(body).params);
     let mut varying = vec![false; params.len()];
@@ -393,18 +400,17 @@ fn varying(source: &Program, id: FunctionId, body: RegionId) -> Vec<bool> {
     varying
 }
 
-/// Where values come from, for finding what a function answers unchanged.
+/// Finds the parameters that a function returns unchanged.
 struct Tracer<'a> {
     source: &'a Program,
     writers: Vec<Option<(usize, usize)>>,
-    /// What starts each loop parameter.
+    /// The initial value of each loop parameter.
     initial: HashMap<ValueId, ValueId>,
-    /// For each function, the parameter each result answers unchanged on
+    /// For each function, the parameter that each result returns unchanged on
     /// some path, as far as is known.
     threads: Vec<Vec<Option<usize>>>,
 }
 
-/// The most values one trace visits.
 const MOST_STEPS: usize = 256;
 
 impl<'a> Tracer<'a> {
@@ -433,9 +439,11 @@ impl<'a> Tracer<'a> {
         }
     }
 
-    /// For results answered unchanged on some path, the parameter each
-    /// answers, counted over every return: through branches, loops that
-    /// break with what they started with, and calls answering an argument.
+    /// Finds the parameter that each result returns unchanged on some path.
+    ///
+    /// It looks through branches, loops that break with a value they started
+    /// with, and calls that return an argument. If a result could have several
+    /// parameters, the one that the most returns use is chosen.
     fn threads(&self, id: FunctionId, body: RegionId) -> Vec<Option<usize>> {
         let source = self.source;
         let params: HashMap<ValueId, usize> = source
@@ -539,8 +547,8 @@ impl<'a> Tracer<'a> {
     }
 }
 
-/// The regions of one loop's body a `Break` there leaves: the body and the
-/// arms of its branches, but not the bodies of loops within it.
+/// Returns the regions that a `Break` out of this loop can be in: the body and
+/// the arms of its branches, without the bodies of inner loops.
 fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
     let mut found = vec![body];
     let mut at = 0;
@@ -560,11 +568,12 @@ fn loop_regions(source: &Program, body: RegionId) -> Vec<RegionId> {
     found
 }
 
-/// Which parameters of a loop some iteration passes on unchanged, by
-/// position: as itself, or as what a branch answers where one of its arms
-/// answers it. One that every iteration replaces stays out of the block,
-/// where it would be written and read back on each of them. One that an
-/// arm passes on stays in it, so that arm writes nothing.
+/// Marks the loop parameters that some iteration passes on unchanged, directly
+/// or through an arm of a branch.
+///
+/// A parameter that every iteration replaces is better in a register, because
+/// in the block it would be written and read back each time. If an arm passes a
+/// parameter on unchanged, the block saves that arm a write.
 fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) -> Vec<bool> {
     let mut answers = HashMap::default();
     for &region in regions {
@@ -597,11 +606,11 @@ fn kept_somewhere(source: &Program, regions: &[RegionId], params: &[ValueId]) ->
     kept
 }
 
-/// How many branches deep a parameter passed on is followed.
+/// The number of nested branches that [`passes_on`] looks through.
 const PASSING_DEPTH: usize = 4;
 
-/// Whether `value` is `param`, or what a branch answers where an arm of it
-/// answers `param`, through `depth` branches.
+/// Returns whether `value` is `param`, or the result of a branch with an arm
+/// that yields `param`, looking through `depth` nested branches.
 fn passes_on(
     source: &Program,
     answers: &HashMap<ValueId, ([RegionId; 2], usize)>,
@@ -645,7 +654,8 @@ fn frame_bytes(source: &Program, body: Option<RegionId>) -> u32 {
     slots.next_multiple_of(8)
 }
 
-/// The bytes of block each function needs for the calls it makes.
+/// Returns the size in bytes of the block that each function needs in its frame
+/// for the calls it makes.
 fn caller_frames(source: &Program, plans: &[Option<Plan>]) -> Vec<u32> {
     source
         .functions()
@@ -701,61 +711,60 @@ fn declarations(source: &Program, plans: &[Option<Plan>]) -> Declarations {
     declared
 }
 
-/// What each word of each block is known to hold: a block's address and
-/// the word, and the value the word holds on every path reaching here.
+/// The known contents of blocks. The key is a block's address and a word in it.
+/// The value is what the word holds on every path to this point.
 type Known = HashMap<(ValueId, usize), ValueId>;
 
-/// A block a function has, and how many words it takes.
 #[derive(Clone, Copy)]
 struct Block {
     at: ValueId,
     words: usize,
 }
 
-/// A branch being written: where each result is kept, if it is, and what
-/// each arm that comes back knows as it yields.
+/// A branch that is being written. `homes` has the word that holds each result,
+/// if any. `arms` has the known contents at the end of each arm that yields.
 struct Merge {
     homes: Vec<Option<(ValueId, usize)>>,
     arms: Vec<Known>,
 }
 
-/// Where a loop keeps what it carries.
+/// The words that hold a loop's values.
 struct Homes {
-    /// For each value the loop carries, the word holding it, if any.
+    /// The word that holds each value the loop carries, if any.
     state: Vec<Option<(ValueId, usize)>>,
-    /// For each result, the word holding it as the loop breaks, if any.
+    /// The word that holds each result when the loop breaks, if any.
     results: Vec<Option<(ValueId, usize)>>,
 }
 
-/// The most values a loop carries in registers before it keeps those it
-/// can in a block.
+/// The most values that a loop carries in registers. A loop with more keeps
+/// those it can in a block.
 const LOOP_REGISTERS: usize = 12;
 
 struct FrameCalls {
     plans: Vec<Option<Plan>>,
     frames: Vec<u32>,
-    /// What a region returns, where its yield becomes the function's
-    /// return, as old values. Empty where a branch ending the region
-    /// returned in each arm.
+    /// For a region that ends the function by yielding, the old values that the
+    /// function returns. The list is empty if a branch at the end of the region
+    /// has already returned in each arm.
     tails: HashMap<RegionId, Vec<ValueId>>,
     id: FunctionId,
-    /// The block this function was given, and the one its calls share.
+    /// The block that this function was given, and the block that its own calls
+    /// share.
     given: Option<Block>,
     own: Option<Block>,
     known: Known,
-    /// The branches being written, innermost last.
+    /// The branches being written, with the innermost last.
     merges: Vec<Merge>,
     loops: Vec<Homes>,
-    /// What each parameter given in the block was read from, so a use
-    /// outside any loop can read it again where the word still holds it,
-    /// rather than keep it in a register from the start: the word and the
-    /// parameter's class.
+    /// The word and class of each parameter passed in the block. A use outside
+    /// a loop can load the parameter again while the word still holds it, which
+    /// avoids keeping it in a register from the start.
     lazy: HashMap<ValueId, (usize, Class)>,
-    /// What each value read again stands for.
+    /// Maps each value that was loaded again to the original parameter.
     alias: HashMap<ValueId, ValueId>,
-    /// The words each loop being written writes, innermost last.
+    /// The words written by each loop being rebuilt, with the innermost last.
     written: Vec<rustc_hash::FxHashSet<(ValueId, usize)>>,
-    /// The regions being written, innermost last.
+    /// The regions being rebuilt, with the innermost last.
     regions: Vec<RegionId>,
 }
 
@@ -763,8 +772,8 @@ fn offset(word: usize) -> Offset {
     Offset::Words(i32::try_from(word).expect("a word within a frame"))
 }
 
-/// How many of `classes` a call has to carry: a value that can be only one
-/// number is written where it is read.
+/// Counts the `classes` that a call has to pass. A value with only one possible
+/// number is written as a constant where it's read.
 fn carried(classes: &[Class]) -> usize {
     classes
         .iter()
@@ -792,19 +801,19 @@ impl FrameCalls {
         self.plans[id.index()].as_ref()
     }
 
-    /// Whether this function has a block to keep track of.
+    /// Returns whether this function has a block, its own or one it was given.
     const fn tracks(&self) -> bool {
         self.given.is_some() || self.own.is_some()
     }
 
-    /// Whether a word of `block` is known to hold `value`, or what it was
-    /// read again for.
+    /// Returns whether a word of `block` is known to hold `value`, or the
+    /// parameter that `value` was loaded again from.
     fn holds(&self, block: ValueId, word: usize, value: ValueId) -> bool {
         let value = self.alias.get(&value).unwrap_or(&value);
         self.known.get(&(block, word)) == Some(value)
     }
 
-    /// Write `value` into a word of `block`, unless it already holds it.
+    /// Writes `value` to a word of `block`, unless the word already holds it.
     fn put(&mut self, b: &mut Builder, block: ValueId, word: usize, value: ValueId) {
         if !self.holds(block, word, value) {
             b.store(Width::Word, block, offset(word), value);
@@ -814,8 +823,8 @@ impl FrameCalls {
         }
     }
 
-    /// A word of `block` read at `class`. A load answers a number, so an
-    /// address is read as a word and converted, which costs nothing.
+    /// Loads a word of `block` as `class`. A load returns a number, so an
+    /// address is loaded as a word and then converted, which costs nothing.
     fn get(&mut self, b: &mut Builder, block: ValueId, word: usize, class: Class) -> ValueId {
         let value = if class == Class::Address {
             let loaded = b.load(Width::Word, block, offset(word));
@@ -827,10 +836,11 @@ impl FrameCalls {
         value
     }
 
-    /// A parameter given in the block read again here, where its word still
-    /// holds it and no loop would read it each time round: a load where it
-    /// is used costs no more than reloading it from a spill, and needs no
-    /// store to spill it.
+    /// Loads a parameter from the block again, if its word still holds it.
+    ///
+    /// This costs no more than reloading the parameter from a spill slot, and
+    /// it saves the store that would spill it. It isn't done in a loop, which
+    /// would load the parameter on every iteration.
     fn again(&mut self, b: &mut Builder, value: ValueId) -> Option<ValueId> {
         let &(word, class) = self.lazy.get(&value)?;
         let block = self.given?.at;
@@ -847,7 +857,7 @@ impl FrameCalls {
         Some(fresh)
     }
 
-    /// What the new program reads for `old` here.
+    /// Returns the new value to use for `old` here, which may be a fresh load.
     fn read(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, old: ValueId) -> ValueId {
         let value = rebuild.value(old);
         self.again(b, value).unwrap_or(value)
@@ -867,23 +877,23 @@ impl FrameCalls {
             .collect()
     }
 
-    /// Forget what a call given `words` words of `block` from `from` may
-    /// have written there.
+    /// Forgets the contents of the `words` words of `block` starting at `from`,
+    /// because a call may have written them.
     fn clobber(&mut self, block: ValueId, from: usize, words: usize) {
         self.known
             .retain(|&(at, word), _| at != block || word < from || word >= from + words);
         self.wrote(block, from..=from + words);
     }
 
-    /// Note that every loop being written writes these words.
+    /// Records that these words are written in every loop being rebuilt.
     fn wrote(&mut self, block: ValueId, words: std::ops::RangeInclusive<usize>) {
         for written in &mut self.written {
             written.extend(words.clone().map(|word| (block, word)));
         }
     }
 
-    /// The branch ending `region`, which returns `returned`, if it yields
-    /// what is returned: each arm then returns for itself.
+    /// Returns the index of the branch that ends `region`, if the function
+    /// returns any of its results. Each arm can then return for itself.
     fn tail_branch(source: &Program, region: RegionId, returned: &[ValueId]) -> Option<usize> {
         let ops = source.region(region).ops.range();
         let last = ops.end.checked_sub(1).filter(|&at| at >= ops.start)?;
@@ -895,8 +905,9 @@ impl FrameCalls {
             .then_some(last)
     }
 
-    /// What `region` returns as old values, if it ends the function: a
-    /// return, or a yield an enclosing branch returns.
+    /// Returns the old values that the function returns at the end of `region`,
+    /// or `None` if `region` doesn't end the function. The region may return
+    /// itself, or yield to a branch that returns.
     fn returned(&self, source: &Program, region: RegionId) -> Option<Vec<ValueId>> {
         if let Some(returned) = self.tails.get(&region) {
             return (!returned.is_empty()).then(|| returned.clone());
@@ -911,8 +922,8 @@ impl FrameCalls {
         }
     }
 
-    /// Write `values` as the function's return: the planned results into
-    /// the block it was given, where a word does not already hold them.
+    /// Returns `values` from the function. Results that go in the block are
+    /// written there unless their word already holds them.
     fn return_(&mut self, b: &mut Builder, values: &[ValueId]) {
         let Some(plan) = self.plan(self.id).cloned() else {
             b.leave(Exit::Return, values);
@@ -926,18 +937,21 @@ impl FrameCalls {
         b.leave(Exit::Return, &kept);
     }
 
-    /// Whether none of `words` of the block this function was given, at
-    /// `given`, still holds a parameter that could be read again from there.
+    /// Returns whether no word in `words` of the given block still holds a
+    /// parameter that could be loaded again.
     fn is_spent(&self, given: ValueId, words: std::ops::Range<usize>) -> bool {
         words
             .filter_map(|word| self.known.get(&(given, word)))
             .all(|value| !self.lazy.contains_key(value))
     }
 
-    /// Call `function` through a block: the block this function was given,
-    /// where enough of the arguments already lie in it at some distance or
-    /// nothing else does, otherwise the one its calls share. What a call
-    /// through the block it was given answers is often in place to return.
+    /// Calls `function` through a block, choosing the block that already holds
+    /// the most arguments in place.
+    ///
+    /// The choice is between the block that this function's calls share and any
+    /// part of the block it was given. If they are equal, the given block is
+    /// used when no parameter is still needed from that part. Results left in
+    /// the given block are often already in place to be returned.
     #[expect(
         clippy::too_many_lines,
         reason = "choosing the block, writing it, calling and reading back are one call"
@@ -999,8 +1013,8 @@ impl FrameCalls {
         rebuild.stand(results, &fresh);
     }
 
-    /// Write a branch, each arm starting from what is known before it and
-    /// what is known after it what both arms that come back agree on.
+    /// Writes a branch. Both arms start with the block contents known before
+    /// it. Afterwards, only what all the arms that yield agree on is known.
     fn branch(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -1043,9 +1057,9 @@ impl FrameCalls {
         fresh
     }
 
-    /// Where a branch keeps each result: the word holding, before the
-    /// branch, what some arm yields unchanged. An arm yielding something
-    /// else writes it there, so a path that changes nothing writes nothing.
+    /// Chooses a word to hold each result of a branch. This is the word that
+    /// held the value before the branch, if some arm yields the value
+    /// unchanged. An arm that yields something else writes it there.
     fn branch_homes(
         rebuild: &Rebuild<'_>,
         before: &Known,
@@ -1075,9 +1089,9 @@ impl FrameCalls {
                 if !yielded.iter().all(|&value| held(source.class(value))) {
                     return None;
                 }
-                // One arm passes on what a word holds and the others make
-                // something new, as a check that copies a shared list does.
-                // A choice between two words already held keeps neither.
+                // A check that copies a list only if it's shared yields the old
+                // list in one arm and a new one in the other. If the arms yield
+                // values from two different words, no word is chosen.
                 let mut homes: Vec<_> = yielded.iter().filter_map(|&value| holds(value)).collect();
                 homes.dedup();
                 let &[home] = homes.as_slice() else {
@@ -1088,8 +1102,8 @@ impl FrameCalls {
             .collect()
     }
 
-    /// Where the loop keeps each value it carries: a word already holding
-    /// what starts it, or the word a call in the loop takes it in.
+    /// Chooses a word for each value the loop carries: one that already holds
+    /// the initial value, or the one that a call in the loop reads it from.
     #[expect(
         clippy::too_many_lines,
         reason = "the homes of a loop's values and of its results are chosen together"
@@ -1178,8 +1192,8 @@ impl FrameCalls {
     ) {
         let source = rebuild.source();
         let params = source.values(source.region(body).params);
-        // A loop iterates at the classes it was written with, however much
-        // narrower what now starts it is.
+        // A loop's values keep the classes that the loop was written with, even
+        // if the new initial values have narrower ones.
         let initial: Vec<_> = rebuild
             .args(initial)
             .into_iter()
@@ -1236,7 +1250,7 @@ impl FrameCalls {
         });
         self.loops.pop();
         self.regions.truncate(depth);
-        // What the loop never wrote holds what it held before it.
+        // A word that the loop never writes still holds its earlier value.
         let written = self.written.pop().expect("the loop's own writes");
         self.known = before;
         self.known.retain(|key, _| !written.contains(key));
@@ -1349,8 +1363,8 @@ impl rewrite::Pass for FrameCalls {
                         }
                     }
                     self.branch(rebuild, b, condition, &[], [then_region, else_region]);
-                    // Each arm returned, so nothing reads what the branch
-                    // answered.
+                    // Each arm returned, so the results of the branch are never
+                    // read.
                     let unused = b.constant(Class::Word, 0);
                     for &result in results {
                         rebuild.stands_for(result, unused);
@@ -1394,8 +1408,8 @@ impl rewrite::Pass for FrameCalls {
         }
         let region = *self.regions.last().expect("inside a region");
         if let Some(returned) = self.tails.get(&region).cloned() {
-            // A region whose closing branch returned in each arm leaves
-            // nothing after it.
+            // If the last branch returned in each arm, nothing is left to
+            // write.
             if !returned.is_empty() {
                 let values: Vec<_> = returned
                     .iter()

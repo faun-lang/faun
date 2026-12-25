@@ -1,13 +1,15 @@
-//! Every module sees `dbg(value)`. Both host implementations check that
-//! the value is printable and return it unchanged. In `faun run` and `faun
-//! test`, the host also writes the location, expression and value to standard
-//! error.
+//! Expands calls of `dbg`, which every module can use.
 //!
-//! After name resolution, [`locate`] inserts the source location and
-//! expression text as the first argument. Where `dbg` writes, it also adds an
-//! empty list as the last, which elaboration fills with the [`small_locals`]
-//! that the expression reads, as only then are types known. See
-//! `docs/language/effects.md`.
+//! The host has two implementations of `dbg(value)`. Both check that the value
+//! is printable and return it unchanged. The one that `faun run` and
+//! `faun test` use also writes the location, the expression and the value to
+//! standard error.
+//!
+//! After name resolution, [`locate`] adds the source location and the text of
+//! the expression as the first argument. Where `dbg` writes, it also adds an
+//! empty list as the last argument. Elaboration fills this list with the
+//! [`small_locals`] that the expression reads, because types are known only
+//! then. See `docs/language/effects.md`.
 
 use rustc_hash::FxHashSet as HashSet;
 
@@ -23,7 +25,8 @@ use crate::{ModuleId, Symbol};
 use faun_diagnostics::calls;
 use faun_diagnostics::warnings::Warning;
 
-/// Bind the host's implementation before resolving calls in any module.
+/// Binds `dbg` to the host's implementation, before the calls in any module are
+/// resolved.
 pub(crate) fn prelude(loaded: &mut LoadedProgram, mode: DebugMode) -> (Interface, Option<Symbol>) {
     let mut implicit = loaded.module(loaded.prelude).public.clone();
     let debug_function = written_as(loaded, mode);
@@ -33,7 +36,6 @@ pub(crate) fn prelude(loaded: &mut LoadedProgram, mode: DebugMode) -> (Interface
     (implicit, debug_function)
 }
 
-/// Select the host implementation of `dbg` for this build.
 fn written_as(loaded: &LoadedProgram, mode: DebugMode) -> Option<Symbol> {
     let name = if mode == DebugMode::Enabled {
         "dbg_shown"
@@ -56,12 +58,13 @@ impl DebugBinding {
     }
 }
 
-/// Pass each call of `dbg`, which resolved to `written`, where it is
-/// written, as text before its argument: `[path:line] value = `.
+/// Adds the location of each call of `dbg` as its first argument, as the text
+/// `[path:line] value = `. `written` is the definition that `dbg` resolved to.
 ///
 /// # Errors
-/// Reports each `dbg` with no argument of its own, before the checker finds
-/// one missing that no reader wrote.
+/// Reports each `dbg` that is passed as a callback, or that doesn't have
+/// exactly one argument. The checker would count the arguments added here,
+/// which the source doesn't have.
 pub(crate) fn locate(
     program: &mut h::Program,
     written: Symbol,
@@ -165,7 +168,7 @@ fn located(call: Span, value: Span, module: ModuleId, cx: &Context) -> Vec<u8> {
     format!("[{file}:{}] {text} = ", location.line).into_bytes()
 }
 
-/// `dbg` at `name`, passed none or several `arguments`.
+/// Returns the error for a `dbg` that doesn't have exactly one argument.
 fn miscounted(name: Span, arguments: &[h::Expr], is_builder: bool, module: ModuleId) -> PassError {
     if is_builder {
         return calls::miscounted_builder(Some("dbg"), 1).at(module, name);
@@ -184,8 +187,9 @@ pub(crate) struct ReadLocal<'a> {
     pub(crate) ty: Ty,
 }
 
-/// The locals that `value` reads and does not bind, in the order it reads
-/// them. A `dbg` of a local alone already names it.
+/// Returns the small locals that `value` reads and doesn't bind, in the order
+/// it reads them. If `value` is only a local, the text of the expression
+/// already names it, so there are none.
 pub(crate) fn small_locals<'a>(
     value: &t::Expr,
     source: &'a str,

@@ -5,8 +5,8 @@ main!(host) -> host.exit!(0)
 swapped : {a: OutputFile, b: OutputFile} -> {a: OutputFile, b: OutputFile}
 swapped({a, b}) -> {a: b, b: a}
 
-# What `swapped` returns is named by nothing, so the file in its field `b`
-# goes with it.
+# Nothing names the record that `swapped` returns. Reading the field `a` drops
+# the rest of the record, including the file in `b`.
 program! : {a: OutputFile, b: OutputFile} => Nat
 program!(pair) -> (
   closed = swapped(pair).a.close!()

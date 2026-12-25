@@ -5,7 +5,7 @@ use super::{
     ShapeId, TypeId, ValueId, settle_constants, validate,
 };
 
-/// How many sums in `p` read the constant `number`.
+/// Returns how many sums in `p` read the constant `number`.
 fn sums_reading(p: &Program, number: u64) -> usize {
     let reads = |value| p.constant_value(value) == Some(number);
     p.ops
@@ -17,7 +17,8 @@ fn sums_reading(p: &Program, number: u64) -> usize {
         .count()
 }
 
-/// `p` with what is always one constant read as it, which answers the same.
+/// Runs the pass on `p`, and checks that the result is valid and still returns
+/// the same number.
 fn reading_constants(p: &Program) -> Program {
     let rewritten = agreed(p).unwrap_or_else(|| p.clone());
     validate(&rewritten).unwrap();
@@ -28,8 +29,8 @@ fn reading_constants(p: &Program) -> Program {
     rewritten
 }
 
-/// Three rounds, each adding a parameter that starts as 7: the first round
-/// passes 7 on and the second `last`.
+/// Three rounds that each add a parameter. It starts as 7, the first round
+/// passes 7 on, and the second passes `last`.
 fn adding_a_parameter(last: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -64,8 +65,8 @@ fn reads_a_loop_parameter_every_round_passes_one_constant() {
     }
 }
 
-/// Two rounds, each adding what an inner loop returns: 7 where its test
-/// holds, and `other` or 7 where it does not.
+/// Two rounds that each add the result of an inner loop. The result is 7 if the
+/// inner test is true, and `other` if it is false.
 fn adding_inner_results(other: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -109,9 +110,9 @@ fn reads_a_result_that_is_one_constant_every_way() {
     }
 }
 
-/// `walk(count, start)` adds `start` to what it answers for one less, and
-/// answers `start` beside the sum. It calls itself with the `start` it was
-/// answered, and `main` calls it with 7 and then with `second`.
+/// `walk(count, start)` returns `start` and `count` times `start`. It calls
+/// itself with the same `start` and uses the one it gets back. `main` calls it
+/// with 7 and then with `second`.
 fn walking(second: u64) -> Program {
     let words = [Class::Word; 2];
     let (mut p, main) = Program::new("main");
@@ -147,8 +148,8 @@ fn follows_a_constant_through_a_function_that_calls_itself() {
     }
 }
 
-/// A call would otherwise carry the constant, in a block in its caller's
-/// frame where it carries more than the registers hold.
+/// If the constant were passed and the call had more arguments than registers,
+/// it would take space in the caller's frame.
 #[test]
 fn a_parameter_that_is_one_constant_is_not_passed() {
     for (second, passed) in [(7, 1), (8, 2)] {
@@ -164,8 +165,8 @@ fn a_parameter_that_is_one_constant_is_not_passed() {
     }
 }
 
-/// Lists of rows, each row held as its buffer, where it starts and how many
-/// words it has.
+/// Lists of rows. A row is a list of words, stored as its buffer, start and
+/// length.
 struct Rows {
     row: TypeId,
     words: ShapeId,
@@ -173,7 +174,7 @@ struct Rows {
 }
 
 impl Rows {
-    /// A list of type `ty` holding one row, which starts at `start`.
+    /// Returns a list of type `ty` with one row, whose start is `start`.
     fn holding(&self, b: &mut Builder<'_>, ty: TypeId, start: u64) -> [ValueId; 2] {
         let [zero, two, start] = [0, 2, start].map(|number| b.constant(Class::Word, number));
         let row = b.buffer_repeat(self.row, two, &[two], self.words);
@@ -185,7 +186,7 @@ impl Rows {
         )
     }
 
-    /// Where the first row of `list` starts.
+    /// Reads the start of the first row of `list`.
     fn first_start(&self, b: &mut Builder<'_>, [buffer, start]: [ValueId; 2]) -> ValueId {
         b.buffer_field(
             Class::Word,
@@ -196,8 +197,8 @@ impl Rows {
     }
 }
 
-/// What is known of the one value `main` answers, which `build` makes given
-/// two types of lists of rows and a type for either.
+/// Returns the constant that the pass finds for the result of `main`. `build`
+/// gets two types of lists of rows and a slot type for either.
 fn known_of(build: impl Fn(&mut Builder<'_>, &Rows, [TypeId; 3]) -> ValueId) -> Option<u64> {
     let (mut p, main) = Program::new("main");
     let [row, rows, others] = ["Row", "Rows", "Others"]
@@ -230,7 +231,7 @@ fn reads_where_a_held_list_starts_as_what_every_write_gives() {
     }
 }
 
-/// The two are held in elements of one shape.
+/// Both lists store their rows with the same shape.
 #[test]
 fn a_list_of_another_type_says_nothing_of_a_held_list() {
     let start = known_of(|b, lists, [rows, others, _]| {
@@ -265,8 +266,8 @@ fn a_list_of_either_type_holds_what_was_written_to_both() {
     }
 }
 
-/// A row appended to starts where it did, or at zero in a copy, and one
-/// pushed to starts wherever there was room.
+/// An append keeps the row's start, or makes a copy that starts at zero. A push
+/// moves the start to wherever there was room.
 #[test]
 fn a_held_list_grown_at_its_end_still_starts_at_zero() {
     for (at_end, known) in [(true, Some(0)), (false, None)] {

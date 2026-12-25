@@ -1,5 +1,5 @@
-# Each list matches a clause, which only its length and both ends together
-# show.
+# These clauses match every list. To see that, the compiler has to consider a
+# list's length and both of its ends together.
 ends : List(Bool) -> Str
 ends([]) -> "empty"
 ends([True, *]) -> "begins with True"

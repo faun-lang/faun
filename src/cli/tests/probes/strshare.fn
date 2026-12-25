@@ -1,12 +1,11 @@
-# One string of 64 letters appended `n` times to a list of strings, which
-# shares its bytes.
+# Appends one string of 64 letters to a list `n` times. The copies share the
+# bytes of the string.
 
 package {}
 
 letter : (Nat, Nat) -> U8
 letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
 
-# A word of `length` letters.
 spelled : (Nat, Nat) -> Str
 spelled(length, seed) ->
   Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")

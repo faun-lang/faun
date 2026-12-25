@@ -1,11 +1,13 @@
-# Known failure, found by the fuzzer and not yet fixed: releasing a tree
-# whose type has a variant of two fields of its own type recurses once a
-# level, so a deep tree fills the stack. With 20000 the wasm32 module
-# traps "call stack exhausted" (some thousands deep suffice); the 6502
-# stops with status 3 from about 150; x86-64 holds a million. The program
-# never recurses itself: the fold builds the tree, a match reads its top.
-# Seeds 3, 75, 143, 157 and 195 build such trees hundreds of nodes deep a
-# unit of size.
+# A known failure, found by the fuzzer and not fixed yet. `T0` has a variant
+# with two fields of type `T0`. Releasing such a tree recurses once for each
+# level, so a deep tree overflows the stack. The program itself never recurses:
+# a fold builds the tree, and a match reads its top.
+#
+# On wasm32 a tree 20000 levels deep traps with "call stack exhausted", and some
+# thousands are enough. The 6502 stops with status 3 from about 150 levels.
+# x86-64 can release a million. Seeds 3, 75, 143, 157 and 195 build trees of
+# this kind that are hundreds of levels deep for each unit of size.
+#
 # fails: Exhausted on wasm32-wasi: status 3
 
 package {}

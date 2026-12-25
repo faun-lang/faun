@@ -1,7 +1,13 @@
-//! A natural used only below a small limit can cross a join in 63 bits.
-//! The largest inline natural stands for itself and all larger values:
-//! none of them can reach the arm reading the number. A bounded unsigned
-//! offset preserves that distinction, and the sum fits the full word.
+//! Finds naturals that can be passed out of a branch as a 63-bit number,
+//! because they are only used if they are below a small limit.
+//!
+//! [`LARGE`] is the largest natural that isn't an object. It stands for itself
+//! and for every larger natural. The limit is below it, so none of these can
+//! reach the arm that reads the number.
+//!
+//! The program may first add an unsigned number of at most 63 bits. The sum
+//! still fits in a 64-bit word, and a natural that was at least [`LARGE`] still
+//! fails the test.
 use super::{
     Class, Definitions, HashMap, Op, Program, RegionId, Relation, ValueId, reads,
     truncate::Shortcut,

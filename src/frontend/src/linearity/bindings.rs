@@ -5,7 +5,6 @@ use super::{
 };
 
 impl<'f, 'a> Walk<'f, 'a> {
-    /// Ready to walk a clause of `function`, holding nothing yet.
     pub(super) fn new(
         facts: &'f Facts<'a>,
         known: &'f [Vec<Contract>],
@@ -32,9 +31,9 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
     }
 
-    /// A clause: what its patterns bind of the parameters, what its guard
-    /// looks at or its tests take apart, and its body. A parameter holds
-    /// nothing where the clauses `earlier` match every one with a resource.
+    /// Checks a clause: its patterns, then its guard, then its body. A
+    /// parameter has no resource here if the `earlier` clauses match every
+    /// value that contains one.
     pub(super) fn clause(
         &mut self,
         clause: &d::Clause,
@@ -56,8 +55,8 @@ impl<'f, 'a> Walk<'f, 'a> {
         self.body(&clause.body);
     }
 
-    /// A guard, which may look and take apart and nothing more, evaluated:
-    /// what follows it continues where it holds.
+    /// Evaluates a guard, which can inspect and destructure a value but not
+    /// consume it. The code after the guard runs only if it is true.
     pub(super) fn guarded(&mut self, guard: &d::Expr) {
         self.context = WalkContext::Guard;
         let outcome = self.condition(guard);
@@ -76,10 +75,12 @@ impl<'f, 'a> Walk<'f, 'a> {
         );
     }
 
-    /// Bind what a pattern names of a value holding `origins`. A part it
-    /// does not name is held all the same, by nothing, which is how a
-    /// parameter's part is kept and a made one dropped. A resource taken
-    /// apart, which only the package declaring it can, is looked at.
+    /// Gives each name in `pattern` a slot for the resources in `origins`.
+    ///
+    /// A part without a name gets a slot too. At the end of the path, the
+    /// caller still owns that part if it came from a parameter, and it's an
+    /// error if it was created here. Only the package that declares a resource
+    /// can match its constructor, and doing so doesn't consume it.
     pub(super) fn bind(&mut self, pattern: &Pattern, ty: Type, origins: &[Origin]) {
         if origins.is_empty() || !self.facts.carries(ty) {
             return;
@@ -92,7 +93,8 @@ impl<'f, 'a> Walk<'f, 'a> {
                 }
                 self.locals.insert(*local, slot);
             }
-            // The whole and its parts would each hold what it holds.
+            // The name and the parts inside it would own the same resource
+            // twice.
             Pattern::As(_, pattern) => {
                 let error = ResourceError::NamedWhole {
                     resource: self.facts.called(self.facts.resource_in(ty)),
@@ -117,8 +119,8 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
     }
 
-    /// Bind the fields a record pattern names. A field it leaves out is
-    /// held by nothing.
+    /// Binds the fields that a record pattern names. If it leaves out a field
+    /// with a resource, the resource gets a slot without a name.
     pub(super) fn bind_record(
         &mut self,
         patterns: &[(Symbol, Pattern)],
@@ -139,15 +141,16 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
     }
 
-    /// What a name holds of a value of `ty` holding `origins`: a record's
-    /// fields holding a resource each held on its own, and anything else
-    /// whole.
+    /// Adds a slot for a named value of type `ty`, and returns it. If the value
+    /// is a record, each field that contains a resource gets its own slot, so
+    /// that it can be consumed separately.
     pub(super) fn named(&mut self, origins: &[Origin], ty: Type) -> usize {
         self.named_within(origins, ty, &mut Vec::new())
     }
 
-    /// [`Self::named`], within the records `within` holds: a record found
-    /// inside itself, which no value is, is held whole there.
+    /// Does the work of [`Self::named`]. `within` has the types of the records
+    /// around this one. No value is a record that directly contains itself, so
+    /// a type that repeats gets a single slot.
     pub(super) fn named_within(
         &mut self,
         origins: &[Origin],
@@ -183,8 +186,8 @@ impl<'f, 'a> Walk<'f, 'a> {
         slot
     }
 
-    /// Where what is held at `slot` is: its fields' places, where it is a
-    /// record held field by field, and otherwise itself.
+    /// Returns the slots that own the resources in `slot`. For a record whose
+    /// fields have their own slots, these are the slots of the fields.
     pub(super) fn leaves(&self, slot: usize) -> Vec<usize> {
         self.fields.get(&slot).map_or_else(
             || vec![slot],
@@ -197,8 +200,9 @@ impl<'f, 'a> Walk<'f, 'a> {
         )
     }
 
-    /// Held by nothing: kept where it is a parameter's, and dropped where
-    /// it was made here.
+    /// Adds a slot for resources that no name refers to. At the end of the
+    /// path, the caller keeps those of a parameter, and those created here are
+    /// reported as never closed.
     pub(super) fn track_unconsumed(&mut self, origins: &[Origin]) {
         if !origins.is_empty() {
             self.slots.push(ResourceSlot {
@@ -208,10 +212,11 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
     }
 
-    /// What `expr` is worth, taken: the resources the value holds, which
-    /// whoever receives it now holds. A local passed over whole is taken
-    /// once everything written beside it has been evaluated, so what
-    /// looks at it first still sees it.
+    /// Evaluates `expr` and returns the resources in its value, which now
+    /// belong to the code that receives it.
+    ///
+    /// In `f(file, file.size())`, the local `file` is consumed after the other
+    /// argument is evaluated, so that argument can still read it.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each kind of expression, each saying what it is worth"
@@ -246,7 +251,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
             ExprKind::Record(fields) => self.values(fields.iter().map(|(_, field)| field)),
             ExprKind::Update(base, fields) => self.update(base, fields),
-            // A field holding no resource is read freely off a name.
+            // Reading a field without a resource doesn't consume the record.
             ExprKind::Project(receiver, _) if !self.facts.carries(expr.ty) => {
                 if !is_local(receiver) {
                     self.lend(receiver);
@@ -254,8 +259,8 @@ impl<'f, 'a> Walk<'f, 'a> {
                 Vec::new()
             }
             ExprKind::Project(..) if is_local(expr) => self.take(expr),
-            // The value read from is held by nothing named, and what its
-            // other fields hold is dropped with it.
+            // The receiver has no name, so nothing can consume the resources in
+            // its other fields.
             ExprKind::Project(receiver, field) => {
                 let origins = self.value(receiver);
                 if self.facts.others_carry(receiver.ty, *field) {
@@ -265,15 +270,15 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
             ExprKind::Widen(receiver) => self.value(receiver),
             ExprKind::DirectCall(callee, arguments) => self.call(expr, callee, arguments),
-            // Evaluated for its value, what a test in it binds is seen by
-            // nothing after it: each side only looks.
+            // The code after this can't use the names that a test in it binds,
+            // so both sides are only lent.
             ExprKind::Connective(_, left, right) => {
                 self.lend(left);
                 self.lend(right);
                 Vec::new()
             }
-            // A way the function ends: what is held there is as at any
-            // answer, and nothing continues from it.
+            // A `return` ends the path as the end of the body does, and no code
+            // runs after it.
             ExprKind::Return(returned) => {
                 let origins = self.value(returned);
                 self.end(
@@ -298,7 +303,8 @@ impl<'f, 'a> Walk<'f, 'a> {
                 origins
             }
             ExprKind::If(condition, yes, no) => self.branches(expr, condition, yes, no),
-            // A test whose names nothing sees only looks.
+            // Nothing can use the names that this test binds, so it only
+            // inspects the value.
             ExprKind::Is(value, rows) => {
                 self.subject(value);
                 for guard in rows.iter().filter_map(|row| row.guard.as_ref()) {
@@ -307,8 +313,6 @@ impl<'f, 'a> Walk<'f, 'a> {
                 Vec::new()
             }
             ExprKind::Match(value, arms) => self.arms(expr, value, arms),
-            // A block's bindings hold what they bind, as a body's do, and
-            // its answer is what it is worth.
             ExprKind::Block(block) => self.block(block),
         }
     }
@@ -327,9 +331,9 @@ impl<'f, 'a> Walk<'f, 'a> {
         self.value(&block.result)
     }
 
-    /// A record written out, as a name holds it: each field holding a
-    /// resource held on its own, holding what its own value does. `None`
-    /// where `expr` is not a record with such a field.
+    /// Gives each field of a record literal its own slot if the field contains
+    /// a resource, and returns the record's slot. Returns `None` if `expr`
+    /// isn't a record with such a field.
     pub(super) fn built(&mut self, expr: &d::Expr) -> Option<usize> {
         let ExprKind::Record(fields) = &expr.kind else {
             return None;
@@ -365,7 +369,8 @@ impl<'f, 'a> Walk<'f, 'a> {
         Some(slot)
     }
 
-    /// `origins`, held by something not named, if there are any.
+    /// Adds a slot for a value without a name. Returns `None` if the value has
+    /// no resources.
     pub(super) fn track_temporary(&mut self, origins: Vec<Origin>) -> Option<usize> {
         if origins.is_empty() {
             return None;
@@ -377,7 +382,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         Some(self.slots.len() - 1)
     }
 
-    /// The resource type what is held at `slot` holds, as its origins say.
+    /// Returns the type of the resource in `slot`, according to its origins.
     pub(super) fn resource_of(&self, slot: usize) -> Option<Symbol> {
         let origins = &self.slots[slot].origins;
         origins

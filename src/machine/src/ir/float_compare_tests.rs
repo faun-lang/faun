@@ -1,4 +1,5 @@
-//! The same IEEE boundary matrix exercises portable and native comparison lowering.
+//! Tests comparisons at the edge cases of IEEE floats, for targets that compare
+//! floats themselves and for those that compare their bits.
 use super::{Class, Program, evaluate, validate};
 use barb::float::Format;
 use num_bigint::BigUint;

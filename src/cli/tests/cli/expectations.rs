@@ -1,6 +1,6 @@
-//! Tests for `expect`, a package's claims about its own definitions.
-//! `faun test` evaluates them, and checking a package checks them whether
-//! or not they are evaluated.
+//! Tests of `expect`, which states a fact about a package's own definitions.
+//! `faun test` evaluates each `expect`. Checking a package also type checks
+//! them.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -37,13 +37,13 @@ fn runs_every_expectation() {
     let Checked { failed, count } = support::test_file(&package.entry());
     assert_eq!(count, 5);
     assert_eq!(failed, ["main.fn:9", "halves.fn:7"]);
-    // Built as an application, the package is its own `main!`.
+    // Compiled as an application, the package runs its own `main!`.
     assert_eq!(package.run(), 9);
 }
 
-/// The test entry joins a record of each expectation into one string
-/// without nesting a level per expectation, so building it needs no deeper
-/// a stack than a test's thread has.
+/// The generated test program joins one record per expectation into a string.
+/// If the expressions were nested one level per expectation, compiling
+/// thousands of them would overflow a test thread's stack.
 #[test]
 fn runs_thousands_of_expectations() {
     let expectation_count = 3000;
@@ -57,13 +57,13 @@ fn runs_thousands_of_expectations() {
 
     let Checked { failed, count } = support::test_file_reporting_failures(&package.entry());
     assert_eq!(count, expectation_count);
-    // The entry's source starts with the host's import and a blank line,
-    // then `main!` and a blank line.
+    // The package's source starts with the host's import and a blank line, then
+    // `main!` and a blank line.
     assert_eq!(failed, [format!("main.fn:{}", failing + 4)]);
 }
 
-/// An example written in a type's block is inside it: a word the type
-/// declares is the type's, though another type owns it too.
+/// An example inside a type's block uses the type's own constructors, even when
+/// another type has a constructor with the same name.
 #[test]
 fn example_in_a_block_reads_its_own_words() {
     let package = Package::new(
@@ -122,7 +122,7 @@ fn expect_below_definition_is_example() {
     assert_eq!(reported.matches("an example of").count(), 1, "{reported}");
 }
 
-/// A builder calls the function it names, whatever its name.
+/// A builder can call a function of any name.
 #[test]
 fn builder_calls_the_function_it_names() {
     let package = Package::new(
@@ -141,8 +141,8 @@ fn builder_calls_the_function_it_names() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
-/// A builder combines its fields in the order written, which an
-/// order-sensitive function such as a log's shows.
+/// A builder combines its fields in the order they are written. Joining logs
+/// shows the order.
 #[test]
 fn builder_combines_fields_in_written_order() {
     let package = Package::new(
@@ -171,9 +171,11 @@ fn builder_combines_fields_in_written_order() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// A builder is calls of its function, so any function those calls fit
-/// builds: one signed through an alias, one with no signature, and one
-/// whose type varies in its second parameter.
+/// Any function that accepts the builder's calls works.
+///
+/// This tries one whose signature uses an alias, one without a signature, and
+/// one for `Either(e, a)`, where the fields differ in the second type
+/// parameter.
 #[test]
 fn builder_calls_any_function_its_calls_fit() {
     let package = Package::new(
@@ -203,8 +205,8 @@ fn builder_calls_any_function_its_calls_fit() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// A builder passes a field named `_` to its function in its place, and
-/// leaves it out of the record.
+/// A builder passes a field named `_` to its function in order, and leaves it
+/// out of the resulting record.
 #[test]
 fn builder_leaves_out_fields_named_wild() {
     let package = Package::new(
@@ -234,7 +236,8 @@ fn builder_leaves_out_fields_named_wild() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(4));
 }
 
-/// Generated expressions must not need spare bytes in their source span.
+/// A builder generates expressions that aren't in the source. That must work
+/// even when the source is compact and has no spare bytes for their positions.
 #[test]
 fn record_builders_ignore_whitespace() {
     for (name, padding) in [("compact", String::new()), ("padded", " ".repeat(300))] {
@@ -292,8 +295,9 @@ fn operator_reaches_unsigned_method() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// An unsigned field read outside a block takes a record with at least the
-/// fields read, whose type a signature can write.
+/// Outside a type's block, reading `v.x` without a signature infers a record
+/// that has at least the field `x`. A signature can write that type as
+/// `{x: Nat, *}`.
 #[test]
 fn unsigned_field_read_takes_a_record() {
     let package = Package::new(
@@ -323,8 +327,8 @@ fn unsigned_field_read_takes_a_record() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(6));
 }
 
-/// Inside a type's block, a read of a value of no known type reads the
-/// type's own field, so the type's helpers need no signature.
+/// Inside a type's block, reading a field of a value whose type isn't known yet
+/// assumes the block's own type. Helpers in the block then need no signature.
 #[test]
 fn block_field_read_takes_its_own_type() {
     let package = Package::new(
@@ -348,8 +352,7 @@ fn block_field_read_takes_its_own_type() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// A dot without parentheses reads the field, and with them calls the
-/// method, wherever the two share a name.
+/// `both.a` reads the field and `both.a()` calls the method.
 #[test]
 fn field_and_method_share_a_name() {
     let package = Package::new(
@@ -371,8 +374,8 @@ fn field_and_method_share_a_name() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(4));
 }
 
-/// The natural getter reads its field rather than calling itself, and
-/// another module calls it with parentheses.
+/// In `count(counter) -> counter.count`, the body reads the field and doesn't
+/// call the getter again. Another module calls the getter with parentheses.
 #[test]
 fn getter_named_like_its_field_reads_it() {
     let package = Package::new(
@@ -397,8 +400,9 @@ fn getter_named_like_its_field_reads_it() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// The expected strings follow Ori: a record's fields in the order of their
-/// names, and each member by its own `inspect`, so a string is quoted.
+/// The expected strings follow Ori. A record's fields are in order of their
+/// names, and each value is printed by its own `inspect`, so a string has
+/// quotes.
 #[test]
 fn records_and_tuples_print() {
     let package = Package::new(
@@ -439,8 +443,8 @@ fn unknown_read_defaults_to_empty_row() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// A type that nothing decides and whose values are only shown or compared
-/// is `[]`.
+/// Nothing decides the element type of `[]` when a program only prints or
+/// compares the list. The compiler then uses the empty type `[]`.
 #[test]
 fn undecided_type_shown_or_compared_is_empty_row() {
     let package = Package::new(
@@ -455,7 +459,7 @@ fn undecided_type_shown_or_compared_is_empty_row() {
 
 /// Ori imports `Read` from the host this way.
 ///
-/// A constructor exported without `.*` is rejected: see `refused/`.
+/// A test in `refused/` covers a constructor that is exported without `.*`.
 #[test]
 fn imports_constructor_alone() {
     let package = Package::new(
@@ -494,7 +498,7 @@ fn reports_failing_expectation() {
         .unwrap();
     let reported = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success(), "{reported}");
-    // The package's source starts after the host import and a blank line.
+    // The package's source starts with the host's import and a blank line.
     let entry = package.entry().display().to_string();
     let rule = "─".repeat(65_usize.saturating_sub(entry.len()).max(2));
     let expected = format!(
@@ -510,8 +514,8 @@ fn reports_failing_expectation() {
     assert_eq!(reported, expected);
 }
 
-/// What `faun test main.fn --only` prints for each argument to it, in a
-/// package with one other module and a file it does not import.
+/// Runs `faun test main.fn --only` with each argument and returns what it
+/// prints. The package has one other module, and a file that nothing imports.
 fn tested_only<const N: usize>(arguments: [&str; N]) -> [String; N] {
     let package = Package::verbatim(
         "only",
@@ -545,7 +549,7 @@ fn only_selects_a_module_or_a_line() {
     }
     assert_eq!(first, "1 expectation passes\n");
     assert_eq!(second, "1 expectation passes\n");
-    // Any line of an expectation selects it.
+    // Any line of an expectation selects the whole expectation.
     for printed in tested_only(["halves.fn:7:1", "halves.fn:9", "halves.fn:10"]) {
         assert!(printed.contains(" halves.fn:7:1\n"), "{printed}");
         assert!(
@@ -570,7 +574,7 @@ fn only_reports_what_selects_nothing() {
     );
 }
 
-/// The drawing of each expectation, below its header.
+/// Returns the drawing below the header of each failed expectation.
 fn drawings(name: &str, source: &str) -> Vec<String> {
     let package = Package::new(name, source);
     let Checked { failed, count } =
@@ -765,7 +769,8 @@ This is an example of `Box.get`.",
     assert_eq!(drawn, expected);
 }
 
-/// A type without `inspect` is named only beside the comparison it is in.
+/// A type without `inspect` can't be printed, so the drawing names the type in
+/// place of the value.
 #[test]
 fn failure_names_a_type_without_inspect() {
     let drawn = drawings(
@@ -795,9 +800,8 @@ expect [level] == []
     assert_eq!(drawn, expected);
 }
 
-/// The drawing cuts a long value, so the sides are repeated from just before
-/// their first difference.
-/// What each failure says below its drawing.
+/// Returns the text below each failure's drawing, which shows where the two
+/// sides differ. The drawing itself cuts long values short.
 fn differences(name: &str, source: &str) -> Vec<String> {
     let drawn = drawings(name, source);
     let below = drawn.iter().map(|drawn| drawn.split_once("\n\n"));
@@ -848,7 +852,8 @@ and 4 more",
     assert_eq!(found, expected);
 }
 
-/// Neither text has parts, or one has parts that the other does not.
+/// The first pair are strings, which have no parts to compare. The second pair,
+/// an `Ok` of a list and an `Error` of a string, share no parts.
 #[test]
 fn long_sides_without_shared_parts_are_shown_whole() {
     let found = differences(
@@ -886,8 +891,9 @@ expect [Odd(1)] == [Odd(1)].reverse()",
     assert_eq!(found, ["Both sides print the same."]);
 }
 
-/// The rewrite of an expectation evaluates every kind of expression, and any
-/// expectation may be the one that fails.
+/// Any expectation in the standard library may fail one day, and explaining a
+/// failure rewrites the expression. The library's expectations contain every
+/// kind of expression.
 #[test]
 fn explains_every_standard_expectation() {
     let platform = faun_driver::platform(&X86_64_LINUX);
@@ -963,8 +969,9 @@ fn checks_standard_library_source() {
     );
 }
 
-/// A package's public modules are those its root exports, and those they
-/// export in turn: `shapes.area.units` is reached through both exports.
+/// A dependency's public modules are the ones its root exports, and the ones
+/// that those export in turn. `shapes.area.units` is reached through two
+/// exports.
 #[test]
 fn a_dependency_s_exported_modules_are_imported_by_path() {
     let package = Package::new(
@@ -997,8 +1004,7 @@ fn a_dependency_s_exported_modules_are_imported_by_path() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
-/// A standard module the prelude does not export is imported by its path
-/// under `faun`.
+/// A standard module outside the prelude is imported by its path under `faun`.
 #[test]
 fn a_standard_module_is_imported_under_faun() {
     let package = Package::new(
@@ -1011,9 +1017,6 @@ fn a_standard_module_is_imported_under_faun() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
-/// These live here, not in the standard library that every target runs,
-/// because neither the 6502 nor wasm32 yet computes a 64-bit word at run
-/// time.
 #[test]
 fn wide_words_bitwise() {
     let package = Package::new(
@@ -1108,8 +1111,8 @@ const BITWISE: [(&str, &str); 4] = [
     ),
 ];
 
-/// The numbers come from standard input so that nothing evaluates them
-/// before the program runs.
+/// The numbers come from standard input so that the compiler can't evaluate the
+/// operations.
 #[test]
 fn runtime_bitwise_and_powers() {
     let package = Package::new(
@@ -1146,8 +1149,7 @@ fn runtime_bitwise_and_powers() {
     }
 }
 
-/// The float comes from standard input so that nothing evaluates it before
-/// the program runs.
+/// The float comes from standard input so that the compiler can't evaluate it.
 #[test]
 fn reads_float_from_stdin() {
     let package = Package::new(
@@ -1176,10 +1178,10 @@ fn reads_float_from_stdin() {
     }
 }
 
-/// Each expected value is the host FPU's result.
+/// The expected values were computed by the host's floating-point hardware.
 ///
-/// The standard's own definitions take several times the rest of the
-/// suite, so this runs with
+/// Running the standard library's own definitions takes several times as long
+/// as the rest of the suite. Run this test with
 /// `cargo nextest run -p faun --test expectations --run-ignored only`.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
@@ -1195,8 +1197,9 @@ fn floats_follow_ieee() {
         let said = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{entry}: {said}");
         assert_eq!(said, format!("{count} expectations pass\n"), "{entry}");
-        // The machine computes these with its instructions; the standard's own
-        // definitions must return the same where no instruction does.
+        // The run above used the processor's float instructions. The standard
+        // library's own definitions must give the same results, for targets
+        // without those instructions.
         assert_eq!(
             support::test_file_by_definitions(&floats.join(entry)),
             Checked {

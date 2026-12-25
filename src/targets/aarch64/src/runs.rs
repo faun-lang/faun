@@ -1,12 +1,14 @@
-//! The natural runtime's digit runs, each as one `AArch64` loop.
+//! Loops over the digits of large naturals, one for each operation of the
+//! runtime.
 //!
-//! Each loop keeps the carry in the flags from one digit to the next with
-//! `adcs` and `sbcs`, or adds a product's high word with `adc`. The machine
-//! IR would compute each carry again from comparisons.
+//! These are written by hand because the machine IR has no carry flag, so it
+//! would compute each carry again with comparisons. Here `adcs` and `sbcs` keep
+//! the carry in the flags from one digit to the next. A product's high word
+//! gets its carry from `adc`. Each loop counts down with `sub` and `cbnz`,
+//! because those leave the carry flag unchanged.
 //!
-//! Each loop takes its four arguments in x0 to x3 and returns in x0. It
-//! overwrites x0 to x7, as selection declares. It counts down with `sub` and
-//! `cbnz`, which leave the carry unchanged.
+//! A loop takes its four arguments in x0 to x3 and returns its result in x0. It
+//! can overwrite x0 to x7, and instruction selection declares this.
 
 use crate::machine::{Builder, Inst, ProductOp, Reg, RegisterWidth, ZeroTest};
 use faun_machine::ir::natural::Run;
@@ -68,9 +70,11 @@ fn count_down(asm: &mut Builder, reg: Reg, again: crate::machine::Label) {
     });
 }
 
-/// Computes `out = a ± c` over `n` digits, `(x0, x1, x2, x3)`.
+/// Computes `out = a ± c` over `n` digits. The arguments are `(out, a, c, n)`,
+/// and the result is the final carry or borrow.
 ///
-/// A subtraction's carry is set when nothing is borrowed, so it starts set.
+/// After a subtraction, a set carry flag means that nothing was borrowed. So a
+/// subtraction starts with the flag set, and an addition with it clear.
 fn pairs(asm: &mut Builder, sign: Sign) {
     let (out, a, c, n) = (Reg::x(0), Reg::x(1), Reg::x(2), Reg::x(3));
     let (left, right) = (Reg::x(4), Reg::x(5));
@@ -88,7 +92,7 @@ fn pairs(asm: &mut Builder, sign: Sign) {
     asm.push(carried(sign, left, left, right));
     asm.push(store_next(left, out));
     count_down(asm, n, again);
-    // cset x0, hs, or lo for a borrow.
+    // cset x0, hs, or cset x0, lo for a borrow.
     asm.push(Inst::Raw(match sign {
         Sign::Subtract => 0x9A9F_27E0,
         Sign::Add => 0x9A9F_37E0,
@@ -99,8 +103,8 @@ fn pairs(asm: &mut Builder, sign: Sign) {
     asm.bind(done);
 }
 
-/// Computes `out = a * x`, `out += a * x` or `out -= a * x` over `n` digits,
-/// `(x0, x1, x2, x3)`.
+/// Computes `out = a * x`, `out += a * x` or `out -= a * x` over `n` digits.
+/// The arguments are `(out, a, n, x)`.
 #[expect(
     clippy::too_many_lines,
     reason = "one step per instruction of the loop"
@@ -144,7 +148,7 @@ fn products(asm: &mut Builder, run: Run) {
         Run::MulSub => {
             asm.load(crate::machine::MemWidth::B64, old, out, 0);
             asm.push(flagged(Sign::Subtract, old, old, low));
-            // cinc carry, carry, lo: adds one on a borrow.
+            // cinc carry, carry, lo, which adds one if there was a borrow.
             asm.push(Inst::Raw(
                 0x9A80_2400 | (code(carry) << 16) | (code(carry) << 5) | code(carry),
             ));

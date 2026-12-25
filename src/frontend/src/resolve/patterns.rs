@@ -6,8 +6,9 @@ use super::{
 };
 
 impl ClauseResolver<'_> {
-    /// A line's binding names the whole on a line of its own, so its pattern
-    /// cannot also name it, `whole is P = value`.
+    /// Resolves the pattern of a line. To name the whole value, a program
+    /// writes a line `whole = value`, so a pattern such as `whole is P = value`
+    /// is an error.
     pub(super) fn binding_pattern(
         &mut self,
         pattern: s::PatternId,
@@ -19,7 +20,7 @@ impl ClauseResolver<'_> {
         self.or_wild(resolved)
     }
 
-    /// `_` in place of a pattern in error, where uses are recorded.
+    /// Replaces a pattern that has an error by `_`, if uses are being recorded.
     fn or_wild(&self, resolved: Result<h::Pattern, PassError>) -> Result<h::Pattern, PassError> {
         match resolved {
             Err(_) if self.scope.is_recorded() => Ok(h::Pattern::Wild),
@@ -33,7 +34,6 @@ impl ClauseResolver<'_> {
         self.or_wild(resolved)
     }
 
-    /// See [`Self::pattern`].
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each pattern, saying what it binds and matches"
@@ -102,7 +102,7 @@ impl ClauseResolver<'_> {
                     let constructor = self.qualified(*qualifier, *name)?;
                     return Ok(h::Pattern::Constructor(constructor, fields));
                 }
-                // A word no constructor owns is structural.
+                // A capitalized word that isn't a constructor is a tag.
                 Ok(match self.scope.use_constructors(spelling) {
                     Some(candidates) => {
                         h::Pattern::Constructor(self.owned(*name, spelling, candidates)?, fields)

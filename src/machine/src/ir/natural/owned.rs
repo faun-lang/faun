@@ -1,12 +1,14 @@
-//! A heap of one run of memory, all of it the program's from the start.
+//! A heap in one run of memory that belongs to the program from the start.
 //!
-//! A search goes on from the last allocation, around the part of the run in
-//! use, and joins the free blocks it passes. Only where all of that part has
-//! no room does the heap use more of the run, at least a quarter more than
-//! it does, so that a program searches it a number of times logarithmic in
-//! what it needs. Using the whole run from the start would spread a small
-//! program's blocks over all of it, and leave no room between them for a
-//! large one.
+//! A search starts at the last allocation. At the end of the part that is in
+//! use, it continues from the beginning. It joins the free blocks that it
+//! passes. If no block has room, the heap uses more of the run. It grows by at
+//! least a quarter, so the number of searches that fail is logarithmic in the
+//! memory the program needs.
+//!
+//! The heap doesn't use the whole run from the start, because a small program's
+//! blocks would then be spread over all of it. That would leave no room between
+//! them for a large block.
 
 use super::heap::{
     Allocator, Arena, KeptHeap, Place, SizeClasses, SizeWord, block_size, claiming, coalescing,
@@ -16,7 +18,7 @@ use super::{
     declare, eq, lt, number, size64, sub,
 };
 
-/// What the part in use grows by, as a part of itself.
+/// The heap grows by its size in use divided by this.
 const GROWTH: u64 = 4;
 
 /// The smallest block, in words.
@@ -37,8 +39,8 @@ enum Extent {
 #[derive(Clone, Copy)]
 struct Region {
     extent: Extent,
-    /// A global of two words: the offset the next search starts at, then how
-    /// many bytes are in use.
+    /// A global of two words: the offset where the next search starts, and the
+    /// number of bytes in use.
     state: DataId,
 }
 
@@ -120,7 +122,7 @@ fn align_globals(p: &mut Program, word: usize) {
     }
 }
 
-/// The allocator of a heap that is not [`Heap::Requested`].
+/// Defines the allocator of a heap that doesn't ask the target for memory.
 ///
 /// # Errors
 /// Reports a heap too large for the globals.
@@ -172,12 +174,13 @@ pub(super) fn allocator(
     })
 }
 
-/// Return a block for `cap` bytes from its size's list, or the answer to an
-/// unusual request, where there is one. Returns the size of the block a
-/// search is to find otherwise.
+/// Returns from the routine if the size's list has a block, or if the request
+/// is for nothing. A request that is too large fails. Otherwise this returns
+/// the size of the block to search for.
 fn enter(b: &mut Builder<'_>, arena: Arena, classes: Option<SizeClasses>, cap: ValueId) -> ValueId {
-    // A request for nothing, or one whose size wraps, comes to less than
-    // the smallest block, so no size list answers either.
+    // If the request is for nothing or its size wraps, this is less than the
+    // smallest block. No size list has a block for it, so it reaches
+    // `answer_unusual`.
     let requested = block_size(b, cap, arena.word);
     match classes {
         Some(classes) => classes.take(b, requested, cap, |b| {
@@ -189,8 +192,9 @@ fn enter(b: &mut Builder<'_>, arena: Arena, classes: Option<SizeClasses>, cap: V
     requested
 }
 
-/// `nat.flush()`: gives the runs of cells found empty and every listed block
-/// back to the search, and returns whether there was any.
+/// Defines `nat.flush()`, which frees the runs of cells in which every cell is
+/// free, and gives all listed blocks back to the search. It returns whether
+/// there were any.
 fn flushing(p: &mut Program, classes: SizeClasses, sweep_cells: Option<FunctionId>) -> FunctionId {
     let flush = declare(p, "nat.flush", &[], &[W]);
     p.define(flush, |b, _| {
@@ -210,7 +214,7 @@ struct Search {
     region: Region,
     coalesce: FunctionId,
     extend: FunctionId,
-    /// Where there are size lists.
+    /// Runs [`flushing`]'s routine, if there are size lists.
     flush: Option<FunctionId>,
     sizes: SizeWord,
 }
@@ -219,8 +223,8 @@ impl Search {
     /// Returns the offset from `base` of a free block of at least `requested`
     /// bytes.
     ///
-    /// Trying again is another turn of the loop and not another call, so that
-    /// a program that allocates is not one whose calls recur.
+    /// Searching again is another round of the loop. A recursive call would
+    /// make every program that allocates look as if its own calls recur.
     fn find(self, b: &mut Builder<'_>, base: ValueId, requested: ValueId) -> ValueId {
         let nil = number(b, 0);
         let used = self.region.used(b);
@@ -249,20 +253,22 @@ impl Search {
         })[0]
     }
 
-    /// Past the last block in use, search from the first, and where that was
-    /// done, use more of the run.
+    /// Handles reaching the end of the part in use. The search first continues
+    /// from the start. If it has already done that, the heap uses more of the
+    /// run.
     fn go_on(self, b: &mut Builder<'_>, wrapped: ValueId, used: ValueId, requested: ValueId) {
         let nil = number(b, 0);
         let one = number(b, 1);
         b.exit_unless(wrapped, |b| b.continue_(&[nil, one, used]));
-        // Blocks on the size lists go back to the search first, so the lists
-        // never make the heap larger.
+        // First search again with the blocks from the size lists, so that
+        // keeping lists never makes the heap larger.
         if let Some(flush) = self.flush {
             let given = b.call_one(flush, &[]);
             b.exit_if(given, |b| b.continue_(&[nil, one, used]));
         }
-        // Short of room at the end of the run, the new block may be enough
-        // with a free one before it.
+        // If the run has too little left, the new block may still have room
+        // once it is joined to a free block before it. The search goes around
+        // again to find out.
         let enough = b.call_one(self.extend, &[requested]);
         b.exit_if(enough, |b| b.break_(&[used]));
         let used = self.region.used(b);
@@ -270,9 +276,11 @@ impl Search {
     }
 }
 
-/// Use more of the run: a quarter of what is in use or `requested` bytes,
-/// whichever is more, or whatever is left. Returns whether the new block has
-/// room for `requested`.
+/// Defines a routine that uses more of the run.
+///
+/// It adds a quarter of the size in use or `requested` bytes, whichever is
+/// more, or everything that is left. It returns whether the new block has room
+/// for `requested`.
 fn extending(p: &mut Program, region: Region, Arena { word, fail, .. }: Arena) -> FunctionId {
     let extend = declare(p, "nat.extend", &[W], &[W]);
     p.define(extend, |b, args| {
@@ -293,7 +301,7 @@ fn extending(p: &mut Program, region: Region, Arena { word, fail, .. }: Arena) -
             |b| b.yield_(&[quarter]),
             |b| b.yield_(&[requested]),
         )[0];
-        // No block is left that is too small to be one.
+        // If the rest would be too small to be a block, take it as well.
         let smallest = number(b, size64(SMALLEST_BLOCK * word));
         let kept = add(b, step, smallest);
         let last = lt(b, left, kept);

@@ -1,8 +1,9 @@
-# Count the ways to put a queen in each row of a board so that no two share
-# a column or a diagonal.
+# Counts the ways to put a queen in each row of a board so that no two share a
+# column or a diagonal.
 
-# Whether a queen in `column` is clear of those in the rows before it, the
-# nearest row first: `distance` rows away, a diagonal is as many columns off.
+# Returns whether a queen in `column` is safe from the queens in earlier rows,
+# nearest row first. A queen `distance` rows away is on the same diagonal if it
+# is also `distance` columns away.
 clear : (Nat, List(Nat), Nat) -> Bool
 clear(_, [], _) -> True
 clear(column, [queen, *queens], distance)
@@ -10,7 +11,7 @@ clear(column, [queen, *queens], distance)
     False
   else clear(column, queens, distance + 1)
 
-# The ways to fill the `rows` left, given the queens already placed.
+# Counts the ways to fill the other `rows`, given the queens already placed.
 ways : (Nat, Nat, List(Nat)) -> Nat
 ways(_, 0, _) -> 1
 ways(size, rows, queens) -> List.range(size)

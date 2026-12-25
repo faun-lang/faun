@@ -57,19 +57,20 @@ imports! {
 }
 
 impl Import {
-    /// The loader writes the function's address to the first word. The second
-    /// is zero, which ends the table the import is, all by itself.
+    /// The loader writes the function's address to the first word. Every
+    /// function has an import descriptor and a table of addresses of its own,
+    /// so the second word is the zero that ends that table.
     pub(crate) const SLOT_BYTES: usize = 16;
     pub(crate) const SLOTS_BYTES: usize = Self::ALL.len() * Self::SLOT_BYTES;
 
-    /// Where its address is in the table of imports.
+    /// Returns the offset of the function's address in the table of imports.
     pub(crate) fn slot(self) -> u16 {
         let at = Self::ALL.iter().position(|&import| import == self);
         u16::try_from(at.expect("every import is listed") * Self::SLOT_BYTES)
             .expect("a small table")
     }
 
-    /// The import whose address is at `slot`.
+    /// Returns the import whose slot contains the offset `slot`.
     pub(crate) fn at(slot: u16) -> Option<Self> {
         Self::ALL.get(usize::from(slot) / Self::SLOT_BYTES).copied()
     }

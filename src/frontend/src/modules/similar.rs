@@ -1,5 +1,5 @@
-//! Finds the name a misspelled import or export was probably meant to be,
-//! among those that could stand in its place.
+//! Suggests a name for a misspelled import or export, from the names that would
+//! be valid in its place.
 
 use std::path::Path;
 
@@ -9,9 +9,8 @@ use crate::lex::{Kind, lex};
 use crate::spelling::{closest, familiar_type};
 use crate::{Symbol, Symbols};
 
-/// The path to write in place of `parts`, which `importer` imports and which
-/// names no module. Other languages have made `std` a habit, so it suggests
-/// `faun`.
+/// The path to suggest for `parts`, which `importer` imports and which names no
+/// module. For `std`, which is common in other languages, it suggests `faun`.
 pub(super) fn module(
     loader: &Loader,
     root: &Root,
@@ -58,7 +57,7 @@ pub(super) fn module(
     Some(replaced(similar).join("."))
 }
 
-/// The names of the files and directories that an import could write.
+/// The names of the files and folders in `directory` that an import can name.
 fn names_in(directory: &Path) -> Vec<String> {
     let is_name = |text: &str| {
         lex(text).is_ok_and(|tokens| matches!(&tokens[..], [name, _] if name.kind == Kind::Ident))
@@ -72,7 +71,7 @@ fn names_in(directory: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The export of `face` to write in place of the one `exposure` names.
+/// The export of `face` to suggest for the one that `exposure` names.
 pub(super) fn imported_name(
     exposure: &Exposure,
     face: &Interface,
@@ -106,8 +105,8 @@ pub(super) fn imported_name(
     .map(str::to_owned)
 }
 
-/// The name of `scope` that an `export` could write in place of `name`. The
-/// prelude's names are left out, since a module exports its own.
+/// The name in `scope` to suggest for `name` in an `export`. A module exports
+/// its own names, so those of the prelude are left out.
 pub(super) fn exported_name(
     name: &str,
     scope: &Interface,

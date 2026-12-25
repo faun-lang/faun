@@ -1,4 +1,5 @@
-//! The same ownership graph is interpreted here and executed by native targets.
+//! Tests ownership on programs that the interpreter runs here and native
+//! targets run in the integration tests.
 use num_bigint::BigUint;
 
 use super::evaluate::{Evaluation, Host, HostResult, Memory};
@@ -42,7 +43,6 @@ impl Host for Observer {
     }
 }
 
-/// Run `p` with this many arguments.
 fn run(p: &Program, bits: u16, arguments: u64) -> (Evaluation, Observer) {
     validate(p).expect("valid fixture");
     let mut host = Observer {
@@ -85,8 +85,8 @@ fn widened_loop(initial_bits: u16) -> Program {
         });
         b.ret(&result);
     });
-    // Builder derives parameter widths from initial values. A valid arena
-    // transform can instead widen the carried slot while retaining that input.
+    // The builder gives a parameter the class of its initial value. A valid
+    // pass can widen the parameter and leave the initial value as it is.
     p.classes[parameter.unwrap()] = Class::Word;
     p
 }
@@ -143,12 +143,12 @@ fn preserves_loop_parameter_classes_during_rebuild() {
 
 #[test]
 fn balances_claims_across_packed_boundaries() {
-    // Every function, `if` and loop in the fixture carrying two values or
-    // more now carries a cell, and naturals ride in some of them.
+    // Every function, `if` and loop in the fixture that passes two or more
+    // values now passes a cell, and some of these cells hold naturals.
     let budget = Budget::new(1, 1, 1);
-    // A pack is an object of its own, live beside what it carries, so this
-    // takes more room at once than the fixture does unpacked. It is still a
-    // constant: a claim leaked per iteration would not fit.
+    // The cells are extra objects, so this needs more memory at once than the
+    // original fixture. The limit is still constant, so a claim leaked in each
+    // iteration would exceed it.
     let heap = 2 * fixture::HEAP_BYTES;
     assert!(fixture::ITERATIONS * 8 > u64::try_from(heap).unwrap());
     for bits in [16, 32, 64] {
@@ -181,7 +181,7 @@ fn balances_claims_across_packed_boundaries() {
     }
 }
 
-/// Return the tag of a new cell that stores `cell`, which consumes it.
+/// Returns the tag of a new cell that stores `cell`, and so consumes `cell`.
 fn store(b: &mut Builder, cell: ValueId) {
     let holding = b.shape(&[Class::Cell(CELLS)]);
     let stored = b.cell(CELLS, 1, holding, &[cell]);
@@ -189,14 +189,14 @@ fn store(b: &mut Builder, cell: ValueId) {
     b.ret(&[tag]);
 }
 
-/// Return the tag of `cell`, which borrows it.
+/// Returns the tag of `cell`, and so borrows it.
 fn read(b: &mut Builder, cell: ValueId) {
     let tag = b.cell_tag(cell);
     b.ret(&[tag]);
 }
 
-/// Every caller is declared before the function it calls, so a sweep in
-/// declaration order would learn of one owned parameter at a time.
+/// Each function is declared before the one it calls. A pass that went through
+/// them in this order would find only one owned parameter in each round.
 #[test]
 fn ownership_reaches_the_first_caller_of_a_deep_chain() {
     let cell = Class::Cell(CELLS);
@@ -230,8 +230,9 @@ fn ownership_reaches_the_first_caller_of_a_deep_chain() {
     }
 }
 
-/// `function` passes its cells to `next` until its count runs out, adding
-/// one each time, and then returns what `end` makes of them.
+/// Defines a `function` that passes its cells to `next` with a count that is
+/// one lower, and adds one to the result. When the count is zero, it returns
+/// `end` of the cells.
 fn count_down(
     p: &mut Program,
     function: FunctionId,
@@ -253,9 +254,11 @@ fn count_down(
     });
 }
 
-/// `first`, `second` and `third` call each other in turn, none in tail
-/// position, and only `third` passes a cell on to be stored. All of them own
-/// that cell, and none the other, which they only read.
+/// `first`, `second` and `third` call each other in turn, without tail calls.
+/// Only `third` passes its first cell on to be stored, so all three own that
+/// cell.
+///
+/// They only read the second cell, so none of them owns it.
 #[test]
 fn ownership_goes_round_functions_calling_each_other() {
     let cell = Class::Cell(CELLS);

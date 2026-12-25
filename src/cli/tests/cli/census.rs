@@ -38,8 +38,9 @@ fn census_keeps_stdout_and_balances_a_growing_list() {
     assert_eq!(report["acquisitions"], report["releases"]);
 }
 
-/// A sort needs the list and one more of its length. Its first pass shares the
-/// list it reads, and must not leave it shared for the second to copy again.
+/// A sort needs the list and one more of the same length. The first pass shares
+/// the list it reads. If the list stayed shared, the second pass would copy it
+/// again.
 #[test]
 fn a_sort_holds_two_lists_at_most() {
     let package = Package::new(
@@ -80,8 +81,9 @@ fn code_counts_bulk_bytes_and_skips_the_continuation_on_early_exit() {
             host.exit!(0)
         )"#,
     );
-    // 577 wraps to ASCII A. Count the fold, which must take a byte at a
-    // time, separately from the bulk fill. ASCII validation can scan a word at a time.
+    // 577 wraps to the letter A. The fold must run once per byte, so its count
+    // of 577 is checked separately from the bulk fill. The ASCII check may read
+    // a word at a time.
     for size in [None, Some("577")] {
         let output = Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["census", "--code"])
@@ -314,7 +316,8 @@ fn a_search_and_a_sum_still_share_their_producer() {
     assert_eq!(result.status, Some(0), "{}", result.stderr);
     assert_eq!(result.stdout, "True\n33550336\n");
     let report: serde_json::Value = serde_json::from_str(&result.stderr).unwrap();
-    // Even a byte per element would need the whole length.
+    // The list has 8192 elements, so even one byte for each would reach this
+    // limit.
     assert!(report["peak_live"]["live"].as_u64().unwrap() < 8192);
 }
 

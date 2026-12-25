@@ -1,11 +1,11 @@
-//! Totals of a list of bytes, which x86-64 takes sixteen at a time at the
-//! level that has AVX2, against the host's.
+//! Compares totals over a list of bytes with the same totals computed in Rust.
+//! With AVX2, x86-64 computes them sixteen bytes at a time.
 
 use std::fmt::Write as _;
 
 use crate::support::{self, Package};
 
-/// Each total has a function to itself, so that each has a loop.
+/// Each total is in its own function so that each gets its own loop.
 const TOTALS: &str = r#"
 import faun.host {Host}
 
@@ -57,7 +57,7 @@ main!(host) -> (
 )
 "#;
 
-/// The line the program writes for `bytes`.
+/// The line that the program prints for `bytes`.
 fn line(bytes: &[u8]) -> String {
     let sum = |term: fn(u64) -> u64| bytes.iter().map(|&b| term(u64::from(b))).sum::<u64>();
     let pairs = || bytes.iter().zip(bytes.iter().skip(1));
@@ -99,7 +99,8 @@ fn totals_match_the_hosts_at_every_short_length_and_past_the_longest_run() {
         .collect();
     let every: String = (0..=mixed.len()).map(|size| line(&mixed[..size])).collect();
     assert_eq!(package.compile().run(&mixed).written, every);
-    // More than two runs of the greatest byte, in which lanes hold the most.
+    // Bytes of 255 fill the lanes fastest, and the list is long enough for more
+    // than two runs.
     let long = vec![255; (2 << 19) + 77];
     for (input, expected) in [(&mixed, every), (&long, line(&long))] {
         for run in support::runs_with_baseline(&["x86_64-linux"]) {

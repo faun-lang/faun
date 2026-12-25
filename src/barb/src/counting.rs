@@ -1,26 +1,26 @@
-//! Recognize counts of a word's bits from the arithmetic that works them
-//! out, before choosing a word size.
+//! Recognizes functions that count the bits of a word, before the size of a
+//! machine word is chosen.
 //!
-//! A definition taking one number, or one number wrapped, and answering a
-//! natural is read into terms: what calls it makes are followed into their
-//! bodies, a call whose every input is known is evaluated, and a wrapper is
-//! looked through. The terms are then read as arithmetic modulo two to the
-//! power of a width, and recognized where they are the count Hacker's
-//! Delight gives, without a loop:
+//! A candidate takes one number, which may be wrapped, and returns a natural.
+//! Its body is read into terms: calls are followed into their bodies, calls
+//! with constant arguments are evaluated, and wrappers are ignored. The terms
+//! are then read as arithmetic modulo `2^width`, and compared with the counts
+//! from Hacker's Delight that don't use a loop:
 //!
-//! - **ones:** a pair, then a nibble, then a byte at a time, and the bytes
-//!   summed by one multiplication, `(bytes * 0x0101..) >> (width - 8)`, or
-//!   for a byte the nibbles summed;
-//! - **trailing zeros:** the count of ones of `!w & (w - 1)`, the bits below
-//!   the lowest set one, all of them for zero;
-//! - **leading zeros:** the width less the count of ones of the word with
-//!   its highest set bit copied into every place below it, by or-ing it
-//!   with itself moved down by each power of two below the width.
+//! - **ones:** adds the bits in pairs, then in nibbles, then in bytes. The
+//!   bytes are summed with one multiplication,
+//!   `(bytes * 0x0101..) >> (width - 8)`. A byte only needs its two nibbles
+//!   added.
+//! - **trailing zeros:** counts the ones of `!w & (w - 1)`, which has the bits
+//!   below the lowest set bit. For zero it has every bit.
+//! - **leading zeros:** copies the highest set bit into every place below it,
+//!   by or-ing the word with itself shifted right by each power of two below
+//!   the width. The result is the width minus the ones of that.
 //!
-//! Each holds at zero: zero has no ones, and the width for either count
-//! of zeros. Nothing is recognized by its name, and anything spelled
-//! another way -- a loop clearing the lowest set bit until none is left, a
-//! table of bytes -- is not recognized, and runs its body as written.
+//! All three are right for zero, which has no ones and as many leading and
+//! trailing zeros as the width. Other algorithms aren't recognized, such as a
+//! loop that clears the lowest set bit or a table of bytes. Their bodies run as
+//! written.
 use super::recognised::Recognised;
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
@@ -33,16 +33,15 @@ use super::{
     Atom, Body, ConstantView, Expr, ExprId, FnId, Operation, Program, TypeShape, type_shape,
 };
 
-/// Which count of a word's bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Count {
-    /// How many bits are set.
+    /// The number of set bits.
     Ones,
-    /// How many bits are clear below the lowest set one: the width for
-    /// zero.
+    /// The number of clear bits below the lowest set bit. For zero, this is the
+    /// width.
     TrailingZeros,
-    /// How many bits are clear above the highest set one: the width for
-    /// zero.
+    /// The number of clear bits above the highest set bit. For zero, this is
+    /// the width.
     LeadingZeros,
 }
 
@@ -58,11 +57,10 @@ impl Count {
     }
 }
 
-/// A count of the bits of a number below two to the power of `bits`.
+/// A count of the bits of a number below `2^bits`.
 ///
-/// The width is one of 8, 16, 32 and 64, and the result a natural of at
-/// most `bits`. The input must fit in `bits`; Facts checks that range
-/// before exposing it.
+/// `bits` is 8, 16, 32 or 64, and the result is at most `bits`. The input must
+/// fit in `bits`. `Facts` checks its range before it reports the count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BitCount {
     pub count: Count,
@@ -70,8 +68,8 @@ pub struct BitCount {
 }
 
 impl BitCount {
-    // Leading zeros decrease monotonically until the input wraps at
-    // the word width. Neither of the other counts has this property.
+    // The number of leading zeros never increases as the input grows, as long
+    // as the input fits the width. The other counts aren't monotonic.
     pub(crate) fn bounds(self, input: crate::Bounds) -> Option<crate::Bounds> {
         if self.count != Count::LeadingZeros || input.is_nothing() || input.width()? > self.bits {
             return None;
@@ -82,7 +80,7 @@ impl BitCount {
         })
     }
 
-    /// What it answers for `value`, read at its width.
+    /// Returns the count for the low `bits` bits of `value`.
     #[must_use]
     pub fn calculate(self, value: u64) -> u64 {
         let unused = 64 - u32::from(self.bits);
@@ -108,10 +106,10 @@ impl std::fmt::Display for BitCount {
     }
 }
 
-/// Which counts a target answers with an instruction of its own.
+/// The counts for which a target has an instruction.
 ///
-/// Barb recognizes every count by its shape; the machine tier reads this to
-/// choose between the instruction and the definition's body.
+/// Barb recognizes every count. Machine lowering uses this set to choose
+/// between the instruction and the definition's body.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Counts(u8);
 
@@ -119,13 +117,13 @@ impl Counts {
     pub const NONE: Self = Self(0);
     pub const ALL: Self = Self(1 | 2 | 4);
 
-    /// These and `count` as well.
+    /// Returns the set with `count` added.
     #[must_use]
     pub const fn with(self, count: Count) -> Self {
         Self(self.0 | count.bit())
     }
 
-    /// These but not those.
+    /// Returns the set without the counts in `those`.
     #[must_use]
     pub const fn without(self, those: Self) -> Self {
         Self(self.0 & !those.0)
@@ -136,23 +134,23 @@ impl Counts {
         self.0 & count.bit() != 0
     }
 
-    /// Each count it holds.
+    /// Returns the counts in the set.
     pub fn iter(self) -> impl Iterator<Item = Count> {
         Count::ALL.into_iter().filter(move |&count| self.has(count))
     }
 }
 
-/// A definition's answer, read as terms of its one parameter.
+/// The result of a definition, as an expression of its one parameter.
 enum Term {
     Parameter,
     Known(OwnedConstant),
     Call(Operation, Rc<Self>, Rc<Self>),
 }
 
-/// How many expressions one definition's reading may visit, through every
-/// body it follows: the definitions recognized take a few hundred.
+/// The most expressions to read for one definition, including the bodies it
+/// calls. The recognized definitions need a few hundred.
 const READ: usize = 2048;
-/// How deep a reading follows calls into bodies.
+/// How many calls deep to follow bodies.
 const DEPTH: usize = 8;
 
 struct Reader<'a> {
@@ -214,8 +212,8 @@ impl Reader<'_> {
         }
     }
 
-    /// A value built where its fields are known, and otherwise what a
-    /// wrapper holds, which it adds nothing to.
+    /// Evaluates a construction whose fields are all constants. Otherwise only
+    /// a wrapper is accepted, and its term is that of its field.
     fn construct(&self, ctor: super::CtorId, fields: &[Rc<Term>]) -> Option<Rc<Term>> {
         if let Some(known) = known_all(fields) {
             let constant = self
@@ -231,8 +229,8 @@ impl Reader<'_> {
         .then(|| fields[0].clone())
     }
 
-    /// The arm a known value takes, or what a wrapper holds; a match on
-    /// anything else is not followed.
+    /// Follows the arm that a constant selects, or the only arm of a match on a
+    /// wrapper. Returns `None` for any other match.
     fn matched(
         &mut self,
         on: Rc<Term>,
@@ -267,8 +265,8 @@ impl Reader<'_> {
         self.body(arm.body, inner)
     }
 
-    /// A call evaluated where everything it is passed is known, an
-    /// operation where it is one, and otherwise its body, followed.
+    /// Evaluates a call whose arguments are all constants. Otherwise returns a
+    /// term for a recognized operation, or follows the callee's body.
     fn call(&mut self, callee: FnId, args: Vec<Rc<Term>>) -> Option<Rc<Term>> {
         if let Some(known) = known_all(&args) {
             let constant = self
@@ -289,7 +287,6 @@ impl Reader<'_> {
     }
 }
 
-/// What each term is, where every one is known.
 fn known_all(terms: &[Rc<Term>]) -> Option<Vec<OwnedConstant>> {
     terms
         .iter()
@@ -300,10 +297,9 @@ fn known_all(terms: &[Rc<Term>]) -> Option<Vec<OwnedConstant>> {
         .collect()
 }
 
-/// A word's arithmetic, modulo two to the power of its width.
+/// Arithmetic on a word, modulo `2^width`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Word {
-    /// The parameter.
     Input,
     Constant(u64),
     Not(Box<Self>),
@@ -312,15 +308,15 @@ enum Word {
     Add(Box<Self>, Box<Self>),
     Sub(Box<Self>, Box<Self>),
     Mul(Box<Self>, Box<Self>),
-    /// Moved down this many places.
+    /// A shift right by this many bits.
     Down(Box<Self>, u32),
 }
 
-/// How many word terms reading one definition may write: sharing is lost
-/// in a word's tree, so a definition reusing what it reuses doubles it.
+/// The most nodes to create while reading one definition as words. Shared terms
+/// are copied into the tree, so a definition that reuses its values repeatedly
+/// doubles in size each time.
 const WORDS: usize = 4096;
 
-/// Terms read as words at one width.
 struct Words<'a> {
     program: &'a Program,
     bits: u16,
@@ -351,7 +347,7 @@ impl Words<'_> {
         Some(())
     }
 
-    /// The word `term` is, where its value is that word's and below the
+    /// Returns a word with the same value as `term`, which must be below the
     /// modulus.
     fn exact(&mut self, term: &Term) -> Option<Word> {
         self.spend()?;
@@ -378,8 +374,8 @@ impl Words<'_> {
                 let by = u32::try_from(divisor.trailing_zeros()?).ok()?;
                 Some(Word::Down(Box::new(self.exact(value)?), by))
             }
-            // Only the bits one side has can be set in both, so the other
-            // need only agree below the modulus.
+            // If one side is below the modulus, the result has no higher bits.
+            // The other side then only needs to be right modulo `2^width`.
             Term::Call(Operation::And, a, b) => {
                 let (exact, other) = match self.exact(a) {
                     Some(word) => (word, b),
@@ -394,7 +390,7 @@ impl Words<'_> {
         }
     }
 
-    /// A word whose value agrees with `term`'s below the modulus.
+    /// Returns a word that equals `term` modulo `2^width`.
     fn modular(&mut self, term: &Term) -> Option<Word> {
         if let Some(word) = self.exact(term) {
             return Some(word);
@@ -430,10 +426,12 @@ impl Words<'_> {
         }
     }
 
-    /// `from` less `taken` as a word's difference, where nothing is
-    /// truncated: where what is taken is below the modulus, and what it is
-    /// taken from is at least the modulus, or the modulus more than
-    /// something.
+    /// Reads the natural subtraction `from - taken`, which returns zero instead
+    /// of a negative result, as a subtraction of words.
+    ///
+    /// The two agree only if the result can't be negative. So `taken` must be
+    /// below the modulus, and `from` must be a constant of at least the modulus
+    /// or a sum with such a constant.
     fn difference(&mut self, from: &Term, taken: &Term) -> Option<Word> {
         let modulus = self.modulus();
         let taken = self.exact(taken)?;
@@ -488,8 +486,7 @@ const fn mul(word: &Word) -> Option<(&Word, &Word)> {
     }
 }
 
-/// What `word` keeps of where it is that and'ed with `mask`, either way
-/// round.
+/// If `word` is `x & mask` or `mask & x`, returns `x`.
 fn masked(word: &Word, mask: u64) -> Option<&Word> {
     let (a, b) = and(word)?;
     match (a, b) {
@@ -498,7 +495,7 @@ fn masked(word: &Word, mask: u64) -> Option<&Word> {
     }
 }
 
-/// `value` where `word` is it moved down `by` places.
+/// If `word` is `x >> by`, returns `x`.
 fn down(word: &Word, by: u32) -> Option<&Word> {
     match word {
         Word::Down(value, moved) if *moved == by => Some(value),
@@ -506,13 +503,12 @@ fn down(word: &Word, by: u32) -> Option<&Word> {
     }
 }
 
-/// A byte repeated across `bits`.
 fn repeated(byte: u8, bits: u16) -> u64 {
     (0..bits / 8).fold(0, |word, at| word | u64::from(byte) << (at * 8))
 }
 
-/// What `word` counts the ones of, where it is Hacker's Delight's count at
-/// `bits`.
+/// If `word` is the count of ones from Hacker's Delight at width `bits`,
+/// returns the word whose ones it counts.
 fn ones(word: &Word, bits: u16) -> Option<&Word> {
     let bytes = if bits == 8 {
         word
@@ -556,17 +552,17 @@ fn ones(word: &Word, bits: u16) -> Option<&Word> {
     (down(masked(halved, repeated(0x55, bits))?, 1) == Some(value)).then_some(value)
 }
 
-/// Whether `word` is the bits below the input's lowest set one,
-/// `!w & (w - 1)`, either way round.
+/// Returns whether `word` is `!w & (w - 1)` for the input `w`, with the
+/// operands in either order. It has the bits below the lowest set bit.
 fn below_lowest(word: &Word) -> bool {
     let less = Word::Sub(Box::new(Word::Input), Box::new(Word::Constant(1)));
     let not = Word::Not(Box::new(Word::Input));
     and(word).is_some_and(|(a, b)| (*a == not && *b == less) || (*a == less && *b == not))
 }
 
-/// Whether `word` is the input with its highest set bit copied into every
-/// place below it: or-ed with itself moved down by each power of two below
-/// the width, once each, in any order.
+/// Returns whether `word` is the input with its highest set bit copied into
+/// every lower place. That takes one `w | w >> n` for each power of two `n`
+/// below the width, in any order.
 fn smeared(mut word: &Word, bits: u16) -> bool {
     let mut moved = 0u32;
     while *word != Word::Input {
@@ -588,7 +584,6 @@ fn smeared(mut word: &Word, bits: u16) -> bool {
     moved == u32::from(bits) - 1
 }
 
-/// What `term` counts at `bits`, if it is a count.
 fn count(program: &Program, term: &Term, bits: u16) -> Option<Count> {
     let mut words = Words {
         program,
@@ -610,7 +605,7 @@ fn count(program: &Program, term: &Term, bits: u16) -> Option<Count> {
     }
 }
 
-/// Whether `ty` is a natural, or one wrapped.
+/// Returns whether `ty` is a natural or a wrapper around one, to any depth.
 fn natural(program: &Program, ty: super::TypeId) -> bool {
     let mut ty = ty;
     for _ in 0..=program.types().len() {
@@ -623,8 +618,9 @@ fn natural(program: &Program, ty: super::TypeId) -> bool {
     false
 }
 
-/// Only bounded structural reading runs here. Names and machine widths are
-/// absent.
+/// Returns the bit count that `id` computes, if it is one of those in the
+/// module's documentation. Work is limited by [`READ`], [`DEPTH`] and
+/// [`WORDS`].
 pub(super) fn recognise(program: &Program, recognised: &Recognised, id: FnId) -> Option<BitCount> {
     let function = program.function(id);
     let &[param] = program.params(id) else {

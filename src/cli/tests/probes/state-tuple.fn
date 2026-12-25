@@ -1,5 +1,5 @@
-# The `n`th Fibonacci number modulo 1000003: its two last values forwarded
-# as a pair.
+# Computes the `n`th Fibonacci number modulo 1000003. This version recurses with
+# the last two values in a pair.
 
 package {}
 

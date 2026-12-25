@@ -1,10 +1,10 @@
-//! What an editor needs of a package that may not compile: what each written
-//! name means, and the types around it.
+//! Finds what each name in a package means and the types of its expressions,
+//! for an editor. The package may not compile.
 //!
-//! A compile stops at the first stage with an error. [`survey`] goes on, with
-//! a hole where an expression is wrong, and reports no errors but those that
+//! A compile stops at the first stage with an error. [`survey`] continues, with
+//! a hole in place of each wrong expression. It reports only the errors that
 //! keep the package from loading. [`crate::check_package_using`] reports the
-//! rest.
+//! others.
 
 use rustc_hash::FxHashMap as HashMap;
 use std::borrow::Cow;
@@ -35,12 +35,12 @@ pub struct Survey {
     names: HashMap<ModuleId, Names>,
 }
 
-/// What a module's code says, in the order written.
+/// The names and types in a module's code, in the order written.
 #[derive(Debug, Default)]
 pub struct Names {
     pub uses: Vec<Use>,
     pub expressions: Vec<Typed>,
-    /// By where each is bound first.
+    /// The type of each local, by the first place that binds it.
     pub locals: HashMap<Span, Ty>,
     pub unknown: Vec<Unknown>,
 }
@@ -51,15 +51,15 @@ pub struct Typed {
     pub ty: Ty,
 }
 
-/// A name where it is declared. A definition is declared by its signature and
-/// by each clause.
+/// The declaration of a name. A definition is declared by its signature and by
+/// each clause.
 #[derive(Clone, Copy, Debug)]
 pub struct Declared {
     pub name: Span,
     pub item: Span,
     pub meaning: Meaning,
     pub kind: DeclaredKind,
-    /// The type whose block this is in.
+    /// The type whose block the declaration is in.
     pub owner: Option<Symbol>,
 }
 
@@ -73,7 +73,7 @@ pub enum DeclaredKind {
     Value,
 }
 
-/// Checks what can be checked of the package at `source`.
+/// Checks as much of the package at `source` as possible.
 ///
 /// # Errors
 /// Reports what keeps the package's modules from loading: their syntax, their
@@ -113,7 +113,8 @@ struct Checked {
     types: Surveyed,
     prelude: ModuleId,
     modules: Vec<LoadedModule>,
-    /// Those of the last modules.
+    /// One for each of the last modules in `modules`. The modules before those
+    /// belong to the library.
     recorders: Vec<Recorder>,
 }
 
@@ -201,8 +202,9 @@ fn names_in(
     }
 }
 
-/// The clauses of a definition that failed can disagree on whether a local's
-/// type is known.
+/// Returns the type of each local, by the place that binds it. Several clauses
+/// can have the same local, and after an error only some of them may know its
+/// type.
 fn local_types(recorder: &Recorder, types: &Surveyed) -> HashMap<Span, Ty> {
     let mut locals = HashMap::default();
     for (&clause, spans) in &recorder.clauses {
@@ -219,11 +221,13 @@ fn local_types(recorder: &Recorder, types: &Surveyed) -> HashMap<Span, Ty> {
     locals
 }
 
-/// A module as written, and what its names stand for outside its bodies.
+/// A module's syntax, and what is needed to find the meaning of the names it
+/// declares, imports and exports.
 struct Written<'a> {
     module: &'a LoadedModule,
     modules: &'a [LoadedModule],
-    /// Modules checked when the compiler was built have none of their own.
+    /// Kept apart from `module`, because a module that was checked when the
+    /// compiler was built has no syntax stored.
     syntax: &'a Module,
     source: &'a str,
     symbols: &'a Symbols,
@@ -234,7 +238,7 @@ impl Written<'_> {
         self.symbols.find(name.text(self.source))
     }
 
-    /// The names that imports take and exports give.
+    /// Returns the uses of names in the module's imports and exports.
     fn interface_uses(&self) -> Vec<Use> {
         let tree = &self.syntax.tree;
         let mut uses = Vec::new();
@@ -281,9 +285,12 @@ impl Written<'_> {
         sources.find(|found| found.path == written)
     }
 
-    /// What `written` takes from `names`, in an import or an export. A type
-    /// and a definition can share no name, since their capitals differ. A type
-    /// comes before its constructor of the same name.
+    /// Returns what `written` means in an import or an export, where `names`
+    /// has the names it can refer to.
+    ///
+    /// A definition can't have the name of a type, because only one of them
+    /// starts with a capital. A type can have a constructor of the same name,
+    /// and then `written` means the type.
     fn meaning(&self, names: &Interface, written: Name) -> Option<Meaning> {
         let name = self.find(written)?;
         let value = names.values.get(&name).copied().map(Meaning::Value);
@@ -404,15 +411,15 @@ impl Survey {
         self.context.source(id)
     }
 
-    /// None for a module of the standard library or the host, checked before the
-    /// package, whose names are not recorded.
+    /// Returns `None` for a module of the standard library or the host. Those
+    /// are checked before the package, and their names aren't recorded.
     #[must_use]
     pub fn names(&self, id: ModuleId) -> Option<&Names> {
         self.names.get(&id)
     }
 
-    /// The checked standard library and host keep no syntax, so this parses
-    /// theirs again.
+    /// Returns the syntax of a module. The standard library and the host are
+    /// stored without syntax, so this parses their source again.
     #[must_use]
     pub fn syntax(&self, id: ModuleId) -> Cow<'_, Module> {
         let syntax = &self.module(id).syntax;
@@ -434,8 +441,8 @@ impl Survey {
         written.declared()
     }
 
-    /// The module that declares a definition, a type or a constructor. None
-    /// for a method that a type has without one.
+    /// Returns the module that declares a definition, a type or a constructor.
+    /// Returns `None` for a method that a type has without a declaration.
     #[must_use]
     pub fn home(&self, name: Symbol) -> Option<ModuleId> {
         let symbols = &self.context.symbols;
@@ -600,7 +607,7 @@ Card : [Square, Heart]
         assert!(matches!(imported, Meaning::Type(_)));
         assert_eq!(imported, written);
         assert!(matches!(made, Meaning::Constructor(_)));
-        // Two types own the word.
+        // Two types have a constructor with this name.
         assert_eq!(surveyed.uses("Square"), []);
         let [imported, declared] = surveyed.uses("Heart")[..] else {
             panic!("two uses: {:?}", surveyed.uses("Heart"));

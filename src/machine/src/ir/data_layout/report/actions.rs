@@ -1,5 +1,5 @@
-//! What each function does with storage, and where source wrote it, for a
-//! report by the source's own definitions.
+//! Records what each function does with storage and which source line it is
+//! for. Reports that are organized by source definition are built from this.
 
 use std::collections::BTreeSet;
 
@@ -13,46 +13,47 @@ use crate::ir::{Class, Exit, FunctionId, Op, Passing, Program, Range, Returns, V
 /// One thing a machine function does with storage.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Action {
-    /// Where source wrote what it is for. A pass can lose it.
+    /// The place in the source that the action is for, or `None` if a pass lost
+    /// it.
     pub at: Option<PlaceId>,
     pub kind: ActionKind,
-    /// Where the function made the lists that it changes or gives away, or
-    /// none if it may have been given one of them.
+    /// The places where the function made the lists that it changes or gives
+    /// away. This is empty if one of those lists may have been given to the
+    /// function.
     pub begun: BTreeSet<Option<PlaceId>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ActionKind {
-    /// An operation on a buffer or a cell, before what it needs is known.
+    /// An operation on a buffer or a cell.
     Site(StorageSite),
     Calls(FunctionId),
-    /// A call of a routine that the host provides.
     CallsHost,
 }
 
-/// A machine parameter that is, or is part of, one that source wrote.
+/// A machine parameter that holds all or part of a parameter in the source.
 #[derive(Clone, Copy, Debug)]
 pub struct Passed {
-    /// Its place among the parameters of the definition.
+    /// The position of the source parameter in its definition.
     pub parameter: usize,
     pub held: Held,
 }
 
-/// How a machine value holds what it was passed or returned.
+/// The way that a machine value holds a parameter or a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// Anything that owns no storage, and numbers, which do only when too
-    /// large for a word.
+    /// A value without counted storage, or a number. A number has storage of
+    /// its own only if it is too large for a word.
     Value,
     Borrowed,
     Owned {
-        /// Whether nothing else holds its storage in any call the program
-        /// makes, which is known only of a list's.
+        /// Whether nothing else holds the storage, in any call that the program
+        /// makes. This is only found out for lists.
         unshared: bool,
     },
 }
 
-/// What a report by source needs of one machine function.
+/// The facts about one machine function that a report by source needs.
 #[derive(Debug, Default)]
 pub(super) struct Doing {
     pub(super) written: Option<PlaceId>,
@@ -65,13 +66,15 @@ pub(super) struct Doing {
 }
 
 impl FunctionReport {
-    /// Where source defines what it is a copy of.
+    /// Returns the place of the source definition that the function was
+    /// compiled from.
     #[must_use]
     pub const fn written(&self) -> Option<PlaceId> {
         self.doing.written
     }
 
-    /// Everywhere that source wrote something the function still does.
+    /// Returns the places in the source of everything that the function still
+    /// contains.
     pub fn places(&self) -> impl Iterator<Item = PlaceId> + '_ {
         self.doing.places.iter().copied()
     }
@@ -85,14 +88,14 @@ impl FunctionReport {
         &self.doing.passed
     }
 
-    /// Each value of its result.
+    /// Returns how each machine value of the function's result is held.
     #[must_use]
     pub fn returned(&self) -> &[Held] {
         &self.doing.returned
     }
 
-    /// The parameters source wrote whose storage the whole result is a part
-    /// of.
+    /// Returns the source parameters that the whole result is a part of, such
+    /// as the list that a returned slice belongs to.
     #[must_use]
     pub fn returns_part_of(&self) -> &[usize] {
         &self.doing.pieces
@@ -100,7 +103,8 @@ impl FunctionReport {
 }
 
 impl Report {
-    /// The program's functions, by the number [`ActionKind::Calls`] gives.
+    /// Returns the program's functions, in the order of the IDs in
+    /// [`ActionKind::Calls`].
     #[must_use]
     pub fn functions(&self) -> &[FunctionReport] {
         &self.functions
@@ -170,9 +174,11 @@ impl Report {
         }
     }
 
-    /// Find where each function calls the host and other functions. What the
-    /// runtime's helpers do is known by the operation that needs them, and
-    /// arithmetic on numbers too large for a word is left out.
+    /// Records each function's calls to the host and to other functions.
+    ///
+    /// Calls to the runtime's routines are not recorded, because the operation
+    /// that needs the routine already is. Arithmetic on numbers too large for a
+    /// word is left out.
     fn describe_calls(&mut self, program: &Program) {
         for (function, report) in program.functions().iter().zip(&mut self.functions) {
             let Some(body) = function.body() else {
@@ -200,8 +206,8 @@ impl Report {
     }
 }
 
-/// What calling `callee` is, unless it is one that ends the program, which
-/// uses nothing any more.
+/// Returns the kind of action that a call of `callee` is. A call that ends the
+/// program returns `None`, because the program uses no storage after it.
 fn kind(program: &Program, callee: FunctionId) -> Option<ActionKind> {
     let function = program.function(callee);
     if function.external().is_none() {
@@ -211,7 +217,7 @@ fn kind(program: &Program, callee: FunctionId) -> Option<ActionKind> {
     returns.then_some(ActionKind::CallsHost)
 }
 
-/// The arguments whose storage `callee` takes over.
+/// Returns the arguments that `callee` takes ownership of.
 fn taken(program: &Program, callee: FunctionId, args: Range) -> Vec<ValueId> {
     let parameters = &program.parameters[program.function(callee).parameters.range()];
     let args = program.values(args).iter().zip(parameters);

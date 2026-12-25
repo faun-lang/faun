@@ -1,5 +1,5 @@
-//! Place shape leaves in memory for a target word width.
-//! Zero-width leaves need no storage. Managed leaves use whole words.
+//! Places the leaves of a shape in memory for a target's word width. A
+//! zero-width leaf takes no space, and a managed leaf takes a whole word.
 
 use super::data_layout::{ByteView, StoredList};
 use super::{Binary, Builder, Class, Direction, ValueId, Width};
@@ -24,7 +24,7 @@ pub(super) struct Leaf {
     pub width: Option<Width>,
     pub kind: u64,
     pub shift: u16,
-    /// A leaf needs a mask when another leaf shares its bytes above it.
+    /// Set if another leaf is stored in the bits above this one.
     pub mask: Option<u16>,
 }
 
@@ -37,7 +37,7 @@ impl Leaf {
         mask: None,
     };
 
-    /// Packed leaves may need both a shift and a mask.
+    /// Extracts the leaf from the bytes loaded for it.
     pub(super) fn unpacked(self, b: &mut Builder, loaded: ValueId) -> ValueId {
         let moved = if self.shift == 0 {
             loaded
@@ -80,17 +80,16 @@ struct Storage {
     word_bits: u16,
 }
 
-/// A store may combine several small scalar leaves.
+/// One store, which can combine several small scalar leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Unit {
     pub offset: u64,
     pub width: Width,
-    /// Members refer to the shape's leaf indices.
     leaves: Vec<Member>,
 }
 
 impl Unit {
-    /// Whether `test` holds of every leaf stored with this unit, by its index.
+    /// Returns whether `test` is true of the index of every leaf in this unit.
     pub(super) fn all(&self, test: impl Fn(usize) -> bool) -> bool {
         self.leaves.iter().all(|member| test(member.index))
     }
@@ -99,11 +98,12 @@ impl Unit {
         self.leaves.iter().any(|member| member.index == index)
     }
 
-    /// The unit as `old` holds it, but for the leaves `kept` does not name,
-    /// which hold `values` instead: the bits of each are cleared and the
-    /// new value put in their place. `None` where a written leaf has no
-    /// width of its own, or where every leaf is written, so the unit is
-    /// better built whole.
+    /// Returns the unit `old` with the leaves that `kept` rejects replaced by
+    /// `values`. Their bits are cleared and the new values inserted.
+    ///
+    /// Returns `None` if every leaf is replaced, because building the unit from
+    /// scratch is then cheaper. Also returns `None` if a replaced leaf has no
+    /// fixed width below 64 bits.
     pub(super) fn merged(
         &self,
         b: &mut Builder,
@@ -166,12 +166,13 @@ impl Unit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Packed {
-    /// The leading recursive list is stored as its buffer alone.
+    /// Set if the shape starts with a recursive list that is stored as its
+    /// buffer alone.
     pub whole_child: bool,
     pub leaves: Vec<Leaf>,
-    /// A zero-width leaf needs no store.
+    /// Zero-width leaves are in no unit.
     pub units: Vec<Unit>,
-    /// The element stride must be a multiple of the alignment.
+    /// The distance between elements, a multiple of `align`.
     pub size: u64,
     pub align: u64,
     stored: Vec<StoredSlot>,
@@ -256,7 +257,7 @@ impl Packed {
             .map(|slot| (slot.field.index, slot.offset, slot.field.form))
     }
 
-    /// Use bit packing only when it produces a smaller layout.
+    /// Packs scalars by bits only if that makes the layout smaller.
     pub(super) fn of(classes: &[Class], word_bits: u16) -> Self {
         Self::choose(classes, word_bits).0
     }
@@ -271,7 +272,8 @@ impl Packed {
         }
     }
 
-    /// Equal-width leaves retain their shape order.
+    /// Lays out each leaf in bytes of its own, the widest first. Leaves of
+    /// equal width keep their order.
     pub(super) fn plain(classes: &[Class], word_bits: u16) -> Self {
         let mut items: Vec<_> = classes
             .iter()
@@ -286,7 +288,7 @@ impl Packed {
         Self::laid(classes, items, word_bits)
     }
 
-    /// Packed scalars are ordered by decreasing width.
+    /// Packs several small scalars into one word.
     fn by_bits(classes: &[Class], word_bits: u16) -> Self {
         let groups = groups(classes, word_bits);
         let mut grouped = vec![false; classes.len()];
@@ -318,14 +320,14 @@ impl Packed {
         Self::laid(classes, items, word_bits)
     }
 
-    /// Each item starts at its required alignment.
+    /// Places the items in order, each at its alignment.
     fn laid(classes: &[Class], items: Vec<Item>, word_bits: u16) -> Self {
         let mut leaves = vec![Leaf::NOTHING; classes.len()];
         let mut units = Vec::with_capacity(items.len());
         let mut offset: u64 = 0;
         let mut align: u64 = 1;
         for Item { bytes, members } in items {
-            // A number wider than a word is aligned as a word is.
+            // A number wider than a word is aligned to a word.
             let aligned = bytes.min(u64::from(word_bits / 8));
             offset = offset.next_multiple_of(aligned);
             align = align.max(aligned);
@@ -360,7 +362,8 @@ impl Packed {
             .map(|leaf| (leaf.offset, leaf.kind))
     }
 
-    /// Values follow the original leaf order.
+    /// Returns the bytes of a constant object. `values` are in the order of the
+    /// shape's leaves.
     pub(super) fn lay(&self, values: &[u64], word_bits: u16) -> Vec<u8> {
         assert!(
             self.stored.is_empty() || values.is_empty(),
@@ -381,12 +384,13 @@ impl Packed {
     }
 }
 
-/// Equal-size items retain their relative order.
+/// Items of equal size are ordered by their first leaf.
 fn widest_first(items: &mut [Item]) {
     items.sort_by_key(|item| (std::cmp::Reverse(item.bytes), item.members[0].index));
 }
 
-/// Each scalar uses the first group with enough space.
+/// Puts small scalars together, the widest first, each in the first group that
+/// has room for it in a word.
 fn groups(classes: &[Class], word_bits: u16) -> Vec<Group> {
     let mut small: Vec<(usize, u16)> = classes
         .iter()
@@ -512,7 +516,6 @@ mod tests {
         assert_eq!((packed.size, packed.align), (16, 8));
     }
 
-    /// Equal-width leaves keep their source order.
     #[test]
     fn preserves_order_at_equal_width() {
         let packed = Packed::plain(
@@ -529,7 +532,6 @@ mod tests {
         assert_eq!(packed.size, 6);
     }
 
-    /// The element stride must preserve the next element's alignment.
     #[test]
     fn packs_leaves_without_internal_padding() {
         let classes = [
@@ -573,8 +575,8 @@ mod tests {
         assert_eq!(packed.leaves[0].width, Some(Width::Byte));
     }
 
-    /// A leaf wider than the word is a number the target holds whole: eight
-    /// bytes, aligned as a word is.
+    /// On a 32-bit target, a 40-bit leaf takes eight bytes and is aligned to a
+    /// word.
     #[test]
     fn lays_wide_leaf_at_word_alignment() {
         let wide = Packed::of(&[Class::Word, Class::fixed(40)], 32);
@@ -609,8 +611,8 @@ mod tests {
         assert_eq!(Packed::of(&mixed, 64), Packed::plain(&mixed, 64));
     }
 
-    /// The tag, length, and distance exercise distinct widths in one packed
-    /// value.
+    /// One value with a tag, a length and a distance, which all have different
+    /// widths.
     #[test]
     fn packs_small_tag_with_fields() {
         let symbol = [
@@ -645,12 +647,13 @@ mod tests {
             packed.lay(&[1, 258, 32768], 64),
             (32768u32 | 258 << 16 | 1 << 25).to_le_bytes()
         );
-        // The 16-bit layout must respect its smaller word.
+        // A group can't be wider than the word, so 16 bits need two units.
         let narrow = Packed::of(&symbol, 16);
         assert_eq!((narrow.size, narrow.units.len()), (4, 2));
     }
 
-    /// A managed leaf never shares bytes.
+    /// Packing has to make the layout smaller, and it can't combine managed
+    /// leaves.
     #[test]
     fn preserves_layout_when_packing_saves_nothing() {
         let classes = [Class::fixed(8), Class::fixed(8)];

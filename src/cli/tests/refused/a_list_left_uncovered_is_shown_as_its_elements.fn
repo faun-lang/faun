@@ -1,4 +1,4 @@
-# One element alone is matched by neither clause.
+# Neither clause matches a list of one element.
 pairs : List(Nat) -> Nat
 pairs([]) -> 0
 pairs([a, b, *_]) -> a + b

@@ -1,10 +1,12 @@
-//! A fixed-width word computes at its type's width on every target, however
-//! few bits its value is known to fit: one widened from a narrower word
-//! counts, rotates, shifts and wraps as Rust's integer of that width does.
+//! Tests that operations on a fixed-width word use the width of its type on
+//! every target, even when the value is known to fit fewer bits.
+//!
+//! For example, a `U32` widened from a `U8` must count, rotate, shift and wrap
+//! as Rust's `u32` does.
 
 use crate::support::{MACHINES, Package, Ran, faun, runs_with_baseline};
 
-/// A word of `bits` bits held in a `u64`, and the argument `n` it was read
+/// A word of `bits` bits, stored in a `u64`, and the argument `n` it was made
 /// from.
 #[derive(Clone, Copy)]
 struct Word {
@@ -44,9 +46,11 @@ struct Operation {
     rust: fn(Word) -> u64,
 }
 
-/// What depends on the type's width: the counts of a word's bits, its
-/// complement, rotations and shifts by distances known and read, and
-/// arithmetic that wraps, with a count and a comparison of what wrapped.
+/// Operations whose results depend on the type's width: bit counts, the
+/// complement, rotations and shifts by constant and run-time distances, and
+/// arithmetic that wraps.
+///
+/// Some count or compare the bits of a wrapped result.
 const OPERATIONS: [Operation; 22] = [
     Operation {
         faun: "x.leading_zeros()",
@@ -144,12 +148,12 @@ const OPERATIONS: [Operation; 22] = [
     },
 ];
 
-/// As many operations as one program computes: a 6502 image of more, on
-/// 64-bit words, does not fit its memory.
+/// A program with more operations on 64-bit words doesn't fit in the 6502's
+/// memory.
 const OPERATIONS_PER_PROGRAM: usize = 8;
 
-/// Zero, one, and each side of where 8, 16, 32 and 64 bits end and of where
-/// their top bits begin.
+/// Zero, one, and the values around 2^8, 2^16, 2^32 and 2^64 and around the top
+/// bit of each width.
 const ARGUMENTS: [u64; 22] = [
     0,
     1,
@@ -175,8 +179,8 @@ const ARGUMENTS: [u64; 22] = [
     u64::MAX,
 ];
 
-/// sim65 drops the arguments that do not fit its argument area, which all
-/// of them in one run do not.
+/// sim65 drops arguments that don't fit in its argument area, and all of them
+/// together don't.
 const ARGUMENTS_PER_RUN: usize = 8;
 
 /// A `U{to}` made from the low `from` bits of each argument.
@@ -217,8 +221,8 @@ impl Widening {
         }
     }
 
-    /// A program printing, for each of its arguments, what `operations`
-    /// compute of the word made from it.
+    /// A program that prints a line for each of its arguments, with the results
+    /// of `operations` on the word made from it.
     fn program(self, operations: &[Operation]) -> Package {
         let printed: Vec<_> = operations
             .iter()
@@ -243,7 +247,6 @@ impl Widening {
         )
     }
 
-    /// A line for each argument.
     fn expected(self, operations: &[Operation], arguments: &[u64]) -> Vec<String> {
         arguments
             .iter()

@@ -1,6 +1,6 @@
 main!(host) -> host.println!(largest([1, 2, 3], |n| n).to_str())
 
-# A bracket too many, which ends the block above its last lines.
+# One `)` too many, which closes the block before its last lines.
 largest(xs, key) -> (
   most = xs.fold(0, |most, x| most.max(key(x))))
   least = xs.fold(most, |least, x| least.min(key(x)))
@@ -9,7 +9,7 @@ largest(xs, key) -> (
 
 unused(x) -> x + 1
 
-# One too few, which the lines below would go on with.
+# One `)` too few, so the block would continue into the lines below.
 half(n) -> (
   rounded = (n + 1
   rounded / 2
@@ -17,7 +17,7 @@ half(n) -> (
 
 second(x) -> x + 2
 
-# None where a body of several lines opens.
+# A body of several lines with no `(` to open it.
 total(xs) ->
   sum = xs.fold(0, |sum, x| sum + x)
   sum * 2
@@ -25,7 +25,7 @@ total(xs) ->
 
 third(x) -> x + 3
 
-# A list ends early too.
+# A `]` that closes the list before its last element.
 primes = [
   2,
   3],

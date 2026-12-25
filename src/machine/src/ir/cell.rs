@@ -1,14 +1,16 @@
-//! Runtime support for immutable algebraic cells.
+//! The memory layout of cells, and the routines that release them.
 //!
-//! A cell shares the natural runtime's heap and its block's first two
-//! words: total bytes, then reference count. [`Header`] says where its
-//! constructor tag and its variant lie: in the low bits of its address,
-//! which every block leaves clear, beside the size in word 0, or in words
-//! of their own after the count. The fields follow, laid out as
-//! [`super::packing`] says. Each [`Family`] of cells whose fields hold a
-//! claim has a release routine that knows where those fields lie, shared
-//! by families that are given up alike; one whose fields hold none is
-//! given up by freeing its block.
+//! A cell is a block of the runtime's heap, so its first two words are the
+//! block's size in bytes and its reference count. Its fields follow, laid out
+//! by [`super::packing`]. A cell also records its constructor's tag, and a
+//! variant that tells apart shapes built with the same tag. [`Header`] decides
+//! where these two go: in the low bits of the cell's address, which are zero in
+//! every block's address, beside the size in word 0, or after the count.
+//!
+//! A release routine has to know which fields hold claims, so each [`Family`]
+//! of cells has a routine of its own. Families that are released in the same
+//! way share one. If no field of a family holds a claim, its cells are released
+//! by freeing the block.
 
 mod codes;
 mod family;
@@ -31,8 +33,8 @@ use super::{
     Binary, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
 
-/// Where a cell keeps its tag and its variant. One layout serves a whole
-/// program, since a tag is read before the shape is known.
+/// The place of the tag and the variant in a cell. All cells of a program use
+/// the same one, because a tag is read before the cell's shape is known.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Header {
     word_bits: u16,
@@ -41,35 +43,40 @@ pub(super) struct Header {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layout {
-    /// Both are the low bits of a cell's address, the tag lowest and
-    /// exclusive-ored with `flip`, and word 0 is the block's size alone. A
-    /// block starts on a word, so a word of 8 bytes leaves three bits, of 4
-    /// two and of 2 one. The tag most cells with fields are built with is
-    /// flipped to zero, so that most addresses are their blocks'.
+    /// Both are in the low bits of the cell's address, so word 0 holds only the
+    /// block's size. The tag is lowest, exclusive-ored with `flip`.
+    ///
+    /// A block starts on a word boundary, which leaves three free bits with
+    /// 8-byte words, two with 4-byte words and one with 2-byte words. `flip` is
+    /// the most common tag among cells with fields. Its code is then zero, so
+    /// the addresses of those cells are also the addresses of their blocks.
     Address { tag_bits: u16, flip: u64 },
-    /// Both share word 0 with the block's size: the size in the lowest
-    /// `size_bits` with bit 0 set, the tag in the next `tag_bits`, the
-    /// variant in the rest. The fields follow the count.
+    /// Both are in word 0. The size takes the lowest `size_bits`, and its bit 0
+    /// is set as a mark. The tag takes the next `tag_bits` and the variant the
+    /// rest. The fields follow the count.
     Shared { size_bits: u16, tag_bits: u16 },
-    /// Each follows the count, `part` wide.
+    /// The tag and then the variant follow the count, each `part` wide.
     Apart { part: Width },
 }
 
-/// What a program's cells ask of their header.
+/// The properties of a program's cells that decide their [`Header`].
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Needs {
-    /// The most bytes the fields of a cell with a count take.
+    /// The most bytes that the fields of a counted cell take.
     pub fields: u64,
     pub greatest_tag: u64,
     pub greatest_variant: u64,
-    /// Whether a cell with a count holds a cell: such a type builds cells
-    /// without bound, each small, so a word less of each is worth the
-    /// allocator telling its blocks apart.
+    /// Whether some counted cell holds another cell. Such a type can build any
+    /// number of small cells.
+    ///
+    /// Saving a word in each is then worth the extra work for the allocator,
+    /// which has to mask word 0 to read a cell's size.
     pub nested: bool,
-    /// A node in a region has no count, and lies where its fields are as
-    /// far from its tag as a counted cell's.
+    /// Whether a region builds nodes that keep a tag. These nodes start at the
+    /// tag, without the size and count. Their fields must be as far from the
+    /// tag as in a counted cell, so the tag can't share word 0.
     pub region_nodes: bool,
-    /// The tag to give a code of zero, where the address holds the tag.
+    /// The tag whose code is zero if the address holds the tag.
     pub flip: u32,
 }
 
@@ -80,9 +87,8 @@ pub(super) struct HeaderChoice {
 }
 
 impl Header {
-    /// The narrowest header that holds what `needs` says, on any program:
-    /// the layouts that share word 0, widest size first given up, then
-    /// tag and variant apart.
+    /// Returns the smallest header that `needs` allows, without the reasons for
+    /// rejecting the others.
     #[cfg(test)]
     pub(super) fn of(word_bits: u16, needs: Needs) -> Self {
         Self::choose(word_bits, needs).header
@@ -149,10 +155,12 @@ impl Header {
         self.layout
     }
 
-    /// The splits of word 0 into size and tag bits to try, in order. A
-    /// field that is whole bytes is read by one narrow load, and a tag and
-    /// variant that are half a word together are stored at once in a
-    /// block reused, so those come first.
+    /// Returns the ways to split word 0 into size and tag bits, in the order to
+    /// try them.
+    ///
+    /// With words of 32 bits or more, each part is whole bytes, so one narrow
+    /// load reads it. The first choice also puts the tag and the variant in
+    /// half a word together, so one store writes both into a reused block.
     fn shared_layouts(word_bits: u16, greatest_tag: u64) -> Vec<(u16, u16)> {
         match word_bits {
             64 => vec![(32, 16), (16, 16)],
@@ -178,12 +186,10 @@ impl Header {
         }
     }
 
-    /// Whether a cell's address holds its tag.
     pub(super) const fn is_in_address(self) -> bool {
         matches!(self.layout, Layout::Address { .. })
     }
 
-    /// Whether word 0 of a cell holds more than its size.
     pub(super) const fn shares_word_0(self) -> bool {
         matches!(self.layout, Layout::Shared { .. })
     }
@@ -200,7 +206,7 @@ impl Header {
         Offset::Bytes(i32::try_from(bytes).expect("a header is a few words"))
     }
 
-    /// Where a cell's fields begin, in bytes from its start.
+    /// Returns the offset of a cell's first field from its start, in bytes.
     pub(super) fn fields(self) -> u64 {
         match self.layout {
             Layout::Address { .. } | Layout::Shared { .. } => 2 * self.word_bytes(),
@@ -210,9 +216,12 @@ impl Header {
         }
     }
 
-    /// How many bytes to ask the allocator for, for a cell whose fields
-    /// take `fields` bytes: what lies past the three words every block
-    /// has, and never none, which is answered with the one empty object.
+    /// Returns the bytes to request from the allocator for a cell with `fields`
+    /// bytes of fields.
+    ///
+    /// Every block already has three words, so only the rest is requested. The
+    /// result is at least 1, because a request for zero returns the shared
+    /// empty object.
     pub(super) fn capacity(self, fields: u64) -> u64 {
         Self::capacity_past(self.fields(), fields, self.word_bytes())
     }
@@ -221,7 +230,7 @@ impl Header {
         (fields_at + fields).saturating_sub(3 * word).max(1)
     }
 
-    /// How the allocator reads word 0 of a block in use.
+    /// Returns how the allocator reads the size from word 0 of a block in use.
     pub(super) const fn size_word(self) -> SizeWord {
         match self.layout {
             Layout::Shared { size_bits, .. } => SizeWord::Shared {
@@ -231,8 +240,7 @@ impl Header {
         }
     }
 
-    /// The value of a cell of `tag` and `variant` whose block is at
-    /// `block`.
+    /// Returns the value of a cell in `block` with this tag and variant.
     pub(super) fn tagged(
         self,
         b: &mut Builder<'_>,
@@ -252,9 +260,9 @@ impl Header {
         b.convert(A, tagged)
     }
 
-    /// Where the block of the cell `value` lies, and how many bytes past
-    /// its start `value` points: none but where the tag is in the
-    /// address, and there the cell's code where `code` knows it.
+    /// Returns the block of the cell `value`. If the address holds the tag and
+    /// `code` is known, the block starts `code` bytes before `value`. If the
+    /// code is unknown, its bits are masked off.
     pub(super) fn block(self, b: &mut Builder<'_>, value: ValueId, code: Option<u64>) -> Located {
         if !matches!(self.layout, Layout::Address { .. }) {
             return Located { at: value, past: 0 };
@@ -272,9 +280,9 @@ impl Header {
         }
     }
 
-    /// The cell `value` as its count is read, its block where the cell's
-    /// code is `code`, and passed as itself, or as its block where
-    /// `to_block` says the routine for the rare cases takes a block.
+    /// Returns `value` in the form that counting code needs. The routine for
+    /// the last claim gets the cell's block if `to_block` is set, and the cell
+    /// itself otherwise.
     pub(super) fn counted(
         self,
         b: &mut Builder<'_>,
@@ -300,17 +308,19 @@ impl Header {
         }
     }
 
-    /// The low bits of the cell `value`'s address: its tag and variant
-    /// where the address holds them.
+    /// Returns the low bits of the cell's address, which hold its tag and
+    /// variant if the address holds the tag.
     pub(super) fn code_of_value(self, b: &mut Builder<'_>, value: ValueId) -> ValueId {
         let at = b.convert(W, value);
         let mask = number(b, (1 << address_bits(self.word_bits)) - 1);
         b.binary(Binary::And, at, mask)
     }
 
-    /// The code in the address of a cell of `tag` and `variant`, where
-    /// the address holds one. It has room for every tag that is built, so an
-    /// arm for one without a code never runs.
+    /// Returns the code that the address of such a cell holds, or `None` if
+    /// addresses hold no code.
+    ///
+    /// A tag that doesn't fit also gives `None`. No cell is built with such a
+    /// tag, so a match arm for it never runs.
     pub(super) fn code(self, tag: u32, variant: u64) -> Option<u64> {
         let Layout::Address { tag_bits, flip } = self.layout else {
             return None;
@@ -319,9 +329,8 @@ impl Header {
         (code >> address_bits(self.word_bits) == 0).then_some(code)
     }
 
-    /// The tag of `object` as its address holds it, with the tag flipped
-    /// to zero flipped, and how to compare it with a tag, where the
-    /// address holds the tag.
+    /// Reads the code of the tag from the address of `object`, or returns
+    /// `None` if addresses don't hold the tag.
     pub(super) fn code_tag(self, b: &mut Builder<'_>, object: ValueId) -> Option<CodeTag> {
         let Layout::Address { tag_bits, flip } = self.layout else {
             return None;
@@ -376,8 +385,8 @@ impl Header {
         }
     }
 
-    /// The `count` bits `from` bits into word 0 of `object`: one narrow
-    /// load where they are whole bytes, and otherwise part of one byte.
+    /// Reads `count` bits of word 0 of `object`, starting at bit `from`. Whole
+    /// bytes take one narrow load. Other fields must be within one byte.
     fn bits(b: &mut Builder<'_>, object: ValueId, from: u16, count: u16) -> ValueId {
         let at = Self::at(u64::from(from / 8));
         if let Some(width) = Self::width(count) {
@@ -399,8 +408,8 @@ impl Header {
         b.binary(Binary::And, low, mask)
     }
 
-    /// Word 0 of a new cell whose fields take `fields` bytes, where cells
-    /// share it.
+    /// Returns word 0 of a new cell with `fields` bytes of fields, or `None` if
+    /// the tag and variant are apart from it.
     pub(super) fn shared(self, fields: u64, tag: u32, variant: u64) -> Option<Shared> {
         let capacity = self.capacity(fields);
         if let Layout::Address { .. } = self.layout {
@@ -429,9 +438,9 @@ impl Header {
         })
     }
 
-    /// Store a cell's tag and its variant in a block that holds its size
-    /// and mark: one a cell was given up in, where cells share word 0, and
-    /// any otherwise.
+    /// Stores the tag and variant of a cell built in an existing block. If
+    /// cells share word 0, the block must be a reused cell's, whose word 0
+    /// still has the size and the mark. Otherwise any block will do.
     pub(super) fn store(self, b: &mut Builder<'_>, object: ValueId, tag: u32, variant: u64) {
         match self.layout {
             Layout::Address { .. } => {}
@@ -443,9 +452,11 @@ impl Header {
         }
     }
 
-    /// One narrow store where the bits past the size are a width of
-    /// their own, and otherwise one each for the tag and the variant,
-    /// which every layout chosen then makes whole bytes.
+    /// Stores the tag and variant next to the size.
+    ///
+    /// One narrow store writes both if they are 8, 16 or 32 bits together.
+    /// Otherwise each needs a store of its own, and [`Self::shared_layouts`]
+    /// makes both whole bytes in that case.
     fn store_beside_size(
         self,
         b: &mut Builder<'_>,
@@ -486,7 +497,7 @@ impl Header {
         }
     }
 
-    /// Word 0 of a cell but for its size.
+    /// Returns word 0 of a cell without its size.
     fn shared_word(self, size_bits: u16, tag_bits: u16, tag: u32, variant: u64) -> u64 {
         let tag = u64::from(tag);
         let variant_bits = self.word_bits - size_bits - tag_bits;
@@ -518,9 +529,9 @@ impl Header {
         }
     }
 
-    /// The bytes of a cell laid out before the program runs, from its
-    /// start to its fields. It is immortal: nothing counts claims to it or
-    /// frees it, so no release reads its variant, and no search its size.
+    /// Returns the bytes of a constant cell, from its start to its fields. Its
+    /// count is immortal, so it is never released. Its variant and size are
+    /// therefore never read, and are zero here.
     pub(super) fn known(self, tag: u32) -> Vec<u8> {
         let word = usize::from(self.word_bits / 8);
         let immortal = u64::MAX >> (64 - self.word_bits);
@@ -541,13 +552,13 @@ impl Header {
     }
 }
 
-/// A tag as a cell's address holds it: `code`, the tag exclusive-ored
+/// The tag of a cell as its address holds it: `code` is the tag exclusive-ored
 /// with `flip`.
 #[derive(Clone, Copy)]
 pub(super) struct CodeTag {
     code: ValueId,
     flip: u64,
-    /// The greatest code.
+    /// The greatest code that the tag's bits can hold.
     most: u64,
 }
 
@@ -560,8 +571,8 @@ impl CodeTag {
         b.binary(Binary::Xor, self.code, flip)
     }
 
-    /// One where the tag is `tag`. A code of one bit is itself whether
-    /// it is one.
+    /// Returns 1 if the tag is `tag`, and 0 otherwise. If the code is a single
+    /// bit and 1 is expected, the code is already the answer.
     pub(super) fn equals(self, b: &mut Builder<'_>, tag: u64) -> ValueId {
         let code = tag ^ self.flip;
         if code == 1 && self.most == 1 {
@@ -572,7 +583,7 @@ impl CodeTag {
     }
 }
 
-/// Where a cell's block lies: `past` bytes before `at`.
+/// The place of a cell's block, which starts `past` bytes before `at`.
 #[derive(Clone, Copy)]
 pub(super) struct Located {
     pub at: ValueId,
@@ -580,18 +591,19 @@ pub(super) struct Located {
 }
 
 impl Located {
-    /// The place `bytes` into the block.
+    /// Returns the offset from `at` of the byte `bytes` into the block.
     pub(super) fn offset(self, bytes: u64) -> Offset {
         Offset::Bytes(i32::try_from(bytes - self.past).expect("checked object layout"))
     }
 
-    /// How far `bytes` into the block lies from `at`.
+    /// Returns the same distance as [`Self::offset`], as a number.
     pub(super) const fn bytes(self, bytes: u64) -> u64 {
         bytes - self.past
     }
 }
 
-/// How many low bits of a block's address are clear: it starts on a word.
+/// Returns how many low bits of a block's address are zero. Blocks start on a
+/// word boundary.
 const fn address_bits(word_bits: u16) -> u16 {
     match word_bits {
         64 => 3,
@@ -600,25 +612,25 @@ const fn address_bits(word_bits: u16) -> u16 {
     }
 }
 
-/// How many bits hold every number up to `most`.
+/// Returns how many bits are needed to hold every number up to `most`.
 fn bits(most: u64) -> u16 {
     u16::try_from(most.bit_width()).expect("at most 64")
 }
 
-/// Word 0 of a cell that shares it.
+/// The parts of word 0 of a new cell, and the request for its block.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shared {
-    /// The bytes of a block just large enough.
+    /// The size in bytes of the smallest block that fits.
     size: u64,
-    /// The bytes to ask the allocator for, for such a block.
+    /// The bytes to request from the allocator for such a block.
     capacity: u64,
-    /// Its mark, tag and variant.
+    /// The mark, the tag and the variant.
     rest: u64,
 }
 
 impl Shared {
-    /// A new block holding this word, but for its size where the
-    /// allocator left it larger.
+    /// Allocates a block with this word 0. If the allocator returned a larger
+    /// block, word 0 keeps that block's size.
     pub(super) fn allocate(self, b: &mut Builder<'_>, blocks: CellBlocks) -> ValueId {
         match blocks {
             CellBlocks::Listed(allocate) => {
@@ -649,36 +661,35 @@ impl Shared {
 pub(super) struct Library {
     pub allocate: FunctionId,
     pub releases: Releases,
-    /// What takes and gives up each kind of claim a field holds.
     pub claims: Claims,
 }
 
 const A: Class = Class::Address;
 const W: Class = Class::Word;
 
-/// What gives up an object where its claim may be the last: a routine of
-/// its family, or the release of its block; and for a cell, the code its
-/// address holds, where that is known.
+/// The routine to call when a claim may be an object's last. It is the release
+/// routine of the object's family, or the one that only frees a block. `code`
+/// is the code in a cell's address, if it is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Last {
     pub routine: FunctionId,
     pub code: Option<u64>,
 }
 
-/// What takes and gives up a claim, for walking what an object holds.
+/// The code and routines that take and release claims.
 #[derive(Clone, Copy)]
 pub(super) struct Claims {
     pub header: Header,
     pub retain: FunctionId,
-    /// The release of a block, which holds nothing.
+    /// The release routine for a block that holds no claims.
     pub naturals: FunctionId,
-    /// How a claim is counted where it is taken or given up, where it is.
+    /// How to count inline. If it is `None`, every claim is counted by a call.
     pub counting: Option<Counting>,
 }
 
 impl Claims {
-    /// Give up the claim of `kind` a leaf holds, `value`, which `last`
-    /// gives up where it is a cell's or a buffer's.
+    /// Releases the claim that a leaf holds. `kind` says what `value` is.
+    /// `last` is used if it is a cell or a buffer.
     pub(super) fn release(self, b: &mut Builder<'_>, kind: u64, value: ValueId, last: Last) {
         match kind {
             NATURAL => {
@@ -702,9 +713,9 @@ impl Claims {
         }
     }
 
-    /// [`Self::release`] for an element a list gives up where it is
-    /// replaced, which may be a value laid out before the program runs, as
-    /// the `Bottom` a `replace` leaves is: that is left as it is without a call.
+    /// Releases an element that a list replaces. The result is the same as with
+    /// [`Self::release`]: a constant, such as the `Bottom` that a `replace`
+    /// leaves, has an immortal count and isn't written to.
     pub(super) fn release_replaced(
         self,
         b: &mut Builder<'_>,
@@ -730,8 +741,8 @@ impl Claims {
         }
     }
 
-    /// Give up a claim to `object`, which `last` gives up where it may be
-    /// the last.
+    /// Releases a claim to `object`, calling `last` if it may be the last
+    /// claim.
     fn give(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
         match self.counting {
             Some(counting) => counting.give(b, object, last),
@@ -741,9 +752,9 @@ impl Claims {
         }
     }
 
-    /// Take another claim of `kind` to what a leaf holds, `value`: none
-    /// for an immediate natural. A cell's address holds `code` where that
-    /// is known.
+    /// Takes another claim to the value of a leaf. An immediate natural has no
+    /// claims, so nothing happens to it. `code` is the code in a cell's
+    /// address, if it is known.
     pub(super) fn retain(self, b: &mut Builder<'_>, kind: u64, value: ValueId, code: Option<u64>) {
         match kind {
             NATURAL => {
@@ -775,8 +786,8 @@ impl Claims {
         }
     }
 
-    /// The object of the natural whose handle is `value`, which names it
-    /// one past it.
+    /// Returns the address of a natural's object. A handle is one more than
+    /// that address.
     fn natural(b: &mut Builder<'_>, value: ValueId) -> ValueId {
         let claim = b.convert(W, value);
         let one = number(b, 1);
@@ -784,8 +795,8 @@ impl Claims {
         b.convert(A, at)
     }
 
-    /// One where a word holds an immediate natural rather than a handle:
-    /// where its lowest bit is clear, which a handle's is not.
+    /// Returns 1 if a word holds an immediate natural, whose lowest bit is
+    /// clear. The lowest bit of a handle is set.
     fn small(b: &mut Builder<'_>, value: ValueId) -> ValueId {
         let claim = b.convert(Class::Word, value);
         let bit = b.convert(Class::fixed(1), claim);
@@ -794,18 +805,19 @@ impl Claims {
     }
 }
 
-/// What a program's cells are, for writing their release routines.
+/// The facts about a program's cells that their release routines are written
+/// from.
 #[derive(Clone, Copy)]
 pub(super) struct Cells<'a> {
     pub header: Header,
     pub families: &'a Families,
     pub codes: &'a Codes,
-    /// Where the program keeps its counted cells in runs of one size.
+    /// The runs that counted cells are kept in, if the program uses them.
     pub runs: Option<&'a Runs>,
     pub packed: &'a [Packed],
 }
 
-/// Append the routines that give up cells, and declare those that give up
+/// Defines the routines that release cells, and declares those that release
 /// buffers, which [`super::sequence::append`] defines.
 pub(super) fn append(
     program: &mut Program,
@@ -829,7 +841,6 @@ pub(super) fn number(b: &mut Builder<'_>, value: u64) -> ValueId {
     b.constant(W, value)
 }
 
-/// The address `bytes` bytes past `object`.
 pub(super) fn byte_offset(b: &mut Builder<'_>, object: ValueId, bytes: ValueId) -> ValueId {
     let base = b.convert(W, object);
     let address = b.binary(Binary::Add, base, bytes);
@@ -867,9 +878,9 @@ mod tests {
         }
     }
 
-    /// Each row is a word, what the cells need, the layout chosen and
-    /// where the fields then begin. A block is at most five words more
-    /// than its cell's fields.
+    /// Each row has the word size, the needs, the expected layout and the
+    /// offset of the first field. A block is at most five words larger than its
+    /// cell's fields.
     #[test]
     fn header_holds_tag_and_variant_in_the_address_where_they_fit() {
         let cases = [
@@ -928,8 +939,8 @@ mod tests {
         }
     }
 
-    /// The tag most families build their cells with fields as is flipped
-    /// to a code of zero, and each other tag the same way.
+    /// With `flip` 1, tag 1 has the code 0. The other tags are exclusive-ored
+    /// with 1 too.
     #[test]
     fn code_flips_the_tag_given_zero() {
         let flipped = Needs {
@@ -953,8 +964,8 @@ mod tests {
         assert_eq!(Header::of(64, needs).layout, apart(Width::Bits32));
     }
 
-    /// A program whose cells hold no cell builds few, so its allocator
-    /// is spared telling them apart.
+    /// If no cell holds another, a program builds few cells. The allocator then
+    /// doesn't have to mask their sizes.
     #[test]
     fn cells_holding_no_cell_keep_tag_and_variant_apart() {
         let needs = Needs {

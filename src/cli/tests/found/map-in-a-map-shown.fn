@@ -1,6 +1,6 @@
-# The search for recursion at a growing type remembered its results by the
-# address of a type, which another type could reuse: "this recursive call uses
-# `List.inspect` at a larger type".
+# This was rejected with "this recursive call uses `List.inspect` at a larger
+# type". The search for such calls remembered its results by the address of a
+# type, and another type could later have the same address.
 
 package {}
 

@@ -1,17 +1,19 @@
-//! Tests programs `faun check` must reject or warn of, against its exact
+//! Tests programs that `faun check` must reject or warn about, by its exact
 //! standard error.
 //!
 //! Each case under `tests/refused/` is a file `<case>.fn`, or a directory
-//! `<case>/` with entry `main.fn` for a case that needs more than one module.
-//! `<case>.err` contains its whole standard error, verbatim, so a diagnostic
-//! that loses its place, its caret or its help fails. The cases that are not
-//! Faun's syntax are in `tests/refused_syntax/`, since faun-lang/tree-sitter-faun
-//! parses every other program here each night. Those in `tests/warned/` are
-//! accepted, with warnings.
+//! `<case>/` with the entry `main.fn` if it needs more than one module.
+//! `<case>.err` contains its whole standard error. So a message that loses its
+//! position, its caret or its help fails the test.
 //!
-//! `just bless` rewrites every `.err` from the current output; review the
-//! diff, since that review is why they are kept. Each case is its own test,
-//! so one can run alone and one failure does not hide another.
+//! The cases in `tests/refused_syntax/` aren't valid Faun syntax. They are in a
+//! separate directory because faun-lang/tree-sitter-faun parses all the other
+//! programs here each night. The programs in `tests/warned/` are accepted with
+//! warnings.
+//!
+//! `just bless` rewrites every `.err` from the current output. Always review
+//! the diff. Each case is a test of its own, so you can run one alone, and one
+//! failure doesn't hide another.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,8 +114,8 @@ fn check(case: &Case) -> Result<(), Failed> {
         .args(["check", "--target", "x86_64-linux"])
         .arg(&case.entry)
         .current_dir(&case.directory)
-        // Output off a terminal is uncoloured unless the environment forces
-        // colour, which these tests must not inherit.
+        // The output isn't a terminal, so it has no colour unless the
+        // environment forces it. The test must not inherit that setting.
         .env_remove("CLICOLOR_FORCE")
         .env_remove("FORCE_COLOR")
         .output()
@@ -168,9 +170,9 @@ fn check_colors() -> Result<(), Failed> {
         .output()
         .map_err(|error| format!("cannot run faun: {error}"))?;
     let reported = String::from_utf8(output.stderr).map_err(|_| "faun wrote non-UTF-8")?;
-    // The colours follow rustc: `error` bold red, the message bold, the
-    // gutter bold blue, where it happened bold red, the other place and its
-    // label bold blue, `help` bright cyan.
+    // The colours follow rustc. `error` is bold red and the message is bold.
+    // The gutter is bold blue, the place of the error is bold red, and the
+    // other place and its label are bold blue. `help` is bright cyan.
     let painted = [
         "\x1b[1;31merror\x1b[0m\x1b[1m: `blocks` takes 1 argument, but 0 were given\x1b[0m\n",
         " \x1b[1;34m-->\x1b[0m a_method",
@@ -202,8 +204,8 @@ fn strip_colors(text: &str) -> String {
     plain
 }
 
-/// An `.err` left behind when its case moved or was removed fails, rather
-/// than staying as a file nobody reads.
+/// Fails if an `.err` file has no case, which happens when the case is moved or
+/// removed. Otherwise nobody would notice the file.
 fn check_orphans() -> Result<(), Failed> {
     let cases = collect_cases();
     let mut orphans = Vec::new();

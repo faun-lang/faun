@@ -1,5 +1,6 @@
-# A number proved to be zero from a list's length printed as nothing on the
-# 6502, and a list of one such number as an empty list.
+# The compiler proves from a list's length that a number is zero. The 6502
+# printed nothing for such a number, and an empty list for a list that holds
+# one.
 
 package {}
 

@@ -1,7 +1,8 @@
-//! Represent name-resolved frontend code.
+//! The program after names are resolved.
 //!
-//! Interned symbols identify globals, and local indexes are scoped to one
-//! clause. Site identity is independent of diagnostic spans.
+//! An interned symbol identifies a global, and an index identifies a local
+//! within its clause. The identity of a site doesn't depend on its span, which
+//! is for errors.
 
 use crate::literal::{Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -26,11 +27,11 @@ pub struct Module {
     pub visible_constructors: Vec<Symbol>,
     pub unimported_constructors: Vec<UnimportedConstructor>,
     pub items: Vec<Item>,
-    /// Generated expectations appear in source order and use names unavailable
-    /// to source code.
+    /// The definitions generated for `expect` lines, in source order. Source
+    /// code can't write their names.
     pub expectations: Vec<Symbol>,
-    /// An example uses its definition's caller-visible name, such as
-    /// `Str.trim`.
+    /// Each expectation that is an example, with the name of the definition it
+    /// documents as a caller writes it, such as `Str.trim`.
     pub examples: Vec<(Symbol, Symbol)>,
 }
 
@@ -58,9 +59,9 @@ pub struct WrapperDecl {
     pub fields: Fields,
 }
 
-/// Who reads a wrapped record's fields. They follow the constructor: a
-/// module that exports `T.*` publishes them, and one that exports `T` keeps
-/// them.
+/// Who may read the fields of a wrapped record. A module that exports the
+/// constructor, with `T.*`, makes the fields public. A module that exports only
+/// `T` keeps them private.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fields {
     Public,
@@ -84,7 +85,7 @@ pub enum MethodItem {
 pub struct SignatureDecl {
     pub span: Span,
     pub name: Symbol,
-    /// Method lookup and diagnostics still need the source spelling.
+    /// The name as the source writes it, for method lookup and errors.
     pub spelling: Symbol,
     pub parameters: Vec<Type>,
     pub arrow: Arrow,
@@ -97,14 +98,14 @@ pub struct SignatureDecl {
 pub enum SignatureSource {
     Written {
         parameters: Vec<Span>,
-        /// None where an alias gives the whole type.
+        /// Absent if an alias gives the whole type.
         arrow: Option<Span>,
         result: Span,
         constraints: Vec<Span>,
     },
-    /// An `expect` line returns a `Bool`.
+    /// The signature of an `expect` line, which returns a `Bool`.
     Expect,
-    /// The compiler supplies a derived member's and an entry's.
+    /// Supplied by the compiler, for a derived member or an entry.
     Implied,
 }
 
@@ -114,8 +115,9 @@ pub enum Constraint {
         variable: Symbol,
         member: Symbol,
         ty: Type,
-        /// The outermost alias identifies what the caller must require, as in
-        /// `Hasher(h)`.
+        /// The alias that the bound was written through, such as `Hasher(h)`.
+        /// If aliases are nested, it's the outermost, which is the one the
+        /// caller has to require.
         through: Option<Symbol>,
     },
     Alias {
@@ -129,9 +131,11 @@ pub enum Type {
     Named(Symbol, Vec<Self>),
     Variable(Symbol),
     Function(Vec<Self>, Arrow, Box<Self>),
-    /// An open row also allows tags from the caller.
+    /// The flag is true for an open row, which also allows tags from the
+    /// caller.
     Variants(Vec<ConstructorDecl>, bool),
-    /// An open record also allows fields from the caller.
+    /// The flag is true for an open record, which also allows fields from the
+    /// caller.
     Record(Vec<(Symbol, Self)>, bool),
     Tuple(Vec<Self>),
     /// Infer this type from the signed function's clauses.
@@ -150,7 +154,8 @@ impl Type {
         }
     }
 
-    /// Visits children in source order.
+    /// Rebuilds the type with each child replaced by the result of `child`, in
+    /// source order.
     ///
     /// # Errors
     /// Returns the first error from `child`.
@@ -223,23 +228,27 @@ impl LocalId {
     }
 }
 
-/// Cloning preserves a site's identity, while new occurrences need fresh IDs.
+/// The identity of a place in the program. A clone keeps its identity, and each
+/// new occurrence needs a fresh one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SiteId(pub u32);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Sites {
     next: u32,
-    /// An interpolation of an existing string uses the string itself.
+    /// The calls of `inspect` that string interpolations expand into. If the
+    /// value is already a `Str`, it's used without the call.
     #[serde(serialize_with = "crate::sorted::set")]
     interpolated: HashSet<SiteId>,
-    /// A constructor written as its word alone, without its type's name.
+    /// The constructors written without their type's name, such as `Ok` for
+    /// `Result.Ok`.
     #[serde(serialize_with = "crate::sorted::set")]
     words: HashSet<SiteId>,
-    /// The calls a record builder is written as.
+    /// The calls that a record builder, such as `f.{a: x, b: y}`, expands into.
     #[serde(serialize_with = "crate::sorted::set")]
     builds: HashSet<SiteId>,
-    /// A builder's field, by the site of the argument that passes it.
+    /// For an argument that passes a field of a record builder, the field's
+    /// name.
     #[serde(serialize_with = "crate::sorted::map")]
     built_fields: HashMap<SiteId, Symbol>,
     /// The `{}` that a block without a last value returns.
@@ -292,7 +301,8 @@ impl Sites {
         ending
     }
 
-    /// Whether `expression` returns the `{}` of a block without a last value.
+    /// Returns whether `expression` returns the `{}` of a block without a last
+    /// value.
     pub(crate) fn ends_empty(&self, expression: &Expr) -> bool {
         match &expression.kind {
             ExprKind::Block(body) => self.ends_empty(&body.result),
@@ -328,13 +338,14 @@ pub enum Pattern {
         sign: Sign,
         notation: Notation,
     },
-    /// The bounds are inclusive, and an absent bound is open.
+    /// A range includes both bounds. If a bound is absent, the range is open on
+    /// that side.
     Range(Option<Bound>, Option<Bound>),
     List(Vec<Self>, Option<Box<Self>>),
     Ending(Box<Self>, Vec<Self>),
     Record(Vec<(Symbol, Self)>, bool),
     Tuple(Vec<Self>),
-    /// String equality tests a value without covering a constructor.
+    /// Tested with string equality, so it doesn't cover a constructor.
     String(Vec<u8>),
     /// Every alternative must bind the same locals.
     Or(Vec<Self>),
@@ -342,13 +353,14 @@ pub enum Pattern {
 }
 
 impl Pattern {
-    /// Enumerates alternatives in source order.
+    /// Returns every combination of the alternatives in `patterns`, in source
+    /// order.
     #[must_use]
     pub fn rows(patterns: &[Self]) -> Vec<Vec<Self>> {
         product(patterns.iter().map(Self::choices).collect())
     }
 
-    /// Visits patterns in source order.
+    /// Returns the patterns directly inside this one, in source order.
     pub fn parts(&self) -> impl Iterator<Item = &Self> {
         let (before, list, fields, after): (_, &[Self], &[(Symbol, Self)], _) = match self {
             Self::Constructor(_, parts)
@@ -440,7 +452,8 @@ fn ending_choices(front: &Pattern, last: &[Pattern]) -> Vec<Pattern> {
         .collect()
 }
 
-/// The first column varies slowest.
+/// Returns a row for each way to pick one pattern from every column. The first
+/// column varies slowest.
 fn product(columns: Vec<Vec<Pattern>>) -> Vec<Vec<Pattern>> {
     columns.into_iter().fold(vec![Vec::new()], |rows, column| {
         rows.iter()
@@ -497,7 +510,8 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// The first expression that passes `test`, this one before those in it.
+    /// Returns the first expression that passes `test`. An expression comes
+    /// before the ones inside it.
     pub(crate) fn find<'a>(&'a self, test: &impl Fn(&Self) -> bool) -> Option<&'a Self> {
         if test(self) {
             return Some(self);
@@ -520,7 +534,7 @@ impl Expr {
         let Ok(()) = visited;
     }
 
-    /// Stops at the first visitor error.
+    /// Visits children in evaluation order, and stops at the first error.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per expression form, so a new form must say what is inside it"
@@ -655,7 +669,7 @@ impl Expr {
     }
 }
 
-/// `value is pattern`, a test.
+/// The test `value is pattern`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Test {
     pub value: Expr,
@@ -663,10 +677,10 @@ pub struct Test {
     pub pattern_span: Span,
 }
 
-/// A `where` member reached through its type variable, as `a.zero` is.
+/// A `where` member reached through its type variable, such as `a.zero`.
 ///
-/// A misspelled value before a `.` reads the same way, and only the checker
-/// knows which names its signature bounds.
+/// A misspelled value before a `.` looks the same here. Only the checker can
+/// tell them apart, because it knows which names the signature bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssociatedMember {
     pub variable: Symbol,
@@ -682,7 +696,8 @@ pub enum ExprKind {
     Constructor(Symbol),
     Tag(Symbol),
     Associated(Box<AssociatedMember>),
-    /// An expression in error, of any type, which only a survey keeps.
+    /// An expression with an error, which can have any type. Only a survey
+    /// keeps these.
     Hole,
     Number(BigUint),
     Character(char),
@@ -698,12 +713,13 @@ pub enum ExprKind {
     Method(Box<Expr>, Symbol, Span, Vec<Expr>),
     Unary(UnaryOp, Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
-    /// An `Error` returns from the enclosing clause or lambda.
+    /// The expression `value?`, which returns an `Error` from the enclosing
+    /// clause or lambda.
     Try(Box<Expr>),
     Return(Box<Expr>),
     If(Box<Expr>, Box<Expr>, Box<Expr>),
-    /// Bindings are visible along an `&` chain and in the condition's `then`
-    /// branch.
+    /// The names that the test binds are visible in the rest of an `&` chain
+    /// and in the condition's `then` branch.
     Is(Box<Test>),
     /// The arm's bindings are visible in the guard and body.
     Match(Box<Expr>, Vec<Arm>),

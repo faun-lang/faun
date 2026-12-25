@@ -1,5 +1,5 @@
-# The alias may write `*`, and may name a parameter's type, but not a
-# value the definition gives out.
+# An alias can contain `*`, and a parameter can have such an alias as its type.
+# A result can't.
 Open = [A, *]
 
 code : Open -> Nat

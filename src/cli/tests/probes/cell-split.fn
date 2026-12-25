@@ -1,5 +1,5 @@
-# The column and row of each of `n` cells of a grid, from its position and
-# a width read from the arguments, which nothing bounds.
+# Computes the column and row of `n` cells of a grid from their positions. The
+# width depends on the program's arguments, so the compiler has no bound for it.
 
 package {}
 
