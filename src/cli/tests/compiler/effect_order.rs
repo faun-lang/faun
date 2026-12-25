@@ -144,3 +144,28 @@ fn an_effect_heads_a_method_chain() {
     assert_eq!(written, "a");
     assert_eq!(status, 7);
 }
+
+/// Turning what an effect answers into another tag does not run it again.
+#[test]
+fn an_effect_runs_once_where_its_answer_is_turned_into_another() {
+    let (written, status) = printed(
+        "effect-turned-into-another",
+        r#"
+    noted! : (Host, Nat) => Bool
+    noted!(host, n) -> if n == 1 then (
+      host.print!("one")
+      False
+    ) else (
+      host.print!("many")
+      True
+    )
+        "#,
+        r#"
+      is_long = if noted!(host, host.args!().size()) then False else True
+      host.print!(" ${is_long}")
+      host.exit!(0)
+        "#,
+        b"",
+    );
+    assert_eq!((written.as_str(), status), ("one True", 0));
+}
