@@ -1389,7 +1389,7 @@ fn keeps_a_difference_where_its_number_does_not_fit() {
     // `held - 2 == 254` asks whether `held` is 256, which 0..255 never is.
     let class = Class::fixed(8);
     let held = settled(&twice_less(class, 255, 254));
-    assert_eq!(count(&held, is_sub), 2);
+    assert_eq!(count(&held, is_sub), 1);
     assert_eq!(returns(&held), BigUint::from(0u8));
 }
 
@@ -3743,4 +3743,36 @@ fn a_sum_worked_out_again_is_the_sum_a_guard_compared() {
 fn a_sum_that_may_wrap_is_not_the_sum_a_guard_compared() {
     let [other, same] = [false, true].map(|repeated| answered(3, 4, repeated, Class::Word));
     assert_eq!(same, other);
+}
+
+/// Three numbers taken from `from` one after another. Where `read`, what is
+/// left after the first is returned too.
+fn taken_in_turn(class: Class, from: u64, read: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let from = unknown(b, class, from);
+        let [one, two, three] = [1, 2, 3].map(|number| b.constant(class, number));
+        let first = b.binary_at(class, Binary::Sub, from, one);
+        let second = b.binary_at(class, Binary::Sub, first, two);
+        let last = b.binary_at(class, Binary::Sub, second, three);
+        let result = if read {
+            b.binary_at(class, Binary::Xor, first, last)
+        } else {
+            last
+        };
+        let result = b.convert(Class::Word, result);
+        b.ret(&[result]);
+    });
+    p
+}
+
+#[test]
+fn takes_numbers_at_once_where_nothing_reads_what_is_left_between() {
+    let differences =
+        |class, from, read| count(&settled(&taken_in_turn(class, from, read)), is_sub);
+    // From four, a word wraps.
+    for (class, from) in [(Class::Word, 40), (Class::Word, 4), (SMALL, 40)] {
+        assert_eq!(differences(class, from, false), 1, "{class:?} {from}");
+        assert_eq!(differences(class, from, true), 2, "{class:?} {from}");
+    }
 }
