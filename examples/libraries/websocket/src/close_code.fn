@@ -1,0 +1,66 @@
+export {CloseCode}
+
+# Why a connection closes (RFC 6455, section 7.4): only a code that may be sent.
+CloseCode : Nat.(
+  # The connection did what it was for.
+  normal : CloseCode
+  normal = CloseCode(1000)
+
+  # The server is stopping, or a page was left.
+  going_away : CloseCode
+  going_away = CloseCode(1001)
+
+  # The peer broke the protocol.
+  protocol_error : CloseCode
+  protocol_error = CloseCode(1002)
+
+  # A message was of a kind that is not accepted.
+  unsupported : CloseCode
+  unsupported = CloseCode(1003)
+
+  # No code was given. A `Close` sent with it is empty.
+  unstated : CloseCode
+  unstated = CloseCode(1005)
+
+  # A message was not what its kind promises, such as text that is not UTF-8.
+  invalid_data : CloseCode
+  invalid_data = CloseCode(1007)
+
+  # A message broke a rule of the application's.
+  policy_violation : CloseCode
+  policy_violation = CloseCode(1008)
+
+  # A message was too large.
+  too_big : CloseCode
+  too_big = CloseCode(1009)
+
+  # Something failed at the server.
+  internal_error : CloseCode
+  internal_error = CloseCode(1011)
+
+  # Returns the code of that number, or `Error(Reserved)` where the number may
+  # not be sent. The numbers from 3000 are for libraries, and those from 4000 to
+  # 4999 for applications.
+  from_nat : Nat -> Result(CloseCode, [Reserved])
+  from_nat(number) -> number is (
+    1000..1003 | 1007..1014 | 3000..4999 then Ok(CloseCode(number))
+    _ then Error(Reserved)
+  )
+  expect CloseCode.from_nat(4001).map(.to_nat()) == Ok(4001)
+  expect CloseCode.from_nat(1006) == Error(Reserved)
+
+  expect [999, 1004, 1005, 1015, 2999, 5000].all(|number|
+    CloseCode.from_nat(number) == Error(Reserved)
+  )
+  expect [1000, 1003, 1007, 1014, 3000, 4999].all(|number|
+    CloseCode.from_nat(number).is_ok()
+  )
+
+  # Returns the code's number, which is 1005 for `unstated`.
+  to_nat : CloseCode -> Nat
+  to_nat(CloseCode(number)) -> number
+
+  equals : (CloseCode, CloseCode) -> Bool
+  hash_into : (CloseCode, h) -> h where Hasher(h)
+  inspect : CloseCode -> Str
+)

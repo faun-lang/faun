@@ -11,7 +11,11 @@ use crate::ir::{
 const BYTES: u32 = 16;
 
 fn slot(b: &mut Builder) -> ValueId {
-    b.frame(BYTES, Alignment::new(4).expect("a power of two"))
+    slot_of(b, BYTES)
+}
+
+fn slot_of(b: &mut Builder, bytes: u32) -> ValueId {
+    b.frame(bytes, Alignment::new(4).expect("a power of two"))
 }
 
 /// `add(slot, n)` adds `n` to the word at `slot`.
@@ -221,6 +225,75 @@ pub fn reaches_a_far_slot() -> Program {
     program
 }
 
+/// Each arm of a branch fills a slot of its own with the most bytes that fit beside one of
+/// before it, which both leave alone: 40 + 1 + 40 + 2.
+#[must_use]
+pub fn shares_a_slot_between_arms() -> Program {
+    let (mut program, main) = Program::new("main");
+    let add = declare_add(&mut program);
+    let choose = program.declare("choose", &[Word], &[Word]);
+    program.define(choose, |b, args| {
+        let kept = slot(b);
+        let forty = b.constant(Word, 40);
+        b.store(Width::Word, kept, Offset::Words(0), forty);
+        let large = crate::ir::FRAME_LIMIT - BYTES;
+        let arm = |b: &mut Builder, number| {
+            let at = slot_of(b, large);
+            let zero = b.constant(Word, 0);
+            b.store(Width::Word, at, Offset::Words(0), zero);
+            let number = b.constant(Word, number);
+            b.call(add, &[at, number]);
+            let sum = b.load(Width::Word, at, Offset::Words(0));
+            b.yield_(&[sum]);
+        };
+        let sum = b.if_(args[0], &[Word], |b| arm(b, 1), |b| arm(b, 2))[0];
+        let kept = b.load(Width::Word, kept, Offset::Words(0));
+        let total = b.binary(Binary::Add, kept, sum);
+        b.ret(&[total]);
+    });
+    program.define(main, |b, _| {
+        let one = b.constant(Word, 1);
+        let zero = b.constant(Word, 0);
+        let first = b.call_one(choose, &[one]);
+        let second = b.call_one(choose, &[zero]);
+        let total = b.binary(Binary::Add, first, second);
+        b.ret(&[total]);
+    });
+    program
+}
+
+/// A loop whose rounds take one arm and then the other, each with a slot whose address the
+/// loop carries on, so the second must not write where the first did: 7.
+#[must_use]
+pub fn keeps_a_slot_that_leaves_its_arm() -> Program {
+    let (mut program, main) = Program::new("main");
+    let own = Class::Frame(Slot::Own);
+    program.define(main, |b, _| {
+        let before = slot(b);
+        let zero = b.constant(Word, 0);
+        let one = b.constant(Word, 1);
+        b.store(Width::Word, before, Offset::Words(0), zero);
+        let held = b.loop_(&[zero, before], &[Word], |b, state| {
+            let [round, last] = [state[0], state[1]];
+            let arm = |b: &mut Builder, number| {
+                let at = slot(b);
+                let number = b.constant(Word, number);
+                b.store(Width::Word, at, Offset::Words(0), number);
+                b.yield_(&[at]);
+            };
+            let at = b.if_(round, &[own], |b| arm(b, 9), |b| arm(b, 7))[0];
+            let first = b.compare(Relation::Equal, round, zero);
+            b.exit_unless(first, |b| {
+                let held = b.load(Width::Word, last, Offset::Words(0));
+                b.break_(&[held]);
+            });
+            b.continue_(&[one, at]);
+        });
+        b.ret(&[held[0]]);
+    });
+    program
+}
+
 /// `deeper` keeps the most bytes of slots a frame may have and calls itself
 /// without end, so the stack runs out: a target reports it as it reports any
 /// deep stack.
@@ -248,7 +321,7 @@ pub fn recurses_without_end() -> Program {
 
 /// Every program here, with the status it exits with.
 #[must_use]
-pub fn all() -> [(&'static str, Program, u8); 7] {
+pub fn all() -> [(&'static str, Program, u8); 9] {
     [
         ("lends a slot", lends_a_slot(), 42),
         ("keeps slots apart", keeps_slots_apart(), 123),
@@ -265,5 +338,15 @@ pub fn all() -> [(&'static str, Program, u8); 7] {
         ),
         ("passes on a borrowed slot", passes_on_a_borrowed_slot(), 9),
         ("reaches a far slot", reaches_a_far_slot(), 5),
+        (
+            "shares a slot between arms",
+            shares_a_slot_between_arms(),
+            83,
+        ),
+        (
+            "keeps a slot that leaves its arm",
+            keeps_a_slot_that_leaves_its_arm(),
+            7,
+        ),
     ]
 }

@@ -1,32 +1,33 @@
-# `Pcg32` implements PCG-XSH-RR with 64 bits of private state.
-# Pass the returned state into the next draw. Save the original seed
-# before drawing if the run needs to be reproducible.
-# Use `host.entropy.bytes!` directly for secrets. Copying a generator
-# state repeats its draws.
+# Repeatable pseudorandom numbers from PCG32, which is PCG-XSH-RR with 64 bits
+# of state.
 
 package {}
 
 export {Pcg32}
 
+# A generator. Each draw returns the generator to draw from next. To draw from
+# the old one again repeats the draw.
+#
+# Anyone who has seen a few draws can work out the rest. Draw secrets from
+# `host.entropy.bytes!`.
 Pcg32 : U64.(
-  # Creates a generator from a seed.
-  #
-  # PCG starts from zero, advances, adds the seed and advances again. The first
-  # advance gives a constant, which is written below, so one advance is left.
+  # Creates the generator that always makes the same draws from this seed.
   seed : U64 -> Pcg32
+  # PCG starts from zero, steps, adds the seed and steps again. A step from
+  # zero gives the increment, so one step remains.
   seed(value) ->
     Pcg32((value + 0x14057b7ef767814f) * 0x5851f42d4c957f2d + 0x14057b7ef767814f)
 
-  # Creates a generator from 8 bytes of entropy, so that each run is different:
+  # Creates a generator from 8 bytes of entropy, so that each run differs:
   # `Pcg32.from_entropy!(host.entropy)`.
-  from_entropy! : e => Result(Pcg32, error)
-    where e.bytes! : (e, Nat) => Result(List(U8), error)
+  from_entropy! : e => Result(Pcg32, error) where
+    e.bytes! : (e, Nat) => Result(List(U8), error)
   from_entropy!(entropy) -> (
     bytes = entropy.bytes!(8)?
     Ok(seed(bytes.fold(0, |value, byte| (value << 8) | U64.of_u8(byte))))
   )
 
-  # Draws a 32-bit number, and returns it with the next state.
+  # Draws a number, each as likely as any other.
   next : Pcg32 -> (U32, Pcg32)
   next(Pcg32(state)) -> (
     xorshifted = ((state >> 18) ^ state) >> 27
@@ -35,78 +36,65 @@ Pcg32 : U64.(
     (value, Pcg32(state * 0x5851f42d4c957f2d + 0x14057b7ef767814f))
   )
 
-  # Returns an element chosen from `xs` and the state after the draw, or
-  # `Error(Empty)` when the list is empty.
+  # Draws one element, or returns `Error(Empty)` for an empty list.
   #
-  # The index is one draw modulo the size of the list, so some elements can be
-  # slightly more likely than others, as in `shuffle`.
+  # Where the size does not divide 2^32, the first elements are more likely by
+  # at most one draw in 2^32.
   choice : (Pcg32, List(a)) -> Result((a, Pcg32), [Empty])
-  choice(state, xs) -> (
+  choice(state, elements) -> (
     (value, after) = next(state)
-    picked = xs.get(value.to_nat() % xs.size()).set_error(Empty)?
+    picked = elements.get(value.to_nat() % elements.size()).set_error(Empty)?
     Ok((picked, after))
   )
 
-  # Returns a random permutation of `xs`, and the state after the draws.
-  #
-  # It is a Fisher–Yates shuffle, which swaps each element from the end with one
-  # at or before it. The position is a 32-bit draw modulo the number of elements
-  # left. When that number does not divide 2^32, some positions are slightly
-  # more likely than others.
+  # Puts the elements in a random order, with one draw for each. The draws are
+  # as uneven as those of `choice`.
   shuffle : (Pcg32, List(a)) -> (List(a), Pcg32)
-  shuffle(state, xs) -> walk(xs, xs.size(), state)
+  shuffle(state, elements) -> place(elements, elements.size(), state)
 )
 
-# Shuffles the first `count` elements, swapping them in place.
-walk : (List(a), Nat, Pcg32) -> (List(a), Pcg32)
-walk(xs, 0, state) -> (xs, state)
-walk(xs, count, state) -> (
+# Fisher and Yates's shuffle, from the end: swaps the last of the `left`
+# elements still to place with any of them.
+place : (List(a), Nat, Pcg32) -> (List(a), Pcg32)
+place(elements, 0, state) -> (elements, state)
+place(elements, left, state) -> (
   (value, next) = state.next()
-  walk(xs.swap(count - 1, value.to_nat() % count), count - 1, next)
+  place(elements.swap(left - 1, value.to_nat() % left), left - 1, next)
 )
 
-# Draws `count` elements from `xs` with replacement, each from the state after
-# the one before. An empty list is `Error(Empty)`.
-draws : (Pcg32, List(a), Nat) -> Result(List(a), [Empty])
-draws(_, _, 0) -> Ok([])
-draws(state, xs, count) -> (
-  (picked, after) = state.choice(xs)?
-  draws(after, xs, count - 1).map(.prepend(picked))
+# Draws from the same elements each time, for the expectations below.
+choices : (Pcg32, List(a), Nat) -> Result(List(a), [Empty])
+choices(_, _, 0) -> Ok([])
+choices(state, elements, count) -> (
+  (picked, after) = state.choice(elements)?
+  choices(after, elements, count - 1).map(.prepend(picked))
 )
 
-random_take : (Pcg32, Nat) -> List(U32)
-random_take(_, 0) -> []
-random_take(state, count) -> (
-  (value, next_state) = state.next()
-  random_take(next_state, count - 1).prepend(value)
+draws : (Pcg32, Nat) -> List(U32)
+draws(_, 0) -> []
+draws(state, count) -> (
+  (value, after) = state.next()
+  draws(after, count - 1).prepend(value)
 )
 
-# A fixed result, which depends on every draw and on the order of the swaps.
+# PCG's own code draws the same numbers from this seed.
+expect draws(Pcg32.seed(42), 6)
+  == [0xc2f57bd6, 0x6b07c4a9, 0x72b7b29b, 0x44215383, 0xf5af5ead, 0x68beb632]
+
+# The first three of those draws, modulo 5, are 1, 4 and 0.
+expect choices(Pcg32.seed(42), [10, 20, 30, 40, 50], 3) == Ok([20, 50, 10])
+expect choices(Pcg32.seed(7), [9], 4) == Ok([9, 9, 9, 9])
+expect Pcg32.seed(7).choice(List.range(0)).is_error()
+expect choices(Pcg32.seed(3), [2, 4, 6, 8], 64)
+  .ok_or([])
+  .all(|x| [2, 4, 6, 8].contains(x))
+
 expect (
   (shuffled, _) = Pcg32.seed(42).shuffle([1, 2, 3, 4, 5, 6, 7, 8])
   shuffled == [3, 5, 6, 2, 1, 8, 4, 7]
 )
 
-# A list of one element still takes a draw.
 expect (
   (shuffled, _) = Pcg32.seed(7).shuffle([9])
   shuffled == [9]
 )
-
-# Fixed results, which test the seeding, the state and the output.
-expect random_take(Pcg32.seed(42), 6)
-  == [0xc2f57bd6, 0x6b07c4a9, 0x72b7b29b, 0x44215383, 0xf5af5ead, 0x68beb632]
-
-# The first three of those draws modulo 5: 3270867926, 1795671209 and 1924641435
-# give the indices 1, 4 and 0.
-expect draws(Pcg32.seed(42), [10, 20, 30, 40, 50], 3) == Ok([20, 50, 10])
-
-# Every draw from a list of one element returns that element, and a draw from an
-# empty list is an error.
-expect draws(Pcg32.seed(7), [9], 4) == Ok([9, 9, 9, 9])
-expect Pcg32.seed(7).choice(List.range(0)).is_error()
-
-# Every element drawn is in the list.
-expect draws(Pcg32.seed(3), [2, 4, 6, 8], 64)
-  .ok_or([])
-  .all(|x| [2, 4, 6, 8].contains(x))

@@ -1,0 +1,193 @@
+//! Splits what waits in a task into states.
+//!
+//! A target declares three routines and the types they name, and this pass writes them:
+//!
+//! - `start_task!(value, work!)` calls `work!(value)`, which returns a `Step`, and
+//!   returns the same, or `Paused(ask, task)` at the first pause in it.
+//! - `pause_task!(ask, alone)` pauses the innermost task that was started, and returns
+//!   what that task is resumed with. Where nothing was started it returns `alone`.
+//! - `resume_task!(task, answer)` goes on from a pause, and returns as `start_task!` does.
+//!
+//! Every function between a start and a pause gets a copy that takes what to do next as a
+//! value, `After(T)`: one constructor for each place a waiting call is bound, whose
+//! fields are the locals read later and what the caller does next. Each copy returns a
+//! `Step`. Nothing is stored but data, and every call between copies is in tail position.
+//!
+//! The split needs two rules. A waiting call in tail position is passed the same `next`.
+//! One that is bound is passed a frame of the rest.
+//!
+//! What a task runs may start tasks in turn, since a call that starts or resumes one
+//! returns to where it is and does not wait itself.
+//!
+//! What was written stays, for calls outside tasks. There each pause is `alone`, so a
+//! program that starts no task is what it would be without any of this.
+//!
+//! Tasks of different results have one type, so their results are wrapped: `wrap` and
+//! `unwrap` go through a sum of every type that is wrapped. `key_of` writes a value as
+//! numbers, of any type and also of a task, for a test to tell states apart.
+//!
+//! [`sites`] finds what waits and what each wait keeps, [`states`] writes the types and the
+//! copies, [`alone`] is what is left outside tasks, and [`wrapped`] and [`keys`] write the
+//! last three.
+
+mod alone;
+mod keys;
+mod sites;
+mod states;
+mod wrapped;
+
+use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, TypeId};
+use crate::{TypeShape, type_shape};
+
+/// What a target declares of tasks, found by what provides it.
+struct Routines {
+    pause: FnId,
+    resume: FnId,
+    /// Each call of `start_task!`, a function of its own that calls the work.
+    starts: Vec<FnId>,
+    /// Whether each function reaches a pause.
+    waits: Vec<bool>,
+    step: TypeId,
+    /// `Paused`, which has what was asked and the rest of the task.
+    paused: CtorId,
+    /// The type of a paused task, which is what follows an answer.
+    task: TypeId,
+}
+
+pub(crate) fn split(program: &mut Program) {
+    let Some(&pause) = provided(program, "pause_task!").first() else {
+        return;
+    };
+    let starts = started(program);
+    let waits = waiting(program, pause, &starts);
+    wrapped::define(program);
+    if let Some(routines) = Routines::of(program, pause, starts, waits.clone()) {
+        let sites = sites::find(program, &routines);
+        states::write(program, &routines, sites);
+    }
+    keys::define(program);
+    alone::leave(program, pause, &waits);
+    program.redefined();
+    super::sweep::sweep(program);
+}
+
+/// The functions that a target declares as `name`, one for each type it is used at.
+fn provided(program: &Program, name: &str) -> Vec<FnId> {
+    program
+        .function_ids()
+        .filter(|&id| {
+            let provider = program.function(id).provider();
+            provider.is_some_and(|provider| program.name(provider) == name)
+        })
+        .collect()
+}
+
+/// The functions that start a task. Each passes what the work returned to `start_task!`,
+/// in whose place it is put.
+fn started(program: &mut Program) -> Vec<FnId> {
+    let marks = provided(program, "start_task!");
+    let calls = calls_of(program, &marks);
+    for &(_, call, args) in &calls {
+        let returned = program.atoms(args)[0];
+        program.terms.write(call, Expr::Atom(returned));
+    }
+    if !calls.is_empty() {
+        super::canonical(program);
+    }
+    calls.into_iter().map(|(function, ..)| function).collect()
+}
+
+/// Every call of one of `callees`, the function it is in and what it passes.
+fn calls_of(program: &Program, callees: &[FnId]) -> Vec<(FnId, ExprId, Range)> {
+    let mut found = Vec::new();
+    for function in program.function_ids() {
+        let Some(body) = program.function(function).body() else {
+            continue;
+        };
+        found.extend(
+            super::walk::within(program, body).filter_map(|id| match program.expr(id) {
+                Expr::Call(callee, args) if callees.contains(&callee) => Some((function, id, args)),
+                _ => None,
+            }),
+        );
+    }
+    found
+}
+
+impl Routines {
+    /// `None` where the program starts no task.
+    fn of(program: &Program, pause: FnId, starts: Vec<FnId>, waits: Vec<bool>) -> Option<Self> {
+        let step = program.function(*starts.first()?).result;
+        let ask = program.params(pause)[0];
+        let resume = *provided(program, "resume_task!").first()?;
+        let task = program.params(resume)[0];
+        let paused = constructors(program, step)
+            .find(|&ctor| *program.fields(ctor) == [ask, task])
+            .expect("a step that has what was asked and the rest");
+        Some(Self {
+            pause,
+            resume,
+            starts,
+            waits,
+            step,
+            paused,
+            task,
+        })
+    }
+
+    /// Whether the expression may pause the task it is in. What a start pauses is the task
+    /// that it started.
+    fn may_pause(&self, program: &Program, id: ExprId) -> bool {
+        super::walk::nested(program, [id]).any(|expr| match program.expr(expr) {
+            Expr::Call(callee, _) => self.waits[callee.index()] && !self.starts.contains(&callee),
+            _ => false,
+        })
+    }
+}
+
+/// Which functions reach a pause.
+fn waiting(program: &Program, pause: FnId, starts: &[FnId]) -> Vec<bool> {
+    let graph = program.graph();
+    let calls = &graph.calls;
+    let mut waits = vec![false; calls.len()];
+    waits[pause.index()] = true;
+    loop {
+        let mut changed = false;
+        for (at, callees) in calls.iter().enumerate() {
+            if !waits[at]
+                && callees
+                    .iter()
+                    .any(|id| waits[id.index()] && !starts.contains(id))
+            {
+                waits[at] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return waits;
+        }
+    }
+}
+
+fn has_no_values(program: &Program, ty: TypeId) -> bool {
+    type_shape(program, ty) == TypeShape::Uninhabited
+}
+
+fn constructors(program: &Program, ty: TypeId) -> impl Iterator<Item = CtorId> {
+    let count = u32::try_from(program.ctors(ty).len()).expect("few");
+    (0..count).map(move |tag| program.ctor_at(ty, tag))
+}
+
+fn local(level: usize) -> Atom {
+    Atom(Local::at(level))
+}
+
+fn stored(program: &mut Program, atoms: &[Atom]) -> Range {
+    program.terms.store_atoms(atoms.iter().copied())
+}
+
+/// A body that is one expression.
+fn only(program: &mut Program, tail: Expr) -> Body {
+    let tail = program.terms.push(tail);
+    program.terms.store_body(&[], tail)
+}

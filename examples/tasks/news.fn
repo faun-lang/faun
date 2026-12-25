@@ -1,0 +1,39 @@
+# The latest lines, numbered from the first ever added.
+
+export {News}
+
+News : {lines: List(List(U8)), end: Nat}.(
+  empty : News
+  empty = News({lines: [], end: 0})
+
+  # Returns how many lines were ever added.
+  end : News -> Nat
+  end(news) -> news.end
+
+  # Returns the news with the line added. It keeps the last hundred.
+  add : (News, List(U8)) -> News
+  add(news, line) ->
+    News({
+      lines: news.lines.append(line).drop(news.lines.size() + 1 - 100),
+      end: news.end + 1,
+    })
+
+  # Returns the lines from the number on. Fails with `NotYet` where there are none
+  # and with `Behind` where some of them are no longer kept.
+  after : (News, Nat) -> Result(List(List(U8)), [NotYet, Behind])
+  after(news, seen)
+    if seen == news.end then Error(NotYet)
+    if news.end - seen > news.lines.size() then Error(Behind)
+    else Ok(news.lines.drop(news.lines.size() - (news.end - seen)))
+)
+
+line : Nat -> List(U8)
+line(n) -> "${n}\n".to_utf8()
+
+two : News
+two = News.empty.add(line(1)).add(line(2))
+
+expect two.after(2) == Error(NotYet)
+expect two.after(1) == Ok([line(2)])
+expect List.range(101).fold(News.empty, |news, n| news.add(line(n))).after(0)
+  == Error(Behind)

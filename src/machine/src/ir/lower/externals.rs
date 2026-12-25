@@ -71,7 +71,7 @@ pub(super) fn contract(
     if let Some(known) = routines.get(name) {
         return Ok(known.clone());
     }
-    let parameters = program
+    let mut parameters = program
         .params(id)
         .iter()
         .filter(|&&ty| !is_empty(program, ty))
@@ -93,18 +93,25 @@ pub(super) fn contract(
             "`{name}` returns bytes, so its last parameter is how many there is room for"
         ));
     }
-    Ok(Routine::new(name, &onto(parameters, returns), returns))
+    if fills_onto(program, id) {
+        let before = parameters.len() - 2;
+        parameters[before] = Parameter::Onto;
+    }
+    Ok(Routine::new(name, &parameters, returns))
 }
 
-/// A routine that returns bytes and is passed bytes just before its room
-/// fills after them.
-fn onto(mut parameters: Vec<Parameter>, returns: Returns) -> Vec<Parameter> {
-    if let [.., before @ Parameter::Bytes, Parameter::Scalar(_)] = &mut parameters[..]
-        && matches!(returns, Returns::Filled(_))
-    {
-        *before = Parameter::Onto;
-    }
-    parameters
+/// Whether the routine is passed the kind of list it returns just before its
+/// room, which it then fills after that list.
+fn fills_onto(program: &barb::Program, id: barb::FnId) -> bool {
+    let barb::TypeShape::Product { constructor } =
+        barb::type_shape(program, program.function(id).result)
+    else {
+        return false;
+    };
+    matches!(
+        (program.params(id), program.fields(constructor)),
+        ([.., before, _], [list, _]) if before == list && byte_shaped(program, *list)
+    )
 }
 
 fn is_empty(program: &barb::Program, ty: barb::TypeId) -> bool {
@@ -192,15 +199,16 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
     let declared = program
         .function_ids()
         .filter(|&id| program.function(id).provider().is_some())
-        .filter_map(|id| contract(program, routines, id).ok());
+        .filter_map(|id| Some((id, contract(program, routines, id).ok()?)));
     barb::Target {
         word: routines.word(),
         longest: routines.length().high.unwrap_or(u64::MAX),
         floats: routines.floats(),
         routines: declared
-            .filter_map(|routine| {
+            .filter_map(|(id, routine)| {
+                let result = program.function(id).result;
                 Some(barb::RoutineBounds {
-                    result: external_result_bounds(&routine, routines)?,
+                    result: external_result_bounds(program, &routine, result, routines)?,
                     name: routine.name,
                 })
             })
@@ -209,29 +217,36 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
 }
 
 /// What a call of `routine` answers, as its contract says: a number of the
-/// class it answers, or the bytes a primitive filled and what it answered
-/// beside them. Every byte is one; the word beside them is a count or an
+/// class it answers, or the numbers a primitive filled and what it answered
+/// beside them. Each is any its type has; the word beside them is a count or an
 /// error that far short of the top of a word, `-errno`, so it is bounded by
 /// the word, never by how long a list can be, which would cut the error's
 /// high bits off and leave it a count.
 fn external_result_bounds(
+    program: &barb::Program,
     routine: &Routine,
+    result: barb::TypeId,
     routines: &Routines,
 ) -> Option<barb::ExternalValueBounds> {
     match routine.returns {
         Returns::Filled(_) => Some(barb::ExternalValueBounds::Fields(vec![
-            barb::ExternalValueBounds::Elements(Box::new(barb::ExternalValueBounds::Natural(BYTE))),
+            barb::ExternalValueBounds::Elements(Box::new(barb::ExternalValueBounds::Natural(
+                filled_element(program, result)?,
+            ))),
             barb::ExternalValueBounds::Natural(routines.word_bounds()),
         ])),
         _ => routine.bounds().map(barb::ExternalValueBounds::Natural),
     }
 }
 
-/// What a byte can be.
-const BYTE: barb::Bounds = barb::Bounds {
-    low: 0,
-    high: Some(255),
-};
+/// What an element of the list in `filled` can be, a pair of one and a number.
+fn filled_element(program: &barb::Program, filled: barb::TypeId) -> Option<barb::Bounds> {
+    let barb::TypeShape::Product { constructor } = barb::type_shape(program, filled) else {
+        return None;
+    };
+    let element = numbers_element(program, program.fields(constructor)[0])?;
+    Some(declared_bounds(program, element))
+}
 
 /// Each leaf's name, for a value of `ty` held as `carried`: the name of the
 /// field it is held in, reading through wrappers and flat products, where a

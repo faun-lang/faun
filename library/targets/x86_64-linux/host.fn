@@ -27,6 +27,7 @@ import shared.types {
   ReadError,
   LinesError,
   WriteError,
+  SyncError,
   CloseError,
   EntropyError,
   Instant,
@@ -38,6 +39,8 @@ import shared.types {
   ConnectError,
   ReceiveError,
   SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
   WatchError,
   WindowEvent.*,
   PresentError,
@@ -46,11 +49,29 @@ import shared.types {
 import shared.lines {write_every_line!}
 import shared.streams {finish!, try_finish!, serve_stdin!, try_serve_stdin!}
 import shared.reader {Reader, Line}
-import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, dbg_shown}
+import streams {Stdin.*, WatchedStdin, Stdout.*, Stderr.*, print_from!, dbg_shown}
 import files {Files.*, InputFile, OutputFile, EditFile}
 import directories {Directories.*, Directory}
 import shared.arguments {arguments!}
 import entropy {Entropy.*}
+import environment {Environment, read_environment!}
+import programs {
+  Programs.*,
+  Command,
+  command,
+  shell,
+  Streams,
+  Status,
+  StartError,
+  Process,
+  WatchedProcess,
+  RunLimits,
+  Finished,
+  RunError,
+}
+import pipes {
+  InputPipe, OutputPipe, WatchedInputPipe, WatchedOutputPipe, PipeWriteError
+}
 import clocks {WallClock.*, MonotonicClock.*}
 import network {
   Listeners.*,
@@ -58,7 +79,7 @@ import network {
   WatchedTcpListener,
   Connections.*,
   TcpStream,
-  NonblockingTcpStream,
+  ConnectingTcpStream,
   WatchedTcpStream,
   Datagrams.*,
   UdpSocket,
@@ -68,12 +89,21 @@ import network {
   StopRequests.*,
   WatchedStopRequests,
 }
-import display {Display, DisplaySocket, SharedMemory, DisplayError}
+import workers {
+  Workers.*, Worker, Sender, Receiver, WatchedSender, WatchedReceiver, ChannelError
+}
+import cores {Cores.*, Job}
+import tasks {both!, all!, first!, each_at_once!, with_shared!, Shared}
+import orders {try_every_order!, World, Tried}
+import display {Display}
+import sound {Sound}
+import local {LocalSocket, SharedMemory, LocalError}
 import system {argument_count!, argument_byte!, exit!: system_exit!}
 
 export {
   # The program
   Host.*,
+  Environment,
   # Streams
   Stdin,
   WatchedStdin,
@@ -106,7 +136,7 @@ export {
   WatchedTcpListener,
   Connections,
   TcpStream,
-  NonblockingTcpStream,
+  ConnectingTcpStream,
   WatchedTcpStream,
   Datagrams,
   UdpSocket,
@@ -119,17 +149,54 @@ export {
   Change,
   StopRequests,
   WatchedStopRequests,
+  # Tasks
+  both!,
+  all!,
+  first!,
+  each_at_once!,
+  with_shared!,
+  Shared,
+  try_every_order!,
+  World,
+  Tried,
+  # Threads
+  Workers,
+  Worker,
+  Sender,
+  Receiver,
+  WatchedSender,
+  WatchedReceiver,
+  Cores,
+  Job,
+  # Other programs
+  Programs,
+  Command,
+  command,
+  shell,
+  Streams,
+  Status,
+  Process,
+  WatchedProcess,
+  RunLimits,
+  Finished,
+  InputPipe,
+  OutputPipe,
+  WatchedInputPipe,
+  WatchedOutputPipe,
   # Windows
   WindowEvent.*,
   Display,
-  DisplaySocket,
+  LocalSocket,
   SharedMemory,
+  # Sound
+  Sound,
   # Errors
   IoError,
   OpenError,
   ReadError,
   LinesError,
   WriteError,
+  SyncError,
   CloseError,
   ListError,
   InspectError,
@@ -139,9 +206,15 @@ export {
   ConnectError,
   ReceiveError,
   SendError,
+  ReceiveDatagramError,
+  SendDatagramError,
   WatchError,
-  DisplayError,
   PresentError,
+  ChannelError,
+  LocalError,
+  StartError,
+  RunError,
+  PipeWriteError,
 }
 
 # A program runs as `start!(main!)`, so this signature gives the type of
@@ -161,7 +234,11 @@ start!(main!) -> main!(Host({
   stop_requests: StopRequests,
   monotonic_clock: MonotonicClock,
   wall_clock: WallClock,
+  workers: Workers,
+  cores: Cores,
   display: Display,
+  sound: Sound,
+  programs: Programs,
 }))
 
 # The capabilities that `main!` is passed, which depend on the target.
@@ -197,8 +274,16 @@ Host : {
   monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
+  # The capability to start threads that have effects, and channels to them.
+  workers: Workers,
+  # The capability to compute on other processors.
+  cores: Cores,
   # The compositor's display, to show windows on.
   display: Display,
+  # The sound server, to play sound with.
+  sound: Sound,
+  # The capability to start other programs, which can do anything.
+  programs: Programs,
 }.(
   # Exits the program with the given status. Zero indicates success.
   exit! : (Host, U8) => []
@@ -209,14 +294,16 @@ Host : {
   args! : Host => List(List(U8))
   args!(_) -> arguments!(argument_count!({}), argument_byte!)
 
+  # Returns the environment variables the program was started with. They often
+  # hold secrets, so pass a library only those it needs.
+  environment! : Host => Environment
+  environment!(_) -> read_environment!({})
+
   # Writes the text to standard output. Exits with status 1 on failure.
   #
   # Use `host.stdout.write!` to handle the error yourself.
   print! : (Host, Str) => {}
-  print!(host, text) -> host.stdout.write!(text.to_utf8()) is (
-    Ok(_) then {}
-    Error(_) then host.exit!(1)
-  )
+  print!(_, text) -> print_from!(text, U64.zero)
 
   # Writes the text followed by a newline to standard output. Exits with
   # status 1 on failure.

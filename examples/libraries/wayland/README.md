@@ -32,8 +32,12 @@ The API and its `expect` examples are in [`src/`](src).
   Linux code. `Text` is never reported, because composing text needs the keymap.
   The compositor passes the keymap as a descriptor, which the library's reads
   drop.
-- GNOME draws no title bar or border for a window that does not draw its
-  own.
+- The compositor draws the title bar and border. GNOME and Weston draw none for
+  a window that does not draw its own.
+- The pointer is an arrow if the compositor offers shapes by name. Otherwise it
+  keeps the shape it had when it entered the window.
+- A picture has one pixel for each of the compositor's units, so a dense screen
+  shows it magnified.
 - Only the first seat is used, and only its pointer and keyboard.
 - Linux only.
 

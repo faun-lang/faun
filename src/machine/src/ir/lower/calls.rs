@@ -299,25 +299,22 @@ impl Lowering<'_> {
                 return ReturnValue::Value(self.taken(b, arguments, locals));
             }
             Callee::Sequence(barb::SequenceOperation::Replace) => {
-                return ReturnValue::Value(self.replaced(
-                    b,
-                    expr,
-                    CallSite {
-                        function,
-                        arguments,
-                    },
-                    locals,
-                ));
+                let call = CallSite {
+                    function,
+                    arguments,
+                };
+                let kept = self.without_emptied(b, expr, call, locals);
+                let locals = kept.as_deref().unwrap_or(locals);
+                return ReturnValue::Value(self.replaced(b, expr, call, locals));
             }
             Callee::Sequence(barb::SequenceOperation::Append) => {
-                return ReturnValue::Value(self.appended(
-                    b,
-                    CallSite {
-                        function,
-                        arguments,
-                    },
-                    locals,
-                ));
+                let call = CallSite {
+                    function,
+                    arguments,
+                };
+                let kept = self.without_emptied(b, expr, call, locals);
+                let locals = kept.as_deref().unwrap_or(locals);
+                return ReturnValue::Value(self.appended(b, call, locals));
             }
             Callee::Sequence(
                 operation @ (barb::SequenceOperation::ReverseOnto

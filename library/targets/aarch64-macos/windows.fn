@@ -76,13 +76,23 @@ Window : [Window(Parts)].(
   events! : Window => (Window, List(WindowEvent))
   events!(Window(parts)) -> (
     pool = pool!({})
-    heard = pumped!(parts, [])
+    has_keyboard = message!(address(parts.window), "isKeyWindow").and(255) != U64.zero
+    (held_keys, heard) = pumped!(parts, []).fold((parts.held_keys, []), with_held)
     (measured, _) = measure!(parts.view, selector!(name("frame")), [], 32)
     closes = message!(address(parts.closes), "count")
     message!(address(parts.closes), "removeAllObjects")
     drain!(pool)
-    sized = resized!(parts, whole(float_at(measured, 2)), whole(float_at(measured, 3)))
-    events = if closes == 0 then heard else heard.append(CloseRequested)
+    # Another window hears a key released after this one has lost the keyboard.
+    (still_held, released) =
+      if has_keyboard then (held_keys, []) else ([], held_keys.map(KeyUp))
+    sized = resized!(
+      {held_keys: still_held, *parts},
+      whole(float_at(measured, 2)),
+      whole(float_at(measured, 3)),
+    )
+    events =
+      if closes == 0 then heard.concat(released)
+      else heard.concat(released).append(CloseRequested)
     offered!(sized, events, clock!(monotonic).to_nat())
   )
 
@@ -97,6 +107,7 @@ Window : [Window(Parts)].(
       Error(WrongSize({expected: parts.width * parts.height, found: pixels.size()})),
     )
   present!(Window(parts), pixels) -> (
+    pool = pool!({})
     image = draw!(parts.bitmap, pixels)
     # A layer fades from one picture to the next unless the change disables
     # that.
@@ -106,6 +117,7 @@ Window : [Window(Parts)].(
     message_with!(address(parts.layer), "setContents:", address(image))
     message!(transaction, "commit")
     image.release!()
+    drain!(pool)
     now = clock!(monotonic).to_nat()
     due = next_frame(now)
     parts.timer.start!(due - now)
@@ -115,7 +127,9 @@ Window : [Window(Parts)].(
   # Closes the window.
   close! : Window => {}
   close!(Window(parts)) -> (
+    pool = pool!({})
     message!(address(parts.window), "close")
+    drain!(pool)
     parts.window.release!()
     parts.layer.release!()
     parts.closes.release!()
@@ -167,6 +181,7 @@ Parts = {
   bitmap: Object,
   width: Nat,
   height: Nat,
+  held_keys: List(Nat),
   timer: Timer,
   is_offered: Bool,
   due: Nat,
@@ -225,6 +240,7 @@ opening!(application_class, title, width, height) -> (
     bitmap: bitmap!(U64.wrap(width), U64.wrap(height)),
     width,
     height,
+    held_keys: [],
     timer: Unwatched,
     is_offered: False,
     due: 0,
@@ -256,6 +272,20 @@ next_frame : Nat -> Nat
 next_frame(now) -> (now / frame_nanos + 1) * frame_nanos
 expect next_frame(0) == 16666667
 expect next_frame(16666667) == 33333334
+
+# The keys held and the events reported, with one more. The release of a key that is
+# not held was reported when the window lost the keyboard.
+with_held :
+  ((List(Nat), List(WindowEvent)), WindowEvent) -> (List(Nat), List(WindowEvent))
+with_held((held, events), KeyDown(key)) ->
+  (held.append(key), events.append(KeyDown(key)))
+with_held((held, events), KeyUp(key))
+  if held.contains(key) then
+    (held.drop_if(|other| other == key), events.append(KeyUp(key)))
+  else (held, events)
+with_held((held, events), event) -> (held, events.append(event))
+expect [KeyDown(4), KeyUp(5), KeyUp(4)].fold(([], []), with_held)
+  == ([], [KeyDown(4), KeyUp(4)])
 
 # Reports each waiting event of the window, up to the first one of another
 # window. Also passes the events on to AppKit, so that the window can be moved,

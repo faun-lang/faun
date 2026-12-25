@@ -1,0 +1,59 @@
+export {Unmasked.*, MaskKey.*, Masking}
+
+# What a connection masks the frames it sends with (RFC 6455, section 5.3).
+Masking(k) = where
+  k.key_bytes : k -> List(U8)
+  & k.apply : (k, List(U8)) -> List(U8)
+
+# What a server sends frames with: they are not masked.
+Unmasked : [Unmasked].(
+  key_bytes : Unmasked -> List(U8)
+  key_bytes(_) -> []
+
+  apply : (Unmasked, List(U8)) -> List(U8)
+  apply(_, bytes) -> bytes
+)
+
+# What a client masks a frame with, so that a page cannot choose the bytes that a
+# proxy between sees. Draw a new one for each frame from the host's `Entropy`.
+MaskKey : [MaskKey(U8, U8, U8, U8)].(
+  # Returns the key of the first four bytes, or `Error(TooShort)` where there are
+  # fewer.
+  from_bytes : List(U8) -> Result(MaskKey, [TooShort])
+  from_bytes([a, b, c, d, *_]) -> Ok(MaskKey(a, b, c, d))
+  from_bytes(_) -> Error(TooShort)
+  expect MaskKey.from_bytes([1, 2, 3]) == Error(TooShort)
+
+  key_bytes : MaskKey -> List(U8)
+  key_bytes(MaskKey(a, b, c, d)) -> [a, b, c, d]
+
+  # Returns the bytes masked, or masked bytes as they were.
+  apply : (MaskKey, List(U8)) -> List(U8)
+  apply(key, bytes) -> (
+    key_bytes = key.key_bytes()
+    bytes.with_index().map(|(at, byte)| byte ^ key_bytes.get(at % 4).ok_or(0))
+  )
+
+  # Returns the key for the bytes after that many.
+  skip : (MaskKey, Nat) -> MaskKey
+  skip(MaskKey(a, b, c, d), count) -> count % 4 is (
+    0 then MaskKey(a, b, c, d)
+    1 then MaskKey(b, c, d, a)
+    2 then MaskKey(c, d, a, b)
+    _ then MaskKey(d, a, b, c)
+  )
+
+  equals : (MaskKey, MaskKey) -> Bool
+  inspect : MaskKey -> Str
+)
+
+# Masking twice changes nothing, and a payload may be masked in pieces.
+expect (
+  key = MaskKey(0x37, 0xfa, 0x21, 0x3d)
+  bytes = List.range(40).map(U8.wrap)
+  masked = key.apply(bytes)
+  key.apply(masked) == bytes
+    & List.range(9).all(|at|
+      key.apply(bytes.keep(at)).concat(key.skip(at).apply(bytes.drop(at))) == masked
+    )
+)

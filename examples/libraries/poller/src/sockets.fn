@@ -1,0 +1,124 @@
+# The sockets a poller owns, by slot. Each is a resource, so one is taken out of the
+# list for as long as an operation uses it.
+
+import faun.host {
+  Address,
+  ConnectError,
+  Datagram,
+  Watcher,
+  ConnectingTcpStream,
+  WatchedStdin,
+  WatchedTcpListener,
+  WatchedTcpStream,
+  WatchedUdpSocket,
+}
+
+export {Socket.*, put!, close_all!}
+
+# What is in a slot. An operation on a socket of another kind returns
+# `Error(Other(9))`, the system's `EBADF`, which the types of ids rule out.
+Socket : [
+  Vacant,
+  Listener(WatchedTcpListener),
+  Unconnected(ConnectingTcpStream),
+  Stream(WatchedTcpStream),
+  Datagrams(WatchedUdpSocket),
+  Input(WatchedStdin),
+].(
+  # Returns the next connection, which the watcher reports under the key.
+  accept! : (Socket, Watcher, U64) =>
+    Result(Socket, [WouldWait, TooManyOpen, Stopped, Other(Nat)])
+  accept!(Listener(listener), watcher, key) ->
+    listener.accept!(watcher, key).map(Stream)
+  accept!(_, _, _) -> Error(Other(9))
+
+  # Returns the stream once it has connected, what to finish later, or why it did not
+  # connect, which closes it.
+  finish! : Socket => [Ready(Socket), WouldWait(Socket), Failed(ConnectError)]
+  finish!(Unconnected(stream)) -> stream.finish!() is (
+    Ready(connected) then Ready(Stream(connected))
+    WouldWait(pending) then WouldWait(Unconnected(pending))
+    Failed(error) then Failed(error)
+  )
+  finish!(other) -> (
+    other.close!()
+    Failed(Other(9))
+  )
+
+  read_onto! : (Socket, List(U8), Nat) =>
+    (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)]))
+  read_onto!(Stream(stream), bytes, count) -> stream.read_onto!(bytes, count)
+  read_onto!(_, bytes, _) -> (bytes, Error(Other(9)))
+
+  read_input! : (Socket, List(U8), Nat) =>
+    (List(U8), Result(Nat, [WouldWait, IsADirectory, Stopped, Other(Nat)]))
+  read_input!(Input(input), bytes, count) -> input.read_onto!(bytes, count)
+  read_input!(_, bytes, _) -> (bytes, Error(Other(9)))
+
+  write_some_pieces! : (Socket, List(List(U8))) =>
+    Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
+  write_some_pieces!(Stream(stream), pieces) -> stream.write_some_pieces!(pieces)
+  write_some_pieces!(_, _) -> Error(Other(9))
+
+  finish_writing! : Socket => {}
+  finish_writing!(Stream(stream)) -> (
+    _ = stream.finish_writing!()
+    {}
+  )
+  finish_writing!(_) -> {}
+
+  peer_address! : Socket => Result(Address, [Closed, Other(Nat)])
+  peer_address!(Stream(stream)) -> stream.peer_address!() is (
+    Ok(address) then Ok(address)
+    Error(Other(code)) then Error(Other(code))
+  )
+  peer_address!(_) -> Error(Other(9))
+
+  receive! : (Socket, Nat) => Result(Datagram, [WouldWait, TooLong, Other(Nat)])
+  receive!(Datagrams(socket), longest) -> socket.receive!(longest)
+  receive!(_, _) -> Error(Other(9))
+
+  send! : (Socket, Address, List(U8)) =>
+    Result({}, [WouldWait, TooLong, Unreachable, Denied, Closed, Other(Nat)])
+  send!(Datagrams(socket), address, bytes) -> socket.send!(address, bytes) is (
+    Ok(_) then Ok({})
+    Error(error) then Error(error)?
+  )
+  send!(_, _, _) -> Error(Other(9))
+
+  close! : Socket => {}
+  close!(Vacant) -> {}
+  close!(Listener(listener)) -> (
+    _ = listener.close!()
+    {}
+  )
+  close!(Unconnected(stream)) -> (
+    _ = stream.close!()
+    {}
+  )
+  close!(Stream(stream)) -> (
+    _ = stream.close!()
+    {}
+  )
+  close!(Datagrams(socket)) -> (
+    _ = socket.close!()
+    {}
+  )
+  close!(Input(input)) -> input.close!()
+)
+
+# Has the socket in a slot, and closes what was there.
+put! : (List(Socket), Nat, Socket) => List(Socket)
+put!(sockets, slot, socket) if slot < sockets.size() then (
+  (earlier, kept) = sockets.replace(slot, socket)
+  earlier.close!()
+  kept
+)
+  else put!(sockets.append(Vacant), slot, socket)
+
+close_all! : List(Socket) => {}
+close_all!([]) -> {}
+close_all!([socket, *rest]) -> (
+  socket.close!()
+  close_all!(rest)
+)

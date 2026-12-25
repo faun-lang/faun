@@ -1,0 +1,23 @@
+# A server on every processor that returns the same text for every request.
+
+package {
+  uses: {
+    http: "../../../../examples/libraries/http/src/http",
+    http_parallel: "../../../../examples/libraries/http/parallel/src/parallel",
+  },
+}
+
+import faun {Ip}
+import http {default_server_settings, text}
+import http_parallel {serve_in_parallel!}
+
+main!(host) -> (
+  port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
+  served = serve_in_parallel!(
+    host,
+    {ip: Ip.loopback, port},
+    default_server_settings,
+    |_| text(200, "Hello, world!"),
+  )
+  host.exit!(if served.is_ok() then 0 else 1)
+)

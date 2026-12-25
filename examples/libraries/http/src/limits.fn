@@ -1,0 +1,10 @@
+export {Limits, default_limits}
+
+# The most bytes a connection keeps of what its peer sends: `head` for a start
+# line and its headers, for the line before each chunk, and for trailers, and
+# `body` for a body, counted without its chunks' framing.
+Limits = {head: Nat, body: Nat}
+
+# 64 KiB of head and 1 MiB of body.
+default_limits : Limits
+default_limits = {head: 65536, body: 1048576}

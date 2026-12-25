@@ -481,6 +481,44 @@ fn close_after_closes_whatever_was_returned() {
     }
 }
 
+/// `ended!` keeps its file in every arm, one of which calls it again, so its
+/// callers learn that they still have the file and that `end!` takes it.
+#[test]
+fn function_that_calls_itself_in_an_arm_lends() {
+    let package = Package::new(
+        "lent-by-recursion",
+        "import faun.host {InputFile}
+
+         main!(host) -> host.files.open!(\"a.txt\") is (
+           Ok(file) then (
+             size = end!(file)
+             host.println!(\"${size}\")
+             host.exit!(0)
+           )
+           Error(_) then host.exit!(1)
+         )
+
+         end! : InputFile => Nat
+         end!(file) -> (
+           size = ended!(file, 2)
+           _ = file.close!()
+           size
+         )
+
+         ended! : (InputFile, Nat) => Nat
+         ended!(file, left) -> file.size!() is (
+           Ok(size) if left == 0 then size
+           Ok(_) then ended!(file, left - 1)
+           Error(_) then 0
+         )",
+    );
+    let files = Directory::from([("a.txt".to_owned(), b"four".to_vec())]);
+    let ExitedAmongFiles {
+        status, written, ..
+    } = support::run_with_files(&package.entry(), files);
+    assert_eq!((status, written.as_str()), (0, "4\n"));
+}
+
 /// A loop that only reads the file lends it, also where its branches meet.
 #[test]
 fn close_after_closes_what_a_loop_reads() {

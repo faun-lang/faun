@@ -1,0 +1,22 @@
+# Has the server ask itself for a page every two seconds, and notes how long that took.
+
+import http {Method.*, request_to, fetch_with!, default_limits}
+import faun {Ip}
+import faun.host {Host, Shared}
+import room {Room}
+
+export {watch_pulse!}
+
+watch_pulse! : (Host, Shared(Room), U16) => Result({}, _)
+watch_pulse!(host, room, port) -> (
+  host.monotonic_clock.sleep!(Duration.of_seconds(2))?
+  started = host.monotonic_clock.now!()
+  settings = {limits: default_limits, within: Duration.of_seconds(1)}
+  health = request_to(Get, "/health")
+  fetched = fetch_with!(host, {ip: Ip.loopback, port}, settings, health)
+  if fetched is Error(Stopped) return Error(Stopped)
+  took = host.monotonic_clock.now!().since(started)
+  pulse = if fetched is Ok({status: 200, *}) then After(took) else Silent
+  room.change!(|state| (state.with_pulse(pulse), {}))
+  watch_pulse!(host, room, port)
+)

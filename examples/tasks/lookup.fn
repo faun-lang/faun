@@ -1,0 +1,79 @@
+# Look up the addresses of any number of names at once, asking each server twice.
+#
+#     faun run examples/tasks/lookup.fn -- 9.9.9.9 example.com example.org
+#
+# The `lookup` example of `dns` does this for one name with a poller.
+
+package {uses: {dns: "../libraries/dns/src/dns"}}
+
+import dns {Kind.*, Lookup, Name, Record, Step.*, addresses, longest_response}
+import faun {Ip.*}
+import faun.host {Address, Host, UdpSocket, all!}
+
+# How long to wait for each server.
+patience : Duration
+patience = Duration.of_seconds(2)
+
+main!(host) -> asked(host.args!()) is (
+  Ok((server, names)) then (
+    _ = all!(names, |name| (
+      said = found!(host, server, name) is (
+        Ok(records) then addresses(records, name).map(Ip.to_text).join(", ")
+        Error(error) then "${error}"
+      )
+      host.println!("${name.to_text()}: ${said}")
+      Ok({})
+    ))
+    host.exit!(0)
+  )
+  Error(_) then (
+    host.eprintln!("usage: lookup SERVER NAME...")
+    host.exit!(2)
+  )
+)
+
+# The server and the names that the arguments give.
+asked : List(List(U8)) -> Result((Address, List(Name)), _)
+asked([_, server, *names]) -> (
+  ip = Ip.from_str(Str.from_utf8(server)?)?
+  Ok(({ip, port: 53}, names.try_map(|name| Name.from_str(Str.from_utf8(name)?))?))
+)
+asked(_) -> Error(Malformed)
+
+found! : (Host, Address, Name) => Result(List(Record), _)
+found!(host, server, name) -> (
+  id = host.entropy.bytes!(2)? is (
+    [high, low] then U16.of_be_bytes(high, low)
+    _ then 0
+  )
+  lookup = Lookup.start(name, Ipv4, [server, server], id)?
+  socket = host.datagrams.open!({ip: V4(0), port: 0})?
+  result = ask!(host, socket, lookup)
+  _ = socket.close!()
+  result
+)
+
+# Asks one server after another until one has responded.
+ask! : (Host, UdpSocket, Lookup) => Result(List(Record), _)
+ask!(host, socket, lookup) -> (
+  (server, query) = lookup.query()
+  heard = host.monotonic_clock.within!(patience, |_| (
+    socket.send!(server, query)?
+    listen!(socket, lookup)
+  ))
+  heard.ok_or(lookup.give_up()) is (
+    Done(result) then Ok(result?)
+    Asked(next) | Waiting(next) then ask!(host, socket, next)
+  )
+)
+
+# What to do after a datagram that is a response to the lookup.
+listen! : (UdpSocket, Lookup) => Result(Step, _)
+listen!(socket, lookup) -> socket.receive!(longest_response) is (
+  Ok({from, bytes}) then lookup.receive(from, bytes) is (
+    Waiting(same) then listen!(socket, same)
+    next then Ok(next)
+  )
+  Error(TooLong) then listen!(socket, lookup)
+  Error(error) then Error(error)
+)

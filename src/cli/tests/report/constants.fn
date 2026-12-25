@@ -1,0 +1,11 @@
+import faun.host {OutputMode.*}
+
+# Each text is written by the loop that writes any bytes, so each has a copy of
+# the loop.
+main!(host) -> (
+  host.files.open_output!("out", Overwrite) is Ok(file) else return host.exit!(1)
+  one = file.write!(">ONE Homo sapiens alu\n".to_utf8())
+  two = file.write!(">TWO IUB ambiguity codes\n".to_utf8())
+  _ = file.close!()
+  host.exit!(if one.is_ok() & two.is_ok() then 0 else 1)
+)

@@ -37,7 +37,9 @@ Every generated program ends, and uses each value it binds. Its library calls
 come from the table in `src/library.rs`. To test a new library function, add
 an entry there. Reference counts are easiest to get wrong when values are
 shared, so some programs share cells and drop them in different orders, or
-append to a list that is still used elsewhere.
+append to a list that is still used elsewhere. Others print from inside
+arguments, conditions, arms, callbacks and helpers that fail, so an effect that
+was moved, repeated or dropped changes the output.
 
 Each finding is a directory under `fuzz-findings`. `original.fn` is the
 program, `minimized.fn` is a smaller one that fails the same way, and

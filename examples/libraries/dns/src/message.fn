@@ -1,0 +1,280 @@
+# DNS messages, as RFC 1035 lays them out. Parsing takes any bytes at all, since
+# anyone can send a program a datagram.
+
+import faun {Ip.*}
+import name {Name, encode_name, name_at}
+
+export {
+  Kind.*, Data.*, Record, Response, Status, encode_query, parse_response, addresses
+}
+
+# A kind of record to ask for. `OtherKind` has the number of one that is not
+# named here.
+Kind : [
+  Ipv4, Ipv6, Mail, Texts, Services, NameServers, Aliases, HostNames, OtherKind(Nat)
+].(
+  equals : (Kind, Kind) -> Bool
+  inspect : Kind -> Str
+)
+
+# What a record says of its name. `OtherData` has the number of a kind that is
+# not read here, and its bytes.
+Data : [
+  Address(Ip),
+  # The name has the records of another.
+  Alias(Name),
+  # A server for the domain's mail. The lowest number is preferred.
+  MailServer(Nat, Name),
+  Text(List(List(U8))),
+  # The lowest priority is preferred, and among equals the weights share out
+  # the clients.
+  Service({priority: Nat, weight: Nat, port: U16, target: Name}),
+  NameServer(Name),
+  # The name of an address.
+  HostName(Name),
+  OtherData(Nat, List(U8)),
+].(
+  equals : (Data, Data) -> Bool
+  inspect : Data -> Str
+)
+
+# What a server says of a name, and for how many seconds it may be kept.
+Record = {name: Name, data: Data, seconds: Nat}
+
+# How a server answered. `NoSuchName` says that the name has no record of any
+# kind. A name without records of the kind asked for is `Answered` with none.
+Status = [Answered, NoSuchName, ServerFailed, Refused, OtherStatus(Nat)]
+
+# The first of a server's records are those that answer the question.
+# `is_truncated` says that the server had more than fit in a datagram.
+Response = {
+  id: U16,
+  name: Name,
+  kind: Kind,
+  status: Status,
+  is_truncated: Bool,
+  records: List(Record),
+}
+
+kinds : List((Kind, Nat))
+kinds = [
+  (Ipv4, 1),
+  (NameServers, 2),
+  (Aliases, 5),
+  (HostNames, 12),
+  (Mail, 15),
+  (Texts, 16),
+  (Ipv6, 28),
+  (Services, 33),
+]
+
+number_of : Kind -> Nat
+number_of(OtherKind(number)) -> number
+number_of(kind) ->
+  kinds.find(|(known, _)| known == kind).map(|(_, number)| number).ok_or(0)
+
+kind_of : Nat -> Kind
+kind_of(number) -> kinds.find(|(_, known)| known == number)
+  .map(|(kind, _)| kind)
+  .ok_or(OtherKind(number))
+
+# A query for the records of a kind that a name has, which asks the server to
+# ask others where it must. It says, as RFC 6891 has it, that a datagram of 1232
+# bytes can come back, which every network passes on whole.
+encode_query : (U16, Name, Kind) -> List(U8)
+encode_query(id, name, kind) -> [
+  two_bytes(id.to_nat()),
+  [1, 0, 0, 1, 0, 0, 0, 0, 0, 1],
+  encode_name(name),
+  two_bytes(number_of(kind)),
+  [0, 1],
+  [0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0],
+].flatten()
+expect Name.from_str("a.io").map(|name| encode_query(258, name, Ipv6)) == Ok([
+  1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 97, 2, 105, 111, 0, 0, 28, 0, 1, 0, 0, 41, 4,
+  208, 0, 0, 0, 0, 0, 0,
+])
+
+two_bytes : Nat -> List(U8)
+two_bytes(number) -> [U8.wrap(number / 256), U8.wrap(number)]
+
+# Reads a response to a query of one question. Only the records that answer it
+# are read.
+parse_response : List(U8) -> Result(Response, [Malformed])
+parse_response(message) -> (
+  id = number_at(message, 0)?
+  flags = number_at(message, 2)?
+  questions = number_at(message, 4)?
+  answers = number_at(message, 6)?
+  if flags < 32768 | (flags & 30720) != 0 | questions != 1 return Error(Malformed)
+  (name, at) = name_at(message, 12)?
+  kind = number_at(message, at)?
+  class = number_at(message, at + 2)?
+  if class != 1 return Error(Malformed)
+  is_truncated = (flags & 512) != 0
+  read = records_at(message, at + 4, answers, [])
+  records = if is_truncated then read.ok_or([]) else read?
+  Ok({
+    id: U16.wrap(id),
+    name,
+    kind: kind_of(kind),
+    status: status(flags & 15),
+    is_truncated,
+    records,
+  })
+)
+
+status : Nat -> Status
+status(0) -> Answered
+status(2) -> ServerFailed
+status(3) -> NoSuchName
+status(5) -> Refused
+status(code) -> OtherStatus(code)
+
+# The number of two bytes at a place, most significant first.
+number_at : (List(U8), Nat) -> Result(Nat, [Malformed])
+number_at(message, at) -> (message.get(at), message.get(at + 1)) is (
+  (Ok(high), Ok(low)) then Ok(high.to_nat() * 256 + low.to_nat())
+  _ then Error(Malformed)
+)
+
+records_at : (List(U8), Nat, Nat, List(Record)) -> Result(List(Record), [Malformed])
+records_at(_, _, 0, records) -> Ok(records)
+records_at(message, at, count, records) -> (
+  (name, start) = name_at(message, at)?
+  kind = number_at(message, start)?
+  class = number_at(message, start + 2)?
+  high = number_at(message, start + 4)?
+  low = number_at(message, start + 6)?
+  size = number_at(message, start + 8)?
+  end = start + 10 + size
+  if end > message.size() return Error(Malformed)
+  data = data_at(message.keep(end), start + 10, kind)?
+  # A lifetime with the top bit set is zero, as RFC 2181 has it.
+  record = {name, data, seconds: if high < 32768 then high * 65536 + low else 0}
+  records_at(
+    message, end, count - 1, if class == 1 then records.append(record) else records
+  )
+)
+
+# What a record of a kind has, from a place to the message's end.
+data_at : (List(U8), Nat, Nat) -> Result(Data, [Malformed])
+data_at(message, at, 1) -> message.drop(at) is (
+  [a, b, c, d] then Ok(Address(V4(U32.of_be_bytes(a, b, c, d))))
+  _ then Error(Malformed)
+)
+data_at(message, at, 28) -> message.drop(at) is (
+  [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] then Ok(Address(V6(
+    U64.of_be_bytes(a, b, c, d, e, f, g, h), U64.of_be_bytes(i, j, k, l, m, n, o, p)
+  )))
+  _ then Error(Malformed)
+)
+data_at(message, at, 2) -> last_name(message, at).map(NameServer)
+data_at(message, at, 5) -> last_name(message, at).map(Alias)
+data_at(message, at, 12) -> last_name(message, at).map(HostName)
+data_at(message, at, 15) -> (
+  preference = number_at(message, at)?
+  last_name(message, at + 2).map(|server| MailServer(preference, server))
+)
+data_at(message, at, 16) -> texts(message.drop(at), []).map(Text)
+data_at(message, at, 33) -> (
+  priority = number_at(message, at)?
+  weight = number_at(message, at + 2)?
+  port = number_at(message, at + 4)?
+  last_name(message, at + 6).map(|target|
+    Service({priority, weight, port: U16.wrap(port), target})
+  )
+)
+data_at(message, at, kind) -> Ok(OtherData(kind, message.drop(at)))
+
+# A name that ends the message.
+last_name : (List(U8), Nat) -> Result(Name, [Malformed])
+last_name(message, at) -> name_at(message, at).try_map(|(name, end)|
+  if end == message.size() then Ok(name) else Error(Malformed)
+)
+
+# Each piece of text after its size.
+texts : (List(U8), List(List(U8))) -> Result(List(List(U8)), [Malformed])
+texts([], pieces) -> Ok(pieces)
+texts([size, *rest], pieces)
+  if size.to_nat() > rest.size() then Error(Malformed)
+  else texts(rest.drop(size.to_nat()), pieces.append(rest.keep(size.to_nat())))
+
+# The addresses that records give a name, once its aliases are followed. Records
+# of other names are left out, which a server may add but was not asked for.
+addresses : (List(Record), Name) -> List(Ip)
+addresses(records, name) -> (
+  owner = followed(records, name, records.size())
+  records.flat_map(|record| record is (
+    {name: named, data: Address(ip), *} if named == owner then [ip] else []
+    _ then []
+  ))
+)
+
+# The name that others are aliases for. Each step takes a record, so that two
+# names that are each other's alias end.
+followed : (List(Record), Name, Nat) -> Name
+followed(_, name, 0) -> name
+followed(records, name, left) ->
+  records.find(|record| record.name == name & record.data is Alias(_)) is (
+    Ok({data: Alias(other), *}) then followed(records, other, left - 1)
+    _ then name
+  )
+
+# A response for `www.a.io`, which is an alias of `a.io`.
+sample : List(U8)
+sample = [
+  [1, 2, 129, 128, 0, 1, 0, 2, 0, 0, 0, 0],
+  [3, 119, 119, 119, 1, 97, 2, 105, 111, 0, 0, 1, 0, 1],
+  [192, 12, 0, 5, 0, 1, 0, 0, 1, 44, 0, 2, 192, 16],
+  [192, 16, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 0, 0, 7],
+].flatten()
+
+expect parse_response(sample).map(|response|
+  (response.id, response.kind, response.status, response.records.map(.data))
+) == Ok((258, Ipv4, Answered, [Alias(name_of("a.io")), Address(V4(0x0a000007))]))
+expect parse_response(sample).map(|response|
+  addresses(response.records, response.name)
+) == Ok([V4(0x0a000007)])
+expect parse_response(sample).map(|response|
+  addresses(response.records, name_of("b.io"))
+) == Ok([])
+
+# Cut off anywhere, or with any one byte changed, a response is read or it is
+# malformed.
+expect List.range(sample.size()).all(|size|
+  parse_response(sample.keep(size)) == Error(Malformed)
+)
+expect List.range(sample.size()).all(|at|
+  [0, 1, 63, 64, 127, 128, 192, 255].all(|byte|
+    parse_response(sample.set(at, byte)) is (
+      Ok(response) then response.records.size() <= 2
+      Error(Malformed) then True
+    )
+  )
+)
+
+# A truncated response needs no whole records.
+expect parse_response(sample.set(2, 131).keep(50)).map(|response|
+  (response.is_truncated, response.records)
+) == Ok((True, []))
+
+# Two names that are each other's alias have no address.
+expect (
+  loop = [("a.io", "b.io"), ("b.io", "a.io")].map(|(name, other)| {
+    name: name_of(name), data: Alias(name_of(other)), seconds: 1
+  })
+  addresses(loop, name_of("a.io")) == []
+)
+
+# The other kinds of record, each from where its data starts.
+expect data_at([0, 10, 1, 97, 0], 0, 15) == Ok(MailServer(10, name_of("a")))
+expect data_at([0, 1, 0, 2, 1, 187, 1, 97, 0], 0, 33)
+  == Ok(Service({priority: 1, weight: 2, port: 443, target: name_of("a")}))
+expect data_at([1, 97, 0, 2, 98, 99], 0, 16) == Ok(Text([[97], [], [98, 99]]))
+expect data_at([2, 97], 0, 16) == Error(Malformed)
+expect data_at([1, 97, 0, 0], 0, 5) == Error(Malformed)
+expect data_at([7], 0, 257) == Ok(OtherData(257, [7]))
+
+name_of : Str -> Name
+name_of(text) -> Name.from_str(text).ok_or(Name.root)

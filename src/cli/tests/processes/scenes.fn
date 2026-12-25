@@ -1,0 +1,51 @@
+# What becomes of programs started in each way: each line says what one came to.
+
+import faun.host {Host, Command, Finished, Environment, RunError, command, shell}
+
+main!(host) -> (
+  environment = host.environment!()
+  show!(host, "output", shell("echo out; echo err >&2; exit 3", [], environment))
+  show!(
+    host,
+    "arguments",
+    shell("printf '%s|' \"$@\"", ["", "a b", "$HOME", "\"'\\", "*"], environment),
+  )
+  show!(
+    host,
+    "environment",
+    shell(
+      "echo \"$A$B\"",
+      [],
+      environment.insert("A", "one".to_utf8()).insert("B", "two".to_utf8()),
+    ),
+  )
+  show!(host, "nothing inherited", shell("echo \"[$HOME]\"", [], Environment.empty))
+  show!(host, "directory", {directory: "/", *shell("pwd", [], environment)})
+  show!(host, "missing", command("no-such-program", [], environment))
+  show!(host, "missing path", command("/no/such/program", [], environment))
+  show!(host, "no path", command("sh", [], Environment.empty))
+  show!(
+    host,
+    "relative path",
+    command("sh", [], Environment.empty.insert("PATH", ":.:bin".to_utf8())),
+  )
+  show!(host, "no directory", {
+    directory: "no-such-directory", *shell("pwd", [], environment)
+  })
+  show!(host, "a directory", command("/", [], environment))
+  show!(host, "zero byte", {arguments: [[97, 0, 98]], *shell("pwd", [], environment)})
+  show!(host, "bad name", shell("pwd", [], environment.insert("A=B", [])))
+  show!(host, "signal", shell("kill -9 $$", [], environment))
+  host.exit!(0)
+)
+
+show! : (Host, Str, Command) => {}
+show!(host, name, command) ->
+  host.println!("${name}: ${shown(host.programs.run!(command))}")
+
+shown : Result(Finished, RunError) -> Str
+shown(Ok({status, stdout, stderr})) -> "${status} ${text(stdout)} ${text(stderr)}"
+shown(Error(error)) -> "${error}"
+
+text : List(U8) -> Str
+text(bytes) -> Str.from_utf8(bytes).ok_or("not text").inspect()

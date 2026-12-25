@@ -1,0 +1,45 @@
+# Starts many programs in each way one can end, and prints what this one had open,
+# running and in memory before and after, as a program it starts sees them.
+
+import faun.host {Host, Environment, Process, StartError, command, shell}
+
+main!(host) -> (
+  environment = host.environment!()
+  rounds!(host, environment, 50)
+  host.println!(state!(host, environment))
+  rounds!(host, environment, 500)
+  host.println!(state!(host, environment))
+  host.exit!(0)
+)
+
+rounds! : (Host, Environment, Nat) => {}
+rounds!(_, _, 0) -> {}
+rounds!(host, environment, left) -> (
+  _ = host.programs.run!(command("true", ["an argument"], environment))
+  _ = host.programs.run!(command("no-such-program", [], environment))
+  _ = host.programs.run_with!(command("cat", [], environment), {
+    stdin: List.repeat(0, 100000), longest_output: 1000, time: Unlimited
+  })
+  _ = ended!(host.programs.start!(command("/no/such/program", [], environment), {
+    stdin: Null, stdout: Null, stderr: Null
+  }))
+  _ = ended!(host.programs.start!(command("sleep", ["60"], environment), {
+    stdin: Null, stdout: Null, stderr: Null
+  }))
+  rounds!(host, environment, left - 1)
+)
+
+ended! : Result(Process, StartError) => Bool
+ended!(Ok(process)) -> process.close!().is_ok()
+ended!(Error(_)) -> False
+
+# The open descriptors, the programs started and not waited for, which are only
+# the one that asks, and the memory in use.
+state! : (Host, Environment) => Str
+state!(host, environment) -> (
+  script = "echo $(ls /proc/$PPID/fd | wc -l) $(wc -w < /proc/$PPID/task/$PPID/children) $(awk '/VmData/ {print $2}' /proc/$PPID/status)"
+  host.programs.run!(shell(script, [], environment)) is (
+    Ok(finished) then Str.from_utf8(finished.stdout).ok_or("not text").trim()
+    Error(error) then "${error}"
+  )
+)

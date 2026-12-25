@@ -13,6 +13,7 @@ export {
   longest_read,
   longest_append,
   outcome,
+  sized,
   opened,
   is_passing,
   path,
@@ -82,11 +83,15 @@ errors = Output(Stream(2))
 # The system returns an error as its number negated, and no error is more than
 # 4095. So a result in the last 4095 values of a word is an error.
 outcome : Nat -> Result(Nat, Nat)
-outcome(answer) -> if answer < 61441 then Ok(answer) else Error(65535 - (answer - 1))
+outcome(result) -> if result < 61441 then Ok(result) else Error(65535 - (result - 1))
+
+# Converts the result of asking for a size to the size, or an error.
+sized : Nat -> Result(Nat, Nat)
+sized(result) -> outcome(result)
 
 # Converts the result of a call that opens something to its handle, or an error.
 opened : Nat -> Result(Handle, Nat)
-opened(answer) -> handled(outcome(answer))
+opened(result) -> handled(outcome(result))
 
 handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(Opened(U16.wrap(number))))
