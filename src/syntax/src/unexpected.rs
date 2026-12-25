@@ -183,11 +183,18 @@ impl Unexpected<'_> {
                 .misplaced_closing(token)
                 .unwrap_or_else(|| self.other(token)),
             Kind::Eof => self.end_of_file(token),
+            // A row outside the bracket is no other member of it.
             _ if self.ends_line_before(token) => {
+                if let Some(open) = self.opener()
+                    && self.expects("`,`")
+                    && self.column(self.at) == 0
+                {
+                    return unclosed(self.tokens[open], self.source);
+                }
                 let end = self.tokens[self.at - 1].end;
                 SyntaxError::new(
                     Span::new(index(end), index(end)),
-                    tokens::unexpected_end_of_line(self.expected),
+                    self.with_comma(tokens::unexpected_end_of_line(self.expected)),
                 )
             }
             _ => self.other(token),
@@ -296,8 +303,29 @@ impl Unexpected<'_> {
             return SyntaxError::new(token.span(), message);
         }
         self.likely_mistake().unwrap_or_else(|| {
-            SyntaxError::new(token.span(), tokens::unexpected_token(self.expected, text))
+            let message = tokens::unexpected_token(self.expected, text);
+            SyntaxError::new(token.span(), self.with_comma(message))
         })
+    }
+
+    /// Adds to `error` that a comma is missing, where the token begins another
+    /// member of a list, a call, a record or a tuple.
+    fn with_comma(&self, error: Message) -> Message {
+        let begins_member = self.expects("`,`")
+            && !self.expects("`then`")
+            && self.follows_operand()
+            && self.begins_operand(0);
+        let Some(open) = self.opener().filter(|_| begins_member) else {
+            return error;
+        };
+        let written = (self.tokens[open].kind != Kind::LBrace)
+            .then(|| {
+                let before = self.operand_before(self.at)?;
+                let after = self.operand_from(self.at)?;
+                Some(format!("{before}, {after}"))
+            })
+            .flatten();
+        tokens::missing_comma(error, fixes::write_comma(written.as_deref()))
     }
 
     /// The lexer does not say why it could not read a token.

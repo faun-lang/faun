@@ -275,7 +275,7 @@ fn accepts_open_tag_rows() {
     );
     for (source, said) in [
         ("f : [*, A] -> Nat\n", "cannot have tags after its `*`"),
-        ("f : [A, *r] -> Nat\n", "expected `]`, found `r`"),
+        ("f : [A, *r] -> Nat\n", "this tag row cannot include `r`"),
         ("f : [A, *, *] -> Nat\n", "cannot have a second `*`"),
     ] {
         let error = parse(source).unwrap_err();
@@ -496,7 +496,7 @@ fn validates_record_type_rest() {
     // A rest named where a record type has none is not a field after it.
     let error = parse("f : {x: Nat, *r} -> Nat\n").unwrap_err();
     assert!(
-        error.message.text.contains("found `r`"),
+        error.message.text.contains("cannot include `r`"),
         "{}",
         error.message.text
     );

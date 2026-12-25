@@ -167,6 +167,29 @@ impl Conversion {
             code: self.code(span),
         }
     }
+
+    /// The conversion of both operands of `operator`. A numeral has the type
+    /// of the other.
+    #[must_use]
+    pub fn of_operands(&self, [left, right]: [Operand; 2], operator: &str) -> Rewrite {
+        let is_fraction = match self {
+            Self::Method(method) | Self::Rounding { number: method, .. } => method
+                .to_lowercase()
+                .trim_start_matches("to_")
+                .starts_with('f'),
+            _ => false,
+        };
+        let point = if is_fraction { ".0" } else { "" };
+        let code = |operand: Operand| match operand.written {
+            OperandKind::Number => vec![Piece::Source(operand.span), Piece::text(point)],
+            OperandKind::Value | OperandKind::String => self.code(operand.span),
+        };
+        let operator = vec![Piece::Text(format!(" {operator} "))];
+        Rewrite {
+            help: "convert before the arithmetic".to_owned(),
+            code: [code(left), operator, code(right)].concat(),
+        }
+    }
 }
 
 /// An operand of a `+` that joins text, as one string contains it.

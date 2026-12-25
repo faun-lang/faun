@@ -5,4 +5,4 @@ error: this alternative cannot contain `==n`
   |                        ^^^
   |
   = note: the comparison guards the whole pattern, not one alternative
-  = help: test each alternative on its own: `r is Ok(==n) | r is Error(_)`
+  = help: test each alternative on its own, as `r is Ok(==n) | r is Error(_)` does

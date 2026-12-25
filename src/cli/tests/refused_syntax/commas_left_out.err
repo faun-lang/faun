@@ -1,0 +1,31 @@
+error: expected `)` or `,`, found `y`
+ --> commas_left_out.fn:1:26
+  |
+1 | called(x, y) -> called(x y)
+  |                          ^
+  |
+  = help: write a comma between them: `x, y`
+
+error: expected `,` or `]`, found `2`
+ --> commas_left_out.fn:3:13
+  |
+3 | listed = [1 2, 3]
+  |             ^
+  |
+  = help: write a comma between them: `1, 2`
+
+error: expected `,` or `]` before the end of the line
+ --> commas_left_out.fn:6:6
+  |
+6 |   "a"
+  |      ^
+  |
+  = help: write a comma between them: `"a", "b"`
+
+error: this list pattern needs `*` for its rest, not `|`
+  --> commas_left_out.fn:10:31
+   |
+10 | rest(xs) -> xs is ([] then 0 [x | xs] then x)
+   |                               ^^^^^^
+   |
+   = help: write `[x, *xs]`

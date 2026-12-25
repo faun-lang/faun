@@ -1,0 +1,3 @@
+import faun {Left}
+
+expect Left == Left

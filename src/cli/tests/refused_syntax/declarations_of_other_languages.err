@@ -1,0 +1,103 @@
+error: unknown keyword `type alias`
+ --> declarations_of_other_languages.fn:1:1
+  |
+1 | type alias Point = {x: Nat, y: Nat}
+  | ^^^^^^^^^^
+  |
+  = help: start with the type's name: `Point = {x: Nat, y: Nat}`
+
+error: unknown keyword `pub`
+ --> declarations_of_other_languages.fn:3:1
+  |
+3 | pub struct Size { width: Nat, height: Nat }
+  | ^^^
+  |
+  = help: remove it, and list what the module exports on its own line: `export {Size}`
+
+error: unknown keyword `pub`
+ --> declarations_of_other_languages.fn:5:1
+  |
+5 | pub fn area(s) { s.width * s.height }
+  | ^^^
+  |
+  = help: remove it, and list what the module exports on its own line: `export {area}`
+
+error: unknown keyword `const`
+ --> declarations_of_other_languages.fn:7:1
+  |
+7 | const LIMIT: Nat = 5
+  | ^^^^^
+  |
+  = help: start with the name: `limit = 5`
+
+error: `MAX_SIZE` is a type's name, not a value's
+ --> declarations_of_other_languages.fn:9:1
+  |
+9 | MAX_SIZE = 5
+  | ^^^^^^^^
+  |
+  = help: start a value's name with a lowercase letter: `max_size = 5`
+
+error: unknown keyword `impl`
+  --> declarations_of_other_languages.fn:11:1
+   |
+11 | impl Point {
+   | ^^^^
+   |
+   = help: write a type's methods in parentheses after it: `Point : ….( … )`
+
+error: unknown keyword `trait`
+  --> declarations_of_other_languages.fn:15:1
+   |
+15 | trait Shape {
+   | ^^^^^
+   |
+   = help: name the methods that a type needs: `Shape(a) = where a.method : …`
+
+error: unknown keyword `mod`
+  --> declarations_of_other_languages.fn:19:1
+   |
+19 | mod shapes
+   | ^^^
+   |
+   = help: remove the line: a module's name is its file's
+
+error: this export needs its names in braces
+  --> declarations_of_other_languages.fn:21:8
+   |
+21 | export doubled(x) -> x * 2
+   |        ^^^^^^^
+   |
+   = help: write it on a line of its own: `export {doubled}`
+
+error: this function needs `->`, not `:`
+  --> declarations_of_other_languages.fn:23:8
+   |
+23 | norm(p):
+   |        ^
+   |
+   = help: write `norm(p) -> …`
+
+error: this function needs `->` after its parameters
+  --> declarations_of_other_languages.fn:26:1
+   |
+26 | tripled(x)
+   | ^^^^^^^^^^
+   |
+   = help: write `tripled(x) -> …`
+
+error: this method block needs to begin with `.(`, not `{`
+  --> declarations_of_other_languages.fn:29:23
+   |
+29 | Colour : [Red, Green] {
+   |                       ^
+   |
+   = help: write the methods between `.(` and `)`
+
+error: this method block needs to begin with `.(`, not `(`
+  --> declarations_of_other_languages.fn:33:23
+   |
+33 | Weight : {grams: Nat} (
+   |                       ^
+   |
+   = help: write the methods between `.(` and `)`

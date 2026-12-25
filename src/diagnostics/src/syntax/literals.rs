@@ -218,6 +218,15 @@ pub fn reordered_string(character: char) -> Message {
         .help(format!("write `\\u{{{code:x}}}`"))
 }
 
+/// A character literal that reorders the text shown around it.
+#[must_use]
+pub fn reordered_character(character: char) -> Message {
+    let code = u32::from(character);
+    Message::new(format!("this literal cannot contain U+{code:04X}"))
+        .note(REORDERS)
+        .help(format!("write `'\\u{{{code:x}}}'`"))
+}
+
 /// A character in a comment that reorders the text shown around it.
 #[must_use]
 pub fn reordered_comment(character: char) -> Message {

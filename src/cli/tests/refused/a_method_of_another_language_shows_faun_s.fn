@@ -1,0 +1,11 @@
+x = [1, 2].iter().map(|x| x + 1).collect()
+
+y = ", ".join(["a", "b"])
+
+a = "abc".toUpperCase()
+b = "abc".chars()
+c = "abc".get(0)
+d = "abc".replace("a", "b")
+e = "abc".upper()
+
+w = Math.sqrt(2.0)

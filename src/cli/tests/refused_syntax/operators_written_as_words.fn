@@ -1,0 +1,15 @@
+narrowed(n) -> n as U8
+
+widened(n) -> n as F64
+
+digit(n) -> n in 0..9
+
+has(xs, x) -> if x in xs then 1 else 0
+
+borrowed(x) -> narrowed(&x)
+
+applied(xs) -> xs.map(fn(x) { x + 1 })
+
+mapped(xs) -> xs.map(fn x -> x + 1)
+
+called(xs, f) -> List.map xs f

@@ -1,0 +1,11 @@
+error: type `T` has no constructor `C`
+ --> a_missing_constructor_is_reported_once.fn:6:11
+  |
+3 | f : T -> Nat
+  | ------------ function defined here
+...
+6 | g(x) -> f(C) + f(C)
+  |           ^
+  |
+  = note: its constructors are `A` and `B`
+  = note: line 8 has the same error

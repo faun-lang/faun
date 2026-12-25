@@ -1369,6 +1369,7 @@ fn resolve_branch(
         locals: HashMap::default(),
         bound_at: HashMap::default(),
         block: BlockNumber(0),
+        branch: None,
         blocks: 1,
         lambda: BlockNumber(0),
         next_local: 0,
@@ -1376,6 +1377,7 @@ fn resolve_branch(
         compared: Some(Vec::new()),
         alternatives: PatternAlternatives::Outside,
         hidden: HashMap::default(),
+        bound_in_block: HashSet::default(),
         tested: Vec::new(),
         untested: HashSet::default(),
         hidden_in_arguments: Vec::new(),
@@ -1532,6 +1534,8 @@ struct Line {
     read: HashSet<h::LocalId>,
     /// The first local that its pattern may bind.
     first: h::LocalId,
+    /// Whether its pattern is a name alone.
+    binds_whole: bool,
 }
 
 struct Alternatives {
@@ -1557,6 +1561,8 @@ struct ClauseResolver<'a> {
     locals: HashMap<Symbol, h::LocalId>,
     bound_at: HashMap<h::LocalId, BoundAt>,
     block: BlockNumber,
+    /// The block of the branch of an `if` that is being resolved.
+    branch: Option<BlockNumber>,
     blocks: u32,
     /// The block of the innermost lambda's body.
     lambda: BlockNumber,
@@ -1565,6 +1571,8 @@ struct ClauseResolver<'a> {
     alternative: Option<HashMap<Symbol, h::LocalId>>,
     /// The names that a test bound, and what they went out of scope with.
     hidden: HashMap<Symbol, HiddenPlace>,
+    /// The names that lines of a block bound, once the block ends.
+    bound_in_block: HashSet<Symbol>,
     tested: Vec<Symbol>,
     /// The names that a test bound where it is not known to have succeeded.
     untested: HashSet<Symbol>,

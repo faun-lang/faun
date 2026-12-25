@@ -7,4 +7,4 @@ error: `n` is already bound
   |   ^ the `n` outside this block would not change
   |
   = note: `n = f(n)` gives `n` its next value, in its own block
-  = help: bind the result of the whole: `n = if … then … else n`
+  = help: give this value another name

@@ -1,0 +1,2 @@
+f : Nat -> Result(Nat, [NotFound])
+f(x) -> if x == 1 then ok(1) else error(NotFound)

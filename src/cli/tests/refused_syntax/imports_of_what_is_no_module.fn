@@ -1,0 +1,18 @@
+import faun.*
+
+import ./shapes
+
+import shapes/round
+
+import ../shapes.fn
+
+import Shapes
+
+import List
+
+import shapes Round
+
+import shapes exposing (Round, Square)
+
+import shapes/round {Circle}
+

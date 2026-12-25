@@ -1,0 +1,11 @@
+half(text) -> (
+  Nat.from_str(text)? is number
+  Ok(number / 2)
+)
+
+next(r) -> (
+  r is Ok(v)
+  v + 1
+)
+
+expect half("4") == Ok(next(Ok(1)))

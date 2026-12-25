@@ -1,7 +1,8 @@
 //! [`PassErrors`] collects a pass's errors and reports them as one diagnostic.
 
-use crate::diagnostic::{Diagnostic, PassError};
+use crate::diagnostic::{Advised as _, Diagnostic, PassError};
 use crate::{ModuleId, Source};
+use std::collections::BTreeSet;
 
 /// How many errors of a file or a pass are shown.
 pub const ERRORS_SHOWN: usize = 20;
@@ -41,6 +42,7 @@ impl PassErrors {
         self.0.sort_by_key(|error| (error.at.module, error.at.span));
         // A derived definition repeats the errors of the one it comes from.
         self.0.dedup_by_key(|error| error.at);
+        self.join_repeated(&source);
         let count = self.0.len();
         let mut diagnostics = self
             .0
@@ -55,6 +57,55 @@ impl PassErrors {
             ));
         }
         first
+    }
+
+    /// Keeps the first of the errors that one change mends, and names the
+    /// lines of the others. A rewrite is of its own error's code.
+    fn join_repeated<'s>(&mut self, source: impl Fn(ModuleId) -> &'s Source) {
+        let mut kept: Vec<PassError> = Vec::with_capacity(self.0.len());
+        let mut repeats: Vec<Vec<PassError>> = Vec::with_capacity(self.0.len());
+        for error in self.0.drain(..) {
+            let first = kept.iter().position(|first| {
+                error.advice.has_one_fix
+                    && error.rewrite.is_none()
+                    && first.at.module == error.at.module
+                    && first.message == error.message
+            });
+            if let Some(first) = first {
+                repeats[first].push(error);
+            } else {
+                kept.push(error);
+                repeats.push(Vec::new());
+            }
+        }
+        self.0 = kept
+            .into_iter()
+            .zip(repeats)
+            .map(|(error, repeats)| {
+                let text = source(error.at.module).text();
+                name_lines(error, &repeats, text)
+            })
+            .collect();
+    }
+}
+
+/// Notes the lines of `repeats`, where they are not the error's own.
+fn name_lines(error: PassError, repeats: &[PassError], text: &str) -> PassError {
+    let line = |error: &PassError| {
+        let start = usize::try_from(error.at.span.start).expect("u32 fits usize");
+        text[..start].matches('\n').count() + 1
+    };
+    let own = line(&error);
+    let lines: BTreeSet<_> = repeats.iter().map(line).collect();
+    let lines: Vec<_> = lines.into_iter().filter(|&line| line != own).collect();
+    match lines[..] {
+        [] => error,
+        [line] => error.note(format!("line {line} has the same error")),
+        [first, second] => error.note(format!("lines {first} and {second} have the same error")),
+        [first, .., last] => error.note(format!(
+            "{} more lines have the same error, from line {first} to line {last}",
+            lines.len()
+        )),
     }
 }
 
