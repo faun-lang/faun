@@ -403,6 +403,10 @@ impl Lowering<'_> {
         locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) {
+        // Nested matches would otherwise read every body below them again.
+        if deferred.is_empty() {
+            return;
+        }
         let mut read: Vec<usize> = inputs.iter().map(|atom| atom.0.index()).collect();
         self.reads(expr, &mut read);
         read.sort_unstable();
