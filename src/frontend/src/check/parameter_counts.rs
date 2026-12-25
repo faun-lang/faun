@@ -76,7 +76,8 @@ fn point_at_signature(
     signatures::because_of_count(error, ModuleSite { module, span }, count)
 }
 
-/// The name stands in for the parameters of a clause that has none.
+/// Returns the span of a clause's parameters. If it has none, returns the span
+/// of its name.
 fn parameters_span(clause: &h::Clause, symbols: &Symbols) -> Span {
     if let (Some(first), Some(last)) = (clause.pattern_spans.first(), clause.pattern_spans.last()) {
         return first.through(*last);

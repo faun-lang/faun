@@ -1,21 +1,23 @@
-//! Check that each resource is consumed exactly once.
+//! Checks that each resource is consumed exactly once.
 //!
-//! A target's routine `close!` or `release!` consumes what it is passed, which makes that type a
-//! resource, such as a handle of something open. Types containing resources carry them too, as
-//! a file does. Record fields are tracked separately. Calls and returns transfer ownership, and `?`
-//! performs no implicit cleanup.
+//! A resource is a type that the target's `close!` or `release!` routine takes
+//! as its first parameter, such as the handle of something open. The routine
+//! consumes the resource. A type that contains a resource, such as a file, is
+//! checked too, and the fields of a record are tracked separately. Calls and
+//! returns pass a resource on. `?` closes nothing when it returns early.
 //!
-//! A lambda may lend what it captures but never consume it, since its callee
-//! may call it any number of times.
+//! A lambda may lend the resources it captures but never consume them, because
+//! the function that receives the lambda may call it any number of times.
 //!
-//! Infer parameter contracts over the first-order call graph. Every returning
-//! path must agree on whether it lends or takes each parameter. A path ending
-//! at a call returning `[]` must consume its own resources but does not
-//! constrain the joining paths.
+//! The check runs on specialized code, where every call names its function. For
+//! each parameter, it infers whether the function takes the resource or the
+//! caller only lends it. Every path that returns must agree. A path that ends
+//! in a call returning `[]` never returns, so it doesn't have to agree with the
+//! others, but it must still consume its own resources.
 //!
-//! A successful pattern can move resources into bindings. A failed match
-//! restores the scrutinee and can rule out resources held only by the tested
-//! case.
+//! A pattern that matches can move resources into the names it binds. If the
+//! match fails, the value holds what it held before. When only the tested case
+//! could hold a resource, a failed match shows that there is none.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
@@ -31,8 +33,9 @@ use faun_diagnostics::resources::{
     Disagreement, Extent, GoneBy, JoinKind, Leaving, Owner, PathEnd, Resource, ResourceError,
 };
 
-/// Whether the target routine called `name` consumes its first argument:
-/// one that closes a handle, or gives up a claim on an object of a library.
+/// Returns whether the target's routine `name` consumes its first argument.
+/// `close!` closes a handle, and `release!` gives up a claim on an object of a
+/// library.
 fn consumes(name: &str) -> bool {
     matches!(name, "close!" | "release!")
 }
@@ -41,11 +44,11 @@ mod closing;
 mod settling;
 mod shapes;
 
-/// Check resource use across the program.
+/// Checks how the whole program uses resources.
 ///
 /// # Errors
-/// Returns the first dropped, duplicated, or unconsumed resource, at the call
-/// that leads to it where a dependency's code is at fault.
+/// Returns the first resource that is dropped, used twice or never consumed. If
+/// a dependency's code is at fault, the error marks the call that leads to it.
 pub(crate) fn check(
     program: &d::Program,
     declared: &crate::typed::Program,
@@ -59,7 +62,8 @@ pub(crate) fn check(
         return Ok(());
     }
     let settled = settling::settle(&facts);
-    // A lambda is blamed before the definition that calls it again.
+    // Check lambdas first, so that a fault in a lambda is reported there and
+    // not in the definition that calls it.
     let (lambdas, written): (Vec<_>, Vec<_>) =
         (0..program.functions.len()).partition(|&at| program.functions[at].captured > 0);
     for at in lambdas.into_iter().chain(written) {
@@ -72,7 +76,8 @@ pub(crate) fn check(
     Ok(())
 }
 
-/// Include resource declarations even when no call reaches them.
+/// Returns every type that `close!` or `release!` consumes, even if the program
+/// never calls the routine.
 fn resources(declared: &crate::typed::Program, symbols: &Symbols) -> HashSet<Symbol> {
     declared
         .functions
@@ -98,8 +103,8 @@ fn resources(declared: &crate::typed::Program, symbols: &Symbols) -> HashSet<Sym
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contract {
-    /// Every observed path delegates ownership to an unresolved callee or
-    /// carries no resource.
+    /// No path has decided yet. Each one either holds no resource or passes it
+    /// to a function whose own contract is unknown.
     Unknown,
     /// The caller retains ownership.
     Lent,
@@ -127,7 +132,8 @@ struct Facts<'a> {
     opaque: &'a HashSet<Symbol>,
     resources: HashSet<Symbol>,
     functions: HashMap<&'a FunctionKey, usize>,
-    /// The consumed parameter of each target routine.
+    /// For each function, the parameter that it consumes if it's a target's
+    /// `close!` or `release!`.
     uses_up: Vec<Option<usize>>,
     carries: RefCell<HashMap<Type, bool>>,
     list_nil: Symbol,
@@ -172,8 +178,9 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// An error in the code of a dependency marks the package's nearest call
-    /// that reaches the function `at`.
+    /// Gives an error its place, in the function `at`. An error in a
+    /// dependency's code marks the nearest call in the package that leads to
+    /// the function.
     fn worded(&self, found: Found, at: usize, package: &[ModuleId]) -> PassError {
         if package.contains(&found.at.module) {
             return found.error.at(found.at);
@@ -277,7 +284,8 @@ impl<'a> Facts<'a> {
         contracts
     }
 
-    /// The ways through a function, and what is wrong along them.
+    /// Walks every clause of a function. Returns its paths and the errors along
+    /// them.
     fn paths(&self, at: usize, known: &[Vec<Contract>]) -> (Vec<Path>, Vec<Found>) {
         let function = &self.program.functions[at];
         let d::Definition::Body(clauses) = &function.definition else {
@@ -360,8 +368,12 @@ impl<'a> Facts<'a> {
         matches!(ty.kind(), TypeKind::Named(name, _) if self.resources.contains(name))
     }
 
-    /// Search transitively through fields. A cycle alone proves nothing, and a
-    /// failed search can cache every visited type as resource-free.
+    /// Returns whether a value of `ty` can contain a resource, looking through
+    /// every field.
+    ///
+    /// A type that contains itself is only visited once. If the search finds
+    /// nothing, no type that it visited contains a resource, so all of them are
+    /// cached.
     fn carries(&self, ty: Type) -> bool {
         if let Some(&known) = self.carries.borrow().get(&ty) {
             return known;
@@ -418,7 +430,8 @@ impl<'a> Facts<'a> {
             .collect()
     }
 
-    /// Pair each subpattern with the corresponding field or list part type.
+    /// Returns each subpattern with the type of the field, element or rest of a
+    /// list that it matches.
     fn parts<'p>(&self, pattern: &'p Pattern, ty: Type) -> Vec<TypedPart<'p>> {
         match (pattern, ty.kind()) {
             (Pattern::Constructor(constructor, patterns), _) => patterns
@@ -523,8 +536,10 @@ impl<'a> Facts<'a> {
         })
     }
 
-    /// What to call the resource a value of `ty` holds. A program knows the
-    /// host's own type around one, such as a file, and not what is inside.
+    /// Returns the type to name in an error about a value of `ty`.
+    ///
+    /// If the resource is inside one of the host's own types, such as a file,
+    /// that type is returned. A program doesn't know what is inside it.
     fn resource_in(&self, ty: Type) -> Option<Symbol> {
         let mut waiting = vec![ty];
         let mut seen = HashSet::default();
@@ -573,8 +588,8 @@ enum State {
     Available,
     Gone(Place),
     Unknown,
-    /// A failed test, absent binding, or separately tracked fields leave this
-    /// slot empty.
+    /// This slot holds nothing. A test has ruled a resource out, the name isn't
+    /// bound on this path, or the fields have slots of their own.
     Empty,
 }
 
@@ -624,7 +639,9 @@ impl Apart {
         self
     }
 
-    /// Restore the scrutinees and release their parts after a failed condition.
+    /// Returns `states` as they are after the condition fails. The tested
+    /// values hold their resources again, and the parts taken from them hold
+    /// nothing.
     fn undone(&self, mut states: Vec<State>) -> Vec<State> {
         for saved in &self.took {
             states[saved.slot] = saved.state;
@@ -640,7 +657,7 @@ struct Path {
     end: PathEnd,
     taken: Vec<Consumption>,
     kept: Vec<usize>,
-    /// One field was consumed and another retained.
+    /// Parameters of which one field was consumed and another kept.
     partly: Vec<usize>,
 }
 
@@ -651,26 +668,27 @@ struct Consumption {
     by: Went,
 }
 
-/// How a slot stopped containing its resource.
+/// The way that a resource left its slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Went {
     Closing,
-    /// A function that closes or returns it.
+    /// Passed to this function, which closes or returns it.
     Passing(Symbol),
-    /// Into another name or value.
+    /// Moved into another name or value.
     Moving,
     Return,
     Pattern,
 }
 
 impl Went {
-    /// Whether nothing else in the function contains the resource now.
+    /// Returns whether nothing else in the function contains the resource now.
     const fn is_final(self) -> bool {
         matches!(self, Self::Closing | Self::Passing(_) | Self::Return)
     }
 }
 
-/// An error, worded once every path has been walked.
+/// An error and its place. `Walk::complete_errors` fills in the parts that
+/// depend on the whole walk.
 struct Found {
     at: Place,
     error: ResourceError,
@@ -688,7 +706,8 @@ struct DroppedResource {
     resource: Created,
 }
 
-/// A name whose value is a resource with a `close!`.
+/// A name bound to a value whose type has a `close!`, which an error can
+/// suggest calling.
 struct Closable {
     local: LocalId,
     ty: Type,
@@ -725,7 +744,8 @@ impl Path {
     }
 }
 
-/// Where the paths close or return a parameter, or else where one moves it.
+/// Returns where the paths close, pass on or return a parameter. If none does,
+/// returns where one moves it.
 fn first_taken(paths: &[Path], parameter: usize) -> Option<Consumption> {
     let taken = paths.iter().flat_map(|path| &path.taken);
     taken
@@ -745,18 +765,22 @@ struct Walk<'f, 'a> {
     /// Guards may lend a resource but cannot take it.
     context: WalkContext,
     parameters_site: Place,
-    /// An early return ends the branch's ownership state.
+    /// Becomes `Exits` when a `return`, or a call that never returns, ends the
+    /// branch.
     flow: BranchFlow,
-    /// How the resource at each site went, where it did not only move.
+    /// The way the resource at each site was consumed. A site that is missing
+    /// only moved it.
     went: HashMap<Place, Went>,
     closable: HashMap<usize, Closable>,
-    /// Where a resource was created that a path closes or returns.
+    /// The sites that created a resource which some path closes or returns.
     settled: HashSet<Place>,
-    /// Where a resource was created that one path both closes and drops.
+    /// The sites that created a value of which one path closes or returns a
+    /// part and drops another.
     parted: HashSet<Place>,
     /// The lambda's parameter that consumed the argument at each site.
     taken_by_lambda: HashMap<Place, LambdaParameter>,
-    /// Track record fields independently so reading one leaves the others.
+    /// The slots for the fields of each record, by the record's slot. With a
+    /// slot per field, taking one leaves the others.
     fields: HashMap<usize, Vec<(Symbol, usize)>>,
 }
 
@@ -796,7 +820,9 @@ const fn place(expr: &d::Expr) -> Place {
     }
 }
 
-/// Use the final expression's span for a block result.
+/// Returns the expression to mark for the value of `expr`. For a block it's the
+/// last line. For an `if` with a branch that returns early, it's in the other
+/// branch.
 fn result_expr(expr: &d::Expr) -> &d::Expr {
     match &expr.kind {
         ExprKind::Block(body) => result_expr(&body.result),

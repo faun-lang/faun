@@ -17,13 +17,13 @@ use faun_diagnostics::types::{Alike, Expectation};
 struct Update<'e> {
     copied: TypedSpan,
     fields: &'e [(Symbol, h::Expr)],
-    /// An open record of the fields as they are written.
+    /// An open record of the fields that the update writes.
     shape: Ty,
 }
 
 struct WrittenElement<'e> {
     expression: &'e h::Expr,
-    /// Its type before it is equated with the others'.
+    /// The element's type before it's unified with the types of the others.
     ty: Ty,
 }
 
@@ -87,8 +87,11 @@ impl Checker<'_> {
         Ok(list)
     }
 
-    /// Report the written element that differs from the copied list, if another
-    /// element agrees with the list.
+    /// Reports the element that doesn't fit the copied list, such as `"a"` in
+    /// `[1, "a", *numbers]`.
+    ///
+    /// Returns `None` unless another element fits the list, because otherwise
+    /// the copied list may be the one that is wrong.
     fn odd_element(
         &mut self,
         module: ModuleId,
@@ -120,7 +123,7 @@ impl Checker<'_> {
         Some(self.explain(error, module, Cause::Containing(copied), None))
     }
 
-    /// Whether a written numeral can have the type.
+    /// Returns whether `expression` is a numeral that can have the type `ty`.
     fn can_be(&self, expression: &h::Expr, ty: Ty) -> bool {
         let View::Named(name, _) = ty.view() else {
             return false;
@@ -137,7 +140,7 @@ impl Checker<'_> {
         }
     }
 
-    /// The constructor of the record wrapper `ty` is, if it is one.
+    /// Returns the name and the constructor of `ty` if it wraps a record.
     fn record_wrapper(&self, ty: Ty) -> Option<(Symbol, Symbol)> {
         let View::Named(owner, _) = self.env.infer.resolve(ty).view() else {
             return None;
@@ -146,13 +149,14 @@ impl Checker<'_> {
         Some((owner, *constructor))
     }
 
-    /// Mark `arguments`' update, where it is the sole one, as the argument
-    /// of a call of `constructor`.
+    /// If the only argument is an update, records that it's the argument of
+    /// `constructor`.
     pub(super) fn construct_update(&mut self, arguments: &[h::Expr], constructor: Symbol) {
         let [argument] = arguments else {
             return;
         };
-        // A path update is its bindings around the update, spanning it.
+        // An update of a path, such as `{a.b: x, *base}`, is a block of
+        // bindings that ends in the update. The two have the same span.
         let update = match &argument.kind {
             h::ExprKind::Block(body) if body.result.span == argument.span => &body.result,
             _ => argument,
@@ -164,7 +168,8 @@ impl Checker<'_> {
         }
     }
 
-    /// The record that `wrapper`, built by `constructor`, holds.
+    /// Returns the type of the record inside `wrapper`, which `constructor`
+    /// builds.
     fn record_in_wrapper(&mut self, constructor: Symbol, wrapper: Ty) -> Ty {
         let scheme = self.env.constructors[&constructor].clone();
         let View::Function(parameters, result) = self.env.infer.instantiate(&scheme).view() else {
@@ -181,8 +186,11 @@ impl Checker<'_> {
         record
     }
 
-    /// An update copies a record, and a wrapper only inside its own
-    /// constructor, which names the type it builds.
+    /// Returns the error for an update that copies a wrapper outside the
+    /// wrapper's constructor.
+    ///
+    /// An update copies a record. It can copy a wrapper only as the argument of
+    /// the wrapper's own constructor, which names the type to build.
     fn wrapped_update(
         &self,
         pending: &PendingUpdate,
@@ -208,8 +216,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Point at the field whose value has another type, or at a copied value
-    /// that is not a record.
+    /// Marks the field whose value has another type than in the copied record.
+    /// If the copied value isn't a record, marks that value.
     fn update_mismatch(
         &self,
         ModuleSite { module, span }: ModuleSite,
@@ -235,7 +243,8 @@ impl Checker<'_> {
                 differ(*actual, *expected)
                     .then(|| self.mismatch_in(module, value, actual, expected, reason))
             })
-            // The update inside a path has the span of the whole one.
+            // The update inside a path has the same span as the whole update,
+            // so an error there wouldn't point to a field.
             .find(|error| error.at != ModuleSite { module, span });
         if let Some(error) = replaced {
             return self.explain(error, module, Cause::Containing(copied), None);
@@ -255,8 +264,9 @@ impl Checker<'_> {
         self.mark_missing(error, reason)
     }
 
-    /// The field that a path in an update goes through and that is no record
-    /// in the copied value, with its type.
+    /// Returns the field that an update's path goes through although it isn't a
+    /// record in the copied value, and its type there. An example is `a` in
+    /// `{a.b: x, *base}` if `base.a` is a wrapper.
     fn field_without_fields(&self, written: Ty, had: Ty) -> Option<(Symbol, Ty)> {
         let (View::Record(written, _), View::Record(had, _)) = (
             self.env.infer.resolve(written).view(),
@@ -275,9 +285,9 @@ impl Checker<'_> {
         })
     }
 
-    /// Check an update against the record it copies, which is the record a
-    /// wrapper holds where the update is the sole argument of the wrapper's
-    /// constructor.
+    /// Checks an update against the record it copies. If the update is the only
+    /// argument of a wrapper's constructor, this is the record inside the
+    /// wrapper.
     fn settle_update(&mut self, pending: &PendingUpdate) -> Result<(), PassError> {
         if let Some(data) = self.sealed_record(pending.base.ty, pending.at.module) {
             let error = self.sealed_fields(data, pending.at, FieldUse::Copy);
@@ -307,9 +317,9 @@ impl Checker<'_> {
         )
     }
 
-    /// Settle the updates since `start` whose copied value has a known
-    /// type, or every one when `all`, taking a still unknown one for a
-    /// record. Whether any was settled.
+    /// Settles the updates since `start` whose copied value has a known type.
+    /// With `all`, also settles the others, taking an unknown type to be a
+    /// record. Returns whether it settled any.
     pub(super) fn settle_updates(&mut self, start: usize, all: bool) -> Result<bool, PassError> {
         let mut progress = false;
         for index in start..self.work.pending_updates.len() {
@@ -343,8 +353,8 @@ impl Checker<'_> {
         Ok(ty)
     }
 
-    /// Record types of function values passed to an expression, including its
-    /// children.
+    /// Records the types of the functions named or written directly inside
+    /// `expression`, such as the arguments of a call.
     pub(super) fn record_function_inputs(
         &mut self,
         module: ModuleId,
@@ -386,10 +396,11 @@ impl Checker<'_> {
         });
     }
 
-    /// The value a definition gives. Where a signature says its type, each
-    /// branch of an `if` and each arm of an `is` that gives the value is
-    /// checked against the signature, as each clause's value is, so one may
-    /// have fewer tags than another.
+    /// Checks the value that a definition returns.
+    ///
+    /// If a signature gives its type, each branch of an `if` and each arm of an
+    /// `is` is checked against the signature, as each clause is. One branch may
+    /// then have fewer tags than another.
     pub(super) fn result(
         &mut self,
         module: ModuleId,
@@ -431,8 +442,8 @@ impl Checker<'_> {
             }
             _ => {
                 let actual = self.expr(module, expression, locals)?;
-                // Settle pending operations first so subsumption can see a
-                // closed result row.
+                // Settle pending operations first. The result's row is then
+                // closed, as the comparison with the signature needs.
                 self.settle(marks)?;
                 let constraint = JoinConstraint::Subsumed;
                 return self.add_join_input(join, module, expression, &actual, constraint);
@@ -445,7 +456,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// One of the values that meet at `join`.
+    /// Checks one of the values that meet at `join`.
     fn branch(
         &mut self,
         module: ModuleId,
@@ -494,8 +505,9 @@ impl Checker<'_> {
             }
             check_body(self, &arm.body, locals)?;
         }
-        // Exhaustive arms can close the scrutinee's row. A standalone test
-        // leaves unmatched values in scope.
+        // The arms must cover every value, so they can close the scrutinee's
+        // row. A standalone test can't, because the value may be something else
+        // after it.
         let rows = arms
             .iter()
             .map(|arm| CoverageRow::for_guard(arm.pattern.clone(), arm.guard.as_ref()))
@@ -541,7 +553,8 @@ impl Checker<'_> {
                         span: expression.span,
                     }));
                 };
-                // Instantiating a definition brings its bounds into scope.
+                // The code that uses a definition must meet the definition's
+                // bounds.
                 let super::unify::Instantiation { ty, replacements } =
                     self.env.infer.instantiated(&scheme);
                 self.oblige(module, expression.span, *global, &replacements)?;
@@ -589,8 +602,9 @@ impl Checker<'_> {
                 Ok(self.env.infer.instantiate(&scheme))
             }
             h::ExprKind::Try(value) => self.try_(module, expression.span, value, locals),
-            // Check an early return at the enclosing result join. Its
-            // expression type is free because execution never continues there.
+            // Check the value at the join for the enclosing function's result.
+            // The `return` itself can have any type, because execution never
+            // continues after it.
             h::ExprKind::Return(value) => {
                 let Some(Some(join)) = self.work.return_joins.last().copied() else {
                     return Err(defect(LEAVING_GUARD).at(ModuleSite {
@@ -739,10 +753,9 @@ impl Checker<'_> {
             h::ExprKind::Update(base, fields) => {
                 let constructor = self.work.constructed_updates.remove(&expression.site);
                 let base_ty = self.expr(module, base, locals)?;
-                // A copied value not known yet, such as a lambda's parameter
-                // or a method's result, is checked once its type is, so a
-                // wrapper there is named as one. A path's inner update copies
-                // a field and is checked at once.
+                // If the copied value's type isn't known yet, wait for it,
+                // because an update of a wrapper may be an error. The inner
+                // update of a path copies a field, and is checked at once.
                 let copies_path =
                     matches!(base.kind, h::ExprKind::Member(..)) && base.span == expression.span;
                 let waits =
@@ -904,9 +917,9 @@ impl Checker<'_> {
                 });
                 Ok(ty)
             }
-            // Postfixes bind first: `-x.abs()` means `-(x.abs())`. A
-            // function's call, `-f(x)` or a value's `-n`, has no other
-            // reading.
+            // `-x.abs()` means `-(x.abs())`, which an author may not expect.
+            // Record the prefix so that an error can explain it. `-f(x)` and
+            // `-n` can only be read one way.
             h::ExprKind::Unary(operator, value) => {
                 let name = unary_member(*operator);
                 let method = self.method_symbol(module, expression.span, name)?;

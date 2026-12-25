@@ -3,14 +3,16 @@
 use crate::ast::Span;
 use faun_diagnostics::coverage::{Alone, ParameterName};
 
-/// The candidate closest to `name`, or `None` where none is close enough to
-/// suggest. Equally close candidates go by alphabetical order, so a hash map's
-/// order never reaches a message.
+/// The candidate closest to `name`, or `None` if none is close enough to
+/// suggest.
+///
+/// If several are equally close, the first in alphabetical order is chosen. The
+/// order of a hash map then can't change a message.
 pub fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let written: Vec<char> = name.chars().collect();
     let lowered = name.to_lowercase();
-    // A third of the name, as in rustc. Any one-letter name is one edit from
-    // every other, so a name must also keep at least one of its letters.
+    // A third of the name can differ, as in rustc. All one-letter names are one
+    // edit apart, so at least one letter must stay the same.
     let limit = (written.len().max(3) / 3).min(written.len().saturating_sub(1));
     candidates
         .into_iter()
@@ -30,7 +32,7 @@ pub fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) ->
         .map(|(_, candidate)| candidate)
 }
 
-/// Faun's type for what other languages call `name`.
+/// The Faun type to suggest for `name`, a type in other languages.
 pub(crate) fn familiar_type(name: &str) -> Option<&'static str> {
     Some(match name {
         "String" | "Text" => "Str",
@@ -52,7 +54,8 @@ pub(crate) fn familiar_type(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Faun's constructor for what other languages call `name`.
+/// The Faun constructor to suggest for `name`, a constructor in other
+/// languages.
 pub(crate) fn familiar_constructor(name: &str) -> Option<&'static str> {
     Some(match name {
         "Err" | "Failure" | "Left" => "Error",
@@ -64,7 +67,7 @@ pub(crate) fn familiar_constructor(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The one of `methods` that other languages call `name`.
+/// The method in `methods` to suggest for `name`, a method in other languages.
 pub(crate) fn familiar<'a>(
     name: &str,
     methods: &(impl Iterator<Item = &'a str> + Clone),
@@ -77,7 +80,7 @@ pub(crate) fn familiar<'a>(
         .or_else(|| find(&words).filter(|_| words != name))
 }
 
-/// Faun's names for what other languages call the method `name`, the
+/// Faun's names for a method that other languages call `name`, with the
 /// likeliest first. Each type has only some of them.
 #[expect(
     clippy::too_many_lines,
@@ -149,8 +152,8 @@ fn familiar_effects(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// Whether a word of the method `name` is the field, as `readFile!` has
-/// `files`.
+/// Returns whether a word in the method name `name` matches the field, as in
+/// `readFile!` and `files`.
 pub(crate) fn mentions(name: &str, field: &str) -> bool {
     snake_case(name)
         .trim_end_matches('!')
@@ -158,14 +161,15 @@ pub(crate) fn mentions(name: &str, field: &str) -> bool {
         .any(|word| word == field || field.strip_suffix('s') == Some(word))
 }
 
-/// Whether the method `name` reads a whole file in other languages.
+/// Returns whether a method called `name` reads a whole file in other
+/// languages.
 pub(crate) fn reads_a_file(name: &str) -> bool {
     let name = snake_case(name);
     let mut words = name.trim_end_matches('!').split('_');
     words.any(|word| matches!(word, "read" | "load" | "contents" | "text" | "slurp"))
 }
 
-/// What a function or a value is for in the languages that have it.
+/// The purpose of a function or a value that other languages have.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Purpose {
     Null,
@@ -200,7 +204,8 @@ pub(crate) fn foreign_purpose(name: &str) -> Option<Purpose> {
     })
 }
 
-/// A lambda's only parameter, with a name for the value it matches.
+/// Describes the only parameter of a lambda, with a name to suggest for the
+/// value that it matches.
 pub(crate) fn lone_parameter(pattern: Span, body: Span, source: &str) -> Alone {
     let is_word = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
     let written = pattern.text(source).split_once(" is ");
@@ -227,7 +232,7 @@ pub(crate) fn lone_parameter(pattern: Span, body: Span, source: &str) -> Alone {
     }
 }
 
-/// Whether other languages turn a value into text by `name`.
+/// Returns whether other languages use `name` for converting a value to text.
 pub(crate) fn converts_to_text(name: &str) -> bool {
     matches!(name, "to_str" | "to_string" | "toString" | "str")
 }
@@ -240,15 +245,16 @@ pub(crate) fn converted_type(name: &str) -> Option<&str> {
         .find_map(|form| name.strip_prefix(form))
 }
 
-/// The names a conversion from the type `from` can have, the exact one first.
+/// The names that a conversion from the type `from` can have, with the exact
+/// conversion first.
 pub(crate) fn conversions(from: &str) -> impl Iterator<Item = String> {
     ["of_", "round_of_", "from_"]
         .into_iter()
         .map(move |form| format!("{form}{from}"))
 }
 
-/// Whether the standard library's types have a function `name` that takes no
-/// value of the type, so it is called as `List.range(3)`.
+/// Returns whether `name` is a function of a standard type that takes no value
+/// of the type. Such a function is called as `List.range(3)`.
 pub(crate) fn is_type_function(name: &str) -> bool {
     converted_type(name).is_some()
         || matches!(
@@ -265,7 +271,7 @@ pub(crate) fn is_type_function(name: &str) -> bool {
         )
 }
 
-/// `name` in words separated by `_`, as Faun writes `isEmpty`.
+/// Converts a name such as `isEmpty` to `is_empty`, the form that Faun uses.
 pub(crate) fn snake_case(name: &str) -> String {
     let mut words = String::with_capacity(name.len() + 2);
     for letter in name.chars() {
@@ -277,8 +283,8 @@ pub(crate) fn snake_case(name: &str) -> String {
     words
 }
 
-/// The restricted Damerau-Levenshtein distance, which counts two swapped
-/// neighbours as one edit.
+/// The restricted Damerau-Levenshtein distance. It counts a swap of two
+/// neighbouring letters as one edit.
 fn edit_distance(from: &[char], to: &[char]) -> usize {
     let mut before_previous = vec![0; to.len() + 1];
     let mut previous: Vec<usize> = (0..=to.len()).collect();

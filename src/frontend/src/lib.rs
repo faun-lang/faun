@@ -1,10 +1,13 @@
 //! The frontend checks packages and lowers applications and tests to Barb.
 //!
 //! Start with [`check_package`] or [`lower_tests_to_barb`].
-//! To inspect intermediate results, use [`resolve_package`], [`check_resolved`]
-//! and [`lower_checked`] in order. For single-file tools, [`parse`] needs no package.
-//! The standard package and a target's host never import a program, so every
-//! program for the target can share their checked state.
+//!
+//! To run one stage at a time, call [`resolve_package`], [`check_resolved`] and
+//! [`lower_checked`] in that order. [`parse`] reads a single file without a
+//! package.
+//!
+//! The standard package and a target's host never import a program. Every
+//! program for the target can therefore share their checked state.
 
 use std::path::{Path, PathBuf};
 
@@ -84,13 +87,14 @@ pub use spelling::closest;
 pub use standard::built_in_shown;
 pub use symbol::{Symbol, Symbols};
 
-/// `FAUN_LIBRARY` can override the root of the built-in standard package.
+/// The root module of the standard package. It is built in, unless
+/// `FAUN_LIBRARY` names a directory to read it from.
 #[must_use]
 pub fn standard_path() -> &'static Path {
     standard::root_module()
 }
 
-/// What compiling gives, with the warnings of the package's own modules.
+/// The output of compiling a package, with the warnings for its own modules.
 #[derive(Debug)]
 pub struct WithWarnings<T> {
     pub output: T,
@@ -101,11 +105,12 @@ pub struct WithWarnings<T> {
 pub enum Package {
     /// A library has no `main!`.
     Library,
-    /// An application defines `main!` and has unoptimized Barb.
+    /// The unoptimized Barb of an application, which defines `main!`.
     Application(Box<barb::Program>),
 }
 
-/// Checks standalone definitions and expectations even when unused.
+/// Checks a package, including the definitions and expectations that nothing
+/// uses.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -113,8 +118,8 @@ pub fn check_package(source: &Path, platform: &Platform) -> Result<Package, Diag
     Ok(check_package_using(source, platform, Packages::default())?.output)
 }
 
-/// Supplies [`check_package`] with resolved URL dependencies, and gives its
-/// warnings.
+/// Does the same as [`check_package`], with the packages that URL imports need.
+/// Also returns the warnings.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -128,9 +133,10 @@ pub fn check_package_using(
     lower_checked(checked, platform)
 }
 
-/// Specialize and lower a checked application to unoptimized Barb.
-/// Libraries run the same checks and return [`Package::Library`].
-/// Use the same platform as for [`resolve_package`].
+/// Specializes a checked application and lowers it to unoptimized Barb.
+///
+/// A library gets the same checks and returns [`Package::Library`]. Pass the
+/// platform that you gave to [`resolve_package`].
 ///
 /// # Errors
 /// Reports specialization, resource and lowering errors.
@@ -150,8 +156,8 @@ pub fn lower_to_barb(source: &Path, platform: &Platform) -> Result<barb::Program
     Ok(lower_to_barb_using(source, platform, Packages::default())?.output)
 }
 
-/// Supplies [`lower_to_barb`] with resolved URL dependencies, and gives its
-/// warnings.
+/// Does the same as [`lower_to_barb`], with the packages that URL imports need.
+/// Also returns the warnings.
 ///
 /// # Errors
 /// Reports a missing `main!` or a frontend error.
@@ -172,9 +178,10 @@ pub fn lower_to_barb_using(
 
 #[derive(Debug)]
 pub struct Tests {
-    /// The runner prints records that [`Self::parse_output`] can read.
+    /// A program that prints records, which [`Self::parse_output`] reads.
     pub barb: barb::Program,
-    /// The runner numbers these expectations starting at one.
+    /// The expectations in the order of their numbers in the records. The
+    /// numbers start at one.
     pub expectations: Vec<Expectation>,
     symbols: Vec<Symbol>,
     checked: CheckedProgram,
@@ -183,11 +190,11 @@ pub struct Tests {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expectation {
     pub location: diagnostic::Location,
-    /// The expectation as written.
     pub source: String,
-    /// Where `source` starts in its file, in bytes.
+    /// The byte offset of `source` in its file.
     start: u32,
-    /// A definition uses its caller-facing name, such as `trim` or `Str.trim`.
+    /// The definition that this is an example of, as a caller writes it, such
+    /// as `trim` or `Str.trim`.
     pub example_of: Option<String>,
 }
 
@@ -200,17 +207,20 @@ impl Expectation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestResults {
-    /// With [`Reporting::Each`], this counts completed expectations.
+    /// The number of records read. It counts every expectation that ran only
+    /// with [`Reporting::Each`], since [`Reporting::Failures`] prints no record
+    /// for a success.
     pub completed: usize,
     /// Indexes into [`Tests::expectations`].
     pub failed: Vec<usize>,
 }
 
 impl Tests {
-    /// Reads complete records.
+    /// Reads the records that the runner printed, and ignores a record that was
+    /// cut short.
     ///
     /// # Errors
-    /// Rejects records missing a valid expectation number or a status marker.
+    /// Rejects a record without a valid expectation number or a status marker.
     pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults, Diagnostic> {
         let mut results = TestResults {
             completed: 0,
@@ -236,8 +246,9 @@ impl Tests {
         Ok(results)
     }
 
-    /// Builds a program that evaluates only the `failed` expectations again
-    /// and prints what their parts were. Use the platform they were built for.
+    /// Builds a program that evaluates only the `failed` expectations again and
+    /// prints the values of their parts. Use the platform that the tests were
+    /// built for.
     ///
     /// # Errors
     /// Reports lowering errors.
@@ -268,7 +279,7 @@ impl Tests {
     }
 }
 
-/// A program that prints what the parts of failed expectations were.
+/// A program that prints the values of the parts of failed expectations.
 #[derive(Debug)]
 pub struct Explained {
     pub barb: barb::Program,
@@ -277,8 +288,8 @@ pub struct Explained {
 }
 
 impl Explained {
-    /// Adds what the program printed to each failure. One whose record is
-    /// missing shows only its source.
+    /// Adds the printed values to each failure. If a failure has no record, it
+    /// shows only its source.
     #[must_use]
     pub fn read(self, printed: &[u8]) -> Vec<Failure> {
         let mut failures = self.failures;
@@ -289,7 +300,8 @@ impl Explained {
     }
 }
 
-/// The runner replaces `main!` and reports only failed expectations.
+/// Builds a program whose `main!` runs the expectations of a package and
+/// reports only those that fail.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -299,12 +311,15 @@ pub fn lower_tests_to_barb(source: &Path, platform: &Platform) -> Result<Tests, 
     Ok(lower_tests_to_barb_using(source, platform, packages, None, reporting)?.output)
 }
 
-/// Builds the runner with resolved URL dependencies, for `only` the selected
-/// expectations or else all of them, and gives the package's warnings.
+/// Builds the test runner with the packages that URL imports need. Also returns
+/// the warnings.
+///
+/// It runs the expectations that `only` selects, or all of them if `only` is
+/// `None`.
 ///
 /// # Errors
-/// Reports a selection of nothing, and loading, resolution, checking or
-/// lowering errors.
+/// Reports a selection without expectations, and loading, resolution, checking
+/// or lowering errors.
 pub fn lower_tests_to_barb_using(
     source: &Path,
     platform: &Platform,
@@ -336,7 +351,7 @@ pub fn lower_tests_to_barb_using(
     })
 }
 
-/// Load and link the module graph without resolving expressions or checking types.
+/// Loads and links the modules without resolving expressions or checking types.
 ///
 /// # Errors
 /// Reports source, declaration and import errors.
@@ -356,7 +371,7 @@ pub struct ResolvedProgram {
     pub context: Context,
 }
 
-/// Resolves names.
+/// Resolves the names in a loaded program, expands aliases and desugars.
 ///
 /// # Errors
 /// Reports missing declarations, duplicate declarations or unresolved names.
@@ -412,7 +427,7 @@ fn resolve_after(
     Ok(ResolvedProgram { program, context })
 }
 
-/// The errors of lines whose value is not used, which are reported last.
+/// The errors for lines whose value is unused. They are reported last.
 fn discarded_lines(modules: &[modules::LoadedModule]) -> Vec<diagnostic::PassError> {
     let lines = modules.iter().zip(0..).flat_map(|(module, index)| {
         let lines = module.syntax.discarded.iter();

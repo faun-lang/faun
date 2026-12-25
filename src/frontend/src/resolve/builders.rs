@@ -8,9 +8,9 @@
 //! f(f(x, y, |a, b| {a, b}), z, |{a, b}, c| {a, b, c})
 //! ```
 //!
-//! The calls are checked as any others, so any function that the calls fit
-//! builds records. A field named `_` is passed to the function, and the
-//! lambdas leave it out of the record.
+//! The calls are checked like any others, so any function that fits them can
+//! build records. A field named `_` is passed to the function, but the lambdas
+//! leave it out of the record.
 
 use super::labels::Label;
 use super::{ClauseResolver, NameError, PassError, Symbol, error, h, s};
@@ -157,15 +157,15 @@ impl ClauseResolver<'_> {
 struct Built {
     name: Symbol,
     label: Option<Label>,
-    /// A field named `_` is passed to the function and left out of the
-    /// record.
+    /// False for a field named `_`, which is passed to the function but left
+    /// out of the record.
     kept: bool,
     local: h::LocalId,
     span: s::Span,
 }
 
-/// Whether `function` is a name or a path to one, which the calls may
-/// repeat without evaluating anything twice.
+/// Returns whether `function` is a name or a path to one. The calls can repeat
+/// such an expression without evaluating anything twice.
 fn names_a_function(tree: &s::Tree, function: s::ExprId) -> bool {
     match tree[function].kind {
         s::ExprKind::Name(_) => true,

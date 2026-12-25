@@ -1,8 +1,8 @@
-//! Connect literal syntax to prelude definitions.
+//! The standard definitions that Faun's syntax refers to.
 //!
-//! A numeral starts as a natural number. Its chosen type can convert it through
-//! `from_nat`, and a signed literal can apply `neg`. String literals use their
-//! wrapper's private constructor.
+//! A numeral starts as a natural number. Its type can convert it with
+//! `from_nat`, and a signed literal can call `neg`. A string literal is built
+//! with the private constructor of `Str`.
 
 use crate::literal::{IntegerLiteral, Notation, Sign};
 use serde::{Deserialize, Serialize};
@@ -31,47 +31,52 @@ pub struct PreludeIds {
     pub str_constructor: Symbol,
     pub str_concat: Symbol,
     pub str_equals: Symbol,
-    /// Only the operator form short-circuits. Direct calls evaluate both
-    /// operands.
+    /// Only the operators skip the right operand when the left one decides. A
+    /// direct call evaluates both.
     pub bool_and: Symbol,
     pub bool_or: Symbol,
     pub u8_constructor: Symbol,
     pub list_nil: Symbol,
     pub list_cons: Symbol,
-    /// These methods split lists for suffix patterns such as `[*front, last]`.
+    /// The methods that split a list for a pattern such as `[*front, last]`.
     pub list_size: Symbol,
     pub list_keep: Symbol,
     pub list_drop: Symbol,
-    /// Each ordering operator selects a view of the `compare` result.
+    /// The type that `compare` returns, and the methods that turn it into the
+    /// `Bool` of `<`, `<=`, `>` and `>=`.
     pub order: Symbol,
     pub order_lt: Symbol,
     pub order_le: Symbol,
     pub order_gt: Symbol,
     pub order_ge: Symbol,
-    /// Continue a tuple comparison past an equal position.
+    /// Continues the comparison of two tuples when a position is equal.
     pub order_or: Symbol,
     pub order_eq: Symbol,
     pub order_less: Symbol,
     pub order_greater: Symbol,
     pub order_is_eq: Symbol,
-    /// Structural members are discovered by their spelling when used.
+    /// The members that a type can have because of its structure. They are
+    /// found by their spelling, and only when a program uses them.
     pub equals: Option<Symbol>,
     pub compare: Option<Symbol>,
     pub inspect: Option<Symbol>,
     pub hash_into: Option<Symbol>,
-    /// Hashing feeds a constructor's index, or a word for a tag's name,
-    /// before its fields.
+    /// Hashing calls this before it feeds the fields of a value. It passes the
+    /// constructor's index, or for a tag a word made from its name.
     pub write_u64: Option<Symbol>,
-    /// The constructors used to lower `?`.
+    /// The type and constructors that `?` takes apart.
     pub result: Symbol,
     pub result_ok: Symbol,
     pub result_error: Symbol,
     pub words: Vec<Word>,
-    /// Use the first float when no context selects one.
+    /// The first float is the default for a decimal whose type the context
+    /// doesn't decide.
     pub floats: Vec<Float>,
 }
 
-/// Construct decimals as `digits / 10^scale` and negate them when needed.
+/// A float type. A decimal is `digits / 10^scale`, and `round_of_decimal`
+/// converts it. For example, `1.25` has the digits 125 and the scale 2. A
+/// negative decimal is then passed to `neg`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Float {
     pub ty: Symbol,
@@ -80,7 +85,8 @@ pub struct Float {
     pub neg: Symbol,
 }
 
-/// A fixed-width numeral is the compile-time success value of `from_nat`.
+/// A fixed-width integer type. A numeral of this type has the value inside the
+/// `Ok` that `from_nat` returns, which is computed at compile time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Word {
     pub ty: Symbol,
@@ -90,9 +96,10 @@ pub struct Word {
 }
 
 impl PreludeIds {
-    /// Locate the prelude definitions that literal syntax requires.
+    /// Finds the standard definitions that syntax refers to.
     ///
-    /// String syntax can use private wrappers in their defining module.
+    /// This includes the constructor of `Str`, although its module doesn't
+    /// export it.
     ///
     /// # Errors
     /// Reports the first missing standard type, constructor, or method.
@@ -100,7 +107,7 @@ impl PreludeIds {
         Self::find_among(&program.view())
     }
 
-    /// Find literal definitions among the loaded modules.
+    /// Like [`Self::find_in`], for modules that are already in view.
     ///
     /// # Errors
     /// See [`Self::find_in`].
@@ -193,15 +200,17 @@ pub enum NumeralType<'a> {
     Word(&'a Word),
 }
 
-/// Represent elaborated literals independently of source syntax.
+/// A literal in terms of the standard definitions that build it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LiteralExpr {
     Natural(BigUint),
-    /// Keep the bytes together instead of allocating one constructor per byte.
+    /// The bytes of a string, kept together so that each one isn't a
+    /// constructor.
     Bytes(Vec<u8>),
     Construct(Symbol, Vec<Self>),
     Call(Symbol, Vec<Self>),
-    /// Evaluate `from_nat` when the numeral's concrete type is known.
+    /// A numeral whose value is the result of `from_nat`. It's evaluated later,
+    /// when the numeral's type is known and `from_nat` has been checked.
     Narrowed {
         from_nat: Symbol,
         written: BigUint,
@@ -210,7 +219,7 @@ pub enum LiteralExpr {
     },
 }
 
-/// Call the selected float's conversion for `digits / 10^scale`.
+/// Returns the call that converts `digits / 10^scale` to `float`.
 #[must_use]
 pub fn decimal(digits: BigUint, scale: u32, sign: Sign, float: &Float) -> LiteralExpr {
     let value = LiteralExpr::Call(
@@ -227,10 +236,10 @@ pub fn decimal(digits: BigUint, scale: u32, sign: Sign, float: &Float) -> Litera
     }
 }
 
-/// Elaborate a numeral at its selected integer type.
+/// Elaborates a numeral at its selected integer type.
 ///
 /// # Errors
-/// Rejects negative natural numerals.
+/// Rejects a negative numeral at `Nat` or at a word type.
 pub(crate) fn numeral(
     IntegerLiteral {
         magnitude,

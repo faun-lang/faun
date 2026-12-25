@@ -3,8 +3,8 @@ use super::{
     Symbol, Type, TypeKind, Unpack, Value, p,
 };
 
-/// Decision values are local to a match. A nested match can also see the
-/// enclosing body's locals.
+/// The values that a match has taken apart. Code inside the match can also use
+/// the locals of the enclosing body, which are in `outer`.
 struct Scope<'a> {
     values: HashMap<Value, Atom>,
     outer: &'a HashMap<LocalId, Atom>,
@@ -190,8 +190,8 @@ fn emit_decision(
     }
 }
 
-/// The fewest numerals in a row a search is written for, below which a test
-/// of each is as quick.
+/// The shortest run of consecutive numerals that gets a binary search. With
+/// fewer, testing each one is as quick.
 const SEARCHED: usize = 4;
 
 #[derive(Clone, Copy)]
@@ -222,11 +222,12 @@ struct DecisionBranches<'d> {
     no: &'d Decision,
 }
 
-/// Where a run of numeral tests of one value asks for every number from
-/// one to another, at least [`SEARCHED`] of them: those numbers in order,
-/// to be searched rather than asked one at a time, the chain's other
-/// numbers, and what is left where none is. A number asked again is taken
-/// by its first arm, as a test of each in turn would.
+/// Finds a run of at least [`SEARCHED`] consecutive numbers in a chain of
+/// numeral tests on one value.
+///
+/// The result has the run in order, the chain's other numbers, and the decision
+/// for when none of them matches. If a number is tested twice, its first arm is
+/// kept, because the second test could never match.
 fn dense_run(decision: &Decision) -> Option<DenseCases<'_>> {
     let Decision::Numeral { subject, .. } = decision else {
         return None;
@@ -253,7 +254,7 @@ fn dense_run(decision: &Decision) -> Option<DenseCases<'_>> {
     }
     let mut sorted = cases.clone();
     sorted.sort_by(|a, b| a.number.cmp(b.number));
-    // The longest stretch of numbers each one more than the last.
+    // Find the longest run of consecutive numbers.
     let (mut best, mut from) = (0..0, 0);
     for end in 1..=sorted.len() {
         if end == sorted.len() || *sorted[end].number != sorted[end - 1].number + 1u32 {
@@ -279,11 +280,13 @@ fn dense_run(decision: &Decision) -> Option<DenseCases<'_>> {
     })
 }
 
-/// A run from `dense_run`: one test that the value lies within the run,
-/// and then halving it, so that a run of sixteen asks five times where a
-/// test of each asked up to sixteen. Each half ends at one number, which
-/// needs no asking: nothing else is left for the value to be. Outside the
-/// run, the chain's other numbers are asked in turn.
+/// Emits one test that the value is within the run, followed by a binary
+/// search. A run of 16 then takes 5 tests, where testing each number takes up
+/// to 16.
+///
+/// The search doesn't test the last number left, because the value can't be
+/// anything else. Outside the run, the chain's other numbers are tested in
+/// turn.
 fn emit_dense(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -327,8 +330,8 @@ fn emit_dense(
     })
 }
 
-/// Ask whether the value is each of `numbered` in turn, and where it is
-/// none of them, `rest`.
+/// Tests the value against each number of `numbered` in turn, and emits `rest`
+/// if none matches.
 fn emit_each(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -366,8 +369,8 @@ fn emit_each(
     })
 }
 
-/// Halve `run`, which the value is known to lie within, until one number
-/// is left.
+/// Halves `run` until one number is left. The value must be known to be within
+/// `run`.
 fn emit_search(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -387,7 +390,7 @@ fn emit_search(
     })
 }
 
-/// `number` as a natural known before the program runs.
+/// Emits `number` as a `Nat` constant.
 fn numeral(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -400,7 +403,6 @@ fn numeral(
     builder.known(known)
 }
 
-/// `yes` where `test` holds, and `no` where it does not.
 fn emit_if(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -413,8 +415,8 @@ fn emit_if(
     })
 }
 
-/// A match on the `Bool` `test`, each way written by `arm`, told whether
-/// the test holds there.
+/// Emits a match on the `Bool` `test`. `arm` emits each side, and its flag says
+/// whether the test holds there.
 fn branch(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -439,9 +441,10 @@ fn emit_body(
     emit_bindings(context, builder, &body.bindings, &body.result, locals)
 }
 
-/// Emit bindings in order, then the result. A binding of `value?` takes the
-/// value apart: its `Ok` continues to the rest of the body, and its `Error` is
-/// what this answers, at once.
+/// Emits the bindings in order, then the result.
+///
+/// A binding `x = value?` becomes a match on the value. The rest of the body
+/// goes in the `Ok` arm, and the `Error` arm returns the error at once.
 fn emit_bindings(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -506,8 +509,8 @@ fn emit_bindings(
     )
 }
 
-/// What a binding binds: its value, or for an `if`, a match on its
-/// condition whose arm for each answer evaluates that branch alone.
+/// Emits the value of a binding. An `if` becomes a match on its condition, and
+/// each arm evaluates only its own branch.
 fn emit_bound(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -516,8 +519,8 @@ fn emit_bound(
 ) -> Atom {
     match bound {
         p::Bound::Value(value) => emit_expr(context, builder, value, locals),
-        // The subject is the decision's value zero; its bodies see what
-        // the body around it binds.
+        // `Value(0)` stands for the subject in the decision. The bodies in it
+        // can use the locals of the enclosing body.
         p::Bound::Match { subject, decision } => {
             let tested = emit_expr(context, builder, subject, locals);
             let values = std::iter::once((Value(0), tested)).collect();
@@ -541,7 +544,8 @@ fn emit_bound(
     }
 }
 
-/// Execute an unpack already validated and ordered by pattern compilation.
+/// Binds the parts of `value` that `unpack` names, then calls `then`. Pattern
+/// compilation has already checked and ordered the unpack.
 fn destructure(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
@@ -638,8 +642,8 @@ fn emit_value(
                 .collect::<Vec<_>>();
             context.construct(builder, *constructor, expression.ty, &fields)
         }
-        // The elements are evaluated in the order written, then put in
-        // front of the rest from the last, a cell at a time.
+        // Evaluate the elements in the order written. Then build the list from
+        // its last element, one cell at a time.
         ExprKind::List(elements, rest) => {
             let elements = elements
                 .iter()
@@ -660,8 +664,8 @@ fn emit_value(
             }
             list
         }
-        // Evaluated in the order written, then placed in the order the
-        // record's type keeps its fields.
+        // Evaluate the fields in the order written, then put them in the order
+        // of the record's type.
         ExprKind::Record(fields) => {
             let compiled_fields = fields
                 .iter()
@@ -689,8 +693,10 @@ fn emit_value(
                 .collect();
             builder.con(context.record_constructor_ids[&expression.ty], &members)
         }
-        // The replacements are evaluated first, in the order written, then
-        // the record is destructured and built again with them in their places.
+        // Take the copied record apart and build it again with the
+        // replacements. The record is written last but emitted first. Pattern
+        // compilation has moved effects into earlier bindings where that would
+        // matter.
         ExprKind::Update(base, fields) => {
             let record = emit_expr(context, builder, base, locals);
             let replaced: Vec<_> = fields
@@ -701,7 +707,8 @@ fn emit_value(
                 unreachable!("an update builds a record")
             };
             let constructor = context.record_constructor_ids[&expression.ty];
-            // A record wrapper holds its record's fields itself, in order.
+            // A wrapper stores the fields of its record directly, in the same
+            // order.
             builder.match_(record, context.type_ids[&base.ty], |builder, _, fields| {
                 let rebuilt: Vec<_> = layout
                     .iter()
@@ -720,8 +727,8 @@ fn emit_value(
             let atom = emit_expr(context, builder, receiver, locals);
             emit_projection(context, builder, atom, receiver.ty, *field)
         }
-        // `left & right` answers the left where it is `False`, and `left |
-        // right` where it is `True`; only otherwise is the right evaluated.
+        // `left & right` is `False` if `left` is, and `left | right` is `True`
+        // if `left` is. Only otherwise is `right` evaluated.
         ExprKind::Connective(connective, left, right) => {
             let decided = match connective {
                 Connective::And => context.prelude.bool_false,
@@ -753,7 +760,8 @@ fn emit_value(
             context.widen(builder, atom, value.ty, expression.ty)
         }
         ExprKind::Try(_) => unreachable!("every `?` is bound on its own before emission"),
-        // Pattern compiling put each `return` where the function answers.
+        // Pattern compilation leaves a `return` only where the function ends,
+        // so the value is the function's result.
         ExprKind::Return(value) => emit_expr(context, builder, value, locals),
     }
 }
@@ -774,7 +782,7 @@ fn emit_projection(
             values[index]
         });
     }
-    // A record wrapper holds its record's fields itself.
+    // A wrapper stores the fields of its record directly.
     let TypeKind::Record(fields) = context.record_wrappers[&receiver_ty].record.kind() else {
         unreachable!("record wrappers map to record types")
     };

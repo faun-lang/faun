@@ -1,15 +1,15 @@
-//! Report a record builder's calls that do not fit its function.
+//! Reports errors in the calls that a record builder expands to.
 //!
-//! Resolution expands `f.{a: x, b: y}` into calls of `f`, which are
-//! checked as any others. A field that does not fit, or a function that does
-//! not take three arguments, is reported here as the builder's.
+//! Resolution expands `f.{a: x, b: y}` into calls of `f`, which are checked
+//! like other calls. If a field doesn't fit, or `f` doesn't take three
+//! arguments, the error is about the builder that the program wrote.
 
 use super::{Checker, ModuleId, PassError, Symbol, Ty, View, h, show};
 use faun_diagnostics::calls::{self, BuiltField};
 
 impl Checker<'_> {
-    /// A builder's field that does not fit the parameter its function
-    /// passes it to.
+    /// The error for a field that doesn't fit the parameter that it is passed
+    /// to.
     pub(super) fn built_field_mismatch(
         &self,
         module: ModuleId,
@@ -36,8 +36,8 @@ impl Checker<'_> {
         .at(module, argument.span)
     }
 
-    /// A builder's function that does not take the record so far, a field
-    /// and a function.
+    /// The error for a function that doesn't take a builder's three arguments,
+    /// which are the record so far, a field and a function.
     pub(super) fn miscounted_builder(
         &self,
         module: ModuleId,
@@ -51,9 +51,11 @@ impl Checker<'_> {
         calls::miscounted_builder(function, parameters).at(module, head.span)
     }
 
-    /// The shape a builder's function takes, as `Result(_, e)`: what varies
-    /// between its first two parameters is left out, and what they share is
-    /// shown as now known, or by its name in the signature.
+    /// The type that a builder's function takes, such as `Result(_, e)`.
+    ///
+    /// The arguments that differ between its first two parameters are shown as
+    /// `_`. The others are shown as inferred, or by their name in the signature
+    /// if they are still unknown.
     fn paired_shape(&self, function: Symbol, parameter: Ty) -> String {
         let parameter = self.env.infer.resolve(parameter);
         let written = self.written_arguments(function);
@@ -78,9 +80,8 @@ impl Checker<'_> {
         format!("{}({})", self.symbols.spelling(shape), shown.join(", "))
     }
 
-    /// For each argument of the type of `function`'s first parameter, whether
-    /// it differs from the second parameter's, and the name the signature
-    /// gives it otherwise.
+    /// Compares the type arguments of the first two parameters of `function`.
+    /// The result is empty unless both parameters have the same named type.
     fn written_arguments(&self, function: Symbol) -> Vec<Written> {
         let Some(scheme) = self.env.values.get(&function) else {
             return Vec::new();
@@ -119,10 +120,11 @@ impl Checker<'_> {
     }
 }
 
-/// An argument of the type a builder's function pairs.
+/// A type argument in the first two parameters of a builder's function.
 enum Written {
-    /// It differs between the two values paired, as `a` and `b` do.
+    /// The two parameters have different arguments, such as `a` and `b`.
     Varies,
-    /// It is the same in both, as `e` is, with its name in the signature.
+    /// Both parameters have the same argument, such as `e`. This holds its name
+    /// in the signature.
     Shared(Option<String>),
 }

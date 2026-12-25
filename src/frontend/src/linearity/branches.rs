@@ -5,10 +5,12 @@ use super::{
 };
 
 impl Walk<'_, '_> {
-    /// A condition evaluated: what is held where it holds, which a test
-    /// in it holding takes apart into the names it binds, and where it
-    /// fails. Along `&` and `|` each side is a condition, the right worked
-    /// out only where the left has not decided.
+    /// Evaluates a condition and returns the state of each resource where it's
+    /// true and where it's false.
+    ///
+    /// If a test such as `x is Ok(file)` succeeds, it moves the parts of `x`
+    /// into the names it binds. The right side of `&` or `|` runs only if the
+    /// left side doesn't decide the result.
     pub(super) fn condition(&mut self, condition: &d::Expr) -> Outcome {
         match &condition.kind {
             ExprKind::Is(value, rows) => self.test(value, rows),
@@ -23,14 +25,15 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// `left & right`: the right evaluated where the left holds.
     pub(super) fn both(&mut self, condition: &d::Expr, left: &d::Expr, right: &d::Expr) -> Outcome {
         let left = self.condition(left);
         self.set(&left.on_true);
         let right = self.condition(right);
-        // Where the right fails, the left's tests bound nothing anyone
-        // sees: what they took apart is whole again, since a condition's
-        // right side may use nothing up.
+        // If the right side is false, no code sees the names that the left
+        // side's tests bound, so what those tests destructured is whole again.
+        //
+        // This is sound because only an effect can close a resource, and
+        // `faun_syntax` rejects a call of an effect on the right of `&` or `|`.
         let through = left.apart.undone(right.fails);
         let fails = self.met(condition, self.extended(left.fails), &through);
         Outcome {
@@ -40,7 +43,6 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// `left | right`: the right evaluated where the left fails.
     pub(super) fn either(
         &mut self,
         condition: &d::Expr,
@@ -51,8 +53,8 @@ impl Walk<'_, '_> {
         self.set(&left.fails);
         let right = self.condition(right);
         let mut on_true = self.met(condition, self.extended(left.on_true), &right.on_true);
-        // A name both sides bind is one name past them, holding what
-        // either side's test bound to it.
+        // A name that both sides bind is one local afterwards. It has the
+        // resources that either side's test bound to it.
         for left in &left.apart.bound {
             if let Some(right) = right
                 .apart
@@ -76,11 +78,12 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// A test, `value is pattern`, its rows each a choice of the pattern's
-    /// alternatives. Where it holds, the value is destructured if the
-    /// pattern names a part holding a resource; where it fails, it is as
-    /// it was. Either way, a value the test shows to hold no resource holds
-    /// none.
+    /// Checks `value is pattern`. Each row is one choice of the pattern's
+    /// alternatives.
+    ///
+    /// If the test succeeds and the pattern names a part with a resource, the
+    /// value is destructured. If it fails, the value stays as it was. Either
+    /// way, a value that the test shows to have no resource becomes empty.
     pub(super) fn test(&mut self, value: &d::Expr, rows: &[d::GuardedPattern]) -> Outcome {
         let whole = self.subject(value);
         for guard in rows.iter().filter_map(|row| row.guard.as_ref()) {
@@ -100,8 +103,9 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Mark what `whole`, of type `ty`, holds as empty in `states`, if none
-    /// of it is gone and `patterns` match every value that holds a resource.
+    /// Marks the slots of `whole`, which has the type `ty`, as empty in
+    /// `states` if `patterns` match every value that contains a resource. Does
+    /// nothing unless all of these slots are available.
     fn empty_if_unmatched<'p>(
         &self,
         states: &mut [State],
@@ -119,8 +123,9 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// What a test or arms look at, held: the held thing a local names, or
-    /// what the value evaluates, held by nothing named.
+    /// Returns the slot of the value that a test or a match inspects, if it
+    /// contains a resource. A local has a slot already, and any other value
+    /// gets a new one.
     pub(super) fn subject(&mut self, value: &d::Expr) -> Option<usize> {
         if !self.facts.carries(value.ty) {
             self.lend(value);
@@ -134,10 +139,11 @@ impl Walk<'_, '_> {
         self.track_temporary(origins)
     }
 
-    /// The value held at `whole`, matched by one of `patterns`: taken
-    /// apart, its parts held by the names one binds, where one names a part
-    /// holding a resource, and otherwise left whole, holding none where no
-    /// pattern matches a value holding one.
+    /// Matches the value in the slot `whole` against alternative patterns.
+    ///
+    /// If one of them names a part with a resource, the value is consumed and
+    /// its parts move into the names. Otherwise the value stays whole, and
+    /// becomes empty if no pattern matches a value with a resource.
     pub(super) fn matched(
         &mut self,
         whole: usize,
@@ -182,8 +188,8 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Whether `pattern` binds a name to a part of a value of `ty` that
-    /// holds a resource.
+    /// Returns whether `pattern` binds a name to a part that contains a
+    /// resource, in a value of type `ty`.
     pub(super) fn names_resource(&self, pattern: &Pattern, ty: Type) -> bool {
         match pattern {
             Pattern::Bind(_) => self.facts.carries(ty),
@@ -208,26 +214,27 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// The state of everything held.
     pub(super) fn states(&self) -> Vec<State> {
         self.slots.iter().map(|slot| slot.state).collect()
     }
 
-    /// Everything held as `states` says, what came after them as it is.
+    /// Sets the states of the slots that existed when `states` was taken. Later
+    /// slots keep theirs.
     pub(super) fn set(&mut self, states: &[State]) {
         for (slot, state) in self.slots.iter_mut().zip(states) {
             slot.state = *state;
         }
     }
 
-    /// `states`, with what was held since not there.
+    /// Extends `states` to the slots added since it was taken, which are empty
+    /// in it.
     pub(super) fn extended(&self, mut states: Vec<State>) -> Vec<State> {
         states.resize(self.slots.len(), State::Empty);
         states
     }
 
-    /// Two ways a condition continues, met: what one consumed the other must
-    /// have too.
+    /// Joins two paths through a condition. A resource that one path consumes
+    /// must be consumed on the other too.
     pub(super) fn met(
         &mut self,
         condition: &d::Expr,
@@ -239,10 +246,9 @@ impl Walk<'_, '_> {
         self.states()
     }
 
-    /// An `if`: its condition evaluated, its `then` walked from where it
-    /// holds and its `else` from where it fails, and what either answers is
-    /// what the `if` is worth. What one branch consumes the other must too,
-    /// since after the `if` it is gone or held, not both.
+    /// Checks an `if` and returns the resources in its result. A resource that
+    /// one branch consumes must be consumed by the other too, because the code
+    /// after the `if` needs to know whether it's still there.
     pub(super) fn branches(
         &mut self,
         expr: &d::Expr,
@@ -276,11 +282,12 @@ impl Walk<'_, '_> {
         returned
     }
 
-    /// A branch of `join` whose type is `[]` where the join's is not: it
-    /// never answers, so it is a way the function ends, as a `return` is.
-    /// What it holds is held where it ends, and it has no say in what the
-    /// branches that answer agree on. Where every branch is `[]`, they
-    /// agree as any branches do, and the function ends after them.
+    /// Ends the path of a branch that never returns, such as one that calls
+    /// `host.exit!`. Any resource it created must be consumed by then. It
+    /// doesn't have to agree with the branches that return.
+    ///
+    /// If every branch has the type `[]`, the `if` has it too. The branches
+    /// must then agree like any others, and the function ends after them.
     pub(super) fn check_diverging_branch(&mut self, join: &d::Expr, branch: &d::Expr) {
         let empty = Type::empty();
         if self.flow == BranchFlow::Exits || branch.ty != empty || join.ty == empty {
@@ -296,10 +303,10 @@ impl Walk<'_, '_> {
         self.flow = BranchFlow::Exits;
     }
 
-    /// The branches walked, each what it left and whether it left the way
-    /// it was on, met with the one walked last, whose states are the
-    /// current ones: those that continued must agree, and one that left has
-    /// no say.
+    /// Joins the paths after a choice. `others` has the states after the
+    /// earlier branches, and the current states are those after the last one.
+    ///
+    /// The branches that continue must agree, and those that exit are ignored.
     pub(super) fn joined(&mut self, expr: &d::Expr, others: Vec<BranchState>, last: BranchFlow) {
         let mut flow = last;
         for BranchState { slots, flow: other } in others {
@@ -315,11 +322,13 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// An `is` with arms: each arm walked from what was held before it, as
-    /// an `if`'s branches are, its pattern taking the value apart as a
-    /// test's does and its guard evaluated; every arm must consume what
-    /// the others do. An arm after those that match every value holding a
-    /// resource holds none.
+    /// Checks an `is` with arms and returns the resources in its result. Each
+    /// arm starts with the states from before the `is`, and the arms that
+    /// continue must consume the same resources.
+    ///
+    /// An arm gets only the values that the unguarded arms before it don't
+    /// match. If those arms match every value that contains a resource, the
+    /// value has none here.
     pub(super) fn arms(&mut self, expr: &d::Expr, value: &d::Expr, arms: &[d::Arm]) -> Vec<Origin> {
         let whole = self.subject(value);
         let before = self.states();
@@ -334,10 +343,10 @@ impl Walk<'_, '_> {
                     flow,
                 });
             }
-            // Each row asks the arm's guard after its own literals', and the
-            // rows bind the same names, so what the first's guard takes
-            // apart every row's does: it is evaluated as a condition, and
-            // the others looked at.
+            // An arm with several rows repeats its guard in each row, after the
+            // tests of that row's literals. All rows bind the same names, so
+            // their guards destructure the same values. Check the first guard
+            // as a condition, and only lend to the others.
             for guard in arm.rows.iter().skip(1).filter_map(|row| row.guard.as_ref()) {
                 self.lend(guard);
             }
@@ -366,9 +375,8 @@ impl Walk<'_, '_> {
         returned
     }
 
-    /// How a branch walked since left everything, and what was held before
-    /// it put back to what it was: what the branch held since is not there
-    /// for the next one.
+    /// Returns the current states, and resets the slots to `before` for the
+    /// next branch. Slots that the last branch added become empty.
     pub(super) fn restored(&mut self, before: &[State]) -> Vec<State> {
         let taken = self.states();
         for (at, slot) in self.slots.iter_mut().enumerate() {
@@ -377,8 +385,9 @@ impl Walk<'_, '_> {
         taken
     }
 
-    /// What one branch left, `taken`, agreed with what the one walked last
-    /// left, rejecting what one consumed and the other did not.
+    /// Combines the states `taken` after one branch with the current states,
+    /// which are those after another. Reports a resource that only one of them
+    /// consumed.
     pub(super) fn agreed(&mut self, expr: &d::Expr, taken: Vec<State>) {
         for (at, yes) in taken.into_iter().enumerate() {
             self.slots[at].state = match (yes, self.slots[at].state) {
@@ -395,8 +404,8 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// A resource held at `slot` consumed at `gone`, in one branch of the
-    /// `if` at `expr` and not the other, or one arm and not another.
+    /// Returns the error for a resource that is consumed at `gone` on only one
+    /// path through `expr`.
     pub(super) fn one_branch(&self, expr: &d::Expr, slot: usize, gone: Place) -> ResourceError {
         let kind = match expr.kind {
             ExprKind::Match(..) => JoinKind::Arms,

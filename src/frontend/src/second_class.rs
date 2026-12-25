@@ -1,17 +1,20 @@
-//! Functions are higher-order but second-class, as in Ori: a named function
-//! or a lambda is passed straight into a call, and nothing else. It is never
-//! bound with `=`, answered, or stored in data, so every value a program
-//! holds is first-order data and every call a static edge.
+//! Checks that functions are only passed to calls.
 //!
-//! Checked on the specialized program, where every type is concrete: a type
-//! variable a caller fills with a function is caught where the function
-//! would be held. Where that is outside the package, in a definition it
-//! depends on, the package's call that passed the function on is blamed.
+//! Faun's functions are higher-order but second-class, as in Ori. A named
+//! function or a lambda can be passed directly to a call, and nothing else. It
+//! can't be bound with `=`, returned or stored in data. Every value is
+//! therefore first-order data, and the target of every call is known.
 //!
-//! An effectful function, a named effect, a callback an effect was passed or
-//! a lambda that uses either, goes only where its callee names the parameter with a `!`, so it
-//! is called as an effect there and never where a pure function is free to
-//! call it once, twice or not at all.
+//! The check runs on the specialized program, where every type is concrete. If
+//! a caller uses a function for a type variable, the error is found where the
+//! generic code would store that function. If that code is in a dependency, the
+//! error marks the call in the package that passed the function.
+//!
+//! A parameter that accepts an effect is named with a `!`, and its function
+//! calls it as an effect. A pure function can be called once, twice or not at
+//! all, so an effect can't be passed where a pure function is expected. An
+//! effect here is a named effect, a callback that is itself an effect, or a
+//! lambda that uses either.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
@@ -27,8 +30,8 @@ use crate::specialize::{
 use crate::{ModuleId, Symbol, Symbols, typed};
 use faun_diagnostics::functions::{self, Callee};
 
-/// Reject the first function value held anywhere but a call's argument,
-/// and the first effectful one passed to a parameter that is no callback.
+/// Rejects the first function value outside a call's arguments, and the first
+/// effect passed to a parameter that accepts only pure functions.
 pub(crate) fn check(
     program: &Program,
     typed: &typed::Program,
@@ -46,7 +49,7 @@ fn first_effect_misplaced(
     typed: &typed::Program,
     symbols: &Symbols,
 ) -> Result<(), PassError> {
-    // The program holds every function it calls.
+    // `program.functions` contains every function that the program calls.
     let called: HashSet<Symbol> = program.functions.iter().map(|it| it.key.name).collect();
     let declared: HashMap<Symbol, Arrows> = typed
         .functions
@@ -82,9 +85,9 @@ fn first_effect_misplaced(
     Ok(())
 }
 
-/// The arrow of a function's type, and of each function it takes. A
-/// parameter that is no function, or a type variable, has none: what goes
-/// there is pure.
+/// The arrow of a function's type, and the arrows of the functions it takes. A
+/// parameter that isn't a function, or whose type is a variable, has none, and
+/// an effect can't be passed to it.
 #[derive(Clone)]
 struct Arrows {
     arrow: Arrow,
@@ -102,7 +105,8 @@ impl Arrows {
         })
     }
 
-    /// With no signature, a clause's `!` says which callback is an effect.
+    /// If a definition has no signature, only the `!` in its clauses shows that
+    /// a callback is an effect.
     fn of_function(function: &typed::Function) -> Option<Self> {
         let mut arrows = Self::of_type(function.scheme.ty)?;
         let typed::Definition::Body(clauses) = &function.definition else {
@@ -129,8 +133,11 @@ impl Arrows {
         arrows.is_some_and(|arrows| arrows.arrow == Arrow::Effect)
     }
 
-    /// Whether `passed` may go where `taken` is asked for: it is pure unless
-    /// an effect may go there, and takes every callback it may be handed.
+    /// Returns whether the function `passed` can go to the parameter `taken`.
+    /// An effect needs a parameter that accepts one.
+    ///
+    /// The callbacks that `taken` may be called with must fit the parameters of
+    /// `passed` in the same way.
     fn fits(passed: Option<&Self>, taken: Option<&Self>) -> bool {
         (Self::is_effect(taken) || !Self::is_effect(passed))
             && (0..taken.map_or(0, |taken| taken.parameters.len()))
@@ -138,7 +145,7 @@ impl Arrows {
     }
 }
 
-/// The functions a clause passes on.
+/// Checks the functions that one clause passes to calls.
 struct Passing<'a> {
     declared: &'a HashMap<Symbol, Arrows>,
     clause: &'a Clause,
@@ -156,8 +163,8 @@ impl Passing<'_> {
         }
     }
 
-    /// Check a call's arguments, and note what its lambdas are passed before
-    /// their bodies are checked.
+    /// Checks the arguments of a call. This also records the callbacks that its
+    /// lambdas take, before the bodies of those lambdas are checked.
     fn call(&mut self, call: &Expr) -> Result<(), PassError> {
         let (callee, taking, arguments) = match &call.kind {
             ExprKind::DirectCall(key, arguments) => (
@@ -207,7 +214,8 @@ impl Passing<'_> {
         refused(argument, functions::effect_from_callee(callee))
     }
 
-    /// A lambda names a callback with a `!` where it is passed an effect.
+    /// Checks that a lambda names a callback with a `!` exactly when it is
+    /// passed an effect.
     fn lambda(
         &mut self,
         lambda: &Expr,
@@ -275,7 +283,7 @@ impl Passing<'_> {
     }
 }
 
-/// What a definition is called where it is written: its last name.
+/// Returns the last part of a definition's name, such as `map` for `List.map`.
 fn spelled(symbols: &Symbols, name: Symbol) -> &str {
     let spelled = symbols.spelling(name);
     spelled
@@ -301,9 +309,11 @@ fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), 
     Ok(())
 }
 
-/// An error in `callee`, placed at the nearest call written in `package` if
-/// the definition is outside the package or is passed the function: a generic
-/// definition is wrong only for a call that passes one.
+/// Moves an error in `callee` to the nearest call in `package` that leads
+/// there, if the code is outside the package.
+///
+/// The error also moves if `callee` is passed a function. A generic definition
+/// is wrong only for the calls that pass a function to it.
 fn blamed(
     program: &Program,
     package: &[ModuleId],
@@ -340,8 +350,7 @@ struct CallSite<'a> {
     call: &'a Expr,
 }
 
-/// Every call naming a definition, by the definition it names: the caller
-/// and the call.
+/// Returns the calls of each definition.
 fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<CallSite<'_>>> {
     let mut callers: HashMap<_, Vec<_>> = HashMap::default();
     for function in &program.functions {
@@ -391,8 +400,8 @@ enum Position {
     Value,
 }
 
-/// Check a function value where a call may use it as its head or argument.
-/// A block answers a value: a function stands in none of its lines.
+/// Checks the functions inside an expression. A function is allowed only as the
+/// head or an argument of a call, so no line of a block can be one.
 fn value(
     expression: &Expr,
     position: Position,
@@ -414,8 +423,8 @@ fn value(
     }
 }
 
-/// A function, which may only go straight into a call, and never one with
-/// no parameters, which is a value.
+/// Rejects a function outside a call. A function without parameters is always
+/// rejected, because a definition without parameters is a value.
 fn placed(expression: &Expr, position: Position) -> Result<(), PassError> {
     let TypeKind::Function(signature) = expression.ty.kind() else {
         return Ok(());

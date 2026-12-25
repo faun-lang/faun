@@ -8,14 +8,14 @@ use super::source::{Source, SourceId};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
     pub offset: usize,
-    /// Where what it is about ends, which is `offset` where it is about a
-    /// place rather than a stretch of text.
+    /// The end of the text that the error is about. This equals `offset` if the
+    /// error is about a position.
     pub end: usize,
     pub line: usize,
     pub column: usize,
     pub message: Message,
-    /// The errors after this one in the same source, for a parse that went
-    /// on past it: each line that could not be read is one.
+    /// The later errors in the same source. The parser continues after an
+    /// error, and each line that it can't read adds one.
     pub also: Vec<Self>,
 }
 
@@ -71,7 +71,7 @@ pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError>
     })
 }
 
-/// Parses a file, giving what is wrong with it as the compiler reports it.
+/// Parses a file, and returns its errors as the compiler reports them.
 ///
 /// # Errors
 ///

@@ -1,5 +1,6 @@
-//! Specialize checked definitions and compile their patterns before emitting Barb.
-//! Libraries also need these checks, even though they have no entry to emit.
+//! Specializes checked definitions and compiles their patterns, before Barb is
+//! emitted. A library has no entry to emit, but needs the checks in these
+//! stages too.
 
 use crate::context::Context;
 use crate::diagnostic::PassError;
@@ -45,10 +46,11 @@ pub(crate) fn prepare(
     })
 }
 
-/// A list literal longer than any list the target holds could never be
-/// built, so it is refused where it is written rather than left to fail
-/// as the program runs. Clauses no one has read yet are the standard
-/// library's, none of whose lists is near that long.
+/// Rejects a list literal that is longer than any list the target can store,
+/// because the program could never build it.
+///
+/// Clauses that haven't been read yet belong to the standard library. A test
+/// checks that none of its lists is nearly that long.
 fn literals_fit(program: &typed::Program, longest: u64, target: &str) -> Result<(), PassError> {
     for function in &program.functions {
         let typed::Definition::Body(clauses) = &function.definition else {

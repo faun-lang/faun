@@ -89,8 +89,8 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         for binding in bindings {
             let marks = self.marks();
-            // The parser binds a standalone match to an empty record pattern; its
-            // arms can still exit the clause.
+            // The parser binds a match on a line of its own to an empty record
+            // pattern. Its arms can still leave the clause.
             let binds_nothing =
                 matches!(&binding.pattern, h::Pattern::Record(fields, false) if fields.is_empty());
             let is_standalone = binding.pattern_span == binding.value.span
@@ -141,7 +141,7 @@ impl Checker<'_> {
                     .as_ref()
                     .expect("pattern binding installs its local")
                     .ty;
-                // A local value is built once at one type, so its uses cannot
+                // A local value is built once, at one type, so its uses can't
                 // specialize or widen its binding.
                 locals[local.index()] = Some(Scheme {
                     variables: Vec::new(),
@@ -163,7 +163,8 @@ impl Checker<'_> {
         self.result(module, &clause.body.result, locals, given)
     }
 
-    /// Settle the value first, so that its patterns meet the tags it can have.
+    /// Settles the type of the value first, so that the patterns are checked
+    /// against the tags it can have.
     pub(super) fn tested_value(
         &mut self,
         module: ModuleId,
