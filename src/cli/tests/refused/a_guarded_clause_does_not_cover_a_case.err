@@ -1,0 +1,9 @@
+error: `f` does not handle every case
+ --> a_guarded_clause_does_not_cover_a_case.fn:4:1
+  |
+4 | f(True, _, True) -> 0
+  | ^ no clause matches the 2 cases below
+  |
+  = note: the missing cases are `(False, _, _)` and `(True, _, False)`
+  = note: a guard can fail, so a clause with one does not cover its values
+  = help: add clauses for them, or a catch-all: `f(_, _, _) -> …`
