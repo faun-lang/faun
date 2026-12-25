@@ -1079,8 +1079,11 @@ impl FunctionWalk<'_> {
             self.result_implications = Some(Rc::new(self.comparison(compare, tags, args)));
         }
         computed = self.returned_lengths(callee, &stored, computed);
-        let inputs = self.build_call_inputs(callee, args, stored);
-        self.found.calls.push(PendingCall { callee, inputs });
+        // A solve for fields never reads what an operation is passed.
+        if self.record_terms || arithmetic.is_none() {
+            let inputs = self.build_call_inputs(callee, args, stored);
+            self.found.calls.push(PendingCall { callee, inputs });
+        }
         if call.exit == CallExit::Diverges {
             Bounds::NOTHING
         } else {
