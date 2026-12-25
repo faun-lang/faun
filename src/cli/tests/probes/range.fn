@@ -1,5 +1,5 @@
 # Four bytes a pixel for each of `n` columns of `n` rows, written through
-# `List.range(n).fold`, as png.fn reads a row's pixels.
+# `List.range(n).fold`, as an image is read.
 
 package {}
 
