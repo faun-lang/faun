@@ -224,11 +224,23 @@ fn a_short_decimal_is_rounded_in_words() {
 }
 
 #[test]
-fn a_decimal_past_the_fast_path_is_rounded_on_naturals() {
-    // `10^23` is no `F64`, and `2^53` is past the digits the fast path
-    // takes, so each quotient is computed exactly.
+fn a_long_decimal_is_rounded_in_words() {
+    // `10^23` is no `F64`, and the digits of the rest are past `2^53`. The
+    // top 128 bits of the product decide each.
     let package = program();
-    for text in ["1e-23", "9007199254740992e-22"] {
+    for text in ["1e-23", "0.30000000000000004", "9007199254740992e-22"] {
+        let long = run_counting_calls(&package.entry(), format!("{text}\n").as_bytes());
+        assert_eq!(long.written, format!("{}\n", expected(text)));
+        assert_eq!(wide_arithmetic(&long), 0, "{text}: {long:?}");
+    }
+}
+
+#[test]
+fn a_decimal_128_bits_leave_open_is_rounded_on_naturals() {
+    // The first is too small to be normal, and the second has more digits
+    // than a word.
+    let package = program();
+    for text in ["5e-324", "123456789012345678901234567890e-22"] {
         let long = run_counting_calls(&package.entry(), format!("{text}\n").as_bytes());
         assert_eq!(long.written, format!("{}\n", expected(text)));
         assert!(wide_arithmetic(&long) > 0, "{text}: {long:?}");

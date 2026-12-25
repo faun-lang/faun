@@ -6,4 +6,4 @@ error: this `InputFile` is never closed
 14 |   Ok(0)
    |   ----- `program!` returns here
    |
-   = help: name the `InputFile`, then close it or return it
+   = help: name the `InputFile`, or take apart the value that contains it, then close or return it

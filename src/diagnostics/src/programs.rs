@@ -58,13 +58,17 @@ pub fn main_returns(ModuleSite { module, span }: ModuleSite) -> PassError {
         .at(module, span)
 }
 
+/// `file` is the module that `path` names without its extension.
 #[must_use]
-pub fn foreign_module(path: &Path) -> Diagnostic {
-    Diagnostic::new(format!(
+pub fn foreign_module(path: &Path, file: Option<&Path>) -> Diagnostic {
+    let error = Diagnostic::new(format!(
         "`{}` is not a module of this package",
         path.display()
-    ))
-    .help("a package is its root module and what that imports")
+    ));
+    match file {
+        Some(file) => error.help(format!("name the module's file: `{}`", file.display())),
+        None => error.help("a package is its root module and what that imports"),
+    }
 }
 
 /// `nearest` is the line of the closest expectation in the module.

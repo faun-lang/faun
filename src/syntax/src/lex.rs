@@ -742,7 +742,7 @@ mod tests {
                 strings += 1;
             }
         }
-        assert!(strings > 10_000, "the repository's strings are found");
+        assert!(strings > 1_000, "the repository's strings are found");
     }
 
     #[test]

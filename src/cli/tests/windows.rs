@@ -43,7 +43,7 @@ fn expectations_hold() {
         "syntax/main.fn",
         "floats/f64.fn",
         "floats/f32.fn",
-        "libraries/datetime/src/datetime.fn",
+        "libraries/select/src/select.fn",
     ] {
         let entry = repository("examples").join(package);
         let tested = support::faun(&["test", "--target", TARGET], &entry, &[], b"");

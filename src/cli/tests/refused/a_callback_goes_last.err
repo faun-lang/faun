@@ -1,0 +1,7 @@
+error: `fold` takes its function last
+ --> a_callback_goes_last.fn:2:18
+  |
+2 | f(xs) -> xs.fold(|a, b| a + b, 0)
+  |                  ^^^^^^^^^^^^
+  |
+  = help: swap the arguments: `fold(0, |a, b| a + b)`

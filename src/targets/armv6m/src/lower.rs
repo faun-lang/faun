@@ -13,7 +13,7 @@ use crate::select::{Operation, Selected, Terminator, owner_of};
 use faun_machine::ir::{Direction, FrameLayout, FunctionId, Program, Width};
 use faun_machine::targets::code::Label;
 use faun_regalloc::layout;
-use faun_regalloc::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move, Place};
+use faun_regalloc::parallel_copy::{self, Move, Place};
 use faun_regalloc::registers::{
     self, BlockId, BlockPoints, InstPoints, Liveness, Location, Point, SpillSlot, VReg, place,
 };
@@ -145,7 +145,7 @@ fn frames(
         let owner = block.owner.index();
         for at in layout.entry.index()..=layout.terminator.index() {
             let point = Point::at(at).expect("a point the allocator numbered");
-            occupied[owner] = occupied[owner].union(allocation.occupied(point));
+            occupied[owner] |= allocation.occupied(point);
         }
         for &inst in &selected.code.order[block.instructions.range()] {
             let operation = selected.instructions[inst].operation;
@@ -416,12 +416,12 @@ impl Lowering<'_> {
             .transitions_at(point)
             .iter()
             .filter(|transition| chosen(transition))
-            .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
+            .map(|transition| Move::between(place(transition.from), place(transition.to)))
             .collect();
         self.copies(&copies, owner)
     }
 
-    fn copies(&mut self, copies: &[ParallelCopy<Reg>], owner: Owner) -> Result<(), String> {
+    fn copies(&mut self, copies: &[Move<Reg>], owner: Owner) -> Result<(), String> {
         let has_slot = self.frames[owner.index()].slots > 0;
         let temporary = match parallel_copy::temporary(copies, Some(SCRATCH)) {
             Place::Frame(_) if !has_slot => None,
@@ -434,8 +434,7 @@ impl Lowering<'_> {
 
     fn moves(&mut self, moves: &[Move<Reg>], owner: Owner) {
         for movement in moves {
-            let CopySource::Place(source) = movement.source();
-            match (source, movement.destination()) {
+            match (movement.source, movement.destination) {
                 (Place::Register(src), Place::Register(dst)) => self.asm.mov(dst, src),
                 (Place::Frame(src), Place::Register(dst)) => {
                     self.stack_load(dst, self.slot_offset(owner, src.number()));
@@ -463,10 +462,10 @@ impl Lowering<'_> {
             .allocation
             .transitions_at(points.early)
             .iter()
-            .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
+            .map(|transition| Move::between(place(transition.from), place(transition.to)))
             .collect();
         for at in inst.operands.range() {
-            let copy = ParallelCopy::between(
+            let copy = Move::between(
                 place(self.allocation.sources[at]),
                 place(self.allocation.operands[at]),
             );

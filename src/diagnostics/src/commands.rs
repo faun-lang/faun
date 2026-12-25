@@ -21,18 +21,51 @@ pub const fn no_source_file() -> &'static str {
     "this folder has no `main.fn`, so a source file is needed"
 }
 
-/// `message` is the argument parser's own. `file` was given as the command.
+/// `module` is a source file in the folder that has the folder's name.
 #[must_use]
-pub fn misused(message: &str, file: Option<&Path>) -> String {
-    file.map_or_else(
-        || format!("error: {message}"),
-        |file| {
-            format!(
-                "error: {message}\n\nhelp: did you mean `faun run {}`?",
-                file.display()
-            )
-        },
+pub fn no_source_file_in(folder: &Path, module: Option<&Path>) -> String {
+    let error = format!("folder `{}` has no `main.fn`", folder.display());
+    match module {
+        Some(module) => format!("{error}, did you mean `{}`?", module.display()),
+        None => error,
+    }
+}
+
+/// `message` is the argument parser's own, of an argument to `command`.
+#[must_use]
+pub fn misused(message: &str, command: &str) -> String {
+    // The parser puts what it was reading before an error of ours.
+    let message = message
+        .split_once(": folder ")
+        .map_or(message, |(prefix, _)| &message[prefix.len() + 2..]);
+    let Some(argument) = message.strip_suffix(" is not expected in this context") else {
+        return format!("error: {message}");
+    };
+    let kind = if argument.starts_with("`-") {
+        "option"
+    } else {
+        "argument"
+    };
+    format!(
+        "error: `faun {command}` takes no {kind} {argument}\n  = help: see what it takes with `faun {command} --help`"
     )
+}
+
+/// `file` was given where a command goes.
+#[must_use]
+pub fn file_as_command(file: &Path) -> String {
+    let file = file.display();
+    format!("error: `{file}` is a file, not a command\n  = help: did you mean `faun run {file}`?")
+}
+
+/// `meant` is a command, or an option in place of one.
+#[must_use]
+pub fn unknown_command(written: &str, meant: Option<&str>) -> String {
+    let help = meant.map_or_else(
+        || "see every command with `faun --help`".to_owned(),
+        |meant| format!("did you mean `faun {meant}`?"),
+    );
+    format!("error: unknown command `{written}`\n  = help: {help}")
 }
 
 /// An option's value is none of `choices`.

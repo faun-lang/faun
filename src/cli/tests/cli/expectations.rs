@@ -558,12 +558,14 @@ fn only_selects_a_module_or_a_line() {
 #[test]
 fn only_reports_what_selects_nothing() {
     assert_eq!(
-        tested_only(["main.fn:1", "other.fn"]),
+        tested_only(["main.fn:1", "other.fn", "halves"]),
         [
             "error: no `expect` is at line 1 of `main.fn`\n  \
              = help: the nearest is at line 3\n",
             "error: `other.fn` is not a module of this package\n  \
-             = help: a package is its root module and what that imports\n"
+             = help: a package is its root module and what that imports\n",
+            "error: `halves` is not a module of this package\n  \
+             = help: name the module's file: `halves.fn`\n"
         ]
     );
 }

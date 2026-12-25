@@ -1,0 +1,4 @@
+xs = [{n: 1}, {n: 2}].sort(|p| p.n)
+
+m = Map.empty.insert("a", 1)
+x = m.get("a", 0)

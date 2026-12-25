@@ -6,6 +6,7 @@
 
 pub(super) mod branches;
 pub(super) mod carried;
+mod exposed;
 mod segments;
 mod together;
 
@@ -31,11 +32,14 @@ pub(crate) fn runs(program: &mut Program, runs: &[FnId]) {
 
 fn apply(program: &mut Program, runs: Option<&[FnId]>) {
     let mut fusion = Fusion::new(program, runs);
+    if runs.is_none() {
+        fusion.expose();
+    }
     let mut bodies = Vec::new();
     let count = fusion.program.functions().len();
     for at in 0..count {
         let id = FnId::at(at);
-        if !fusion.recognised.is_recognised(id)
+        if !fusion.is_recognised(id)
             && let Some(rewritten) = fusion.rewrite_function(id)
         {
             bodies.push(FunctionBody::new(id, rewritten));
@@ -448,9 +452,12 @@ impl Fusion<'_> {
     }
 
     fn takes_part(&self, id: FnId) -> bool {
-        self.pure[id.index()]
-            && (id.index() >= self.recognised.operations.len()
-                || !self.recognised.is_recognised(id))
+        self.pure[id.index()] && !self.is_recognised(id)
+    }
+
+    /// Definitions this pass writes come after those recognition has seen.
+    fn is_recognised(&self, id: FnId) -> bool {
+        id.index() < self.recognised.operations.len() && self.recognised.is_recognised(id)
     }
 
     /// The match must be the list's only reader, and each path may pass the

@@ -1,0 +1,36 @@
+# A list and a piece of it are joined under one claim, also where the piece
+# lies outside what it is joined to, either is empty, or the list is held.
+joined : (List(a), Nat, Nat, Nat, Nat) -> List(a)
+joined(whole, from, size, then_from, then_size) ->
+  whole.slice(from, size).concat(whole.slice(then_from, then_size))
+
+pieces : List((Nat, Nat, Nat, Nat))
+pieces = [
+  (0, 6, 1, 3),
+  (0, 6, 0, 6),
+  (0, 6, 4, 2),
+  (0, 2, 2, 4),
+  (0, 2, 4, 2),
+  (0, 3, 2, 3),
+  (3, 3, 0, 2),
+  (3, 3, 2, 2),
+  (0, 0, 2, 3),
+  (2, 3, 0, 0),
+  (0, 0, 0, 0),
+  (2, 2, 2, 2),
+]
+
+main!(host) -> (
+  n = host.args!().size().min(1) + 4
+  pieces.each!(|piece| (
+    (from, size, then_from, then_size) = piece
+    bytes = List.range(n + 1).map(|k| U8.wrap(k))
+    host.println!("${joined(bytes, from, size, then_from, then_size)}")
+    words = List.range(n + 1).map(|k| "w".concat(k.inspect()))
+    host.println!("${joined(words, from, size, then_from, then_size)}")
+    held = List.range(n + 1).map(|k| U8.wrap(k * 2))
+    longer = joined(held, from, size, then_from, then_size).append(99)
+    host.println!("${longer} ${held}")
+  ))
+  host.exit!(0)
+)

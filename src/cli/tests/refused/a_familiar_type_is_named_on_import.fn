@@ -1,0 +1,2 @@
+import faun {HashMap}
+x = 1

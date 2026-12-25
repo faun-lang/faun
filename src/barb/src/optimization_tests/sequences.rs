@@ -1046,6 +1046,44 @@ fn takes_out_the_first_element() {
     assert_vacated(p, &w, rows, update, 2);
 }
 
+/// What the arm of a list with an element returns, in a match before the
+/// element is written over.
+#[derive(Clone, Copy, Debug)]
+enum Returned {
+    Element,
+    /// A copy of the element with a number in front.
+    Grown,
+}
+
+/// `list.set(at, list.get(at).ok_or([]).append(at))`, once the option that
+/// `get` returns is gone: the element outlives the match that reads it.
+#[test]
+fn takes_out_an_element_that_a_match_returns() {
+    for (returned, writes) in [(Returned::Element, 2), (Returned::Grown, 1)] {
+        let (mut p, w) = walks();
+        let rows = rows(&mut p, &w);
+        let drop = crate::sequence::write_drop(&mut p, rows, w.nat);
+        let replace = crate::sequence::write_replace(&mut p, rows, w.nat);
+        let update = p.declare("update", &[rows, w.nat], rows);
+        p.define(update, |b, args| {
+            let (xs, at) = (args[0], args[1]);
+            let rest = b.call(drop, &[xs, at]);
+            let row = b.match_(rest, rows, |b, _, fields| {
+                let Some(&row) = fields.first() else {
+                    return b.con(w.nil, &[]);
+                };
+                match returned {
+                    Returned::Element => row,
+                    Returned::Grown => b.con(w.cons, &[at, row]),
+                }
+            });
+            let grown = b.con(w.cons, &[at, row]);
+            b.call(replace, &[xs, at, grown])
+        });
+        assert_vacated(p, &w, rows, update, writes);
+    }
+}
+
 /// What a pair of lists in a list is written over with: its first list
 /// grown, beside its second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

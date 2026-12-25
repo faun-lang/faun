@@ -54,6 +54,9 @@ pub enum LoadError {
     DependencyModule {
         name: String,
         error: ModuleFileError,
+        /// The module `main` of the folder that the header names, where it
+        /// has one.
+        main: Option<String>,
     },
 
     ImportedModule {
@@ -384,17 +387,20 @@ impl From<LoadError> for Message {
             E::DependencyModule {
                 name,
                 error: ModuleFileError::Missing { flat, nested },
+                main,
             } => {
                 let error = Self::new(format!("dependency `{name}` has no root module"))
                     .note(neither_exists(&flat, &nested));
-                match flat.strip_suffix(".fn.fn") {
-                    Some(module) => error.help(format!("leave out the `.fn`: `{module}`")),
-                    None => error,
+                match (flat.strip_suffix(".fn.fn"), main) {
+                    (Some(module), _) => error.help(format!("leave out the `.fn`: `{module}`")),
+                    (None, Some(main)) => error.help(format!("name its root module: `{main}`")),
+                    (None, None) => error,
                 }
             }
             E::DependencyModule {
                 name,
                 error: ModuleFileError::Ambiguous { flat, nested },
+                ..
             } => Self::new(format!("dependency `{name}` has two root modules"))
                 .note(both_exist(&flat, &nested))
                 .help(RENAME_ONE),
@@ -446,6 +452,13 @@ impl From<LoadError> for Message {
                     }
                     NotExportedCause::Module => {
                         error.help(format!("import the module: `import {module}.{name}`"))
+                    }
+                    NotExportedCause::Unknown { similar: None }
+                        if name.starts_with(|first: char| first.is_ascii_uppercase()) =>
+                    {
+                        error.note(
+                            "a tag needs no import, and a constructor is exported with its type",
+                        )
                     }
                     NotExportedCause::Unknown { similar } => error.did_you_mean(similar.as_deref()),
                 }

@@ -1,0 +1,10 @@
+f : a -> Nat where a.g : a -> Nat
+f(x) -> a.g(x)
+
+total : (List(a), a) -> a where a.add : (a, a) -> a
+total(xs, zero) -> xs.fold(zero, a.add)
+
+both : (a, a) -> a where a.add : (a, a) -> a
+both(x, y) -> a.add(x, y)
+
+expect total([1], 0) == both(0, 1)

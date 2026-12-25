@@ -14,8 +14,10 @@ use faun_machine::ir::{Program, ValueId};
 
 use faun_regalloc::RegSet;
 use faun_regalloc::registers;
-pub(crate) use faun_regalloc::registers::{BlockId, Role, Timing, VReg};
-use faun_regalloc::selection::{self, Bitwise, Draft, Immediate, Machine, Selector, owner_of};
+pub(crate) use faun_regalloc::registers::{BlockId, VReg};
+use faun_regalloc::selection::{
+    self, Bitwise, Draft, Immediate, Machine, Position, Selector, owner_of,
+};
 
 /// A digit run overwrites its argument registers, its result register and
 /// its three scratch registers.
@@ -421,9 +423,9 @@ fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
     }
 }
 
-pub(crate) const GPRS: RegSet = RegSet(0xFFFF);
-const XMMS: RegSet = RegSet(0xFFFF_0000);
-const SCALARS: RegSet = RegSet(0xFFFF_FFFF);
+pub(crate) const GPRS: RegSet = RegSet::numbered(0, 15);
+const XMMS: RegSet = RegSet::numbered(16, 31);
+const SCALARS: RegSet = GPRS.union(XMMS);
 
 /// Where the registers may place an instruction's operands.
 trait Placed {
@@ -433,7 +435,7 @@ trait Placed {
     /// The registers its expansion writes while it still reads its operands.
     fn scratch(self) -> RegSet;
     fn operand_spec(self, at: usize) -> Option<OperandSpec>;
-    fn allowed(self, role: Role, use_at: usize) -> RegSet;
+    fn allowed(self, position: Position) -> RegSet;
     /// Whether its result, tied to its first operand, could as well be
     /// written over its second.
     fn commutes(self) -> bool;
@@ -473,19 +475,17 @@ impl Placed for Inst {
                 _ => self.opcode.result_constraint(),
             };
             return Some(OperandSpec {
-                role: Role::Def,
-                timing: Timing::Late,
                 constraint,
-                allowed: self.allowed(Role::Def, 0),
+                allowed: self.allowed(Position::Result),
             });
         }
         let use_at = at.checked_sub(def)?;
         let constraint = match self.opcode {
             Opcode::Float if matches!(self.immediate, Immediate::Float(float) if overwritten(float) == Some(use_at)) => {
-                Constraint::Tied(0)
+                Constraint::Tied
             }
             op if op.is_in_place() && use_at == 0 && !self.can_place_result_anywhere() => {
-                Constraint::Tied(0)
+                Constraint::Tied
             }
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Call | Opcode::Digits => {
@@ -498,10 +498,8 @@ impl Placed for Inst {
             _ => Constraint::Any,
         };
         Some(OperandSpec {
-            role: Role::Use,
-            timing: Timing::Early,
             constraint,
-            allowed: self.allowed(Role::Use, use_at),
+            allowed: self.allowed(Position::Operand(use_at)),
         })
     }
 
@@ -513,11 +511,13 @@ impl Placed for Inst {
             && self.operands.len() == 2
     }
 
-    fn allowed(self, role: Role, use_at: usize) -> RegSet {
+    fn allowed(self, position: Position) -> RegSet {
         match self.opcode {
-            Opcode::FloatNotAbove | Opcode::Truncate if role == Role::Use => XMMS,
-            Opcode::Call if role == Role::Use && use_at < self.immediate.float_arguments() => XMMS,
-            Opcode::Target(Extra::FloatOfWhole) if role == Role::Def => XMMS,
+            Opcode::FloatNotAbove | Opcode::Truncate if position != Position::Result => XMMS,
+            Opcode::Call if matches!(position, Position::Operand(at) if at < self.immediate.float_arguments()) => {
+                XMMS
+            }
+            Opcode::Target(Extra::FloatOfWhole) if position == Position::Result => XMMS,
             Opcode::Float
             | Opcode::Target(
                 Extra::FloatConstant
@@ -534,13 +534,17 @@ impl Placed for Inst {
             Opcode::Convert if matches!(self.immediate, Immediate::Bits(64) | Immediate::None) => {
                 SCALARS
             }
-            Opcode::Load if role == Role::Def && self.immediate.fits_either_bank() => SCALARS,
+            Opcode::Load if position == Position::Result && self.immediate.fits_either_bank() => {
+                SCALARS
+            }
             Opcode::Store
-                if role == Role::Use && use_at == 1 && self.immediate.fits_either_bank() =>
+                if position == Position::Operand(1) && self.immediate.fits_either_bank() =>
             {
                 SCALARS
             }
-            Opcode::Target(Extra::ByteMap(lanes)) if lanes.floats >> use_at & 1 == 1 => SCALARS,
+            Opcode::Target(Extra::ByteMap(lanes)) if matches!(position, Position::Operand(at) if lanes.floats >> at & 1 == 1) => {
+                SCALARS
+            }
             Opcode::LoadIncoming
             | Opcode::LoadOutgoing
             | Opcode::StoreIncoming
@@ -928,10 +932,13 @@ mod tests {
             at: faun_machine::ir::Line::default(),
         };
         for immediate in [Immediate::None, Immediate::Bits(64)] {
-            assert_eq!(convert(immediate).allowed(Role::Def, 0), SCALARS);
-            assert_eq!(convert(immediate).allowed(Role::Use, 0), SCALARS);
+            assert_eq!(convert(immediate).allowed(Position::Result), SCALARS);
+            assert_eq!(convert(immediate).allowed(Position::Operand(0)), SCALARS);
         }
-        assert_eq!(convert(Immediate::Bits(30)).allowed(Role::Use, 0), GPRS);
+        assert_eq!(
+            convert(Immediate::Bits(30)).allowed(Position::Operand(0)),
+            GPRS
+        );
     }
 
     #[test]
@@ -1413,10 +1420,7 @@ mod tests {
             at: faun_machine::ir::Line::default(),
         };
         assert_eq!(inst.operand_spec(0).unwrap().constraint, Constraint::Any);
-        assert_eq!(
-            inst.operand_spec(1).unwrap().constraint,
-            Constraint::Tied(0)
-        );
+        assert_eq!(inst.operand_spec(1).unwrap().constraint, Constraint::Tied);
         assert_eq!(inst.operand_spec(2).unwrap().constraint, Constraint::Any);
         assert_eq!(inst.opcode.scratch(), RegSet::EMPTY);
         assert_eq!(inst.opcode.clobbers(), RegSet::EMPTY);

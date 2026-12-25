@@ -143,12 +143,34 @@ fn an_arm_appends_its_elements_to_the_list() {
     }
 }
 
-/// A long literal is copied at once, and a view and a list read again have
-/// to be built.
+/// A long literal is copied at once, and the arm beside it still builds none.
+#[test]
+fn an_arm_copies_a_long_list_after_the_list() {
+    for (taken, other, digits) in [
+        (Piece::Built(&[5]), Piece::Built(&[1, 2, 3, 4, 5]), 95u32),
+        (Piece::Built(&[1, 2, 3, 4, 5]), Piece::Built(&[5]), 912_345),
+    ] {
+        let p = joined(taken, other, false);
+        let appended = prune(append_arms(&p).expect("each arm answers a known length"));
+        validate(&appended).unwrap();
+        assert_eq!(joins(&appended), 1);
+        assert_eq!(
+            returned(&appended, appended.entry()),
+            [BigUint::from(digits)]
+        );
+    }
+}
+
+/// A view and a list read again have to be built, and long lists alone gain
+/// nothing.
 #[test]
 fn an_arm_that_must_build_its_list_keeps_the_join() {
     for (taken, other, reread) in [
-        (Piece::Built(&[5]), Piece::Built(&[1, 2, 3, 4, 5]), false),
+        (
+            Piece::Built(&[1, 2, 3, 4, 5]),
+            Piece::Built(&[5, 4, 3, 2, 1]),
+            false,
+        ),
         (Piece::View, Piece::Built(&[5]), false),
         (Piece::Built(&[5]), Piece::Built(&[6]), true),
         (Piece::Built(&[]), Piece::Built(&[]), false),

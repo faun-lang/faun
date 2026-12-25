@@ -1,0 +1,21 @@
+error: unknown name `let`
+ --> words_of_other_languages_read_as_names.fn:1:9
+  |
+1 | f(a) -> let y = a
+  |         ^^^
+  |
+  = help: bind the name above the result, in a block: `-> ( y = … … )`
+
+error: unknown name `a`
+ --> words_of_other_languages_read_as_names.fn:1:17
+  |
+1 | f(a) -> let y = a
+  |                 ^
+
+error: unknown name `await`
+ --> words_of_other_languages_read_as_names.fn:3:9
+  |
+3 | g(x) -> await(x)
+  |         ^^^^^
+  |
+  = note: a call of an effect returns when the effect is done: `line = host.stdin.read_line!()`

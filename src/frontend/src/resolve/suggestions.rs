@@ -126,6 +126,8 @@ pub(super) fn unknown_type(
             name: written,
             similar: Some(similar),
         }
+    } else if written.starts_with('_') && written.len() > 1 && !capitalised(&written) {
+        NameError::TypeWithUnderscore { name: written }
     } else {
         NameError::UndeclaredType {
             name: written,
@@ -209,6 +211,15 @@ impl ClauseResolver<'_> {
                 similar,
             })
         };
+        let is_of_block = self
+            .symbols
+            .find(written)
+            .is_some_and(|name| self.bound_in_block.contains(&name));
+        if is_of_block {
+            return error(NameError::BoundInBlock {
+                name: written.to_owned(),
+            });
+        }
         let call = self.named_call.filter(|call| call.name == name.0);
         if let Some(method) = call.and_then(|call| self.called_as_method(written, call)) {
             return unknown(None).rewritten(method);
@@ -531,6 +542,8 @@ impl ClauseResolver<'_> {
             Purpose::Null if call.is_none() => Foreign::Null,
             Purpose::Panic => Foreign::Panic,
             Purpose::Assert => Foreign::Assert,
+            Purpose::Bind if call.is_none() => Foreign::Bind,
+            Purpose::Await => Foreign::Await,
             Purpose::Range => Foreign::Range { count: span },
             Purpose::Parse(ty) => Foreign::Parse {
                 ty,
@@ -544,7 +557,7 @@ impl ClauseResolver<'_> {
                 path: span.filter(|_| self.has_host()),
             },
             Purpose::Input if self.host_has("Stdin", "read_line!") => Foreign::Input,
-            Purpose::Null | Purpose::Open | Purpose::Input => return None,
+            Purpose::Null | Purpose::Open | Purpose::Input | Purpose::Bind => return None,
         })
     }
 
@@ -599,6 +612,8 @@ impl ClauseResolver<'_> {
         let familiar = match written {
             "true" => "True",
             "false" => "False",
+            "ok" | "some" => "Ok",
+            "error" | "err" => "Error",
             _ => return None,
         };
         let constructor = self.symbols.find(familiar)?;

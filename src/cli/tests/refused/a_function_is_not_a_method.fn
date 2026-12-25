@@ -1,0 +1,4 @@
+P : {x: Nat}
+norm : P -> Nat
+norm(p) -> p.x
+expect P({x: 1}).norm() == 1

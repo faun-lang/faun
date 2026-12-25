@@ -1,0 +1,23 @@
+error: `a.g` is a method of a value, not of the type
+ --> a_method_of_a_type_variable_s_values.fn:2:9
+  |
+2 | f(x) -> a.g(x)
+  |         ^^^^^^
+  |
+  = help: call it on the value: `x.g()`
+
+error: `a.add` is a method of a value, not of the type
+ --> a_method_of_a_type_variable_s_values.fn:5:34
+  |
+5 | total(xs, zero) -> xs.fold(zero, a.add)
+  |                                  ^^^^^
+  |
+  = help: pass a lambda that calls it: `|x, y| x.add(y)`
+
+error: `a.add` is a method of a value, not of the type
+ --> a_method_of_a_type_variable_s_values.fn:8:15
+  |
+8 | both(x, y) -> a.add(x, y)
+  |               ^^^^^^^^^^^
+  |
+  = help: call it on the value: `x.add(y)`

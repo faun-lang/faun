@@ -1,0 +1,5 @@
+error: this string needs a closing `"`
+ --> a_string_that_ends_on_a_later_line.fn:1:13
+  |
+1 | first(x) -> "first
+  |             ^

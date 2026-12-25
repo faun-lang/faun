@@ -184,9 +184,8 @@ F32 : U32.(
   # Converts the natural exactly, or returns `Error(Inexact)` when no `F32` equals
   # it.
   #
-  # Every natural up to `2^24` converts, and a larger one where the format holds
-  # it exactly. It rejects where `round_of_nat` rounds, as a word's `from_nat`
-  # rejects where its `wrap` wraps.
+  # Every natural up to `2^24` converts, and so do the larger naturals that an
+  # `F32` represents exactly. See also `round_of_nat`, which rounds the others.
   from_nat : Nat -> Result(F32, [Inexact])
   from_nat(n) -> exact_int32(round_of_nat(n), Int.of_nat(n))
   expect F32.from_nat(3) == Ok(3.0)
@@ -271,9 +270,9 @@ F32 : U32.(
   # Converts the `F64` exactly, or returns `Error(Inexact)` when no `F32` equals
   # it.
   #
-  # An infinity, either zero and the NaN are exact. A writer that stores a
-  # number in four bytes where that loses nothing, as CBOR does, asks this.
-  # See also `round_of_f64`.
+  # An infinity, either zero and the NaN are exact. A format that stores a
+  # number in four bytes when no precision is lost, such as CBOR, can use this
+  # to choose. See also `round_of_f64`.
   from_f64 : F64 -> Result(F32, [Inexact])
   from_f64(x) -> exact32(round_of_f64(x), x)
   expect F32.from_f64(1.5) == Ok(1.5)
@@ -289,9 +288,8 @@ F32 : U32.(
   # Converts the `F64` to the nearest `F32`, rounding ties to even.
   #
   # A finite value too large becomes an infinity of its sign, and one too small
-  # a zero of its sign. An infinity stays one, and the NaN stays the NaN. See
-  # also `from_f64`, which rejects what it would round, and `F64.of_f32`, the
-  # way back.
+  # a zero of its sign. Infinities and the NaN keep their meaning. See also
+  # `from_f64`, which rejects what it would round, and `F64.of_f32`.
   round_of_f64 : F64 -> F32
   round_of_f64(x) ->
     wrap32(convert(binary64, binary32, unpack(binary64, U64.to_nat(F64.to_bits(x)))))
@@ -609,9 +607,9 @@ F32 : U32.(
   # Returns decimal text that `from_str` reads back as the same number.
   #
   # For a finite number, chooses the closest decimal with the fewest
-  # significant digits that round back to the number. The text always includes
-  # a point. Nonzero magnitudes below `0.0001` or at least `1.0e16` use
-  # scientific notation.
+  # significant digits that round back to the number, ties to an even digit.
+  # The text always includes a point. Nonzero magnitudes below `0.0001` or at
+  # least `1.0e16` use scientific notation.
   #
   # The other values read as `NaN`, `Infinity` or `-Infinity`. See also
   # `to_fixed`, `to_exponent` and `to_precision`.
@@ -623,6 +621,8 @@ F32 : U32.(
 
   expect F32.inspect(0.1) == "0.1"
   expect F32.inspect(1.0e16) == "1.0e16"
+  expect F32.smallest_subnormal.inspect() == "1.0e-45"
+  expect F32.largest.inspect() == "3.4028235e38"
   expect F32.nan.inspect() == "NaN"
   expect F32.infinity.neg().inspect() == "-Infinity"
 )
