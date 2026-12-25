@@ -204,24 +204,34 @@ impl<R: Register> Allocator<'_, R> {
                 *slot = numbers.frame_slot(owner, *slot);
             }
         }
-        for layout in &self.liveness.blocks {
-            let owner = self.code.blocks[layout.block].owner.index();
-            if !numbers.moves(owner) {
-                continue;
-            }
-            let start = self.states.starts[layout.entry.index()].expect("allocated entry");
-            let last = self.states.starts[layout.terminator.index()].expect("allocated terminator");
-            let end = index(last) + self.liveness.live(layout.terminator).len();
-            for location in &mut self.states.locations[index(start)..end] {
-                *location = numbers.location(owner, *location);
-            }
-        }
+        self.renumber_states(numbers);
         for transition in &mut self.transitions {
             let owner = self.code.blocks[self.liveness.block_at(transition.at)]
                 .owner
                 .index();
             transition.from = numbers.location(owner, transition.from);
             transition.to = numbers.location(owner, transition.to);
+        }
+    }
+
+    fn renumber_states(&mut self, numbers: &Renumbering) {
+        for layout in &self.liveness.blocks {
+            let owner = self.code.blocks[layout.block].owner.index();
+            if !numbers.moves(owner) {
+                continue;
+            }
+            for at in layout.points() {
+                // Release builds keep no locations within a block.
+                if let (true, Some(start)) = (
+                    self.occupancy[at].spilled,
+                    self.states.starts[at].map(index),
+                ) {
+                    let end = start + self.liveness.live_at(at).len();
+                    for location in &mut self.states.locations[start..end] {
+                        *location = numbers.location(owner, *location);
+                    }
+                }
+            }
         }
     }
 }
