@@ -341,6 +341,55 @@ fn leaves_a_loop_where_the_first_of_several_tests_fails() {
     }
 }
 
+/// A branch that one of its own arms reads the tag of, in a branch of its
+/// own. The tag is read again below them where `read_after`.
+fn tag_read_in_its_arm(read_after: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let three = opaque(b, 3);
+        let five = b.constant(Class::Word, 5);
+        let test = b.compare(Relation::Less, three, five);
+        let answer = |number| {
+            move |b: &mut super::Builder| {
+                let held = b.constant(BIT, number);
+                b.yield_(&[held]);
+            }
+        };
+        let tag = b.if_(test, &[BIT], answer(1), answer(0))[0];
+        let read = |b: &mut super::Builder| {
+            let held = b.convert(Class::Word, tag);
+            b.yield_(&[held]);
+        };
+        let first = |b: &mut super::Builder| {
+            let two = b.constant(Class::Word, 2);
+            let small = b.compare(Relation::Less, three, two);
+            let read = b.if_(small, &[Class::Word], |b| b.yield_(&[three]), read);
+            b.yield_(&read);
+        };
+        let answer = b.if_(tag, &[Class::Word], first, |b| b.yield_(&[five]))[0];
+        let after = if read_after {
+            b.convert(Class::Word, tag)
+        } else {
+            five
+        };
+        let total = b.binary(Binary::Add, answer, after);
+        b.ret(&[total]);
+    });
+    validate(&p).unwrap();
+    p
+}
+
+/// An arm may read the tag it is reached by, however deep in what it writes,
+/// as the tag is known there. Any other reader still needs the tag.
+#[test]
+fn threads_past_a_tag_its_own_arms_read() {
+    let threaded = super::thread::thread(&tag_read_in_its_arm(false)).expect("only arms read it");
+    assert_eq!(returns(&threaded), BigUint::from(6u8));
+    let kept = tag_read_in_its_arm(true);
+    assert!(super::thread::thread(&kept).is_none());
+    assert_eq!(returns(&kept), BigUint::from(2u8));
+}
+
 /// Both ends of a range are one test, and two branches that leave are not
 /// joined into it again.
 #[test]

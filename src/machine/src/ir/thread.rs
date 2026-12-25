@@ -23,6 +23,8 @@
 //! hold then tests each and leaves, which is what later passes look for.
 //! Whether a value is within a range is not taken apart so: it is one test.
 
+use std::collections::hash_map::Entry;
+
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::definitions::Definitions;
@@ -142,11 +144,14 @@ struct Reader<'a> {
 
 /// What the arms of a later branch decide, read, and write besides.
 #[derive(Default)]
-struct Tally {
+struct Tally<'a> {
     decided: HashSet<ValueId>,
+    /// What the tests, the branches decided and the exits read.
     reads: HashMap<ValueId, usize>,
     /// The arms that write anything but constants and tests.
     heavy: HashSet<RegionId>,
+    /// What they write besides, whose reads `reads` leaves out.
+    written: Vec<&'a Op>,
     /// The branches decided in those arms, by their first arm.
     branches: HashSet<RegionId>,
 }
@@ -160,9 +165,28 @@ struct Reached {
     comes_back: bool,
 }
 
-impl Tally {
+impl Tally<'_> {
     fn read(&mut self, value: ValueId) {
         *self.reads.entry(value).or_default() += 1;
+    }
+
+    /// Whether nothing else reads what is decided, by how often each value
+    /// is read in all. What the arms write is looked through only for reads
+    /// not found yet, as it can be the rest of the function.
+    fn reads_all(&self, source: &Program, uses: &[usize]) -> bool {
+        let mut missing: HashMap<ValueId, usize> = self
+            .decided
+            .iter()
+            .filter_map(|&value| {
+                let found = self.reads.get(&value).copied().unwrap_or(0);
+                (uses[value.index()] != found).then(|| (value, uses[value.index()] - found))
+            })
+            .collect();
+        missing.is_empty()
+            || self
+                .written
+                .iter()
+                .any(|op| finds_reads(source, op, &mut missing))
     }
 }
 
@@ -258,14 +282,6 @@ impl Plans {
         if tally.branches.iter().any(|&region| self.claimed(region)) {
             return None;
         }
-        // Nothing else reads what the earlier branch answered or the tests.
-        if tally
-            .decided
-            .iter()
-            .any(|&value| uses[value.index()] != tally.reads.get(&value).copied().unwrap_or(0))
-        {
-            return None;
-        }
         let asked = Asked {
             answered: &later.answered,
             tested: reader.tested(&tally.decided, &answered, later.condition),
@@ -273,6 +289,10 @@ impl Plans {
         };
         let mut arms = Vec::new();
         if !reader.arms_answer(first, &asked, self.list.len(), &mut arms) || self.claims(&arms) {
+            return None;
+        }
+        // Nothing else reads what the earlier branch answered or the tests.
+        if !tally.reads_all(reader.source, uses) {
             return None;
         }
         let taken = Plan {
@@ -399,7 +419,7 @@ fn between(
     (tests, hoisted, next)
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
     /// Whether `first` asks if a value is within a range, and one of `later`
     /// leaves. Both sides of a range are one test, and as two that leave
     /// they are never joined.
@@ -420,7 +440,12 @@ impl Reader<'_> {
 
     /// What the tests and the arms of `later` decide and read, if every
     /// arm decides on the tags `answered` and tests of them.
-    fn tally(&self, later: &Plan, tests: &[ValueId], answered: &HashSet<ValueId>) -> Option<Tally> {
+    fn tally(
+        &self,
+        later: &Plan,
+        tests: &[ValueId],
+        answered: &HashSet<ValueId>,
+    ) -> Option<Tally<'a>> {
         let mut tally = Tally::default();
         for &test in tests {
             let op = self.definitions.op(test)?;
@@ -475,7 +500,12 @@ impl Reader<'_> {
 
     /// Whether `region`, an arm of the later branch, can be written where an
     /// earlier arm answers, counting what it decides, reads and writes.
-    fn decides(&self, region: RegionId, answered: &HashSet<ValueId>, tally: &mut Tally) -> bool {
+    fn decides(
+        &self,
+        region: RegionId,
+        answered: &HashSet<ValueId>,
+        tally: &mut Tally<'a>,
+    ) -> bool {
         for (op, results) in self.source.walk(region) {
             match *op {
                 Op::Constant { .. } | Op::AddressOf(_) | Op::BufferEmpty { .. } => {}
@@ -502,7 +532,7 @@ impl Reader<'_> {
                     // Written where the arm before it is, which only one
                     // may reach: see `copies`.
                     tally.heavy.insert(region);
-                    count_reads(self.source, op, &mut tally.reads);
+                    tally.written.push(op);
                 }
             }
         }
@@ -786,11 +816,18 @@ impl Known {
     }
 }
 
-/// Count what `op` reads, and what each region it holds reads, into `reads`.
-fn count_reads(source: &Program, op: &Op, reads: &mut HashMap<ValueId, usize>) {
-    for value in source.operands(op) {
-        *reads.entry(value).or_default() += 1;
-    }
+/// Take what `op` reads, and what each region it holds reads, off the reads
+/// `missing`, by value. Whether that finds the last of them.
+fn finds_reads(source: &Program, op: &Op, missing: &mut HashMap<ValueId, usize>) -> bool {
+    let mut find = |value: ValueId| {
+        if let Entry::Occupied(mut left) = missing.entry(value) {
+            *left.get_mut() -= 1;
+            if *left.get() == 0 {
+                left.remove();
+            }
+        }
+    };
+    source.operands(op).for_each(&mut find);
     let regions: &[RegionId] = match op {
         Op::If {
             then_region,
@@ -801,15 +838,13 @@ fn count_reads(source: &Program, op: &Op, reads: &mut HashMap<ValueId, usize>) {
         _ => &[],
     };
     for &region in regions {
-        for (inner, _) in source.walk(region) {
-            count_reads(source, inner, reads);
-        }
-        if let Some(terminator) = source.region(region).terminator {
-            for &value in source.values(terminator.values) {
-                *reads.entry(value).or_default() += 1;
-            }
-        }
+        source.outgoing(region).iter().copied().for_each(&mut find);
     }
+    missing.is_empty()
+        || regions.iter().any(|&region| {
+            let mut ops = source.walk(region);
+            ops.any(|(inner, _)| finds_reads(source, inner, missing))
+        })
 }
 
 /// The tags `tested` among `answered`, as the values at the same positions
