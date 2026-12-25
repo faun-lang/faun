@@ -6,10 +6,7 @@ use faun_diagnostics::coverage::{Alone, ParameterName};
 /// The candidate closest to `name`, or `None` where none is close enough to
 /// suggest. Equally close candidates go by alphabetical order, so a hash map's
 /// order never reaches a message.
-pub(crate) fn closest<'a>(
-    name: &str,
-    candidates: impl IntoIterator<Item = &'a str>,
-) -> Option<&'a str> {
+pub fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let written: Vec<char> = name.chars().collect();
     let lowered = name.to_lowercase();
     // A third of the name, as in rustc. Any one-letter name is one edit from
