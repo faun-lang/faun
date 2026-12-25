@@ -5,7 +5,8 @@ use crate::types::peeled;
 use num_bigint::BigUint;
 use num_traits::One;
 
-use std::sync::{Arc, OnceLock};
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 use super::{
     ConstructionError, Encoding, Held, INLINE, OwnedConstant, Shape, checked, header_bytes, leb128,
@@ -451,7 +452,7 @@ impl OwnedConstant {
     /// A spine's count, where a word holds it; the whole encoding its
     /// elements are read from, unless it is this value's own; and where in
     /// that they start. Not for a linked spine.
-    fn elements_from(&self) -> (Option<u64>, Option<&Arc<Encoding>>, usize) {
+    fn elements_from(&self) -> (Option<u64>, Option<&Rc<Encoding>>, usize) {
         match &self.bytes {
             Held::Shared(encoding) => match &**encoding {
                 Encoding::Rest {
@@ -474,7 +475,7 @@ impl OwnedConstant {
     /// shared where they are long and copied where they are short.
     fn rest(
         &self,
-        list: Option<&Arc<Encoding>>,
+        list: Option<&Rc<Encoding>>,
         count: u64,
         at: usize,
         budget: &mut Budget,
@@ -488,9 +489,9 @@ impl OwnedConstant {
                 count,
                 list: list.clone(),
                 at,
-                whole: OnceLock::new(),
+                whole: OnceCell::new(),
             };
-            return Ok(Self::shared(self.owner, Arc::new(rest)));
+            return Ok(Self::shared(self.owner, Rc::new(rest)));
         }
         let count = Number::of(count);
         let rest = [count.encoded(), &bytes[at..]];
@@ -542,12 +543,10 @@ impl OwnedConstant {
         else {
             return Ok(None);
         };
-        let mut head = Vec::new();
-        for (at, field) in fields.enumerate() {
-            if at != recursive {
-                head.extend_from_slice(field.encoded());
-            }
-        }
+        let others = fields.enumerate().filter(|&(at, _)| at != recursive);
+        let others = others.map(|(_, field)| field.encoded());
+        let mut head = Vec::with_capacity(others.clone().map(<[u8]>::len).sum());
+        others.for_each(|field| head.extend_from_slice(field));
         let Some(count) = rest.count().and_then(|count| count.checked_add(1)) else {
             return Ok(None);
         };
@@ -559,9 +558,9 @@ impl OwnedConstant {
             head: head.into(),
             rest: rest.clone(),
             len,
-            whole: OnceLock::new(),
+            whole: OnceCell::new(),
         };
-        Ok(Some(Self::shared(owner, Arc::new(linked))))
+        Ok(Some(Self::shared(owner, Rc::new(linked))))
     }
 }
 

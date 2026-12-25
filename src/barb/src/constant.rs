@@ -4,7 +4,8 @@
 //! A `Nat` spine reduces to a count with logarithmic encoded size.
 //! Machine IR chooses the target layout.
 
-use std::sync::{Arc, OnceLock};
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 use num_bigint::BigUint;
 
@@ -43,8 +44,8 @@ pub(super) struct OwnedConstant {
 #[derive(Clone, Debug)]
 enum Held {
     Inline(u8, [u8; INLINE]),
-    Short(Arc<[u8]>),
-    Shared(Arc<Encoding>),
+    Short(Rc<[u8]>),
+    Shared(Rc<Encoding>),
 }
 
 /// The longest value held in place rather than allocated.
@@ -57,18 +58,18 @@ enum Encoding {
     /// whole, starting at its byte `at`.
     Rest {
         count: u64,
-        list: Arc<Self>,
+        list: Rc<Self>,
         at: usize,
-        whole: OnceLock<Box<[u8]>>,
+        whole: OnceCell<Box<[u8]>>,
     },
     /// A spine of `count` elements: one whose fields but the rest are
     /// encoded in `head`, then the spine `rest`.
     Linked {
         count: u64,
         head: Box<[u8]>,
-        rest: Arc<Self>,
+        rest: Rc<Self>,
         len: usize,
-        whole: OnceLock<Box<[u8]>>,
+        whole: OnceCell<Box<[u8]>>,
     },
 }
 
@@ -133,12 +134,12 @@ impl Drop for Encoding {
         let Self::Linked { rest, .. } = self else {
             return;
         };
-        let mut next = std::mem::replace(rest, Arc::new(Self::Whole(Box::default())));
-        while let Ok(mut encoding) = Arc::try_unwrap(next) {
+        let mut next = std::mem::replace(rest, Rc::new(Self::Whole(Box::default())));
+        while let Ok(mut encoding) = Rc::try_unwrap(next) {
             let Self::Linked { rest, .. } = &mut encoding else {
                 return;
             };
-            next = std::mem::replace(rest, Arc::new(Self::Whole(Box::default())));
+            next = std::mem::replace(rest, Rc::new(Self::Whole(Box::default())));
         }
     }
 }
@@ -149,7 +150,7 @@ impl OwnedConstant {
             return Self::copied(owner, &bytes);
         }
         let bytes = if bytes.len() > SHARED_ABOVE {
-            Held::Shared(Arc::new(Encoding::Whole(bytes.into())))
+            Held::Shared(Rc::new(Encoding::Whole(bytes.into())))
         } else {
             Held::Short(bytes.into())
         };
@@ -172,7 +173,7 @@ impl OwnedConstant {
         }
     }
 
-    const fn shared(owner: TypeId, encoding: Arc<Encoding>) -> Self {
+    const fn shared(owner: TypeId, encoding: Rc<Encoding>) -> Self {
         Self {
             owner,
             bytes: Held::Shared(encoding),
