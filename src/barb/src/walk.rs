@@ -108,6 +108,17 @@ pub(super) fn bound(program: &Program, body: Body, base: usize, level: usize) ->
     program.bindings(body.bindings).get(at).copied()
 }
 
+/// Whether none of the bindings of `body` calls a function. A call could have an
+/// effect even if nothing reads its result.
+pub(super) fn only_builds_values(program: &Program, body: Body) -> bool {
+    (program.bindings(body.bindings).iter()).all(|&id| {
+        matches!(
+            program.expr(id),
+            Expr::Atom(_) | Expr::Con(..) | Expr::Static(_)
+        )
+    })
+}
+
 /// A dead construction does not count as reading its fields.
 pub(super) fn live_reads(program: &Program, body: Body, base: usize) -> Vec<usize> {
     let bindings = program.bindings(body.bindings);

@@ -537,6 +537,47 @@ fn recognizes_reversals_and_prepends() {
     assert_eq!(of(w.total), None);
 }
 
+/// `rev!(xs, onto)` reverses, but it also calls `effect!` for each element.
+#[test]
+fn keeps_a_reversal_or_repetition_that_has_an_effect() {
+    let (mut p, w) = walks();
+    let effect = p.declare("effect!", &[], w.nat);
+    let reverse = p.declare("rev!", &[w.list, w.list], w.list);
+    p.define(reverse, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            b.call(effect, &[]);
+            let pushed = b.con(w.cons, &[fields[0], args[1]]);
+            b.call(reverse, &[fields[1], pushed])
+        })
+    });
+    assert_eq!(p.recognised().sequence(reverse), None);
+
+    let repeat = |p: &mut Program, name: &str, with_effect: bool| {
+        let id = p.declare(name, &[w.nat, w.nat, w.list], w.list);
+        p.define(id, |b, args| {
+            b.match_(args[1], w.nat, |b, ctor, fields| {
+                if ctor == w.zero {
+                    return args[2];
+                }
+                if with_effect {
+                    b.call(effect, &[]);
+                }
+                let pushed = b.con(w.cons, &[args[0], args[2]]);
+                b.call(id, &[args[0], fields[0], pushed])
+            })
+        });
+        id
+    };
+    let plain = repeat(&mut p, "repeat", false);
+    let loud = repeat(&mut p, "repeat!", true);
+    let repeated = crate::repeat::analyze(&p);
+    assert_eq!(repeated[plain.index()], Some(crate::Repeated::Parameter));
+    assert_eq!(repeated[loud.index()], None);
+}
+
 /// A walk rebuilding a list's front with the element a count reaches
 /// replaced is recognized as one element written over. One that writes
 /// anything but the value it was passed is not.
