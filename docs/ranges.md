@@ -72,8 +72,10 @@ the table again: `barb_recognition::float_table_matches_standard` with
   runs the definition.
 - **`F64.product_error(x, y)`** is what `x * y` lost to rounding. Without an
   `fma` it is Dekker's product, computed inline where that is exact.
-- **`sin` and `cos`** are a port of CORE-MATH's, which are proved correctly
-  rounded. They use `product_error`, and no target has an instruction for
-  them.
+- **`sin`, `cos`, `exp`, `log` and `tanh`** are ports of CORE-MATH's, which
+  are correctly rounded. They use `product_error`, and no target has an
+  instruction for them. The `F32` versions compute in `F64` and were tested on
+  every argument. The `F64` versions fall back to a more precise path when
+  the first can't decide the rounding.
 - **Barb bounds a float's exponent,** since that is what float code tests:
   it removes the paths of `sin` and of `product_error` that cannot be taken.

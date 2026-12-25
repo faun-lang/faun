@@ -4,7 +4,7 @@
 # `trig.fn` uses it for CORE-MATH's `u128`. The standard library doesn't export
 # it.
 
-export {Wide, add, high_product, less, product, shift_down, sub}
+export {Wide, add, high_product, less, product, shift_down, shift_up, sub}
 
 Wide = (U64, U64)
 
@@ -41,3 +41,9 @@ shift_down : (Wide, Nat) -> Wide
 shift_down((high, low), n)
   if n >= 64 then (0, high >> (n - 64))
   else (high >> n, (low >> n) | (high << (64 - n)))
+
+# Shifts the value up by `n` bits, for `n < 128`.
+shift_up : (Wide, Nat) -> Wide
+shift_up((high, low), n)
+  if n >= 64 then (low << (n - 64), 0)
+  else ((high << n) | (low >> (64 - n)), low << n)

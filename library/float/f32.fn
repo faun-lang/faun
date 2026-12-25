@@ -35,6 +35,8 @@ import float.format {
   Unpacked.*,
 }
 
+import float.exponential {exp32, tanh32}
+import float.logarithm {log32}
 import hasher {Hasher}
 
 export {F32}
@@ -433,6 +435,57 @@ F32 : U32.(
   expect F32.fma(1.5, 2.0, 0.5) == 3.5
   expect F32.largest * 2.0 - F32.largest == F32.infinity
   expect F32.largest.fma(2.0, F32.largest.neg()) == F32.largest
+
+  # Computes `e` to the power of the number, correctly rounded.
+  #
+  # The result is the nearest binary32 to the exact power, ties to even, for
+  # every number. A result too large for the format is `infinity`, and one
+  # below half the smallest subnormal is `0.0`. The NaN gives the NaN. See also
+  # `log`.
+  exp : F32 -> F32
+  exp(x) -> exp32(x)
+  expect F32.exp(1.0) == 2.7182817
+  expect F32.exp(89.0) == F32.infinity
+  expect F32.infinity.neg().exp() == 0.0
+
+  expect F32.exp(0.0) == 1.0
+  expect F32.exp(-0.0) == 1.0
+  expect F32.infinity.exp() == F32.infinity
+  expect F32.nan.exp() == F32.nan
+  expect F32.exp(-103.0) == F32.smallest_subnormal
+  expect F32.exp(-104.0) == 0.0
+
+  # Computes the natural logarithm, correctly rounded.
+  #
+  # The result is the nearest binary32 to the exact logarithm, ties to even,
+  # for every number. Either zero gives negative infinity, and a negative
+  # number or the NaN gives the NaN. See also `exp`.
+  log : F32 -> F32
+  log(x) -> log32(x)
+  expect F32.log(10.0) == 2.3025851
+  expect F32.log(0.0) == F32.infinity.neg()
+  expect F32.log(-1.0) == F32.nan
+
+  expect F32.log(1.0).to_bits() == 0
+  expect F32.log(-0.0) == F32.infinity.neg()
+  expect F32.infinity.log() == F32.infinity
+  expect F32.infinity.neg().log() == F32.nan
+  expect F32.nan.log() == F32.nan
+  expect F32.smallest_subnormal.log() == -103.27893
+
+  # Computes the hyperbolic tangent, correctly rounded.
+  #
+  # The result is the nearest binary32 to the exact value, ties to even, for
+  # every number. It is between `-1.0` and `1.0`, which the infinities give. A
+  # zero keeps its sign, and the NaN gives the NaN.
+  tanh : F32 -> F32
+  tanh(x) -> tanh32(x)
+  expect F32.tanh(1.0) == 0.7615942
+  expect F32.infinity.neg().tanh() == -1.0
+
+  expect F32.tanh(-0.0) == -0.0
+  expect F32.tanh(20.0) == 1.0
+  expect F32.nan.tanh() == F32.nan
 
   # Compares two numbers in the total order used by `==` and `<`.
   #

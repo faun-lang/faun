@@ -2,7 +2,7 @@
 # elementary functions compute with them. The standard library doesn't export
 # this module.
 
-export {fast_two_sum, mul_dd, settled}
+export {fast_two_sum, mul_dd, settled, step_towards}
 
 # `a + b` as a sum and its error, for `|a| >= |b|`.
 fast_two_sum : (F64, F64) -> (F64, F64)
@@ -27,4 +27,10 @@ settled(high, low, negative, bound) -> (
   above = high + (low + bound)
   if below != above then Error(Unsettled)
   else Ok(if negative then -below else below)
+)
+
+# The next `F64` after `x` in the direction of the sign of `rest`.
+step_towards : (F64, F64) -> F64
+step_towards(x, rest) -> F64.of_bits(
+  if x.sign_bit() == rest.sign_bit() then x.to_bits() + 1 else x.to_bits() - 1
 )

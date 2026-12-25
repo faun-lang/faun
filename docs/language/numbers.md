@@ -66,8 +66,8 @@ words alone. A shift by a word's width or more is zero.
 
 ## Floats
 
-- **Correctly rounded.** `+`, `-`, `*`, `/`, `sqrt`, `fma`, `sin` and `cos`
-  return the exact result rounded once, ties to even.
+- **Correctly rounded.** `+`, `-`, `*`, `/`, `sqrt`, `fma`, `exp`, `log`,
+  `tanh`, `sin` and `cos` return the exact result rounded once, ties to even.
 - **The same bits everywhere,** on every target and at compile time. `a * b +
   c` is never fused: `fma` asks for that.
 - **No modes and no flags.** An invalid operation returns the NaN.
@@ -79,7 +79,7 @@ words alone. A shift by a word's width or more is zero.
   and `partial_compare`.
 - **`inspect` writes the shortest text that reads back** as the same value.
 - **A float is never a pattern.** Test it in a guard.
-- `F64` alone has `sin` and `cos`, and nothing has `exp`, `log` or `tan`.
+- `F64` alone has `sin` and `cos`, and nothing has `tan` or `pow`.
 
 ```ruby
 expect F64.nan == F64.nan & !F64.nan.numeric_equals(F64.nan)
