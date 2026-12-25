@@ -415,13 +415,15 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let slice = BufferSlice::new(buffer, start, len);
-        // Keep spare slots for a known short list: appending after the
-        // replacement could otherwise copy it again immediately.
+        // A short copy may need room for an append. On wider records the
+        // pending stores compete with the copy's arguments for registers.
+        let short = b
+            .constant_value(len)
+            .is_some_and(|n| n <= minimum_capacity(element.packed.size));
         if self.giving == SmallPaths::Inline
+            && !short
+            && element.packed.units.len() <= 2
             && element.claims().next().is_none()
-            && !b
-                .constant_value(len)
-                .is_some_and(|n| n <= minimum_capacity(element.packed.size))
         {
             // Keep the start returned by the ownership check instead of
             // comparing the two buffers again.
@@ -541,7 +543,7 @@ impl Library {
     }
 
     /// Returns the buffer to write element `index` in, for elements that hold
-    /// claims or for a short list that may grow.
+    /// claims, wide records and short lists that may grow.
     ///
     /// In an unshared buffer, the old element's claims are released here, one
     /// leaf at a time, which avoids calling the routine. A shared buffer is

@@ -2908,6 +2908,44 @@ fn replacing_in_a_shared_byte_slice_needs_no_spare_room() {
     }
 }
 
+/// A wide replacement goes through the shared routine. Two stores still
+/// use the start returned by the inline ownership check.
+#[test]
+fn replacing_a_record_uses_the_number_of_stores() {
+    for width in [2, 3] {
+        let (mut p, main) = test_support::program("main");
+        p.define(main, |b, _| {
+            let shape = b.shape(&vec![Class::Word; width]);
+            let table = b.known(
+                Known {
+                    tag: None,
+                    shape,
+                    count: 16,
+                    leaves: KnownLeaves::numbers(&vec![7; 16 * width]),
+                },
+                BUFFERS,
+            );
+            let [zero, len, nine] = [0, 16, 9].map(|n| b.constant(Class::Word, n));
+            let slice = BufferSlice::new(table, zero, len);
+            let written = b.buffer_replace(slice, zero, shape, &vec![nine; width]);
+            let sum = (0..u32::try_from(width).unwrap()).fold(zero, |sum, index| {
+                let field = b.buffer_field(Class::Word, shape, written.into(), index);
+                b.binary(Binary::Add, sum, field)
+            });
+            b.ret(&[sum]);
+        });
+        let config = fixed_heap(64, 2048);
+        let legalized = legalize(&p, config).unwrap();
+        let evaluation = run(&legalized, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(9 * width)]);
+        assert_eq!(
+            calls_to(&legalized, &evaluation, "seq.own"),
+            u64::from(width > 2)
+        );
+        no_live_objects(&legalized, &evaluation, config);
+    }
+}
+
 /// A short copy still leaves room for an append.
 #[test]
 fn appending_after_a_short_replacement_reuses_the_copy() {
