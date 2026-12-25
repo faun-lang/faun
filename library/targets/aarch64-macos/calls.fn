@@ -75,6 +75,7 @@ export {
   watch_stops!,
   watch_number!,
   watch_stop_number!,
+  take_stop!,
   unwatch_stop_number!,
   wait_for_stop_alone!,
   watch_window!,
@@ -647,6 +648,10 @@ watch_stop_number!(watcher, key) -> watch_stops!(watcher, key) is (
   Ok(WatchedStopRequests) then Ok(0)
   Error(code) then Error(code)
 )
+
+# The system reports each request once.
+take_stop! : Nat => {}
+take_stop!(_) -> {}
 
 unwatch_stop_number! : Nat => {}
 unwatch_stop_number!(_) -> (

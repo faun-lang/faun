@@ -53,6 +53,7 @@ export {
   watch_number!,
   leave_stops_to_others!,
   watch_stop_number!,
+  take_stop!,
   unwatch_stop_number!,
   wait_for_stop_alone!,
   Queue,
@@ -636,5 +637,17 @@ released!(handle) -> (
   copied
 )
 
+# Drops the requests that were reported, so that another is reported again.
+take_stop! : Nat => {}
+take_stop!(number) -> (
+  Stream(U32.wrap(number)).read!([], 256)
+  {}
+)
+
+# Lets the next request stop the program, and one that was not reported yet.
 unwatch_stop_number! : Nat => {}
-unwatch_stop_number!(number) -> WatchedStopRequests(handle_of(number)).close!()
+unwatch_stop_number!(number) -> (
+  handle_of(number).close!()
+  signal_mask!(1, stop_signals)
+  {}
+)

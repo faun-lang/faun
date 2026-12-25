@@ -65,7 +65,7 @@ Seen = {
 }
 
 # A paused program and what happens to it.
-Moment = {task: Task(Answer), path: Path, seen: Seen}
+Moment = {task: Task(Answer), answer: Answer, seen: Seen}
 
 # What decides what a program does next, as numbers.
 Key : [End, Of(Nat, Key)].(
@@ -99,7 +99,7 @@ going!(_, program!, is_right, Done(_, result), seen, [], tally) ->
 going!(world, program!, is_right, Done(_, result), seen, [*rest, next], tally) -> (
   tried = ended(is_right(unwrapped(result, program!)), seen, tally)
   if tried.outcome.is_error() return tried
-  step = resume_task!(next.task, Go(next.path, Fired))
+  step = resume_task!(next.task, next.answer)
   going!(world, program!, is_right, step, next.seen, rest, {ends: tried.ends, *tally})
 )
 going!(world, program!, is_right, Paused(Idle(notes), task), seen, others, tally) -> (
@@ -107,24 +107,46 @@ going!(world, program!, is_right, Paused(Idle(notes), task), seen, others, tally
   known = key(task, seen)
   is_new = !tally.known.contains(known)
   next =
-    if is_new then futures(world, seen).map(|(path, after)| {task, path, seen: after})
+    if is_new then futures(world, seen).map(|(path, after)| {
+        task, answer: Go(path, Fired), seen: after
+      })
     else []
   tally =
     if is_new then {known: tally.known.insert(known), states: tally.states + 1, *tally}
     else tally
   if is_new & next.is_empty() return
     {states: tally.states, ends: tally.ends, outcome: Error(Stuck(seen.so_far))}
-  others.concat(next) is (
-    [] then {states: tally.states, ends: tally.ends, outcome: Ok({})}
-    [*rest, moment] then (
-      step = resume_task!(moment.task, Go(moment.path, Fired))
-      going!(world, program!, is_right, step, moment.seen, rest, tally)
-    )
+  others_going!(world, program!, is_right, others.concat(next), tally)
+)
+# It may go on before the others or have them go on first.
+going!(
+  world, program!, is_right, Paused(Perform(TurnCall), task), seen, others, tally
+) -> (
+  known = key(task, seen)
+  if tally.known.contains(known) return
+    others_going!(world, program!, is_right, others, tally)
+  going!(
+    world,
+    program!,
+    is_right,
+    resume_task!(task, Did([], 0)),
+    seen,
+    others.append({task, answer: Did([], 1), seen}),
+    {known: tally.known.insert(known), *tally},
   )
 )
 going!(world, program!, is_right, Paused(ask, task), seen, others, tally) -> (
   (answer, seen) = answered(ask, seen)
   going!(world, program!, is_right, resume_task!(task, answer), seen, others, tally)
+)
+
+# Goes on with the last of the others.
+others_going! : (World, {} => r, r -> Bool, List(Moment), Tally) => Tried
+others_going!(_, _, _, [], tally) ->
+  {states: tally.states, ends: tally.ends, outcome: Ok({})}
+others_going!(world, program!, is_right, [*rest, moment], tally) -> (
+  step = resume_task!(moment.task, moment.answer)
+  going!(world, program!, is_right, step, moment.seen, rest, tally)
 )
 
 ended : (Bool, Seen, Tally) -> Tried
@@ -186,19 +208,34 @@ did(ConnectCall(number), seen) -> socket(seen, number) is (
   Answered(failure) then (Did([], failure), seen)
   _ then (Did([], still_connecting), seen)
 )
-did(ReadCall(number, _), seen) -> socket(seen, number) is (
+did(ReadCall(number, count), seen) -> socket(seen, number) is (
   Has([], 0) then (Did([], 0), seen)
-  Has(bytes, 0) then (Did(bytes, bytes.size()), with(seen, number, Quiet))
+  Has(bytes, 0) then (
+    read = bytes.keep(count)
+    left = bytes.drop(count)
+    (
+      Did(read, read.size()),
+      with(seen, number, if left.is_empty() then Quiet else Has(left, 0)),
+    )
+  )
   Has(_, failure) then (Did([], failure), seen)
   _ then (Did([], would_wait), seen)
 )
+did(TurnCall, seen) -> (Did([], 0), seen)
 did(WriteCall(_, size), seen) -> (Did([], size), seen)
 did(AcceptCall(_), seen) -> (Did([], would_wait), seen)
 did(CloseCall(number), seen) -> (Did([], 0), with(seen, number, Free))
 did(InputCall(0), seen) -> (Did([], if seen.typed is Untyped then 0 else 1), seen)
-did(InputCall(_), seen) -> seen.typed is (
+did(InputCall(count), seen) -> seen.typed is (
   Line([]) then (Did([], 0), seen)
-  Line(bytes) then (Did(bytes, bytes.size()), {typed: Untyped, *seen})
+  Line(bytes) then (
+    read = bytes.keep(count)
+    left = bytes.drop(count)
+    (
+      Did(read, read.size()),
+      {typed: if left.is_empty() then Untyped else Line(left), *seen},
+    )
+  )
   Untyped then (Did([], would_wait), seen)
 )
 
@@ -242,16 +279,19 @@ futures(world, seen) -> seen.waits.flat_map(|awaited| (
         *rest,
       })]
     )
-    # Turns come in order, which is that of the list.
-    Turn then (
-      first = seen.waits.find(|other| other.wait is Turn)
-      is_first = first is Ok({path, *}) & path == awaited.path
-      if is_first then [after(awaited, "turn", rest)] else []
-    )
+    # In any order, which is that of where the tasks are and not of who waited first.
+    Turn then [after(awaited, "turn", rest)]
     Stops then
       (
         if world.can_stop & !seen.was_stopped then
-          [after(awaited, "asked to stop", {was_stopped: True, *rest})]
+          # Everything that waits for it is told.
+          [after(awaited, "asked to stop", {
+            was_stopped: True,
+            waits: waits.map(|other|
+              if other.wait is Stops then {wait: Turn, *other} else other
+            ),
+            *rest,
+          })]
         else []
       )
     Changed(_, _) | Unread(_) then []
