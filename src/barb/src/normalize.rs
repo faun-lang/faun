@@ -13,7 +13,8 @@ use std::collections::BTreeSet;
 
 use self::locals::{Locals, Mark};
 use super::program::FunctionBody;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHasher};
+use std::hash::{Hash, Hasher};
 
 use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow, Xor};
 use super::budget::{Budget, FoldLimits, outgrows};
@@ -26,7 +27,8 @@ use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
 };
 
-/// The longest shape of a match worth looking up.
+/// The most of a match read to share it, counted in its locals and
+/// constructors.
 const MOST_SHARED: usize = 4096;
 
 const LONG_REST: usize = 1024;
@@ -407,9 +409,33 @@ struct Rewrite<'a> {
     sole_readers: Vec<ExprId>,
     /// Whether what is being written is an arm read through to.
     reading_through: bool,
-    shapes: HashMap<Vec<usize>, (Atom, ExprId)>,
+    /// The constructions and matches that may be shared, by their outline.
+    shapes: HashMap<u64, Vec<Shared>>,
     /// A constructor refined by an arm still has its original binding identity.
     shadowed: Vec<(usize, ExprId)>,
+}
+
+/// An expression whose locals from `base` on it binds itself.
+#[derive(Clone, Copy)]
+struct Shape {
+    expr: Expr,
+    base: usize,
+}
+
+/// An expression written before, and the local that holds it.
+#[derive(Clone, Copy)]
+struct Shared {
+    shape: Shape,
+    value: Atom,
+    wrote: ExprId,
+}
+
+/// A local's level, or its distance past `base` where it is not below it.
+fn relative(atom: Atom, base: usize) -> (bool, usize) {
+    let level = atom.0.index();
+    level
+        .checked_sub(base)
+        .map_or((false, level), |past| (true, past))
 }
 
 /// What is left of a body from a binding on, with the locals it reads.
@@ -709,77 +735,133 @@ impl Rewrite<'_> {
                 Err(result) => return result,
             },
         };
-        let Some(shape) = self.shape(expr, scope.level) else {
+        if !self.rules.simplifies() || matches!(expr, Expr::Static(_)) {
             return self.push(expr, scope);
+        }
+        self.push_shared(expr, scope)
+    }
+
+    /// The local that already holds what `expr` says, or `expr` written.
+    fn push_shared(&mut self, expr: Expr, scope: &mut Scope) -> Atom {
+        let shape = Shape {
+            expr,
+            base: scope.level,
         };
-        if let Some(&(value, wrote)) = self.shapes.get(&shape)
-            && self.stands(value, wrote, scope)
+        let outline = self.outline(expr, scope.level);
+        let alike = self.shapes.get(&outline).and_then(|shapes| {
+            let at = shapes
+                .iter()
+                .rposition(|shared| self.alike(shared.shape, shape))?;
+            Some((at, shapes[at]))
+        });
+        if let Some((_, shared)) = alike
+            && self.stands(shared.value, shared.wrote, scope)
         {
-            return value;
+            return shared.value;
         }
         let value = self.push(expr, scope);
         let wrote = self.wrote(value).expect("a value just written");
-        self.shapes.insert(shape, (value, wrote));
+        let shared = Shared {
+            shape,
+            value,
+            wrote,
+        };
+        let shapes = self.shapes.entry(outline).or_default();
+        match alike {
+            Some((at, _)) => shapes[at] = shared,
+            None => shapes.push(shared),
+        }
         value
     }
 
-    /// Compare arm bindings relative to `base` so alpha-equivalent matches
-    /// share a shape.
-    fn shape(&self, expr: Expr, base: usize) -> Option<Vec<usize>> {
-        if !self.rules.simplifies() || matches!(expr, Expr::Atom(_) | Expr::Static(_)) {
-            return None;
-        }
-        let mut shape = Vec::with_capacity(16);
-        self.shaped(expr, base, &mut shape)?;
-        Some(shape)
-    }
-
-    fn shaped(&self, expr: Expr, base: usize, shape: &mut Vec<usize>) -> Option<()> {
-        // Matches nested to any depth would each be written out whole.
-        (shape.len() <= MOST_SHARED).then_some(())?;
-        let local = |atom: Atom| {
-            let level = atom.0.index();
-            level
-                .checked_sub(base)
-                .map_or(level * 2, |past| past * 2 + 1)
-        };
-        let atoms = |shape: &mut Vec<usize>, range| {
-            let atoms = self.program.atoms(range);
-            shape.push(atoms.len());
-            shape.extend(atoms.iter().map(|&atom| local(atom)));
-        };
+    /// A hash of the outermost part of `expr`, whose locals from `base` on it
+    /// binds itself. Expressions that are [`Self::alike`] have one outline.
+    fn outline(&self, expr: Expr, base: usize) -> u64 {
+        let mut hash = FxHasher::default();
+        let local = |atom: Atom| relative(atom, base);
         match expr {
-            Expr::Atom(atom) => shape.extend([0, local(atom)]),
-            Expr::Static(value) => shape.extend([1, value.index()]),
             Expr::Con(ctor, fields) => {
-                (!self.is_recursive(self.program.ctor(ctor).owner)).then_some(())?;
-                shape.extend([2, ctor.index()]);
-                atoms(shape, fields);
-            }
-            Expr::Call(called, args) => {
-                (self.recognised.is_recognised(called) || self.shareable(called)).then_some(())?;
-                shape.extend([3, called.index()]);
-                atoms(shape, args);
-            }
-            Expr::Match(on, arms) => {
-                let arms = self.program.arms(arms);
-                shape.extend([4, local(on), arms.len()]);
-                for arm in arms {
-                    shape.push(arm.ctor.index());
-                    self.shaped_body(arm.body, base, shape)?;
+                hash.write_usize(ctor.index());
+                for &field in self.program.atoms(fields) {
+                    local(field).hash(&mut hash);
                 }
             }
+            Expr::Match(on, arms) => {
+                local(on).hash(&mut hash);
+                for arm in self.program.arms(arms) {
+                    hash.write_usize(arm.ctor.index());
+                    hash.write_usize(arm.body.bindings.len());
+                }
+            }
+            Expr::Atom(_) | Expr::Static(_) | Expr::Call(..) => {}
         }
-        Some(())
+        hash.finish()
     }
 
-    fn shaped_body(&self, body: Body, base: usize, shape: &mut Vec<usize>) -> Option<()> {
-        let bindings = self.program.bindings(body.bindings);
-        shape.push(bindings.len());
-        for &binding in bindings {
-            self.shaped(self.program.expr(binding), base, shape)?;
+    /// Whether two expressions say the same and may be shared, their arms'
+    /// locals counted from where each stands, so that matches that bind at
+    /// different levels are alike.
+    fn alike(&self, one: Shape, other: Shape) -> bool {
+        self.alike_within(one, other, &mut 0).is_some()
+    }
+
+    fn alike_within(&self, one: Shape, other: Shape, read: &mut usize) -> Option<()> {
+        let locals = |one_atom: Atom, other_atom: Atom| {
+            (relative(one_atom, one.base) == relative(other_atom, other.base)).then_some(())
+        };
+        let atoms = |ones: Range, others: Range, read: &mut usize| {
+            let (ones, others) = (self.program.atoms(ones), self.program.atoms(others));
+            let mut pairs = ones.iter().zip(others);
+            *read += 1 + ones.len();
+            (ones.len() == others.len())
+                .then(|| pairs.try_for_each(|(&one, &other)| locals(one, other)))?
+        };
+        // Matches nested to any depth would each be read whole.
+        (*read <= MOST_SHARED).then_some(())?;
+        *read += 2;
+        match (one.expr, other.expr) {
+            (Expr::Atom(one), Expr::Atom(other)) => locals(one, other),
+            (Expr::Static(one), Expr::Static(other)) => (one == other).then_some(()),
+            (Expr::Con(ctor, fields), Expr::Con(other, others)) => (ctor == other
+                && !self.is_recursive(self.program.ctor(ctor).owner))
+            .then(|| atoms(fields, others, read))?,
+            (Expr::Call(called, args), Expr::Call(other, others)) => (called == other
+                && (self.recognised.is_recognised(called) || self.shareable(called)))
+            .then(|| atoms(args, others, read))?,
+            (Expr::Match(on, arms), Expr::Match(other_on, others)) => {
+                locals(on, other_on)?;
+                let (arms, others) = (self.program.arms(arms), self.program.arms(others));
+                (arms.len() == others.len()).then_some(())?;
+                *read += 1;
+                for (arm, other_arm) in arms.iter().zip(others) {
+                    (arm.ctor == other_arm.ctor).then_some(())?;
+                    *read += 2;
+                    self.bodies_alike((arm.body, one.base), (other_arm.body, other.base), read)?;
+                }
+                Some(())
+            }
+            _ => None,
         }
-        self.shaped(self.program.expr(body.tail), base, shape)
+    }
+
+    fn bodies_alike(
+        &self,
+        (one, one_base): (Body, usize),
+        (other, other_base): (Body, usize),
+        read: &mut usize,
+    ) -> Option<()> {
+        let ones = self.program.bindings(one.bindings);
+        let others = self.program.bindings(other.bindings);
+        (ones.len() == others.len()).then_some(())?;
+        let ones = ones.iter().chain([&one.tail]);
+        for (&one, &other) in ones.zip(others.iter().chain([&other.tail])) {
+            let shape = |id, base| Shape {
+                expr: self.program.expr(id),
+                base,
+            };
+            self.alike_within(shape(one, one_base), shape(other, other_base), read)?;
+        }
+        Some(())
     }
 
     fn shared_call(&self, scope: &Scope, site: &Called) -> Option<Step> {
