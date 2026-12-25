@@ -7,6 +7,10 @@
 //! pruning takes it out of the function's signature: the field no longer
 //! crosses the call either way.
 //!
+//! A tail call on a cycle of them keeps its results. With one read from an
+//! argument it would no longer be in tail position, and each round of the
+//! cycle would take more stack.
+//!
 //! Whether a result echoes a parameter is found for every function at once,
 //! through branches, loops and calls, including calls to itself: each is
 //! assumed to echo until some path is found answering something else.
@@ -50,57 +54,57 @@ pub(crate) fn forward_echoes(source: &Program) -> Option<Program> {
     if source.layout.is_some() {
         return None;
     }
-    let echoes = echoes(source);
-    let forwarded = |op: &Op, results: &[ValueId]| -> Vec<(usize, ValueId)> {
-        let Op::Call { function, args, .. } = *op else {
-            return Vec::new();
-        };
-        let args = source.values(args);
-        echoes[function.index()]
-            .iter()
-            .zip(results)
-            .enumerate()
-            .filter_map(|(at, (&echo, &result))| match echo {
-                Echo::Param(param) if source.class(result) == source.class(args[param]) => {
-                    Some((at, args[param]))
-                }
-                _ => None,
-            })
-            .collect()
+    let mut pass = Forward {
+        echoes: echoes(source),
+        kept: cycle_results(source),
     };
-    if !source
-        .ops
-        .iter()
-        .zip(&source.results)
-        .any(|(op, &results)| !forwarded(op, source.values(results)).is_empty())
-    {
-        return None;
-    }
-    let mut pass = Forward { echoes };
-    Some(rewrite::rebuild(source, &mut pass))
+    let mut calls = source.ops.iter().zip(&source.results);
+    calls
+        .any(|(&op, &results)| !pass.echoed(source, op, source.values(results)).is_empty())
+        .then(|| rewrite::rebuild(source, &mut pass))
+}
+
+/// The results of each call in tail position on a cycle of such calls.
+fn cycle_results(source: &Program) -> HashSet<ValueId> {
+    let sites = super::tail::cycles(source).into_values().flatten();
+    sites
+        .filter_map(|site| source.walk(site.region).next_back())
+        .flat_map(|(_, results)| results)
+        .copied()
+        .collect()
 }
 
 struct Forward {
     echoes: Vec<Vec<Echo>>,
+    kept: HashSet<ValueId>,
 }
 
-impl rewrite::Pass for Forward {
-    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+impl Forward {
+    /// The results of `op` that echo an argument, each with the argument.
+    fn echoed(&self, source: &Program, op: Op, results: &[ValueId]) -> Vec<(ValueId, ValueId)> {
         let Op::Call { function, args, .. } = op else {
-            return false;
+            return Vec::new();
         };
-        let source = rebuild.source();
         let args = source.values(args);
-        let echoed: Vec<_> = self.echoes[function.index()]
+        self.echoes[function.index()]
             .iter()
             .zip(results)
             .filter_map(|(&echo, &result)| match echo {
-                Echo::Param(param) if source.class(result) == source.class(args[param]) => {
+                Echo::Param(param)
+                    if source.class(result) == source.class(args[param])
+                        && !self.kept.contains(&result) =>
+                {
                     Some((result, args[param]))
                 }
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+}
+
+impl rewrite::Pass for Forward {
+    fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        let echoed = self.echoed(rebuild.source(), op, results);
         if echoed.is_empty() {
             return false;
         }
@@ -401,6 +405,39 @@ mod tests {
         });
         validate(&program).unwrap();
         echoes(&program)[walk.index()].clone()
+    }
+
+    #[test]
+    fn keeps_the_results_of_tail_calls_on_a_cycle() {
+        let (mut program, main) = Program::new("main");
+        let word = [Class::Word];
+        let first = program.declare("first", &word, &word);
+        let second = program.declare("second", &word, &word);
+        for (function, other) in [(first, second), (second, first)] {
+            program.define(function, |b, params| {
+                let results = b.if_(
+                    params[0],
+                    &word,
+                    |b| b.yield_(params),
+                    |b| {
+                        let result = b.call_one(other, params);
+                        b.yield_(&[result]);
+                    },
+                );
+                b.ret(&results);
+            });
+        }
+        program.define(main, |b, _| {
+            let seven = b.constant(Class::Word, 7);
+            let result = b.call_one(first, &[seven]);
+            b.ret(&[result]);
+        });
+        validate(&program).unwrap();
+        assert_eq!(echoes(&program)[first.index()], [Echo::Param(0)]);
+
+        let forwarded = forward_echoes(&program).expect("the call from main");
+        validate(&forwarded).unwrap();
+        assert_eq!(super::super::tail::sites(&forwarded).len(), 2);
     }
 
     #[test]

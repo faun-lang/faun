@@ -125,7 +125,7 @@ fn covers(class: Class, asked: &[u64], last: u64) -> bool {
 
 /// The value `condition` asks is equal to a number, and that number with
 /// its class.
-fn equal_to_number(
+pub(super) fn equal_to_number(
     source: &Program,
     definitions: &Definitions<'_>,
     condition: ValueId,
@@ -148,7 +148,7 @@ fn equal_to_number(
 
 /// The branch that ends `region` and whose answers it answers, if all
 /// before it may be written later and less often.
-fn goes_on(source: &Program, region: RegionId) -> Option<&Op> {
+pub(super) fn goes_on(source: &Program, region: RegionId) -> Option<&Op> {
     let terminator = source.region(region).terminator?;
     let mut ops = source.walk(region);
     let (last, results) = ops.next_back()?;
