@@ -1,6 +1,6 @@
-# Faun's grammar, construct by construct: each module reads one part of it,
-# and its expectations say what the parser made of what is written.
-# `faun test examples/syntax/main.fn` asks them all.
+# Examples of Faun's grammar. Each module covers one part, and its expectations
+# check how the source was parsed.
+# `faun test examples/syntax/main.fn` runs them all.
 
 import guards {}
 import conditions {}

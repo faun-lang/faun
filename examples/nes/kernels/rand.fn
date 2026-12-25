@@ -1,4 +1,5 @@
-# Sixteen bits shifted and folded into themselves, the way a game makes its chances, many times over.
+# Shift sixteen bits and fold them into themselves, as games do to make random
+# numbers, many times over.
 step : U16 -> U16
 step(x) -> (
   a = x.xor(x * 128)

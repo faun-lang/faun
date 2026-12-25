@@ -57,6 +57,30 @@ impl Scope {
     }
 }
 
+/// What a branch proved of field `at` of a value where it is `ctor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct CaseField {
+    pub(super) value: usize,
+    pub(super) ctor: usize,
+    /// The tag of a value that is `ctor`, where it has others.
+    pub(super) tag: Option<u64>,
+    pub(super) at: usize,
+    pub(super) bounds: Bounds,
+}
+
+impl CaseField {
+    /// Whether both are of one field.
+    pub(super) fn is_with(&self, other: &Self) -> bool {
+        (self.value, self.ctor, self.at) == (other.value, other.ctor, other.at)
+    }
+
+    /// Whether a value with a tag in `tags` is never this case.
+    pub(super) fn is_ruled_out(&self, tags: Bounds) -> bool {
+        self.tag
+            .is_some_and(|tag| tags.and(Bounds::at(tag)).is_nothing())
+    }
+}
+
 /// What holds of every value in scope: each one's bounds, and each pack's
 /// domain, kept closed and agreeing with the bounds of the values in it. A
 /// pack is shared until an arm changes it, so taking a state into an arm
@@ -72,6 +96,8 @@ pub(super) struct State {
     pub(super) narrowed: Vec<usize>,
     /// Constant shifts from local guards, which the order packs project away.
     pub(super) shifts: Vec<Constraint>,
+    /// Shared by the states it holds in.
+    pub(super) cases: Rc<Vec<CaseField>>,
 }
 
 impl Clone for State {
@@ -82,6 +108,7 @@ impl Clone for State {
             fresh: self.fresh.clone(),
             narrowed: self.narrowed.clone(),
             shifts: self.shifts.clone(),
+            cases: self.cases.clone(),
         }
     }
 
@@ -92,6 +119,7 @@ impl Clone for State {
         self.fresh.clone_from(&source.fresh);
         self.narrowed.clone_from(&source.narrowed);
         self.shifts.clone_from(&source.shifts);
+        self.cases.clone_from(&source.cases);
     }
 }
 
@@ -130,7 +158,31 @@ impl State {
         }
     }
 
+    pub(super) fn keep_case(&mut self, field: CaseField) {
+        let cases = Rc::make_mut(&mut self.cases);
+        match cases.iter_mut().find(|kept| kept.is_with(&field)) {
+            Some(kept) => kept.bounds = kept.bounds.and(field.bounds),
+            None => cases.push(field),
+        }
+    }
+
+    /// `stored`, for field `at` of `value` where it is `ctor`, and what
+    /// branches proved of it.
+    pub(super) fn case_field(
+        &self,
+        (value, ctor, at): (usize, usize, usize),
+        stored: Bounds,
+    ) -> Bounds {
+        self.cases
+            .iter()
+            .find(|kept| (kept.value, kept.ctor, kept.at) == (value, ctor, at))
+            .map_or(stored, |kept| stored.and(kept.bounds))
+    }
+
     pub(super) fn truncate(&mut self, level: usize) {
+        if self.cases.iter().any(|field| field.value >= level) {
+            Rc::make_mut(&mut self.cases).retain(|field| field.value < level);
+        }
         self.values.truncate(level);
         self.fresh.truncate(level);
         self.shifts
@@ -140,12 +192,39 @@ impl State {
     /// What either of two states holds, of the values both have.
     pub(super) fn join(&mut self, other: &Self) {
         self.shifts.retain(|shift| other.shifts.contains(shift));
+        self.join_cases(other);
         self.values.merge(&other.values, Bounds::or);
         for (stored, other) in self.packs.iter_mut().zip(&other.packs) {
             if !Rc::ptr_eq(stored, other) {
                 Rc::make_mut(stored).join(other);
             }
         }
+    }
+
+    /// Keep what both states say of a field, and what one says of a case
+    /// the other rules out.
+    fn join_cases(&mut self, other: &Self) {
+        if Rc::ptr_eq(&self.cases, &other.cases) {
+            return;
+        }
+        let kept = |field: &CaseField, of: &Self| {
+            if field.is_ruled_out(of.values[field.value]) {
+                return Some(*field);
+            }
+            let same = of.cases.iter().find(|other| other.is_with(field))?;
+            Some(CaseField {
+                bounds: field.bounds.or(same.bounds),
+                ..*field
+            })
+        };
+        let ours = self.cases.iter().filter_map(|field| kept(field, other));
+        let mut both: Vec<_> = ours.collect();
+        for field in other.cases.iter().filter_map(|field| kept(field, self)) {
+            if !both.iter().any(|kept| kept.is_with(&field)) {
+                both.push(field);
+            }
+        }
+        self.cases = Rc::new(both);
     }
 
     pub(super) fn pack(&mut self, pack: usize) -> &mut Orders {

@@ -1,8 +1,8 @@
-# A directed graph built once and then searched, petgraph's `DiGraph`: each
-# node's edges out, in the order they were given, and its edges in, each
-# listed as the graph turned round would list it. Keeping both makes turning
-# the graph round a swap that builds nothing, and gives each node's count of
-# edges in without a pass over every edge.
+# A directed graph that is built once and then searched, like petgraph's
+# `DiGraph`. It stores each node's outgoing edges in the order they were given,
+# and its incoming edges as the reversed graph would list them. With both,
+# reversing the graph is a swap, and a node's incoming edges are counted without
+# reading every edge.
 
 import edge {Edge, Unweighted, targets}
 import adjacency {unweighted, node_bound, adjacency_of, turned_round, arcs}
@@ -13,13 +13,13 @@ export {DiGraph}
 DiGraph(e) : {
   outgoing: List(List(Edge(e))), incoming: List(List(Edge(e))), edges: Nat
 }.(
-  # The graph of `pairs`, each `(source, target)`, over `count` nodes, or
-  # more where an edge names one past them. Its edges weigh nothing.
+  # Creates a graph from `pairs`, each `(source, target)`. It has `count` nodes,
+  # or more when an edge names one past them. The edges have no weight.
   of_edges : (Nat, List((Nat, Nat))) -> DiGraph(Unweighted)
   of_edges(count, pairs) -> of_weighted_edges(count, pairs.map(unweighted))
 
-  # The graph of `edges`, each `(source, target, weight)`, over `count`
-  # nodes, or more where an edge names one past them.
+  # Creates a graph from `edges`, each `(source, target, weight)`. It has
+  # `count` nodes, or more when an edge names one past them.
   of_weighted_edges : (Nat, List((Nat, Nat, e))) -> DiGraph(e)
   of_weighted_edges(count, edges) -> (
     nodes = node_bound(count, edges)
@@ -35,26 +35,25 @@ DiGraph(e) : {
   edge_count : DiGraph(e) -> Nat
   edge_count(DiGraph({edges, *})) -> edges
 
-  # The edges leaving `node`, in the order they were given, and none from a
-  # node the graph does not have.
+  # Returns the edges that leave `node`, in the order they were given. A node
+  # that is not in the graph has none.
   edges_from : (DiGraph(e), Nat) -> List(Edge(e))
   edges_from(DiGraph({outgoing, *}), node) -> outgoing.get(node).ok_or([])
 
-  # The targets of the edges leaving `node`, one for each edge.
+  # Returns the targets of the edges that leave `node`, one for each edge.
   neighbors : (DiGraph(e), Nat) -> List(Nat)
   neighbors(graph, node) -> targets(edges_from(graph, node))
 
-  # How many edges come into `node`.
+  # Returns the number of edges that enter `node`.
   in_degree : (DiGraph(e), Nat) -> Nat
   in_degree(DiGraph({incoming, *}), node) -> incoming.get(node).ok_or([]).size()
 
-  # The graph with every edge turned round: what reaches a node here leaves
-  # it there.
+  # Returns the graph with the direction of every edge reversed.
   reversed : DiGraph(e) -> DiGraph(e)
   reversed(DiGraph({outgoing, incoming, edges})) ->
     DiGraph({outgoing: incoming, incoming: outgoing, edges})
 
-  # The graph with every edge followed either way.
+  # Returns the undirected graph with the same edges.
   undirected : DiGraph(e) -> UnGraph(e)
   undirected(DiGraph({outgoing, *})) ->
     UnGraph.of_weighted_edges(outgoing.size(), arcs(outgoing))

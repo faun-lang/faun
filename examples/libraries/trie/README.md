@@ -3,7 +3,7 @@
 Store string keys and look up all keys under a prefix, or all stored prefixes
 of a string.
 
-Matching uses the actual UTF-8 spelling without case folding or normalization.
+Keys are compared as UTF-8 bytes, without case folding or normalization.
 
 ## Examples
 

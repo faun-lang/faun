@@ -1,5 +1,5 @@
 # A block's symbols as a list of tags, a literal byte or a match's length
-# and distance, `n` of them gathered and then counted, as deflate.fn gathers
+# and distance, `n` of them gathered and then counted, as DEFLATE gathers
 # a block.
 
 package {}

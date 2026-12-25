@@ -72,8 +72,8 @@ U64 : Nat.(
   # Returns the value modulo 2^64, its low 64 bits, without checking that
   # it fits.
   #
-  # It takes any value with a `to_int`, so it narrows a `Nat`, an `Int` or a
-  # wider word. The reduction is modular, so `-1` gives the largest word. See
+  # The value can be a `Nat`, an `Int`, another word or any other type with a
+  # `to_int`. A negative integer wraps too, so `-1` gives the largest word. See
   # also `from_nat`, which rejects a natural that does not fit.
   wrap : a -> U64 where a.to_int : a -> Int
   wrap(value) -> U64(residue(value.to_int()))
@@ -111,7 +111,7 @@ U64 : Nat.(
 
   # Returns the word's value as an integer.
   #
-  # It lets `wrap` take a word.
+  # The `wrap` of another word type calls this to convert between widths.
   to_int : U64 -> Int
   to_int(U64(value)) -> Int.of_nat(value)
   expect U64.wrap(70000).to_int() == 70000
@@ -135,8 +135,7 @@ U64 : Nat.(
 
   # Divides, rounding down. Dividing by zero gives zero.
   #
-  # It never fails, as for `Nat`. The quotient is never larger than the
-  # dividend, so it never wraps.
+  # The quotient is at most the dividend, so it always fits in the word.
   div : (U64, U64) -> U64
   div(U64(a), U64(b)) -> U64(a / b)
   expect U64.wrap(7) / 2 == 3
@@ -179,7 +178,7 @@ U64 : Nat.(
 
   # Returns how far apart two words are, in either order.
   #
-  # A difference `a - b` wraps below zero instead.
+  # In contrast, `a - b` wraps when `b` is larger.
   distance : (U64, U64) -> U64
   distance(a, b) -> if a <= b then b - a else a - b
   expect U64.wrap(3).distance(5) == 2 & U64.wrap(5).distance(3) == 2
@@ -187,9 +186,9 @@ U64 : Nat.(
 
   # Computes the bitwise and of two words, setting each bit that both have.
   and : (U64, U64) -> U64
-  # Two words' bits make a word, so the remainder in the clause changes
-  # nothing and costs nothing. It says the result is a word even where a word's
-  # range is still being evaluated around a loop.
+  # The result always fits in a word, so the remainder doesn't change it and
+  # adds no instructions. It gives the compiler the range of the result inside a
+  # loop, where the ranges of `a` and `b` may not be known yet.
   and(U64(a), U64(b)) -> U64((a & b) % 18446744073709551616)
   expect (U64.wrap(12) & 10) == 8
 
@@ -232,8 +231,8 @@ U64 : Nat.(
   # Rotates the word's bits up, bringing those past the top around to the
   # bottom.
   #
-  # Only the rotation modulo 64 counts, so a rotation by 64 gives the word
-  # unchanged. See also `rotate_right`.
+  # The amount is taken modulo 64, so a rotation by 64 gives the word unchanged.
+  # See also `rotate_right`.
   rotate_left : (U64, Nat) -> U64
   rotate_left(U64(a), amount) -> (
     shift = amount % 64
@@ -245,8 +244,8 @@ U64 : Nat.(
   # Rotates the word's bits down, bringing those past the bottom around to the
   # top.
   #
-  # It is `rotate_left` by the rest of the width, so a rotation by 64 gives the
-  # word unchanged.
+  # Rotating right by 3 is the same as rotating left by 61. The amount is taken
+  # modulo 64, so a rotation by 64 gives the word unchanged.
   rotate_right : (U64, Nat) -> U64
   rotate_right(word, amount) -> rotate_left(word, 64 - amount % 64)
   expect U64.wrap(0x8000000000000001).rotate_right(1) == 0xc000000000000000
@@ -254,10 +253,11 @@ U64 : Nat.(
 
   # Counts the set bits.
   #
-  # For the clear bits, count those set in the complement, `(!word).count_ones()`.
+  # To count the clear bits, use `(!word).count_ones()`.
   count_ones : U64 -> Nat
-  # Counted in place a pair, then a nibble, then a byte at a time, and the
-  # bytes summed by one multiplication: Hacker's Delight's count, with no loop.
+  # The method from Hacker's Delight, which needs no loop. It counts the set
+  # bits in each pair, then in each group of four, then in each byte, and adds
+  # the bytes with one multiplication.
   count_ones(word) -> (
     pairs = word - (word.shift_right(1) & 0x5555555555555555)
     nibbles = (pairs & 0x3333333333333333) + (pairs.shift_right(2) & 0x3333333333333333)
@@ -272,7 +272,7 @@ U64 : Nat.(
 
   # Counts the clear bits above the highest set bit.
   #
-  # Zero has no bit set, so it gives 64, the width.
+  # Zero has no set bits, so it gives 64, the width.
   leading_zeros : U64 -> Nat
   leading_zeros(word) -> (
     pairs = word | word.shift_right(1)
@@ -291,10 +291,10 @@ U64 : Nat.(
 
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
-  # Zero has no bit set, so it gives 64, the width. See also `leading_zeros`.
+  # Zero has no set bits, so it gives 64, the width. See also `leading_zeros`.
   trailing_zeros : U64 -> Nat
-  # Subtracting one sets every bit below the lowest set bit, and the complement
-  # has only those of them that were clear.
+  # `!word & (word - 1)` sets exactly the bits below the lowest set bit of
+  # `word`, or every bit when `word` is zero.
   trailing_zeros(word) -> count_ones(!word & (word - 1))
   expect U64.wrap(0x0000000580000000).trailing_zeros() == 31
   expect U64.wrap(0).trailing_zeros() == 64
@@ -305,8 +305,8 @@ U64 : Nat.(
 
   # Combines bytes, least significant first, into a word.
   #
-  # The number of bytes fixes the width, so every input converts. See also
-  # `to_le_bytes`, its inverse.
+  # The word has as many bytes as the arguments, so the conversion can't fail.
+  # See also `to_le_bytes`, its inverse.
   of_le_bytes : (U8, U8, U8, U8, U8, U8, U8, U8) -> U64
   of_le_bytes(a, b, c, d, e, f, g, h) -> of_u8(a)
     | shift_left(of_u8(b), 8)
@@ -363,13 +363,14 @@ U64 : Nat.(
   inspect(U64(value)) -> value.inspect()
 )
 
-# The digits after any sign: at least one, and nothing else.
+# Parses the text after any sign, which must be one or more digits.
 u64_unsigned : List(U8) -> Result(U64, [Malformed, TooBig])
 u64_unsigned([]) -> Error(Malformed)
 u64_unsigned(digits) if digits.size() < 20 then u64_digits(digits, U64.zero)
 u64_unsigned(digits) -> u64_checked(digits, U64.zero)
 
-# Digits too few to pass the word's top, so no step can carry out of it.
+# Parses at most 19 digits. The value always fits, so no step checks for
+# overflow.
 u64_digits : (List(U8), U64) -> Result(U64, [Malformed, TooBig])
 u64_digits([], value) -> Ok(value)
 u64_digits([byte, *rest], value) -> (
@@ -378,9 +379,9 @@ u64_digits([byte, *rest], value) -> (
   else Error(Malformed)
 )
 
-# Each digit is taken while the value times ten plus it still fits. Past
-# that the rest decides between too big and malformed, as reading the
-# whole natural first would.
+# Adds digits while the value still fits. When the next digit doesn't fit,
+# checks the remaining bytes and returns `TooBig` if they are all digits or
+# `Malformed` if they are not.
 u64_checked : (List(U8), U64) -> Result(U64, [Malformed, TooBig])
 u64_checked([], value) -> Ok(value)
 u64_checked([byte, *rest], value) -> (
@@ -392,8 +393,9 @@ u64_checked([byte, *rest], value) -> (
   else Error(Malformed)
 )
 
-# The integer modulo 2^64. `NegSucc(n)` is `-(n + 1)`. Matching the
-# constructors, not `Int.mod`, leaves a natural's `wrap` one remainder.
+# The integer modulo 2^64. `NegSucc(n)` is `-(n + 1)`. Matching on the
+# constructors instead of calling `Int.mod` leaves a single remainder in the
+# `wrap` of a natural.
 residue : Int -> Nat
 residue(Pos(n)) -> n % 18446744073709551616
 residue(NegSucc(n)) -> 18446744073709551615 - n % 18446744073709551616

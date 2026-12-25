@@ -211,8 +211,13 @@ fn copies_a_word_in_one_piece() {
 #[test]
 fn word_search_finds_the_first_match_including_the_overlapping_tail() {
     use super::block::{BlockKind, Match};
+    let among = |test: fn(u8) -> bool| {
+        BlockKind::Find(Match::Among(barb::ByteSet::of(test).expect("a set")))
+    };
     for word_bits in [32, 64] {
         for kind in [
+            among(|byte| byte == b'!' || byte == 255),
+            among(|byte| byte < 42 || byte == b'+' || byte > 127),
             BlockKind::Find(Match::Above),
             BlockKind::Find(Match::Equal),
             BlockKind::Difference,
@@ -255,6 +260,7 @@ fn search_result(
                 let bound = match matching {
                     Match::Above => 127,
                     Match::Equal => 255,
+                    Match::Among(_) => 0,
                 };
                 [start, count, b.constant(Class::fixed(8), bound)]
             }

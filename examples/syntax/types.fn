@@ -74,8 +74,8 @@ apply_twice(f, x) -> f(f(x))
 
 expect apply_twice(|n| n + 5, 1) == 11
 
-# An update names a field of a field by its path, and keeps the rest of
-# each record it goes through.
+# An update can change a field of a field by its path. The other fields of each
+# record on the path stay the same.
 Machine = {cpu: {pc: Nat, flags: {zero: Bool, carry: Bool}}, ticks: Nat}
 
 jumped : (Machine, Nat) -> Machine

@@ -1,0 +1,3 @@
+inc : a -> a where a.from_nat : Nat -> Result(a, e) & a.add : (a, a) -> a
+inc(x) -> x + 1
+expect inc(1.5) == 2.5

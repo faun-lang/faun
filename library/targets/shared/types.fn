@@ -1,4 +1,4 @@
-# The types every target shares, and what they mean.
+# The types that every target shares.
 
 import faun {Ip.*}
 
@@ -64,7 +64,7 @@ Kind = [Regular, Folder, Link, Special]
 # the length of the target path in bytes.
 Info = {kind: Kind, size: Nat}
 
-# A failure to open a file or directory.
+# A failure to open a file or directory, or to rename or remove a file.
 OpenError = [
   Missing,
   Denied,
@@ -90,12 +90,12 @@ ReadError = [IsADirectory, Other(Nat)]
 # A failure to decode a line, read from the input or write to the output.
 LinesError(e, f) = [NotUtf8, Reading(e), Writing(f)]
 
-# A failure to write to a stream. `Stalled` is a stream that takes none of the
-# bytes it is offered.
+# A failure to write to a stream. `Stalled` means that the stream accepted none
+# of the bytes.
 #
-# `BrokenPipe` means that nothing reads the other end of a pipe any more, as
-# when output goes to `head -1`. No signal ends the program, so a filter should
-# stop writing and usually exit with status 0.
+# `BrokenPipe` means that the reader of a pipe has closed it, as `head -1` does
+# after printing one line. The write returns this error and no signal ends the
+# program, so a filter should stop writing and usually exit with status 0.
 WriteError = [BrokenPipe, NoSpace, Stalled, Other(Nat)]
 
 # A failure reported on close, possibly from an earlier write.
@@ -163,7 +163,8 @@ Instant : [Instant(U64)].(
     == Instant(U64.wrap(18446744073709551615))
 )
 
-# `nanoseconds` as an `Instant` holds it, kept to the moments one can hold.
+# Converts a number of nanoseconds to the range of an `Instant`. A number
+# outside the range becomes the first or last instant.
 clamped : Int -> U64
 clamped(nanoseconds)
   if nanoseconds.is_negative() then U64.zero
@@ -172,9 +173,9 @@ clamped(nanoseconds)
 # An IP address and port.
 Address = {ip: Ip, port: U16}
 
-# The address as Linux's `sockaddr_in` or `sockaddr_in6` lays it out: its
-# family, the port most significant byte first, then the address as it is
-# written, and zeros where the kernel wants them.
+# Lays out the address as Linux's `sockaddr_in` or `sockaddr_in6`: the family,
+# the port with its most significant byte first, the address in the order it is
+# written, and zeros in the kernel's other fields.
 sockaddr : Address -> List(U8)
 sockaddr({ip: V4(word), port}) -> (
   (hi, lo) = port.to_be_bytes()
@@ -198,7 +199,7 @@ ipv6_half(word) -> (
   [a, b, c, d, e, f, g, h]
 )
 
-# The address in a `sockaddr` of the kind `sockaddr` lays out.
+# Reads the address in a `sockaddr` with the layout that `sockaddr` writes.
 address_at : (List(U8), [IsV4, IsV6]) -> Address
 address_at(bytes, IsV4) ->
   {ip: V4(U32.wrap(big_endian(bytes, 4, 4))), port: U16.wrap(big_endian(bytes, 2, 2))}
@@ -269,7 +270,7 @@ WindowEvent : [
 # little memory.
 PresentError = [NotReady, WrongSize({expected: Nat, found: Nat}), NoSpace]
 
-# What `dbg(value)` is in a program from `faun build`: `value`, which must be
-# one that `faun run` could write.
+# The version of `dbg(value)` in a program from `faun build`. Returns `value`,
+# which must be printable, as in `faun run`.
 dbg_hidden : (Str, a) -> a where Printable(a)
 dbg_hidden(_, value) -> value

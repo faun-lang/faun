@@ -406,6 +406,17 @@ pub(crate) enum ByteVector {
         left: Reg,
         right: Reg,
     },
+    /// Each byte the smaller of `left`'s and `right`'s, unsigned.
+    Min {
+        dst: Reg,
+        left: Reg,
+        right: Reg,
+    },
+    Or {
+        dst: Reg,
+        left: Reg,
+        right: Reg,
+    },
     /// The high bit of each byte of `src`, the first lowest, into the
     /// general register `dst`.
     MoveMask {
@@ -427,7 +438,10 @@ impl ByteVector {
             }
             | Self::Store { src: vector, base } => vector.is_xmm() && !base.is_xmm(),
             Self::Copy { dst, src } => dst.is_xmm() && src.is_xmm(),
-            Self::Equal { dst, left, right } | Self::Max { dst, left, right } => {
+            Self::Equal { dst, left, right }
+            | Self::Max { dst, left, right }
+            | Self::Min { dst, left, right }
+            | Self::Or { dst, left, right } => {
                 dst.is_xmm()
                     && left.is_xmm()
                     && right.is_xmm()

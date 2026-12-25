@@ -7,7 +7,7 @@ error: `total` is already bound
   |   ^^^^^ this line does not read the earlier `total`
   |
   = note: `total = f(total)` gives `total` its next value, in its own block
-  = help: give this value another name
+  = help: give this value another name, or read the earlier `total` in this line
 
 error: `right` is already bound
   --> a_line_binding_a_name_again_reads_its_earlier_value.fn:10:10
@@ -18,7 +18,7 @@ error: `right` is already bound
    |          ^^^^^ this line does not read the earlier `right`
    |
    = note: `right = f(right)` gives `right` its next value, in its own block
-   = help: give this value another name
+   = help: give this value another name, or read the earlier `right` in this line
 
 error: `twice` is already bound
   --> a_line_binding_a_name_again_reads_its_earlier_value.fn:16:11

@@ -14,6 +14,8 @@ use rustc_hash::FxHashSet as HashSet;
 struct Origin {
     key: FunctionKey,
     caller: Option<usize>,
+    /// Where the caller first calls it.
+    called_at: Option<ModuleSite>,
     depth: usize,
 }
 
@@ -47,6 +49,7 @@ impl Worklist {
             self.origins.push(Origin {
                 key,
                 caller: self.current,
+                called_at: None,
                 depth,
             });
         }
@@ -89,11 +92,18 @@ impl Worklist {
         }
         let index = self.origins.len();
         self.add(key);
+        self.origins[index].called_at = Some(at);
         self.instances_by_call_site
             .entry(site)
             .or_default()
             .push(index);
         Ok(())
+    }
+
+    /// The definition being specialized, and where it is first called.
+    pub(super) fn current_call(&self) -> Option<(Symbol, ModuleSite)> {
+        let origin = &self.origins[self.current?];
+        Some((origin.key.name, origin.called_at?))
     }
 
     fn reached_through(&self, earlier: usize) -> bool {

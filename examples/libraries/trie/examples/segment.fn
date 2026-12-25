@@ -1,6 +1,6 @@
-# Word break, observed from outside: a text without spaces split into
-# dictionary words, the trie returning which words begin the text at each
-# place. The fewest words win; a text no split covers has none.
+# Splits a text without spaces into dictionary words. The trie finds the words
+# that begin the text at each place. The split with the fewest words is
+# returned, or an error when there is none.
 
 package {uses: {trie: "../src/trie"}}
 
@@ -28,8 +28,9 @@ dictionary = Trie.of_list(
 
 Split = Result(List(Str), [Unsplittable])
 
-# The fewest words `text` splits into, where it splits at all: the best
-# split of every suffix, shortest first, each from those after it.
+# Returns the fewest words that `text` splits into, or `Error(Unsplittable)`. It
+# finds the best split of every suffix, the shortest first, from the splits of
+# the shorter ones.
 segmented : Str -> Split
 segmented(text) -> (
   bytes = text.to_utf8()
@@ -40,8 +41,9 @@ segmented(text) -> (
   splits.first().ok_or(Error(Unsplittable))
 )
 
-# The best split from byte offset `start`, given the splits after it,
-# nearest first. An offset inside a character cannot start a word.
+# Returns the best split from the byte offset `start`. `later` has the splits
+# from each offset after it, the nearest first. No word starts at an offset
+# inside a character.
 split_from : (List(U8), Nat, List(Split)) -> Split
 split_from(bytes, start, later)
   if start == bytes.size() then Ok([])
@@ -55,8 +57,8 @@ split_from(bytes, start, later)
   )
   else Error(Unsplittable)
 
-# Of splits as short, the one whose first word is shortest wins, since the
-# trie returns the words beginning a text shortest first.
+# Of two splits with the same number of words, the one with the shorter first
+# word is returned, because the trie returns shorter words first.
 expect segmented("catsanddog") == Ok(["cat", "sand", "dog"])
 expect segmented("askanddogs") == Ok(["ask", "and", "dogs"])
 expect segmented("") == Ok([]) & segmented("catz") == Error(Unsplittable)

@@ -1,12 +1,13 @@
-# Safe-by-default HTML construction, inspired by Hasnep/roc-html's Node,
-# Attribute, and explicit unescaped-content API (UPL-licensed).
-# Rendering escapes text and quoted attribute values. It does not validate
-# URL schemes or sanitize CSS or JavaScript. Use named constructors for
-# element and attribute names, or supply trusted names to the
-# `dangerously_*` builders.
+# Builds HTML and escapes it when it is rendered. The nodes, the attributes and
+# the explicit unescaped content follow Hasnep/roc-html (UPL-licensed).
 #
-# `Html.div_with([Attribute.class("card")], [Html.text(name)])` adds
-# attributes; `Html.div([Html.text(name)])` is the attribute-free form.
+# Rendering escapes text and quoted attribute values. It does not validate URL
+# schemes, or sanitize CSS or JavaScript. Use the named constructors for
+# elements and attributes, or pass trusted names to the `dangerously_*`
+# builders.
+#
+# `Html.div([Html.text(name)])` has no attributes, and
+# `Html.div_with([Attribute.class("card")], [Html.text(name)])` adds some.
 
 package {}
 
@@ -15,9 +16,9 @@ export {Html, Attribute}
 Attribute : [HtmlAttribute(Str, Str), HtmlBooleanAttribute(Str)].(
   equals : (Attribute, Attribute) -> Bool
 
-  # Attribute names are emitted verbatim. Values are still escaped, but a
-  # dynamic name can change document structure, so the generic boundary is
-  # deliberately loud; prefer a named constructor below.
+  # Creates an attribute with any name. The value is escaped but the name is
+  # written as it is, so an untrusted name can change the document's structure.
+  # Use a named constructor where there is one.
   dangerously_attribute : (Str, Str) -> Attribute
   dangerously_attribute(name, value) -> HtmlAttribute(name, value)
 
@@ -142,14 +143,14 @@ Html : [
   dangerously_raw : Str -> Html
   dangerously_raw(value) -> HtmlRaw(value)
 
-  # Element names are emitted verbatim. Dynamic names therefore use the same
-  # explicit unsafe vocabulary as raw markup; named constructors are preferred.
+  # Creates an element with any tag name. The name is written as it is, so pass
+  # only a trusted one. Use a named constructor where there is one.
   dangerously_element : (Str, List(Attribute), List(Html)) -> Html
   dangerously_element(name, attributes, children) ->
     HtmlElement(name, attributes, children)
 
-  # Builds a void element with a trusted, verbatim tag name.
-  # Attribute values are still escaped.
+  # Creates a void element with any tag name. The name is written as it is, so
+  # pass only a trusted one. Attribute values are escaped.
   dangerously_void_element : (Str, List(Attribute)) -> Html
   dangerously_void_element(name, attributes) -> HtmlVoidElement(name, attributes)
 
@@ -408,9 +409,9 @@ Html : [
   small_with : (List(Attribute), List(Html)) -> Html
   small_with(attributes, children) -> HtmlElement("small", attributes, children)
 
-  # Script and style are HTML raw-text elements: entity escaping does not have
-  # normal text-node semantics inside them. Keep executable/style source on an
-  # explicit unsafe boundary rather than pretending `Html.text` is sufficient.
+  # Creates a `script` element with the source written as it is. HTML does not
+  # decode entities inside `script` and `style`, so escaping the source would
+  # change it. Pass only trusted source.
   dangerously_script : Str -> Html
   dangerously_script(source) -> HtmlElement("script", [], [HtmlRaw(source)])
 

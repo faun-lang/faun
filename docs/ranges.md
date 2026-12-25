@@ -9,7 +9,8 @@ emit barb --facts` shows the result.
 **What bounds a number:**
 
 - A comparison, in the branch where it holds. The two sides stay related, so
-  a later bound on one reaches the other.
+  a later bound on one reaches the other. One of an `Int` that is a test of
+  each sign bounds both.
 - The call: a definition starts from the join of what its callers pass.
 - A step: a parameter counting towards a tested number stops there, and one
   that counts up while another counts down is bounded by the sum.

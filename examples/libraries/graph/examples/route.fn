@@ -1,15 +1,16 @@
-# The searches as a benchmark: a square grid `side` cells wide, a wall down
-# every fourth column with one gap in each, crossed from one corner to the
-# other by Dijkstra's algorithm and by A* guided by the steps left, and the
-# grid's components counted, returning both costs and the components.
+# Benchmarks the searches on a square grid `side` cells wide, with a wall down
+# every fourth column and one gap in each. It crosses the grid from one corner
+# to the other with Dijkstra's algorithm, and with A* guided by the number of
+# steps left. It also counts the grid's components, and returns both costs and
+# that count.
 
 package {uses: {graph: "../src/graph"}}
 
 import graph {Edge, dijkstra, astar, components}
 
-# Cells numbered along each row, then down, a step between neighbours
-# costing one. Column `x` is a wall where `x % 4` is 2, but for the row
-# `x * 7 % side`.
+# The cells are numbered along each row and then down, and a step between
+# neighbours costs one. Column `x` is a wall when `x % 4` is 2, except at the
+# row `x * 7 % side`.
 Field : {side: Nat}.(
   node_count : Field -> Nat
   node_count(Field({side})) -> side * side
@@ -29,7 +30,7 @@ Field : {side: Nat}.(
       .map(|(_, next)| {target: next, weight: 1})
   )
 
-  # Every step once, from the earlier cell of the two.
+  # Returns every step once, from the earlier of its two cells.
   edges : Field -> List((Nat, Nat, Nat))
   edges(field) -> List.range(field.node_count()).flat_map(|cell|
     field
@@ -45,7 +46,7 @@ Field : {side: Nat}.(
   )
 )
 
-# How many steps apart two cells are, along rows and columns.
+# Returns the number of steps between two cells, along rows and columns.
 apart : (Nat, Nat, Nat) -> Nat
 apart(side, a, b) -> (
   (ax, ay) = (a % side, a / side)
@@ -67,8 +68,8 @@ app({args}) -> (
 
 main!(host) -> host.run!(app)
 
-# The gaps, in rows 5 and 6, lie on a way down and across, so the route
-# costs what the corners are apart; each wall cell is a component of its
-# own beside the one of open cells.
+# The gaps, in rows 5 and 6, are on a direct way across, so the route costs
+# exactly the distance between the corners. Each wall cell is a component of its
+# own, beside the one of open cells.
 expect app({args: ["route", "9"].map(Str.to_utf8)})
   == Ok({dijkstra: 16, astar: 16, components: 17})

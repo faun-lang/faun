@@ -9,7 +9,7 @@ ByteSet : (U64, U64, U64, U64).(
   full : ByteSet
   full = ByteSet((!0, !0, !0, !0))
 
-  # The bytes from `low` to `high`, both included.
+  # Returns the bytes from `low` to `high`, both included.
   range : (U8, U8) -> ByteSet
   range(low, high) -> List.range(high.to_nat() + 1)
     .drop(low.to_nat())
@@ -46,7 +46,7 @@ ByteSet : (U64, U64, U64, U64).(
   and(ByteSet((a, b, c, d)), ByteSet((e, f, g, h))) ->
     ByteSet((a & e, b & f, c & g, d & h))
 
-  # The bytes of the set, lowest first.
+  # Returns the bytes of the set, lowest first.
   to_list : ByteSet -> List(U8)
   to_list(set) -> List.range(256).map(U8.wrap).keep_if(|byte| set.contains(byte))
 

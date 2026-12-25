@@ -1,6 +1,6 @@
 # Optimizing
 
-How to choose an optimization, and what earlier attempts taught.
+How to choose and measure an optimization, and the results of earlier attempts.
 
 ## Choosing one
 
@@ -17,68 +17,70 @@ faun emit machine "$p"                            # copies and checks in loops
 
 Put the rule at the [earliest tier](architecture.md#where-a-pass-belongs)
 that has the facts, reusing an existing analysis if there is one, and check
-that the work is gone at the next tier. Test a program that must stay as it
-was as well as one that improves.
+that the work is gone at the next tier. Test a program that improves and one
+that must not change.
 
 The [probes](../src/cli/tests/probes) named `family-spelling`, such as
-`count-fold` and `count-filter`, write one computation several ways. A natural
-spelling that loses an optimization is the compiler's to fix.
+`count-fold` and `count-filter`, write one computation several ways. If a
+natural spelling misses an optimization, fix the compiler.
 
-None of these is an improvement: recognizing a program here by its name, text
-or input; an answer computed in advance for the sizes measured; a check, an
-error or a release of memory dropped; or a program changed to flatter a change.
+Don't recognize a program in this repository by its name, text or input, or
+compute its result in advance for the sizes measured. Don't remove a check, an
+error or a release of memory. Don't rewrite a program to make a change to the
+compiler look better.
 
 ## Measuring one
 
-- **Which images changed:** build the probes and
+- To find the images that changed, build the probes and
   [workloads](../src/cli/tests/workloads) with the compilers before and after,
   for each target, and compare the files.
-- **How they run:** `just bench faun` in
-  [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks) counts time,
-  instructions, memory, size and compile time on x86-64 Linux. Its README says
-  how to give it this checkout.
-- **What got much worse:** `faun-fuzz run --incumbent OLD/faun` compares fuel
-  and memory on [random programs](../src/fuzz/README.md), on wasm32.
+- To measure how programs run, use `just bench faun` in
+  [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks). It measures
+  time, instructions, memory, size and compile time on x86-64 Linux. Its README
+  explains how to point it at this checkout.
+- To find programs that got much worse, run
+  `faun-fuzz run --incumbent OLD/faun`. It compares fuel and memory on
+  [random programs](../src/fuzz/README.md), on wasm32.
 
-Instructions are not seconds. A `rep movs` or a `memory.copy` counts as one
-however long the copy, and fewer instructions can form a longer dependency
-chain.
+A program that runs fewer instructions can still take longer. A `rep movs` or a
+`memory.copy` counts as one instruction however long the copy is, and fewer
+instructions can form a longer dependency chain.
 
 ## What helped
 
 - **A change in Barb or machine IR reaches every target.** Comparing naturals
-  as words, and folding a known shift, conversion, comparison and branch, each
-  helped on three.
-- **On x86-64 the waste is moves and spills, not reference counts.** They were
-  a fifth of inflate's instructions. Five registers survive a call, so a loop
-  that holds more across a call on a cold path spills, and the spill can land
-  on the hot path.
-- **Load at a loop's head what it reads only where the loop counts.** A hash
-  probe runs about one round per entry, so loading at every loop's head made
-  the tally probes slower.
-- **Store a spilled value once, at its definition, where every path spills.**
-  It runs as often as a store beside each call, and is less code.
+  as words helped on three targets, and so did folding a known shift,
+  conversion, comparison and branch.
+- **On x86-64, look at moves and spills before reference counts.** Moves and
+  spills were a fifth of inflate's instructions. Only five registers survive a
+  call. If a loop needs more values than that after a call on a cold path, it
+  spills some, and the spill can end up on the hot path.
+- **Load spilled values before a loop only if it is a counting loop.** A loop
+  that probes a hash table runs about one round each time it is entered, so
+  loading before every loop made the tally probes slower.
+- **If every path spills a value, store it once, at its definition.** The store
+  runs as often as one beside each call would, and takes less code.
 - **Split counted walks.** Without it, probes burn up to ten times the fuel on
   wasm32.
-- **Recognize a count of bits on every target.** Recognized only where a
-  target has the instruction, Barb inlined the body elsewhere, and calling it
-  ran 2.4 to 4.3 times as long.
+- **Recognize a count of bits on every target.** When Barb recognized it only
+  for targets with the instruction, it inlined the body on the others, and
+  code that called it ran 2.4 to 4.3 times as long.
 - **Return a constant from `a & b` where `a` is false,** so the selector can
   thread the edge. It changes the software floats' shape, so run `just bless`
   after, or the float programs run a thousand times longer.
-- **Ask for a leaf where a walk calls itself.** It saves a call for each leaf
-  of a tree, but only where one path makes two of the calls or a loop makes
-  them. A walk that returns the type it takes apart must keep its calls, or a
+- **Test for a leaf before a recursive call.** This saves a call for each leaf
+  of a tree, but only if one path makes two of the calls or a loop makes them.
+  A function that returns the type it destructures must keep its calls, or a
   sorted map copies each node it updates.
-- **Look at the rare path when a hot function counts references.** A function
-  owns a list that any of its paths consumes, so every call claims and releases
-  it. A `fold_right` that copied the list, run 21 times in 166,526 calls, cost
-  zstd's decoder 13% of its instructions.
+- **If a hot function counts references, look at its rare paths.** If any path
+  consumes a list, the function owns the list, so every call claims and
+  releases it. A `fold_right` that copied the list, run 21 times in 166,526
+  calls, cost zstd's decoder 13% of its instructions.
 
 ## Rejected, and what each would need
 
-Add an entry when an idea fails: what it cost, and what would have to change
-before trying again.
+When an idea fails, add an entry with what it cost and what would have to
+change before trying again.
 
 ### Instructions and registers
 
@@ -90,42 +92,44 @@ before trying again.
 - **A peephole joining a copy and the sum after it.** It never matched: only
   allocation can put a sum's result in another register.
 - **Merging branches on one condition by computing everything each
-  returned.** 6% slower on the tally probes. Compute only what is read after
-  the run.
+  returned.** 6% slower on the tally probes. Compute only the results that are
+  read after the merged branches.
 - **Spilling at a loop's head everything the loop never reads.** 2.9% fewer
   instructions on inflate, but the sort probes ran 8% slower: an inner loop's
   head wrote its outer loop's values every round.
-- **Loading at every loop's head what every path through it reads.** The tally
-  probes ran 1% to 2.6% more. What decides is how many rounds the loop runs.
+- **Loading before every loop the values that all paths through it read.** The
+  tally probes ran 1% to 2.6% more. Whether this pays depends on how many
+  rounds the loop runs.
 - **Moving a displaced value to a register only calls overwrite.** 40 programs
   ran up to 4% more, where calls are rare or beside a call anyway.
-- **Allocating registers twice to learn what a back edge brings back.** Up to
-  42% more compiling. It needs allocation per function.
+- **Allocating registers twice, to learn where values are at a back edge.** Up
+  to 42% more compiling. It needs allocation per function.
 - **Giving up a claim to a natural by a call.** Images 11% to 14% smaller, but
   `count-u64` ran 13.9% more when its counter landed in another register. It
   needs layout and allocation that do not read the code around a loop.
-- **Testing for a value laid out before the program runs behind the count's
-  own test.** Fewer operations, but 2% to 4% more instructions on x86-64, from
-  moves on the path every claim takes. Testing for the last claim first
-  worked. Choose the shape of code this common by measuring it.
+- **Testing whether a value is static data only after testing its count.**
+  Fewer operations, but 2% to 4% more instructions on x86-64, from moves on the
+  path every claim takes. Testing for the last claim first worked. Measure each
+  version of code that runs this often.
 - **Reversed-copy loops for scalar runs on wasm32.** Modules up to 4.3% larger
   for a few percent of fuel. They are on 64-bit targets only.
 - **Writing a round that can only be the last without a loop.** richards ran
-  1.6% more instructions, and nothing else moved.
+  1.6% more instructions, and no other program changed.
 - **Choosing without a branch what a later branch tests,** where the branch is
   on a loaded number. edit-distance ran 2.7% fewer instructions, but cd 5.9%
   and dijkstra 4.9% more, since both arms then run. It needs a measure of how
-  often such branches are mispredicted. A distance between two loaded numbers
-  is chosen all the same: it does not say which was the greater, so nothing
-  follows from it.
-- **Keeping the branch where what it chooses is part of an address.**
+  often such branches are mispredicted. The distance between two loaded numbers
+  is still computed without a branch, because it doesn't show which number was
+  greater, so no later branch can depend on that.
+- **Keeping the branch if the value it chooses is part of an address.**
   camera-pipe ran 0.7% fewer instructions but took 2.8% longer.
-- **Keeping the branch that asks whether a value is in the block it was in,**
-  as a branch predictor foresees it. Only richards changed, and not its time.
-- **Negating a small integer in one signed word,** as sums of integers are
-  worked out. The test that both ways need costs as much as the one branch a
-  negation has. Only a run of branches that asks three signs or orders, or two
-  after rounding a float, is done in words.
+- **Keeping the branch that tests whether a value is still in the same block,**
+  since a branch predictor gets it right. Only richards changed, and its time
+  stayed the same.
+- **Negating a small integer in one signed word,** the way sums of integers are
+  computed. Both versions need a test that costs as much as the one branch a
+  negation has. Signed words are used only for a run of branches that tests
+  three signs or orders, or two after rounding a float.
 - **Subtracting down to zero without a branch on x86-64,** by a conditional
   move from a zero in memory. The misses moved to the next test of the same
   sign.
@@ -148,34 +152,35 @@ before trying again.
   but `F64.of_nat` was inlined whole: image 50% larger, compile 30% more. It
   needs inlining of only a helper's cheap guarded clause.
 - **Copying every helper passed a closed argument.** Up to 35% more compiling
-  for nothing. Copy only where reading the helper once shows a lift.
+  for no gain. Copy a helper only if reading it once finds a computation to
+  lift.
 - **Following any field-less known value, such as `[]`, as a construction.**
-  It copied walks for nothing and unrolled md5's digest four times. Follow
+  It copied functions for no gain and unrolled md5's digest four times. Follow
   only a construction built in a body run more than once.
 - **Specializing a large definition to fold one known bit.** Two 18.5 KB copies
   of the deflater's `block` differed in two constants. A copy is kept only
   where it is at most 256 in size, or costs at most three quarters of its
   original. A limit of 64 raised fasta's 6502 memory 19%.
-- **Answering a recognized append directly in constant evaluation.** 9% more
+- **Computing a recognized append directly in constant evaluation.** 9% more
   compiling. Folding a list built at its end is quadratic, so `List.repeat`
   stays built from the end.
 
 ### Ranges and lists
 
-- **Range analysis inside the Barb schedule.** Up to 174% more compiling, and
+- **Range analysis between the passes in Barb.** Up to 174% more compiling, and
   no program faster by more than half a percent.
 - **Rewriting a remainder by more than its dividend as the dividend.** PNG lost
   the bound the remainder was keeping.
-- **Shifting a natural for division by a constant power of two.** Nothing on
+- **Shifting a natural for division by a constant power of two.** No change on
   inflate or PNG. Reading a constant through a conversion to a class it fits
-  worked, since every rule then sees it.
+  worked, because every rule can then use the constant.
 - **Bounding a list's length by addressable memory.** Rejected twice:
-  checksum's loop ran 19% slower from where it then fell in the image.
-- **Building each round's list in the buffer the round before built.** It had
-  to prove that both lists have elements of one width, that the round only
-  reads the list, and that nothing keeps it. The first version missed the
-  width and wrote past the buffer. Keeping the last large block released, in
-  the allocator, gains the same with no proof.
+  checksum's loop ran 19% slower because its position in the image changed.
+- **Building each round's list in the buffer of the round before.** This needs a
+  proof that both lists have elements of one width, that the round only reads
+  the old list, and that the list isn't used later. The first version didn't
+  check the width and wrote past the buffer. When the allocator keeps the last
+  large block that was released, the gain is the same and needs no proof.
 - **A Huffman first-level table of 8, 9 or 11 bits in inflate.** None beat 10.
 - **Making a write to a list wait until something reads the list,** so that an
   element written twice is written once. richards, changed by hand, ran 10.9%
@@ -216,16 +221,16 @@ before trying again.
 - **Splitting new blocks from whichever hole was found last,** rather than from
   one front. In a simulation of the allocations, sat's heap was 5.3 times as
   large and error-handling's 1.2 times.
-- **Asking more blocks of a bin before the next,** in place of rounding sizes
-  up. In the same simulation access-log's heap was 1.8 times as large.
-- **Copying a new key of a map out of the input it is a slice of.** No less
-  memory and no time gained: word-frequency reads its input whole, and
-  access-log had little to let go.
+- **Trying more blocks of a bin before the next bin,** in place of rounding
+  sizes up. In the same simulation access-log's heap was 1.8 times as large.
+- **Copying a new key of a map out of the input it is a slice of.** This saved
+  neither memory nor time. word-frequency reads its whole input at once, and
+  access-log had little input that it could release.
 - **A read onto a list the program passes, as an operation of the hosts.** The
   compiler already reads onto the list that the bytes are joined to, so it only
   added 1% to 2.5% instructions.
 - **Building a table's rows while its lines are read.** csv-stats held 636 MB
-  instead of 641 MB, since the rows are what is large.
+  instead of 641 MB, since the rows take most of the memory.
 - **Smaller list headers.** Not built. At 8 and 16 bytes, where they are 24, or
   48 for heap values, the live heap at the peak would be 61 MB less in
   csv-stats, 30 MB in records and 15 MB in deltablue and graph, 5% to 10% of
@@ -249,11 +254,11 @@ before trying again.
 - **Bytes written follow the heap's size.** Next-fit writes through the whole
   heap before it reuses what was freed. Growing the heap by a quarter of itself
   cut bytes written 46% for 2% more cycles.
-- **A heap block must be whole words.** Blocks of an odd size ran into their
-  neighbours' headers.
+- **The size of a heap block must be a whole number of words.** Blocks of an
+  odd size overlapped the headers of the next ones.
 - **Rejected: taking the lowest block freed since the last allocation first.**
-  10% to 28% fewer cycles, but 459 bytes more in every image. It is the next
-  gain once it is cheap in bytes.
+  10% to 28% fewer cycles, but 459 bytes more in every image. Try it again if
+  it can be written in fewer bytes.
 
 ## Hashing
 
@@ -291,21 +296,21 @@ every seed:
   complement collided with probability near 2^(-0.43 bits), which would be
   2^-27 at 64 bits. A public multiplier cancels more often still. That is why
   the polynomial is used, though the fold costs far less on x86-64.
-- **A 61-bit point costs more than its proof is worth on wasm32.** It takes a
-  whole 128-bit product, which wasm32 has no instruction for, and added 52% to
-  `tally-update`. On x86-64 it added 39% to `k-nucleotide`, little more than
-  the 31-bit point's 36%.
-- **What a key's `hash_into` inlines counts too.** Writing a large natural as
-  a list of words put more copies of the mixer into every caller. A lookup and
-  an update of one key then no longer shared a digest, and `tally-lookup` ran
-  37% more fuel than with a call for the rare case.
-- **A mixer has to be judged on numbers that count up, and on many seeds.**
-  The polynomial alone averaged up to 900 places examined for each insertion,
-  under about 1% of seeds. One multiplication after it looked fine on 1,000
-  seeds and still reached 600 places on one in 50,000. Two multiplications
+- **A 61-bit point is too slow on wasm32 for the better bound it gives.** It
+  takes a whole 128-bit product, which wasm32 has no instruction for, and added
+  52% to `tally-update`. On x86-64 it added 39% to `k-nucleotide`, little more
+  than the 31-bit point's 36%.
+- **The code inlined from a key's `hash_into` matters too.** Writing a large
+  natural as a list of words put more copies of the mixer into every caller. A
+  lookup and an update of one key then no longer shared a digest, and
+  `tally-lookup` ran 37% more fuel than with a call for the rare case.
+- **Test a mixer on numbers that count up, and with many seeds.** The
+  polynomial alone averaged up to 900 places examined for each insertion, under
+  about 1% of seeds. With one multiplication after it, 1,000 seeds showed no
+  problem, but one seed in 50,000 still reached 600 places. Two multiplications
   stayed below 4 places on all of 300,000.
-- **Constant evaluation pays for each hash.** A closed map of naturals is
-  built once up to 248 keys, where it was up to 267.
+- **Each hash uses some of the budget of constant evaluation.** A closed map of
+  naturals is built at compile time up to 248 keys, where it was up to 267.
 - **A map's index reads the digest's high half,** which its entries keep, so
   growing the index or closing a gap in it moves entries without reading a
   key. The high half times the number of places, shifted down by 32, names the
@@ -314,9 +319,10 @@ every seed:
 
 ## Compiling
 
-- **Decide once, not per loop or per site.** Working out which loops borrow
-  per loop cost the wasm32 float programs up to 71% more compiling. Deciding
-  spills is the exception: per function beat the whole program by 7.5%.
+- **Analyze the whole program once instead of each loop or site.** Deciding for
+  each loop whether it borrows cost the wasm32 float programs up to 71% more
+  compiling. Spills are the exception: deciding them per function beat the
+  whole program by 7.5%.
 - **Lay a known list of naturals out as data.** Built a push at a time, it was
   most of gzip's image and compile.
 - **Region planning and range checks must read a `Claim` as scalar work.**

@@ -47,7 +47,7 @@ impl Lowering<'_> {
         let Some(search) = self.facts.search(self.barb, id) else {
             return;
         };
-        let Some((key, count)) = search_operands(b, &search, locals) else {
+        let Some((matching, key, count)) = search_operands(b, &search, locals) else {
             return;
         };
         let Some(seq) = &locals[0] else {
@@ -57,10 +57,7 @@ impl Lowering<'_> {
         let shape = self.sequence_shape(b, ty);
         let at = b.buffer_at(BufferPosition::new(run.buffer, run.start), shape);
         let skip = b
-            .block(
-                Block::new(BlockKind::Find(Match::Equal)),
-                &[at, run.len, key],
-            )
+            .block(Block::new(BlockKind::Find(matching)), &[at, run.len, key])
             .expect("a search returns an index");
         if let (Some(at), Some(count)) = (search.counter, count) {
             locals[at] = Some(LoweredValue::One(counted(b, count, skip)));
@@ -149,13 +146,13 @@ fn counted(b: &mut Builder, count: ValueId, skip: ValueId) -> ValueId {
     b.convert(b.class(count), total)
 }
 
-/// The byte a search looks for and the count of misses it adds to, when
-/// the byte fits eight bits and the count a word.
+/// How a search matches a byte, the byte it compares with, and the count of
+/// misses it adds to, when the byte fits eight bits and the count a word.
 fn search_operands(
     b: &mut Builder,
     search: &Search,
     locals: &[Option<LoweredValue>],
-) -> Option<(ValueId, Option<ValueId>)> {
+) -> Option<(Match, ValueId, Option<ValueId>)> {
     let count = match search.counter.and_then(|at| locals[at].as_ref()) {
         None => None,
         Some(&LoweredValue::One(count)) if b.class(count).fits(Class::Word, b.word()) => {
@@ -163,12 +160,17 @@ fn search_operands(
         }
         Some(_) => return None,
     };
-    let key = match search.key {
-        SearchKey::Byte(byte) => b.constant(Class::fixed(8), u64::from(byte)),
+    let (matching, key) = match search.key {
+        SearchKey::Among(set) => {
+            let (matching, byte) = Match::among(set);
+            (matching, b.constant(Class::fixed(8), u64::from(byte)))
+        }
         SearchKey::Parameter(at) => match locals[at] {
-            Some(LoweredValue::One(key)) if b.class(key).fits(Class::fixed(8), b.word()) => key,
+            Some(LoweredValue::One(key)) if b.class(key).fits(Class::fixed(8), b.word()) => {
+                (Match::Equal, key)
+            }
             _ => return None,
         },
     };
-    Some((key, count))
+    Some((matching, key, count))
 }

@@ -1,7 +1,7 @@
-# The IEEE 754 contract of the standard floats, as Ori states it in its
-# docs/language/numbers.md, demonstrated for binary32: each block is one
-# of its rules, and the patterns are the host FPU's returns, taken from
-# Ori's oracle harness. `faun test` asks them, and so does
+# Shows the IEEE 754 contract of the standard floats at binary32. Each block is
+# one of the rules in Ori's docs/language/numbers.md. The bit patterns are
+# results of the host's floating-point unit, taken from Ori's oracle harness.
+# `faun test` runs these checks, and so does
 # `cargo test --release -p faun --test expectations -- --ignored`.
 
 import helpers {f, is_unordered, is_eq}
@@ -73,7 +73,8 @@ expect f(0x00800000).mul(0.5).to_bits() == 0x00400000  # the smallest normal, ha
 expect f(0x00000003).mul(0.5).to_bits() == 0x00000002  # 1.5 units rounds to even
 expect f(0x00000001).mul(0.5) == 0.0  # half a unit rounds to even
 
-# Total operations: the standard's default results, and never a trap.
+# Total operations: dividing by zero and overflowing return the standard's
+# default results.
 expect F32.div(1.0, 0.0) == F32.infinity
 expect F32.div(-1.0, 0.0) == F32.infinity.neg()
 expect F32.mul(3.4028235e38, 2.0) == F32.infinity  # overflow

@@ -43,7 +43,7 @@ fn expectations_hold() {
         "syntax/main.fn",
         "floats/f64.fn",
         "floats/f32.fn",
-        "libraries/flate/src/flate.fn",
+        "libraries/select/src/select.fn",
     ] {
         let entry = repository("examples").join(package);
         let tested = support::faun(&["test", "--target", TARGET], &entry, &[], b"");
@@ -228,6 +228,17 @@ act!(host, ["edit", name, *rest]) -> (
   host.println!(said)
   act!(host, rest)
 )
+act!(host, ["rename", names, *rest]) -> (
+  names = names.split_once(">").ok_or({before: "", after: ""})
+  said = host.files.rename!(names.before, names.after)
+  host.println!("${said}")
+  act!(host, rest)
+)
+act!(host, ["remove", name, *rest]) -> (
+  said = host.files.remove!(name)
+  host.println!("${said}")
+  act!(host, rest)
+)
 act!(_, _) -> {}
 "#;
 
@@ -242,6 +253,19 @@ fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     );
     let said = String::from_utf8(output.stdout).unwrap();
     said.lines().map(str::to_owned).collect()
+}
+
+/// Runs each step, as a word and a name, and checks what it writes.
+fn check(package: &Package, cases: &[(&str, &str, &str)]) {
+    let steps = cases
+        .iter()
+        .map(|&(act, name, _)| (act, name))
+        .collect::<Vec<_>>();
+    let said = act(package, &steps);
+    for (&(act, name, expected), said) in cases.iter().zip(&said) {
+        assert_eq!(said, expected, "{act} {name}");
+    }
+    assert_eq!(said.len(), cases.len());
 }
 
 #[test]
@@ -270,13 +294,40 @@ fn files_open_by_mode_and_name() {
         ("new", "sub/nul.txt", "Malformed"),
         ("new", "dot.", "Malformed"),
     ];
-    let steps = cases.map(|(act, name, _)| (act, name));
-    let said = act(&package, &steps);
-    for ((act, name, expected), said) in cases.into_iter().zip(&said) {
-        assert_eq!(said, expected, "{act} {name}");
-    }
-    assert_eq!(said.len(), cases.len());
+    check(&package, &cases);
     assert!(package.entry().with_file_name(wide).exists());
+}
+
+/// The names of a rename are around a `>`.
+#[test]
+#[cfg_attr(not(windows), ignore = "runs only on Windows")]
+fn files_are_renamed_and_removed() {
+    let package = Package::new("windows-renaming", FILES);
+    let directory = package.entry().parent().unwrap().to_owned();
+    std::fs::create_dir(directory.join("sub")).unwrap();
+    let cases = [
+        ("new", "a.txt", "Ok({})"),
+        ("rename", "a.txt>sub/b.txt", "Ok({})"),
+        ("get", "a.txt", "Missing"),
+        ("overwrite", "a.txt", "Ok({})"),
+        ("append", "a.txt", "Ok({})"),
+        ("rename", "a.txt>sub/b.txt", "Ok({})"),
+        ("get", "sub/b.txt", "Ok(\"abab\")"),
+        ("rename", "sub/b.txt>b", "Ok({})"),
+        ("rename", "none>c", "Error(Missing)"),
+        ("rename", "b>no/b", "Error(Missing)"),
+        ("rename", "b>../b", "Error(Escapes)"),
+        ("rename", "../b>b", "Error(Escapes)"),
+        ("rename", "b>/b", "Error(Escapes)"),
+        ("remove", "sub/../../b", "Error(Escapes)"),
+        ("remove", "none", "Error(Missing)"),
+        ("remove", "sub", "Error(IsADirectory)"),
+        ("remove", "b", "Ok({})"),
+        ("get", "b", "Missing"),
+        ("rename", "sub>moved", "Ok({})"),
+    ];
+    check(&package, &cases);
+    assert!(directory.join("moved").is_dir());
 }
 
 /// Wine follows a link it was told not to, so only Windows can say.
@@ -298,6 +349,12 @@ fn links_are_refused() {
         String::from_utf8_lossy(&made.stdout)
     );
     assert_eq!(act(&package, &[("get", "link/main.fn")]), ["Escapes"]);
+    let steps = [
+        ("rename", "link/main.fn>main"),
+        ("rename", "main.fn>link/new"),
+        ("remove", "link/main.fn"),
+    ];
+    assert_eq!(act(&package, &steps), ["Error(Escapes)"; 3]);
     std::fs::remove_dir(link).unwrap();
 }
 

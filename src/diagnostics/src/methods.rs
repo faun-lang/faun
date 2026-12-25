@@ -5,6 +5,7 @@ use crate::calls::parameter_names;
 use crate::diagnostic::{
     Advised, HasAdvice, Message, ModuleSite, PassError, Piece, Rewrite, listed, with_article,
 };
+use crate::modules::DEPENDS_ON_TARGET;
 
 pub(crate) const INSPECT_NOTE: &str = "`inspect` writes a value as source does, a `Str` in quotes";
 
@@ -73,6 +74,12 @@ pub fn name_members(error: PassError, members: Members<'_>) -> PassError {
             named("field", fields)
         )),
     }
+}
+
+/// Other targets' hosts may have the member.
+#[must_use]
+pub fn lacks_on_target(error: PassError) -> PassError {
+    error.note(DEPENDS_ON_TARGET)
 }
 
 /// Several fields of the marked value have the method.
@@ -675,6 +682,14 @@ pub enum MissingBound<'a> {
     Alias { alias: &'a str, variable: &'a str },
     /// The type of this member is not known.
     Member(&'a str),
+}
+
+/// Arithmetic between numbers has a type variable's type only by its `bound`.
+#[must_use]
+pub fn numbers_need_bound(error: PassError, bound: &str) -> PassError {
+    error.note(format!(
+        "this needs a bound in the signature's `where`: `{bound}`"
+    ))
 }
 
 #[must_use]

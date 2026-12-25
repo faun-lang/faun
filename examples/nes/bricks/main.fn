@@ -1,7 +1,6 @@
-# Brick breaker for the Nintendo Entertainment System: left and right on
-# the first controller move the paddle. The rules are `game.fn`'s; this is
-# what reads the controller, says where the sprites go, and waits for each
-# frame.
+# Brick breaker for the Nintendo Entertainment System: left and right on the
+# first controller move the paddle. The rules are in `game.fn`. This file reads
+# the controller, places the sprites and waits for each frame.
 #
 # Build it and open it in an emulator:
 #
@@ -11,8 +10,8 @@
 
 import game {start, step, brick_x, brick_y}
 
-# The pictures, sixteen bytes each: a ball in the first colour, a length of
-# paddle in the second and a brick in the third.
+# The sprites' pictures, sixteen bytes each: a ball in the first colour, a
+# length of paddle in the second and a brick in the third.
 tiles : List(U8)
 tiles = [
   # fmt: off
@@ -47,14 +46,14 @@ draw!(ppu, game) -> (
 erase!(_, Missed) -> {}
 erase!(ppu, Broke(brick)) -> ppu.hide_sprite!(U8.wrap(4 + brick))
 
-# Every brick from `brick` on, standing.
+# Draws every brick from `brick` on.
 lay!(_, 48) -> {}
 lay!(ppu, brick) -> (
   ppu.sprite!(U8.wrap(4 + brick), U8.wrap(brick_x(brick)), U8.wrap(brick_y(brick)), 2)
   lay!(ppu, brick + 1)
 )
 
-# A new wall once the last brick is broken.
+# Draws a new wall once the last brick is broken.
 restock!(ppu, 0) -> lay!(ppu, 0)
 restock!(_, _) -> {}
 

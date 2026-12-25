@@ -1,6 +1,5 @@
-# A piece: a side's piece of a kind. Every side and kind make a legal
-# piece, so its constructor is public: `Piece(White, Knight)` is a white
-# knight.
+# A piece of one side and one role. Every side and role make a valid piece, so
+# the constructor is public: `Piece(White, Knight)` is a white knight.
 
 import color {Color.*}
 import role {Role.*, role_letter, role_of_letter}
@@ -9,12 +8,12 @@ export {Piece.*, piece_letter, piece_of_letter}
 
 # A piece: its side and its role.
 Piece : [Piece(Color, Role)].(
-  # The piece's side.
+  # Returns the piece's side.
   color : Piece -> Color
   color(Piece(color, _)) -> color
   expect Piece(Black, Rook).color() == Black
 
-  # The piece's role.
+  # Returns the piece's role.
   role : Piece -> Role
   role(Piece(_, role)) -> role
   expect Piece(Black, Rook).role() == Rook
@@ -23,7 +22,7 @@ Piece : [Piece(Color, Role)].(
   inspect : Piece -> Str
 )
 
-# The piece's letter in FEN: a capital for White, a small letter for
+# Returns the piece's letter in FEN: a capital for White, a small letter for
 # Black.
 piece_letter : Piece -> U8
 piece_letter(Piece(White, role)) -> role_letter(role).to_ascii_upper()
@@ -31,7 +30,7 @@ piece_letter(Piece(Black, role)) -> role_letter(role)
 expect piece_letter(Piece(White, Knight)) == 'N'
 expect piece_letter(Piece(Black, Knight)) == 'n'
 
-# The piece a FEN letter names: a capital for White, a small letter for
+# Returns the piece of a FEN letter: a capital for White, a small letter for
 # Black.
 piece_of_letter : U8 -> Result(Piece, [Malformed])
 piece_of_letter(letter) -> (

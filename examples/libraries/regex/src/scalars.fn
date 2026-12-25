@@ -1,4 +1,5 @@
-# A set of Unicode scalars, as the ranges it covers, and its UTF-8.
+# A set of Unicode scalars, stored as ranges, and the node that matches its
+# UTF-8.
 
 import byte_set {ByteSet}
 import node {Node.*}
@@ -12,7 +13,7 @@ Scalars : List(Range).(
   empty : Scalars
   empty = Scalars([])
 
-  # The scalars from `low` to `high`, both included.
+  # Returns the scalars from `low` to `high`, both included.
   range : (Nat, Nat) -> Scalars
   range(low, high) -> Scalars([{low, high}])
 
@@ -27,7 +28,7 @@ Scalars : List(Range).(
   not(Scalars(ranges)) -> Scalars(gaps(ranges, 0))
   expect !(!Scalars.range('a', 'z')) == Scalars.range('a', 'z')
 
-  # The set with both cases of each ASCII letter in it.
+  # Returns the set with both cases of each ASCII letter in it.
   caseless : Scalars -> Scalars
   caseless(Scalars(ranges)) -> ranges.fold(Scalars(ranges), |all, range|
     all
@@ -45,12 +46,13 @@ Scalars : List(Range).(
   contains(Scalars(ranges), scalar) ->
     ranges.any(|{low, high}| low <= scalar & scalar <= high)
 
-  # The one scalar of the set, where it has one.
+  # Returns the only scalar of the set, or `Error(Many)`.
   single : Scalars -> Result(Nat, [Many])
   single(Scalars([{low, high}])) if low == high then Ok(low)
   single(_) -> Error(Many)
 
-  # How many bytes each scalar of the set has, where all have as many.
+  # Returns the number of bytes in each scalar of the set, or `Error(Varies)`
+  # when they differ.
   width : Scalars -> Result(Nat, [Varies])
   width(Scalars(ranges)) -> (
     widths = ranges.map(|{low, high}| (width_of(low), width_of(high)))
@@ -60,7 +62,7 @@ Scalars : List(Range).(
   expect Scalars.range('é', 'ü').width() == Ok(2)
   expect Scalars.range('a', 'é').width() == Error(Varies)
 
-  # The node matching the UTF-8 of each scalar in the set.
+  # Returns the node that matches the UTF-8 of each scalar in the set.
   to_node : Scalars -> Node
   to_node(Scalars(ranges)) -> Or(ranges.flat_map(|range|
     lengths.flat_map(|length|
@@ -83,7 +85,7 @@ merged([]) -> []
 last : Nat
 last = 0x10ffff
 
-# What lies between the ranges, from `from` up.
+# Returns the ranges between those in the list, from `from` up.
 gaps : (List(Range), Nat) -> List(Range)
 gaps([], from) -> if from > last then [] else [{low: from, high: last}]
 gaps([{low, high}, *rest], from)
@@ -97,9 +99,9 @@ shared(a, b) -> (
   if low <= high then [{low, high}] else []
 )
 
-# The scalars UTF-8 writes in one byte, two, three and four, and a node
-# matching them all. It also matches a few sequences that UTF-8 never
-# has, which keeps the automaton of `.` small.
+# The scalars that UTF-8 encodes in one, two, three and four bytes, and a node
+# that matches them all. The node also matches a few sequences that are not
+# valid UTF-8, which keeps the automaton of `.` small.
 lengths : List({low: Nat, high: Nat, every: Node})
 lengths = [
   {low: 0, high: 0x7f, every: Class(ByteSet.range(0, 0x7f))},
@@ -111,13 +113,15 @@ lengths = [
 width_of : Nat -> Nat
 width_of(scalar) -> lengths.count(|length| length.low <= scalar)
 
-# A byte from `low` to `high`, and `count` continuation bytes.
+# Returns the node for a byte from `low` to `high` and `count` continuation
+# bytes.
 led : (U8, U8, Nat) -> Node
 led(low, high, count) -> List.repeat(Class(ByteSet.range(0x80, 0xbf)), count).fold(
   Class(ByteSet.range(low, high)), Concat
 )
 
-# The sequences from `low` to `high`, which are of one length.
+# Returns the node for the sequences from `low` to `high`, which have the same
+# length.
 between : (List(U8), List(U8)) -> Node
 between([low, *lows], [high, *highs]) -> (
   if lows.all(|byte| byte == 0x80) & highs.all(|byte| byte == 0xbf) return
@@ -152,7 +156,8 @@ expect ["$", "é", "€", "😀"].all(|text|
 tail : Nat -> U8
 tail(bits) -> U8.wrap(0x80 + bits % 64)
 
-# The scalar that UTF-8 text starts with, and how many bytes it takes.
+# Returns the scalar at the start of UTF-8 text, and the number of bytes it
+# takes.
 decoded : List(U8) -> {scalar: Nat, size: Nat}
 decoded([]) -> {scalar: 0, size: 0}
 decoded([lead, *rest]) -> (
