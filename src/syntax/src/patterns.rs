@@ -355,7 +355,8 @@ impl Patterns<'_> {
         self.pattern(element)
     }
 
-    /// Rejects `{x, *r}`: only a `*` alone stands for a record's other fields.
+    /// Rejects `{x, *r}`: nothing binds a record's other fields. `*` and `*_`
+    /// ignore them.
     fn no_named_rest(&self, record: Span, rest: ExprId) -> Converted<()> {
         let Expr { span: rest, kind } = self.tree[rest];
         if matches!(kind, ExprKind::Wild) {
@@ -436,12 +437,9 @@ impl Patterns<'_> {
         let Expr { span, kind } = self.tree[expr];
         let text = span.text(self.source);
         let is_empty_call = match kind {
-            ExprKind::Call(_, arguments) => {
+            ExprKind::Call(_, arguments) | ExprKind::Method { arguments, .. } => {
                 arguments.is_empty() && self.tree.constructor(expr, self.source).is_some()
             }
-            ExprKind::Method {
-                name, arguments, ..
-            } => arguments.is_empty() && name.is_capitalised(self.source),
             _ => false,
         };
         value_in_pattern(

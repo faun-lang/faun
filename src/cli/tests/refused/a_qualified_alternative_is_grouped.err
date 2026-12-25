@@ -1,0 +1,7 @@
+error: this alternative is outside the `is` before it
+ --> a_qualified_alternative_is_grouped.fn:3:29
+  |
+3 | f(s) -> s is Shape.Dot(_) | Shape.Line(_)
+  |                             ^^^^^^^^^^^^^ this is read as a condition
+  |
+  = help: group the alternatives: `s is (Shape.Dot(_) | Shape.Line(_))`

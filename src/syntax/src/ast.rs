@@ -695,8 +695,40 @@ impl Tree {
         match self[self.bare(expr)].kind {
             ExprKind::Name(name) => name.is_capitalised(source).then_some(name),
             ExprKind::Call(head, _) => self.constructor(head, source),
+            // `Type.Tag` and `Type.Tag(…)`.
+            ExprKind::Member(ty, name)
+            | ExprKind::Method {
+                receiver: ty, name, ..
+            } => {
+                let is_type =
+                    matches!(self[ty].kind, ExprKind::Name(ty) if ty.is_capitalised(source));
+                (is_type && name.is_capitalised(source)).then_some(name)
+            }
             _ => None,
         }
+    }
+
+    /// Whether `expr` is a `*` with nothing after it, which is read as a
+    /// [`ExprKind::Wild`] at the star. The `_` of `*_` is one too.
+    pub(crate) fn is_lone_star(&self, expr: ExprId, source: &str) -> bool {
+        let Expr { span, kind } = self[expr];
+        matches!(kind, ExprKind::Wild) && span.text(source) == "*"
+    }
+
+    /// The effect that `expr` itself calls. A builder's record calls its
+    /// function.
+    pub(crate) fn called_effect(&self, expr: ExprId, source: &str) -> Option<Name> {
+        let name = match self[expr].kind {
+            ExprKind::Method { name, .. } => name,
+            ExprKind::Call(function, _) | ExprKind::Build { function, .. } => {
+                match self[self.bare(function)].kind {
+                    ExprKind::Name(name) | ExprKind::Member(_, name) => name,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        name.is_effect(source).then_some(name)
     }
 
     #[must_use]
@@ -715,12 +747,9 @@ impl Tree {
         while let ExprKind::Try(tried) = self[called].kind {
             called = self.bare(tried);
         }
-        match self[called].kind {
-            ExprKind::Call(head, _) => matches!(self[self.bare(head)].kind, ExprKind::Name(name)
-                if name.is_effect(source) || name.text(source) == "dbg"),
-            ExprKind::Method { name, .. } => name.is_effect(source),
-            _ => false,
-        }
+        let is_dbg = matches!(self[called].kind, ExprKind::Call(head, _)
+            if matches!(self[self.bare(head)].kind, ExprKind::Name(name) if name.text(source) == "dbg"));
+        is_dbg || self.called_effect(called, source).is_some()
     }
 
     /// Whether a line may be this value alone. A `?` may return early, so its

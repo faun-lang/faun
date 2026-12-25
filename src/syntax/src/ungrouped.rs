@@ -5,7 +5,7 @@
 //! it, and what finds an error in one asks here whether the author meant
 //! alternatives.
 
-use super::ast::{ExprId, ExprKind, Pattern, PatternId, Span, Tree};
+use super::ast::{ExprId, ExprKind, Name, Pattern, PatternId, Span, Tree};
 use super::visit::{Visit, walk_expr, walk_module};
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::patterns;
@@ -47,10 +47,7 @@ impl Ungrouped {
         let alternatives: Vec<ExprId> = before_last
             .iter()
             .copied()
-            .take_while(|&operand| {
-                tree.constructor(operand, source)
-                    .is_some_and(|name| name.text(source) != matched.text(source))
-            })
+            .take_while(|&operand| is_other(tree, operand, matched, source))
             .collect();
         let span = |expr: ExprId| tree[expr].span;
         let at = span(*alternatives.first()?).through(span(*alternatives.last()?));
@@ -111,4 +108,13 @@ fn unnamed(tree: &Tree, pattern: PatternId) -> PatternId {
         Pattern::As { pattern, .. } => pattern,
         _ => pattern,
     }
+}
+
+/// Whether `operand` is another constructor or tag than `matched`. One in
+/// parentheses is meant as an operand.
+fn is_other(tree: &Tree, operand: ExprId, matched: Name, source: &str) -> bool {
+    !matches!(tree[operand].kind, ExprKind::Paren(_))
+        && tree
+            .constructor(operand, source)
+            .is_some_and(|name| name.text(source) != matched.text(source))
 }

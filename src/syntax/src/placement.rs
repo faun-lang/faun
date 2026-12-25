@@ -6,9 +6,9 @@
 //!
 //! - **A pattern's form is no value.** `_`, `==name`, `1..3` and a `*` alone
 //!   are in the tree only because a pattern is read as an expression.
-//! - **A step is not skipped unseen.** `f(x)?` and `f!(x)` may not be on the
-//!   right of `&` or `|`, or in a guard. A branch of an `if` or an arm may
-//!   have one, since a reader sees there that it is chosen.
+//! - **A step is not skipped unseen.** `f(x)?`, `f!(x)` and a `return` may not
+//!   be on the right of `&` or `|`, or in a guard. A branch of an `if` or an
+//!   arm may have one, since a reader sees there that it is chosen.
 //! - **A `return` leaves a line,** never an expression inside one: a block may
 //!   return early only where it is itself the whole value of a line or a body.
 //! - **Arms belong to an `is`.** `(A then 1)` alone has no value to match.
@@ -17,8 +17,9 @@
 //!
 //! One error is reported, the first the walk meets: what is wrong with a form
 //! comes before what is wrong inside it, and then the order is the one
-//! written. A line whose value nothing reads is reported apart, by
-//! [`discarded_values`], since most follow from an error in a name or a type.
+//! written, but for a type's examples, which come after its methods. A line
+//! whose value nothing reads is reported apart, by [`discarded_values`], since
+//! most follow from an error in a name or a type.
 
 use super::ast::{
     BinaryOp, Bound, Clause, Expr, ExprId, ExprKind, Item, MethodItem, Name, NumeralKind, Results,
@@ -85,8 +86,8 @@ impl Place {
             (Some(Skipped::ClauseGuard | Skipped::ArmGuard), _) => {
                 Some(conditions::guard_returns())
             }
-            (_, Extent::Inner) => Some(inside()),
-            (_, Extent::Whole) => None,
+            (Some(Skipped::RightSide), _) | (None, Extent::Inner) => Some(inside()),
+            (None, Extent::Whole) => None,
         }
     }
 }
@@ -238,14 +239,11 @@ impl<'a> Walk<'a> {
                 .map_err(|error| self.ungrouped_parameter(expr, &error).unwrap_or(error)),
             ExprKind::Section(body) => self.expression(body, Place::BODY),
             ExprKind::Binary {
-                op: op @ (BinaryOp::And | BinaryOp::Or),
+                op: BinaryOp::And | BinaryOp::Or,
                 left,
                 right,
             } => {
                 self.expression(left, place.inner())?;
-                if op == BinaryOp::Or {
-                    self.no_alternative(left, right)?;
-                }
                 self.expression(right, place.skippable(Skipped::RightSide))
             }
             ExprKind::Return(_) => unreachable!("an arm or a line takes its own `return`"),
@@ -260,8 +258,15 @@ impl<'a> Walk<'a> {
         if let Some(error) = self.no_value(expr) {
             return Err(error);
         }
-        match (place.skipped, self.step(expr)) {
-            (Some(reason), Some(step)) => Err(step.error(reason, self.source)),
+        if let (Some(reason), Some(step)) = (place.skipped, self.step(expr)) {
+            return Err(step.error(reason, self.source));
+        }
+        match self.tree[expr].kind {
+            ExprKind::Binary {
+                op: BinaryOp::Or,
+                left,
+                right,
+            } => self.no_alternative(left, right),
             _ => Ok(()),
         }
     }
@@ -304,7 +309,7 @@ impl<'a> Walk<'a> {
                 let named = self.named_copy(span, star, "list");
                 (star, pattern_errors::star_needs_list(named.as_deref()))
             }
-            ExprKind::Update(_, base) if matches!(self.tree[base].kind, ExprKind::Wild) => {
+            ExprKind::Update(_, base) if self.tree.is_lone_star(base, self.source) => {
                 let star = self.tree[base].span;
                 let named = self.named_copy(span, star, "record");
                 (star, pattern_errors::star_needs_record(named.as_deref()))
@@ -358,9 +363,8 @@ impl<'a> Walk<'a> {
             });
         std::iter::once(front)
             .chain(spread)
-            .map(|copied| self.tree[copied])
-            .find(|copied| matches!(copied.kind, ExprKind::Wild))
-            .map(|copied| copied.span)
+            .find(|&copied| self.tree.is_lone_star(copied, self.source))
+            .map(|star| self.tree[star].span)
     }
 
     /// The code at `whole` with `name` after the `*` at `star`.
@@ -418,20 +422,11 @@ impl<'a> Walk<'a> {
     /// The step that `expr` itself is.
     fn step(self, expr: ExprId) -> Option<Step> {
         let Expr { span, kind } = self.tree[expr];
-        let name = match kind {
-            ExprKind::Try(_) => return Some(Step::Try(span)),
-            ExprKind::Method { name, .. } => name,
-            // A builder's record calls its function.
-            ExprKind::Call(function, _) | ExprKind::Build { function, .. } => {
-                match self.tree[self.tree.bare(function)].kind {
-                    ExprKind::Name(name) | ExprKind::Member(_, name) => name,
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        };
-        name.is_effect(self.source)
-            .then_some(Step::Effect(span, name))
+        if matches!(kind, ExprKind::Try(_)) {
+            return Some(Step::Try(span));
+        }
+        let effect = self.tree.called_effect(expr, self.source)?;
+        Some(Step::Effect(span, effect))
     }
 }
 

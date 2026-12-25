@@ -1,0 +1,7 @@
+error: `1.5` is not a pattern
+ --> a_list_pattern_s_first_mistake_is_reported.fn:1:5
+  |
+1 | f([*1.5, 2, *rest]) -> rest
+  |     ^^^
+  |
+  = help: compare it in a guard: `x if x == 1.5`

@@ -837,7 +837,10 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::OneMemberTuple, "f : (Nat,)\n"),
     (LateCheck::DiscardedValue, "f(x) -> (\n  x + 1\n  x\n)\n"),
     (LateCheck::UngroupedAlternative, "f(x) -> x is A | B\n"),
-    (LateCheck::UngroupedAlternative, "f(x) -> (x is A) | B\n"),
+    (
+        LateCheck::UngroupedAlternative,
+        "f(a, x) -> a | x is A | B\n",
+    ),
     // The first mistake in the order written is the one reported.
     (LateCheck::PatternAsValue, "f(x) -> _ & g(x)?\n"),
     (
