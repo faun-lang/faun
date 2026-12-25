@@ -1,0 +1,4 @@
+main!(host) -> (
+  n = Nat.from_str("1")?
+  host.exit!(0)
+)

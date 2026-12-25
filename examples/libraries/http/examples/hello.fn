@@ -21,7 +21,7 @@ started!(host, Ok(port)) -> (
   status
 )
 started!(host, Error(_)) -> (
-  _ = host.stderr.write!("a port is a number below 65536\n".to_utf8())
+  host.eprintln!("a port is a number below 65536")
   2
 )
 

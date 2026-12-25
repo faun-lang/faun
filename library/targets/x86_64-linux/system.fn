@@ -40,6 +40,10 @@ Handle : [Handle(U32)].(
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
   close! : Handle => Nat
+  # A name in the directory given a name in another, and one removed. Neither
+  # follows a link. A name of several parts could leave the directory.
+  rename_in! : (Handle, List(U8), Handle, List(U8)) => Nat
+  remove_in! : (Handle, List(U8)) => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
   # A directory's entries, as `getdents64` lays them out, from where it

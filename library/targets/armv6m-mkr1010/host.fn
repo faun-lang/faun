@@ -1,6 +1,6 @@
-# What a program can do outside itself. `main!` is passed a `Host`, whose
-# fields are capabilities: a function can open a file or read the time only
-# where it is passed the one for that.
+# A program's access to everything outside it. `main!` is passed a `Host`, and
+# each of its fields is a capability. A function can open a file or read the
+# time only if you pass it that capability.
 #
 # To name a type from here in a signature, import it from `faun.host`.
 #
@@ -61,7 +61,7 @@ start!(main!) -> main!(Host({
   bus: Bus,
 }))
 
-# What `main!` is passed: the capabilities a program has on its target.
+# The capabilities that `main!` is passed, which depend on the target.
 Host : {
   # The orange light beside the 5V pin.
   led: Led,
@@ -92,7 +92,7 @@ Host : {
   )
 )
 
-# What a program can wait for. Each carries a value of the program's own,
+# The events a program can wait for. Each carries a value of the program's own,
 # which the wait returns.
 #
 # `Changed` is ready once the input has gone from low to high or from high
@@ -193,8 +193,8 @@ Pin : [Pin({port: U32, number: U32, line: U32})].(
   )
 )
 
-# What an input reads where nothing drives it. A switch to ground wants `Up`,
-# and reads low while it is closed.
+# The value an input reads when nothing drives it. A switch to ground wants
+# `Up`, and reads low while it is closed.
 Pull : [Floating, Up, Down]
 
 # A pin configured for reading.

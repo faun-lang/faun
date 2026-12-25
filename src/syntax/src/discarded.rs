@@ -46,6 +46,11 @@ impl<'a> Discarded<'a> {
             ExprKind::Name(name) | ExprKind::Member(_, name) if name.is_effect(self.source) => {
                 Some(fixes::call_effect(span.text(self.source)))
             }
+            ExprKind::Method { name, .. }
+                if name.text(self.source) == "map" && span.text(self.source).contains("!(") =>
+            {
+                Some(fixes::run_on_each())
+            }
             _ => None,
         }
     }

@@ -1,0 +1,7 @@
+error: the standard library does not export `Left`
+ --> a_tag_needs_no_import.fn:1:14
+  |
+1 | import faun {Left}
+  |              ^^^^
+  |
+  = note: a tag needs no import, and a constructor is exported with its type

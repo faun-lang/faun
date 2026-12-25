@@ -465,6 +465,7 @@ impl Carry {
                 .map_or_else(|| rebuild.value(value), |at| before[at])
         };
         let mut initial = before.clone();
+        let mut held = rebuild.held(body);
         for cursor in cursors {
             let base = cursor.base.sum(b, entry);
             let mut reach = |index| {
@@ -473,13 +474,14 @@ impl Carry {
             };
             initial[cursor.at] = reach(before[cursor.at]);
             let end = cursor.end.as_ref().map(|end| reach(entry(end.limit)));
+            held[cursor.at] = b.class(initial[cursor.at]);
             self.open.push(Open {
                 cursor,
                 address: base,
                 end,
             });
         }
-        let fresh = b.loop_(&initial, &rebuild.classes(results), |b, params| {
+        let fresh = b.loop_at(&held, &initial, &rebuild.classes(results), |b, params| {
             for open in &mut self.open {
                 open.address = params[open.cursor.at];
             }

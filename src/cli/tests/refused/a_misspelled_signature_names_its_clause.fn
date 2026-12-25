@@ -1,0 +1,5 @@
+f(x) -> x.pasre()
+T : Nat.(
+  pasre : Nat -> T
+  parse(x) -> T(x)
+)

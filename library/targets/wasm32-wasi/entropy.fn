@@ -5,8 +5,8 @@ import calls {longest_read, outcome}
 export {Entropy.*}
 
 # A source of cryptographically secure random bytes. Each call draws fresh
-# bytes from the system. For repeatable sequences, use a separate
-# generator with a known seed.
+# bytes from the system. For repeatable sequences, use a
+# generator from a package, since the standard library has none.
 #
 # ```faun
 # main!(host) -> (

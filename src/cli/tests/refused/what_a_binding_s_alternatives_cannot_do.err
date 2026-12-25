@@ -5,7 +5,7 @@ error: this alternative cannot contain `==k`
   |                                         ^^^
   |
   = note: the comparison guards the whole pattern, not one alternative
-  = help: test each alternative on its own: `r is Ok(==n) | r is Error(_)`
+  = help: test each alternative on its own, as `r is Ok(==n) | r is Error(_)` does
 
 error: this alternative cannot contain `==k`
  --> what_a_binding_s_alternatives_cannot_do.fn:4:11
@@ -14,7 +14,7 @@ error: this alternative cannot contain `==k`
   |           ^^^
   |
   = note: the comparison guards the whole pattern, not one alternative
-  = help: test each alternative on its own: `r is Ok(==n) | r is Error(_)`
+  = help: test each alternative on its own, as `r is Ok(==n) | r is Error(_)` does
 
 error: this `|` binds `n` in only some alternatives
  --> what_a_binding_s_alternatives_cannot_do.fn:9:4

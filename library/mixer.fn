@@ -1,17 +1,13 @@
-# The standard library's own hasher, and what only its own containers may
-# do with one: start it from a seed and read its digest. The standard
-# package exports the type alone, so a program can bound a key over `Map`
-# by `k.hash_into : (k, Mixer) -> Mixer`; its wrapper is private, and
-# neither a seed nor a digest is exported, so a program feeds one through
-# the write methods and nothing else, and how it mixes, and the digest it
-# yields, are free to change without changing any program.
+# Only the type is exported from the standard library, so a program can write to
+# a `Mixer` but neither start one nor read its digest. The mixing can therefore
+# change without changing any program.
 
 export {Mixer, mixer_seeded, mixer_finish}
 
 # The hasher used by `Map` and `Set`. A key can feed it words and bytes
 # through `hash_into`. Only the container can read the digest.
 Mixer : {state: U64, point: U64, high_point: U64}.(
-  # Returns the hasher with the word fed to it.
+  # Returns the hasher after writing the word.
   write_u64 : (Mixer, U64) -> Mixer
   # The words are a polynomial's coefficients modulo 2^61 - 1, evaluated at a
   # secret point. The last word is added without a multiplication. A word's top
@@ -29,7 +25,7 @@ Mixer : {state: U64, point: U64, high_point: U64}.(
     != mixer_finish(mixer_seeded(0).write_u64(2).write_u64(1))
   expect mixer_finish(mixer_seeded(0)) != mixer_finish(mixer_seeded(0).write_u64(0))
 
-  # Returns the hasher with the byte string fed to it: its length, then its
+  # Returns the hasher after writing the byte string's length and then its
   # bytes.
   #
   # Feeding the count first makes two byte strings written in sequence hash

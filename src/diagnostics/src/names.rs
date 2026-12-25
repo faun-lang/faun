@@ -1,7 +1,7 @@
 //! What can be wrong with a name, and with the patterns, records and types
 //! it is written in.
 
-use crate::calls::value_called;
+use crate::calls::{value_called, value_called_with};
 use crate::coverage::Alone;
 use crate::diagnostic::{Advised, HasAdvice, Message, PassError, Piece, Rewrite, counted, given};
 use crate::{ModuleId, Span};
@@ -28,6 +28,10 @@ pub enum NameError {
     UndeclaredType {
         name: String,
         parameters: usize,
+    },
+    /// `_a`, for a type that a signature leaves open.
+    TypeWithUnderscore {
+        name: String,
     },
     /// `not x`, for which Faun has `!x`.
     Not,
@@ -94,8 +98,14 @@ pub enum NameError {
         /// Whether the name means something outside the test.
         has_outer: bool,
     },
+    /// A line of a block above, which has ended, binds the name.
+    BoundInBlock {
+        name: String,
+    },
     CalledValue {
         written: String,
+        /// How many arguments the call passes to a value of its own module.
+        arguments: usize,
     },
     /// A bare name in `owner`'s block names a member and a definition
     /// outside the block.
@@ -127,6 +137,8 @@ pub enum NameError {
 
     EqualityInAlternative {
         written: String,
+        /// Whether the pattern is a clause's parameter.
+        in_parameters: bool,
     },
     EqualityInBinding {
         written: String,
@@ -286,8 +298,10 @@ pub enum Again {
     },
     /// By a line in a lambda that the name is outside of.
     InLambda,
-    /// By a line in a branch, an arm or another block inside the name's own.
+    /// By a line `name = …` in the block of an `if`'s branch.
     InBranch,
+    /// By a line in another block inside the name's own.
+    InBlock,
     /// By a line whose value does not read the earlier one.
     Unread,
 }
@@ -311,6 +325,10 @@ pub enum HiddenPlace {
     IfLine,
     /// A test that is a value of its own.
     Test,
+    /// A test that is a line of its own.
+    Line,
+    /// A line `value is name`, which tests nothing.
+    LineOfName,
     /// One side of `|`.
     Alternative,
 }
@@ -333,6 +351,10 @@ impl HiddenPlace {
             }
             Self::Test => error
                 .note("the names in a test are in scope along `&`, and in the `then` of its `if`"),
+            Self::Line => {
+                error.help("leave the block where the test fails: `r is Ok(v) else return …`")
+            }
+            Self::LineOfName => error.note("`is` tests a value, and `=` binds one"),
             Self::Alternative => error.note("`|` keeps only the names that both sides bind"),
         }
     }
@@ -370,6 +392,12 @@ impl From<NameError> for Message {
                         ('a'..='z').take(parameters).map(String::from).collect();
                     format!("declare it: `{name}({}) : …`", variables.join(", "))
                 })
+            }
+            E::TypeWithUnderscore { name } => {
+                let variable = name.trim_start_matches('_');
+                Self::new(format!("unknown type `{name}`")).help(format!(
+                    "write `{variable}` for any type, or `_` for one that the compiler infers"
+                ))
             }
             E::Not => Self::new("unknown name `not`").help("negate a `Bool` with `!`: `!done`"),
             E::UnimportedName { name, import } => Self::new(format!("unknown name `{name}`"))
@@ -459,10 +487,18 @@ impl From<NameError> for Message {
                 place,
                 has_outer,
             } => {
+                let label = match place {
+                    HiddenPlace::LineOfName => format!("only that `is` can read `{name}`"),
+                    _ => format!("the test that binds `{name}` might not succeed here"),
+                };
                 let error = place.explain(
                     Self::new(format!("`{name}` is not in scope here"))
-                        .label(format!("the test that binds `{name}` might not succeed here")),
+                        .label(label),
                 );
+                let error = match place {
+                    HiddenPlace::LineOfName => error.help(format!("bind it: `{name} = …`")),
+                    _ => error,
+                };
                 if has_outer {
                     error.help(format!(
                         "to read the `{name}` from outside the test, give the one in the test another name"
@@ -471,9 +507,13 @@ impl From<NameError> for Message {
                     error
                 }
             }
-            E::CalledValue { written } => {
-                value_called(&written)
-            }
+            E::BoundInBlock { name } => Self::new(format!("`{name}` is not in scope here"))
+                .note(format!("the block that binds `{name}` has ended"))
+                .help(format!(
+                    "end the block with the value, and bind the result of the whole: `{name} = …`"
+                )),
+            E::CalledValue { written, arguments: 0 } => value_called(&written),
+            E::CalledValue { written, arguments } => value_called_with(&written, arguments),
             E::SiblingAndGlobal {
                 name,
                 called,
@@ -511,11 +551,16 @@ impl From<NameError> for Message {
                     alternatives.join(" | ")
                 )),
 
-            E::EqualityInAlternative { written } => {
-                Self::new(format!("this alternative cannot contain `{written}`"))
-                    .note("the comparison guards the whole pattern, not one alternative")
-                    .help("test each alternative on its own: `r is Ok(==n) | r is Error(_)`")
-            }
+            E::EqualityInAlternative {
+                written,
+                in_parameters,
+            } => Self::new(format!("this alternative cannot contain `{written}`"))
+                .note("the comparison guards the whole pattern, not one alternative")
+                .help(if in_parameters {
+                    "write a clause for each alternative"
+                } else {
+                    "test each alternative on its own, as `r is Ok(==n) | r is Error(_)` does"
+                }),
             E::EqualityInBinding { written, .. } => {
                 Self::new(format!("this pattern cannot contain `{written}`"))
                     .note("a comparison can fail, and nothing here says what to do then")
@@ -658,8 +703,26 @@ impl From<NameError> for Message {
 }
 
 impl NameError {
+    /// Whether one import, definition or correction mends every use of the name.
+    const fn has_one_fix(&self) -> bool {
+        matches!(
+            self,
+            Self::Unknown { .. }
+                | Self::UnimportedType { .. }
+                | Self::UndeclaredOrUnimportedType { .. }
+                | Self::UndeclaredType { .. }
+                | Self::UnimportedName { .. }
+                | Self::UnimportedModule { .. }
+                | Self::UnimportedConstructor { .. }
+                | Self::MissingMember { .. }
+        )
+    }
+
     #[must_use]
     pub fn at(self, module: ModuleId, span: Span) -> PassError {
+        if self.has_one_fix() {
+            return Message::from(self).at(module, span).with_one_fix();
+        }
         match self {
             Self::UnmarkedEffect {
                 ref defined, at, ..
@@ -704,6 +767,10 @@ fn already_bound(name: &str, again: Again) -> Message {
         Again::InBranch => (
             format!("the `{name}` outside this block would not change"),
             format!("bind the result of the whole: `{name} = if … then … else {name}`"),
+        ),
+        Again::InBlock => (
+            format!("the `{name}` outside this block would not change"),
+            another.to_owned(),
         ),
         Again::Unread => (
             format!("this line does not read the earlier `{name}`"),
@@ -766,6 +833,10 @@ pub enum Foreign<'a> {
     },
     /// `input()`
     Input,
+    /// `f(a) -> let y = a`
+    Bind,
+    /// `await(x)`
+    Await,
 }
 
 /// Adds how Faun writes `foreign`. It is a help only where the rest of the
@@ -787,6 +858,10 @@ pub fn written_otherwise(error: PassError, foreign: Foreign<'_>) -> PassError {
             .note("a function returns `Error(…)` to report a failure, and `host.exit!(1)` ends the program"),
         Foreign::Assert => error.note(
             "a test is a line of its own, outside any function: `expect 1 + 2 == 3`",
+        ),
+        Foreign::Bind => error.help("bind the name above the result, in a block: `-> ( y = … … )`"),
+        Foreign::Await => error.note(
+            "a call of an effect returns when the effect is done: `line = host.stdin.read_line!()`",
         ),
         Foreign::Range { count: Some(count) } => {
             error.rewrite("call it on `List`", around("List.range(", Piece::Source(count), ")"))

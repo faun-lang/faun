@@ -1,6 +1,6 @@
-# What a program can do outside itself. `main!` is passed a `Host`, whose
-# fields are capabilities: a function can open a file or read the time only
-# where it is passed the one for that.
+# A program's access to everything outside it. `main!` is passed a `Host`, and
+# each of its fields is a capability. A function can open a file or read the
+# time only if you pass it that capability.
 #
 # To name a type from here in a signature, import it from `faun.host`.
 #
@@ -66,7 +66,7 @@ start!(main!) -> main!(Host({
   files: Files,
 }))
 
-# What `main!` is passed: the capabilities a program has on its target.
+# The capabilities that `main!` is passed, which depend on the target.
 #
 # ```faun
 # main!(host) -> (
@@ -113,11 +113,21 @@ Host : {
     Error(_) then host.exit!(1)
   )
 
+  # Writes the text followed by a newline to standard error. Ignores a failure
+  # to write, since there is nowhere left to report it.
+  #
+  # Use `host.stderr.write!` to handle the error yourself.
+  eprintln! : (Host, Str) => {}
+  eprintln!(host, text) -> (
+    _ = host.stderr.write!("${text}\n".to_utf8())
+    {}
+  )
+
   # Runs the app with the command-line arguments, prints its result followed
   # by a newline and exits.
   #
   # The exit status is 0 if the write succeeds and 1 if it fails. An app that
-  # returns a `Result` prints the whole tag, and its `Error(…)` is no failure.
+  # returns a `Result` prints the whole tag and succeeds even for an `Error(…)`.
   # Use `try_run!` to exit with status 1 on an error.
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
@@ -128,8 +138,9 @@ Host : {
   # Runs the app with the command-line arguments, prints the value in its `Ok`
   # followed by a newline and exits with status 0.
   #
-  # On an `Error`, writes the error to standard error instead. Exits with
-  # status 1 if that write succeeds and 2 if it fails.
+  # On an `Error`, writes `error: ` and the error to standard error instead. The
+  # text of an `Error("no such user")` appears without quotes. Exits with status
+  # 1 if that write succeeds and 2 if it fails.
   try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => []
     where Printable(a) & Printable(e)
   try_run!(host, app) -> (

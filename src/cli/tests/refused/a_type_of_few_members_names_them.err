@@ -19,6 +19,8 @@ error: `Count` has no method `next`
    |
 20 | next(count) -> count.next()
    |                ^^^^^^^^^^^^
+   |
+   = help: call it as a function: `next(count)`
 
 error: `List(Nat)` has no method `tally`
   --> a_type_of_few_members_names_them.fn:24:21

@@ -1,0 +1,5 @@
+T : Nat.(
+  v! : T
+)
+
+expect T(1) is T(_)

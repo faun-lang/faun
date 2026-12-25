@@ -596,7 +596,6 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{0}.keep({1})", cut),
     entry("{0}.drop({1})", cut),
     entry("{0}.slice({1}, {2})", sliced),
-    entry("{0}.step_by({1})", cut),
     // A list cut, often past its end, and then added to.
     entry("[{2}, *{0}.drop({1})]", replaced),
     entry("{0}.drop({1}).prepend({2})", replaced),

@@ -1,121 +1,160 @@
-error: unknown name `y`
+error: unknown name `y1`
  --> only_the_first_twenty_errors_are_shown.fn:1:6
   |
-1 | x1 = y
-  |      ^
+1 | x1 = y1
+  |      ^^
   |
   = note: these are the first 20 of 25 errors
+  = help: did you mean `x1`?
 
-error: unknown name `y`
+error: unknown name `y2`
  --> only_the_first_twenty_errors_are_shown.fn:2:6
   |
-2 | x2 = y
-  |      ^
+2 | x2 = y2
+  |      ^^
+  |
+  = help: did you mean `x2`?
 
-error: unknown name `y`
+error: unknown name `y3`
  --> only_the_first_twenty_errors_are_shown.fn:3:6
   |
-3 | x3 = y
-  |      ^
+3 | x3 = y3
+  |      ^^
+  |
+  = help: did you mean `x3`?
 
-error: unknown name `y`
+error: unknown name `y4`
  --> only_the_first_twenty_errors_are_shown.fn:4:6
   |
-4 | x4 = y
-  |      ^
+4 | x4 = y4
+  |      ^^
+  |
+  = help: did you mean `x4`?
 
-error: unknown name `y`
+error: unknown name `y5`
  --> only_the_first_twenty_errors_are_shown.fn:5:6
   |
-5 | x5 = y
-  |      ^
+5 | x5 = y5
+  |      ^^
+  |
+  = help: did you mean `x5`?
 
-error: unknown name `y`
+error: unknown name `y6`
  --> only_the_first_twenty_errors_are_shown.fn:6:6
   |
-6 | x6 = y
-  |      ^
+6 | x6 = y6
+  |      ^^
+  |
+  = help: did you mean `x6`?
 
-error: unknown name `y`
+error: unknown name `y7`
  --> only_the_first_twenty_errors_are_shown.fn:7:6
   |
-7 | x7 = y
-  |      ^
+7 | x7 = y7
+  |      ^^
+  |
+  = help: did you mean `x7`?
 
-error: unknown name `y`
+error: unknown name `y8`
  --> only_the_first_twenty_errors_are_shown.fn:8:6
   |
-8 | x8 = y
-  |      ^
+8 | x8 = y8
+  |      ^^
+  |
+  = help: did you mean `x8`?
 
-error: unknown name `y`
+error: unknown name `y9`
  --> only_the_first_twenty_errors_are_shown.fn:9:6
   |
-9 | x9 = y
-  |      ^
+9 | x9 = y9
+  |      ^^
+  |
+  = help: did you mean `x9`?
 
-error: unknown name `y`
+error: unknown name `y10`
   --> only_the_first_twenty_errors_are_shown.fn:10:7
    |
-10 | x10 = y
-   |       ^
+10 | x10 = y10
+   |       ^^^
+   |
+   = help: did you mean `x10`?
 
-error: unknown name `y`
+error: unknown name `y11`
   --> only_the_first_twenty_errors_are_shown.fn:11:7
    |
-11 | x11 = y
-   |       ^
+11 | x11 = y11
+   |       ^^^
+   |
+   = help: did you mean `x11`?
 
-error: unknown name `y`
+error: unknown name `y12`
   --> only_the_first_twenty_errors_are_shown.fn:12:7
    |
-12 | x12 = y
-   |       ^
+12 | x12 = y12
+   |       ^^^
+   |
+   = help: did you mean `x12`?
 
-error: unknown name `y`
+error: unknown name `y13`
   --> only_the_first_twenty_errors_are_shown.fn:13:7
    |
-13 | x13 = y
-   |       ^
+13 | x13 = y13
+   |       ^^^
+   |
+   = help: did you mean `x13`?
 
-error: unknown name `y`
+error: unknown name `y14`
   --> only_the_first_twenty_errors_are_shown.fn:14:7
    |
-14 | x14 = y
-   |       ^
+14 | x14 = y14
+   |       ^^^
+   |
+   = help: did you mean `x14`?
 
-error: unknown name `y`
+error: unknown name `y15`
   --> only_the_first_twenty_errors_are_shown.fn:15:7
    |
-15 | x15 = y
-   |       ^
+15 | x15 = y15
+   |       ^^^
+   |
+   = help: did you mean `x15`?
 
-error: unknown name `y`
+error: unknown name `y16`
   --> only_the_first_twenty_errors_are_shown.fn:16:7
    |
-16 | x16 = y
-   |       ^
+16 | x16 = y16
+   |       ^^^
+   |
+   = help: did you mean `x16`?
 
-error: unknown name `y`
+error: unknown name `y17`
   --> only_the_first_twenty_errors_are_shown.fn:17:7
    |
-17 | x17 = y
-   |       ^
+17 | x17 = y17
+   |       ^^^
+   |
+   = help: did you mean `x17`?
 
-error: unknown name `y`
+error: unknown name `y18`
   --> only_the_first_twenty_errors_are_shown.fn:18:7
    |
-18 | x18 = y
-   |       ^
+18 | x18 = y18
+   |       ^^^
+   |
+   = help: did you mean `x18`?
 
-error: unknown name `y`
+error: unknown name `y19`
   --> only_the_first_twenty_errors_are_shown.fn:19:7
    |
-19 | x19 = y
-   |       ^
+19 | x19 = y19
+   |       ^^^
+   |
+   = help: did you mean `x19`?
 
-error: unknown name `y`
+error: unknown name `y20`
   --> only_the_first_twenty_errors_are_shown.fn:20:7
    |
-20 | x20 = y
-   |       ^
+20 | x20 = y20
+   |       ^^^
+   |
+   = help: did you mean `x20`?

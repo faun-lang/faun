@@ -186,9 +186,8 @@ F64 : U64.(
   # Converts the natural exactly, or returns `Error(Inexact)` when no `F64` equals
   # it.
   #
-  # Every natural up to `2^53` converts, and a larger one where the format holds
-  # it exactly. It rejects where `round_of_nat` rounds, as a word's `from_nat`
-  # rejects where its `wrap` wraps.
+  # Every natural up to `2^53` converts, and so do the larger naturals that an
+  # `F64` represents exactly. See also `round_of_nat`, which rounds the others.
   from_nat : Nat -> Result(F64, [Inexact])
   from_nat(n) -> exact_int64(round_of_nat(n), Int.of_nat(n))
   expect F64.from_nat(3) == Ok(3.0)
@@ -260,10 +259,10 @@ F64 : U64.(
   of_u32(w) -> round_of_nat(U32.to_nat(w))
   expect F64.of_u32(7) == 7.0
 
-  # Converts the `U32` to an `F64`, which is exact, as `of_u32` is.
+  # Converts the `U32` to an `F64`, exactly.
   #
-  # `F32` may round a `U32`, so both floats offer `round_of_u32`, and
-  # generic code can require it of either.
+  # Generic code can require `round_of_u32` of either float, although only `F32`
+  # ever rounds a `U32`. See also `of_u32`.
   round_of_u32 : U32 -> F64
   round_of_u32(w) -> of_u32(w)
   expect F64.round_of_u32(0xffffffff) == 4294967295.0
@@ -280,7 +279,7 @@ F64 : U64.(
   # Converts the `F32` to an `F64`, exactly.
   #
   # Every `F32` is an `F64`: the wider format has more precision and range,
-  # and the NaN stays the NaN. See also `F32.round_of_f64`, the way back.
+  # and the NaN stays the NaN. See also `F32.round_of_f64`.
   of_f32 : F32 -> F64
   of_f32(x) ->
     wrap64(convert(binary32, binary64, unpack(binary32, U32.to_nat(F32.to_bits(x)))))
@@ -293,10 +292,10 @@ F64 : U64.(
   expect F64.of_f32(-0.0) == -0.0
   expect F64.of_f32(F32.nan) == F64.nan
 
-  # Returns the `F32` as an `F64` in an `Ok`; it never fails.
+  # Returns the `F32` as an `F64` in `Ok`. This conversion always succeeds.
   #
-  # It is what code generic over a conversion from `F32` asks for. See also
-  # `of_f32`, which returns the `F64` itself.
+  # Generic code can require `from_f32` even for types that represent only some
+  # `F32` values. See also `of_f32`, which returns the `F64` directly.
   from_f32 : F32 -> Result(F64, [])
   from_f32(x) -> Ok(of_f32(x))
   expect F64.from_f32(1.5) == Ok(1.5)
@@ -657,9 +656,9 @@ F64 : U64.(
   # Returns decimal text that `from_str` reads back as the same number.
   #
   # For a finite number, chooses the closest decimal with the fewest
-  # significant digits that round back to the number. The text always includes
-  # a point. Nonzero magnitudes below `0.0001` or at least `1.0e16` use
-  # scientific notation.
+  # significant digits that round back to the number, ties to an even digit.
+  # The text always includes a point. Nonzero magnitudes below `0.0001` or at
+  # least `1.0e16` use scientific notation.
   #
   # The other values read as `NaN`, `Infinity` or `-Infinity`. See also
   # `to_fixed`, `to_exponent` and `to_precision`.
@@ -671,6 +670,11 @@ F64 : U64.(
 
   expect F64.inspect(0.1) == "0.1"
   expect F64.inspect(1.0e16) == "1.0e16"
+  expect F64.inspect(1125899906842624.25) == "1125899906842624.2"
+  expect F64.inspect(1125899906842624.75) == "1125899906842624.8"
+  expect F64.smallest_subnormal.inspect() == "5.0e-324"
+  expect F64.smallest_normal.inspect() == "2.2250738585072014e-308"
+  expect F64.largest.inspect() == "1.7976931348623157e308"
   expect F64.nan.inspect() == "NaN"
   expect F64.infinity.neg().inspect() == "-Infinity"
 )

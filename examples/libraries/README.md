@@ -9,11 +9,11 @@ in its source are its examples and tests.
   [trie](trie/README.md), [unionfind](unionfind/README.md)
 - **Algorithms:** [memoize](memoize/README.md),
   [orderbook](orderbook/README.md), [random](random/README.md),
-  [rational](rational/README.md), [select](select/README.md) (ranked
-  elements, and sorts), [strings](strings/README.md) (searching)
-- **Formats:** [datetime](datetime/README.md), [roman](roman/README.md)
-- **Text:** [html](html/README.md), [parser](parser/README.md),
-  [regex](regex/README.md), [template](template/README.md)
+  [select](select/README.md) (ranked elements, and sorts),
+  [strings](strings/README.md) (searching)
+- **Formats:** [roman](roman/README.md)
+- **Text:** [html](html/README.md), [regex](regex/README.md),
+  [template](template/README.md)
 - **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
   lines), [http](http/README.md) and [poller](poller/README.md) (servers),
   [proptest](proptest/README.md)
@@ -21,11 +21,14 @@ in its source are its examples and tests.
 - **Windows:** [pixels](pixels/README.md) (a pure program in any window),
   [wayland](wayland/README.md) (a window on Linux)
 
-Libraries that other repositories use have repositories of their own:
+Some libraries have repositories of their own:
 [base64](https://github.com/faun-lang/base64),
+[datetime](https://github.com/faun-lang/datetime),
 [flate](https://github.com/faun-lang/flate) (DEFLATE, gzip and zip),
 [hashes](https://github.com/faun-lang/hashes) (digests and checksums),
 [json](https://github.com/faun-lang/json),
 [md5](https://github.com/faun-lang/md5),
+[numbers](https://github.com/faun-lang/numbers),
+[parser](https://github.com/faun-lang/parser),
 [png](https://github.com/faun-lang/png) and
 [sha256](https://github.com/faun-lang/sha256). Nothing here depends on them.

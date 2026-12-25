@@ -1007,6 +1007,27 @@ impl Builder<'_> {
         self.push(Op::Loop { initial, body }, results)
     }
 
+    /// A loop holding its parameters at `params`, and starting them with
+    /// `initial`. One that holds lists of either of two types may start with
+    /// one of them, and is no loop of that type alone.
+    pub(super) fn loop_at(
+        &mut self,
+        params: &[Class],
+        initial: &[ValueId],
+        results: &[Class],
+        build: impl FnOnce(&mut Builder, &[ValueId]),
+    ) -> Vec<ValueId> {
+        debug_assert_eq!(params.len(), initial.len());
+        let initial: Vec<_> = initial
+            .iter()
+            .zip(params)
+            .map(|(&value, &class)| self.convert(class, value))
+            .collect();
+        let body = self.region(params, build);
+        let initial = self.program.store_operands(&initial);
+        self.push(Op::Loop { initial, body }, results)
+    }
+
     /// Whether a round of the loop just written breaks out of it, without
     /// which nothing written after it is reached.
     pub(super) fn loop_breaks(&self) -> bool {

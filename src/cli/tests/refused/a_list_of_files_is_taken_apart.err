@@ -1,0 +1,10 @@
+error: this `InputFile` is never closed
+  --> a_list_of_files_is_taken_apart.fn:13:10
+   |
+13 |   file = host.files.open!("a")?
+   |          ^^^^^^^^^^^^^^^^^^^^^
+...
+15 |   Ok(files.size())
+   |   ---------------- `size!` returns here
+   |
+   = help: name the `InputFile`, or take apart the value that contains it, then close or return it

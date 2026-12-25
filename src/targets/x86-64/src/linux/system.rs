@@ -136,6 +136,8 @@ pub(crate) const ROUTINES: Routines = &[
     ("close!", system_call::<3>),
     ("open!", open),
     ("open_in!", open_in),
+    ("rename_in!", rename_in),
+    ("remove_in!", remove_in),
     ("status!", status),
     ("seek!", system_call::<8>),
     ("read_directory!", system_call::<217>),
@@ -380,6 +382,20 @@ fn open_beneath(
     builder.store(Width::Word, how, 16, beneath);
     let size = builder.word(OPEN_HOW_BYTES.into());
     builder.system_call(SYS_OPENAT2, &[directory, path, how, size])
+}
+
+const SYS_RENAMEAT: u16 = 264;
+const SYS_UNLINKAT: u16 = 263;
+
+/// The kernel reads each name to its zero byte, so no length is passed on.
+fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.system_call(SYS_RENAMEAT, &[args[0], args[1], args[3], args[4]])
+}
+
+/// No flags removes only what is not a directory.
+fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(0);
+    builder.system_call(SYS_UNLINKAT, &[args[0], args[1], flags])
 }
 
 /// `fstat` fills a `struct stat` in the frame, and the routine returns the

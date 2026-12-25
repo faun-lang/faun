@@ -16,6 +16,7 @@ import shared.lines {
   fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
 }
 import system {open!}
+import paths {rename_beneath!, remove_beneath!}
 import streams {room, without_writing, read_count}
 import calls {
   Handle,
@@ -35,15 +36,18 @@ import calls {
 
 export {Files.*, InputFile, OutputFile, EditFile}
 
-# The capability to open files under the working directory.
+# The capability to open, rename and remove files under the working directory.
 #
 # Separate path components with `/`. An absolute path, or one that leaves the
 # working directory through `..`, returns `Error(Escapes)`. A path with a zero
 # byte returns `Error(Malformed)`.
 #
 # A link that leaves it also returns `Error(Escapes)`, and on Windows every
-# link does. On macOS 15 the error may be `Error(Denied)`. A reserved name on
-# Windows, such as `CON`, returns `Error(Malformed)`.
+# link does. On macOS 15 and WASI the error may be `Error(Denied)`. A reserved
+# name on Windows, such as `CON`, returns `Error(Malformed)`.
+#
+# On WASI, paths start at the first folder that the runtime gives the program.
+# If it gives none, every open fails.
 #
 # ```faun
 # import faun {close_after!}
@@ -67,12 +71,36 @@ Files : [Files].(
   open!(_, name) -> opening!(path(name)?, Reading, 8).map(InputFile)
 
   # Opens a file to write, in the given mode.
+  #
+  # `Overwrite` empties the file when it opens, so a later failed write leaves
+  # the file with only what was written.
   open_output! : (Files, Str, OutputMode) => Result(OutputFile, OpenError)
   open_output!(_, name, mode) -> opening!(path(name)?, Writing(mode), 8).map(OutputFile)
 
   # Opens a file for reading and writing at specified byte offsets.
   open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
   open_edit!(_, name, mode) -> opening!(path(name)?, Editing(mode), 8).map(EditFile)
+
+  # Renames the file at the first path to the second, replacing any file there.
+  # The second path can be in another directory.
+  #
+  # Another program that opens the second path finds the old file or the new
+  # one, never a part of one. To replace a file safely, write a new file beside
+  # it, close it, then rename it.
+  #
+  # Also renames a directory, if nothing is at the second path. Renames a
+  # symbolic link itself. Returns `Error(Missing)` if the first path or the
+  # directory of the second does not exist, and `Error(Unsupported)` if the
+  # paths are on different file systems. After an error, both paths are
+  # unchanged.
+  rename! : (Files, Str, Str) => Result({}, OpenError)
+  rename!(_, from, to) -> rename_beneath!(from, to)
+
+  # Removes a file, or a symbolic link itself.
+  #
+  # Returns `Error(IsADirectory)` for a directory, or `Error(Denied)` on macOS.
+  remove! : (Files, Str) => Result({}, OpenError)
+  remove!(_, name) -> remove_beneath!(name)
 )
 
 # Open `path`, asking again, up to `tries` times, where the error is passing.
@@ -132,6 +160,7 @@ InputFile : [InputFile(Handle)].(
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
+  # `Reader.fold_lines!` passes lines as bytes, whatever they contain.
   fold_lines! :
     (InputFile, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), NotUtf8])
   fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))

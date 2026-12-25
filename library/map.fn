@@ -129,8 +129,8 @@ Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat
 
   # Returns the map with a function applied to the value bound to the key.
   #
-  # A missing key leaves the map unchanged. Use `update_or` to bind a
-  # missing key.
+  # An equal key replaces the stored key, as with `insert`. A missing key
+  # leaves the map unchanged. Use `update_or` to bind a missing key.
   update : (Map(k, v), k, v -> v) -> Map(k, v) where Hashable(k)
   update(map, key, change) -> (
     Map({hasher, slots, index, size}) = map
@@ -149,7 +149,8 @@ Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat
   # Returns the map with `key` bound to `change(value)` if the key exists
   # or to `change(missing)` if it is absent.
   #
-  # A missing key goes at the end. See also `update`.
+  # In either case, the entry stores the supplied key. A missing key goes at
+  # the end. See also `update`.
   update_or : (Map(k, v), k, v, v -> v) -> Map(k, v) where Hashable(k)
   update_or(Map({hasher, slots, index, size}), key, missing, change) -> (
     digest = digest_of(hasher, key)
@@ -450,10 +451,10 @@ resized(Map({hasher, slots, index, size})) if (
 )
 resized(map) -> map
 
-# Sixteenths of an index of `room` places that may name slots. A walk through
-# an emptier index ends sooner, and more often where the processor expects.
-# So one that has grown is kept less than half full, which 2^n keys would
-# fill, until it takes over a megabyte: then memory counts for more.
+# The most slots an index of `room` places may name, in sixteenths of `room`.
+# Lookups are faster when it's less than half full, and 2^n keys would fill
+# exactly half, so the limit is 7. An index over a megabyte uses 12 to save
+# memory, and one of 16 places uses 12 because 7 slowed down small maps.
 share_of : Nat -> Nat
 share_of(room) -> if room > 16 & room <= 0x20000 then 7 else 12
 
@@ -490,3 +491,25 @@ indexed([Removed, *rest], position, index, mask, hasher) ->
 placed : (List(U64), U64, U64) -> List(U64)
 placed(index, mask, entry) ->
   index.set(free_from(index, mask, home_of(entry, mask)), entry)
+
+# Labels with one id are equal, whatever their text.
+Label : {id: Nat, text: Str}.(
+  equals : (Label, Label) -> Bool
+  equals(Label({id: a, *}), Label({id: b, *})) -> a == b
+
+  hash_into : (Label, h) -> h where Hasher(h)
+  hash_into(Label({id, *}), hasher) -> id.hash_into(hasher)
+
+  text : Label -> Str
+  text(Label({text, *})) -> text
+)
+
+old : Label
+old = Label({id: 1, text: "old"})
+
+new : Label
+new = Label({id: 1, text: "new"})
+
+expect Map.of_list([(old, 1)]).insert(new, 2).keys().map(.text()) == ["new"]
+expect Map.of_list([(old, 1)]).update(new, |n| n).keys().map(.text()) == ["new"]
+expect Map.of_list([(old, 1)]).update_or(new, 0, |n| n).keys().map(.text()) == ["new"]

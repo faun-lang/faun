@@ -18,42 +18,38 @@ use crate::system::{FMA, Raw, System};
 use faun_machine::ir::byte_lanes::{Chunk, Step};
 use faun_machine::ir::{Direction, Line, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
-use faun_regalloc::parallel_copy::{self, CopySource, MovePlan};
+use faun_regalloc::parallel_copy::{self, MovePlan};
 use faun_regalloc::registers::SpillSlot;
 use faun_regalloc::selection::{Lends, Machine as _};
 use faun_regalloc::{FrameOrder, FunctionId};
 
 type Place = parallel_copy::Place<Reg>;
-type CopyMove = parallel_copy::Move<Reg>;
+type Move = parallel_copy::Move<Reg>;
 
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
 
 /// Swapping a cycle of moves broken through [`COPY_SCRATCH`] takes one
 /// instruction a register, where moving took one more, and two more for the
 /// save.
-fn exchanged_cycle(moves: &[CopyMove]) -> Option<Vec<Reg>> {
+fn exchanged_cycle(moves: &[Move]) -> Option<Vec<Reg>> {
     let register = |place| match place {
         Place::Register(reg) if !reg.is_xmm() && reg != COPY_SCRATCH => Some(reg),
         _ => None,
     };
-    let source = |movement: &CopyMove| {
-        let CopySource::Place(place) = movement.source();
-        place
-    };
     let first = moves.first()?;
-    if first.destination() != Place::Register(COPY_SCRATCH) {
+    if first.destination != Place::Register(COPY_SCRATCH) {
         return None;
     }
-    let mut cycle = vec![register(source(first))?];
+    let mut cycle = vec![register(first.source)?];
     for movement in &moves[1..] {
         let last = *cycle.last()?;
-        if movement.destination() != Place::Register(last) {
+        if movement.destination != Place::Register(last) {
             return None;
         }
-        if source(movement) == Place::Register(COPY_SCRATCH) {
+        if movement.source == Place::Register(COPY_SCRATCH) {
             return (cycle.len() > 1).then_some(cycle);
         }
-        let next = register(source(movement))?;
+        let next = register(movement.source)?;
         if cycle.contains(&next) {
             return None;
         }
@@ -645,7 +641,7 @@ impl<'a> Lowering<'a> {
 
     /// The allocation keeps only the moves into memory that write something a
     /// slot does not already hold.
-    fn emit_moves_keeping(&mut self, moves: &[CopyMove], owner: FunctionId) {
+    fn emit_moves_keeping(&mut self, moves: &[Move], owner: FunctionId) {
         let mut at = 0;
         while at < moves.len() {
             if let Some(swapped) = exchanged_cycle(&moves[at..]) {
@@ -659,8 +655,7 @@ impl<'a> Lowering<'a> {
             }
             let movement = &moves[at];
             at += 1;
-            let CopySource::Place(source) = movement.source();
-            match (source, movement.destination()) {
+            match (movement.source, movement.destination) {
                 (Place::Register(src), Place::Register(dst)) if src != dst => {
                     self.out.mov_reg(dst, src, RegisterWidth::Word);
                 }
@@ -1705,12 +1700,11 @@ fn displacement(offset: Offset) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use faun_regalloc::parallel_copy::{self, Copy as ParallelCopy};
 
-    fn planned(copies: &[(Place, Place)]) -> Vec<CopyMove> {
+    fn planned(copies: &[(Place, Place)]) -> Vec<Move> {
         let copies: Vec<_> = copies
             .iter()
-            .map(|&(from, to)| ParallelCopy::between(from, to))
+            .map(|&(from, to)| Move::between(from, to))
             .collect();
         let temporary = parallel_copy::temporary(&copies, Some(COPY_SCRATCH));
         parallel_copy::plan(&copies, Some(temporary))

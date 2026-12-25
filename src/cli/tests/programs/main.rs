@@ -7,5 +7,6 @@ mod examples;
 mod lines;
 mod network;
 mod reader;
+mod renaming;
 mod standard_containers;
 mod standard_list;

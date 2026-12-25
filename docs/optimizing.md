@@ -203,6 +203,11 @@ before trying again.
   the last.** concordance took less time, but save-load 14% more, since its
   blocks no longer came in the order of their addresses, and
   conjugate-gradient's peak rose from 277 to 323 MB.
+- **Giving lists back to the system from 32 KiB, not 128.** group-by's peak
+  fell from 695 to 490 MB, with bindings no longer sunk into a match of one
+  arm, but the benchmarks took 3% longer on average and sorted-map 24%.
+- **Not keeping freed large blocks.** nl-means's peak fell from 148 to 116 MB,
+  but it took 37% longer.
 - **Jumping from a freed large block to the end of what was used,** to pass
   fewer blocks in use when searching for room. concordance took 15% less time,
   but peak memory rose 72% on sat and 17% on concordance: the holes jumped over

@@ -3,3 +3,5 @@ error: `shapes` does not export `Secret`
   |
 3 | import shapes {Secret}
   |                ^^^^^^
+  |
+  = note: a tag needs no import, and a constructor is exported with its type

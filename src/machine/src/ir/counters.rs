@@ -368,7 +368,8 @@ impl Counters {
             .collect();
         let fixed: Vec<_> = gone.iter().map(|gone| gone.fixed(b, &before)).collect();
         self.loops.push(Some(dropped.clone()));
-        let fresh = b.loop_(
+        let fresh = b.loop_at(
+            &kept(&rebuild.held(body), &dropped),
             &kept(&before, &dropped),
             &rebuild.classes(results),
             |b, now| {

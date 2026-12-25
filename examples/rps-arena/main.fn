@@ -117,7 +117,7 @@ finish!(host, Ok(table)) -> (
   0
 )
 finish!(host, Error(message)) -> (
-  _ = host.stderr.write!("${message}\n".to_utf8())
+  host.eprintln!(message)
   2
 )
 
