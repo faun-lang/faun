@@ -32,22 +32,19 @@ macro_rules! listed {
 pub mod ast;
 mod block_line;
 mod brackets;
-mod declarations;
+mod code;
 mod discarded;
 mod error;
-mod foreign;
 mod grammar;
 pub mod highlight;
 mod joints;
 pub mod lex;
-mod likely;
 mod lines;
 pub mod literal;
-mod nearby;
+mod mistakes;
 mod patterns;
 mod placement;
 mod reordered;
-mod unexpected;
 pub mod ungrouped;
 pub mod visit;
 

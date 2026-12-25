@@ -13,8 +13,8 @@ use super::ast::{
     Expr, ExprId, ExprKind, HeaderDecl, ImportDecl, Item, MethodItem, Name, Results, Run,
     SignatureDecl, Span, Tree, Type, TypeId, WrittenArrow,
 };
+use super::code::short;
 use super::error::{LateCheck, SyntaxError};
-use super::nearby::short;
 use super::patterns::{Patterns, Taker};
 use faun_diagnostics::syntax::definitions::{self, FileItem};
 

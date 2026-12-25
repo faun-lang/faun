@@ -8,7 +8,7 @@
 use super::ast::Span;
 use super::error::SyntaxError;
 use super::lex::{BYTE_ORDER_MARK, Kind, Token};
-use super::unexpected::unclosed;
+use super::mistakes::unclosed;
 use faun_diagnostics::syntax::tokens as token_errors;
 use std::ops::RangeInclusive;
 

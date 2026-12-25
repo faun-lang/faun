@@ -506,8 +506,6 @@ pub enum Index<'a> {
     Slice {
         from: Option<&'a str>,
         to: Option<&'a str>,
-        /// The number of elements in the slice, if both ends are known.
-        count: Option<&'a str>,
     },
     /// `value["key"]`, whose key could be the name of a field.
     Key {
@@ -548,12 +546,11 @@ fn instead_of_brackets(value: &str, index: Index<'_>) -> String {
             format!("call `get`, which returns a `Result`: `{value}.get({index})`")
         }
         Index::Last => format!("call `last`, which returns a `Result`: `{value}.last()`"),
-        Index::Slice { from, to, count } => {
+        Index::Slice { from, to } => {
             let dropped = from.map_or_else(String::new, |from| format!(".drop({from})"));
-            let kept = match (count, to) {
-                (Some(count), _) | (None, Some(count)) => format!(".keep({count})"),
-                (None, None) => String::new(),
-            };
+            let kept = to.map_or_else(String::new, |to| {
+                format!(".keep({})", slice_length(from, to))
+            });
             format!("call the list's methods: `{value}{dropped}{kept}`")
         }
         Index::Key {
@@ -578,6 +575,17 @@ fn instead_of_brackets(value: &str, index: Index<'_>) -> String {
             format!("bind a changed copy: `{value} = {value}.insert({key}, {new})`")
         }
         Index::Unknown => format!("call `get`, which returns a `Result`: `{value}.get(…)`"),
+    }
+}
+
+/// Returns `2` for `1` and `3`, or `n - 1` for `1` and `n`.
+fn slice_length(from: Option<&str>, to: &str) -> String {
+    let Some(from) = from else {
+        return to.to_owned();
+    };
+    match (from.parse::<usize>(), to.parse::<usize>()) {
+        (Ok(from), Ok(to)) => to.saturating_sub(from).to_string(),
+        _ => format!("{to} - {from}"),
     }
 }
 

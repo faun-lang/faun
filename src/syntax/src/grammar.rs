@@ -28,13 +28,13 @@ use super::ast::Module;
 use super::ast::{
     Arm, Expr, ExprId, ExprKind, Field, Guarded, Name, Pooled, Run, Span, StringPart, Tree, TypeId,
 };
+use super::code::{Code, short};
 use super::error::{LateCheck, SyntaxError};
 use super::joints::Joints;
 use super::lex::{Kind, Token};
 use super::lines::ItemBuilder;
-use super::nearby::short;
+use super::mistakes::Unexpected;
 use super::patterns::{Patterns, Written};
-use super::unexpected::Unexpected;
 use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::tokens as token_errors;
@@ -296,11 +296,17 @@ impl Parser<'_> {
 
     fn unexpected(&self) -> Unexpected<'_> {
         Unexpected {
-            tokens: self.tokens,
-            line: self.line,
+            code: self.code(),
             at: self.at,
-            source: self.source,
             expected: &self.expected,
+        }
+    }
+
+    const fn code(&self) -> Code<'_> {
+        Code {
+            tokens: self.tokens,
+            source: self.source,
+            line: self.line,
         }
     }
 
