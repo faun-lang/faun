@@ -35,7 +35,7 @@ use super::{
 };
 
 pub(crate) fn heads(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let sites = sites(program, &recognised);
     if sites.is_empty() {
         return;

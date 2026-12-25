@@ -36,7 +36,7 @@ use super::{
 
 /// Rewrite every reversal onto nothing of such a walk started on nothing.
 pub(crate) fn downward(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let ids: Vec<FnId> = program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id))

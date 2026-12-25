@@ -22,7 +22,7 @@ use super::sequence::{write_drop, write_length, write_reverse_onto, write_take};
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId};
 
 pub(crate) fn filled(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     for id in (0..program.functions().len()).map(FnId::at) {
         let Some(mut body) = program.function(id).body() else {
             continue;
@@ -274,7 +274,7 @@ struct Slices {
 
 impl Slices {
     fn of(program: &mut Program, list: TypeId, count: TypeId) -> Self {
-        let recognised = program.recognised().clone();
+        let recognised = program.recognised();
         let known = |program: &Program, operation, params: &[TypeId]| {
             recognised.sequence_over(program, operation, params)
         };

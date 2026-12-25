@@ -38,7 +38,7 @@ struct GuardedWalk {
 
 #[must_use]
 pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
-    let recognised = program.recognition();
+    let recognised = program.recognised();
     let found: Vec<_> = (0..program.functions().len())
         .map(FnId::at)
         .filter(|&id| id != program.entry())

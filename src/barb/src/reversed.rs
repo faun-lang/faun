@@ -24,7 +24,7 @@ use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
 /// Rewrite every walk that pushes onto an accumulator it only ever returns
 /// reversed to append to it, where every caller starts it empty.
 pub(crate) fn unreversed(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let callers = Callers::of(program);
     let walks: Vec<Walk> = program
         .function_ids()
@@ -266,7 +266,6 @@ impl Reader<'_> {
         match self.program.expr(expr) {
             Expr::Call(_, args) if calls_itself => self.passing(self.program.atoms(args), origins),
             Expr::Call(callee, args) => {
-                // A definition written since recognition has no entry.
                 let reverses =
                     self.recognised.sequence(callee) == Some(SequenceOperation::ReverseOnto);
                 match self.program.atoms(args) {

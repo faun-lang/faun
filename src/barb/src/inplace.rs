@@ -15,7 +15,7 @@ use super::{
 };
 
 pub(crate) fn in_place(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let walks = found(program, &recognised);
     let mut operations = HashMap::default();
     let mut placings = HashMap::default();

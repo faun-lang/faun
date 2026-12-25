@@ -19,7 +19,7 @@ use super::{Arm, Atom, CtorId, Expr, FnId, Local, Program, TypeId, TypeShape, ty
 
 pub(crate) fn products(program: &mut Program) {
     let entry = program.entry();
-    let recognised = program.recognition().into_owned();
+    let recognised = program.recognised();
     let found: Vec<(FnId, Vec<Option<CtorId>>)> = program
         .function_ids()
         .filter(|&id| id != entry && !recognised.is_recognised(id))

@@ -29,7 +29,7 @@ use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperati
 /// Pass each list or element a newly built list is put after to the call
 /// building it.
 pub(crate) fn seed(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let builders = Builders::of(program, &recognised);
     if !builders.any() {
         return;

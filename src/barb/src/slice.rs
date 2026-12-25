@@ -34,7 +34,7 @@ use super::{
 /// count each run instead, where every caller starts it with an empty
 /// accumulator. Return the new definitions for fusion before sweeping.
 pub(crate) fn slices(program: &mut Program) -> Vec<FnId> {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let callers = Callers::of(program);
     let walks: Vec<Walk> = program
         .function_ids()

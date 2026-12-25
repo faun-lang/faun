@@ -406,7 +406,7 @@ fn expansion(
 /// Inline only the selected straight-line arm. Leave recursive functions
 /// intact for lowering to loops and for whole-function recognition.
 pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     let Some((guards, callers)) = candidates(p, &recognised) else {
         return;
     };

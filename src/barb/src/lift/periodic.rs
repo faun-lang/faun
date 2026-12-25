@@ -10,7 +10,7 @@ use crate::{
 };
 
 pub(crate) fn lift(p: &mut Program) {
-    let known = p.recognised().clone();
+    let known = p.recognised();
     if !known
         .iter()
         .any(|(_, meaning)| meaning == Meaning::Arithmetic(Operation::Mod))

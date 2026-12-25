@@ -8,7 +8,7 @@ use crate::{
 };
 
 pub(super) fn reduce(p: &mut Program) {
-    let known = p.recognised().clone();
+    let known = p.recognised();
     for id in p.function_ids() {
         if !known.is_recognised(id)
             && let Some(sum) = repeated(p, &known, id)

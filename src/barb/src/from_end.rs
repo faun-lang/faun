@@ -33,7 +33,7 @@ use super::{
 /// Rewrite every call of a walk passed a list reversed onto nothing, read by
 /// that call alone, to walk the list from its end.
 pub(crate) fn from_end(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let count = program.functions().len();
     let mut walks: HashMap<(FnId, usize), Option<FromEnd>> = HashMap::default();
     let mut bodies = Vec::new();

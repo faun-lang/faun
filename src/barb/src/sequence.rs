@@ -6,8 +6,9 @@ use super::walk::{bound, split_arms, top_match};
 use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, TypeId, TypeShape};
 use super::{Builder, SequenceOperation, type_shape};
 
-/// The list operation that each function computes. `arithmetic` has the
-/// recognized operations on natural numbers, which `length` can use to count.
+/// The list operation that each function computes. `arithmetic` lists
+/// the functions that compute `+` and other operations, because a function that
+/// returns a list's length may count with `+`.
 pub(super) fn recognise(
     program: &Program,
     arithmetic: &Recognised,
@@ -493,7 +494,7 @@ pub(super) fn write_prepend(program: &mut Program, list: TypeId, reverse: FnId) 
 /// Define an append for each type of list joined without one.
 pub(super) fn write_appends(program: &mut Program) {
     use SequenceOperation::{Append, Prepend};
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     for join in program.function_ids() {
         if recognised.sequence(join) != Some(Prepend) {
             continue;

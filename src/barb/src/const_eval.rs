@@ -45,7 +45,6 @@ impl ConstEvaluator {
         super::validate(&program)?;
         super::canonical(&mut program);
         super::floats::recognise(&mut program);
-        program.recognised();
         Ok(Self { program })
     }
 
@@ -69,7 +68,7 @@ impl ConstEvaluator {
             .zip(arguments)
             .map(|(owner, number)| OwnedConstant::number(types, *owner, number))
             .collect();
-        let recognised = self.program.recognition();
+        let recognised = self.program.recognised();
         let evaluator = Evaluator {
             program: &self.program,
             recognised: &recognised,

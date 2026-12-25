@@ -76,7 +76,7 @@ pub(super) fn leaves(program: &mut Program) {
 }
 
 fn rewrite(program: &mut Program, recursions: Recursions) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let graph = program.graph();
     let calls = Calls {
         recognised: &recognised,

@@ -399,7 +399,7 @@ fn canonical_classes(
         classes,
     } = emit(program, found, &identity);
     // Width analysis only needs intervals, which are cheaper than relations.
-    let recognised = first.recognition().into_owned();
+    let recognised = first.recognised();
     let fields = super::ranges::fields(&first, &recognised, assumed);
     let buckets = by_class(&first, &fields, &classes)
         .map(|(class, numbers)| (class, flow_type(flow, class), numbers))
@@ -579,7 +579,7 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
         ..Flow::default()
     };
     let policies = copy_policies(program);
-    let recognised = program.recognition();
+    let recognised = program.recognised();
     let mut within = vec![false; count];
     for round in &program.graph().rounds {
         for &id in round {
@@ -662,7 +662,7 @@ const COPIED: usize = 24;
 /// Analyze a large definition once to avoid spending more on its copies than
 /// specialization saves.
 fn copy_policies(program: &Program) -> Vec<CopyPolicy> {
-    let recognised = program.recognition();
+    let recognised = program.recognised();
     program
         .function_ids()
         .map(|id| {

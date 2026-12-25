@@ -7,6 +7,8 @@
 
 mod overwrite;
 
+use std::rc::Rc;
+
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
@@ -21,7 +23,7 @@ use super::{
 const UNREAD: Atom = Atom(Local(u32::MAX));
 
 pub(crate) fn positions(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let pure = program.graph().pure(program, &recognised);
     let mut indexed = Indexed {
         recognised,
@@ -227,7 +229,7 @@ struct Site {
 
 struct Indexed<'a> {
     program: &'a mut Program,
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     pure: Vec<bool>,
     producers: HashMap<FnId, Option<Producer>>,
     readers: HashMap<(FnId, usize), Option<Reader>>,

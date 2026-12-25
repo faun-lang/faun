@@ -54,9 +54,9 @@ pub(super) fn natural(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId)>
 /// Find the functions that compute an [`Operation`] on natural numbers.
 pub(super) fn recognise(program: &Program) -> Recognised {
     let mut found = Recognised::none(program.functions().len());
-    let mut walks = vec![None; found.len()];
-    let mut unknown: Vec<_> = (0..found.len())
-        .map(FnId::at)
+    let mut walks = vec![None; program.functions().len()];
+    let mut unknown: Vec<_> = program
+        .function_ids()
         .filter(|&id| combines_naturals(program, id))
         .map(|id| (id, comes_back(program, id)))
         .collect();

@@ -10,6 +10,8 @@ mod locals;
 mod matches;
 mod semantic;
 
+use std::rc::Rc;
+
 use self::locals::{Locals, Mark};
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
@@ -149,7 +151,7 @@ pub(super) fn inline_loops(program: &mut Program) {
     const ROUNDS: usize = 3;
     for _ in 0..ROUNDS {
         let limits = InlineLimits::for_program(program);
-        let recognised = program.recognised().clone();
+        let recognised = program.recognised();
         let Some(inlining) = Inlining::for_loops(program, limits, &recognised) else {
             return;
         };
@@ -367,7 +369,7 @@ impl Rewrite<'_> {
 struct Rewrite<'a> {
     program: &'a mut Program,
     /// Preserve recognized equations so later passes can still recognize them.
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     inlining: Option<Inlining>,
     rules: Rules,
     budget: Budget,
@@ -474,9 +476,9 @@ impl<'a> Rewrite<'a> {
         only: Option<&[FnId]>,
     ) -> (Self, Vec<FnId>) {
         let recognised = if matches!(rules, Rules::Recognition) {
-            Recognised::none(program.functions().len())
+            Rc::default()
         } else {
-            program.recognised().clone()
+            program.recognised()
         };
         let pure = if rules.simplifies() || rules.reads_through() {
             program.graph().pure(program, &recognised)

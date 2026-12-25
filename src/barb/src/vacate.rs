@@ -41,7 +41,7 @@ use super::{
 /// Take each element out of the list it is read from, where it is written
 /// back changed.
 pub(crate) fn vacate(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let mut bodies = Vec::new();
     let mut fillers = Fillers::default();
     for id in (0..program.functions().len()).map(FnId::at) {

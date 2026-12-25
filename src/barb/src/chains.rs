@@ -57,7 +57,7 @@ fn chained(program: &Program) -> Vec<TypeId> {
     if found.0.iter().all(|&extended| !extended) {
         return Vec::new();
     }
-    found.decline_listed(program, &program.recognition());
+    found.decline_listed(program, &program.recognised());
     found.decline_external(program);
     found.decline_waiting(program);
     (0..found.0.len())

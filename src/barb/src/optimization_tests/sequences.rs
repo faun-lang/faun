@@ -529,7 +529,7 @@ fn recognizes_reversals_and_prepends() {
         let reversed = b.call(w.reverse, &[args[0], empty]);
         b.call(w.reverse, &[reversed, args[1]])
     });
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     let of = |id: FnId| recognised.sequence(id);
     assert_eq!(of(w.reverse), Some(crate::SequenceOperation::ReverseOnto));
     assert_eq!(of(extend), Some(crate::SequenceOperation::Prepend));
@@ -572,7 +572,7 @@ fn recognizes_replacements() {
     let bumped = replace(&mut p, "bumped", true);
     crate::fixture::enter(&mut p, &[put, bumped]);
     validate(&p).unwrap();
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     let of = |id: FnId| recognised.sequence(id);
     assert_eq!(of(put), Some(crate::SequenceOperation::Replace));
     assert_eq!(of(bumped), None);
@@ -1251,7 +1251,7 @@ fn combines_two_reversals_into_prepend() {
     validate(&p).unwrap();
     let called = callees(&p, joined);
     assert!(!called.contains(&w.reverse), "{}", p.render());
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     assert!(
         called
             .iter()
@@ -2717,7 +2717,7 @@ fn host_reading(reading: Reading) -> (Program, Walks, FnId, FnId) {
 }
 
 fn read_places(p: &Program) -> Vec<crate::ReadPlace> {
-    let reads = crate::filled::host_reads(p, &p.recognition());
+    let reads = crate::filled::host_reads(p, &p.recognised());
     reads.iter().map(|read| read.place).collect()
 }
 

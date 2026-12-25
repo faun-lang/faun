@@ -24,8 +24,8 @@ const MOST_REPEATED: usize = 4;
 const MOST_WAYS: usize = 4;
 
 /// Each definition with a match [`Chosen::arms`] finds.
-pub(super) fn choosing(program: &mut Program) -> Vec<FnId> {
-    let recognised = program.recognised().clone();
+pub(super) fn choosing(program: &Program) -> Vec<FnId> {
+    let recognised = program.recognised();
     program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id))

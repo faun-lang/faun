@@ -1495,7 +1495,7 @@ fn moves_a_lone_helper_into_its_loop() {
         small_callee: 0,
         ..InlineLimits::default()
     };
-    let recognised = p.recognised().clone();
+    let recognised = p.recognised();
     let mut policy = super::inline::Inlining::for_loops(&p, limits, &recognised).unwrap();
     assert_eq!(policy.loops(&p, &recognised), [caller]);
     policy.begin_function();

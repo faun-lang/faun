@@ -1,7 +1,6 @@
 //! This module owns Barb's program storage and construction interfaces.
 
 use rustc_hash::FxHashMap as HashMap;
-use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
@@ -71,7 +70,7 @@ pub struct Program {
     spelled: Derived<HashMap<Box<str>, Symbol>>,
     pub(super) entry: Option<FnId>,
     /// Equivalent body rewrites preserve recognition results.
-    recognised: Derived<Recognised>,
+    recognised: Derived<OnceCell<Rc<Recognised>>>,
     graph: Derived<OnceCell<Rc<Graph>>>,
     floats_walked: bool,
     /// See [`super::Target::floats`].
@@ -272,24 +271,12 @@ impl Program {
         Rc::clone(self.graph.0.get_or_init(|| Rc::new(Graph::of(self))))
     }
 
-    pub(super) fn recognised(&mut self) -> &Recognised {
-        if !self.has_cached_recognition() {
-            self.recognised.0 = self.recognise();
-        }
-        &self.recognised.0
-    }
-
-    pub(super) fn recognition(&self) -> Cow<'_, Recognised> {
-        if self.has_cached_recognition() {
-            Cow::Borrowed(&self.recognised.0)
-        } else {
-            Cow::Owned(self.recognise())
-        }
-    }
-
-    /// Redefinition clears recognition even if the function count stays fixed.
-    const fn has_cached_recognition(&self) -> bool {
-        self.recognised.0.len() == self.functions.len()
+    /// The functions that the compiler recognizes. The table is kept until
+    /// [`Self::redefined`] clears it. [`Self::replace_body`] and [`Self::write`]
+    /// keep it, so they must not change what a recognized function computes.
+    pub(super) fn recognised(&self) -> Rc<Recognised> {
+        let recognised = self.recognised.0.get_or_init(|| Rc::new(self.recognise()));
+        Rc::clone(recognised)
     }
 
     fn recognise(&self) -> Recognised {
@@ -318,7 +305,7 @@ impl Program {
 
     #[must_use]
     pub(crate) fn assuming(&self, assumed: &super::Assumed) -> Facts {
-        super::facts::analyze(self, self.recognition().into_owned(), assumed)
+        super::facts::analyze(self, self.recognised(), assumed)
     }
 
     pub(crate) fn for_target(
@@ -339,7 +326,7 @@ impl Program {
     }
 
     pub(super) fn redefined(&mut self) {
-        self.recognised.0 = Recognised::default();
+        self.recognised.0.take();
         self.graph.0.take();
     }
 

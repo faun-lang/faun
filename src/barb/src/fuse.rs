@@ -10,6 +10,8 @@ mod exposed;
 mod segments;
 mod together;
 
+use std::rc::Rc;
+
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -184,7 +186,7 @@ impl Deferred {
 struct Fusion<'a> {
     runs: Option<&'a [FnId]>,
     program: &'a mut Program,
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     pure: Vec<bool>,
     producers: HashMap<FnId, Option<Producer>>,
     consumers: HashMap<FnId, Option<Consumer>>,
@@ -206,7 +208,7 @@ const REST: Atom = Atom(Local(u32::MAX - 1));
 
 impl<'a> Fusion<'a> {
     fn new(program: &'a mut Program, runs: Option<&'a [FnId]>) -> Self {
-        let recognised = program.recognised().clone();
+        let recognised = program.recognised();
         Self {
             runs,
             pure: program.graph().pure(program, &recognised),

@@ -116,9 +116,8 @@ fn replacement(
 }
 
 /// Which parameters of each definition are read, by definition.
-fn read(program: &mut Program) -> Vec<Vec<bool>> {
-    let known = program.recognised().clone();
-    let program = &*program;
+fn read(program: &Program) -> Vec<Vec<bool>> {
+    let known = program.recognised();
     let entry = program.entry();
     let mut reader = Reader {
         program,

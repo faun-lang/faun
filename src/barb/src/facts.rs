@@ -3,6 +3,8 @@
 use num_bigint::BigUint;
 use num_traits::Zero;
 
+use std::rc::Rc;
+
 use super::recognised::Recognised;
 use crate::float::Float;
 
@@ -145,7 +147,7 @@ impl SequenceOperation {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     ranges: Ranges,
     affine: Vec<Option<Affine>>,
     trees: Vec<super::TreeRole>,
@@ -212,7 +214,7 @@ impl Facts {
     }
 
     /// A floating comparison proven from this expression's value semantics.
-    pub(super) const fn recognised(&self) -> &Recognised {
+    pub(super) fn recognised(&self) -> &Recognised {
         &self.recognised
     }
 
@@ -361,7 +363,7 @@ impl Facts {
 #[must_use]
 pub(super) fn analyze(
     program: &Program,
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     assumed: &super::Assumed,
 ) -> Facts {
     let ranges = super::ranges::analyze(program, &recognised, assumed);

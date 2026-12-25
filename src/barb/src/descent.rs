@@ -40,7 +40,7 @@ use super::{Atom, Body, CtorId, Expr, FnId, Local, Operation, Program, TypeId, T
 
 /// Rewrite every definition of that shape.
 pub(crate) fn descend(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let count = program.functions().len();
     let mut bodies = Vec::new();
     for at in 0..count {

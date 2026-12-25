@@ -37,19 +37,14 @@ impl Recognised {
         Self((0..functions).map(|_| None).collect())
     }
 
-    /// The number of functions that were searched.
-    pub(super) const fn len(&self) -> usize {
-        self.0.len()
-    }
-
     /// Record a function that wasn't recognized before.
     pub(super) fn insert(&mut self, id: FnId, meaning: Meaning) {
         let known = self.0[id].replace(meaning);
         debug_assert_eq!(known, None, "a function has one meaning");
     }
 
-    /// Record each function that `meaning` recognizes. It is called with the
-    /// functions recognized before, and only for the others.
+    /// Call `meaning` on each function that isn't recognized yet, and record the
+    /// results. Every call receives the table as it was before the search.
     pub(super) fn search(&mut self, meaning: impl Fn(&Self, FnId) -> Option<Meaning>) {
         let found: Vec<_> = (self.0.ids())
             .filter(|&id| !self.is_recognised(id))
