@@ -484,6 +484,27 @@ pub(super) fn write_prepend(program: &mut Program, list: TypeId, reverse: FnId) 
     prepend
 }
 
+/// Define an append for each type of list joined without one.
+pub(super) fn write_appends(program: &mut Program) {
+    use SequenceOperation::{Append, Prepend};
+    let recognised = program.recognised().clone();
+    for join in (0..recognised.sequences.len()).map(FnId::at) {
+        if recognised.sequences[join.index()] != Some(Prepend) {
+            continue;
+        }
+        let list = program.params(join)[0];
+        let Some(seq) = sequence(program, list) else {
+            continue;
+        };
+        let element = program.fields(seq.push)[1 - seq.recursive];
+        let first = recognised.sequence_over(program, Prepend, &[list, list]);
+        let append = recognised.sequence_over(program, Append, &[list, element]);
+        if first == Some(join) && append.is_none() {
+            write_append(program, list, element, join);
+        }
+    }
+}
+
 /// The generated body must match the append recognizer.
 pub(super) fn write_append(
     program: &mut Program,

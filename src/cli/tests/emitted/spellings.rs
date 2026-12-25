@@ -4,6 +4,7 @@
 
 use crate::support::assert_gap;
 use crate::support::emitted::{Emitted, Pattern, Stage};
+use crate::support::step_cost::{STEPS, StepCost};
 use faun_machine::ir::Binary;
 use faun_machine::ir::block::Match;
 
@@ -339,4 +340,38 @@ fn a_number_is_its_quotients_multiple_and_its_remainder() {
     ] {
         assert!(rebuilt(whole) < split, "{whole}");
     }
+}
+
+/// Notes which keys a record's fields were read from, a key to a field.
+const NOTED_KEYS: &str = r#"
+    Read(a) : [Read(a, List(Str)), Missing(Str)]
+
+    field : (List(U8), Nat, Str) -> Read(U8)
+    field(row, at, key) -> row.get(at) is (
+      Ok(value) then Read(value, [key])
+      Error(_) then Missing(key)
+    )
+
+    concat : (Read(a), Read(b), (a, b) -> c) -> Read(c)
+    concat(Missing(key), _, _) -> Missing(key)
+    concat(_, Missing(key), _) -> Missing(key)
+    concat(Read(x, xs), Read(y, ys), combine) -> Read(combine(x, y), xs.concat(ys))
+
+    known : List(U8) -> Nat
+    known(row) ->
+      concat.{a: field(row, 0, "a"), b: field(row, 1, "b"), c: field(row, 2, "c")} is (
+        Read({a, b, c}, keys) then a.to_nat() + b.to_nat() * c.to_nat() + (if keys.contains("c") then 1 else 0)
+        Missing(key) then key.size()
+      )
+
+    app : {stdin: List(U8), *} -> Str
+    app({stdin, *}) -> List.range(stdin.size()).map(|at| known(stdin.drop(at))).sum().inspect()
+"#;
+
+/// Lists of one known key joined are one known list.
+#[test]
+fn joining_lists_of_known_keys_joins_nothing() {
+    let step = StepCost::of(NOTED_KEYS);
+    assert_eq!(step.calls_to("seq.join") / STEPS, 0);
+    assert_eq!(step.allocations() / STEPS, 0);
 }

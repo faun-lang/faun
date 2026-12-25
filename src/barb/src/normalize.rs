@@ -50,7 +50,7 @@ impl Rules {
         match self {
             #[cfg(test)]
             Self::Identities => true,
-            Self::Inline | Self::Simplify => true,
+            Self::Inline | Self::Simplify | Self::Reread => true,
             _ => false,
         }
     }
@@ -59,7 +59,7 @@ impl Rules {
         match self {
             #[cfg(any(test, feature = "test-support"))]
             Self::Fold => true,
-            Self::Simplify => true,
+            Self::Simplify | Self::Reread => true,
             _ => false,
         }
     }
@@ -126,6 +126,7 @@ pub(crate) fn normalize_with_limits(program: &mut Program, limits: InlineLimits)
 }
 
 pub(super) fn inline_with_identities(program: &mut Program, limits: InlineLimits) {
+    super::sequence::write_appends(program);
     let inlining = Inlining::new(program, limits);
     let rules = Rules::Inline;
     rewrite(program, inlining, rules, FoldLimits::default(), None);
@@ -750,6 +751,10 @@ impl Rewrite<'_> {
 
     fn evaluated_call(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
+        // Whatever else is worth evaluating was, when it was simplified.
+        if matches!(self.rules, Rules::Reread) && !self.recognised.is_recognised(called) {
+            return None;
+        }
         self.evaluated(Some(called), args, scope, |evaluator, args, budget| {
             evaluator.call(called, args, budget)
         })
@@ -956,6 +961,7 @@ impl Rewrite<'_> {
         Some(match op {
             ReverseOnto | Prepend if empty(0) => args[1],
             Prepend if empty(1) => args[0],
+            Prepend => return self.one_joined(called, args, scope),
             ReverseOnto => return self.short_reverse(called, args, scope),
             Drop if self.small(args[1]) == Some(0) => args[0],
             Drop | Take | Replace if empty(0) => args[0],

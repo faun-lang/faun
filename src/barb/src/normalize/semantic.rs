@@ -1,8 +1,9 @@
 //! Value identities applied before storage or instruction selection.
 use super::{Again, Atom, Called, Expr, FnId, Rewrite, Scope, Step};
+use super::{Budget, FoldLimits};
 use crate::float::{Float, Format, Operation};
 use crate::sequence::{self, SequenceConstructors};
-use crate::{Body, Local, Program};
+use crate::{Body, ConstId, ConstantView, Local, Program, SequenceOperation};
 
 impl Rewrite<'_> {
     /// Reverse a bounded constructor chain directly onto its destination.
@@ -26,6 +27,47 @@ impl Rewrite<'_> {
             result = self.push(Expr::Con(push, fields), scope);
         }
         Some(result)
+    }
+
+    /// A join with a list of one element appends that element, which fusion
+    /// can follow. Machine IR does as well by an element after another join,
+    /// or by known text, and sizes the run they are in once, so those stay.
+    pub(super) fn one_joined(
+        &mut self,
+        called: FnId,
+        args: &[Atom],
+        scope: &mut Scope,
+    ) -> Option<Atom> {
+        let list = self.program.params(called)[1];
+        let element = match self.known(args[1]) {
+            Some(known) => self.only_known(known, list, scope)?,
+            None if self.wrote(args[0]).is_some() => return None,
+            None => *self.short_sequence(args[1], list, 1)?.1.first()?,
+        };
+        let seq = sequence::sequence(self.program, list)?;
+        let ty = self.program.fields(seq.push)[1 - seq.recursive];
+        let append =
+            self.recognised
+                .sequence_over(self.program, SequenceOperation::Append, &[list, ty])?;
+        Some(self.emit(append, &[args[0], element], scope))
+    }
+
+    /// The element of a known list of one, unless it is text.
+    fn only_known(&mut self, list: ConstId, ty: crate::TypeId, scope: &mut Scope) -> Option<Atom> {
+        let recursive = sequence::sequence(self.program, ty)?.recursive;
+        let constant = self.program.constant(list);
+        let ConstantView::Spine(spine) = constant.view() else {
+            return None;
+        };
+        if spine.length() != 1u8.into() || spine.to_bytes().is_some() {
+            return None;
+        }
+        let mut budget = Budget::new(FoldLimits::default());
+        let mut fields = constant.parts(&mut budget).ok()?.fields;
+        let element = self
+            .program
+            .intern_owned(&fields.swap_remove(1 - recursive));
+        Some(self.push(Expr::Static(element), scope))
     }
 
     /// The only recursive call consumes the next known cell. Inlining
@@ -103,7 +145,7 @@ impl Rewrite<'_> {
         let value = self.program.constant(self.known(atom)?);
         let value = super::super::single_field_constant(self.program, value);
         match value.view() {
-            super::super::ConstantView::Natural(n) => n.try_u64().ok(),
+            ConstantView::Natural(n) => n.try_u64().ok(),
             _ => None,
         }
     }
