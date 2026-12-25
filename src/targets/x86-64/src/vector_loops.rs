@@ -5,13 +5,15 @@
 use crate::machine::{Alu, ByteVector, Inst, Packed, Reg};
 use faun_machine::targets::code::Code;
 use faun_machine::targets::code::Label;
+use faun_machine::targets::jumps::landings;
 use std::ops::Range;
 
-pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize]) {
+pub(crate) fn schedule(code: &mut Code<Inst>) {
+    let incoming = landings(code, &[]);
     let mut runs = Vec::new();
     let mut next = 0;
     let mut bodies = Vec::new();
-    for &end in sites {
+    for end in 0..code.insts().len() {
         let Inst::Jump {
             condition: Some(condition),
             target,
@@ -19,7 +21,7 @@ pub(crate) fn schedule(code: &mut Code<Inst>, incoming: &[usize], sites: &[usize
         else {
             continue;
         };
-        let Some((start, invariants)) = counted(code, incoming, target, end) else {
+        let Some((start, invariants)) = counted(code, &incoming, target, end) else {
             continue;
         };
 

@@ -6,6 +6,7 @@
 
 use faun_machine::ir::{DataId, FunctionId, Line, Program};
 use faun_machine::targets::code::Code;
+use faun_machine::targets::jumps::{Flow, Transfer};
 pub(crate) use faun_regalloc::selection::Bitwise;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1044,6 +1045,40 @@ impl Inst {
     }
 }
 
+impl Transfer for Inst {
+    fn flow(&self) -> Flow {
+        match *self {
+            Self::Jump {
+                condition: None,
+                target,
+            } => Flow::Jump(target),
+            Self::Jump {
+                condition: Some(_),
+                target,
+            } => Flow::Branch(target),
+            Self::Call { target } => Flow::Names(target),
+            Self::Return => Flow::Leaves,
+            _ => Flow::Next,
+        }
+    }
+
+    fn retarget(&mut self, label: Label) {
+        if let Self::Jump { target, .. } = self {
+            *target = label;
+        }
+    }
+
+    fn invert(&mut self) {
+        if let Self::Jump {
+            condition: Some(condition),
+            ..
+        } = self
+        {
+            *condition = condition.inverse();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Allocated {
     /// Every label is bound, which the builder checks when it finishes.
@@ -1253,7 +1288,7 @@ impl Assembler {
             return Err(format!("x86 label l{} is not bound", label.index()));
         }
         let mut code = self.code;
-        crate::jumps::thread(&mut code);
+        crate::jumps::finish(&mut code);
         let program = Allocated {
             code,
             functions: self.functions,
