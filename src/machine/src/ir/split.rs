@@ -1512,30 +1512,25 @@ impl Split {
         let olds = source.values(source.region(body).params).to_vec();
         let state: Vec<_> = olds.iter().map(|&param| source.class(param)).collect();
         let mut start = Vec::new();
-        let mut carried = Vec::new();
+        let mut held = Vec::new();
         for (&value, &class) in source.values(initial).iter().zip(&state) {
             match self.widths.words(class) {
                 // A loop iterates at the classes it was written with.
                 1 => {
-                    let value = self.narrow(rebuild, value);
-                    start.push(if b.class(value) == class {
-                        value
-                    } else {
-                        b.convert(class, value)
-                    });
-                    carried.push(class);
+                    start.push(self.narrow(rebuild, value));
+                    held.push(class);
                 }
                 n => {
                     let words = self.words(rebuild, b, value, n);
-                    carried.extend(words.iter().map(|&word| b.class(word)));
+                    held.extend(words.iter().map(|&word| b.class(word)));
                     start.extend(words);
                 }
             }
         }
         let classes = rebuild.classes(results);
         self.loops.push((state.clone(), classes.clone()));
-        let returned = b.loop_carrying(
-            &carried,
+        let returned = b.loop_at(
+            &held,
             &start,
             &self.widths.expanded(&classes),
             |b, params| {

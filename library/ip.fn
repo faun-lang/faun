@@ -42,7 +42,7 @@ Ip : [V4(U32), V6(U64, U64)].(
   # Returns whether the addresses have the same version and bits.
   equals : (Ip, Ip) -> Bool
 
-  # Feeds the address's version and bits to the hasher, and returns the hasher.
+  # Returns the hasher after writing the address's version and bits.
   hash_into : (Ip, h) -> h where Hasher(h)
 
   # Returns the address as Faun source, such as `V4(2130706433)`.

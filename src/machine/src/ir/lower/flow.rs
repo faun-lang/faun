@@ -10,6 +10,13 @@ pub(super) struct EnclosingLoop {
     destination: ReturnTo,
 }
 
+/// What a loop starts with, and the classes it holds that at.
+#[derive(Clone, Copy)]
+pub(super) struct LoopStart<'a> {
+    pub(super) held: &'a [Class],
+    pub(super) args: &'a [ValueId],
+}
+
 impl Lowering<'_> {
     /// Materialize leading constant tables at loop entry. Their managed views
     /// can be borrowed on every iteration and still escape through a result.
@@ -18,7 +25,7 @@ impl Lowering<'_> {
         b: &mut Builder,
         id: barb::FnId,
         mut body: barb::Body,
-        args: &[ValueId],
+        start: LoopStart<'_>,
         returns: &[Class],
         finish: impl FnOnce(&mut Builder, ReturnValue<LoweredValue>),
     ) -> Vec<ValueId> {
@@ -29,12 +36,7 @@ impl Lowering<'_> {
         let written = self.barb.written(id);
         b.write_at(written.map(|place| self.barb.places().somewhere(place)));
         let of_loop = b.writing();
-        // What starts the loop may be of one type where a later round holds another.
-        let carried = match &self.callees[id.index()] {
-            Callee::Inline { params, .. } => params.clone(),
-            _ => args.iter().map(|&arg| b.class(arg)).collect(),
-        };
-        let left = b.loop_carrying(&carried, args, returns, |b, state| {
+        let left = b.loop_at(start.held, start.args, returns, |b, state| {
             b.resume(around);
             b.ends(if self.facts.returns(id) {
                 Termination::Ends
@@ -98,16 +100,27 @@ impl Lowering<'_> {
     ) -> Result<(), String> {
         *self.looping.borrow_mut() = tails;
         let defined = machine.try_define(into, |b, params| {
+            let held = b.parameter_classes(into).to_vec();
             self.round.borrow_mut().push(Round {
                 id,
                 nested,
-                params: b.parameter_classes(into).to_vec(),
+                params: held.clone(),
                 destination: destination.clone(),
             });
             let mut lowered = Ok(());
-            self.source_loop(b, id, body, params, &[], |b, result| {
-                lowered = returned(b, result, destination);
-            });
+            self.source_loop(
+                b,
+                id,
+                body,
+                LoopStart {
+                    held: &held,
+                    args: params,
+                },
+                &[],
+                |b, result| {
+                    lowered = returned(b, result, destination);
+                },
+            );
             lowered
         });
         self.looping.borrow_mut().clear();
@@ -181,11 +194,18 @@ impl Lowering<'_> {
         });
         let looping = self.looping.replace(tails);
         let leaving = self.onward.replace(onward);
-        let next = self.source_loop(b, id, body, args, &params, |b, result| {
-            if let Err(why) = returned(b, result, &destination) {
-                self.record_error(why);
-            }
-        });
+        let next = self.source_loop(
+            b,
+            id,
+            body,
+            LoopStart { held: own, args },
+            &params,
+            |b, result| {
+                if let Err(why) = returned(b, result, &destination) {
+                    self.record_error(why);
+                }
+            },
+        );
         *self.looping.borrow_mut() = looping;
         *self.onward.borrow_mut() = leaving;
         self.round.borrow_mut().pop();
@@ -204,7 +224,7 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         id: barb::FnId,
-        args: &[ValueId],
+        start: LoopStart<'_>,
         returns: &[Class],
     ) -> Option<Vec<ValueId>> {
         let body = self.barb.function(id).body().expect("a loop has a body");
@@ -213,7 +233,7 @@ impl Lowering<'_> {
         // it goes back to once this one is left.
         let outer = self.looping.replace(tails);
         let mut leaves = true;
-        let left = self.source_loop(b, id, body, args, returns, |b, result| match result {
+        let left = self.source_loop(b, id, body, start, returns, |b, result| match result {
             ReturnValue::Value(lowered) => {
                 let values: Vec<_> = lowered
                     .values()

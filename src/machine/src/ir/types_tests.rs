@@ -229,7 +229,7 @@ fn leaf_holding_a_slot(outer: bool) -> Result<(), String> {
         let holder = b.shape(&[Class::Cell(a)]);
         let first = b.cell(a, 0, leaf, &[]);
         let second = b.cell(b_type, 0, leaf, &[]);
-        b.loop_carrying(&[Class::Cell(inner)], &[second], &[], |b, held| {
+        b.loop_at(&[Class::Cell(inner)], &[second], &[], |b, held| {
             b.cell(parent, 0, holder, &[held[0]]);
             b.break_(&[]);
         });
@@ -260,7 +260,7 @@ fn accepts_leaf_built_holding_part_of_a_wider_slot() {
         let holder = b.shape(&[Class::Cell(a)]);
         let first = b.cell(a, 0, leaf, &[]);
         let second = b.cell(b_type, 0, leaf, &[]);
-        b.loop_carrying(&[Class::Cell(wider)], &[second], &[], |b, held| {
+        b.loop_at(&[Class::Cell(wider)], &[second], &[], |b, held| {
             b.cell(parent, 0, holder, &[held[0]]);
             b.break_(&[]);
         });

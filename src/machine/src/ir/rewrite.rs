@@ -271,21 +271,9 @@ impl<'a> Rebuild<'a> {
         results.iter().map(|&old| self.source.class(old)).collect()
     }
 
-    /// The classes at which the loop of `body` iterates once it is started with
-    /// `initial`. An object is carried as it was: what starts the loop may be of
-    /// one type where a later round holds another. Values after the parameters
-    /// are new.
-    pub(super) fn carried(&self, b: &Builder, body: RegionId, initial: &[ValueId]) -> Vec<Class> {
-        let params = self.source.values(self.source.region(body).params);
-        let written = params.iter().map(|&param| Some(self.source.class(param)));
-        initial
-            .iter()
-            .zip(written.chain(std::iter::repeat(None)))
-            .map(|(&value, written)| match (b.class(value), written) {
-                (now, Some(written)) if now.is_object() && written.is_object() => written,
-                (now, _) => now,
-            })
-            .collect()
+    /// The classes the loop of `body` holds its parameters at.
+    pub(super) fn held(&self, body: RegionId) -> Vec<Class> {
+        self.classes(self.source.values(self.source.region(body).params))
     }
 
     /// Write a region's instructions, then how it leaves.
@@ -344,22 +332,9 @@ impl<'a> Rebuild<'a> {
             Op::Loop { initial, body } => {
                 // A loop iterates at the classes it was written with,
                 // however much narrower what now starts it is.
-                let params = self.source.values(self.source.region(body).params);
-                let initial: Vec<_> = self
-                    .args(initial)
-                    .into_iter()
-                    .zip(params)
-                    .map(|(value, &param)| {
-                        let class = self.source.class(param);
-                        if b.class(value) == class {
-                            value
-                        } else {
-                            b.convert(class, value)
-                        }
-                    })
-                    .collect();
-                let carried = self.carried(b, body, &initial);
-                b.loop_carrying(&carried, &initial, &self.classes(results), |b, params| {
+                let held = self.held(body);
+                let initial = self.args(initial);
+                b.loop_at(&held, &initial, &self.classes(results), |b, params| {
                     self.region(b, body, params, pass);
                 })
             }

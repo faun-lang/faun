@@ -998,24 +998,33 @@ impl Builder<'_> {
         results: &[Class],
         build: impl FnOnce(&mut Builder, &[ValueId]),
     ) -> Vec<ValueId> {
-        let carried: Vec<_> = initial
+        let classes: Vec<_> = initial
             .iter()
             .map(|&value| self.program.class(value))
             .collect();
-        self.loop_carrying(&carried, initial, results, build)
+        let body = self.region(&classes, build);
+        let initial = self.program.store_operands(initial);
+        self.push(Op::Loop { initial, body }, results)
     }
 
-    /// [`Self::loop_`] whose rounds carry values of the classes `carried`,
-    /// which each `initial` value must fit.
-    pub(super) fn loop_carrying(
+    /// A loop holding its parameters at `params`, and starting them with
+    /// `initial`. One that holds lists of either of two types may start with
+    /// one of them, and is no loop of that type alone.
+    pub(super) fn loop_at(
         &mut self,
-        carried: &[Class],
+        params: &[Class],
         initial: &[ValueId],
         results: &[Class],
         build: impl FnOnce(&mut Builder, &[ValueId]),
     ) -> Vec<ValueId> {
-        let body = self.region(carried, build);
-        let initial = self.program.store_operands(initial);
+        debug_assert_eq!(params.len(), initial.len());
+        let initial: Vec<_> = initial
+            .iter()
+            .zip(params)
+            .map(|(&value, &class)| self.convert(class, value))
+            .collect();
+        let body = self.region(params, build);
+        let initial = self.program.store_operands(&initial);
         self.push(Op::Loop { initial, body }, results)
     }
 

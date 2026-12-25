@@ -110,7 +110,7 @@ LocalSocket : [LocalSocket(Handle)].(
   ))
 
   # Writes a prefix of the bytes and returns the number written, or
-  # `Error(WouldWait)` where there is no room.
+  # `Error(WouldWait)` when there is no room.
   write_some! : (LocalSocket, List(U8)) =>
     Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Stopped, Other(Nat)])
   write_some!(LocalSocket(socket), bytes) -> sent(outcome(socket.write!(bytes)))
@@ -124,7 +124,7 @@ LocalSocket : [LocalSocket(Handle)].(
     sent(outcome(socket.send_handle!(bytes, file)))
 
   # Returns up to the given number of bytes, `Ok(End)` when the server
-  # closes the connection, or `Error(WouldWait)` where none have come.
+  # closes the connection, or `Error(WouldWait)` when none have come.
   read_some! :
     (LocalSocket, Nat) =>
       Result(Chunk, [WouldWait, Reset, TimedOut, Stopped, Other(Nat)])

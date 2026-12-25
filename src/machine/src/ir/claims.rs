@@ -119,22 +119,6 @@ enum ScopeKind {
     Loop,
 }
 
-#[derive(Clone, Copy)]
-enum JoinKind {
-    Prepend,
-    Extend,
-}
-
-impl JoinKind {
-    const fn from_op(op: Op) -> Self {
-        if matches!(op, Op::BufferPrepend { .. }) {
-            Self::Prepend
-        } else {
-            Self::Extend
-        }
-    }
-}
-
 #[derive(Clone)]
 struct Scope {
     region: RegionId,
@@ -383,10 +367,9 @@ impl Placing<'_> {
         scopes: &mut [Scope],
         live: &Liveness,
         at: usize,
-        join: JoinKind,
         buffers: [ValueId; 2],
     ) {
-        if matches!(join, JoinKind::Prepend) && buffers[0] == buffers[1] {
+        if buffers[0] == buffers[1] {
             self.take_times(b, scopes, live, at, 2, buffers[0]);
         } else {
             self.take_all(b, scopes, live, at, &buffers);
@@ -543,8 +526,7 @@ impl Placing<'_> {
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
-                let join = JoinKind::from_op(op);
-                self.take_joined(b, scopes, live, at, join, [operands[0], operands[3]]);
+                self.take_joined(b, scopes, live, at, [operands[0], operands[3]]);
                 return;
             }
             Op::Convert { value }
@@ -649,22 +631,15 @@ impl Placing<'_> {
             .map(|(&param, _)| param)
             .collect();
         let mut start = Vec::new();
-        for ((&old, &param), &borrowed) in source.values(initial).iter().zip(params).zip(&borrowed)
-        {
+        for (&old, &borrowed) in source.values(initial).iter().zip(&borrowed) {
             if !borrowed {
                 self.take(b, scopes, live, at, old);
             }
-            let value = self.rebuild.value(old);
-            let class = source.class(param);
-            start.push(if b.class(value) == class {
-                value
-            } else {
-                b.convert(class, value)
-            });
+            start.push(self.rebuild.value(old));
         }
         let outer: &[Scope] = scopes;
-        let held = self.rebuild.carried(b, body, &start);
-        b.loop_carrying(&held, &start, &self.rebuild.classes(results), |b, now| {
+        let held = self.rebuild.held(body);
+        b.loop_at(&held, &start, &self.rebuild.classes(results), |b, now| {
             let mut scopes = outer.to_vec();
             self.region(b, body, &mut scopes, ScopeKind::Loop, now, carried.clone());
         })

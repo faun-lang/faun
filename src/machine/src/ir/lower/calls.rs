@@ -1,3 +1,4 @@
+use super::flow::LoopStart;
 use super::{
     Binary, BufferSlice, CallSite, Callee, Carried, Class, Fact, FunctionId, Known, Locals,
     LoweredValue, Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met,
@@ -371,7 +372,15 @@ impl Lowering<'_> {
                     self.lower_nested_loop(b, function, &args, enclosing_loop);
                     return ReturnValue::Never;
                 }
-                let Some(left) = self.inlined(b, function, &args, returns) else {
+                let Some(left) = self.inlined(
+                    b,
+                    function,
+                    LoopStart {
+                        held: params,
+                        args: &args,
+                    },
+                    returns,
+                ) else {
                     return ReturnValue::Never;
                 };
                 if let Some(owned) = owned {

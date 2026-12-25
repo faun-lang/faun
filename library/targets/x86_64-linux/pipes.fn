@@ -7,9 +7,7 @@ import shared.lines {
   fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
 }
 import network {Watcher.*}
-import tasks {
-  take_turn!, may_go_on!, wait_readable!, wait_writable!, forget_number!
-}
+import tasks {take_turn!, may_go_on!, wait_readable!, wait_writable!, forget_number!}
 import calls {
   Handle,
   number,
@@ -161,7 +159,7 @@ OutputPipe : [OutputPipe(Handle)].(
 # The end of a pipe to read that a watcher watches, which never waits.
 WatchedInputPipe : [WatchedInputPipe(Handle)].(
   # Returns up to the requested number of bytes, `Ok(End)` once every program
-  # that could write has closed its end, or `Error(WouldWait)` where none have
+  # that could write has closed its end, or `Error(WouldWait)` when none have
   # come. A request for zero returns `Ok(Data([]))`.
   read_some! : (WatchedInputPipe, Nat) => Result(Chunk, [WouldWait, Other(Nat)])
   read_some!(_, 0) -> Ok(Data([]))
@@ -194,13 +192,13 @@ WatchedInputPipe : [WatchedInputPipe(Handle)].(
 # The end of a pipe to write that a watcher watches, which never waits.
 WatchedOutputPipe : [WatchedOutputPipe(Handle)].(
   # Writes a prefix of the bytes and returns the number written, or
-  # `Error(WouldWait)` where there is no room.
+  # `Error(WouldWait)` when there is no room.
   write_some! : (WatchedOutputPipe, List(U8)) =>
     Result(Nat, [WouldWait, BrokenPipe, Stalled, Stopped, Other(Nat)])
   write_some!(WatchedOutputPipe(handle), bytes) -> sent(outcome(handle.write!(bytes)))
 
   # Writes a prefix of the pieces in order and returns the total number of
-  # bytes written, or `Error(WouldWait)` where there is no room. The write may
+  # bytes written, or `Error(WouldWait)` when there is no room. The write may
   # end partway through a piece.
   write_some_pieces! : (WatchedOutputPipe, List(List(U8))) =>
     Result(Nat, [WouldWait, BrokenPipe, Stalled, Stopped, Other(Nat)])

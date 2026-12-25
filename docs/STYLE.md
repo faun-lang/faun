@@ -226,6 +226,36 @@ expect pick_with_reason(Map.of_list([("a", [0, 2])]), "a") == Ok(2)
 - **Offer no second spelling for speed.** The language promises nothing
   about running time.
 
+### Names that packages share
+
+Someone who knows one package should find the next one familiar. Use these
+names for these ideas.
+
+| Idea                                        | Name                                       |
+| ------------------------------------------- | ------------------------------------------ |
+| A value as a format, and back               | `encode`, `decode`                         |
+| Text as a tree or plain values              | `from_str`, or `parse` where no type fits  |
+| The same operation on UTF-8 bytes           | `_utf8` at the end, as in `decode_utf8`    |
+| The first value of the input, and the rest  | `(value, rest)`                            |
+| A value fed in pieces                       | `empty`, then `update`                     |
+| Why text or bytes were rejected             | `ParseError`, `DecodeError`                |
+| An error in words, for a person             | `message`                                  |
+| A part of the input that breaks a rule      | `Invalid` and the part: `InvalidHeader`    |
+| Text that did not parse, inside another tag | `InvalidCsv(reason)`, for the format       |
+| Another number of elements than needed      | `WrongSize({expected, found})`             |
+| Input that ends too early                   | `Truncated`                                |
+| Input nested deeper than the library allows | `NestedTooDeep`                            |
+
+- **Reserve `read` and `write` for effects,** and for a type that reads or
+  writes a piece at a time.
+- **Give a tag the same payload everywhere.** A function that uses `?` on a bare
+  `Malformed` and on `Malformed(reason)` does not compile. Never add a payload
+  to a tag that the standard library uses bare.
+- **Give every error an `inspect`.** Without one, a failing `expect` cannot
+  show it, and a program cannot print a `Result` that contains it.
+- **Say how much untrusted input can cost.** Where a small input can give a
+  large result, offer a limit or a way to learn the size first.
+
 ### Method order
 
 `faun docs` groups constants, functions and methods, on the page and in its

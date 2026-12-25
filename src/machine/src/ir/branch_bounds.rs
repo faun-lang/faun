@@ -329,7 +329,7 @@ impl Narrow {
             })
             .collect();
         self.loops.push(narrowed);
-        let fresh = b.loop_carrying(
+        let fresh = b.loop_at(
             &classes,
             &initial,
             &rebuild.classes(results),

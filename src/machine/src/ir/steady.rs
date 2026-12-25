@@ -345,9 +345,9 @@ impl Pass for Steady {
         let before = started(rebuild, b, initial, body);
         let dropped: Vec<bool> = reads.iter().map(|&read| read != Read::Itself).collect();
         let start = kept(&before, &dropped);
-        let carried = kept(&rebuild.carried(b, body, &before), &dropped);
+        let held = kept(&rebuild.held(body), &dropped);
         self.loops.push(Some(dropped.clone()));
-        let fresh = b.loop_carrying(&carried, &start, &rebuild.classes(results), |b, now| {
+        let fresh = b.loop_at(&held, &start, &rebuild.classes(results), |b, now| {
             let mut own = within(&before, &dropped, now);
             for (at, &read) in reads.iter().enumerate() {
                 if let Read::Earlier(earlier) = read {
@@ -400,7 +400,7 @@ pub(super) fn started(
         .collect()
 }
 
-/// The values whose parameters stay.
+/// Of one of `values` for each parameter, those of the ones that stay.
 pub(super) fn kept<T: Copy>(values: &[T], dropped: &[bool]) -> Vec<T> {
     values
         .iter()

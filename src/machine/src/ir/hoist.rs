@@ -659,6 +659,8 @@ impl Hoist {
         };
         let mut starting = started(rebuild, b, initial, body);
         let own = starting.len();
+        let mut held = rebuild.held(body);
+        held.resize(own + plan.carried.len(), Class::Word);
         for carried in &plan.carried {
             for (op, results) in &carried.first {
                 rebuild.plain(b, *op, results);
@@ -666,28 +668,22 @@ impl Hoist {
             let first = rebuild.value(carried.remainder);
             starting.push(b.convert(Class::Word, first));
         }
-        let carried = rebuild.carried(b, body, &starting);
-        let answered = b.loop_carrying(
-            &carried,
-            &starting,
-            &rebuild.classes(results),
-            |b, params| {
-                let (params, remainders) = params.split_at(own);
-                let carried = plan.carried.iter().zip(remainders);
-                self.remainders.extend(
-                    carried
-                        .clone()
-                        .map(|(carried, &now)| (carried.remainder, now)),
-                );
-                self.loops.push(
-                    carried
-                        .map(|(carried, &now)| (now, carried.divisor))
-                        .collect(),
-                );
-                rebuild.region(b, body, params, self);
-                self.loops.pop();
-            },
-        );
+        let answered = b.loop_at(&held, &starting, &rebuild.classes(results), |b, params| {
+            let (params, remainders) = params.split_at(own);
+            let carried = plan.carried.iter().zip(remainders);
+            self.remainders.extend(
+                carried
+                    .clone()
+                    .map(|(carried, &now)| (carried.remainder, now)),
+            );
+            self.loops.push(
+                carried
+                    .map(|(carried, &now)| (now, carried.divisor))
+                    .collect(),
+            );
+            rebuild.region(b, body, params, self);
+            self.loops.pop();
+        });
         rebuild.stand(results, &answered);
     }
 }

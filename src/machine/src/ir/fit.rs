@@ -224,13 +224,12 @@ impl Fit {
         results: &[ValueId],
     ) -> Vec<ValueId> {
         let limit = self.budget.transfers;
-        let source = rebuild.source();
-        let state = rebuild.classes(source.values(source.region(body).params));
+        let state = rebuild.held(body);
         let old = rebuild.classes(results);
         let initial = pack(b, &rebuild.args(initial), limit);
         let held = classes(b.types(), &state, limit);
         let packed = classes(b.types(), &old, limit);
-        let carried = b.loop_carrying(&held, &initial, &packed, |b, params| {
+        let carried = b.loop_at(&held, &initial, &packed, |b, params| {
             let params = unpack(b, params, &state, limit);
             rebuild.region(b, body, &params, self);
         });

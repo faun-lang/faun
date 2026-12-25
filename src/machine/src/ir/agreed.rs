@@ -412,14 +412,17 @@ impl Pass for Agreed {
         let source = rebuild.source();
         match op {
             Op::Loop { initial, body } => {
-                let start = super::steady::started(rebuild, b, initial, body);
+                let start = rebuild.args(initial);
                 let params = source.values(source.region(body).params);
-                let carried = rebuild.carried(b, body, &start);
-                let fresh =
-                    b.loop_carrying(&carried, &start, &rebuild.classes(results), |b, now| {
+                let fresh = b.loop_at(
+                    &rebuild.held(body),
+                    &start,
+                    &rebuild.classes(results),
+                    |b, now| {
                         let own = self.read(source, b, params, now);
                         rebuild.region(b, body, &own, self);
-                    });
+                    },
+                );
                 rebuild.stand(results, &fresh);
             }
             Op::If { .. } | Op::Call { .. } => rebuild.copy(b, op, results, &mut *self),
