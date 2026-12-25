@@ -1101,6 +1101,32 @@ fn reuse_front(
     }
 }
 
+/// An empty slice of an immortal buffer has nothing to copy or release.
+/// Start it here, skipping both growth helpers. An empty slice of a heap
+/// buffer still needs its claim released.
+fn begin_if_immortal(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    layout: ElementLayout<'_>,
+    refs: ValueId,
+    len: ValueId,
+    count: ValueId,
+) {
+    let immortal = number(b, u64::MAX >> (64 - runtime.word_bits()));
+    let fixed = b.compare(Relation::Equal, refs, immortal);
+    let zero = number(b, 0);
+    let empty = b.compare(Relation::Equal, len, zero);
+    let first = b.binary(Binary::And, fixed, empty);
+    b.exit_if(first, |b| {
+        let room = Room {
+            total: count,
+            capacity: least_room(b, count, layout.element.packed),
+        };
+        let fresh = runtime.placed(b, room, zero, layout, Placed::AtStart);
+        b.ret(&fresh);
+    });
+}
+
 /// Defines `seq.after.n(object, start, len, count)`, which returns an unshared
 /// buffer with `count` slots after the sequence. It consumes the claim to
 /// `object`.
@@ -1146,6 +1172,9 @@ pub(super) fn define_after(
             b.yield_(&[]);
         });
 
+        if runtime.slides(layout) {
+            begin_if_immortal(b, runtime, layout, refs, len, count);
+        }
         let total = b.binary(Binary::Add, len, count);
         let fresh = b.call_one(grow, &[object, start, len, total]);
         if runtime.slides(layout) {

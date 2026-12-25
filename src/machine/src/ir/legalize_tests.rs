@@ -2956,12 +2956,12 @@ fn replacing_in_a_shared_list_of_buffers() {
         let program = legalize(&source, config).unwrap();
         let evaluation = run(&program, main, &[], 64);
         assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(11_u8)]);
-        // Building the two lists takes three growth calls. Only targets
-        // that share the append routine need another for the replacement.
+        // Compact targets also call the growth routine for the first
+        // managed append and the shared replacement.
         assert_eq!(calls_to(&program, &evaluation, "seq.own"), 1);
         assert_eq!(
             calls_to(&program, &evaluation, "seq.grow"),
-            3 + u64::from(!inline_small)
+            if inline_small { 2 } else { 4 }
         );
         no_live_objects(&program, &evaluation, config);
     }
@@ -3746,7 +3746,7 @@ fn reuses_a_discarded_prefix_for_a_private_queue() {
                 no_live_objects(&program, &evaluation, config);
                 assert_eq!(
                     calls_to(&program, &evaluation, "seq.grow"),
-                    1 + u64::from(!inline_small || shared || remaining > 4)
+                    u64::from(!inline_small) + u64::from(!inline_small || shared || remaining > 4)
                 );
             }
         }
@@ -3787,7 +3787,7 @@ fn skips_empty_list_copies_when_code_space_permits() {
 
 #[test]
 fn extends_managed_lists_inline_only_at_a_private_claim_boundary() {
-    for (shortened, shared) in [(false, false), (true, false), (false, true)] {
+    for (shortened, shared) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut source, main) = test_support::program("main");
         source.define(main, |b, _| {
             let word = Class::Word;
@@ -3817,6 +3817,10 @@ fn extends_managed_lists_inline_only_at_a_private_claim_boundary() {
         let evaluation = run(&program, main, &[], 64);
         assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
         no_live_objects(&program, &evaluation, config);
+        assert_eq!(
+            calls_to(&program, &evaluation, "seq.grow"),
+            u64::from(shared)
+        );
         assert_eq!(
             calls_to(&program, &evaluation, "seq.after"),
             1 + u64::from(shortened || shared)
