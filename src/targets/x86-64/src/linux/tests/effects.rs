@@ -718,7 +718,8 @@ impl<'a> Run<'a> {
 /// out. The instruction may only change what the effects list.
 ///
 /// This leaves out the instructions that move `rsp` or go somewhere else, and
-/// `LoadThread`, since the program has no thread block.
+/// `LoadThread`, since the program has no thread block. `LoadDataAddress` is
+/// left out because this program has no data.
 #[test]
 fn an_instruction_reads_and_changes_only_what_its_effects_list() {
     if !(std::is_x86_feature_detected!("avx2")

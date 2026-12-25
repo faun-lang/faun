@@ -128,7 +128,7 @@ impl Assembler {
         }
     }
 
-    /// Sets `dst` to zero without changing the flags, as `xor` would.
+    /// Sets `dst` to zero with a `mov`, because `xor` would change the flags.
     pub(crate) fn zero_keeping_flags(&mut self, dst: Reg) {
         if self.contents.of(dst) != Some(Known::Integer(0)) {
             self.mov_imm32(dst, 0);
@@ -196,6 +196,8 @@ impl Assembler {
         self.push(Inst::MoveSignExtendedImmediate32 { dst, value });
     }
 
+    /// Also writes `vzeroupper` after a [`Packed::StoreFloats`], which ends a
+    /// batch.
     pub(crate) fn packed(&mut self, op: Packed, dst: Reg, src: Reg) {
         self.push(Inst::Packed { op, dst, src });
         if matches!(op, Packed::StoreFloats(..)) {

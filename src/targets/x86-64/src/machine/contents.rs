@@ -131,7 +131,7 @@ mod tests {
         assert!(still_known(|b| b.alu(Alu::Compare, Reg::Rcx, Reg::Rax, 64)));
         assert!(!still_known(|b| b.alu(Alu::Add, Reg::Rcx, Reg::Rax, 64)));
         assert!(!still_known(|b| b.pop(Reg::Rcx)));
-        // The kernel writes `rcx`.
+        // `syscall` writes its return address to `rcx`.
         assert!(!still_known(Assembler::syscall));
         assert!(!still_known(|b| b.call_register(Reg::Rax)));
     }

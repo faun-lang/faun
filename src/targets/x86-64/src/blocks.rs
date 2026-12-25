@@ -274,7 +274,8 @@ fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
 }
 
 /// Sets every byte of `xmm1` to the byte to compare with. This is `dl`, or
-/// `dl + 1` for [`Match::Above`].
+/// `dl + 1` for [`Match::Above`]. For [`Match::Among`], fills the registers of
+/// [`BOUNDS`] instead.
 ///
 /// There is no instruction for "above" on unsigned bytes. A byte is above `dl`
 /// if the larger of it and `dl + 1` is the byte itself.
@@ -393,8 +394,8 @@ fn match_index(asm: &mut Assembler, found: Label, first: Label, clamp: Label) {
     asm.move_if(Condition::Above, Reg::Rax, Reg::Rsi);
 }
 
-/// Compares the vector at `base` with the byte in `xmm1`. Sets a bit of `eax`
-/// for each byte that matches.
+/// Compares the vector at `base` with what [`broadcast_key`] prepared. Sets a
+/// bit of `eax` for each byte that matches.
 fn matches(asm: &mut Assembler, matching: Match, lanes: Lanes, base: Reg, aligned: bool) {
     let (loaded, key) = (Reg::Xmm0, Reg::Xmm1);
     asm.bytes(

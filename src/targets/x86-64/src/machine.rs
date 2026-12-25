@@ -22,7 +22,6 @@ pub(crate) enum Reg {
     Rax = 0,
     Rcx = 1,
     Rdx = 2,
-    /// Holds the number of arguments to the program.
     Rbx = 3,
     Rsp = 4,
     Rbp = 5,
@@ -333,10 +332,12 @@ pub(crate) enum Packed {
     EvenFloats(barb::float::Format, IndexedAddress, i32),
     LoadFloats(IndexedAddress, i32),
     FloatMemory(barb::float::Float, IndexedAddress, i32),
+    /// Stores `dst`.
     StoreFloats(IndexedAddress, i32),
     Broadcast(barb::float::Format),
     Float(barb::float::Float, Reg),
     LoadWide(IndexedAddress, i32),
+    /// Stores the low byte of each 16-bit lane of `dst`, and overwrites `dst`.
     StoreWide(IndexedAddress, i32),
     ShiftWide(faun_machine::ir::Direction, u8),
     Zero,
@@ -648,8 +649,8 @@ pub(crate) enum Inst {
         bits: u16,
         by: Option<u8>,
     },
-    /// If `src` is zero, this sets the zero flag and `dst` is undefined, so
-    /// the code after it has to test the flag first.
+    /// If `src` is zero, this sets the zero flag and `dst` keeps its old value,
+    /// so the code after it has to test the flag.
     BitScan {
         direction: ScanDirection,
         dst: Reg,
@@ -1190,8 +1191,9 @@ impl Narrowing {
         }
     }
 
-    /// Whether this sets the flags to `NotEqual` exactly if the result is not
-    /// zero. The shifts do as well, but no program has needed that.
+    /// Whether the flags are `NotEqual` after this exactly if the result is not
+    /// zero. They are after `Clear` and `Shifts` too, but no program has needed
+    /// that.
     pub(crate) const fn sets_flags(self) -> bool {
         matches!(self, Self::And(_))
     }

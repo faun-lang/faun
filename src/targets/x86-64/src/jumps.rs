@@ -24,10 +24,12 @@ pub(crate) fn finish(code: &mut Code<Inst>) {
 /// iteration has one jump and not two:
 ///
 /// ```text
-/// jump test             if below body
-/// ...                   jump out
-/// test: if below body   ...
-/// jump out
+/// body: ...               body: ...
+///       jump test               compare
+///       ...                     if below body
+/// test: compare                 jump out
+///       if below body           ...
+///       jump out          test: ...
 /// ```
 fn copy_loop_tests(code: &mut Code<Inst>) -> bool {
     let mut runs = Vec::new();
@@ -64,7 +66,8 @@ fn loop_test(code: &Code<Inst>, label: Label, at: usize) -> Option<Range<usize>>
     else {
         return None;
     };
-    // The body has to come before both the test and the jump to it.
+    // A jump before the body runs only once, as the loop starts. A loop whose
+    // test comes before its body is left as it is.
     if code.position(target)? >= start.min(at) {
         return None;
     }
@@ -114,13 +117,13 @@ impl Comparison {
         !effects.changes_flags && !effects.writes.intersects(compared)
     }
 
-    /// Whether `inst` is needless because of this comparison. `tested` is the
-    /// condition of the jump after `inst`.
+    /// Returns how this comparison makes `inst` unnecessary, or `None` if it
+    /// doesn't. `tested` is the condition of the jump after `inst`.
     ///
     /// Say that `a` was compared with `b`, and was not above it. Then `b` is
     /// above `a` unless the two are equal or one is a NaN, and the flags are
     /// `Equal` in both of those cases. So a comparison of `b` with `a` is
-    /// needless if the jump tests `NotEqual` in place of `Above`.
+    /// unnecessary if the jump tests `NotEqual` in place of `Above`.
     ///
     /// Lowering writes a float comparison for each jump, so nothing after that
     /// jump reads the flags of the comparison removed here.
@@ -215,7 +218,7 @@ const fn is_register_compare(inst: Inst) -> bool {
             op: Alu::Compare | Alu::Test,
             ..
         } | Inst::AluImmediate {
-            op: Alu::Compare | Alu::Test,
+            op: Alu::Compare,
             ..
         } | Inst::FloatCompare { .. }
     )

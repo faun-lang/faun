@@ -11,17 +11,17 @@ use crate::machine::{Alu, Condition, MemoryWidth, Reg};
 /// An image uses the instructions of its level without a check, so it only
 /// runs on processors that have them. The level can make a program faster, but
 /// the results are the same.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Level {
     /// What every x86-64 processor has. This is also rustc's default.
     V1,
-    /// Adds `popcnt`, among others that the compiler doesn't use.
+    /// Adds `popcnt`, and `roundss` and `roundsd` from SSE4.1. The compiler
+    /// doesn't use the rest.
     V2,
     /// Adds AVX2, BMI2 and FMA3. This is the default.
     ///
     /// Intel's processors have it since Haswell (2013) and AMD's since
     /// Excavator (2015), except some later Pentiums, Celerons and Atoms.
-    #[default]
     V3,
     /// Adds AVX-512, which the compiler does not use yet.
     V4,

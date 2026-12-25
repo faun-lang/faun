@@ -1278,8 +1278,8 @@ impl<'a> Lowering<'a> {
 
     /// Expects `src` to be zero above its width; `dst` may be `src`.
     ///
-    /// A bit scan of zero sets the zero flag and leaves its destination
-    /// undefined, so a jump skips the result for zero.
+    /// A bit scan of zero sets the zero flag and leaves its destination as it
+    /// was, so a jump skips the result for zero.
     fn count_bits(&mut self, count: barb::BitCount, dst: Reg, src: Reg) {
         let width = RegisterWidth::of(count.bits);
         let bits = u32::from(count.bits);
