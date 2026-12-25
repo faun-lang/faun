@@ -1,7 +1,8 @@
 # Known warts
 
-Problems in the language as it is, with no good answer yet. What goes wrong
-silently comes first, and what is an error when compiled comes last.
+These are problems in the language today that have no good answer yet. The ones
+that go wrong silently come first, and the ones that the compiler reports come
+last.
 
 ## `Nat` subtraction finds the wrong element
 
@@ -15,9 +16,9 @@ expect change(5, 3) == 0
 expect change(5, 3) + -1 == -3
 ```
 
-Where `i` is 0, so is `i - 1`: the element before the first is the first, and
-a lookup that should miss succeeds. In the last line, `-1` makes every
-numeral an `Int`, so the same call is `-2`.
+Where `i` is 0, so is `i - 1`. The element before the first is then the first
+itself, and a lookup that should miss succeeds. In the last line, `-1` makes
+every numeral an `Int`, so the same call is `-2`.
 
 - **Live with it:** use `checked_sub`, or write `Int` in the signature.
 - **Considered:** returning an `Int` or a `Result`
@@ -30,8 +31,9 @@ expect [1, 2, 3].get(3).ok_or(0) == 0
 expect [1, 2, 3].set(3, 9) == [1, 2, 3]
 ```
 
-A program that knows its index is in range writes `ok_or(0)`. When it is
-wrong, it continues with a plausible number, and a write past the end is lost.
+A programmer who knows that an index is in range writes `ok_or(0)`. If that is
+wrong, the program continues with a plausible number. A write past the end is
+lost.
 
 - **Live with it:** pass the `Error` on with `?`, and compare the index with
   `size()` before a write that matters.
@@ -47,16 +49,16 @@ launch!()
 ```
 
 If `approved` never returns, `launch!` may still run, since nothing needs the
-result. The [contract](computation.md#loops-that-never-end) says what does
-hold an effect back. Under it, a line may also be printed before a sum written
-above it that never ends. Work that hangs on a line of input may hide a read
-error further down.
+result. The [contract](computation.md#loops-that-never-end) lists what does
+hold an effect back. It also allows a line to be printed before a sum that is
+written above it and never ends. If the work on a line of input never ends, a
+read error further down may go unreported.
 
 - **Live with it:** test the result, `if approved(order) then launch!() else
   {}`, with arms that differ.
 - **Considered:** checking that recursion ends
   [rejected correct programs](computation.md#why-is-termination-not-checked).
-  Running all pure work as written would forbid skipping any.
+  Running all pure work as written would stop the compiler from skipping any.
 
 ## A missing comma can be a subtraction
 
@@ -66,12 +68,12 @@ offsets = [10, 20
 expect offsets == [10, 15]
 ```
 
-A line break means nothing, so the list has two elements.
+A line break does not separate elements, so the list has two.
 
 - **Live with it:** end every line of a list with a comma.
-- **Considered:** letting spaces decide what `-` means
-  [was the rule](../../src/syntax/README.md#for-a-reader), and `a -b` was
-  then not `a - b`.
+- **Considered:** spaces once
+  [decided what `-` means](../../src/syntax/README.md#for-a-reader), and `a -b`
+  was then different from `a - b`.
 
 ## A misspelled failure is a new failure
 
@@ -88,8 +90,9 @@ described(result) -> result is (
 expect described(port([])) == "failed"
 ```
 
-A [tag](data.md#tags) needs no declaration, `_` accepts any, and the
-catch-all takes it. Without either, the compiler suggests `Missing`.
+A [tag](data.md#tags) needs no declaration, `_` accepts any tag, and the
+catch-all matches it. If `port` listed its errors, or `described` had no
+catch-all, the compiler would suggest `Missing`.
 
 - **Live with it:** write out an exported function's errors, and match them
   without a catch-all.
@@ -104,8 +107,8 @@ main!(host) -> host.run!(total)        # prints an Error, with status 0
 host.println!("total: ${total}")       # total: Error(Malformed)
 ```
 
-A `Result` discarded on its own line is a warning. These pass it to something
-that accepts any type, so nothing is said.
+A `Result` discarded on its own line is a warning. These three lines pass it to
+something that accepts any type, so the compiler does not warn.
 
 - **Live with it:** use `try_each!` and `try_run!`, and `?` before an interpolation.
 - **Considered:** a [bound](types.md#why) cannot exclude a type, and showing a
@@ -122,7 +125,7 @@ b = Map.of_list([(2, "y"), (1, "x")])
 expect a == b & a.to_list() != b.to_list()
 ```
 
-A guard `run == 0.0` before a division lets `-0.0` through, and the quotient
+A guard `run == 0.0` before a division does not catch `-0.0`, and the quotient
 is infinite. The NaN passes `speed > limit`. Two equal maps can print and
 iterate differently.
 
@@ -139,9 +142,10 @@ numbers([text, *rest]) -> Ok([Nat.from_str(text)?, *numbers(rest)?])
 ```
 
 Neither is a [tail call](computation.md#tail-calls-and-repetition). `sizes`
-takes any length, because the compiler turns it into a loop, which it does not
-promise. `numbers` works on short lists, and overflows the stack on a million
-lines. `x + total(rest)` takes any length of `Nat`, but overflows on `F64`.
+takes a list of any length, because the compiler turns it into a loop, which the
+language does not promise. `numbers` works on short lists, and overflows the
+stack on a million lines. `x + total(rest)` takes any length of `Nat`, but
+overflows on `F64`.
 
 - **Live with it:** where the length comes from input, use `map`, `try_map`
   or `fold`, or carry the result in a parameter.
@@ -157,15 +161,15 @@ s = begin!(files, "log")?               # so this caller leaves a file open
 Ok(s.label())
 ```
 
-A value that contains a [resource](effects.md#resources) is one. A new
-resource in a type, sealed or not, or in what a function returns, is an error
-for each caller that drops the value, uses it twice, applies another `?`
-before closing it, or derives `equals` or `inspect` over it. A type that
-stores one becomes a resource for its own users. Code that is passed the value
-and only reads it still compiles, with `*` too. The error can be in another
+A value that contains a [resource](effects.md#resources) is a resource too. If a
+release adds one to a type, sealed or not, or to what a function returns, the
+compiler rejects each caller that drops the value, uses it twice, applies another
+`?` before closing it, or derives `equals` or `inspect` over it. A type that
+stores the value becomes a resource for its own users. Code that is passed the
+value and only reads it still compiles, with `*` too. The error can be in another
 dependency, and can name a type that only a private field has.
 
-- **Live with it:** give a type that may come to own something a `close!`
+- **Live with it:** if a type may later own a resource, give it a `close!`
   from the start, and count a new resource as a major version.
 - **Considered:** closing implicitly [would hide its failure](effects.md#why).
 
@@ -199,8 +203,8 @@ the same, so its author may not notice.
 
 - **Live with it:** write out an exported function's errors.
 - **Considered:** a sealed error type can grow, but callers cannot match it.
-  [Comparing two releases](modules.md#open-questions) would tell the author
-  and not spare the callers.
+  [Comparing two releases](modules.md#open-questions) would warn the author, but
+  callers would still have to change.
 
 ## A use elsewhere can break a constant
 
@@ -218,5 +222,5 @@ compile in the program that imports it.
 
 - **Live with it:** give every exported constant a signature.
 - **Considered:** a type at each use was tried, and one name then had two
-  types. The product once wrapped to 0 in silence, and is
+  types. The product once wrapped to 0 without an error, and is
   [exact](numbers.md#numerals) now.
