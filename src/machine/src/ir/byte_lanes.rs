@@ -1,4 +1,5 @@
-//! Batch unit-stride byte and floating-point maps and sums of narrow integers.
+//! Batch unit-stride byte and floating-point maps, sums of narrow integers
+//! and totals of bytes.
 //!
 //! Both the scalar expansion and target vector selection read the same steps.
 //! For byte maps each word holds even and odd bytes in separate groups of four lanes.
@@ -13,6 +14,7 @@ mod rows;
 mod sums;
 #[cfg(test)]
 mod tests;
+mod totals;
 use rounds::{Rounds, counted, index_arms};
 
 use super::definitions::Definitions;
@@ -42,9 +44,10 @@ impl Batch {
     }
 }
 
-pub(crate) fn widen(p: Program, batch: Batch) -> Program {
-    if p.word().bits() != 64
-        || !p.ops.iter().any(|op| {
+/// Whether any loop of `p` could read or write what a batch holds.
+fn may_batch(p: &Program, batch: Batch) -> bool {
+    p.word().bits() == 64
+        && p.ops.iter().any(|op| {
             matches!(
                 op,
                 Op::Store {
@@ -56,7 +59,10 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
                 }
             ) || (batch == Batch::Sixteen && matches!(op, Op::Float { .. }))
         })
-    {
+}
+
+pub(crate) fn widen(p: Program, batch: Batch) -> Program {
+    if !may_batch(&p, batch) {
         return p;
     }
     let defs = p.definitions();
@@ -73,6 +79,10 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
                 && let Some(fold) = folds::Fold::read(&p, &defs, body, p.values(initial))
             {
                 pass.folds.insert(body, fold);
+            } else if batch == Batch::Sixteen
+                && let Some(totals) = totals::Totals::read(&p, &defs, body)
+            {
+                pass.totals.insert(body, totals);
             }
         }
     }
@@ -90,6 +100,7 @@ struct Wide {
     maps: HashMap<RegionId, Map>,
     sums: HashMap<RegionId, sums::Sum>,
     folds: HashMap<RegionId, folds::Fold>,
+    totals: HashMap<RegionId, totals::Totals>,
     chunks: Vec<Chunk>,
 }
 
@@ -99,6 +110,7 @@ impl Wide {
             && self.maps.is_empty()
             && self.sums.is_empty()
             && self.folds.is_empty()
+            && self.totals.is_empty()
     }
 }
 
@@ -128,6 +140,8 @@ impl Pass for Wide {
             vec![map.emit(r, b, args[0], &mut self.chunks)]
         } else if let Some(fold) = self.folds.remove(&body) {
             fold.emit(r, b, &args, &mut self.chunks)
+        } else if let Some(totals) = self.totals.remove(&body) {
+            totals.emit(r, b, &args, &mut self.chunks)
         } else {
             return false;
         };
@@ -144,7 +158,6 @@ impl Pass for Wide {
 #[derive(Clone, Copy)]
 // Scalar values are loop invariant. Index and Pair advance by one
 // and two elements respectively. Scaled addresses count bytes.
-// Byte values carry an inclusive upper bound per lane.
 enum Kind {
     Scalar,
     Index,
@@ -155,9 +168,59 @@ enum Kind {
     ScaledHalf(Pairing),
     Parity(ValueId),
     Float,
-    Bytes(u64),
+    Bytes(Held),
+    /// A byte less a number, modulo 2^64: above every number a byte can be
+    /// where the byte is less.
+    Past(ValueId, u64),
     Flipped(ValueId),
     Test(Relation, ValueId, ValueId),
+}
+
+/// The least and the most a lane holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Held {
+    least: u64,
+    most: u64,
+}
+
+impl Held {
+    const BYTE: Self = Self {
+        least: 0,
+        most: 255,
+    };
+
+    const fn up_to(most: u64) -> Self {
+        Self { least: 0, most }
+    }
+
+    const fn exactly(number: u64) -> Self {
+        Self {
+            least: number,
+            most: number,
+        }
+    }
+
+    const fn shifted(self, direction: Direction, by: u16) -> Self {
+        let Self { least, most } = self;
+        match direction {
+            Direction::Up => Self {
+                least: least << by,
+                most: most << by,
+            },
+            Direction::Down => Self {
+                least: least >> by,
+                most: most >> by,
+            },
+        }
+    }
+
+    /// Either of the two.
+    fn or(self, other: Self) -> Self {
+        Self {
+            least: self.least.min(other.least),
+            most: self.most.max(other.most),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -167,10 +230,24 @@ enum Lane {
     Wrapped(ValueId, u64),
     /// One of the last two, as the test of the first two says.
     Chosen(Relation, [ValueId; 4]),
+    Kept(Kept),
+    /// A byte less a number, modulo 2^8.
+    Past(ValueId, u64),
     Positive(ValueId, usize),
     Expand(ValueId, Pairing),
     /// A number that grows by one from each lane to the next.
     Ramp,
+}
+
+/// `term`, or one, where the test of `left` and `right` answers `when`, and
+/// otherwise zero.
+#[derive(Clone, Copy)]
+struct Kept {
+    relation: Relation,
+    left: ValueId,
+    right: ValueId,
+    term: Option<ValueId>,
+    when: bool,
 }
 
 /// Loop parameters that advance with the index.
@@ -253,8 +330,11 @@ impl Walk {
         let dest = self.dest.map(|dest| kinds.get(&dest));
         matches!(
             (self.format, dest, kinds.get(&self.stored)),
-            (None, Some(Some(Kind::Index)), Some(Kind::Bytes(0..=255)))
-                | (Some(_), Some(Some(Kind::Scaled)) | None, Some(Kind::Float))
+            (
+                None,
+                Some(Some(Kind::Index)),
+                Some(Kind::Bytes(Held { most: 0..=255, .. }))
+            ) | (Some(_), Some(Some(Kind::Scaled)) | None, Some(Kind::Float))
         )
     }
 
@@ -314,6 +394,28 @@ impl Map {
         ops: impl IntoIterator<Item = (&'a Op, &'a [ValueId])>,
         beside: Beside<'_>,
     ) -> Option<Self> {
+        let (mut map, kind) = Self::lanes_of(p, batch, walk, ops, beside)?;
+        let arithmetic = |(op, _): &(Lane, ValueId)| {
+            matches!(op, Lane::Plain(Op::Float { .. }) | Lane::Positive(..))
+        };
+        if map.reads.is_empty() && beside.ramps.is_empty()
+            || !map.walk.accepts(&kind)
+            || map.walk.format.is_some() && !map.lanes.iter().any(arithmetic)
+        {
+            return None;
+        }
+        map.check_strides(p, &kind)?;
+        Some(map)
+    }
+
+    /// What each of `ops` is over a batch, unless one does not batch.
+    fn lanes_of<'a>(
+        p: &Program,
+        batch: Batch,
+        walk: Walk,
+        ops: impl IntoIterator<Item = (&'a Op, &'a [ValueId])>,
+        beside: Beside<'_>,
+    ) -> Option<(Self, HashMap<ValueId, Kind>)> {
         let mut kind = walk.kinds(beside.indices);
         let mut map = Self {
             batch,
@@ -335,18 +437,7 @@ impl Map {
             let [out] = *outs else { return None };
             map.stencil_op(p, &mut kind, op, out)?;
         }
-        let arithmetic = |(op, _): &(Lane, ValueId)| {
-            matches!(op, Lane::Plain(Op::Float { .. }) | Lane::Positive(..))
-        };
-        if map.walk.ends.iter().any(|end| kind.contains_key(end))
-            || map.reads.is_empty() && beside.ramps.is_empty()
-            || !map.walk.accepts(&kind)
-            || map.walk.format.is_some() && !map.lanes.iter().any(arithmetic)
-        {
-            return None;
-        }
-        map.check_strides(p, &kind)?;
-        Some(map)
+        (!map.walk.ends.iter().any(|end| kind.contains_key(end))).then_some((map, kind))
     }
 
     fn check_strides(&mut self, p: &Program, kind: &HashMap<ValueId, Kind>) -> Option<()> {
@@ -390,7 +481,7 @@ impl Map {
     ) -> Option<()> {
         let get = |v| kind.get(&v).copied().unwrap_or(Kind::Scalar);
         let k = match self.walk.format {
-            None => bytes::classify(p, op, self.walk.offset, get)?,
+            None => bytes::classify(p, op, out, &self.walk, get)?,
             Some(f) => floats::classify(p, op, out, f, self.walk.offset, get)?,
         };
         if let Op::Load { address, .. } = op {
@@ -403,14 +494,14 @@ impl Map {
             }
         }
         let k = match k {
-            Kind::Bytes(most) => {
-                Kind::Bytes(self.bytes(kind, op, most, word_limit(p.class(out)), out)?)
+            Kind::Bytes(held) => {
+                Kind::Bytes(self.bytes(kind, op, held, word_limit(p.class(out)), out)?)
             }
             Kind::Float => {
                 self.lanes.push((Lane::Plain(op), out));
                 k
             }
-            Kind::Test(..) => k,
+            Kind::Past(..) | Kind::Test(..) => k,
             _ => {
                 self.addresses.push((op, out));
                 k
@@ -667,10 +758,14 @@ impl Chunk {
     /// Stores to skip when replacing the scalar expansion with a vector.
     #[must_use]
     pub fn stores(&self) -> u64 {
-        self.format
-            .map_or_else(|| self.batch.bytes() / 8, floats::lanes)
+        match (&self.goal, self.format) {
+            (Goal::Totals(run), _) => u64::try_from(run.totals.len()).unwrap_or(u64::MAX),
+            (Goal::Map { .. }, Some(format)) => floats::lanes(format),
+            (Goal::Map { .. }, None) => self.batch.bytes() / 8,
+        }
     }
 
+    /// A batch of a map.
     fn emit(&self, b: &mut Builder) {
         if let Some(f) = self.format {
             self.floats(b, f);
@@ -729,10 +824,74 @@ pub struct Chunk {
     pub format: Option<Format>,
     pub batch: Batch,
     pub index: ValueId,
-    pub dest: ValueId,
+    /// Past each address that is read, and past the one a map writes at.
     pub offset: Offset,
     pub steps: Vec<Step>,
-    pub stored: usize,
+    pub goal: Goal,
+}
+
+/// What becomes of the lanes.
+#[derive(Clone, Debug)]
+pub enum Goal {
+    /// The lanes of the step `stored` are written, one after another, at
+    /// `dest` past the index.
+    Map {
+        dest: ValueId,
+        stored: usize,
+    },
+    Totals(Run),
+}
+
+/// Batches one after another whose lanes are taken together, all in the
+/// region of the chunk.
+#[derive(Clone, Debug)]
+pub struct Run {
+    /// The index that ends the run, a whole number of batches and at least
+    /// one past the first.
+    pub end: ValueId,
+    /// Where each total is written, a word for each in order.
+    pub into: ValueId,
+    pub totals: Vec<Total>,
+    /// The address of a word of 16 bits for each lane of a batch, counting
+    /// down to one, where a total is of [`Taken::Prefixes`].
+    pub weights: Option<ValueId>,
+}
+
+impl Run {
+    /// Which total is the sum of the lanes `step` gives.
+    ///
+    /// # Panics
+    /// Panics if none is, as one is where [`Taken::Prefixes`] is taken.
+    #[must_use]
+    pub fn sum_of(&self, step: usize) -> usize {
+        (self.totals.iter())
+            .position(|total| total.taken == Taken::Sum && total.step == step)
+            .expect("a sum beside its prefixes")
+    }
+}
+
+/// One number taken of the lanes `step` gives in every batch of a run.
+#[derive(Clone, Copy, Debug)]
+pub struct Total {
+    pub taken: Taken,
+    pub step: usize,
+    /// The most a lane holds.
+    pub most: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    Sum,
+    /// The sum of the sums up to and including each lane. A total before it
+    /// is the sum of the same step. No lane is above 2^15 - 1.
+    Prefixes,
+    /// The low 16 bits of the word written are the least or the most of the
+    /// lanes, or all of them joined bit by bit. The others are anything.
+    Least,
+    Most,
+    And,
+    Or,
+    Xor,
 }
 
 impl Program {
@@ -744,20 +903,28 @@ impl Program {
 
 impl Map {
     fn describe(&self, r: &Rebuild<'_>, index: ValueId, target: Target) -> Chunk {
-        let (steps, stored) = self.steps(r, target.ramp);
+        let (steps, stored) = self.steps(r, target.ramp, &[self.walk.stored]);
         Chunk {
             paired: self.paired,
             format: self.walk.format,
             batch: self.batch,
             index,
-            dest: target.dest,
             offset: self.walk.offset,
             steps,
-            stored,
+            goal: Goal::Map {
+                dest: target.dest,
+                stored: stored[0],
+            },
         }
     }
 
-    fn steps(&self, r: &Rebuild<'_>, ramp: Option<ValueId>) -> (Vec<Step>, usize) {
+    /// The steps of a batch, and which of them gives each of `wanted`.
+    fn steps(
+        &self,
+        r: &Rebuild<'_>,
+        ramp: Option<ValueId>,
+        wanted: &[ValueId],
+    ) -> (Vec<Step>, Vec<usize>) {
         let mut steps = Steps {
             rebuild: r,
             bytes: self.walk.format.is_none(),
@@ -785,11 +952,13 @@ impl Map {
                 }
                 Lane::Wrapped(value, limit) => steps.wrapped(value, limit),
                 Lane::Chosen(relation, values) => steps.chosen(relation, values),
+                Lane::Kept(kept) => steps.kept(kept),
+                Lane::Past(byte, by) => steps.past(byte, by),
             };
             steps.ids.insert(out, id);
         }
-        let stored = steps.ids[&self.walk.stored];
-        (steps.written, stored)
+        let wanted = wanted.iter().map(|value| steps.ids[value]).collect();
+        (steps.written, wanted)
     }
 }
 

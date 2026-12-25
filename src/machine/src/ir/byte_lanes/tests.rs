@@ -72,7 +72,11 @@ fn average(b: &mut Builder, read: ValueId, at: ValueId, input: Input) -> ValueId
 
 fn run(p: &Program) -> Evaluation {
     validate(p).unwrap();
-    evaluate(p, p.entry(), &[], Config::default(), &mut RejectHost).unwrap()
+    let config = Config {
+        fuel: 10_000_000,
+        ..Config::default()
+    };
+    evaluate(p, p.entry(), &[], config, &mut RejectHost).unwrap()
 }
 
 #[test]
@@ -1189,10 +1193,183 @@ fn a_batched_loop_that_may_hang_stays_unread() {
     }
 }
 
+/// What a round makes of its state, from a byte and its index.
+type Next = fn(&mut Builder, ValueId, ValueId, &[ValueId]) -> Vec<ValueId>;
+
+/// A fold over `count` bytes from a state of `classes`, each at first close
+/// to where it wraps.
+fn total(bytes: &[u8], count: u64, classes: &'static [Class], next: Next) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(bytes);
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let one = b.constant(W, 1);
+        let end = b.constant(W, count);
+        let mut initial = vec![b.constant(W, 0)];
+        initial.extend((classes.iter()).map(|&class| b.constant(class, word_limit(class) - 9)));
+        let result = b.loop_(&initial, classes, |b, args| {
+            let done = b.compare(Relation::Equal, args[0], end);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&args[1..]),
+                |b| {
+                    let at = b.binary(Binary::Add, base, args[0]);
+                    let at = b.convert(Class::Address, at);
+                    let byte = b.load(Width::Byte, at, Offset::Bytes(0));
+                    let mut state = vec![b.binary(Binary::Add, args[0], one)];
+                    state.extend(next(b, args[0], byte, &args[1..]));
+                    b.continue_(&state);
+                },
+            );
+        });
+        let mut joined = b.constant(W, 0);
+        let prime = b.constant(W, 0x0100_0000_01b3);
+        for value in result {
+            let value = b.convert(W, value);
+            joined = b.binary(Binary::Mul, joined, prime);
+            joined = b.binary(Binary::Xor, joined, value);
+        }
+        b.ret(&[joined]);
+    });
+    p
+}
+
+const U32: Class = Class::fixed(32);
+
+/// The sum of two numbers, wrapped to `class`.
+fn add(b: &mut Builder, class: Class, left: ValueId, right: ValueId) -> ValueId {
+    let sum = b.binary_at(W, Binary::Add, left, right);
+    b.convert(class, sum)
+}
+
+const TOTALS: [(&str, &[Class], Next); 9] = [
+    ("sum", &[W], |b, _, byte, s| vec![add(b, W, s[0], byte)]),
+    ("squares", &[W], |b, _, byte, s| {
+        let square = b.binary_at(W, Binary::Mul, byte, byte);
+        vec![add(b, W, s[0], square)]
+    }),
+    ("sums after", &[U32, U32], |b, _, byte, s| {
+        let low = add(b, U32, s[0], byte);
+        vec![low, add(b, U32, s[1], low)]
+    }),
+    ("sums before", &[U32, U32], |b, _, byte, s| {
+        vec![add(b, U32, s[0], byte), add(b, U32, s[1], s[0])]
+    }),
+    (
+        "sums narrower than what they add",
+        &[W, U32],
+        |b, _, byte, s| {
+            let low = add(b, W, s[0], byte);
+            vec![low, add(b, U32, s[1], low)]
+        },
+    ),
+    ("least and most", &[W, W], |b, _, byte, s| {
+        let byte = b.convert(W, byte);
+        vec![
+            choose(b, Relation::Less, [byte, s[0]], [byte, s[0]]),
+            choose(b, Relation::Less, [s[1], byte], [byte, s[1]]),
+        ]
+    }),
+    ("bits", &[W, W, W], |b, _, byte, s| {
+        [Binary::And, Binary::Or, Binary::Xor]
+            .iter()
+            .zip(s)
+            .map(|(&op, &state)| b.binary(op, state, byte))
+            .collect()
+    }),
+    ("some", &[W], |b, _, byte, s| {
+        let more = add(b, W, s[0], byte);
+        let limit = b.constant(W, 100);
+        vec![choose(b, Relation::Less, [byte, limit], [more, s[0]])]
+    }),
+    ("counted outside a range", &[W], |b, _, byte, s| {
+        let first = b.constant(W, 48);
+        let one = b.constant(W, 1);
+        let past = b.binary_at(W, Binary::Sub, byte, first);
+        let digits = b.constant(W, 10);
+        let more = add(b, W, s[0], one);
+        vec![choose(b, Relation::Less, [past, digits], [s[0], more])]
+    }),
+];
+
 fn mixed(count: usize) -> Vec<u8> {
     (0..count)
         .map(|at| u8::try_from(at * at * 31 / 7 % 256).unwrap())
         .collect()
+}
+
+#[test]
+fn totals_are_those_of_a_byte_at_a_time() {
+    for (name, classes, next) in TOTALS {
+        for count in (0..=50).chain([127, 128, 129]) {
+            let p = total(&mixed(130), count, classes, next);
+            let expected = run(&p);
+            let wide = widen(p, Batch::Sixteen);
+            assert_eq!(wide.byte_chunks().len(), 1, "{name}");
+            assert_eq!(run(&wide).returned(), expected.returned(), "{name} {count}");
+        }
+    }
+}
+
+/// A lane of 32 bits holds the sums of the sums of 4096 batches of the
+/// greatest byte, and the state takes them from there.
+#[test]
+fn totals_go_on_past_the_longest_run() {
+    let (_, classes, next) = TOTALS[2];
+    for count in [65_535, 65_536, 65_553, 131_072 + 40] {
+        let p = total(&vec![255; 131_200], count, classes, next);
+        let expected = run(&p);
+        let wide = widen(p, Batch::Sixteen);
+        assert_eq!(run(&wide).returned(), expected.returned(), "{count}");
+    }
+}
+
+/// Each depends on the order of its terms, or on what lanes do not hold.
+#[test]
+fn a_fold_that_is_no_total_is_not_batched() {
+    let folds: [(&str, &[Class], Next); 7] = [
+        ("turned", &[W], |b, _, byte, s| {
+            let turned = b.shift(W, Direction::Up, s[0], 1);
+            vec![b.binary(Binary::Xor, turned, byte)]
+        }),
+        ("doubled", &[W], |b, _, byte, s| {
+            let twice = b.binary(Binary::Add, s[0], s[0]);
+            vec![add(b, W, twice, byte)]
+        }),
+        ("sums of sums of sums", &[W, W, W], |b, _, byte, s| {
+            let low = add(b, W, s[0], byte);
+            let high = add(b, W, s[1], low);
+            vec![low, high, add(b, W, s[2], high)]
+        }),
+        ("a sum that wrapped sooner", &[U32, W], |b, _, byte, s| {
+            let low = add(b, U32, s[0], byte);
+            vec![low, add(b, W, s[1], low)]
+        }),
+        ("chosen by the state", &[W], |b, _, byte, s| {
+            let more = add(b, W, s[0], byte);
+            let limit = b.constant(W, 1000);
+            vec![choose(b, Relation::Less, [s[0], limit], [more, s[0]])]
+        }),
+        ("the index", &[W], |b, at, byte, s| {
+            let term = b.binary(Binary::Mul, at, byte);
+            vec![add(b, W, s[0], term)]
+        }),
+        ("a range past a byte", &[W], |b, _, byte, s| {
+            let first = b.constant(W, 200);
+            let one = b.constant(W, 1);
+            let past = b.binary_at(W, Binary::Sub, byte, first);
+            let limit = b.constant(W, 1000);
+            let more = add(b, W, s[0], one);
+            vec![choose(b, Relation::Less, [past, limit], [more, s[0]])]
+        }),
+    ];
+    for (name, classes, next) in folds {
+        let wide = widen(total(&mixed(64), 64, classes, next), Batch::Sixteen);
+        assert!(wide.byte_chunks().is_empty(), "{name}");
+    }
 }
 
 /// Stores the bits of the bytes at `at` and 100 past it, joined, 200 past it.

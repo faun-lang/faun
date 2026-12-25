@@ -182,7 +182,7 @@ fn repeats(made: &str, result: &str) -> bool {
           from = host.stdin.read_all!().ok_or([])
           k = U8.wrap(host.args!().size())
           {result}
-          host.exit!(if result.fold(0, |sum, p| sum + p.to_nat()) == 9 then 1 else 0)
+          host.exit!(if result == from then 1 else 0)
         )
         "
         ),
@@ -237,6 +237,75 @@ fn a_map_of_products_lanes_cannot_make_is_not_batched() {
     ] {
         let made = format!("from.map(|p| {each})");
         assert!(!maps(&made), "{each}");
+    }
+}
+
+/// Whether `total`, a number worked out from the bytes `from` and `onto`,
+/// takes several of them at a time.
+fn totals(total: &str) -> bool {
+    let emitted = Emitted::of_level(
+        Stage::Target,
+        "x86-64-v3",
+        &format!(
+            "
+        total : (List(U8), List(U8)) -> Nat
+        total(from, onto) -> {total}
+
+        main!(host) -> (
+          from = host.stdin.read_all!().ok_or([])
+          host.exit!(U8.wrap(total(from, from.drop(1))))
+        )
+        "
+        ),
+    );
+    emitted.batches() > 0
+}
+
+#[test]
+fn a_total_of_bytes_batches_however_it_is_written() {
+    for total in [
+        "from.fold(0, |sum, p| sum + p.to_nat())",
+        "from.fold(0, |sum, p| p.to_nat() + sum)",
+        "from.map(|p| p.to_nat()).sum()",
+        "from.fold(U32.wrap(0), |sum, p| sum + U32.of_u8(p)).to_nat()",
+        "from.fold(0, |sum, p| if p < 100 then sum + 1 else sum)",
+        "from.fold(0, |sum, p| if p >= 100 then sum else 1 + sum)",
+        "from.fold(0, |sum, p| if p >= 48 & p <= 57 then sum + 1 else sum)",
+        "from.fold(U8.wrap(0), |most, p| most.max(p)).to_nat()",
+        "from.fold(U8.wrap(0), |most, p| if p > most then p else most).to_nat()",
+        "from.fold(U8.wrap(0), |odd, p| p ^ odd).to_nat()",
+        "List.map2(from, onto, |p, q| p.to_nat() * q.to_nat()).sum()",
+        "List.map2(from, onto, |p, q| if p < q then q - p else p - q).fold(0, |sum, d| sum + d.to_nat())",
+    ] {
+        assert!(totals(total), "{total}");
+    }
+}
+
+/// A sum of the sums so far, as Adler-32 keeps.
+#[test]
+fn a_sum_of_sums_batches_whichever_comes_first() {
+    for step in [
+        "(low + U32.of_u8(p), high + low)",
+        "(low + U32.of_u8(p), high + (low + U32.of_u8(p)))",
+        "(U32.of_u8(p) + low, U32.of_u8(p) + low + high)",
+    ] {
+        let sums = format!("from.fold((U32.wrap(1), U32.wrap(0)), |(low, high), p| {step})");
+        let total = format!(
+            "(\n          (low, high) = {sums}\n          (low ^ high).to_nat()\n        )"
+        );
+        assert!(totals(&total), "{step}");
+    }
+}
+
+/// Each byte changes what the next one does.
+#[test]
+fn a_fold_that_depends_on_the_order_of_its_bytes_is_not_batched() {
+    for total in [
+        "from.fold(U32.wrap(0), |sum, p| (sum << 1) ^ U32.of_u8(p)).to_nat()",
+        "from.fold(U32.wrap(0), |sum, p| sum * 31 + U32.of_u8(p)).to_nat()",
+        "from.fold(0, |sum, p| if sum < 1000 then sum + p.to_nat() else sum)",
+    ] {
+        assert!(!totals(total), "{total}");
     }
 }
 

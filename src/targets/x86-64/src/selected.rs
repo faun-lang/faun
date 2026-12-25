@@ -10,6 +10,7 @@ use super::machine::{FloatTest, Reg, ShiftDirection};
 use crate::system::{Builder, Raw, Routines, System};
 use crate::{Options, WORD_BITS};
 use faun_machine::ir::block::BlockKind;
+use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Program, ValueId};
 
 use faun_regalloc::RegSet;
@@ -66,6 +67,41 @@ fn block_operand(immediate: Immediate, use_at: usize) -> Option<Reg> {
 /// and [`crate::blocks::FIND_SCRATCH`].
 const fn is_search(immediate: Immediate) -> bool {
     matches!(immediate, Immediate::Block(block) if matches!(block.kind, BlockKind::Find(_)))
+}
+
+/// What the instruction for a chunk reads.
+struct ChunkReads {
+    /// Where the chunk is and goes, then what its steps read, in order.
+    args: Vec<ValueId>,
+    /// A bit for each argument that is a float.
+    floats: u16,
+}
+
+impl ChunkReads {
+    fn of(chunk: &Chunk) -> Self {
+        let mut args = match &chunk.goal {
+            Goal::Map { dest, .. } => vec![chunk.index, *dest],
+            Goal::Totals(run) => {
+                let mut args = vec![chunk.index, run.end, run.into];
+                args.extend(run.weights);
+                args
+            }
+        };
+        let mut floats = 0;
+        for step in &chunk.steps {
+            match *step {
+                Step::Expand(v, _) | Step::Load(v) => args.push(v),
+                Step::Broadcast(v) => {
+                    if chunk.format.is_some() && args.len() < 16 {
+                        floats |= 1 << args.len();
+                    }
+                    args.push(v);
+                }
+                _ => {}
+            }
+        }
+        Self { args, floats }
+    }
 }
 
 const VECTORS: [Reg; 10] = [
@@ -168,36 +204,19 @@ impl Machine for X86 {
     const SCALED_ADD: Option<Extra> = Some(Extra::ScaledAdd);
 
     fn byte_map(s: &mut Selector<'_, Self>, block: BlockId, id: usize) -> bool {
-        use faun_machine::ir::byte_lanes::Step;
         let chunk = &s.source.byte_chunks()[id];
         if chunk.paired
             && !matches!(chunk.offset, faun_machine::ir::Offset::Bytes(d) if d <= i32::MAX - 28)
         {
             return false;
         }
-        let mut args = vec![chunk.index, chunk.dest];
-        let mut floats = 0;
-        for step in &chunk.steps {
-            match *step {
-                Step::Expand(v, _) | Step::Load(v) => args.push(v),
-                Step::Broadcast(v) => {
-                    if chunk.format.is_some() && args.len() < 16 {
-                        floats |= 1 << args.len();
-                    }
-                    args.push(v);
-                }
-                _ => {}
-            }
-        }
+        let ChunkReads { args, floats } = ChunkReads::of(chunk);
         // Expand the batch as one instruction so 128- and 256-bit temporaries
         // cannot be spilled into word slots. Fall back to scalar operations
         // where there are too few registers.
-        let crowded = chunk.format.is_some() && args.len() > VECTORS.len() + 2;
-        let registers = lanes::registers(chunk).filter(|_| !crowded);
-        let Some(mut written) = registers else {
+        let Some(written) = lanes::written(chunk, args.len()) else {
             return false;
         };
-        written.push(lanes::ZERO);
         let lanes = Lanes {
             chunk: id,
             written: RegSet::of(&written),

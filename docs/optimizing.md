@@ -70,6 +70,11 @@ chain.
   of a tree, but only where one path makes two of the calls or a loop makes
   them. A walk that returns the type it takes apart must keep its calls, or a
   sorted map copies each node it updates.
+- **Take totals of bytes in runs that start from nothing.** Sums, sums of
+  sums, the least, the most and joined bits of bytes ran 4 to 20 times as fast
+  sixteen at a time. The loop's state takes each run's totals after it, so its
+  own width and where it started do not matter to the lanes. Lists of under 16
+  bytes pay about half a nanosecond for the test.
 - **Look at the rare path when a hot function counts references.** A function
   owns a list that any of its paths consumes, so every call claims and releases
   it. A `fold_right` that copied the list, run 21 times in 166,526 calls, cost

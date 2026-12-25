@@ -3,6 +3,8 @@
 //! This is the only producer of `machine::Allocated`. Every late pseudo
 //! expansion is verified before encoding.
 
+mod totals;
+
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point};
 use crate::Options;
 use crate::emitter::{Emitter, Known, Runs, materialize};
@@ -15,7 +17,7 @@ use crate::selected::{
 };
 use crate::system::ProgramUses;
 use crate::system::{FMA, Raw, System};
-use faun_machine::ir::byte_lanes::{Chunk, Step};
+use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
 use faun_machine::ir::{Direction, Line, Offset, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{self, MovePlan};
@@ -1245,6 +1247,14 @@ impl<'a> Lowering<'a> {
     fn byte_map(&mut self, chunk: &Chunk, args: &[Reg]) -> Result<(), String> {
         self.out.forget_all();
         let asm = &mut self.out.asm;
+        let disp = displacement(chunk.offset)?;
+        let stored = match &chunk.goal {
+            Goal::Map { stored, .. } => *stored,
+            Goal::Totals(run) => {
+                totals::emit(asm, chunk, run, args, disp);
+                return Ok(());
+            }
+        };
         let zero = lanes::ZERO;
         let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
         if !wide {
@@ -1257,8 +1267,9 @@ impl<'a> Lowering<'a> {
                 .format
                 .map_or(0, |f| if f.bits() == 64 { 3 } else { 2 }),
         };
-        let disp = displacement(chunk.offset)?;
-        let out = steps(asm, chunk, args, disp, addr);
+        let regs = lanes::registers(chunk, stored).expect("selection found registers");
+        steps(asm, chunk, &regs, &args[2..], disp, addr, |_| true);
+        let out = regs[stored];
         if chunk.format.is_some() {
             let mut dest = addr(args[1]);
             dest.scale -= u8::from(chunk.paired);
@@ -1607,20 +1618,29 @@ fn load_lanes(
     }
 }
 
-/// Works out each step of `chunk`, and answers where the stored one is.
+/// Works out each step of `chunk` that is `wanted` into its register in
+/// `regs`, where `inputs` has a register for each address and number that all
+/// of the steps read.
 fn steps(
     asm: &mut Assembler,
     chunk: &Chunk,
-    args: &[Reg],
+    regs: &[Reg],
+    inputs: &[Reg],
     disp: i32,
     addr: impl Fn(Reg) -> IndexedAddress,
-) -> Reg {
+    wanted: impl Fn(&Step) -> bool,
+) {
     let wide = chunk.batch == faun_machine::ir::byte_lanes::Batch::Sixteen;
-    let regs = lanes::registers(chunk).expect("selection found a register for each step");
-    let mut inputs = args[2..].iter();
+    let mut inputs = inputs.iter();
     let mut input = || *inputs.next().expect("one register per input");
-    let mut steps = chunk.steps.iter().zip(&regs).enumerate().peekable();
+    let mut steps = chunk.steps.iter().zip(regs).enumerate().peekable();
     while let Some((at, (&step, &dst))) = steps.next() {
+        if !wanted(&step) {
+            if matches!(step, Step::Load(_) | Step::Expand(..) | Step::Broadcast(_)) {
+                input();
+            }
+            continue;
+        }
         match step {
             Step::Load(_) | Step::Expand(..) => {
                 let from = addr(input());
@@ -1647,10 +1667,9 @@ fn steps(
                 asm.mov_imm32(COPY_SCRATCH, u32::from(value));
                 asm.packed(Packed::BroadcastWords { wide }, dst, COPY_SCRATCH);
             }
-            _ => compute_lanes(asm, chunk, step, dst, &regs),
+            _ => compute_lanes(asm, chunk, step, dst, regs),
         }
     }
-    regs[chunk.stored]
 }
 
 /// Works a step out into `dst` from the steps before it, in `regs`.
