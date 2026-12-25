@@ -21,22 +21,25 @@ import http {
   request_to,
 }
 import faun {Ip, close_after!}
-import faun.host {Files, IoError}
+import faun.host {Files, IoError, with_shared!}
 
-Site = {files: Files, counts: Counts}
-
+# How many requests there were for each path.
 Counts = {requests: Nat, paths: SortedMap(Str, Nat)}
 
 main!(host) -> (
   port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(8080)
   host.println!("serving http://127.0.0.1:${port}")
-  serve!(
-    host,
-    {ip: Ip.loopback, port},
-    {files: host.files, counts: {requests: 0, paths: SortedMap.empty}},
-    route!,
-  ) is (
-    Ok({counts, *}) then (
+  (served, counts) = with_shared!({requests: 0, paths: SortedMap.empty}, |counts|
+    serve!(host, {ip: Ip.loopback, port}, |request| (
+      counted = counts.change!(|before| (
+        after = count(before, request)
+        (after, after)
+      ))
+      respond!(host.files, counted, request)
+    ))
+  )
+  served is (
+    Ok(_) then (
       host.println!("stopped after ${counts.requests} requests: ${stats(counts)}")
       host.exit!(0)
     )
@@ -47,18 +50,12 @@ main!(host) -> (
   )
 )
 
-route! : (Site, Request) => (Site, Response)
-route!(site, request) -> (
-  counted = {counts: count(site.counts, request), *site}
-  (counted, respond!(counted, request))
-)
-
-respond! : (Site, Request) => Response
-respond!(site, request) -> request is (
-  {method: Get | Head, segments: ["stats"], *} then json(200, stats(site.counts))
+respond! : (Files, Counts, Request) => Response
+respond!(files, counts, request) -> request is (
+  {method: Get | Head, segments: ["stats"], *} then json(200, stats(counts))
   {method: Get | Head, segments: ["hello", name], *} then greet(request, name)
-  {method: Get | Head, segments: [], *} then send_file!(site.files, "index.html")
-  {method: Get | Head, segments: [name], *} then send_file!(site.files, name)
+  {method: Get | Head, segments: [], *} then send_file!(files, "index.html")
+  {method: Get | Head, segments: [name], *} then send_file!(files, name)
   {method: Get | Head, *} then not_found
   _ then with_header(text(405, "only GET\n"), "Allow", "GET, HEAD")
 )

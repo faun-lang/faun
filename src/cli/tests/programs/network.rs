@@ -137,6 +137,10 @@ impl Server {
         self.signal("-INT");
     }
 
+    pub(crate) fn wait(&mut self) -> std::process::ExitStatus {
+        self.0.wait().unwrap()
+    }
+
     fn signal(&self, name: &str) {
         let sent = Command::new("kill")
             .args([name, &self.0.id().to_string()])

@@ -122,7 +122,11 @@ fn each_item_runs_once_on_some_processor() {
     let ran = support::faun(&["run"], &package.entry(), &[], b"");
     let expected: Vec<_> = (0..500).collect();
     assert_eq!(numbers_after("ran ", &ran.stdout), expected);
-    assert!(ran.stdout.ends_with("\nError(Last(500))\n"), "{}", ran.stdout);
+    assert!(
+        ran.stdout.ends_with("\nError(Last(500))\n"),
+        "{}",
+        ran.stdout
+    );
 }
 
 #[test]
@@ -397,7 +401,7 @@ fn room_serves_everyone_until_interrupted() {
 fn server_hears_all_that_its_clients_send() {
     let package = Package::empty("tasks-http");
     let exe = package.root().join("http");
-    let example = at_root("examples/tasks/http.fn");
+    let example = at_root("src/cli/tests/network/http_parallel.fn");
     let output = exe.to_str().unwrap();
     let built = support::faun(&["build", "-o", output], &example, &[], b"");
     assert_eq!(built.status, Some(0), "{}", built.stderr);
@@ -405,7 +409,7 @@ fn server_hears_all_that_its_clients_send() {
     let mut server = Command::new(&exe).arg(port.to_string()).spawn().unwrap();
     let get = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
     let hears = |client: &mut TcpStream| {
-        let mut response = [0; 93];
+        let mut response = [0; 130];
         client.read_exact(&mut response).unwrap();
         assert!(response.ends_with(b"\r\n\r\nHello, world!"));
     };

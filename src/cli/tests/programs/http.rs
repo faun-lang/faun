@@ -1,10 +1,7 @@
 //! The HTTP library's server and client, against sockets that send and return
 //! bytes of a test's choosing.
 
-#![cfg(any(
-    all(target_arch = "x86_64", target_os = "linux"),
-    all(target_arch = "aarch64", target_os = "macos")
-))]
+#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use crate::network::{Server, connect, find_free_port};
 use crate::support;
@@ -287,6 +284,98 @@ fn server_ends_a_request_that_takes_too_long() {
         });
     assert!(is_cut_off);
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+/// A route that waits keeps no other client waiting.
+#[test]
+fn server_goes_on_while_a_route_waits() {
+    let (_server, port) = start_describing();
+    let mut slow = connect(port);
+    slow.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let mut quick = connect(port);
+    for _ in 0..3 {
+        quick
+            .write_all(b"GET /quick HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        read_response(&mut quick);
+    }
+    // The slow route counts once it has waited, after the three.
+    assert_eq!(read_response(&mut slow).body, b"Get /slow 3 ");
+}
+
+/// A stop closes a connection that waits for a request at once, and lets a response that
+/// was begun come to its end.
+#[test]
+fn stopped_server_finishes_what_it_began() {
+    let (mut server, port) = start_describing();
+    let mut idle = connect(port);
+    let mut slow = connect(port);
+    slow.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    server.interrupt();
+    assert_eq!(idle.read(&mut [0]).unwrap(), 0);
+    slow.set_nonblocking(true).unwrap();
+    assert!(slow.read(&mut [0]).is_err(), "nothing has come yet");
+    slow.set_nonblocking(false).unwrap();
+    assert_eq!(read_response(&mut slow).body, b"Get /slow 0 ");
+    assert_eq!(slow.read(&mut [0]).unwrap(), 0);
+    assert_eq!(server.wait().code(), Some(0));
+}
+
+/// A server with no descriptors left accepts again once some are closed.
+#[test]
+fn server_outlasts_its_descriptors() {
+    let program = build_program("http_server");
+    let port = find_free_port();
+    let limited = "ulimit -n 16; exec \"$0\" \"$@\"".to_owned();
+    let arguments = [
+        "-c".to_owned(),
+        limited,
+        program.display().to_string(),
+        port.to_string(),
+    ];
+    let shell = Path::new("/bin/sh");
+    let _server = Server::start(shell, &arguments, &std::env::temp_dir(), port);
+    let held: Vec<_> = (0..30).map(|_| connect(port)).collect();
+    std::thread::sleep(Duration::from_millis(200));
+    drop(held);
+    let mut client = connect(port);
+    client
+        .write_all(b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    assert_eq!(read_response(&mut client).status, "HTTP/1.1 200 OK");
+}
+
+/// Threads share nothing, and a route in parallel runs on several.
+#[test]
+fn route_in_parallel_has_no_shared_state() {
+    let http = support::library("http").join("src/http");
+    let source = format!(
+        "package {{uses: {{http: \"{}\"}}}}
+
+        import faun {{Ip}}
+        import faun.host {{with_shared!}}
+        import http {{default_server_settings, serve_in_parallel!, text}}
+
+        main!(host) -> (
+          _ = with_shared!(0, |count| serve_in_parallel!(
+            host, {{ip: Ip.loopback, port: 0}}, default_server_settings, |_| (
+              n = count.change!(|n| (n + 1, n))
+              text(200, \"${{n}}\")
+            )
+          ))
+          host.exit!(0)
+        )",
+        http.display()
+    );
+    let package = support::Package::new("http-parallel-shared", &source);
+    let ran = support::faun(&["check"], &package.entry(), &[], b"");
+    assert_eq!(ran.status, Some(1));
+    let said = "a `Shared` state is only for the function it is passed to";
+    assert!(ran.stderr.contains(said), "{}", ran.stderr);
 }
 
 /// Serves one connection for each response, and closes it after that.

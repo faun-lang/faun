@@ -4,25 +4,38 @@
 package {
   uses: {
     datetime: "../../datetime/src/datetime",
-    poller: "../../poller/src/poller",
   },
 }
 
 import client {fetch!, fetch_with!, ClientSettings, default_client_settings, FetchError}
 import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
+import conversation {
+  Conversation,
+  RequestError,
+  RespondError,
+  SwitchError,
+  ServerSettings,
+  default_server_settings,
+}
 import header {Header, header}
 import limits {Limits, default_limits}
 import method {Method.*}
 import request {Request, request_to, param, form}
 import response {Response, bytes, text, html, json, not_found, redirect, with_header}
-import server {serve!, serve_with!, ServerSettings, default_server_settings}
+import server {serve!, serve_with!, serve_in_parallel!, serve_client!}
 import server_connection {ServerConnection, RequestEvent, RequestFailure, rejection}
 
 export {
   serve!,
   serve_with!,
+  serve_in_parallel!,
+  serve_client!,
   ServerSettings,
   default_server_settings,
+  Conversation,
+  RequestError,
+  RespondError,
+  SwitchError,
   fetch!,
   fetch_with!,
   ClientSettings,

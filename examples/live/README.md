@@ -16,7 +16,7 @@ Ctrl-C while it draws.
 | What                                  | Where        | With                                            |
 | ------------------------------------- | ------------ | ----------------------------------------------- |
 | All that goes on, until Ctrl-C        | `live.fn`    | `first!`, `both!`, `each_at_once!`              |
-| HTTP, and files from the disk         | `web.fn`     | one conversation per connection, `within!`      |
+| HTTP, and files from the disk         | `web.fn`     | `Conversation` of the HTTP library              |
 | A WebSocket                           | `page.fn`    | five loops for each page, one of which writes   |
 | Tiles on every processor              | `page.fn`    | `cores.run!` in `each_at_once!`                 |
 | A new look that ends the last one     | `page.fn`    | `first!` with `read_when!`                      |
@@ -24,7 +24,7 @@ Ctrl-C while it draws.
 | Standard input and output, TCP        | `lines.fn`   | the same loops as over a WebSocket              |
 | Random names                          | `names.fn`   | `entropy`, and a pure function of its bytes     |
 | A log that is synced to the disk      | `journal.fn` | `workers.with_worker!`                          |
-| A request to itself, every 2 seconds  | `pulse.fn`   | `sleep!`, and an HTTP client over a connection  |
+| A request to itself, every 2 seconds  | `pulse.fn`   | `sleep!` and `fetch_with!`                      |
 | Closing without losing the last words | `goodbye.fn` | `finish_within!`                                |
 | What everyone shares                  | `room.fn`    | an ordinary value in `with_shared!`             |
 | A channel between tasks               | `queue.fn`   | a shared list, in 20 lines                      |

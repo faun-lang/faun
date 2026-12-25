@@ -1,8 +1,7 @@
 # A client that connects for one request.
 
-import poller {Poller, Id, Source.*, Event.*, Next.*}
 import faun {Ip.*}
-import faun.host {Host, Address, TcpStream, Instant}
+import faun.host {Host, Address, TcpStream}
 import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
 import limits {Limits, default_limits}
 import request {Request}
@@ -49,18 +48,12 @@ fetch!(host, address, request) ->
 fetch_with! : (Host, Address, ClientSettings, Request) => Result(Response, FetchError)
 fetch_with!(host, address, settings, request) -> (
   (connection, pieces) = start(address, settings.limits, request)?
-  poller = Poller.open!(host.watchers, host.monotonic_clock)?
-  until = host.monotonic_clock.now!().shift(settings.within)
-  (idle, fetched) = finish!(
-    host,
-    poller.add!(Connect(
-      {connections: host.connections, address, within: settings.within},
-      Connecting(pieces, connection),
-    )).wait!(),
-    until,
-  )
-  _ = idle.close!()
-  fetched
+  host.monotonic_clock.within!(settings.within, |_| (
+    server = host.connections.open!(address, settings.within)?
+    fetched = exchange!(server, connection, pieces)
+    _ = server.close!()
+    fetched
+  ))
 )
 
 start :
@@ -83,74 +76,33 @@ host_text({ip, port}) -> ip is (
 expect host_text({ip: Ip.loopback, port: 80}) == "127.0.0.1:80"
 expect host_text({ip: V6(0x20010db800000000, 1), port: 80}) == "[2001:db8::1]:80"
 
-# What a source is waited on for.
-Step = [
-  Connecting(List(List(U8)), ClientConnection),
-  Sending(ClientConnection),
-  Receiving(ClientConnection, Response),
-]
-
-finish! : (Host, Next(Step), Instant) => (Poller(Step), Result(Response, FetchError))
-finish!(host, next, until) -> next is (
-  Fired(poller, Connected(Ok(stream), Connecting(pieces, connection))) then (
-    left = until.since(host.monotonic_clock.now!())
-    finish!(
-      host,
-      poller.add!(Send({stream, pieces, within: left}, Sending(connection))).wait!(),
-      until,
-    )
-  )
-  # A server may respond and close before it has read a whole request, which
-  # ends the sending, and the response is still there to read.
-  Fired(
-    poller, Sent(stream, Ok(_) | Error(BrokenPipe | Reset), Sending(connection))
-  ) then receive!(host, poller, stream, connection, nothing_yet, until)
-  Fired(
-    poller, Received(stream, bytes, received, Receiving(connection, response))
-  ) then (
-    (heard, events) = received is (
-      Error(End) then connection.receive_end()
-      _ then connection.receive(bytes)
-    )
-    gather(response, events) is (
-      Gathered(result) then (poller, result)
-      Gathering(partial) then received is (
-        Ok(_) then receive!(host, poller, stream, heard, partial, until)
-        Error(End) then (poller, Error(Malformed(Truncated)))
-        Error(Reset) then (poller, Error(Reset))
-        Error(TimedOut | Cancelled | Closed | Busy) then (poller, Error(TimedOut))
-        Error(Stopped) then (poller, Error(Stopped))
-        Error(Other(code)) then (poller, Error(Other(code)))
-      )
-    )
-  )
-  Fired(poller, Connected(Error(error), _)) then (poller, error is (
-    Cancelled then Error(TimedOut)
-    Refused then Error(Refused)
-    Unreachable then Error(Unreachable)
-    TimedOut then Error(TimedOut)
-    Denied then Error(Denied)
-    TooManyOpen then Error(TooManyOpen)
-    Stopped then Error(Stopped)
-    Other(code) then Error(Other(code))
-  ))
-  (Fired(poller, _) | Empty(poller)) then (poller, Error(TimedOut))
+# A server may respond and close before it has read a whole request, which ends the
+# sending, and the response is still there to read.
+exchange! :
+  (TcpStream, ClientConnection, List(List(U8))) => Result(Response, FetchError)
+exchange!(server, connection, pieces) -> server.write_pieces!(pieces) is (
+  Ok(_) | Error(BrokenPipe | Reset) then receive!(server, connection, nothing_yet)
+  Error(error) then Error(error)
 )
 
 nothing_yet : Response
 nothing_yet = {status: 0, headers: [], body: []}
 
-receive! : (Host, Poller(Step), Id(TcpStream), ClientConnection, Response, Instant) =>
-  (Poller(Step), Result(Response, FetchError))
-receive!(host, poller, stream, connection, response, until) -> (
-  left = until.since(host.monotonic_clock.now!())
-  if left <= Duration.zero return (poller, Error(TimedOut))
-  finish!(
-    host,
-    poller.add!(Receive(
-      {stream, onto: [], most: 65536, within: left}, Receiving(connection, response)
-    )).wait!(),
-    until,
+receive! : (TcpStream, ClientConnection, Response) => Result(Response, FetchError)
+receive!(server, connection, response) -> server.read_some!(65536)? is (
+  Data(bytes) then (
+    (heard, events) = connection.receive(bytes)
+    gather(response, events) is (
+      Gathered(result) then result
+      Gathering(partial) then receive!(server, heard, partial)
+    )
+  )
+  End then (
+    (_, events) = connection.receive_end()
+    gather(response, events) is (
+      Gathered(result) then result
+      Gathering(_) then Error(Malformed(Truncated))
+    )
   )
 )
 

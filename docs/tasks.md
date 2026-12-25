@@ -1,7 +1,8 @@
 # Tasks
 
 A prototype, on x86-64 Linux. [examples/live](../examples/live/README.md) is a program
-that uses most of it, and [http.fn](../examples/tasks/http.fn) a server on every processor.
+that uses most of it, and [http](../examples/libraries/http/README.md) is a library made of
+it.
 
 **What waits takes turns. What computes runs at once.**
 
@@ -150,20 +151,21 @@ runs in place there, which means the same.
 ## What is missing
 
 - These still block every task: files, standard output and `programs.run!`.
-- [http](../examples/libraries/http/README.md)'s and
-  [websocket](../examples/libraries/websocket/README.md)'s servers still use the poller. The
-  room converses over their protocols, which needed no change.
-- On one core an HTTP server as tasks answers fewer requests than one on the poller with 64
-  connections, and about as many with 400. The same program uses more cores where it may.
-  Requests a second, the middle of three runs, which differ by up to a quarter:
+- [websocket](../examples/libraries/websocket/README.md)'s server still uses the poller. The
+  room converses over its protocol, which needed no change.
+- On one core the server of [http](../examples/libraries/http/README.md) answers fewer
+  requests than the one on the poller that it replaced. It takes 19,700 instructions for
+  each instead of 12,200, much of it to allocate and release what is left to do at each
+  pause. It uses more cores where the requests share nothing. Requests a second, the
+  middle of three runs or more:
 
   | Server and connections   | Poller  | Tasks   |
   | ------------------------ | ------- | ------- |
-  | One core, 64             | 172,000 | 134,000 |
-  | One core, 400            | 132,000 | 137,000 |
-  | Two cores, 64            |         | 305,000 |
+  | One core, 64             | 153,000 | 120,000 |
+  | One core, 400            | 146,000 | 110,000 |
+  | Two cores, 64            |         | 237,000 |
 
-- A program with tasks is larger and compiles more slowly. The room is 1.0 MB and takes
+- A program with tasks is larger and compiles more slowly. The room is 1.2 MB and takes
   about 5 seconds.
 - `try_every_order!` does not pretend new connections or writes that are cut short.
 - Values are copied about three times on their way between threads. A job could read its
