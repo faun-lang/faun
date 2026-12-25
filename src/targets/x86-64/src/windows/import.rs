@@ -12,6 +12,7 @@ pub(crate) enum Import {
     GetStdHandle,
     GetSystemTimePreciseAsFileTime,
     NtCreateFile,
+    NtSetInformationFile,
     ProcessPrng,
     QueryPerformanceCounter,
     QueryPerformanceFrequency,
@@ -27,7 +28,7 @@ pub(crate) enum Import {
 }
 
 impl Import {
-    pub(crate) const ALL: [Self; 23] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::AddVectoredExceptionHandler,
         Self::CloseHandle,
         Self::CreateFileW,
@@ -39,6 +40,7 @@ impl Import {
         Self::GetStdHandle,
         Self::GetSystemTimePreciseAsFileTime,
         Self::NtCreateFile,
+        Self::NtSetInformationFile,
         Self::ProcessPrng,
         Self::QueryPerformanceCounter,
         Self::QueryPerformanceFrequency,
@@ -76,7 +78,7 @@ impl Import {
 
     pub(crate) const fn library(self) -> &'static str {
         match self {
-            Self::NtCreateFile => "ntdll.dll",
+            Self::NtCreateFile | Self::NtSetInformationFile => "ntdll.dll",
             Self::ProcessPrng => "bcryptprimitives.dll",
             _ => "KERNEL32.dll",
         }

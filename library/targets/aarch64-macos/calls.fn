@@ -74,7 +74,9 @@ export {
   tick!,
   is_waiting,
   accepts_again,
+  folder_flags,
   open_error,
+  rename_error,
   read_error,
   write_error,
   close_error,
@@ -149,6 +151,12 @@ flags(Writing(CreateNew)) -> 16783873
 flags(Editing(Existing)) -> 16781314
 flags(Editing(ExistingOrNew)) -> 16781826
 
+# The flags to open a directory with, to name something in it:
+# `O_SEARCH | O_CLOEXEC | O_RESOLVE_BENEATH`, which needs no permission to list
+# it.
+folder_flags : Nat
+folder_flags = 1091571712
+
 # Who may read and write a file a mode makes, before the umask: anyone, and
 # zero for a mode that makes none.
 rights : Access -> Nat
@@ -172,6 +180,13 @@ open_error(69) -> NoSpace
 # for a file it may not read, so there it is Denied.
 open_error(107) -> Escapes
 open_error(code) -> Other(code)
+
+# What renaming met. Each directory is open already, so 18 is only that they
+# are on different file systems.
+rename_error : Nat -> OpenError
+rename_error(18) -> Unsupported
+rename_error(66) -> AlreadyExists
+rename_error(code) -> open_error(code)
 
 read_error : Nat -> ReadError
 read_error(21) -> IsADirectory

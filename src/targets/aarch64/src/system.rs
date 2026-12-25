@@ -57,6 +57,8 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("read_at!", read_at),
     ("write_at!", checked::<154>),
     ("open!", open),
+    ("rename_in!", rename_in),
+    ("remove_in!", remove_in),
     ("size!", size),
     ("write_pieces!", checked::<SYS_WRITEV>),
     ("random!", random),
@@ -649,6 +651,20 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (path, flags, mode) = (args[0], args[2], args[3]);
     let directory = builder.word(AT_FDCWD);
     builder.checked_call(SYS_OPENAT, &[directory, path, flags, mode])
+}
+
+const SYS_RENAMEAT: u64 = 465;
+const SYS_UNLINKAT: u64 = 472;
+
+/// Darwin reads each name to its zero byte, so no length is passed on.
+fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.checked_call(SYS_RENAMEAT, &[args[0], args[1], args[3], args[4]])
+}
+
+/// No flags removes only what is not a directory.
+fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(0);
+    builder.checked_call(SYS_UNLINKAT, &[args[0], args[1], flags])
 }
 
 const SYS_PREAD: u64 = 153;
