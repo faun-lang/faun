@@ -313,6 +313,10 @@ impl Builder<'_> {
         routine
     }
 
+    pub(super) fn mark_cold(&mut self, routine: FunctionId) {
+        self.program.mark_cold(routine);
+    }
+
     pub(super) fn mark_bounded_copy(&mut self, routine: FunctionId) {
         self.program.functions[routine].contract.bounded_copy = true;
     }
