@@ -10,8 +10,6 @@ mod flate;
 mod gzip;
 mod lines;
 mod network;
-mod png;
-mod png_encode;
 mod reader;
 mod standard_containers;
 mod standard_list;
