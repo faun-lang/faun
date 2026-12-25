@@ -119,22 +119,6 @@ enum ScopeKind {
     Loop,
 }
 
-#[derive(Clone, Copy)]
-enum JoinKind {
-    Prepend,
-    Extend,
-}
-
-impl JoinKind {
-    const fn from_op(op: Op) -> Self {
-        if matches!(op, Op::BufferPrepend { .. }) {
-            Self::Prepend
-        } else {
-            Self::Extend
-        }
-    }
-}
-
 #[derive(Clone)]
 struct Scope {
     region: RegionId,
@@ -383,10 +367,9 @@ impl Placing<'_> {
         scopes: &mut [Scope],
         live: &Liveness,
         at: usize,
-        join: JoinKind,
         buffers: [ValueId; 2],
     ) {
-        if matches!(join, JoinKind::Prepend) && buffers[0] == buffers[1] {
+        if buffers[0] == buffers[1] {
             self.take_times(b, scopes, live, at, 2, buffers[0]);
         } else {
             self.take_all(b, scopes, live, at, &buffers);
@@ -543,8 +526,7 @@ impl Placing<'_> {
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
-                let join = JoinKind::from_op(op);
-                self.take_joined(b, scopes, live, at, join, [operands[0], operands[3]]);
+                self.take_joined(b, scopes, live, at, [operands[0], operands[3]]);
                 return;
             }
             Op::Convert { value }
