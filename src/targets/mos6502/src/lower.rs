@@ -273,10 +273,37 @@ fn free(places: &mut Vec<Vec<Span>>, span: Span, most: usize) -> Option<usize> {
     Some(at)
 }
 
-#[derive(Default)]
+/// What planning a function's frame counts. A value is in one function, so
+/// the tables by value serve every function in turn.
+struct Survey {
+    weight: Vec<u64>,
+    uses: Vec<u32>,
+    spans: Spans,
+}
+
+impl Survey {
+    fn new(program: &Program) -> Self {
+        let count = program.values_count();
+        Self {
+            weight: vec![0; count],
+            uses: vec![0; count],
+            spans: Spans {
+                first: vec![usize::MAX; count],
+                last: vec![0; count],
+                touched: Vec::new(),
+                calls: Vec::new(),
+                loops: Vec::new(),
+            },
+        }
+    }
+}
+
 struct Spans {
     first: Vec<usize>,
     last: Vec<usize>,
+    /// The values the function touches.
+    touched: Vec<ValueId>,
+    /// In ascending order.
     calls: Vec<usize>,
     loops: Vec<LoopSpan>,
 }
@@ -288,26 +315,47 @@ struct LoopSpan {
 }
 
 impl Spans {
+    /// Forget the function before.
+    fn clear(&mut self) {
+        self.touched.clear();
+        self.calls.clear();
+        self.loops.clear();
+    }
+
     fn touch(&mut self, value: ValueId, at: usize) {
+        if self.first[value.index()] == usize::MAX {
+            self.touched.push(value);
+        }
         self.first[value.index()] = self.first[value.index()].min(at);
         self.last[value.index()] = self.last[value.index()].max(at);
+    }
+
+    /// A shared value lives where its partner does, so the place must
+    /// outlast both; if a call outlives either, it outlives the pair.
+    fn join(&mut self, Sharing { value, with }: Sharing) {
+        let (first, last) = (self.first[value.index()], self.last[value.index()]);
+        if first <= last {
+            self.touch(with, first);
+            self.touch(with, last);
+        }
     }
 
     /// A call's own argument dies at it and its result is born there, so
     /// neither counts.
     fn crosses_call(&self, value: ValueId) -> bool {
         let (first, last) = (self.first[value.index()], self.last[value.index()]);
-        first <= last && self.calls.iter().any(|at| first < *at && *at < last)
+        let after = self.calls.partition_point(|&call| call <= first);
+        self.calls.get(after).is_some_and(|&call| call < last)
     }
 
     /// A value computed before a loop and read in it stays live for the whole
     /// loop, since the body runs again. A value the body computes is computed
     /// again before each iteration reads it, so it ends at its last reader.
     fn widen(&mut self, from: usize, to: usize) {
-        for value in 0..self.first.len() {
-            let (first, last) = (self.first[value], self.last[value]);
-            if first <= last && first < from && last >= from {
-                self.last[value] = last.max(to);
+        for value in &self.touched {
+            let last = &mut self.last[value.index()];
+            if self.first[value.index()] < from && *last >= from {
+                *last = to.max(*last);
             }
         }
     }
@@ -331,9 +379,8 @@ impl Spans {
     }
 
     fn calls_within(&self, span: Span) -> bool {
-        self.calls
-            .iter()
-            .any(|&call| span.first < call && call <= span.last)
+        let after = self.calls.partition_point(|&call| call <= span.first);
+        self.calls.get(after).is_some_and(|&call| call <= span.last)
     }
 }
 
@@ -1013,9 +1060,10 @@ pub(crate) fn lower(program: &Program, machine: Mos6502) -> Result<Lowered, Stri
 fn plan_frames(program: &Program, machine: Mos6502) -> Result<Lowering<'_>, String> {
     let mut state = Lowering::new(program, machine, Assembler::new(0));
     state.needs = reads(program, machine);
+    let mut survey = Survey::new(program);
     for (at, function) in program.functions().iter().enumerate() {
         let body = function.body().filter(|_| state.called[at]);
-        let plan = body.map(|body| state.plan(body)).transpose();
+        let plan = body.map(|body| state.plan(body, &mut survey)).transpose();
         let plan = plan.map_err(|error| {
             format!(
                 "{} function `{}`: {error}",
@@ -1635,24 +1683,27 @@ impl Lowering<'_> {
     /// The most used values get zero-page pairs, at three cycles to a frame
     /// slot's twenty, and use is counted per loop depth so that an inner loop
     /// outbids straight-line code for the pairs.
-    fn plan(&mut self, body: RegionId) -> Result<Plan, String> {
-        let mut weight = vec![0u64; self.program.values_count()];
-        let mut uses = vec![0u32; self.program.values_count()];
+    fn plan(&mut self, body: RegionId, survey: &mut Survey) -> Result<Plan, String> {
+        let Survey {
+            weight,
+            uses,
+            spans,
+        } = survey;
         let mut values = Vec::new();
-        self.survey(body, 0, &mut weight, &mut uses, &mut values);
+        self.survey(body, 0, weight, uses, &mut values);
 
         // Value numbers are unique across the program, so what one function
         // marks cannot be mistaken for another's.
-        self.mark(body, &uses);
-        self.mark_fetched(body, &uses);
-        self.count_readers(&values, &uses);
+        self.mark(body, uses);
+        self.mark_fetched(body, uses);
+        self.count_readers(&values, uses);
         self.settled = false;
-        self.narrow_counts(body, &mut Vec::new(), &uses);
+        self.narrow_counts(body, &mut Vec::new(), uses);
         self.alias_region(body);
         self.settled = true;
         let mut shared = self.share(body);
-        let mut spans = self.spans(body);
-        self.join_in_place(body, &spans, &mut shared);
+        self.find_spans(body, spans);
+        self.join_in_place(body, spans, &mut shared);
 
         // A fused comparison's result is in the flags and a shared value
         // lives in its parameter's place, so neither needs a place of its
@@ -1664,18 +1715,12 @@ impl Lowering<'_> {
         values.retain(|value| !self.fused.contains(&value.index()) && !with.contains_key(value));
         values.sort_by_key(|value| (core::cmp::Reverse(weight[value.index()]), value.index()));
 
-        // A shared value lives where its partner does, so the place must
-        // outlast both; if a call outlives either, it outlives the pair.
-        for &Sharing { value, with: param } in &shared {
-            let (first, last) = (spans.first[value.index()], spans.last[value.index()]);
-            if first <= last {
-                spans.touch(param, first);
-                spans.touch(param, last);
-            }
+        for &sharing in &shared {
+            spans.join(sharing);
         }
-        let reserved = self.reserve_bases(&spans);
+        let reserved = self.reserve_bases(spans);
         values.retain(|value| !self.unbuilt[value.index()]);
-        let mut plan = self.assign_places(&values, &spans, reserved)?;
+        let mut plan = self.assign_places(&values, spans, reserved)?;
         for Sharing { value, with: param } in shared {
             self.source[value.index()] = self.source[param.index()];
             self.framed[value.index()] = self.framed[param.index()];
@@ -1683,7 +1728,7 @@ impl Lowering<'_> {
                 plan.slotted.push(value);
             }
         }
-        self.lend(&spans, &mut plan);
+        self.lend(spans, &mut plan);
         Ok(plan)
     }
 
@@ -2179,17 +2224,9 @@ impl Lowering<'_> {
     }
 
     /// Spans follow the order in which the function is emitted.
-    fn spans(&self, body: RegionId) -> Spans {
-        let count = self.program.values_count();
-        let mut spans = Spans {
-            first: vec![usize::MAX; count],
-            last: vec![0; count],
-            calls: Vec::new(),
-            loops: Vec::new(),
-        };
-        let mut at = 0;
-        self.span_region(body, &[], &mut at, &mut spans);
-        spans
+    fn find_spans(&self, body: RegionId, spans: &mut Spans) {
+        spans.clear();
+        self.span_region(body, &[], &mut 0, spans);
     }
 
     /// What `op` reads is live at `at`, and so is the address of a read
