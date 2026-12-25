@@ -122,23 +122,21 @@ pub enum SequenceOperation {
 }
 
 impl SequenceOperation {
-    /// Whether the result is a list the operation makes by changing one it
-    /// is passed, whose buffer it reuses where nothing else holds it.
-    pub(super) const fn writes(self) -> bool {
+    /// The parameter that the result is written onto, whose buffer it reuses
+    /// where nothing else holds it.
+    pub(super) const fn written(self) -> Option<usize> {
         match self {
-            Self::ReverseOnto | Self::Prepend | Self::Append | Self::Replace => true,
-            Self::Length | Self::Drop | Self::Take => false,
+            Self::Prepend | Self::Append | Self::Replace => Some(0),
+            Self::ReverseOnto => Some(1),
+            Self::Length | Self::Drop | Self::Take => None,
         }
     }
 
-    /// Whether the result is a run of the first parameter's elements, held
-    /// in the same buffer.
-    pub(super) const fn views(self) -> bool {
+    /// The parameter that the result is a run of, in the same buffer.
+    pub(super) const fn viewed(self) -> Option<usize> {
         match self {
-            Self::Drop | Self::Take => true,
-            Self::Length | Self::ReverseOnto | Self::Prepend | Self::Append | Self::Replace => {
-                false
-            }
+            Self::Drop | Self::Take => Some(0),
+            Self::Length | Self::ReverseOnto | Self::Prepend | Self::Append | Self::Replace => None,
         }
     }
 }

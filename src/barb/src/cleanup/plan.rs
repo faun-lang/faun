@@ -7,7 +7,7 @@ use super::super::index::Pool;
 use super::super::inert::Inert;
 use super::super::walk::operands;
 use super::super::{Body, Expr, ExprId, Local, Program};
-use super::order::{BodyAt, Lists, Writes, kept, reads_first};
+use super::order::{BodyAt, Lists, Writes};
 use super::reads::{Read, Reads};
 use super::{ArmOf, Fate, Position, Site};
 
@@ -104,11 +104,7 @@ impl<'a> Planner<'a> {
                 }
             }
         }
-        let order = if writes.is_empty() {
-            kept(&fates).collect()
-        } else {
-            reads_first(body, &fates, &mut self.inert)
-        };
+        let order = writes.order(&fates, &mut self.inert);
         let planned = |at| bindings[at].take().expect("each is kept once");
         PlannedBody {
             bindings: order.into_iter().map(planned).collect(),

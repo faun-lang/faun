@@ -1,5 +1,5 @@
 use crate::constructor;
-use crate::{Expr, FnId, Program, TypeId, validate};
+use crate::{Atom, Body, Builder, CtorId, Expr, FnId, Program, TypeId, Value, validate};
 
 use super::{calls_to, expressions, named, run};
 
@@ -82,7 +82,7 @@ fn cleanup_substitutes_captured_aliases() {
     });
     let body = program.function(test).body().unwrap();
     let alias = program.bindings(body.bindings)[1];
-    program.write(alias, Expr::Atom(crate::Atom(crate::Local::at(0))));
+    program.write(alias, Expr::Atom(Atom(crate::Local::at(0))));
     program.set_entry(test);
     crate::cleanup::cleanup(&mut program);
     validate(&program).unwrap();
@@ -374,4 +374,216 @@ fn keeps_effectful_call_before_match() {
         );
         assert_eq!(trace, [first]);
     }
+}
+
+/// `f(list, x, y)`, and the operations its body may use.
+struct Ordered {
+    program: Program,
+    f: FnId,
+    nat: TypeId,
+    list: TypeId,
+    zero: CtorId,
+    triple: CtorId,
+    append: FnId,
+    drop: FnId,
+    length: FnId,
+    observe: FnId,
+}
+
+impl Ordered {
+    fn new() -> Self {
+        let (mut program, nat, _, _) = crate::tests::types();
+        let list = program.declare_type("List");
+        program.define_type(
+            list,
+            &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+        );
+        let triple = program.declare_type("Triple");
+        program.define_type(triple, &[constructor("Triple", &[list, nat, list])]);
+        let reverse = crate::sequence::write_reverse_onto(&mut program, list);
+        let prepend = crate::sequence::write_prepend(&mut program, list, reverse);
+        let append = crate::sequence::write_append(&mut program, list, nat, prepend);
+        let drop = crate::sequence::write_drop(&mut program, list, nat);
+        let length = crate::sequence::write_length(&mut program, list, nat);
+        let observe = program.declare("observe!", &[list], nat);
+        let f = program.declare("f", &[list, nat, nat], triple);
+        program.set_entry(f);
+        Self {
+            f,
+            nat,
+            list,
+            zero: program.ctor_at(nat, 0),
+            triple: program.ctor_at(triple, 0),
+            append,
+            drop,
+            length,
+            observe,
+            program,
+        }
+    }
+
+    /// A match on `on`, a number, that is `then` where it is zero.
+    fn if_zero(&self, b: &mut Builder, on: Atom, then: Atom, otherwise: Atom) -> Atom {
+        b.match_(on, self.nat, |_, ctor, _| {
+            if ctor == self.zero { then } else { otherwise }
+        })
+    }
+
+    /// Clean the body `build` gives `f`, and return the order of its calls,
+    /// with the arms of a match in brackets.
+    #[track_caller]
+    fn cleaned(mut self, build: impl FnOnce(&Self, &mut Builder, [Atom; 3]) -> Atom) -> String {
+        let mut program = std::mem::take(&mut self.program);
+        program.define(self.f, |b, args| build(&self, b, args.try_into().unwrap()));
+        validate(&program).unwrap();
+        let original = program.clone();
+        crate::cleanup::cleanup(&mut program);
+        validate(&program).unwrap();
+        self.assert_same(&original, &program);
+        order(&program, program.function(self.f).body().unwrap())
+    }
+
+    #[track_caller]
+    fn assert_same(&self, original: &Program, cleaned: &Program) {
+        let nil = original.ctor_at(self.list, 0);
+        let cons = original.ctor_at(self.list, 1);
+        let nat = |n| crate::tests::nat(original, self.nat, n);
+        for length in 0..3 {
+            let list = (0..length).fold(Value(nil, vec![]), |rest, n| {
+                Value(cons, vec![nat(n + 5), rest])
+            });
+            for (x, y) in [(0, 1), (1, 0), (2, 2)] {
+                let args = vec![list.clone(), nat(x), nat(y)];
+                let (mut before, mut after) = (vec![], vec![]);
+                assert_eq!(
+                    run(original, self.f, args.clone(), &mut before),
+                    run(cleaned, self.f, args, &mut after)
+                );
+                assert_eq!(before, after);
+            }
+        }
+    }
+}
+
+fn order(program: &Program, body: Body) -> String {
+    let exprs = program.bindings(body.bindings).iter().chain([&body.tail]);
+    let shown = exprs.filter_map(|&id| match program.expr(id) {
+        Expr::Call(called, _) => Some(program.name(program.function(called).name).to_owned()),
+        Expr::Match(_, arms) => {
+            let arms = program.arms(arms).iter();
+            let arms: Vec<_> = arms.map(|arm| order(program, arm.body)).collect();
+            Some(format!("[{}]", arms.join(" | ")))
+        }
+        Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => None,
+    });
+    shown.collect::<Vec<_>>().join(" ")
+}
+
+/// The append can reuse the list's buffer once nothing after it reads it.
+#[test]
+fn reads_a_list_before_a_write_to_it() {
+    let order = Ordered::new().cleaned(|c, b, [list, x, _]| {
+        let longer = b.call(c.append, &[list, x]);
+        let size = b.call(c.length, &[list]);
+        b.con(c.triple, &[longer, size, longer])
+    });
+    assert_eq!(order, "length append");
+
+    // A run of the list shares its buffer, whichever side of the write it is on.
+    let order = Ordered::new().cleaned(|c, b, [list, x, y]| {
+        let rest = b.call(c.drop, &[list, x]);
+        let longer = b.call(c.append, &[list, x]);
+        let after = b.call(c.drop, &[rest, y]);
+        let size = b.call(c.length, &[after]);
+        b.con(c.triple, &[longer, size, longer])
+    });
+    assert_eq!(order, "drop drop length append");
+}
+
+/// Each of these leaves the list in use after the write, or cannot move.
+#[test]
+fn keeps_a_write_before_reads_that_have_to_follow_it() {
+    let tail_reads = Ordered::new().cleaned(|c, b, [list, x, _]| {
+        let longer = b.call(c.append, &[list, x]);
+        let size = b.call(c.length, &[list]);
+        b.con(c.triple, &[longer, size, list])
+    });
+    assert_eq!(tail_reads, "append length");
+
+    let tail_reads_run = Ordered::new().cleaned(|c, b, [list, x, _]| {
+        let rest = b.call(c.drop, &[list, x]);
+        let longer = b.call(c.append, &[list, x]);
+        let size = b.call(c.length, &[list]);
+        b.con(c.triple, &[longer, size, rest])
+    });
+    assert_eq!(tail_reads_run, "drop append length");
+
+    let needs_write = Ordered::new().cleaned(|c, b, [list, x, _]| {
+        let longer = b.call(c.append, &[list, x]);
+        let size = b.call(c.length, &[longer]);
+        let rest = b.call(c.drop, &[list, size]);
+        let left = b.call(c.length, &[rest]);
+        b.con(c.triple, &[longer, left, longer])
+    });
+    assert_eq!(needs_write, "append length drop length");
+
+    let observable = Ordered::new().cleaned(|c, b, [list, x, _]| {
+        let longer = b.call(c.append, &[list, x]);
+        let seen = b.call(c.observe, &[list]);
+        b.con(c.triple, &[longer, seen, longer])
+    });
+    assert_eq!(observable, "append observe!");
+
+    // `second` sinks into the match, so moving that would move a write.
+    let writes = Ordered::new().cleaned(|c, b, [list, x, y]| {
+        let first = b.call(c.append, &[list, x]);
+        let second = b.call(c.append, &[list, y]);
+        let chosen = c.if_zero(b, x, second, list);
+        b.con(c.triple, &[first, x, chosen])
+    });
+    assert_eq!(writes, "append [append | ]");
+}
+
+/// Past the write, the list would still hold what the arm reads. A length is
+/// evaluated only where it is needed all the same.
+#[test]
+fn keeps_an_element_read_out_of_an_arm_past_a_write() {
+    let head = |c: &Ordered, b: &mut Builder, list: Atom, x: Atom| {
+        b.match_(list, c.list, |_, _, fields| {
+            fields.first().copied().unwrap_or(x)
+        })
+    };
+    let element = Ordered::new().cleaned(|c, b, [list, x, y]| {
+        let first = head(c, b, list, x);
+        let longer = b.call(c.append, &[list, x]);
+        let chosen = c.if_zero(b, y, first, x);
+        b.con(c.triple, &[longer, chosen, longer])
+    });
+    assert_eq!(element, "[ | ] append [ | ]");
+
+    let length = Ordered::new().cleaned(|c, b, [list, x, y]| {
+        let size = b.call(c.length, &[list]);
+        let longer = b.call(c.append, &[list, x]);
+        let chosen = c.if_zero(b, y, size, x);
+        b.con(c.triple, &[longer, chosen, longer])
+    });
+    assert_eq!(length, "[length | ] append");
+}
+
+/// What sinks into an arm binds, in its own arms, the levels that the fields of
+/// that arm take. They stand for the arm's fields again after it.
+#[test]
+fn sinks_a_match_ahead_of_what_reads_the_fields_of_its_arm() {
+    let order = Ordered::new().cleaned(|c, b, [list, x, y]| {
+        let nat = c.nat;
+        let fewer = b.match_(x, nat, |_, _, fields| fields.first().copied().unwrap_or(x));
+        b.match_(y, nat, |b, _, fields| match fields.first() {
+            Some(&field) => {
+                let rest = b.call(c.drop, &[list, field]);
+                b.con(c.triple, &[rest, fewer, list])
+            }
+            None => b.con(c.triple, &[list, x, list]),
+        })
+    });
+    assert_eq!(order, "[ | [ | ] drop]");
 }

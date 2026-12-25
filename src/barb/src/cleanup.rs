@@ -20,7 +20,9 @@
 //! otherwise copies it. So the reads that follow a write move before it, with
 //! what they need. They stay where one of them is observable, needs the write or
 //! writes the list itself, or where the body's tail reads the list, since the
-//! write would copy anyway.
+//! write would copy anyway. A read may also keep the list in its result, and the
+//! write copies then too. That is not checked, since moving the read costs
+//! nothing.
 //!
 //! For the same reason a read of an element does not move into an arm past a
 //! write to its list. Other work, such as a length, does: evaluating it on every
