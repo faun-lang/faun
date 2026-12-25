@@ -8,6 +8,7 @@ use crate::float::Float;
 use super::Bounds;
 use super::affine::Affine;
 use super::model::{CtorId, ExprId, FnId, TypeId};
+use super::numeric::Numeric;
 use super::program::Program;
 use super::ranges::Ranges;
 
@@ -419,14 +420,16 @@ impl Facts {
 }
 
 /// Ranges and affine forms over `program`, given which of its functions are
-/// recognised equations. [`Program::analyze`] keeps the result.
+/// recognised equations and, where it is known, how the program reads as
+/// numbers. [`Program::analyze`] keeps the result.
 #[must_use]
 pub(super) fn analyze(
     program: &Program,
     recognised: Recognised,
     assumed: &super::Assumed,
+    read: Option<Numeric>,
 ) -> Facts {
-    let ranges = super::ranges::analyze(program, &recognised, assumed);
+    let ranges = super::ranges::analyze(program, &recognised, assumed, read);
     let affine = super::affine::analyze(program, &recognised.operations);
     let graph = program.graph();
     let pure = graph.pure(program, &recognised);

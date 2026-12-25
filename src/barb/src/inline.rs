@@ -4,7 +4,7 @@ use super::{
     Arm, Atom, Body, Bounds, ConstantView, Expr, ExprId, FnId, Local, Operation, Program, copy,
     walk,
 };
-use super::{Assumed, facts::Recognised};
+use super::{Assumed, facts::Recognised, numeric::Numeric, program::FunctionBody};
 use rustc_hash::FxHashMap as HashMap;
 
 /// Copied arena entries, rather than call count, bound helper expansion.
@@ -404,22 +404,30 @@ fn expansion(
 
 /// Inline only the selected straight-line arm. Leave recursive functions
 /// intact for lowering to loops and for whole-function recognition.
-pub(super) fn bounded(p: &mut Program, assumed: &Assumed) {
+///
+/// Answers how the program reads as numbers, where it was read and is still
+/// as it was.
+pub(super) fn bounded(p: &mut Program, assumed: &Assumed) -> Option<Numeric> {
     let recognised = p.recognised().clone();
-    let Some((guards, callers)) = candidates(p, &recognised) else {
-        return;
-    };
-    let ranges = super::ranges::for_inlining(p, &recognised, assumed, &callers);
-    rewrite_calls(p, &recognised, &ranges, &guards, &callers);
+    let (guards, callers) = candidates(p, &recognised)?;
+    let numeric = super::numeric::extract(p, &recognised, assumed);
+    let ranges = super::solve::solve_calls(&numeric, &callers);
+    let changes = expanded_calls(p, &recognised, &ranges, &guards, &callers);
+    if changes.is_empty() {
+        return Some(numeric);
+    }
+    p.replace_bodies(changes);
+    p.redefined();
+    None
 }
 
-fn rewrite_calls(
+fn expanded_calls(
     p: &mut Program,
     recognised: &Recognised,
     ranges: &[Vec<Bounds>],
     guards: &HashMap<FnId, Guard>,
     callers: &[usize],
-) {
+) -> Vec<FunctionBody> {
     let limits = InlineLimits::for_program(p);
     let mut changes = vec![];
     let mut total = limits.total;
@@ -445,13 +453,10 @@ fn rewrite_calls(
             .collect();
         if !sites.is_empty() {
             let new = expand(p, id, body, &sites);
-            changes.push(super::program::FunctionBody::new(id, new));
+            changes.push(FunctionBody::new(id, new));
         }
     }
-    if !changes.is_empty() {
-        p.replace_bodies(changes);
-        p.redefined();
-    }
+    changes
 }
 
 fn candidates(p: &Program, recognised: &Recognised) -> Option<(HashMap<FnId, Guard>, Vec<usize>)> {

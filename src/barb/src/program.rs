@@ -16,6 +16,7 @@ use super::model::{
     Arm, Atom, Body, ConstId, Ctor, CtorId, Expr, ExprId, Field, FieldDetail, FnId, Function,
     Origin, Parameter, Symbol, Type, TypeDefinition, TypeDisplay, TypeId,
 };
+use super::numeric::Numeric;
 use super::places::{DefinitionId, PlaceId, Places};
 use super::terms::TermArena;
 use super::types::{TypeInfo, TypeShape};
@@ -324,9 +325,16 @@ impl Program {
         self.assuming(&super::Assumed::default())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub(crate) fn assuming(&self, assumed: &super::Assumed) -> Facts {
-        super::facts::analyze(self, self.recognition().into_owned(), assumed)
+        self.assuming_read(assumed, None)
+    }
+
+    /// What is known of the program on a target, given how it reads as
+    /// numbers where a pass has worked that out.
+    fn assuming_read(&self, assumed: &super::Assumed, read: Option<Numeric>) -> Facts {
+        super::facts::analyze(self, self.recognition().into_owned(), assumed, read)
     }
 
     pub(crate) fn for_target(
@@ -341,8 +349,8 @@ impl Program {
         if let Some(split) = super::instances::split(&program, assumed) {
             program = split;
         }
-        super::inline::bounded(&mut program, assumed);
-        let facts = program.assuming(assumed);
+        let read = super::inline::bounded(&mut program, assumed);
+        let facts = program.assuming_read(assumed, read);
         super::Optimized::new(program, facts)
     }
 

@@ -5,6 +5,7 @@
 
 use super::ExternalValueBounds;
 use super::model::{CtorId, FnId, TypeId};
+use super::numeric::Numeric;
 use super::program::Program;
 use super::solve::{Solution, solve, solve_fields};
 use super::{Shape, shape};
@@ -28,12 +29,16 @@ pub(super) struct Ranges {
     pub counts_down: Vec<bool>,
 }
 
+/// `read` is what [`super::numeric::extract`] answered for the same program,
+/// where a pass before this has asked.
 pub(super) fn analyze(
     program: &Program,
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
+    read: Option<Numeric>,
 ) -> Ranges {
-    let mut numeric = numeric(program, recognised, assumed);
+    let read = read.unwrap_or_else(|| super::numeric::extract(program, recognised, assumed));
+    let mut numeric = completed(read, program, recognised, assumed);
     if assumed.word.is_some_and(|bits| bits >= 32) {
         numeric.growth = growth::infer(program, &numeric);
         numeric.reductions = sums::recognize(program, &numeric);
@@ -47,33 +52,23 @@ pub(super) fn analyze(
     ranges
 }
 
-/// Decide guards using intervals alone. Only the final program needs
-/// relational proofs and the rest of the lowering facts.
-pub(super) fn for_inlining(
-    program: &Program,
-    recognised: &super::facts::Recognised,
-    assumed: &Assumed,
-    callers: &[usize],
-) -> Vec<Vec<Bounds>> {
-    let numeric = super::numeric::extract(program, recognised, assumed);
-    super::solve::solve_calls(&numeric, callers)
-}
-
 pub(super) fn fields(
     program: &Program,
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
 ) -> Vec<Bounds> {
-    let numeric = numeric(program, recognised, assumed);
+    let read = super::numeric::extract(program, recognised, assumed);
+    let numeric = completed(read, program, recognised, assumed);
     field_bounds(program, solve_fields(&numeric))
 }
 
-fn numeric(
+/// `numeric` with what choosing an arm to inline does without.
+fn completed(
+    mut numeric: Numeric,
     program: &Program,
     recognised: &super::facts::Recognised,
     assumed: &Assumed,
-) -> super::numeric::Numeric {
-    let mut numeric = super::numeric::extract(program, recognised, assumed);
+) -> Numeric {
     numeric.limit_sequences(program);
     numeric.read_external_records(program, assumed);
     numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
