@@ -51,15 +51,18 @@ impl Specializer<'_> {
             span: clause.span,
         };
         let rows = self.rows(site, &clause.patterns, parameters, guard.as_ref())?;
-        let clauses = rows
-            .into_iter()
-            .map(|ParameterRow { patterns, guard }| Clause {
-                patterns,
-                parameters_span: clause.parameters_span(),
-                effects: clause.effects.clone(),
-                guard,
-                body: body.clone(),
-            });
+        // The last row takes the body itself, and most clauses have one row.
+        let bodies = std::iter::repeat_n(body, rows.len());
+        let clauses =
+            rows.into_iter()
+                .zip(bodies)
+                .map(|(ParameterRow { patterns, guard }, body)| Clause {
+                    patterns,
+                    parameters_span: clause.parameters_span(),
+                    effects: clause.effects.clone(),
+                    guard,
+                    body,
+                });
         Ok(clauses.collect())
     }
 
