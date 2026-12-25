@@ -70,7 +70,8 @@ export {
   EntropyError,
 }
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here.
+# A program runs as `start!(main!)`, so this signature gives the type of
+# `main!`.
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
   stdin: Stdin,
@@ -95,11 +96,11 @@ Host : {
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
-  # The files beneath where the program runs.
+  # The files under the working directory.
   files: Files,
   # Cryptographically secure random bytes.
   entropy: Entropy,
-  # The monotonic clock: moments to measure between, never the time of day.
+  # The clock for measuring elapsed time.
   monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,
@@ -197,8 +198,8 @@ Host : {
   )
 )
 
-# The units of the command line from `place` on, after `units`, each as two
-# bytes, the less significant first.
+# Returns `units` followed by the units of the command line from `place` on,
+# each as two bytes with the less significant first.
 units_from! : (Nat, List(U8)) => List(U8)
 units_from!(place, units) -> command_unit!(place) is (
   0 then units

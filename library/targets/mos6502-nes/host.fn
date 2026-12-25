@@ -29,7 +29,8 @@ export {
   Bus,
 }
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here.
+# A program runs as `start!(main!)`, so this signature gives the type of
+# `main!`.
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
   ppu: Ppu,
@@ -183,9 +184,8 @@ Bus : [Bus].(
 registers : U16
 registers = 0x2000
 
-# Where the cartridge keeps what a program sets, which its routine at each
-# frame's end reads: the numbers `src/targets/mos6502/src/nes.rs`
-# names.
+# The addresses that a program shares with the cartridge's routine at the end of
+# each frame. They must match the numbers in `src/targets/mos6502/src/nes.rs`.
 sprites : Nat
 sprites = 512
 
@@ -201,16 +201,17 @@ palette_changed = 775
 palette : Nat
 palette = 800
 
-# The console's own registers for its picture memory: where the next byte
-# goes, high half first, and the byte, after which it steps on by one.
+# The console's registers for its picture memory. The address of the next byte
+# is written high half first. Each byte written then moves the address on by
+# one.
 vram_address : U16
 vram_address = 8198
 
 vram_data : U16
 vram_data = 8199
 
-# Each of `colours` where the cartridge keeps the palette, from place `at`
-# on, as far as the thirty-second.
+# Stores `colours` in the cartridge's palette from index `at` on, up to the
+# thirty-second colour.
 colours! : (List(U8), Nat) => {}
 colours!([], _) -> {}
 colours!(_, 32) -> {}
@@ -219,7 +220,7 @@ colours!([colour, *rest], at) -> (
   colours!(rest, at + 1)
 )
 
-# What `dbg(value)` is in `faun run` and `faun test`: `value`. A
-# console has nowhere to write it.
+# The version of `dbg(value)` in `faun run` and `faun test`. Returns `value`
+# without writing it, because the console has nowhere to write to.
 dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
 dbg_shown(_, value, _) -> value

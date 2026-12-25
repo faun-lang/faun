@@ -1,5 +1,5 @@
-# Renaming and removing by path. Windows does both to what is open, by the
-# structures of `NtSetInformationFile`.
+# Renaming and removing by path. Both open the file and then change it with a
+# structure for `NtSetInformationFile`.
 
 import shared.types {OpenError}
 import system {Opened.*, open_with!}
@@ -26,7 +26,8 @@ number(Opened(number)) -> number.to_nat()
 
 remove_beneath! : Str => Result({}, OpenError)
 remove_beneath!(name) ->
-  # As to rename, but never a directory.
+  # The same access and options as for a rename, and one that rejects a
+  # directory.
   with_opened!(located(name)?, 0x110000, 0x200060, |file|
     changed!(file, [3, 0, 0, 0], 64, 13))
 
