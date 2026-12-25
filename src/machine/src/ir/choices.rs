@@ -85,11 +85,15 @@ fn chosen(
                 condition,
                 then_region,
                 else_region,
-            } if (!results.iter().any(|result| tested.contains(result))
-                && is_loaded(program, defined, condition))
-                || is_distance(program, defined, condition, [then_region, else_region]) =>
-            {
-                Leaving::of(program, [then_region, else_region], results).map(|_| condition)
+            } => {
+                let arms = [then_region, else_region];
+                // Few arms can be replaced, so this comes before the search
+                // for a load.
+                Leaving::of(program, arms, results)?;
+                let is_untested = !results.iter().any(|result| tested.contains(result));
+                let pays = is_untested && is_loaded(program, defined, condition)
+                    || is_distance(program, defined, condition, arms);
+                pays.then_some(condition)
             }
             _ => None,
         })
