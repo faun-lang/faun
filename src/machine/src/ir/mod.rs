@@ -100,6 +100,7 @@ mod late_release;
 mod late_steps;
 mod layout;
 mod legalize;
+mod long_digits;
 mod lower;
 mod merge_ifs;
 mod model;
@@ -261,6 +262,8 @@ mod late_steps_tests;
 mod legalize_tests;
 #[cfg(test)]
 mod lent_tests;
+#[cfg(test)]
+mod long_digits_tests;
 #[cfg(test)]
 mod merge_ifs_tests;
 #[cfg(test)]

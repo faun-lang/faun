@@ -536,6 +536,35 @@ impl Simplify<'_> {
         true
     }
 
+    /// A natural divided by a power of two that no word holds, as a shift.
+    /// The quotient by any other such number is long division.
+    pub(super) fn moved_words(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        left: ValueId,
+        divisor: ValueId,
+        result: ValueId,
+    ) -> bool {
+        let source = rebuild.source();
+        let Some(word_bits) = self.immediate_bits else {
+            return false;
+        };
+        if source.class(result) != Class::Natural || source.class(left) != Class::Natural {
+            return false;
+        }
+        let Some(places) = self
+            .kept(source, divisor)
+            .filter(|&places| places >= u64::from(word_bits))
+        else {
+            return false;
+        };
+        let by = number(b, places);
+        let moved = b.binary_at(Class::Natural, Binary::ShiftDown, rebuild.value(left), by);
+        rebuild.stands_for(result, moved);
+        true
+    }
+
     /// The product of two numbers of at most 64 bits, divided by `2^64`, as
     /// its high half rather than a quotient of naturals.
     pub(super) fn high_half(
@@ -880,7 +909,7 @@ mod tests {
             matches!(
                 op,
                 Op::Binary {
-                    op: Binary::Div,
+                    op: Binary::Div | Binary::ShiftDown,
                     ..
                 }
             ) && p.class(results[0]) == Class::Natural
@@ -934,6 +963,47 @@ mod tests {
             for word_bits in [16, 32, 64] {
                 let (p, test) = divided_product(params, &divisor, word_bits);
                 assert!(divides_naturals(&p, test), "{word_bits}: {p:?}");
+            }
+        }
+    }
+
+    /// Only a power of two that no word holds moves a natural down by words.
+    #[test]
+    fn a_natural_divided_by_a_power_past_the_word_is_shifted() {
+        let one = BigUint::from(1u8);
+        let moved = |p: &Program, test| {
+            let body = p.function(test).body().expect("a body");
+            p.every(body).any(|op| {
+                matches!(
+                    op,
+                    Op::Binary {
+                        op: Binary::ShiftDown,
+                        ..
+                    }
+                )
+            })
+        };
+        for word_bits in [16, 32, 64] {
+            for (divisor, is_moved) in [
+                (&one << word_bits, true),
+                (&one << (word_bits + 37), true),
+                (&one << (word_bits - 1), false),
+                ((&one << word_bits) + 1u8, false),
+            ] {
+                let (p, test) =
+                    split_tests::program(&[Class::Natural], &[Class::Natural], |b, args| {
+                        let divisor = b.natural(&divisor);
+                        vec![b.binary(Binary::Div, args[0], divisor)]
+                    });
+                let p = super::super::simplify(&p, Optimization::Lowered { word_bits });
+                validate(&p).expect("a sound program");
+                assert_eq!(moved(&p, test), is_moved, "{word_bits}: {divisor}");
+                let above = &divisor * 12_345u32;
+                for value in [&above + 1u8, &above - 1u8, &divisor - 1u8, BigUint::ZERO] {
+                    let given = std::slice::from_ref(&value);
+                    let quotient = split_tests::run(&p, test, given, word_bits);
+                    assert_eq!(quotient, [value / &divisor], "{word_bits}: {divisor}");
+                }
             }
         }
     }

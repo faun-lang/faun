@@ -795,6 +795,12 @@ impl Library {
         b.binary(Binary::Or, number, tag)
     }
 
+    /// Whether a long natural is divided by a power of two with a shift. A
+    /// target that calls for a small one too would need both routines.
+    pub(super) fn divides_by_shifting(&self) -> bool {
+        self.small_paths == SmallPaths::Inline
+    }
+
     /// Division by zero gives a zero quotient and the original dividend as
     /// remainder.
     /// A remainder below half a word can rejoin as an immediate.
@@ -802,13 +808,13 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         op: Binary,
-        helper: FunctionId,
+        CalledDivision { helper, by }: CalledDivision,
         a: ValueId,
         divisor: ValueId,
         remainder: Option<Class>,
     ) -> ValueId {
         if self.small_paths == SmallPaths::Call {
-            return b.call_one(helper, &[a, divisor]);
+            return b.call_one(helper, &[a, by]);
         }
         let small_a = is_small(b, a);
         if let Some(class) = remainder {
@@ -822,7 +828,7 @@ impl Library {
                     b.yield_(&[kept]);
                 },
                 |b| {
-                    let out = b.call_one(helper, &[a, divisor]);
+                    let out = b.call_one(helper, &[a, by]);
                     let n = unwrapped(b, out);
                     let kept = b.convert(class, n);
                     b.yield_(&[kept]);
@@ -841,7 +847,7 @@ impl Library {
                 b.yield_(&[encoded]);
             },
             |b| {
-                let out = b.call_one(helper, &[a, divisor]);
+                let out = b.call_one(helper, &[a, by]);
                 b.yield_(&[out]);
             },
         )[0]
@@ -878,6 +884,14 @@ impl Library {
     const fn insert(&mut self, helper: Helper, function: FunctionId) {
         self.helpers[helper.index()] = Some(function);
     }
+}
+
+/// The routine that divides a long natural, and what it is passed as the
+/// divisor.
+#[derive(Clone, Copy)]
+pub(super) struct CalledDivision {
+    pub helper: FunctionId,
+    pub by: ValueId,
 }
 
 /// Which operands of a comparison are known never to be objects.
@@ -1405,10 +1419,9 @@ impl Storage {
         if !shifts.iter().any(|&(helper, _)| needs.contains(helper)) {
             return;
         }
-        let digit = digit_reader(p, self.word);
         for (helper, direction) in shifts {
             if needs.contains(helper) {
-                let objects = shifting_digits(p, self, digit, direction);
+                let objects = shifting_digits(p, self, direction);
                 lib.insert(helper, self.shift(p, objects, direction));
             }
         }

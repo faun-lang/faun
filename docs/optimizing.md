@@ -74,6 +74,12 @@ chain.
   owns a list that any of its paths consumes, so every call claims and releases
   it. A `fold_right` that copied the list, run 21 times in 166,526 calls, cost
   zstd's decoder 13% of its instructions.
+- **Take the digits of a long natural a word at a time.** Printing one divided
+  it once per digit, and reading one multiplied it once per digit. The library
+  writes both as a plain loop. Machine IR gathers up to 18 digits in a word,
+  which makes a number of thousands of digits about 20 times faster to print or
+  read. Keep the loop's body single: written once for words and once for long
+  naturals, it cost 2.5% more compiling.
 
 ## Rejected, and what each would need
 
@@ -166,9 +172,13 @@ before trying again.
   no program faster by more than half a percent.
 - **Rewriting a remainder by more than its dividend as the dividend.** PNG lost
   the bound the remainder was keeping.
-- **Shifting a natural for division by a constant power of two.** Nothing on
-  inflate or PNG. Reading a constant through a conversion to a class it fits
-  worked, since every rule then sees it.
+- **Shifting a short natural for division by a constant power of two.** Nothing
+  on inflate or PNG. A long one is shifted, 13 times faster than dividing it.
+  Reading a constant through a conversion to a class it fits worked, since every
+  rule then sees it.
+- **Printing a natural two digits at a time.** Not built. In the library, it
+  adds a table and a second division to each 6502 image that prints a number.
+  In machine IR it needs another pass over loops.
 - **Bounding a list's length by addressable memory.** Rejected twice:
   checksum's loop ran 19% slower from where it then fell in the image.
 - **Building each round's list in the buffer the round before built.** It had
