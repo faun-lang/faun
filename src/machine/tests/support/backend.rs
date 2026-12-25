@@ -219,7 +219,7 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("recursion", [302, 255, 141]),
     ("values across a call", [181, 237, 168]),
     ("a global", [224, 109, 132]),
-    ("a computed length", [236, 108, 152]),
+    ("a computed length", [234, 108, 152]),
     ("eight bits", [133, 41, 104]),
     ("a flag", [203, 90, 124]),
     ("a carried total", [149, 75, 152]),
@@ -237,12 +237,12 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("width", [12, 35, 15]),
     ("argc", [14, 41, 28]),
     ("expressions", [14, 39, 21]),
-    ("hello", [308, 201, 311]),
+    ("hello", [306, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
-    ("runtime Mul", [167, 209, 142]),
-    ("runtime Div", [181, 247, 150]),
-    ("runtime Mod", [176, 245, 148]),
+    ("runtime Mul", [166, 209, 142]),
+    ("runtime Div", [180, 247, 150]),
+    ("runtime Mod", [175, 245, 148]),
 ];
 
 /// The `src` directory, found from whichever crate includes this file:

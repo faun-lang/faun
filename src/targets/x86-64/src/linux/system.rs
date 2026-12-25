@@ -9,8 +9,8 @@
 //! writes, has the programs it starts waited for, finds the vDSO's clock where one reads it, and keeps where the
 //! arguments are where one reads them.
 
-use crate::emitter::Emitter;
 use crate::linux::{child, start, threads, vdso};
+use crate::machine::Assembler;
 use crate::machine::{MemoryWidth, Reg};
 use crate::system::{Builder, FMA, ProgramUses, Raw, Routines, Selection, System};
 use faun_machine::ir::{DataId, Program, Width};
@@ -124,31 +124,31 @@ impl Linux {
 }
 
 impl System for Linux {
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter) {
+    fn start(&mut self, uses: ProgramUses, asm: &mut Assembler) {
         if let Some(threads) = &self.threads {
-            threads.start_first(out);
+            threads.start_first(asm);
         }
         if let Some(slot) = self.arguments {
-            out.load_data_address(Reg::Rax, slot);
-            out.asm.store(MemoryWidth::Word, Reg::Rsp, Reg::Rax, 0);
+            asm.load_data_address(Reg::Rax, slot);
+            asm.store(MemoryWidth::Word, Reg::Rsp, Reg::Rax, 0);
         }
         if let Some(slot) = self.vdso {
-            vdso::find_vdso_clock(out, slot);
+            vdso::find_vdso_clock(asm, slot);
         }
         if uses.recursion {
-            start::report_stack_overflow(out, &self.signal_stack, self.exit_number());
+            start::report_stack_overflow(asm, &self.signal_stack, self.exit_number());
         }
         if self.writes {
-            start::ignore_broken_pipes(out);
+            start::ignore_broken_pipes(asm);
         }
         if self.starts_programs {
-            start::keep_ended_programs(out);
+            start::keep_ended_programs(asm);
         }
     }
 
-    fn exit(&mut self, out: &mut Emitter) {
-        out.materialize(Reg::Rax, self.exit_number());
-        out.asm.syscall();
+    fn exit(&mut self, asm: &mut Assembler) {
+        asm.materialize(Reg::Rax, self.exit_number());
+        asm.syscall();
     }
 
     fn own_to_thread(&self, program: &Program, data: DataId) -> Option<i32> {

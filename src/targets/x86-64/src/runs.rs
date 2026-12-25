@@ -1,13 +1,14 @@
-//! The natural runtime's digit runs on x86-64, one loop each.
+//! The loops that add, subtract and multiply natural numbers of many digits.
+//! A digit has 64 bits.
 //!
-//! `adc` and `sbb` keep the carry in the flags from one digit to the next, or
-//! add in a product's high word, where the machine IR would recompute each
-//! carry from comparisons.
+//! These use `adc` and `sbb`, which add or subtract the carry of the digit
+//! before. The machine IR has no such operation and would need a comparison
+//! for each carry.
 //!
-//! Each run takes its four arguments in `rdi`, `rsi`, `rdx` and `rcx`,
-//! returns in `rax`, and clobbers those and `r8` to `r10`, as selection
-//! declares. Each steps from the ends of its runs by an index in `r8` that
-//! counts up to zero, so the index says when to stop.
+//! The arguments are in `rdi`, `rsi`, `rdx` and `rcx`, and the result is in
+//! `rax`. The code overwrites those and `r8` to `r10`. The loops count `r8` up
+//! to zero and add it to addresses just past the digits, so the same `inc`
+//! moves to the next digit and shows whether it was the last.
 
 use super::machine::{Alu, Assembler, Condition, IndexedAddress, MemoryWidth, Reg, RegisterWidth};
 use faun_machine::ir::natural::Run;
@@ -56,8 +57,11 @@ fn pair(asm: &mut Assembler, op: Alu, at: i32) {
     asm.store_indexed(WORD, Reg::R9, at_index(Reg::Rdi), disp);
 }
 
-/// The index steps by `inc`, which leaves the carry alone, because the carry
-/// stays in the flags across iterations.
+/// Adds or subtracts the `rcx` digits at `rsi` and `rdx` into those at `rdi`,
+/// and returns the last carry.
+///
+/// The carry flag holds the carry from one iteration to the next. The loop
+/// steps by `inc` because `add` would change that flag.
 fn pairs(asm: &mut Assembler, sign: Sign) {
     let (first, carried) = match sign {
         Sign::Add => (Alu::Add, Alu::AddCarry),
@@ -68,7 +72,8 @@ fn pairs(asm: &mut Assembler, sign: Sign) {
     asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
     asm.jump_if(Condition::Equal, done);
     point_past_ends(asm, Reg::Rcx, &[Reg::Rsi, Reg::Rdx, Reg::Rdi]);
-    // `And` clears the carry, which an even count enters the loop with.
+    // The loop does two digits at a time, so an odd digit goes first. For an
+    // even count, `and` has cleared the carry for the loop.
     asm.mov_reg(Reg::R9, Reg::Rcx, RegisterWidth::Word);
     asm.alu_immediate(Alu::And, Reg::R9, 1, 64);
     asm.jump_if(Condition::Equal, next);
@@ -86,9 +91,10 @@ fn pairs(asm: &mut Assembler, sign: Sign) {
     asm.bind(done);
 }
 
-/// `x` is in `rcx`, where `mul` wants it.
+/// Multiplies the `rdx` digits at `rsi` by the digit in `rcx`. The products go
+/// to the digits at `rdi`, or are added to them or subtracted from them.
 ///
-/// No carry passes between digits in the flags; the carry is in `r10`.
+/// Each step changes the flags, so `r10` holds the carry between digits.
 fn products(asm: &mut Assembler, run: Run) {
     let (done, next) = (asm.label(), asm.label());
     asm.xor_self(Reg::R10);
@@ -110,7 +116,8 @@ fn products(asm: &mut Assembler, run: Run) {
     asm.mov_reg(Reg::Rax, Reg::R10, RegisterWidth::Word);
 }
 
-/// The carry in and the carry out are both in `r10`.
+/// Writes the product for the digit `at` places after the index. It adds the
+/// carry in `r10` and leaves the next one there.
 fn product(asm: &mut Assembler, run: Run, at: i32) {
     let disp = at * 8;
     asm.load_indexed(WORD, Reg::Rax, at_index(Reg::Rsi), disp);

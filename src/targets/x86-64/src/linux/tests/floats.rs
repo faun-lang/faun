@@ -6,7 +6,7 @@ use faun_machine::ir::{
 };
 use faun_regalloc::FrameSlot;
 
-const XMMS: [Reg; 16] = [
+pub(super) const XMMS: [Reg; 16] = [
     Reg::Xmm0,
     Reg::Xmm1,
     Reg::Xmm2,
@@ -788,7 +788,7 @@ fn binary32_sqrt_clears_destination_keeps_source() {
     );
 }
 
-fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
+pub(super) fn capture(mut b: Assembler, slots: u32) -> Vec<u8> {
     b.mov_imm32(Reg::Rax, 1);
     b.mov_imm32(Reg::Rdi, 1);
     b.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
