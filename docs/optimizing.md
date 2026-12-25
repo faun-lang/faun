@@ -70,6 +70,12 @@ chain.
   of a tree, but only where one path makes two of the calls or a loop makes
   them. A walk that returns the type it takes apart must keep its calls, or a
   sorted map copies each node it updates.
+- **Do once what both arms of an unpredictable branch do,** choosing what they
+  read first. union-find, merge-sort and sort-shapes took 18% to 20% less
+  time, though their merges run 26% to 41% more instructions. Where the branch
+  is predictable the choice costs time instead: sorting nearly ordered numbers
+  took twice as long, and nearly ordered records 57% longer, since each round
+  then waits for the last one's comparison.
 - **Look at the rare path when a hot function counts references.** A function
   owns a list that any of its paths consumes, so every call claims and releases
   it. A `fold_right` that copied the list, run 21 times in 166,526 calls, cost

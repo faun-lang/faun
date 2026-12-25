@@ -9,9 +9,17 @@
 //! The test may have narrowed a number the arm it would now run without
 //! computes, so each is computed in a word, which wraps where it does not
 //! fit. Only the number chosen has to be right, and that one fits.
+//!
+//! Work that both arms do is not speculated: see [`shared`].
+
+mod shared;
+
+use std::cell::RefCell;
 
 use barb::Bounds;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+
+use shared::Sharing;
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
@@ -302,15 +310,22 @@ impl Choices<'_> {
         let Some(leaving) = Leaving::of(source, arms, results) else {
             return false;
         };
-        for arm in arms {
-            for (&op, results) in source.walk(arm) {
+        let condition = self.condition(rebuild, b, condition);
+        if leaving.shared != [0, 0] {
+            let sharing = Sharing {
+                rebuild,
+                condition,
+                made: RefCell::default(),
+            };
+            let shared = |at: usize| source.walk(arms[at]).take(leaving.shared[at]).collect();
+            sharing.ops(b, [shared(0), shared(1)], self);
+        }
+        for (arm, shared) in arms.into_iter().zip(leaving.shared) {
+            for (&op, results) in source.walk(arm).skip(shared) {
                 speculate(rebuild, b, (op, results), &leaving.widened, self);
             }
         }
-        if let Some(&compare) = self.moved.get(&condition) {
-            rebuild.copy(b, compare, &[condition], self);
-        }
-        let chosen = self.choices(rebuild, b, condition, &leaving);
+        let chosen = choices(rebuild, b, condition, &leaving);
         match leaving.exit {
             None => {
                 for (&result, value) in results.iter().zip(chosen) {
@@ -322,48 +337,97 @@ impl Choices<'_> {
         true
     }
 
-    /// A choice of each pair of values the arms leave with.
-    fn choices(
-        &self,
-        rebuild: &Rebuild<'_>,
-        b: &mut Builder,
-        condition: ValueId,
-        leaving: &Leaving,
-    ) -> Vec<ValueId> {
-        let (bit, swapped) = self.bit(rebuild, b, condition);
-        let [then, otherwise] = &leaving.values;
-        (then.iter().zip(otherwise))
-            .zip(&leaving.classes)
-            .map(|((&then, &otherwise), &class)| {
-                let [then, otherwise] = [then, otherwise].map(|old| rebuild.value(old));
-                let values = if swapped {
-                    [otherwise, then]
-                } else {
-                    [then, otherwise]
-                };
-                let word = rebuild.source().word();
-                if values.iter().all(|&value| b.class(value).fits(class, word)) {
-                    return choice(b, class, bit, values);
-                }
-                let chosen = choice(b, Class::Word, bit, values);
-                b.fit_word(class, chosen)
-            })
-            .collect()
-    }
-
-    /// The condition as a bit, and whether it is one where it was zero.
-    fn bit(&self, rebuild: &Rebuild<'_>, b: &mut Builder, condition: ValueId) -> (ValueId, bool) {
-        let bit = Class::fixed(1);
-        let value = rebuild.value(condition);
-        if b.class(value).fits(bit, rebuild.source().word()) {
-            (value, false)
-        } else if matches!(self.defined.op(condition), Some(Op::Compare { .. })) {
-            (b.convert(bit, value), false)
-        } else {
-            let zero = b.constant(b.class(value), 0);
-            let is_zero = b.compare(Relation::Equal, value, zero);
-            (b.convert(bit, is_zero), true)
+    /// What choosing tests, written here where only choosing reads it.
+    fn condition(&self, rebuild: &Rebuild<'_>, b: &mut Builder, condition: ValueId) -> Condition {
+        if let Some(&Op::Compare {
+            relation,
+            left,
+            right,
+        }) = self.moved.get(&condition)
+        {
+            return Condition::Compare {
+                relation,
+                left: rebuild.value(left),
+                right: rebuild.value(right),
+                holds: true,
+            };
         }
+        let class = Class::fixed(1);
+        let bit = rebuild.value(condition);
+        if b.class(bit).fits(class, rebuild.source().word()) {
+            Condition::Bit(bit)
+        } else if matches!(self.defined.op(condition), Some(Op::Compare { .. })) {
+            Condition::Bit(b.convert(class, bit))
+        } else {
+            let zero = b.constant(b.class(bit), 0);
+            Condition::Compare {
+                relation: Relation::Equal,
+                left: bit,
+                right: zero,
+                holds: false,
+            }
+        }
+    }
+}
+
+/// A choice of each pair of values the arms leave with.
+fn choices(
+    rebuild: &Rebuild<'_>,
+    b: &mut Builder,
+    condition: Condition,
+    leaving: &Leaving,
+) -> Vec<ValueId> {
+    let [then, otherwise] = &leaving.values;
+    (then.iter().zip(otherwise))
+        .zip(&leaving.classes)
+        .map(|((&then, &otherwise), &class)| {
+            let values = [then, otherwise].map(|old| rebuild.value(old));
+            condition.choice(b, class, values)
+        })
+        .collect()
+}
+
+/// What an `If` tested.
+#[derive(Clone, Copy)]
+enum Condition {
+    Bit(ValueId),
+    /// Written again for each choice, which then reads the flags it sets.
+    Compare {
+        relation: Relation,
+        left: ValueId,
+        right: ValueId,
+        /// Whether the condition holds where the comparison does.
+        holds: bool,
+    },
+}
+
+impl Condition {
+    /// The first of `values` where the condition holds and the second where it
+    /// does not, at `class`.
+    fn choice(self, b: &mut Builder, class: Class, values: [ValueId; 2]) -> ValueId {
+        let [then, otherwise] = values;
+        if then == otherwise {
+            return then;
+        }
+        let (bit, values) = match self {
+            Self::Bit(bit) => (bit, values),
+            Self::Compare {
+                relation,
+                left,
+                right,
+                holds,
+            } => {
+                let compared = b.compare(relation, left, right);
+                let values = if holds { values } else { [otherwise, then] };
+                (b.convert(Class::fixed(1), compared), values)
+            }
+        };
+        let word = b.word();
+        if values.iter().all(|&value| b.class(value).fits(class, word)) {
+            return choice(b, class, bit, values);
+        }
+        let chosen = choice(b, Class::Word, bit, values);
+        b.fit_word(class, chosen)
     }
 }
 
@@ -371,9 +435,6 @@ impl Choices<'_> {
 /// A choice of one and zero is the bit itself, or the bit flipped.
 fn choice(b: &mut Builder, class: Class, bit: ValueId, values: [ValueId; 2]) -> ValueId {
     let [then, otherwise] = values;
-    if then == otherwise {
-        return then;
-    }
     match values.map(|value| b.known_number(value)) {
         [Some(1), Some(0)] => b.convert(class, bit),
         [Some(0), Some(1)] => {
@@ -445,6 +506,8 @@ struct Leaving {
     values: [Vec<ValueId>; 2],
     classes: Vec<Class>,
     exit: Option<Exit>,
+    /// How many operations at the start of each arm the two share.
+    shared: [usize; 2],
     /// The arms' numbers computed at a class wider than their own.
     widened: HashMap<ValueId, Class>,
 }
@@ -455,7 +518,8 @@ impl Leaving {
         if !source.values(then.params).is_empty() || !source.values(otherwise.params).is_empty() {
             return None;
         }
-        let widened = speculated(source, arms)?;
+        let shared = shared::shared(source, arms)?;
+        let widened = speculated(source, arms, shared)?;
         let (then, otherwise) = (then.terminator?, otherwise.terminator?);
         if then.exit != otherwise.exit {
             return None;
@@ -482,6 +546,7 @@ impl Leaving {
             values,
             classes,
             exit,
+            shared,
             widened,
         })
     }
@@ -508,14 +573,19 @@ fn is_register(class: Class, word: WordWidth) -> bool {
     matches!(class, Class::Address | Class::Frame(_)) || class.fits(Class::Word, word)
 }
 
-/// The class each number the arms compute is computed at where that is not
-/// its own, or `None` where an arm computes more than a few operations, or
-/// one that may not run on a path that would not have run it.
-fn speculated(source: &Program, arms: [RegionId; 2]) -> Option<HashMap<ValueId, Class>> {
+/// The class each number the arms compute, after what they share, is computed
+/// at where that is not its own, or `None` where an arm computes more than a
+/// few operations, or one that may not run on a path that would not have run
+/// it.
+fn speculated(
+    source: &Program,
+    arms: [RegionId; 2],
+    shared: [usize; 2],
+) -> Option<HashMap<ValueId, Class>> {
     let mut widened = HashMap::default();
-    for arm in arms {
+    for (arm, shared) in arms.into_iter().zip(shared) {
         let mut counted = 0;
-        for (op, results) in source.walk(arm) {
+        for (op, results) in source.walk(arm).skip(shared) {
             let &[result] = results else {
                 return None;
             };
