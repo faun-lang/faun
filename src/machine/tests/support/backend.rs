@@ -427,7 +427,7 @@ pub(super) fn scratch(prefix: &str) -> PathBuf {
 /// "what does a backend do with this"; a shape only the passes produce has
 /// to be asked for separately.
 fn optimized(program: &Program) -> Program {
-    faun_machine::ir::optimize(program)
+    faun_machine::ir::optimize(program, TARGET.word())
 }
 
 /// The image of a program that needs no preparation for this target.

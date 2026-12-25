@@ -92,45 +92,57 @@ fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> 
         .collect()
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Signature<'a> {
     pub(super) params: &'a [Class],
     pub(super) results: &'a [Class],
 }
 
-/// Checks that `test` returns the same for each of `cases` whether it runs
-/// whole or split into words of 16 or 32 bits.
+/// Checks that `test` returns the same results for each of `cases` before and
+/// after its numbers are split into words of 16 bits, and of 32.
 pub(super) fn same(
+    p: &Program,
+    test: FunctionId,
+    signature: Signature<'_>,
+    cases: &[Vec<BigUint>],
+) {
+    for word_bits in [16, 32] {
+        same_at(word_bits, p, test, signature, cases);
+    }
+}
+
+/// [`same`] for words of one size.
+pub(super) fn same_at(
+    word_bits: u16,
     p: &Program,
     test: FunctionId,
     Signature { params, results }: Signature<'_>,
     cases: &[Vec<BigUint>],
 ) {
-    for word_bits in [16, 32] {
-        let split = split(p, word_bits, word_bits);
-        super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
-        let word = BigUint::from(1u8) << usize::from(word_bits);
-        for case in cases {
-            // On 64 bits, every fixed width is one number. A result of class
-            // `Word` is cut down to what the narrower word holds.
-            let whole: Vec<_> = run(p, test, case, 64)
-                .into_iter()
-                .zip(results)
-                .map(|(value, &class)| {
-                    if class == Class::Word {
-                        value % &word
-                    } else {
-                        value
-                    }
-                })
-                .collect();
-            let args = split_args(case, params, word_bits);
-            let words = run(&split, test, &args, word_bits);
-            assert_eq!(
-                joined(&words, results, word_bits),
-                whole,
-                "{word_bits} bits, {case:?}"
-            );
-        }
+    let split = split(p, word_bits, word_bits);
+    super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
+    let word = BigUint::from(1u8) << usize::from(word_bits);
+    for case in cases {
+        // The unsplit program runs with words of 64 bits. A word it returns
+        // is cut to the narrower size before comparing.
+        let whole: Vec<_> = run(p, test, case, 64)
+            .into_iter()
+            .zip(results)
+            .map(|(value, &class)| {
+                if class == Class::Word {
+                    value % &word
+                } else {
+                    value
+                }
+            })
+            .collect();
+        let args = split_args(case, params, word_bits);
+        let words = run(&split, test, &args, word_bits);
+        assert_eq!(
+            joined(&words, results, word_bits),
+            whole,
+            "{word_bits} bits, {case:?}"
+        );
     }
 }
 

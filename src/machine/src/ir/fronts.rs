@@ -42,22 +42,10 @@ struct BuiltFront {
 
 /// Rewrites every such front in `source`, and the joins that [`joins`] finds.
 /// Returns `None` if there are none.
-pub(super) fn fronts(
-    source: &Program,
-    word_bits: Option<u16>,
-    sequence_limit: Option<u64>,
-) -> Option<Program> {
-    if word_bits.is_none()
-        && !source
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::BufferExtend { .. }))
-    {
-        return None;
-    }
+pub(super) fn fronts(source: &Program, word_bits: u16, sequence_limit: u64) -> Option<Program> {
     let uses = source.use_counts();
     let mut joins = match word_bits {
-        Some(word_bits @ (32 | 64)) => joins::Joins::of(source, &uses, sequence_limit, word_bits),
+        32 | 64 => joins::Joins::of(source, &uses, sequence_limit, word_bits),
         _ => joins::Joins::default(),
     };
     let found = rebuilt_fronts(source, &uses, &joins);

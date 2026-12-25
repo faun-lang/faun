@@ -6,7 +6,7 @@
 
 use super::model::{Atom, Body, ConstId, CtorId, Expr, FnId, Local};
 use super::program::Program;
-use super::walk::{bound, split_arms, top_match};
+use super::walk::{bound, only_builds_values, split_arms, top_match};
 use super::{TypeShape, type_shape};
 
 /// The value that a repeating function puts in front of its sequence.
@@ -94,6 +94,11 @@ fn step_repeats(
         };
         Repeated::Constant(constant)
     };
-    (again == id && ctor == push && is_local(value, 0) && is_local(less, 3) && is_local(rest, 2))
-        .then_some(repeated)
+    (only_builds_values(program, step)
+        && again == id
+        && ctor == push
+        && is_local(value, 0)
+        && is_local(less, 3)
+        && is_local(rest, 2))
+    .then_some(repeated)
 }

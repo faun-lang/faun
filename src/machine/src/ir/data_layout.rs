@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::cell;
 use super::natural::{self, Config, Heap};
+use super::ownership::OwnedParameters;
 use super::packing::Packed;
 use super::region::{self, Plan};
 use super::{Class, FunctionId, Op, Program, ShapeId, TypeId};
@@ -327,7 +328,7 @@ fn run_sizes(
 pub(super) struct CellPlan {
     pub(super) packed: Vec<Packed>,
     pub(super) packing: Vec<Packing>,
-    pub(super) owned: Vec<Vec<bool>>,
+    pub(super) owned: OwnedParameters,
     pub(super) plan: Plan,
     pub(super) families: cell::Families,
     pub(super) tags: cell::HeaderChoice,
@@ -348,7 +349,7 @@ impl CellPlan {
         let mut packing = Vec::new();
         let choices = reporting.then_some(&mut packing);
         let packed = pack_shapes(source, config.word_bits, maps, choices);
-        let owned = super::contract::owned_parameters(source);
+        let owned = OwnedParameters::stored(source, config.reference_counts);
         let candidates = region::Candidates {
             packed: &packed,
             owned: &owned,

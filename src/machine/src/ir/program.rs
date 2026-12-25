@@ -24,13 +24,6 @@ pub struct Program {
     pub(super) compared_floats: u16,
     /// A narrow target can have cells without the natural runtime.
     pub(super) runtime_cells: bool,
-    /// Whether a loop that walks from a cell to one of its fields borrows the
-    /// cells.
-    ///
-    /// The target must be able to free a chain of cells down its last field
-    /// without using stack. Otherwise freeing a tree after the walk could need
-    /// more stack than freeing it cell by cell during the walk.
-    pub(super) walks_borrow: bool,
     pub(super) runtime_naturals: bool,
     pub(super) data: Vec<u8>,
     pub(super) globals: Vec<u8>,

@@ -13,9 +13,9 @@ use super::ast::{
     BinaryOp, Bound, Expr, ExprId, ExprKind, Field, Name, NumeralKind, Pattern, PatternField,
     PatternId, Pooled, Run, Span, Statement, StringPart, Tree, UnaryOp,
 };
+use super::code::short;
 use super::error::{LateCheck, SyntaxError};
 use super::literal;
-use super::nearby::short;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::blocks;
 use faun_diagnostics::syntax::definitions;

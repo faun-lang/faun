@@ -21,10 +21,10 @@ use super::ast::{
     BinaryOp, Bound, Clause, Expr, ExprId, ExprKind, Item, MethodItem, Name, NumeralKind, Results,
     Run, Span, Statement, Tree,
 };
+use super::code::short;
 use super::discarded::{Discard, discarded};
 use super::error::{LateCheck, SyntaxError};
 use super::literal;
-use super::nearby::short;
 use super::ungrouped::Ungrouped;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::conditions::{self, Skipped, Test};

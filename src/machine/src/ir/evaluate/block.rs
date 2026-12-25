@@ -72,10 +72,14 @@ impl<H: Host> Machine<'_, H> {
             return Err(invalid("a search above a bound past 127"));
         }
         let run = self.memory.read(start, length(bytes)?)?;
-        let at = run.iter().position(|&b| match matching {
-            Match::Equal => u64::from(b) == byte,
-            Match::Above => u64::from(b) > byte,
-            Match::Among(set) => set.contains(b),
+        let next = |at: usize| run.get(at + 1).copied();
+        let at = (0..run.len()).position(|at| match (matching, run[at]) {
+            (Match::Equal, b) => u64::from(b) == byte,
+            (Match::Above, b) => u64::from(b) > byte,
+            (Match::Among(set), b) => set.contains(b),
+            (Match::Pair, b) => {
+                next(at).is_some_and(|next| u64::from(u16::from_le_bytes([b, next])) == byte)
+            }
         });
         Ok(index(at, bytes))
     }

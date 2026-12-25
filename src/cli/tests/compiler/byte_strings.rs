@@ -405,8 +405,112 @@ fn a_parameter_passed_on_unchanged_can_be_the_byte_searched_for() {
     }
 }
 
-/// The separator comes from input, and `Str.split` searches for its first byte.
-/// It keeps every piece, including empty ones at either end.
+/// A walk that stops only where one byte follows another becomes a search for
+/// the pair, however it is written and wherever the two bytes come from.
+///
+/// A walk that continues differently after the first byte alone, or that tests
+/// a third byte, doesn't.
+#[test]
+fn a_walk_skips_to_two_bytes_side_by_side() {
+    let count = |source: &str| Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Pair));
+    let pairs = [
+        "['*', '/', *_] then at
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+        "[a, *rest] then (
+           if a == x & rest.first() == Ok(y) then at else find(rest, x, y, at + 1)
+         )
+         [] then at",
+        "[a, b, *_] if b == y & x == a then at
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+        "['*', *rest] then (
+           if rest is [==y, *_] then at else find(rest, x, y, at + 1)
+         )
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+    ];
+    for arms in pairs {
+        let source = PAIR.replace("ARMS", arms);
+        assert_eq!(count(&source), 1, "{arms}");
+        finds_pairs(&Package::new("pair", &source).compile(), arms);
+    }
+    let others = [
+        "['*', '/', *_] then at
+         ['*', _, *rest] then find(rest, x, y, at + 2)
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+        "['*', '/', c, *_] if c != x then at
+         ['*'] then at
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+        "['*', b, *_] if b < y then at
+         [_, *rest] then find(rest, x, y, at + 1)
+         [] then at",
+    ];
+    for arms in others {
+        assert_eq!(count(&PAIR.replace("ARMS", arms)), 0, "{arms}");
+    }
+}
+
+const PAIR: &str = r#"
+    find : (List(U8), U8, U8, Nat) -> Nat
+    find(bytes, x, y, at) -> bytes is (
+      ARMS
+    )
+    main!(host) -> (
+      host.stdin.read_all!().ok_or([]) is [x, y, *text] else return host.exit!(1)
+      host.println!("${find(text, x, y, 0)}")
+      host.exit!(0)
+    )
+"#;
+
+fn finds_pairs(program: &Executable, arms: &str) {
+    for times in [0, 1, 7, 8, 15, 16, 17, 32, 50] {
+        for before in ["x", "/*", "x*"] {
+            for end in ["", "*", "/", "*/", "**/", "*x/ */*/"] {
+                let text = format!("{}{end}", before.repeat(times));
+                let found = text.find("*/").unwrap_or(text.len());
+                let result = program.run(format!("*/{text}").as_bytes());
+                assert_eq!(result.written, format!("{found}\n"), "{arms}: {text}");
+            }
+        }
+    }
+}
+
+/// A walk becomes a search even if its counter starts from a number of any size.
+#[test]
+fn a_search_adds_to_a_count_past_a_word() {
+    let source = r#"
+        find : (List(U8), Nat) -> Nat
+        find([], at) -> at
+        find(['!', *_], at) -> at
+        find([_, *rest], at) -> find(rest, at + 1)
+        main!(host) -> (
+          text = host.stdin.read_all!().ok_or([])
+          host.println!("${find(text, 18446744073709551600 * text.size())}")
+          host.exit!(0)
+        )
+    "#;
+    assert_eq!(
+        Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)),
+        1
+    );
+    let program = Package::new("counted", source).compile();
+    for (input, expected) in [
+        ("", "0"),
+        ("a", "18446744073709551601"),
+        ("ab!", "55340232221128654802"),
+    ] {
+        assert_eq!(
+            program.run(input.as_bytes()).written,
+            format!("{expected}\n")
+        );
+    }
+}
+
+/// The separator comes from input, and `Str.split` searches for its first two
+/// bytes. It keeps every piece, including empty ones at either end.
 #[test]
 fn split_searches_for_a_separator_read_from_input() {
     let source = r#"
@@ -419,7 +523,7 @@ fn split_searches_for_a_separator_read_from_input() {
           host.exit!(0)
         )
     "#;
-    assert!(Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)) > 0);
+    assert!(Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Pair)) > 0);
     let program = Package::new("split", source).compile();
     for (input, expected) in [
         (",,", "[0]"),

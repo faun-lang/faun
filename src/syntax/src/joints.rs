@@ -7,10 +7,10 @@
 //! this module looks at the joint for a known mistake, such as the `let` of
 //! another language.
 
+use super::code::{Code, row_start};
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
-use super::nearby::row_start;
-use super::unexpected::Unexpected;
+use super::mistakes::Unexpected;
 
 /// Where a line starts on the same row as the line before.
 #[derive(Clone, Copy, Debug)]
@@ -111,10 +111,12 @@ impl Joints {
 impl Joint {
     fn mistake(&self, error: &SyntaxError, tokens: &[Token], source: &str) -> Option<SyntaxError> {
         let unexpected = Unexpected {
-            tokens,
-            line: self.line,
+            code: Code {
+                tokens,
+                source,
+                line: self.line,
+            },
             at: self.at,
-            source,
             expected: &["a new line"],
         };
         let mut mistake = unexpected.mistake()?;

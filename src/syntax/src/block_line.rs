@@ -2,11 +2,11 @@
 //! bindings stand.
 
 use super::ast::{ExprId, ExprKind, Name, Run, Span, Tree};
+use super::code::is_short;
 use super::error::SyntaxError;
 use super::lex::{Kind, Token};
-use super::nearby::is_short;
+use super::mistakes::unclosed;
 use super::patterns::Written;
-use super::unexpected::unclosed;
 use faun_diagnostics::syntax::blocks;
 
 /// A line that the block opened by `open` cannot continue from.

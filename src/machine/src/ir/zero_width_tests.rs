@@ -471,7 +471,7 @@ fn comparison_programs(word_bits: u16, order: [&str; 2], probe: Probe) -> (Progr
     barb::test_support::normalize(&mut p);
     let lowered = crate::ir::lower_built(&p, &routines).unwrap();
     validate(&lowered).unwrap();
-    let optimized = crate::ir::optimize(&lowered);
+    let optimized = crate::ir::optimize(&lowered, word_bits);
     validate(&optimized).unwrap();
     (lowered, optimized)
 }

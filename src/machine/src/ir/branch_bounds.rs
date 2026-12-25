@@ -7,10 +7,10 @@
 //! drops bits. The target can then keep the result, and values computed from
 //! it, in narrower registers.
 //!
-//! A loop parameter is narrowed by the rules of [`super::bounds::highs`], if
-//! it starts within a bound and then counts down to zero, counts up to a
-//! bound, or stays unchanged. The loop's starting values and those of each
-//! round are converted to the narrower class.
+//! A loop parameter is narrowed if it starts within a bound and then counts
+//! down to zero, counts up to a bound, or stays unchanged. The loop's starting
+//! values and those of each round are converted to the narrower class.
+//! [`super::ValueFacts`] finds the bounds.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -21,11 +21,9 @@ use super::{Binary, Builder, Class, Op, Program, RegionId, ValueId};
 /// Narrows the branch results and loop parameters of `source`, or returns
 /// `None` if there are none to narrow.
 ///
-/// A word is only narrowed to a bound that fits in `word_bits`. If the word
-/// size isn't known yet, the bound has to fit in the narrowest word of any
-/// target.
+/// A word is only narrowed to a bound that fits in `word_bits`.
 #[must_use]
-pub(super) fn narrow_branches(source: &Program, word_bits: Option<u16>) -> Option<Program> {
+pub(super) fn narrow_branches(source: &Program, word_bits: u16) -> Option<Program> {
     let mut constants: Vec<Option<u64>> = (0..source.values_count())
         .map(|at| source.constant_value(ValueId::at(at)))
         .collect();
@@ -35,7 +33,7 @@ pub(super) fn narrow_branches(source: &Program, word_bits: Option<u16>) -> Optio
             answer_constants(source, body, &mut constants, &mut answered);
         }
     }
-    let most = u64::MAX >> (64 - word_bits.unwrap_or(SMALLEST_WORD).min(64));
+    let most = u64::MAX >> (64 - word_bits.min(64));
     let narrowed = narrowed_branches(source, &answered, most);
     if narrowed.is_empty() {
         return None;
@@ -84,14 +82,14 @@ fn narrowed_branches(
     answered: &[Option<u64>],
     most: u64,
 ) -> HashMap<RegionId, Vec<Class>> {
-    let (highs, params) = super::bounds::highs(source);
+    let facts = super::ValueFacts::of(source);
     let mut narrowed = HashMap::default();
     for (op, results) in source.regions.ids().flat_map(|region| source.walk(region)) {
         if let Op::Loop { body, .. } = *op {
             let own = source.values(source.region(body).params);
             let classes: Vec<Class> = own
                 .iter()
-                .map(|&param| narrower(source.class(param), params[param.index()], most))
+                .map(|&param| narrower(source.class(param), facts.most(param), most))
                 .collect();
             if classes
                 .iter()
@@ -107,7 +105,7 @@ fn narrowed_branches(
         };
         let classes: Vec<Class> = results
             .iter()
-            .map(|&result| narrower(source.class(result), highs[result.index()], most))
+            .map(|&result| narrower(source.class(result), facts.most(result), most))
             .collect();
         if results
             .iter()
@@ -173,9 +171,6 @@ const fn less_one(class: Class) -> Option<Class> {
         _ => None,
     }
 }
-
-/// The number of bits in the narrowest word of any target.
-const SMALLEST_WORD: u16 = 16;
 
 /// Limits `class` to at most `high`. A word stays a word if `high` is above
 /// `most`, the largest number that fits in a word, since the bounded class

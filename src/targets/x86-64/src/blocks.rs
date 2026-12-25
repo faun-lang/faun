@@ -37,7 +37,13 @@
 //!
 //! A search takes its start in `rdi`, its count in `rsi` and its byte in
 //! `rdx`, and returns in `rax`. It overwrites `rcx`, `r8` and `xmm0` to
-//! `xmm2`. A search for a set of bytes also overwrites `xmm3` to `xmm10`.
+//! `xmm2`. A search for a set of bytes also overwrites `xmm3` to `xmm10`, and
+//! one for a pair `xmm3`.
+//!
+//! A pair ends after the first byte of the run, so its search starts at the
+//! second byte, and it also loads the vector that starts one byte earlier. When
+//! the first vector is aligned down below the run, it is the last vector of its
+//! page, so the byte before it is in the same page.
 
 use super::machine::{
     Alu, Assembler, ByteVector, Condition, IndexedAddress, Label, Lanes, MemoryWidth, Reg,
@@ -221,6 +227,7 @@ pub(crate) const fn find_scratch(matching: Match) -> &'static [Reg] {
     ];
     match matching {
         Match::Equal | Match::Above => SCRATCH.split_at(5).0,
+        Match::Pair => SCRATCH.split_at(6).0,
         Match::Among(_) => &SCRATCH,
     }
 }
@@ -258,6 +265,13 @@ fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     asm.mov_reg(Reg::Rax, Reg::Rsi, RegisterWidth::Word);
     asm.alu(Alu::Test, Reg::Rsi, Reg::Rsi, 64);
     asm.jump_if(Condition::Equal, empty);
+    if matching == Match::Pair {
+        // No pair begins at the last byte of the run.
+        asm.alu_immediate(Alu::Compare, Reg::Rsi, 1, 64);
+        asm.jump_if(Condition::Equal, empty);
+        asm.alu_immediate(Alu::Add, Reg::Rdi, 1, 64);
+        asm.alu_immediate(Alu::Subtract, Reg::Rsi, 1, 64);
+    }
     broadcast_key(asm, matching, lanes);
     first_vector(asm, matching, lanes, aligned, next, first);
     asm.bind(next);
@@ -270,12 +284,22 @@ fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     if lanes == Lanes::ThirtyTwo {
         asm.bytes(ByteVector::ZeroUpper, lanes);
     }
+    if matching == Match::Pair {
+        asm.alu(Alu::Compare, Reg::Rax, Reg::Rsi, 64);
+        asm.add3(Reg::Rsi, Reg::Rsi, None, 1);
+        asm.add3(Reg::Rdi, Reg::Rdi, None, -1);
+        asm.move_if(Condition::Equal, Reg::Rax, Reg::Rsi);
+    }
     asm.bind(empty);
 }
 
-/// Sets every byte of `xmm1` to the byte to compare with. This is `dl`, or
-/// `dl + 1` for [`Match::Above`]. For [`Match::Among`], fills the registers of
-/// [`BOUNDS`] instead.
+/// The register that repeats the first byte of a pair.
+const FIRST: Reg = Reg::Xmm2;
+
+/// Sets every byte of `xmm1` to the byte to compare with. This is `dl`,
+/// `dl + 1` for [`Match::Above`], or the second byte of a pair. For
+/// [`Match::Pair`], it also sets [`FIRST`]. For [`Match::Among`], it fills the
+/// registers of [`BOUNDS`] instead.
 ///
 /// There is no instruction for "above" on unsigned bytes. A byte is above `dl`
 /// if the larger of it and `dl + 1` is the byte itself.
@@ -290,6 +314,13 @@ fn broadcast_key(asm: &mut Assembler, matching: Match, lanes: Lanes) {
             return;
         }
         Match::Equal => Reg::Rdx,
+        Match::Pair => {
+            let (dst, src) = (FIRST, Reg::Rdx);
+            asm.bytes(ByteVector::Broadcast { dst, src }, lanes);
+            asm.mov_reg(Reg::Rcx, Reg::Rdx, RegisterWidth::Low32);
+            asm.shift(ShiftDirection::Right, Reg::Rcx, 8, 32);
+            Reg::Rcx
+        }
         Match::Above => {
             asm.add3(Reg::Rcx, Reg::Rdx, None, 1);
             Reg::Rcx
@@ -414,6 +445,23 @@ fn matches(asm: &mut Assembler, matching: Match, lanes: Lanes, base: Reg, aligne
         Match::Above => {
             let larger = larger(asm, lanes, loaded);
             asm.bytes(equal_bytes(loaded, loaded, larger), lanes);
+            loaded
+        }
+        Match::Pair => {
+            let (before, start) = (Reg::Xmm3, Reg::Rax);
+            asm.add3(start, base, None, -1);
+            asm.bytes(
+                ByteVector::Load {
+                    dst: before,
+                    base: start,
+                    aligned: false,
+                },
+                lanes,
+            );
+            asm.bytes(equal_bytes(loaded, loaded, key), lanes);
+            asm.bytes(equal_bytes(before, before, FIRST), lanes);
+            let (dst, left, right) = (loaded, loaded, before);
+            asm.bytes(ByteVector::Min { dst, left, right }, lanes);
             loaded
         }
         Match::Among(set) => among(asm, &set, lanes, loaded),

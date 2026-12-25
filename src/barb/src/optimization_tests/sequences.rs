@@ -535,6 +535,47 @@ fn recognizes_reversals_and_prepends() {
     assert_eq!(of(w.total), None);
 }
 
+/// `rev!(xs, onto)` reverses, but it also calls `effect!` for each element.
+#[test]
+fn keeps_a_reversal_or_repetition_that_has_an_effect() {
+    let (mut p, w) = walks();
+    let effect = p.declare("effect!", &[], w.nat);
+    let reverse = p.declare("rev!", &[w.list, w.list], w.list);
+    p.define(reverse, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            b.call(effect, &[]);
+            let pushed = b.con(w.cons, &[fields[0], args[1]]);
+            b.call(reverse, &[fields[1], pushed])
+        })
+    });
+    assert_eq!(p.recognised().sequence(reverse), None);
+
+    let repeat = |p: &mut Program, name: &str, with_effect: bool| {
+        let id = p.declare(name, &[w.nat, w.nat, w.list], w.list);
+        p.define(id, |b, args| {
+            b.match_(args[1], w.nat, |b, ctor, fields| {
+                if ctor == w.zero {
+                    return args[2];
+                }
+                if with_effect {
+                    b.call(effect, &[]);
+                }
+                let pushed = b.con(w.cons, &[args[0], args[2]]);
+                b.call(id, &[args[0], fields[0], pushed])
+            })
+        });
+        id
+    };
+    let plain = repeat(&mut p, "repeat", false);
+    let loud = repeat(&mut p, "repeat!", true);
+    let repeated = crate::repeat::analyze(&p);
+    assert_eq!(repeated[plain.index()], Some(crate::Repeated::Parameter));
+    assert_eq!(repeated[loud.index()], None);
+}
+
 /// A walk that rebuilds a list with one element replaced is recognized. One
 /// that writes anything other than the value it was passed is not.
 #[test]
@@ -639,160 +680,10 @@ fn keeps_walk_changing_swapped_value() {
     assert!(callees(&p, swap).contains(&swap));
 }
 
-/// A list of numbers and `up(x, n, built)`, which appends the `n` numbers from
-/// `x` to `built`. They go up by the constant `step`, or by a parameter if
-/// there is none.
-struct Counting {
-    p: Program,
-    nat: TypeId,
-    list: TypeId,
-    nil: crate::CtorId,
-    reverse: FnId,
-    up: FnId,
-}
-
-fn write_up(
-    p: &mut Program,
-    params: &[TypeId],
-    add: FnId,
-    append: FnId,
-    step: Option<u64>,
-) -> FnId {
-    let (nat, list) = (params[0], params[2]);
-    let up = p.declare("up", params, list);
-    p.define(up, |b, args| {
-        b.match_(args[1], nat, |b, _, fields| {
-            let [left] = fields else {
-                return args[2];
-            };
-            let by = step.map_or_else(
-                || args[3],
-                |step| {
-                    let value = b.number(nat, step).unwrap();
-                    b.known(value)
-                },
-            );
-            let next = b.call(add, &[args[0], by]);
-            let built = b.call(append, &[args[2], args[0]]);
-            let mut again = args.to_vec();
-            again[0] = next;
-            again[1] = *left;
-            again[2] = built;
-            b.call(up, &again)
-        })
-    });
-    up
-}
-
-fn counting(step: Option<u64>) -> Counting {
-    let library = crate::fixture::Library::new();
-    let (nat, add) = (library.nat, library.add);
-    let mut p = library.program;
-    let list = p.declare_type("List");
-    p.define_type(
-        list,
-        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
-    );
-    let nil = p.ctor_at(list, 0);
-    let reverse = crate::sequence::write_reverse_onto(&mut p, list);
-    let prepend = crate::sequence::write_prepend(&mut p, list, reverse);
-    let append = crate::sequence::write_append(&mut p, list, nat, prepend);
-    let params: &[TypeId] = if step.is_some() {
-        &[nat, nat, list]
-    } else {
-        &[nat, nat, list, nat]
-    };
-    let up = write_up(&mut p, params, add, append, step);
-    Counting {
-        p,
-        nat,
-        list,
-        nil,
-        reverse,
-        up,
-    }
-}
-
-/// Declares `down(x, n, onto) = reverse(up(x, n, start), onto)`. `seeded` says
-/// whether `start` and `onto` are `[7]` or empty.
-fn reversed_up(c: &mut Counting, seeded: [bool; 2]) -> FnId {
-    let Counting {
-        nat,
-        list,
-        nil,
-        reverse,
-        up,
-        ..
-    } = *c;
-    let cons = c.p.ctor_at(list, 1);
-    let mut params = c.p.params(up).to_vec();
-    params.remove(2);
-    let down = c.p.declare("down", &params, list);
-    c.p.define(down, |b, args| {
-        let list = |b: &mut Builder, empty: bool| {
-            let nothing = b.con(nil, &[]);
-            if empty {
-                return nothing;
-            }
-            let seven = b.number(nat, 7).unwrap();
-            let seven = b.known(seven);
-            b.con(cons, &[seven, nothing])
-        };
-        let start = list(b, !seeded[0]);
-        let onto = list(b, !seeded[1]);
-        let mut passed = args.to_vec();
-        passed.insert(2, start);
-        let built = b.call(up, &passed);
-        b.call(reverse, &[built, onto])
-    });
-    down
-}
-
 fn calls_named(p: &Program, id: FnId, name: &str) -> bool {
     callees(p, id)
         .into_iter()
         .any(|called| p.name(p.function(called).name) == name)
-}
-
-/// Numbers that are built counting up and then reversed are built counting down
-/// instead, whether the step is a constant or a parameter.
-#[test]
-fn counts_reversed_run_down() {
-    for step in [Some(1), Some(3), None] {
-        let mut c = counting(step);
-        let down = reversed_up(&mut c, [false, false]);
-        crate::fixture::enter(&mut c.p, &[down]);
-        validate(&c.p).unwrap();
-        let original = c.p.clone();
-        crate::downward::downward(&mut c.p);
-        validate(&c.p).unwrap();
-        assert!(calls_named(&c.p, down, "up.down"), "{}", c.p.render());
-        assert!(!callees(&c.p, down).contains(&c.reverse));
-        for (x, n) in [(0, 0), (0, 4), (5, 3)] {
-            let nat = |v| crate::tests::nat(&original, c.nat, v);
-            let mut args = vec![nat(x), nat(n)];
-            if step.is_none() {
-                args.push(nat(2));
-            }
-            let expected = run(&original, down, args.clone(), &mut vec![]);
-            assert_eq!(run(&c.p, down, args, &mut vec![]), expected);
-        }
-    }
-}
-
-/// The rewrite doesn't apply if the numbers are built after a list or reversed
-/// onto one.
-#[test]
-fn keeps_reversal_of_run_after_or_onto_a_list() {
-    for seeded in [[true, false], [false, true]] {
-        let mut c = counting(Some(1));
-        let down = reversed_up(&mut c, seeded);
-        crate::fixture::enter(&mut c.p, &[down]);
-        crate::downward::downward(&mut c.p);
-        validate(&c.p).unwrap();
-        assert!(callees(&c.p, down).contains(&c.reverse), "{}", c.p.render());
-        assert!(!calls_named(&c.p, down, "up.down"));
-    }
 }
 
 /// Declares `outer(xs)`, which reverses `xs` and passes the result to `walk`.

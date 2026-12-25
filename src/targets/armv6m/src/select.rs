@@ -11,7 +11,7 @@ use crate::system;
 use barb::index::{Pool, Range};
 use faun_machine::ir::{
     Binary, Direction, Exit, FrameLayout, FunctionId, Offset, Op, Origin, Program, RegionId,
-    Relation, Terminator as SourceTerminator, ValueId, Width,
+    Relation, Terminator as SourceTerminator, ValueFacts, ValueId, Width,
 };
 use faun_regalloc::registers::{self, BlockId, Constraint, InstId, VReg};
 use faun_regalloc::selection::stack_argument_room;
@@ -235,7 +235,7 @@ struct Selector<'a> {
     /// A conversion that changes no bit reads as the value it converts.
     forwarded: Vec<Option<ValueId>>,
     /// A conversion whose value an enclosing comparison already bounds.
-    whole: Vec<bool>,
+    facts: ValueFacts,
     branch_comparisons: Vec<Option<Comparison>>,
     values: usize,
     operands: Vec<VReg>,
@@ -281,7 +281,7 @@ pub(crate) fn select(source: &Program) -> Selected {
         source,
         constants: constants(source),
         forwarded: vec![None; source.values_count()],
-        whole: faun_machine::ir::conversions_taking_nothing(source),
+        facts: ValueFacts::of(source),
         branch_comparisons: branch_comparisons(source),
         values: source.values_count(),
         operands: Vec::new(),
@@ -618,7 +618,7 @@ impl Selector<'_> {
             Some(Literal::Number(number)) => kept >= 32 || number >> kept == 0,
             _ => false,
         };
-        if constant || bits(value) <= kept || self.whole[result.index()] {
+        if constant || bits(value) <= kept || self.facts.is_lossless(result) {
             self.forwarded[result.index()] = Some(value);
             return;
         }

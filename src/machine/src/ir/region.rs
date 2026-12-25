@@ -16,6 +16,7 @@ use group::Groups;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::natural::{Helper, Library};
+use super::ownership::OwnedParameters;
 use super::packing::Packed;
 use super::{
     Binary, Builder, Class, DataId, FunctionId, Offset, Op, Program, RegionId, Relation, Returns,
@@ -272,14 +273,14 @@ type Roots = HashMap<ValueId, FunctionId>;
 
 /// Whether a reader would count the cells it reads: it loops with one, or
 /// owns one. It may then only be given nodes of a region.
-fn counts_what_it_reads(p: &Program, id: FunctionId, owned: &[Vec<bool>]) -> bool {
+fn counts_what_it_reads(p: &Program, id: FunctionId, owned: &OwnedParameters) -> bool {
     let f = p.function(id);
     let is_cell = |value: ValueId| p.class(value).is_cell();
     let loops = f.body().is_some_and(|body| {
         p.every(body)
             .any(|op| matches!(op, Op::Loop { .. }) && p.operands(op).any(is_cell))
     });
-    let owns = p.signature(f.params).iter().zip(&owned[id.index()]);
+    let owns = p.signature(f.params).iter().zip(&owned[id]);
     loops
         || owns
             .into_iter()
@@ -507,7 +508,7 @@ impl Uses {
         p: &Program,
         constructors: &HashSet<FunctionId>,
         groups: &Groups,
-        owned: &[Vec<bool>],
+        owned: &OwnedParameters,
     ) -> Self {
         let readers: HashSet<_> = p.functions.ids().filter(|&id| reader(p, id)).collect();
         let counting: HashSet<_> = readers

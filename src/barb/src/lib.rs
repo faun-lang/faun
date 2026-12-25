@@ -28,7 +28,6 @@ mod counting;
 mod decimal;
 mod descent;
 mod domain;
-mod downward;
 mod entered;
 mod evaluate;
 mod external_bounds;
@@ -113,7 +112,7 @@ pub use constant::{
 };
 pub(crate) use ranges::Assumed;
 
-pub use ascii::{Search, SearchKey};
+pub use ascii::{ByteKey, Search, SearchKey};
 pub use byte_set::{ByteRun, ByteSet};
 pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};

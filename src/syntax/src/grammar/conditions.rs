@@ -2,9 +2,9 @@
 
 use super::{Parsed, Parser, finish};
 use crate::ast::{Arm, ExprId, ExprKind, Guarded, Name, Pattern, Results, Span, Statement};
+use crate::code::is_short;
 use crate::error::SyntaxError;
 use crate::lex::{Kind, Token};
-use crate::nearby::is_short;
 use crate::placement;
 use faun_diagnostics::syntax::conditions::{self, Case, NestedIf, OnlyBranch};
 
@@ -75,7 +75,7 @@ impl Parser<'_> {
         let ExprKind::Name(name) = self.tree[yes].kind else {
             return None;
         };
-        let value = self.unexpected().value_after(self.at);
+        let value = self.code().value_after(self.at);
         Some(self.name_bound_in_branch(first, condition, name, value.as_deref()))
     }
 
@@ -244,7 +244,7 @@ impl Parser<'_> {
                 return Err(self.here(conditions::arm_needs_pattern()));
             }
             if self.peek() == Kind::KwElse {
-                let result = self.unexpected().value_after(self.at);
+                let result = self.code().value_after(self.at);
                 return Err(self.here(conditions::else_as_arm(result.as_deref())));
             }
             let pattern = self.expr()?;

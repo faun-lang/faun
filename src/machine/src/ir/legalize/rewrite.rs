@@ -7,6 +7,7 @@ use super::{
 use crate::ir::cell::{Built, CodeTag, Families, Family};
 use crate::ir::data_layout::{Chosen, StorageSite as Storage};
 use crate::ir::model::Comparison;
+use crate::ir::ownership::OwnedParameters;
 use crate::ir::reserved::End;
 use crate::ir::reuse::{Reuse, Site};
 use crate::ir::uniqueness::{Owned, Rewrite};
@@ -110,7 +111,7 @@ pub(super) struct Pass<'a> {
     /// those it yields: it yields their chunks after everything else.
     pub(super) merging: RefCell<HashMap<RegionId, Vec<usize>>>,
     /// Which parameters each function owns, by function and position.
-    pub(super) owned: Vec<Vec<bool>>,
+    pub(super) owned: OwnedParameters,
     /// Each value read out of a cell's field so far: the cell, its shape
     /// and the leaf, for a release that takes a cell apart.
     pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
@@ -2217,9 +2218,8 @@ impl Pass<'_> {
         let passed = |old: &ValueId| self.root_heads.borrow().get(old).copied();
         let Some(&root) = results.iter().find(|root| self.plan.roots.contains(root)) else {
             let fresh = b.call(function, &args);
-            let owned = olds.iter().zip(&self.owned[function.index()]);
-            for (old, _) in owned.filter(|&(_, &owned)| owned) {
-                if let Some(head) = passed(old) {
+            for old in self.owned.among(function, olds) {
+                if let Some(head) = passed(&old) {
                     b.call(self.chunks.expect("region root").release, &[head]);
                 }
             }

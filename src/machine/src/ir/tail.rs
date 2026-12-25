@@ -16,7 +16,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::ownership::{Addresses, Borrows, held_by_address, managed};
+use super::ownership::{Addresses, Borrows, OwnedParameters, held_by_address, managed};
 use super::region::Plan;
 use super::{
     At, Class, Exit, Function, FunctionId, Op, Program, Range, RegionId, Returns, Slot, Terminator,
@@ -25,7 +25,7 @@ use super::{
 
 /// Rewrites each call in tail position as an exit, if the caller has no work
 /// left after it. `owned` says which parameters each function owns.
-pub(super) fn made_exits(source: &Program, owned: &[Vec<bool>], plan: &Plan) -> Program {
+pub(super) fn made_exits(source: &Program, owned: &OwnedParameters, plan: &Plan) -> Program {
     let lent = Lent::of(source, owned, &Borrows::of(source, owned));
     let addresses = Addresses::of(source);
     let refusals = Refusals {
@@ -218,7 +218,7 @@ impl Finder<'_> {
 
 #[derive(Clone, Copy)]
 struct Refusals<'a> {
-    owned: &'a [Vec<bool>],
+    owned: &'a OwnedParameters,
     plan: &'a Plan,
     lent: &'a Lent,
     addresses: &'a Addresses,
@@ -235,7 +235,7 @@ fn can_become(p: &Program, site: &Site, refusals: Refusals<'_>) -> bool {
     !plan.is_region_function(site.function)
         && p.values(site.args)
             .iter()
-            .zip(&owned[site.function.index()])
+            .zip(&owned[site.function])
             .all(|(&arg, &owned)| {
                 !plan.roots.contains(&arg)
                     && !addresses.is_in_buffer(arg)
@@ -253,11 +253,11 @@ fn can_become(p: &Program, site: &Site, refusals: Refusals<'_>) -> bool {
 pub(super) struct Lent(Vec<bool>);
 
 impl Lent {
-    pub(super) fn of(p: &Program, owned: &[Vec<bool>], borrows: &Borrows) -> Self {
+    pub(super) fn of(p: &Program, owned: &OwnedParameters, borrows: &Borrows) -> Self {
         let mut lent = Self::none(p);
         for (id, function) in p.functions.iter_enumerated() {
             if let Some(body) = function.body() {
-                lent.infer(p, body, &owned[id.index()], borrows);
+                lent.infer(p, body, &owned[id], borrows);
             }
         }
         lent

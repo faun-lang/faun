@@ -15,3 +15,4 @@ println("hello")
 host.println!("hello")
 triple = (n) => n * 3
 returned(xs) -> xs.map(|x| return x)
+twice |n| = n * 2

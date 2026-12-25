@@ -114,7 +114,7 @@ fn preserves_managed_fields_across_calls() {
         b.ret(&[sum]);
     });
     faun_machine::ir::validate(&machine).unwrap();
-    let optimized = faun_machine::ir::optimize(&machine);
+    let optimized = faun_machine::ir::optimize(&machine, TARGET.word());
     let body = optimized.function(main).body().unwrap();
     let cells = optimized
         .every(body)
