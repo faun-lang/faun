@@ -497,8 +497,9 @@ impl Reading<'_> {
 
     fn block(&mut self, body: Body) -> Block {
         let level = self.known.len();
-        let mut statements = Vec::new();
-        for &binding in self.program.bindings(body.bindings) {
+        let bindings = self.program.bindings(body.bindings);
+        let mut statements = Vec::with_capacity(bindings.len());
+        for &binding in bindings {
             let term = self.term(binding);
             let known = match &term.kind {
                 Kind::Const { exact, .. } => *exact,
