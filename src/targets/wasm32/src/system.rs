@@ -1,7 +1,8 @@
-//! The routines the target performs itself, each expanded where a program
-//! calls it. This table is the only list of them: acceptance asks it for a
-//! routine by name, planning reads from it what each needs before any body
-//! is lowered, and lowering finds each call's body in it.
+//! The system routines of this target, such as `write!` and `clock!`.
+//!
+//! A program declares these routines without a body. The compiler writes the
+//! code of a routine at each place that calls it. A program that calls a
+//! routine missing from [`ROUTINES`] is rejected.
 
 #![allow(
     clippy::redundant_closure_for_method_calls,
@@ -12,21 +13,21 @@ use crate::lower::Site;
 use barb::float::Operation;
 use faun_machine::platform::WideFloat;
 
-/// What performs a system routine where a program calls it.
+/// Writes the code of a routine at one of its calls.
 pub(crate) type Body = fn(&mut Site<'_, '_>);
 
-/// A routine's body, and what the module must hold for it, which is settled
-/// before any body is lowered.
+/// A routine and what must be known about it before any function is lowered.
 #[derive(Clone, Copy)]
 pub(crate) struct Routine {
     pub(crate) body: Body,
-    /// The WASI functions the body calls, which the module imports.
+    /// The WASI functions that the routine calls.
     pub(crate) imports: &'static [&'static str],
-    /// Whether each call writes through a vector of its own, which memory
-    /// keeps for it.
+    /// Whether the routine passes WASI an address and a length in memory. Each
+    /// call of the routine then has its own eight bytes for them.
     pub(crate) iovec: bool,
-    /// Whether the body ends the program with its operand as the status, by
-    /// `proc_exit`, or by a return from `_start` where that is a known zero.
+    /// Whether the routine ends the program with its operand as the status. It
+    /// calls `proc_exit`, or returns from `_start` if the status is known to be
+    /// zero there.
     pub(crate) ends: bool,
 }
 
@@ -39,7 +40,6 @@ const fn performs(body: Body, imports: &'static [&'static str]) -> Routine {
     }
 }
 
-/// A routine that moves bytes through a vector of its own.
 const fn transfers(body: Body, imports: &'static [&'static str]) -> Routine {
     Routine {
         iovec: true,
@@ -47,8 +47,8 @@ const fn transfers(body: Body, imports: &'static [&'static str]) -> Routine {
     }
 }
 
-/// A routine that ends the program, which imports `proc_exit` unless every
-/// call is a return from `_start`.
+/// `proc_exit` isn't in the list of imports, because a program that only ever
+/// exits by returning from `_start` doesn't need it.
 const fn ends(body: Body) -> Routine {
     Routine {
         ends: true,
@@ -56,11 +56,11 @@ const fn ends(body: Body) -> Routine {
     }
 }
 
-/// Each routine's name, in the target's Faun package or as the compiler
-/// calls it, and what performs it.
+/// Routines and their names. A name is either declared in the target's Faun
+/// package or used by the compiler itself, like `grow`.
 pub(crate) const ROUTINES: &[(&str, Routine)] = &[
-    // A descriptor's bytes move where they lie, through WASI's vectors of
-    // address and length.
+    // WASI reads and writes the program's bytes in place, at an address and a
+    // length.
     (
         "write!",
         transfers(|site| site.stream("fd_write"), &["fd_write"]),
@@ -74,13 +74,14 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
         "write_at!",
         transfers(|site| site.write_at(), &["fd_pwrite"]),
     ),
-    // One `fd_write`, as the pieces are already its vectors.
+    // The pieces are already stored as the array of addresses and lengths that
+    // `fd_write` takes.
     (
         "write_pieces!",
         performs(|site| site.write_pieces(), &["fd_write"]),
     ),
     ("size!", performs(|site| site.size(), &["fd_filestat_get"])),
-    // Opens a name below the first directory the runner passes.
+    // Opens a path below the first directory that the runner passes.
     ("open!", performs(|site| site.open(), &["path_open"])),
     ("rename!", performs(|site| site.rename(), &["path_rename"])),
     (
@@ -90,15 +91,13 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
     ("close!", performs(|site| site.close(), &["fd_close"])),
     ("random!", performs(|site| site.random(), &["random_get"])),
     ("clock!", performs(|site| site.clock(), &["clock_time_get"])),
-    // Waits until a clock reaches a deadline.
     ("sleep!", performs(|site| site.sleep(), &["poll_oneoff"])),
     ("exit!", ends(|site| site.exit())),
-    // Memory grows by wasm's pages, which the program asks for as it needs
-    // them.
+    // Grows memory by whole pages of 64 KiB.
     ("grow", performs(|site| site.grow(), &[])),
-    // WASI says how many arguments there are at each count, and a program
-    // that reads them has them written to its memory as it starts. Asking for
-    // them needs their size as well.
+    // `argument_count!` asks WASI each time. `argument_byte!` reads from a copy
+    // of the arguments, and making that copy requires their total size, so it
+    // needs both functions.
     (
         "argument_count!",
         performs(|site| site.argument_count(), &["args_sizes_get"]),
@@ -107,15 +106,15 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
         "argument_byte!",
         performs(|site| site.argument_byte(), &["args_sizes_get", "args_get"]),
     ),
-    // The compiler asks for a binary64 computation by a routine, as the
-    // pattern is wider than a word. Each is one of wasm's `f64` instructions,
-    // on patterns held as `f64` where only these routines read them.
+    // A binary64 number is wider than a word on this target, so the compiler
+    // asks for its arithmetic by name. Each operation is one `f64` instruction,
+    // and the comparison is two.
     (ADD.name(), performs(|site| site.float(ADD), &[])),
     (SUB.name(), performs(|site| site.float(SUB), &[])),
     (MUL.name(), performs(|site| site.float(MUL), &[])),
     (DIV.name(), performs(|site| site.float(DIV), &[])),
     (SQRT.name(), performs(|site| site.float(SQRT), &[])),
-    // True when unordered or the first is at most the second.
+    // True if the first number is at most the second, or if either is NaN.
     (
         WideFloat::NotAbove.name(),
         performs(|site| site.float(WideFloat::NotAbove), &[]),
@@ -138,8 +137,8 @@ mod tests {
         faun_driver::test_support::check_routines(&crate::Wasm32Wasi, names);
     }
 
-    /// Every binary64 computation the compiler may ask for is in the table, as
-    /// a wasm word is narrower than its pattern.
+    /// The compiler can ask for any of these, because a binary64 number is
+    /// wider than a word on this target.
     #[test]
     fn performs_every_wide_float() {
         use faun_machine::targets::Target as _;
