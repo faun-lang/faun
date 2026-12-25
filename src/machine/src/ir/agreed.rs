@@ -96,8 +96,37 @@ struct Facts<'a> {
     fields: HashMap<(TypeId, usize), Known>,
     /// The same of the program's static lists, which name a shape alone.
     statics: HashMap<(ShapeId, usize), Known>,
+    /// Every way one value reaches another, in the order of the program.
+    flows: Vec<Flow<'a>>,
     /// Whether this sweep has found anything new.
     changed: bool,
+}
+
+/// One way values reach others.
+#[derive(Clone, Copy)]
+enum Flow<'a> {
+    /// Each of `by` reaches the value in its place in `values`.
+    Passed {
+        values: &'a [ValueId],
+        by: &'a [ValueId],
+    },
+    /// A call of `function` gives `results`.
+    Called {
+        function: FunctionId,
+        results: &'a [ValueId],
+    },
+    /// `function` returns `by`.
+    Returned {
+        function: FunctionId,
+        by: &'a [ValueId],
+    },
+    /// `function` returns what `called` does.
+    TailCalled {
+        function: FunctionId,
+        called: FunctionId,
+    },
+    /// `op` reads or writes the elements of a list.
+    List { op: Op, results: &'a [ValueId] },
 }
 
 fn static_fields(source: &Program) -> HashMap<(ShapeId, usize), Known> {
@@ -157,14 +186,31 @@ impl<'a> Facts<'a> {
                 }
             }
         }
-        Self {
+        let mut facts = Self {
             source,
             values,
             reached: vec![false; source.values_count()],
             results,
             fields: HashMap::default(),
             statics: static_fields(source),
+            flows: Vec::new(),
             changed: false,
+        };
+        facts.list_flows();
+        facts
+    }
+
+    fn list_flows(&mut self) {
+        for (function, declared) in self.source.functions.iter_enumerated() {
+            if let Some(body) = declared.body() {
+                let leaving = Leaving {
+                    function,
+                    yielded: &[],
+                    continued: &[],
+                    broken: &[],
+                };
+                self.region(body, leaving);
+            }
         }
     }
 
@@ -185,18 +231,34 @@ impl<'a> Facts<'a> {
     /// Follow every value once more. Whether anything new was found.
     fn sweep(&mut self) -> bool {
         self.changed = false;
-        for (function, declared) in self.source.functions.iter_enumerated() {
-            if let Some(body) = declared.body() {
-                let leaving = Leaving {
-                    function,
-                    yielded: &[],
-                    continued: &[],
-                    broken: &[],
-                };
-                self.region(body, leaving);
-            }
+        let flows = std::mem::take(&mut self.flows);
+        for flow in &flows {
+            self.follow(flow);
         }
+        self.flows = flows;
         self.changed
+    }
+
+    fn follow(&mut self, flow: &Flow<'a>) {
+        match *flow {
+            Flow::Passed { values, by } => self.reach_all(values, by),
+            Flow::Called { function, results } => {
+                for (at, &result) in results.iter().enumerate() {
+                    self.reach(result, self.results[function.index()][at]);
+                }
+            }
+            Flow::Returned { function, by } => {
+                for (at, value) in by.iter().enumerate() {
+                    self.answer(function, at, self.values[value.index()]);
+                }
+            }
+            Flow::TailCalled { function, called } => {
+                for at in 0..self.results[called.index()].len() {
+                    self.answer(function, at, self.results[called.index()][at]);
+                }
+            }
+            Flow::List { op, results } => self.list(&op, results),
+        }
     }
 
     /// Note that `known` reaches `value`.
@@ -215,19 +277,27 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// Note that `function` is called with `args`.
-    fn enter(&mut self, function: FunctionId, args: &[ValueId]) {
-        if let Some(body) = self.source.function(function).body() {
-            self.reach_all(self.params(body), args);
+    /// Note that the result of `function` in the place `at` can be `known`.
+    fn answer(&mut self, function: FunctionId, at: usize, known: Known) {
+        let Some(result) = self.results[function.index()].get_mut(at) else {
+            return;
+        };
+        let now = result.meet(known);
+        self.changed |= now != *result;
+        *result = now;
+    }
+
+    /// List that `by` reaches `values`.
+    fn pass(&mut self, values: &'a [ValueId], by: &'a [ValueId]) {
+        if !values.is_empty() {
+            self.flows.push(Flow::Passed { values, by });
         }
     }
 
-    /// Note that `function` can answer `by`.
-    fn answer(&mut self, function: FunctionId, by: &[Known]) {
-        for (result, &known) in self.results[function.index()].iter_mut().zip(by) {
-            let now = result.meet(known);
-            self.changed |= now != *result;
-            *result = now;
+    /// List that `function` is called with `args`.
+    fn enter(&mut self, function: FunctionId, args: &'a [ValueId]) {
+        if let Some(body) = self.source.function(function).body() {
+            self.pass(self.params(body), args);
         }
     }
 
@@ -235,6 +305,8 @@ impl<'a> Facts<'a> {
         self.source.values(self.source.region(region).params)
     }
 
+    /// List how values reach others in `region`, and note what each other
+    /// value in it is.
     fn region(&mut self, region: RegionId, leaving: Leaving<'a>) {
         let source = self.source;
         for (op, results) in source.walk(region) {
@@ -260,7 +332,7 @@ impl<'a> Facts<'a> {
             }
             Op::Loop { initial, body } => {
                 let continued = self.params(body);
-                self.reach_all(continued, self.source.values(initial));
+                self.pass(continued, self.source.values(initial));
                 let leaving = Leaving {
                     continued,
                     broken: results,
@@ -270,22 +342,28 @@ impl<'a> Facts<'a> {
             }
             Op::Call { function, args, .. } => {
                 self.enter(function, self.source.values(args));
-                for (at, &result) in results.iter().enumerate() {
-                    self.reach(result, self.results[function.index()][at]);
-                }
+                self.flows.push(Flow::Called { function, results });
             }
-            _ if self.list(op, results) => {}
-            _ => {
-                for result in results {
-                    self.values[result.index()] = Known::Varies;
-                }
+            Op::BufferField { .. }
+            | Op::BufferAppend { .. }
+            | Op::BufferReplace { .. }
+            | Op::BufferReserve { .. } => self.flows.push(Flow::List { op: *op, results }),
+            Op::BufferAt { .. } | Op::BufferRepeat { .. } | Op::BufferPush { .. } => {
+                self.flows.push(Flow::List { op: *op, results });
+                self.vary(results);
             }
+            _ => self.vary(results),
+        }
+    }
+
+    fn vary(&mut self, values: &[ValueId]) {
+        for value in values {
+            self.values[value.index()] = Known::Varies;
         }
     }
 
     /// Follow what `op` reads of a list's elements, or writes to them.
-    /// Whether that is all it answers.
-    fn list(&mut self, op: &Op, results: &[ValueId]) -> bool {
+    fn list(&mut self, op: &Op, results: &[ValueId]) {
         let (operands, before_fields, keeps_start) = match *op {
             Op::BufferField {
                 buffer,
@@ -294,14 +372,14 @@ impl<'a> Facts<'a> {
                 ..
             } => {
                 self.reach(results[0], self.field(buffer, shape, index));
-                return true;
+                return;
             }
             // What is written through an address says nothing of itself.
             Op::BufferAt { buffer, shape, .. } => {
                 for at in 0..self.source.shaped(shape).len() {
                     self.write_field(buffer, at, Known::Varies);
                 }
-                return false;
+                return;
             }
             Op::BufferRepeat { operands, .. } => (operands, 1, false),
             Op::BufferPush { operands, .. } => (operands, 3, false),
@@ -309,14 +387,13 @@ impl<'a> Facts<'a> {
             Op::BufferReplace { operands, .. } | Op::BufferReserve { operands, .. } => {
                 (operands, 4, true)
             }
-            _ => return false,
+            _ => unreachable!("only what reads or writes a list is listed"),
         };
         let operands = self.source.values(operands);
         self.write(results[0], &operands[before_fields..]);
         if keeps_start {
             self.keep_start(results[1], operands[1]);
         }
-        keeps_start
     }
 
     /// A list grown or changed in place starts where it did, and one copied
@@ -362,20 +439,19 @@ impl<'a> Facts<'a> {
     fn leave(&mut self, Terminator { exit, values, .. }: Terminator, leaving: Leaving<'a>) {
         let values = self.source.values(values);
         match exit {
-            Exit::Yield => self.reach_all(leaving.yielded, values),
-            Exit::Continue => self.reach_all(leaving.continued, values),
-            Exit::Break => self.reach_all(leaving.broken, values),
-            Exit::Return => {
-                let known: Vec<_> = values
-                    .iter()
-                    .map(|value| self.values[value.index()])
-                    .collect();
-                self.answer(leaving.function, &known);
-            }
+            Exit::Yield => self.pass(leaving.yielded, values),
+            Exit::Continue => self.pass(leaving.continued, values),
+            Exit::Break => self.pass(leaving.broken, values),
+            Exit::Return => self.flows.push(Flow::Returned {
+                function: leaving.function,
+                by: values,
+            }),
             Exit::TailCall(called) => {
                 self.enter(called, values);
-                let known = self.results[called.index()].clone();
-                self.answer(leaving.function, &known);
+                self.flows.push(Flow::TailCalled {
+                    function: leaving.function,
+                    called,
+                });
             }
         }
     }
