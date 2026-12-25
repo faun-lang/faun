@@ -404,8 +404,9 @@ fn a_loop_adds_the_pieces_of_a_row_to_its_text() {
     }
 }
 
-/// A row is built whole where it is read twice, is of the loop's own text, or
-/// goes inside it, and where the routine writes all of a long one.
+/// A row is built whole where it is read twice or holds the loop's own text,
+/// and where the routine writes all of a long one. One that holds the text it
+/// is added to is joined to it in one run, which extends nothing.
 #[test]
 fn a_loop_builds_a_row_that_is_more_than_added() {
     for (row, extends, written) in [
@@ -419,7 +420,7 @@ fn a_loop_builds_a_row_that_is_more_than_added() {
         ),
         (
             r#"out.concat("<${out}${line}>")"#,
-            4,
+            0,
             "<ab><<ab>><<ab><<ab>>cd>",
         ),
         (r#"line.concat("<${out}>")"#, 3, "cd<<ab<>>>"),
