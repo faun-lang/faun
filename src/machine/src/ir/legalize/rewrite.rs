@@ -461,17 +461,26 @@ impl Pass<'_> {
             _ => {}
         }
         if operands[0] == operands[3] {
-            sequence::JoinBuffer::Shared
+            return sequence::JoinBuffer::Shared;
+        }
+        let literal_byte_slice = self.element(operands[0], shape).packed.size == 1
+            && self.list_form(operands[0]) == super::ListForm::Slice
+            && self.immortal.get_or_init(|| super::immortal(self.source))[operands[3].index()];
+        if !literal_byte_slice {
+            return sequence::JoinBuffer::Separate;
+        }
+        let short =
+            |bytes| bytes > 0 && crate::ir::block::is_short(bytes, self.source.word().bits());
+        if self.source.constant_value(operands[5]).is_some_and(short) {
+            // A few loads and stores, and no claim to give up.
+            sequence::JoinBuffer::LastView
         } else if matches!(
             self.source.class(operands[5]),
             Class::Bounded(barb::Bounds {
                 low: 1,
                 high: Some(2)
             })
-        ) && self.element(operands[0], shape).packed.size == 1
-            && self.list_form(operands[0]) == super::ListForm::Slice
-            && self.immortal.get_or_init(|| super::immortal(self.source))[operands[3].index()]
-        {
+        ) {
             sequence::JoinBuffer::ShortStatic
         } else {
             sequence::JoinBuffer::Separate

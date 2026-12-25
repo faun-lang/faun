@@ -196,7 +196,8 @@ pub(super) enum JoinBuffer {
     BothViews,
     FirstView,
     LastView,
-    /// The second slice is one or two bytes of immutable static data.
+    /// The second slice is one or two bytes of immutable static data, which
+    /// is not known before the program runs.
     ShortStatic,
     Separate,
     Shared,
