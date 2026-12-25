@@ -564,13 +564,12 @@ shortest(fmt, mantissa, field) -> (
 # The decimal as `n * 10^(power - 400)`. A whole number below `2^precision` is
 # its own.
 whole_or_shortest : (Format, Nat, Nat) -> (Nat, Nat)
-whole_or_shortest(fmt, mantissa, field)
-  if field <= fmt.offset & fmt.offset - field < fmt.precision then (
-    unit = 2.pow(fmt.offset - field)
-    if mantissa % unit == 0 then (mantissa / unit, 400)
-    else without_zeros(schubfach(fmt, mantissa, field))
-  )
-  else without_zeros(schubfach(fmt, mantissa, field))
+whole_or_shortest(fmt, mantissa, field) -> (
+  places = fmt.offset - field
+  if field <= fmt.offset & places < fmt.precision & mantissa % 2.pow(places) == 0 return
+    (mantissa / 2.pow(places), 400)
+  without_zeros(schubfach(fmt, mantissa, field))
+)
 
 without_zeros : ((Nat, Nat)) -> (Nat, Nat)
 without_zeros((n, power)) ->
@@ -925,17 +924,19 @@ nearest(fmt, Over(negative, n, power)) -> from_decimal(fmt, negative, n, 0, True
 # The nearest pattern to `n * 10^(e - after)`, the exponent's sign apart.
 from_decimal : (Format, Bool, Nat, Nat, Bool, Nat) -> Nat
 from_decimal(fmt, negative, 0, _, _, _) -> pack(fmt, negative, 0, 0)
-from_decimal(fmt, negative, n, after, False, e)
-  if e >= after then whole(fmt, negative, n, e - after)
-  else fraction(fmt, negative, n, after - e)
-from_decimal(fmt, negative, n, after, True, e) -> fraction(fmt, negative, n, after + e)
+from_decimal(fmt, negative, n, after, below, e) -> (
+  (up, down) = if below then (0, after + e) else (e, after)
+  if estimate(fmt, negative, n, 400 + up - down) is Ok(bits) return bits
+  if up >= down then whole(fmt, negative, n, up - down)
+  else fraction(fmt, negative, n, down - up)
+)
 
 # The pattern nearest to `n * 10^(power - 400)`, for a normal value whose
 # product with 128 bits of the power decides the rounding. The exact product
 # is at least `floor` and less than four above it.
 estimate : (Format, Bool, Nat, Nat) -> Result(Nat, [Unsure])
 estimate(fmt, negative, n, power) -> (
-  if n >= 0x10000000000000000 | power > 750 return Error(Unsure)
+  if n >= 0x10000000000000000 | power < 58 | power > 750 return Error(Unsure)
   shift = U64.wrap(n).leading_zeros()
   factor = U64.wrap(n) << shift
   (scale_high, scale_low) = power_of_ten(power)
@@ -971,14 +972,12 @@ expect estimate(binary64, False, 18446744073709551616, 400) == Error(Unsure)
 whole : (Format, Bool, Nat, Nat) -> Nat
 whole(fmt, negative, n, power)
   if power > fmt.offset then inf_bits(fmt, negative)
-  if estimate(fmt, negative, n, 400 + power) is Ok(bits) then bits
   else round_pack(fmt, negative, n * 10.pow(power), fmt.scale)
 
 # The bound `2^(3*power)` on `10^power` can show that the quotient
 # rounds to zero before building the divisor.
 fraction : (Format, Bool, Nat, Nat) -> Nat
 fraction(fmt, negative, n, power)
-  if power <= 342 & estimate(fmt, negative, n, 400 - power) is Ok(bits) then bits
   if power * 3 >= bit_length(n) + fmt.offset then pack(fmt, negative, 0, 0)
   else divide(fmt, negative, n, 10.pow(power))
 

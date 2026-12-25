@@ -658,8 +658,8 @@ F64 : U64.(
   #
   # For a finite number, chooses the closest decimal with the fewest
   # significant digits that round back to the number, ties to an even digit.
-  # The text always includes a point. Nonzero magnitudes below `0.0001` or at least `1.0e16` use
-  # scientific notation.
+  # The text always includes a point. Nonzero magnitudes below `0.0001` or at
+  # least `1.0e16` use scientific notation.
   #
   # The other values read as `NaN`, `Infinity` or `-Infinity`. See also
   # `to_fixed`, `to_exponent` and `to_precision`.
