@@ -1,4 +1,4 @@
-# A string has empty matches only between scalars, unlike a byte list.
+# Empty matches lie only between scalars, in bytes as in strings.
 
 package {uses: {regex: "../src/regex"}}
 
@@ -10,4 +10,4 @@ expect count("", "é€😀") == Ok(4)
 expect replace_all("", "é", "_") == Ok("_é_")
 expect split("", "é") == Ok(["", "é", ""])
 expect Regex.compile("").map(|regex| regex.find_all_in("é".to_utf8()).map(.start))
-  == Ok([0, 1, 2])
+  == Ok([0, 2])

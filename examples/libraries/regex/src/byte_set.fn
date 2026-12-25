@@ -1,0 +1,55 @@
+# A set of bytes, a bit each, the lowest bytes in the first word.
+
+export {ByteSet}
+
+ByteSet : (U64, U64, U64, U64).(
+  empty : ByteSet
+  empty = ByteSet((0, 0, 0, 0))
+
+  full : ByteSet
+  full = ByteSet((!0, !0, !0, !0))
+
+  # The bytes from `low` to `high`, both included.
+  range : (U8, U8) -> ByteSet
+  range(low, high) -> List.range(high.to_nat() + 1)
+    .drop(low.to_nat())
+    .fold(empty, |set, byte| set.insert(U8.wrap(byte)))
+  expect ByteSet.range('a', 'c').to_list() == "abc".to_utf8()
+
+  insert : (ByteSet, U8) -> ByteSet
+  insert(ByteSet((a, b, c, d)), byte) -> (
+    bit = U64.wrap(1).shift_left(byte.to_nat() % 64)
+    byte.to_nat() / 64 is (
+      0 then ByteSet((a | bit, b, c, d))
+      1 then ByteSet((a, b | bit, c, d))
+      2 then ByteSet((a, b, c | bit, d))
+      _ then ByteSet((a, b, c, d | bit))
+    )
+  )
+
+  contains : (ByteSet, U8) -> Bool
+  contains(ByteSet((a, b, c, d)), byte) -> (
+    word = byte.to_nat() / 64 is (
+      0 then a
+      1 then b
+      2 then c
+      _ then d
+    )
+    (word.shift_right(byte.to_nat() % 64) & 1) != 0
+  )
+  expect ByteSet.full.contains(0xff) & !ByteSet.empty.contains(0)
+
+  or : (ByteSet, ByteSet) -> ByteSet
+  or(ByteSet((a, b, c, d)), ByteSet((e, f, g, h))) -> ByteSet((a | e, b | f, c | g, d | h))
+
+  and : (ByteSet, ByteSet) -> ByteSet
+  and(ByteSet((a, b, c, d)), ByteSet((e, f, g, h))) ->
+    ByteSet((a & e, b & f, c & g, d & h))
+
+  # The bytes of the set, lowest first.
+  to_list : ByteSet -> List(U8)
+  to_list(set) -> List.range(256).map(U8.wrap).keep_if(|byte| set.contains(byte))
+
+  compare : (ByteSet, ByteSet) -> Order
+  hash_into : (ByteSet, h) -> h where Hasher(h)
+)
