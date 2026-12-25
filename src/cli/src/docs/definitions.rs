@@ -1,6 +1,5 @@
-//! What a module's source says about each definition: the comment directly
-//! above it, its signature, its source and its examples. Examples are the
-//! ones `faun test` names.
+//! Reads each definition's comment, signature, source and examples from a
+//! module's source. The examples are the ones that `faun test` names.
 
 use faun_frontend::ast::{
     Clause, DataDecl, Item, MethodItem, Module, Pattern, PatternId, SignatureDecl, Span, Tree,
@@ -11,16 +10,17 @@ use faun_frontend::examples::{Example, examples};
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Definition {
     pub name: String,
-    /// Names bound in any clause take precedence over links in prose.
+    /// The names bound in its clauses. In the definition's comment, they don't
+    /// link to other definitions.
     pub parameters: Vec<String>,
     pub comment: String,
     pub signature: Option<String>,
     pub source: String,
     pub examples: Vec<String>,
     pub lines: Lines,
-    /// Where its name is first written.
+    /// The first place where its name is written.
     pub name_span: Span,
-    /// Whether the compiler writes its clauses, as it does for `equals`.
+    /// True if the compiler writes its clauses, as it does for `equals`.
     pub is_derived: bool,
     pub origin: Origin,
 }
@@ -28,9 +28,9 @@ pub(crate) struct Definition {
 /// The file a definition is written in.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Origin {
-    /// Its name alone, as `list.fn`.
+    /// The file's name, such as `list.fn`.
     pub file: String,
-    /// The definition's lines online, when their address is known.
+    /// The address of the definition's lines online, if it's known.
     pub link: Option<String>,
 }
 
@@ -45,16 +45,16 @@ pub(crate) struct Lines {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TypeDefinition {
     pub comment: String,
-    /// The declaration before its method block, constructors included.
+    /// The declaration without its method block. It includes the constructors.
     pub declaration: String,
-    /// The name and parameters alone, for a type whose constructors are
+    /// The name and the parameters only, for a type whose constructors are
     /// private.
     pub sealed: String,
     pub methods: Vec<Definition>,
 }
 
-/// The comment at the top of a module, where a blank line separates it from
-/// what follows.
+/// Returns the comment at the top of a module. It's empty if no blank line
+/// separates the comment from what follows.
 pub(crate) fn module_comment(source: &str) -> String {
     let lines: Vec<&str> = source
         .lines()
@@ -73,8 +73,9 @@ pub(crate) fn module_comment(source: &str) -> String {
     }
 }
 
-/// The line of the header directly below a comment at the top of a module,
-/// where no blank line makes the comment the module's.
+/// Returns the `package` or `export` line directly below the comment at the top
+/// of a module. Without a blank line between them, the comment isn't the
+/// module's.
 pub(crate) fn header_below_comment(source: &str) -> Option<Span> {
     let mut start = 0;
     let mut has_comment = false;
@@ -195,7 +196,7 @@ impl Part {
         }
     }
 
-    /// The name of the definition it is part of.
+    /// The name of the definition that this is part of.
     const fn definition(self) -> Option<Span> {
         match self {
             Self::Signature(signature) => Some(signature.name.0),
@@ -216,7 +217,7 @@ impl Part {
     }
 }
 
-/// A definition being read: where it starts and ends.
+/// A definition that is still being read, and the span read so far.
 struct Open {
     definition: Definition,
     span: Span,
@@ -328,8 +329,8 @@ fn unmarked_lines_of(source: &str, span: Span) -> String {
     unmarked.join("\n")
 }
 
-/// Whether a line tells `faun-fmt` where to leave the layout as it is, which
-/// says nothing about the definitions beside it.
+/// Returns whether the line is a marker that turns `faun-fmt` off or on. A
+/// marker isn't part of any comment on a definition.
 fn is_layout_marker(line: &str) -> bool {
     matches!(line.trim(), "# fmt: off" | "# fmt: on")
 }
@@ -346,8 +347,8 @@ fn comment_above(source: &str, at: u32) -> String {
     comment_text(&comment)
 }
 
-/// The comment on the lines after the first of what separates two exports,
-/// where one ends beside the other's name.
+/// Returns the heading in the text between two exports. The first line is
+/// skipped, because a comment there belongs to the export before it.
 pub(crate) fn heading(between: &str) -> Option<String> {
     let (_, lines) = between.split_once('\n')?;
     let comments: Vec<&str> = lines

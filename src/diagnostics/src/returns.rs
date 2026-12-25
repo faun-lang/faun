@@ -9,7 +9,7 @@ pub fn expectation_tries() -> Message {
         .help("compare the whole `Result`: `result.map(f) == Ok(value)`")
 }
 
-/// A body with a `?` returns `returned`, which is no `Result`.
+/// A body with a `?` returns `returned`, which is not a `Result`.
 #[must_use]
 pub fn body_without_result(returned: &str) -> Message {
     if returned == "[]" {
@@ -86,7 +86,7 @@ pub fn bind_value(error: PassError) -> PassError {
     error.help("bind the value, to `_` where nothing reads it: `_ = …`")
 }
 
-/// A value is given where the type is `[]`.
+/// A body returns a value, but its type is `[]`, so it should never return.
 #[must_use]
 pub fn end_without_returning(error: PassError) -> PassError {
     error.help("end the body with a call that never returns, such as `host.exit!(0)`")

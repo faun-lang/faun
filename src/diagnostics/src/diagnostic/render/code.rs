@@ -1,9 +1,8 @@
-//! The colours of quoted code. None is bold or red, which the marks under it
-//! are.
+//! The colours of quoted code. None of them is bold or red, because the marks
+//! under the code are.
 
 use super::Paint;
 
-/// What a piece of code is coloured as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
     Keyword,
@@ -14,12 +13,13 @@ pub enum Class {
     Comment,
 }
 
-/// Divides code into its pieces, in order. The lexer that does so is above
-/// this crate.
+/// A function that splits code into pieces, in order, with the class of each.
+/// It is passed in because the lexer is in a crate that depends on this one.
 pub type Highlight = fn(&str) -> Vec<(Option<Class>, &str)>;
 
-/// `kept` characters of `code` after the first `skipped`, in the colours they
-/// have as part of the whole.
+/// Returns `kept` characters of `code` after the first `skipped`. The colours
+/// are those of the whole code, so a string that is cut in half is still
+/// coloured as a string.
 #[must_use]
 pub fn painted(code: &str, mut skipped: usize, mut kept: usize, paint: Paint) -> String {
     let Paint::Ansi(highlight) = paint else {

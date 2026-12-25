@@ -6,7 +6,7 @@ use crate::diagnostic::{
 };
 use crate::types::wrong_type;
 
-/// What a call names.
+/// The function or constructor that a call names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Called<'a> {
     Named(&'a str),
@@ -32,7 +32,7 @@ pub fn miscounted(called: Called<'_>, expected: usize, written: usize) -> Messag
 #[derive(Clone, Debug)]
 pub struct ExtraArgument {
     pub at: ModuleSite,
-    /// It is `_` if it is not known, as a numeral's is not.
+    /// The type, or `_` if it is not known. The type of a numeral is not known.
     pub ty: String,
 }
 
@@ -62,8 +62,8 @@ pub fn remove_extra_arguments(error: PassError, count: usize) -> PassError {
     })
 }
 
-/// `m.get(k, 0)`, whose code up to its last argument but `fallback` is
-/// `call`.
+/// Suggests `m.get(k).ok_or(0)` for `m.get(k, 0)`. `call` is the code
+/// `m.get(k`, and `fallback` is `0`.
 #[must_use]
 pub fn fallback_after(call: Span, fallback: Span) -> Rewrite {
     Rewrite {
@@ -94,8 +94,8 @@ pub fn lambda_last(lambda: ModuleSite, name: &str, value: Span) -> PassError {
         })
 }
 
-/// `dbg`, at `callee`, has no argument, or the arguments at `extra` after its
-/// own.
+/// `dbg` takes one argument. The call has none if `extra` is empty. Otherwise
+/// `extra` has the places of the arguments after the first.
 #[must_use]
 pub fn miscounted_dbg(callee: ModuleSite, extra: &[ModuleSite]) -> PassError {
     let given = if extra.is_empty() { 0 } else { extra.len() + 1 };
@@ -123,14 +123,14 @@ pub fn dbg_as_callback() -> Message {
 #[derive(Clone, Copy, Debug)]
 pub struct MissingArguments<'a> {
     pub called: Called<'a>,
-    /// Where the arguments are written, if they are.
+    /// The place of the written arguments, if there are any.
     pub list: Option<ModuleSite>,
     /// The code that names the callee, if a name does.
     pub callee: Option<&'a str>,
     /// The code of the arguments that are written.
     pub given: &'a [String],
-    /// The types of the missing arguments, of which there is at least one. One
-    /// is `_` if it is not known.
+    /// The types of the missing arguments. There is at least one, and a type
+    /// that is not known is `_`.
     pub types: &'a [String],
     /// The position of each missing argument, from zero.
     pub at: &'a [usize],
@@ -200,8 +200,8 @@ pub fn suggest_builder(error: PassError, function: &str) -> PassError {
     ))
 }
 
-/// `callee` and `given` are the code of the call. The lambda's parameters take
-/// a name that `given` does not mention.
+/// Suggests `|x| f(a, x)` for `f(a)`. `callee` and `given` are the code of the
+/// call. The parameter's name is one that `given` does not contain.
 #[must_use]
 pub fn pass_rest_later(
     error: PassError,
@@ -220,7 +220,7 @@ pub fn pass_rest_later(
     ))
 }
 
-/// Names for the parameters of a suggested lambda.
+/// Returns `name` for one parameter, and `name1, name2` and so on for several.
 pub(crate) fn parameter_names(name: &str, count: usize) -> String {
     if count == 1 {
         return name.to_owned();
@@ -270,7 +270,7 @@ pub fn not_a_function(ty: &str) -> Message {
     ))
 }
 
-/// Names for the parameters of a lambda that a message writes.
+/// Names for the parameters in suggested code.
 const NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 
 fn callback_takes(parameters: usize, arguments: usize) -> Message {
@@ -294,8 +294,7 @@ pub fn miscounted_callback(parameters: usize, arguments: usize) -> Message {
     }
 }
 
-/// The callback written at `callback` is passed one tuple of the `parameters`
-/// values it takes.
+/// The callback takes several values, and is passed one tuple of them.
 #[must_use]
 pub fn callback_takes_members(callback: ModuleSite, parameters: usize) -> PassError {
     let error = callback_takes(parameters, 1).at(callback.module, callback.span);
@@ -387,7 +386,6 @@ impl WrongArgument {
     }
 }
 
-/// Several arguments of one call are wrong.
 #[must_use]
 pub fn wrong_arguments(callee: Callee<'_>, wrong: &[WrongArgument]) -> PassError {
     let [before @ .., last] = wrong else {
@@ -415,8 +413,8 @@ pub fn wrong_arguments(callee: Callee<'_>, wrong: &[WrongArgument]) -> PassError
     callee.mark_definition(error)
 }
 
-/// An unsigned function that reads fields of a parameter is passed a value of
-/// a declared type there.
+/// A function without a signature reads fields of a parameter, so it takes a
+/// record. The call passes it a value of the declared type `passed`.
 #[derive(Clone, Copy, Debug)]
 pub struct FieldReader<'a> {
     pub function: &'a str,
@@ -451,7 +449,8 @@ pub fn reads_fields(
         ))
 }
 
-/// A field of a record builder that its function does not take.
+/// A field in a record builder, `f.{a: x, b: y}`, whose value has a type that
+/// `f` does not take.
 #[derive(Clone, Copy, Debug)]
 pub struct BuiltField<'a> {
     pub field: &'a str,

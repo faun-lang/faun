@@ -1,7 +1,10 @@
-//! Where a definition's source is read online: the URL of the package's
-//! directory at its release tag. It is given, or derived on GitHub from the
-//! Actions environment or the git remote and a tag on the checked-out
-//! commit. A site whose source has no known address links to none.
+//! Links a definition to its source online, in the package's directory at its
+//! release tag.
+//!
+//! The user can give the address. Otherwise it's derived for a repository on
+//! GitHub, from the environment of GitHub Actions, or from the git remote and a
+//! tag on the checked-out commit. If no address is known, the site has no such
+//! links.
 
 use std::env;
 use std::path::{Component, Path, PathBuf};
@@ -11,7 +14,7 @@ use super::definitions::Lines;
 
 #[derive(Debug)]
 pub(crate) struct SourceLinks {
-    /// The package's directory, which a module's path is read from.
+    /// The package's directory on disk. Links use paths relative to it.
     root: PathBuf,
     /// The package's directory online, without a final `/`.
     url: String,
@@ -25,8 +28,8 @@ impl SourceLinks {
         }
     }
 
-    /// The package's directory in its GitHub repository, at the tag the
-    /// checkout is on.
+    /// Finds the package's directory in its GitHub repository, at the tag that
+    /// is checked out.
     pub(crate) fn derived(root: &Path) -> Option<Self> {
         let top = git(root, &["rev-parse", "--show-toplevel"])?;
         let repository = repository(root)?;
@@ -36,7 +39,7 @@ impl SourceLinks {
         Some(Self::given(root, &url))
     }
 
-    /// The URL of `lines` of the module at `file`, if it is in the package.
+    /// Returns the address of `lines` in `file`, if the file is in the package.
     pub(crate) fn link(&self, file: &Path, lines: Lines) -> Option<String> {
         let path = relative(&canonical(file), &self.root)?;
         let Lines { first, last } = lines;
@@ -44,8 +47,8 @@ impl SourceLinks {
     }
 }
 
-/// The directory that a package is in: its root module's, or the nearest one
-/// above them all where it has a root module for each target.
+/// Returns the directory of a package's root module. If there is a root module
+/// for each target, returns the nearest directory that contains them all.
 pub(crate) fn directory_of<'a>(mut roots: impl Iterator<Item = &'a Path>) -> PathBuf {
     let parent = |root: &'a Path| {
         root.parent()
@@ -61,12 +64,13 @@ pub(crate) fn directory_of<'a>(mut roots: impl Iterator<Item = &'a Path>) -> Pat
     })
 }
 
-/// `path` made absolute, where it exists.
+/// Returns the absolute path, or `path` itself if it doesn't exist.
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// `path` below `base`, with `/` between its parts, or `None` outside it.
+/// Returns `path` relative to `base`, with `/` between its parts, or `None` if
+/// it's outside.
 fn relative(path: &Path, base: &Path) -> Option<String> {
     let below = path.strip_prefix(base).ok()?;
     let parts: Option<Vec<&str>> = below
@@ -93,7 +97,8 @@ fn tag(root: &Path) -> Option<String> {
     git(root, &["describe", "--tags", "--exact-match", "HEAD"])
 }
 
-/// The web address of a GitHub remote, written as HTTPS or SSH.
+/// Returns the web address of a GitHub remote, which may be an HTTPS or an SSH
+/// address.
 fn github_url(remote: &str) -> Option<String> {
     let path = remote
         .strip_prefix("https://github.com/")

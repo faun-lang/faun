@@ -13,23 +13,26 @@ mod code;
 
 const DIAGNOSTIC_TAB: &str = "    ";
 
-/// The widest line shown whole, and what is shown of a wider one.
+/// The widest source line that is shown whole. A wider line is cut to this many
+/// cells.
 const LONGEST: usize = 2 * WIDTH;
 
-/// The widest label that stays beside its mark however far right that is.
+/// The widest label with types that stays beside its mark even if it goes past
+/// [`WIDTH`]. The types of a wider label move to a note.
 const SHORT_LABEL: usize = 48;
 
-/// How much of a wide line is shown before its first mark.
+/// The cells of a wide line that are shown before its first mark.
 const BEFORE_MARK: usize = WIDTH / 2;
 
-// Locations count characters, but snippets use display cells.
+/// Returns the width of `text` in terminal cells. A [`Location`] counts
+/// characters, and some characters are two cells wide.
 pub fn cells(text: &str) -> usize {
     text.split('\t').map(UnicodeWidthStr::width).sum::<usize>()
         + text.bytes().filter(|&byte| byte == b'\t').count() * DIAGNOSTIC_TAB.len()
 }
 
-/// `text` with a picture for each control character, which a terminal would
-/// obey, and for each that reorders the text around it.
+/// Replaces each control character, which a terminal would obey, and each
+/// character that reorders the text around it. Newlines and tabs stay.
 #[must_use]
 pub fn visible(text: &str) -> String {
     text.chars()
@@ -48,7 +51,9 @@ pub fn visible(text: &str) -> String {
 }
 
 impl Location {
-    /// The line without its `\r`, one character shown for each written.
+    /// Returns the line without a final `\r`, for printing. It has one
+    /// character for each one in the source, so [`Location::column`] applies to
+    /// it.
     fn shown_text(&self) -> String {
         visible(self.text.trim_end_matches('\r'))
     }
@@ -247,8 +252,8 @@ struct SnippetLabel<'a> {
     marks: (usize, usize),
 }
 
-/// Cuts a very wide line, such as one of data, to the part around its marks,
-/// and moves the marks with it. A mark outside that part is put at its edge.
+/// Cuts a very wide line, such as a line of data, to the part around its marks.
+/// The marks move with the text, and a mark outside that part goes to its edge.
 fn cut(text: &str, labels: &mut [SnippetLabel<'_>]) -> Cut {
     if cells(text) <= LONGEST {
         return Cut {
@@ -289,8 +294,9 @@ fn cut(text: &str, labels: &mut [SnippetLabel<'_>]) -> Cut {
     }
 }
 
-/// The cells of a wide line left out before its marks: as many marks as fit
-/// before the primary one are shown.
+/// Returns how many cells to leave out at the start of a wide line. The part
+/// that is shown starts before the first mark that is close enough to the
+/// primary one for both to fit.
 fn cells_before_marks(labels: &[SnippetLabel<'_>]) -> usize {
     let columns = || labels.iter().map(|label| label.marks.0);
     let main = labels
@@ -449,8 +455,9 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-/// Windows makes a path absolute by a prefix, `\\?\`, that no reader wrote and
-/// many programs do not take.
+/// Returns the path as a message shows it. An absolute path on Windows can
+/// start with `\\?\`, which nobody types and many programs don't accept, so
+/// that prefix is left out.
 #[must_use]
 pub fn shown(path: &Path) -> String {
     let path = visible(&path.display().to_string());

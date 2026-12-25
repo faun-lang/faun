@@ -1,21 +1,22 @@
-//! What one operation, or several together, do with storage.
+//! The storage that operations use, alone and together.
 
 use barb::places::{PlaceId, Places};
 use faun_machine::ir::{Action, ActionKind, FunctionReport, Held, Passed, Report, StorageSite};
 
 use super::Tag;
 
-/// Where what is written goes, from the cheapest to the costliest. Several
-/// operations together are as costly as the costliest.
+/// Where an operation writes, from the cheapest to the costliest. Several
+/// operations together are as costly as the costliest of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Storage {
     #[default]
     Nowhere,
     InPlace,
-    /// To storage it was given, unless something else holds that too.
+    /// To storage it was given, or to a copy if something else holds that
+    /// storage.
     InPlaceIfUnshared,
     New,
-    /// To new storage, with elements of a list that was there.
+    /// To new storage, with elements copied from an existing list.
     Copied,
 }
 
@@ -42,7 +43,8 @@ impl Use {
             | Site::LoopReserve => Storage::InPlaceIfUnshared,
             Site::Region | Site::Counted | Site::Repeat | Site::Room => Storage::New,
             Site::Concat => Storage::Copied,
-            // The room was reserved, and the stack is not the heap.
+            // A `ReservedWrite` uses room that was reserved earlier, and a
+            // `Frame` is on the stack.
             Site::ReservedWrite | Site::Frame => Storage::Nowhere,
         };
         let may_grow = matches!(
@@ -56,7 +58,6 @@ impl Use {
         }
     }
 
-    /// Both of these.
     pub(super) fn and(self, other: Self) -> Self {
         Self {
             storage: self.storage.max(other.storage),
@@ -65,8 +66,9 @@ impl Use {
         }
     }
 
-    /// This, done to a list that nothing outside gave it. To write there is
-    /// part of making the list, and to outgrow it takes new storage.
+    /// The same use, for a list that the code made itself. A write in place is
+    /// part of making the list, so it doesn't count. A write that may grow or
+    /// copy the list takes new storage.
     const fn to_its_own(self) -> Self {
         let storage = match self.storage {
             Storage::InPlace if !self.may_grow => Storage::Nowhere,
@@ -91,10 +93,11 @@ impl Use {
     }
 }
 
-/// What each function of the program does, with all that it calls.
+/// The storage that each function of the program uses, including everything it
+/// calls.
 pub(super) struct Uses {
     whole: Vec<Use>,
-    /// The same, but for what is written in the package.
+    /// The same, without the code written in the package.
     outside: Vec<Use>,
 }
 
@@ -108,8 +111,9 @@ impl Uses {
         }
     }
 
-    /// What `action` does, all that is called included. `is_within` says of a
-    /// place whether it is part of what this is asked for.
+    /// Returns what `action` does, including everything it calls. `is_within`
+    /// returns whether a place is in the code being described. If that code
+    /// made every list that `action` changes, the use is [`Use::to_its_own`].
     pub(super) fn whole(
         &self,
         action: &Action,
@@ -118,7 +122,8 @@ impl Uses {
         used(action, &self.whole, is_within)
     }
 
-    /// [`Self::whole`], but for what the package has written elsewhere.
+    /// Like [`Self::whole`], but leaves out code of the package that `action`
+    /// calls.
     pub(super) fn outside(
         &self,
         action: &Action,
@@ -128,8 +133,8 @@ impl Uses {
     }
 }
 
-/// Whether `action` is of an expression of the package, or of something
-/// inlined in one.
+/// Returns whether `action` is from an expression of the package, or from a
+/// definition inlined in one.
 fn is_in_package(places: &Places, function: &FunctionReport, action: &Action) -> bool {
     let at = action.at.or_else(|| function.written());
     let around = at.map_or_else(Vec::new, |at| places.outward(at));
@@ -154,7 +159,8 @@ fn used(action: &Action, functions: &[Use], is_within: impl Fn(Option<PlaceId>) 
     }
 }
 
-/// What each function does by the actions that count, with what it calls.
+/// Returns what each function does through the actions that `counts` accepts,
+/// including the functions it calls.
 fn settled(report: &Report, counts: impl Fn(&FunctionReport, &Action) -> bool) -> Vec<Use> {
     let functions = report.functions();
     let actions: Vec<Vec<&Action>> = functions
@@ -165,7 +171,7 @@ fn settled(report: &Report, counts: impl Fn(&FunctionReport, &Action) -> bool) -
         })
         .collect();
     let mut settled = vec![Use::default(); functions.len()];
-    // Each round only adds, so the rounds end.
+    // A round can only make a use costlier, so the loop ends.
     loop {
         let mut grew = false;
         for (at, function) in functions.iter().enumerate() {

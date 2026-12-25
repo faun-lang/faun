@@ -1,5 +1,5 @@
-//! What can be wrong with the use of a resource, which is closed or returned
-//! once on every path.
+//! Mistakes with a resource, which has to be closed or returned once on every
+//! path.
 
 use std::fmt;
 
@@ -17,7 +17,8 @@ pub enum ResourceError {
         resource: Resource,
         by: GoneBy,
     },
-    /// A lambda closed or moved what the function calling it uses afterwards.
+    /// A lambda closed or moved a resource that `function` passed to it, and
+    /// `function` uses the resource after the lambda returns.
     GoneInLambda {
         resource: Resource,
         function: String,
@@ -51,7 +52,7 @@ pub enum ResourceError {
         resource: Resource,
         extent: Extent,
         end: PathEnd,
-        /// How to close it, if it has a name.
+        /// The call that closes it, if it has a name.
         close: Option<CloseCall>,
     },
     NamedWhole {
@@ -59,7 +60,8 @@ pub enum ResourceError {
     },
 }
 
-/// Written as its type, where that has one name.
+/// The way a message names a resource: by its type, or as "resource" if there
+/// is no single name for the type.
 #[derive(Clone, Debug)]
 pub enum Resource {
     Named(String),
@@ -117,7 +119,7 @@ pub enum CloseResult {
 }
 
 impl CloseCall {
-    /// `help`, with the call if the name can be written.
+    /// Adds `help`, with the code of the call if the resource has a name.
     fn advise(self, error: PassError, help: &str) -> PassError {
         let Some(name) = self.name else {
             return error.help(help);
@@ -132,7 +134,7 @@ impl CloseCall {
     }
 }
 
-/// Where a path through a function ends.
+/// The place where a path through a function ends.
 #[derive(Clone, Copy, Debug)]
 pub struct PathEnd {
     pub site: Place,
@@ -148,7 +150,7 @@ pub enum Leaving {
     Ending,
 }
 
-/// How much of a resource's use leaves it open.
+/// The paths, or the part of a value, for which a resource stays open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Extent {
     EveryPath,
@@ -173,7 +175,7 @@ pub enum JoinKind {
     Condition,
 }
 
-/// How a name stopped containing a resource.
+/// The way that a name lost the resource that it contained.
 #[derive(Clone, Debug)]
 pub enum GoneBy {
     Closing,
@@ -197,7 +199,7 @@ impl GoneBy {
         }
     }
 
-    /// What a lambda cannot do.
+    /// Returns the verb for a message about what a lambda cannot do.
     const fn verb(&self) -> &'static str {
         match self {
             Self::Closing => "close",
@@ -248,8 +250,8 @@ impl ResourceError {
         }
     }
 
-    /// An error in the code of a dependency, at the package's own call of
-    /// `callee`, which leads there.
+    /// Reports an error that is in a dependency's code. It marks `call`, where
+    /// the reader's own package calls `callee`, which leads to that code.
     #[must_use]
     pub fn at_call(&self, call: Place, callee: &str) -> PassError {
         let (resource, note) = match self {

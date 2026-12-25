@@ -1,5 +1,9 @@
-//! A forest built by an accumulator and read as a whole, with ways to
-//! make a member live outside the accumulator's lifetime.
+//! Generates programs that append trees to an accumulator and then sum the
+//! weights of all the trees.
+//!
+//! In some of them, one tree is still used after the list it was in. In others,
+//! the trees are rebuilt from the old ones, or building the list stops with an
+//! `Error`.
 
 use crate::program::{
     Binding, Clause, Declared, Expr, Helper, Kind, Pattern, Program, SIZE, Statement, Ty,

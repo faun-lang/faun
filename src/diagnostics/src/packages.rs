@@ -1,4 +1,4 @@
-//! What can be wrong with a package's dependencies.
+//! Mistakes in a package's dependencies.
 
 use crate::diagnostic::{Advised, Message};
 
@@ -10,7 +10,8 @@ pub enum PackageError {
     },
     OlderThanNeeded {
         dependency: String,
-        /// The packages from the one being built to the one that needs more.
+        /// The packages that lead from the one being built to the one that
+        /// needs a newer version.
         chain: Vec<String>,
         needed: String,
     },
@@ -26,7 +27,7 @@ pub enum PackageError {
 pub enum UrlError {
     QueryOrFragment,
     NotBundle {
-        /// What the URL has in place of a bundle's name.
+        /// The last part of the URL, where the name of a bundle belongs.
         last: String,
     },
     TwoVersions {
