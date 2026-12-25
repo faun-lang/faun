@@ -1,3 +1,5 @@
+//! Parses lists and records.
+
 use super::{Empty, Listed, Parsed, Parser, finish, name};
 use crate::ast::{ExprId, ExprKind, Field};
 use crate::error::SyntaxError;
@@ -59,10 +61,9 @@ impl Parser<'_> {
         Ok(self.add(span, kind))
     }
 
-    /// A name alone is its own value.
-    ///
-    /// A path such as `a.b` names a field of a field, which only an update
-    /// replaces, and `_: value` is a field only a builder's record keeps.
+    /// Parses `a: 1` or `a`, which is short for `a: a`. Also accepts `a.b: 1`,
+    /// for an update, and `_: 1`, for a call `f.{_: 1}`. Later checks reject
+    /// them in other records.
     fn field(&mut self) -> Parsed<()> {
         let field = self.bump();
         let names = self.stacks.names.len();
@@ -101,7 +102,8 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// A `*` alone is a pattern's rest that the pattern does not name.
+    /// Parses the `*xs` of `[a, *xs]`. A `*` alone is for patterns, and is stored
+    /// as a `_`.
     fn rest(&mut self) -> Parsed<Option<ExprId>> {
         self.note("`*`");
         let Some(star) = self.eat(Kind::Star) else {
@@ -115,8 +117,7 @@ impl Parser<'_> {
         Ok(Some(rest))
     }
 
-    /// `*front, a, b` is a list that ends in `a` and `b`, which may copy
-    /// more lists, `*front, a, *back`.
+    /// Parses what follows `*front,` in `[*front, a, *back]`.
     fn ending(&mut self, front: ExprId) -> Parsed<ExprId> {
         let last = self
             .exprs(

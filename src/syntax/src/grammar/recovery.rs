@@ -1,3 +1,10 @@
+//! Splits a file or a method block into lines, and finds the next line after an
+//! error.
+//!
+//! One mistake often causes several errors. Only the first is reported from a
+//! row, and none from lines indented below one that failed, since they were
+//! probably part of it.
+
 use super::{Marks, Parsed, Parser};
 use crate::ast::Span;
 use crate::error::SyntaxError;
@@ -6,6 +13,7 @@ use crate::lines::Read;
 use crate::nearby::row_start;
 use faun_diagnostics::ERRORS_SHOWN;
 
+/// What the lines are in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Enclosing {
     File,
@@ -31,9 +39,9 @@ impl Parser<'_> {
             let start = self.at;
             self.line = start;
             let marks = self.stacks.marks();
-            // Lines indented below a failed one are most likely its own, and
-            // what is wrong with them follows from its error. In a file, so
-            // are those indented as much as one that is itself indented.
+            // Lines indented below a failed one were probably part of it, and
+            // their errors are not reported. In a file, a failed line that is
+            // itself indented also covers the lines beside it.
             let follows_failure = failed_column.is_some_and(|failed| {
                 let column = self.row_column(start);
                 column > failed || column == failed && column > 0 && enclosing == Enclosing::File
@@ -67,15 +75,15 @@ impl Parser<'_> {
         let mistake = self
             .joints
             .explain(error, self.current, self.tokens, self.source);
-        // The lines of an unclosed block are read again as the file's own.
+        // After an unclosed `(`, the lines of its block are parsed again as lines
+        // of the file, and can repeat an error.
         self.errors.retain(|earlier| earlier.span != mistake.span);
         if !self.follows_on_row(&mistake) {
             self.errors.push(mistake);
         }
     }
 
-    /// Whether the row of `error` failed before it, and a bracket that no
-    /// longer pairs then ended the item it was in.
+    /// Whether the last error is earlier on the same row.
     fn follows_on_row(&self, error: &SyntaxError) -> bool {
         self.errors.last().is_some_and(|last| {
             let between = Span {
@@ -86,20 +94,21 @@ impl Parser<'_> {
         })
     }
 
-    /// Past [`ERRORS_SHOWN`] failures, the parse no longer follows what was
-    /// meant, and each failure costs as much as the text before it.
+    /// Skips the line that failed. After [`ERRORS_SHOWN`] errors, skips the rest
+    /// of the file.
     fn recover(&mut self, start: usize, marks: Marks, failures: usize, enclosing: Enclosing) {
         if failures.max(self.errors.len()) >= ERRORS_SHOWN {
             self.seek(self.tokens.len() - 1);
             return;
         }
-        // Skipping from the line's start also skips the rest of any block the
-        // error is in.
+        // Starts from the line's first token, to skip all of a block that has
+        // the error inside it.
         self.seek(start);
         self.stacks.truncate(marks);
         self.pass_line(enclosing);
     }
 
+    /// Returns the span from the token `start` to the last one parsed.
     fn written_since(&self, start: usize) -> Span {
         let first = self.tokens[start].span();
         self.at
@@ -108,7 +117,8 @@ impl Parser<'_> {
             .map_or(first, |last| first.through(self.tokens[last].span()))
     }
 
-    /// A line ends where the next token cannot continue it.
+    /// Checks that a line ends here: at a row's end, or where another line can
+    /// start.
     fn line_end(&mut self, enclosing: Enclosing) -> Parsed<()> {
         match self.peek() {
             Kind::Eof => Ok(()),
@@ -128,8 +138,8 @@ impl Parser<'_> {
         }
     }
 
-    /// Skips to the next token at the line's depth that begins a line and
-    /// could begin an item, past the lines that go on with the failed one.
+    /// Skips to the next row that is outside any brackets and starts like a
+    /// definition.
     fn pass_line(&mut self, enclosing: Enclosing) {
         let start = self.at;
         let mut depth = 0_usize;
@@ -145,7 +155,8 @@ impl Parser<'_> {
             }
             match self.peek() {
                 Kind::Eof => {
-                    // An unclosed delimiter should not hide later definitions.
+                    // A bracket was never closed. Continues inside it, so that
+                    // later definitions are still checked.
                     if depth > 0
                         && let Some(at) = first_break
                     {
@@ -164,7 +175,6 @@ impl Parser<'_> {
         }
     }
 
-    /// The index of the first token on the row of the token at `at`.
     pub(super) fn row_start(&self, at: usize) -> usize {
         row_start(self.tokens, self.source, at)
     }

@@ -1,3 +1,7 @@
+//! Parses what starts with a `(`: a block, a tuple, arms or an expression in
+//! parentheses. What follows the first line inside decides between them: a comma
+//! means a tuple, `then` means arms, and another line means a block.
+
 use super::{Parsed, Parser, finish, one_tuple};
 use crate::ast::{ExprId, ExprKind, Name, Tree};
 use crate::block_line::{BlockLine, arrow_parameters};
@@ -12,7 +16,8 @@ use faun_diagnostics::syntax::conditions::{self, NestedIf};
 use faun_diagnostics::syntax::definitions::NamedFunction;
 use faun_diagnostics::syntax::expressions;
 
-/// A binding and an early-return line may appear only as a block's lines.
+/// Returns the value of `line`. A binding or an early return is an error,
+/// because only a block can contain one.
 fn value_of(
     tree: &Tree,
     line: Written,
@@ -44,8 +49,8 @@ impl Parser<'_> {
                 let first = value_of(&self.tree, first, blocks::line_in_tuple)?;
                 self.tuple(open, first)
             }
-            // `->` is here so that the arm can say it needs `then`. Only
-            // `is` takes arms with guards: elsewhere an `if` begins a line.
+            // An arm needs `then`, and `arms` reports a `->` or `return` in its
+            // place. Outside an `is`, an `if` starts the block's next line.
             Kind::KwThen | Kind::KwReturn | Kind::Arrow => {
                 self.not_a_bare_return()?;
                 let first = value_of(&self.tree, first, blocks::line_in_pattern)?;
@@ -69,8 +74,8 @@ impl Parser<'_> {
         }
     }
 
-    /// After a leading `if` and its condition, `return` makes the line an
-    /// early return, and any other token makes it a choice.
+    /// Parses a line of a block. One that starts with `if` is an early return if
+    /// `return` follows the condition, and an expression otherwise.
     fn statement(&mut self) -> Parsed<Written> {
         self.no_expect_in_a_block()?;
         self.no_module_line_in_a_block()?;
@@ -191,7 +196,7 @@ impl Parser<'_> {
         Ok(self.add(span, ExprKind::Tuple(members)))
     }
 
-    /// A line beginning `return` goes on with the one before.
+    /// Rejects a line that starts with `return`.
     fn not_a_bare_return(&self) -> Parsed<()> {
         if self.peek() != Kind::KwReturn || !self.breaks_line() {
             return Ok(());
@@ -203,10 +208,9 @@ impl Parser<'_> {
         ))
     }
 
-    /// A name or a member alone does nothing on a line before the last. With a
-    /// line after it on its row it is most likely another language's keyword or
-    /// call, `let x = 1`, so it is reported here, whatever else fails in the
-    /// file.
+    /// Rejects a name with another line after it on its row, such as `let` in
+    /// `let x = 1`. It's most likely a keyword of another language, so it is
+    /// reported here even if the file has other errors.
     fn no_name_before_line(&self) -> Parsed<()> {
         match self.stacks.statements.last() {
             Some(&Written::Value(value))
@@ -221,8 +225,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Only a file or a type contains definitions, so one read as a block's
-    /// line is reported as itself.
+    /// Rejects `f(x) -> …` in a block, which can't contain definitions.
     fn not_a_definition(&self, open: Token, read: Written) -> Parsed<()> {
         let line = BlockLine {
             tree: &self.tree,
@@ -250,8 +253,7 @@ impl Parser<'_> {
         Err(self.here(blocks::module_line_in_block(keyword)))
     }
 
-    /// A ternary that begins a line takes no `=`, since nothing is bound to
-    /// one, and no `else`, which would read as the ternary's own.
+    /// Rejects `if a then b else c = 1` and a second `else`.
     fn after_ternary(&self, ternary: ExprId) -> Parsed<()> {
         match self.peek() {
             Kind::Eq => Err(SyntaxError::new(
@@ -280,7 +282,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `f = |x| …`, where only a function has a name.
+    /// Rejects `f = |x| x + 1`. A function with a name is written `f(x) -> x + 1`.
     pub(super) fn no_lambda_as_value(&mut self, bound: Option<Name>) -> Parsed<()> {
         let Some(name) = bound.filter(|_| self.peek() == Kind::Bar) else {
             return Ok(());
@@ -306,7 +308,7 @@ impl Parser<'_> {
         Err(SyntaxError::new(parameters, message))
     }
 
-    /// `f = (a, b) -> …`, as another language's lambda.
+    /// Rejects `f = (a, b) -> …`, which is a lambda in other languages.
     pub(super) fn no_arrow_after(&self, bound: Option<Name>, value: ExprId) -> Parsed<()> {
         let Some(name) = bound.filter(|_| self.peek() == Kind::Arrow) else {
             return Ok(());

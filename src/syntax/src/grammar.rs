@@ -1,12 +1,12 @@
 //! A recursive-descent parser for the grammar in `grammar.ebnf`.
 //!
-//! Each grammar rule is a method here, and the `ebnf` tests check that the
+//! Each grammar rule is a method of [`Parser`]. The `ebnf` tests check that the
 //! next token is always enough to choose between rules.
 //!
 //! Each line of a file is one item, such as `f(x) -> x + 1`. A body with
-//! several lines is in parentheses, which makes it a single expression. This
-//! module reads a line's parts, [`lines`](super::lines) converts it to an item
-//! and [`patterns`](super::patterns) converts expressions to patterns.
+//! several lines is in parentheses, which makes it a single expression. The
+//! parser reads the parts of a line, [`lines`](super::lines) converts it to an
+//! item and [`patterns`](super::patterns) converts expressions to patterns.
 //!
 //! After an error, parsing continues at the next line, so one run can report
 //! several.
@@ -40,10 +40,10 @@ use recovery::Enclosing;
 
 type Parsed<T> = Result<T, SyntaxError>;
 
-/// The deepest that an expression, a pattern or a type may nest.
+/// How deeply expressions, patterns and types can nest.
 ///
-/// Every pass recurses over the tree, so what one of them can read is limited here. Real
-/// code stays below 20, and a compiler thread has stack for far more.
+/// The passes that read the tree are recursive, and could overflow the stack on
+/// a deeper one. Real code nests fewer than 20 levels.
 pub const DEEPEST: u32 = 1000;
 
 pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
@@ -94,10 +94,12 @@ struct Parser<'a> {
     tokens: &'a [Token],
     source: &'a str,
     at: usize,
-    /// The index of the first token of the innermost line of items.
+    /// The index of the first token of the line being parsed, in a file or a
+    /// method block.
     line: usize,
-    /// A copy of the token at `at`, so that peeking is one load.
+    /// The token at `at`. Copying it here makes `peek` faster.
     current: Token,
+    /// What could come next, to list in an error.
     expected: Vec<&'static str>,
     errors: Vec<SyntaxError>,
     tree: Tree,
@@ -106,9 +108,9 @@ struct Parser<'a> {
     depth: Depth,
 }
 
-/// How deep the parser is in a line's tree. An operator, a call or a member
-/// is above the operand before it, which is read first, so the depth reached
-/// inside that operand is kept for them to add to.
+/// How deeply the current expression is nested. In `f(x).g().h()`, the parser
+/// reads `f(x)` first, but it ends up deepest in the tree, so `reached` records
+/// the depth inside it and each `.` adds one.
 #[derive(Clone, Copy, Debug, Default)]
 struct Depth {
     here: u32,
@@ -136,13 +138,13 @@ impl Parser<'_> {
         self.current = self.tokens[at];
     }
 
-    /// Whether a line break stands before the next token. It words errors and
-    /// recovers from them, and decides nothing about a valid program.
+    /// Whether the next token is the first on its row. Used for errors, and has no
+    /// effect on how a valid program is parsed.
     fn breaks_line(&self) -> bool {
         self.current.begins_line(self.source)
     }
 
-    /// Whether another line of a block or of arms follows.
+    /// Whether another line of a block or another arm follows.
     fn next_line(&mut self) -> bool {
         if self.breaks_line() {
             return !matches!(self.peek(), Kind::RParen | Kind::Eof);
@@ -178,14 +180,14 @@ impl Parser<'_> {
         })
     }
 
+    /// Adds to what could come next.
     fn note(&mut self, what: &'static str) {
         if !self.expected.contains(&what) {
             self.expected.push(what);
         }
     }
 
-    /// Implements `xs = x [ "," [ xs ] ]`, which may be absent where `empty`
-    /// allows it.
+    /// Parses items with commas between them, and allows one after the last.
     fn listed(
         &mut self,
         empty: Empty,
@@ -246,7 +248,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Reads a part of the tree one level below what contains it.
+    /// Parses something one level deeper than the current expression.
     fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
         let outer = self.depth;
         let here = outer.here + 1;
@@ -262,7 +264,7 @@ impl Parser<'_> {
         part
     }
 
-    /// Puts the operand read so far one level below what follows it.
+    /// Adds a level around what was just parsed, such as the `f(x)` in `f(x).g()`.
     fn wrap(&mut self) -> Parsed<()> {
         self.depth.reached += 1;
         self.within_depth()
@@ -279,11 +281,12 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// The error of a mistake at the next token.
+    /// Returns an error at the next token.
     fn here(&self, message: Message) -> SyntaxError {
         SyntaxError::new(self.current.span(), message)
     }
 
+    /// Returns the error for a next token that can't be there.
     fn fail(&self) -> SyntaxError {
         self.unexpected().error()
     }
@@ -332,9 +335,8 @@ impl Parser<'_> {
     }
 }
 
-/// A list's members are pushed above those of any list it is inside.
-///
-/// When the list ends, its members move to the tree as one run.
+/// The elements of the lists being parsed. A list inside another adds its
+/// elements after the outer list's, and [`finish`] moves them to the tree.
 #[derive(Default)]
 struct Stacks {
     exprs: Vec<ExprId>,
@@ -348,7 +350,7 @@ struct Stacks {
 }
 
 impl Stacks {
-    /// The marks let the parser go back to where a rejected line began.
+    /// Returns the current lengths, to drop what a line added if it fails.
     const fn marks(&self) -> Marks {
         Marks {
             exprs: self.exprs.len(),

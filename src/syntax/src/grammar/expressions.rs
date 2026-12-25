@@ -1,3 +1,6 @@
+//! Parses expressions. Patterns are parsed here too, since the parser doesn't
+//! know that `Some(n)` is a pattern until it reaches the `=` in `Some(n) = x`.
+
 use super::operators::{Infix, Level, Right, infix, unordered};
 use super::{Empty, Parsed, Parser, Spanned, finish, name, numeral};
 use crate::ast::{BinaryOp, Bound, Expr, ExprId, ExprKind, Name, Run, Span, StringPart, UnaryOp};
@@ -27,7 +30,7 @@ impl Parser<'_> {
         {
             return self.here(message);
         }
-        // The value of a body's own `if` is the body's.
+        // The last value of a body is its result, so it needs no `return`.
         let begins_body = matches!(before, Some(Kind::Arrow | Kind::LParen))
             || self.unexpected().is_lambda_bar(self.at.saturating_sub(1))
             || matches!(before, Some(Kind::KwThen | Kind::KwElse)) && self.is_in_body_if();
@@ -38,7 +41,8 @@ impl Parser<'_> {
         })
     }
 
-    /// Whether the line is a function whose body is the `if` the token is in.
+    /// Whether the parser is inside the `if` of a line such as
+    /// `f(x) -> if x then return 1`.
     fn is_in_body_if(&self) -> bool {
         self.unexpected().opener().is_none()
             && self.tokens[self.line..self.at]
@@ -88,10 +92,8 @@ impl Parser<'_> {
         ))
     }
 
-    /// The pattern after `is` is one operand, and so are its arms.
-    ///
-    /// Another `is` or a tighter operator after either is rejected rather
-    /// than read as one of the result.
+    /// Parses `is` and its pattern or arms. An operator after the pattern, as in
+    /// `x is A + 1`, needs parentheses around the `is`.
     fn is(&mut self, value: ExprId) -> Parsed<ExprId> {
         self.wrap()?;
         self.bump();
@@ -133,7 +135,8 @@ impl Parser<'_> {
         Ok(self.add(span, ExprKind::Is(value, pattern)))
     }
 
-    /// The arms that a `?`, a call or a member follows.
+    /// Returns the arms in `x is (A then 1).show()`, which needs parentheses
+    /// around `x is (…)`.
     fn arms_within(&self, mut value: ExprId) -> Option<ExprId> {
         loop {
             value = match self.tree[value].kind {
@@ -149,8 +152,8 @@ impl Parser<'_> {
         }
     }
 
-    /// Rejects `is` or a tighter operator after the test at `span`. A test too
-    /// long to repeat is shown as the first of `placeholders`.
+    /// Rejects `is` or a tighter operator after `x is A`. The error shows the code
+    /// at `span`, or `placeholders` if it is too long.
     fn ends_test(&self, span: Span, placeholders: [&str; 2]) -> Parsed<()> {
         let next = self.current;
         let is_tighter = infix(next.kind).is_some_and(|infix| infix.level > Level::Is);
@@ -189,7 +192,7 @@ impl Parser<'_> {
         }
     }
 
-    /// A `-` before a range's first end, as in `-3..5`, is that end's sign.
+    /// Applies the `-` in `-3..5` to the 3. The range was parsed first.
     fn negated(&mut self, token: Token, value: ExprId) -> ExprId {
         let Expr { span, kind } = self.tree[value];
         match kind {
@@ -249,7 +252,8 @@ impl Parser<'_> {
         ))
     }
 
-    /// What follows a `.`: a builder's record, a range's end, or a member.
+    /// Parses what follows a `.`: `name`, `name(x)`, the record in
+    /// `f.{a: 1, b: 2}`, or the second dot of `1..3`.
     fn member(&mut self, value: ExprId) -> Parsed<ExprId> {
         let before = self.tokens[self.at - 1].kind;
         self.bump();
@@ -281,7 +285,7 @@ impl Parser<'_> {
         ))
     }
 
-    /// `1.e5` reads the member `e5` of `1`, which no numeral has.
+    /// Rejects `1.e5`, which is read as the member `e5` of `1`.
     fn not_an_exponent(&self, before: Kind, value: ExprId, member: Token) -> Parsed<()> {
         let digits = member.text(self.source).strip_prefix(['e', 'E']);
         let is_exponent = digits
@@ -303,16 +307,14 @@ impl Parser<'_> {
         ))
     }
 
-    /// The record after `.` is checked to be one without a base once the
-    /// tree is built.
     fn build(&mut self, function: ExprId) -> Parsed<ExprId> {
         let record = self.record()?;
         let span = self.tree[function].span.through(self.tree[record].span);
         Ok(self.add(span, ExprKind::Build { function, record }))
     }
 
-    /// A range's second `.`, after its start's first: the start is a whole
-    /// number, a character or `_`, written alone.
+    /// Parses the rest of `1..3` after the first dot. The start can only be a
+    /// whole number, a character or `_`.
     fn range(&mut self, before: Kind, value: ExprId) -> Parsed<ExprId> {
         let Expr { span, kind } = self.tree[value];
         let start = match (before, kind) {
@@ -339,7 +341,8 @@ impl Parser<'_> {
         Ok(self.add(span.through(last), ExprKind::Range { start, end }))
     }
 
-    /// `0..n`, whose first end is at `start`.
+    /// Rejects `0..n`, because a range is a pattern and its ends are fixed.
+    /// `start` is the span of the `0`.
     fn no_name_as_range_end(&self, start: Span) -> Parsed<()> {
         if self.peek() != Kind::Ident {
             return Ok(());
@@ -348,11 +351,11 @@ impl Parser<'_> {
         let Some(last) = context.operand_after(self.at - 1) else {
             return Ok(());
         };
-        // `0`, two dots and the token, alone between brackets.
+        // The token before the `0`. The list `[0..n]` gets its own suggestion.
         let before = self.at.saturating_sub(4);
         let is_listed = self.tokens[before].kind == Kind::LBracket
             && context.closing_of(before) == context.operand_end(self.at).map(|last| last + 1);
-        // A clause's own parameters and a tag's payload can be patterns.
+        // The arguments in `f(0..n) -> …` or `Some(0..n)` could be patterns.
         let is_value = match self.tokens[before].kind {
             Kind::Arrow | Kind::Eq => true,
             Kind::CallParen => {
@@ -422,9 +425,8 @@ impl Parser<'_> {
         Ok(Spanned::new(arguments, close.span()))
     }
 
-    /// A section, `.trim().len()`, is the lambda `|x| x.trim().len()`.
-    ///
-    /// The dot names the parameter, since no written name can be a dot.
+    /// Parses `.trim().len()`, which is short for `|x| x.trim().len()`. The
+    /// parameter's name in the tree is the dot, so it can't clash with another.
     fn section(&mut self) -> Parsed<ExprId> {
         let dot = self.current;
         if matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal) {
@@ -456,8 +458,7 @@ impl Parser<'_> {
     }
 
     fn section_lambda(&self, whole: ExprId) -> Option<SectionLambda<'_>> {
-        // The text after the chain may read the argument again, as a second
-        // section would, or be too long to offer whole.
+        // Long code isn't shown in an error.
         let section = self.tree[whole].span.text(self.source);
         if section.contains('\n') || section.len() > 60 {
             return None;
@@ -474,8 +475,8 @@ impl Parser<'_> {
         Some(SectionLambda { parameter, section })
     }
 
-    /// Each parameter is an operand, which contains no `or`, or names the
-    /// whole of one, `f is Finder(s)`, as a clause's parameter may.
+    /// Parses `|a, b| a + b`. A parameter can't contain `|` without parentheses,
+    /// since a `|` ends the parameters.
     pub(super) fn lambda(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
         let parameters = self
@@ -493,6 +494,7 @@ impl Parser<'_> {
         Ok(self.add(span, ExprKind::Lambda(patterns, body)))
     }
 
+    /// Parses `x` or `all is Some(n)`.
     fn lambda_parameter(&mut self) -> Parsed<ExprId> {
         let parameter = self.operand()?;
         if self.peek() == Kind::KwIs {
@@ -553,8 +555,8 @@ impl Parser<'_> {
         Ok(self.add(open.span().through(close.span()), ExprKind::String(parts)))
     }
 
-    /// `${value:<12}` was `"${value}".pad_end(12)`, and `${value:>7}` was
-    /// `"${value}".pad_start(7)`.
+    /// Returns the error for `${value:>7}`, which pads the text in other
+    /// languages. It suggests `"${value}".pad_start(7)`.
     fn interpolation_width(&self, value: ExprId) -> SyntaxError {
         let [align, width] =
             [1, 2].map(|ahead| self.tokens[(self.at + ahead).min(self.tokens.len() - 1)]);

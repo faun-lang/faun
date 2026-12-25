@@ -1,3 +1,5 @@
+//! Parses `if`, the guards of a clause, and the arms after an `is`.
+
 use super::{Parsed, Parser, finish};
 use crate::ast::{Arm, ExprId, ExprKind, Guarded, Name, Pattern, Results, Span, Statement};
 use crate::error::SyntaxError;
@@ -7,8 +9,6 @@ use crate::placement;
 use faun_diagnostics::syntax::conditions::{self, Case, NestedIf, OnlyBranch};
 
 impl Parser<'_> {
-    /// An `if`'s `else` extends as far as an expression goes, so an `if`
-    /// begins an expression and is not an operand.
     pub(super) fn if_(&mut self) -> Parsed<ExprId> {
         let keyword = self.bump();
         let condition = self.condition()?;
@@ -19,10 +19,12 @@ impl Parser<'_> {
         self.choice_from(keyword, keyword, condition)
     }
 
-    /// Each further condition is an `if` in the place of the `else` before it.
+    /// Parses the rest of an `if`. In `if a then 1 if b then 2 else 3`, `first` is
+    /// the first `if` and `keyword` is the one before `condition`. The second `if`
+    /// is stored as the `else` of the first.
     fn choice_from(&mut self, first: Token, keyword: Token, condition: ExprId) -> Parsed<ExprId> {
-        // A line `if … return …` below an `if` with no `else` reads as that
-        // `if`'s next condition, whichever of the two the writer meant.
+        // The first `if` has no `else`, and the next line of the block is
+        // `if b return c`. It looks like a second condition of the first.
         if first != keyword && self.peek() == Kind::KwReturn {
             return Err(SyntaxError::new(
                 first.span(),
@@ -62,7 +64,7 @@ impl Parser<'_> {
         self.add(span, ExprKind::If { condition, yes, no })
     }
 
-    /// `if a then name = b`, whose `=` is the next token.
+    /// Returns the error for `if a then name = b`.
     fn binding_in_branch(
         &self,
         first: Token,
@@ -76,7 +78,7 @@ impl Parser<'_> {
         Some(self.name_bound_in_branch(first, condition, name, value.as_deref()))
     }
 
-    /// The name that a block of one binding, `(name = value)`, binds.
+    /// Returns the name and value of a block with one line, `(name = value)`.
     fn only_binding(&self, block: ExprId) -> Option<(Name, Span)> {
         let ExprKind::Block(lines) = self.tree[block].kind else {
             return None;
@@ -109,7 +111,7 @@ impl Parser<'_> {
         )
     }
 
-    /// `first` begins the `if`, and `yes` is what its last condition chooses.
+    /// `first` is the first `if`, and `yes` is the result after the last `then`.
     fn if_without_else(&self, first: Token, condition: ExprId, yes: ExprId) -> SyntaxError {
         if let Some((name, value)) = self.only_binding(yes) {
             return self.name_bound_in_branch(first, condition, name, self.short(value));
@@ -145,8 +147,8 @@ impl Parser<'_> {
         Some(self.tokens[at.checked_sub(1)?])
     }
 
-    /// Implements `guards`. Conditions are tried in order, and `else` is the
-    /// result where none holds.
+    /// Parses `if a then 1 if b then 2 else 3` after the head of a clause or the
+    /// pattern of an arm.
     pub(super) fn guards(&mut self, case: Case) -> Parsed<Results> {
         let mark = self.stacks.guarded.len();
         while self.eat(Kind::KwIf).is_some() {
@@ -203,8 +205,8 @@ impl Parser<'_> {
         }
     }
 
-    /// An unfinished `if` inside another's result would take the conditions
-    /// on the lines below.
+    /// Rejects an `if` that needs parentheses. In `if a then if b then 1`, a
+    /// condition on the next line could belong to either `if`.
     pub(super) fn not_if(&mut self, place: NestedIf) -> Parsed<()> {
         if self.peek() != Kind::KwIf {
             return Ok(());
@@ -212,8 +214,8 @@ impl Parser<'_> {
         Err(self.misplaced_if(place))
     }
 
-    /// The whole of an `if` that cannot stand where it is, parsed only to be
-    /// shown in its error.
+    /// Returns the error for an `if` that needs parentheses. Parses all of it, to
+    /// show it in the error.
     pub(super) fn misplaced_if(&mut self, place: NestedIf) -> SyntaxError {
         let keyword = self.current.span();
         let whole = self.nested(Self::if_).ok();

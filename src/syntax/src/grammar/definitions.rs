@@ -1,3 +1,6 @@
+//! Parses a line that defines something, such as `f(x) -> x + 1` or
+//! `Point = {x: Nat, y: Nat}`, and an `expect`.
+
 use super::recovery::Enclosing;
 use super::types::Signature;
 use super::{Parsed, Parser, Spanned, name};
@@ -12,6 +15,7 @@ use faun_diagnostics::syntax::conditions::{self, Case};
 use faun_diagnostics::syntax::definitions;
 use faun_diagnostics::syntax::{blocks, foreign, tokens as token_errors};
 
+/// Returns `parseLine` for `ParseLine`.
 fn uncapitalised(name: &str) -> String {
     let mut characters = name.chars();
     characters.next().map_or_else(String::new, |first| {
@@ -57,8 +61,7 @@ impl Parser<'_> {
                 self.no_arrow_after(value_name, value)?;
                 Ok(Line::Value { head, value })
             }
-            // `a.add : …` on its own line is a constraint after a line that
-            // did not end with `&`.
+            // `a.add : …` is a bound, and the line above needs a `&` at its end.
             Kind::Dot
                 if head.arguments.is_none()
                     && matches!(self.tokens[self.at + 1..], [_, after, ..] if after.kind == Kind::Colon) =>
@@ -98,8 +101,8 @@ impl Parser<'_> {
         })
     }
 
-    /// An indented line is taken for one of a body above it, whose
-    /// parentheses are missing.
+    /// Returns the error for a line that is only a name or a call, such as
+    /// `f(x)`. An indented one is probably part of the body above it.
     fn defines_nothing(&self, head: Head) -> SyntaxError {
         let Head {
             name,
@@ -113,7 +116,7 @@ impl Parser<'_> {
             ..self.unexpected()
         }
         .asserted();
-        // `f(x)) -> …` in a method block, which that bracket ends.
+        // In `f(x)) -> …`, the extra `)` ends the method block.
         if self.peek() == Kind::RParen
             && !self.breaks_line()
             && matches!(self.tokens[self.at + 1].kind, Kind::Arrow | Kind::KwIf)
@@ -141,7 +144,7 @@ impl Parser<'_> {
         SyntaxError::new(span, message)
     }
 
-    /// `f(x)` above the lines of its body, with no `->` between them.
+    /// Returns the error for `f(x)` without a `->`, if an indented line follows.
     fn body_below(&self, head: Head) -> Option<Message> {
         let parameters = head.arguments?;
         let are_parameters = self.tree[parameters].iter().all(|&parameter| {
@@ -157,8 +160,7 @@ impl Parser<'_> {
             .then(|| foreign::function_without_arrow(head.span.text(self.source)))
     }
 
-    /// Every line begins with a keyword, a type's name, or the name it
-    /// defines.
+    /// Returns the error for a line that doesn't start with a name or a keyword.
     fn no_head(&self) -> SyntaxError {
         let token = self.current;
         let error = self.unexpected();
@@ -196,7 +198,8 @@ impl Parser<'_> {
         }
     }
 
-    /// `LIMIT = 5`, whose value no type begins with.
+    /// Returns the error for `LIMIT = 5`. A capitalized name is a type, and a
+    /// type can't start with a number.
     fn value_as_type(&self, head: Head) -> Option<SyntaxError> {
         if head.arguments.is_some() {
             return None;
@@ -222,7 +225,7 @@ impl Parser<'_> {
     }
 
     fn type_as_function_name(&self) -> SyntaxError {
-        // `f : List Nat -> Nat` reads as two lines at `Nat`.
+        // `f : List Nat -> Nat` is read as the lines `f : List` and `Nat -> Nat`.
         let above = Unexpected {
             line: self.row_start(self.line),
             at: self.line,
@@ -242,7 +245,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Implements `clause`, which is `-> body` or guards after its head.
+    /// Parses the `-> body` or the guards of a clause.
     fn clause(&mut self, head: Head) -> Parsed<Line> {
         let results = if self.peek() == Kind::KwIf {
             self.guards(Case::Clause)?
@@ -266,8 +269,7 @@ impl Parser<'_> {
         })
     }
 
-    /// A binding cannot follow a clause's or an `expect`'s body, because a
-    /// binding after `->` needs a block.
+    /// Rejects `f(x) -> y = 1`, which needs parentheses around the body.
     fn no_binding_after(&self) -> Parsed<()> {
         if self.peek() == Kind::Eq {
             return Err(self
@@ -278,11 +280,13 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// Rejects `expect a = b`, which needs `==`.
     fn no_equals_after_expect(&self, condition: ExprId) -> Parsed<()> {
         if self.peek() != Kind::Eq {
             return Ok(());
         }
-        // Below its `expect`, a line with `=` is a binding.
+        // If the condition is on the row below `expect`, `a = b` was probably
+        // meant as a binding.
         let first = self.tree[condition].span.start;
         let begins_line = self
             .tokens
@@ -303,7 +307,7 @@ impl Parser<'_> {
             .unwrap_or_else(|| self.here(blocks::expect_with_equals(written.as_deref()))))
     }
 
-    /// `f(x):` above the lines of its body.
+    /// Rejects `f(x):` at the end of a row, which starts a function in Python.
     fn no_colon_before_body(&self, head: Head) -> Parsed<()> {
         let is_function = head.arguments.is_some();
         if !is_function || !self.tokens[self.at + 1].begins_line(self.source) {
@@ -313,6 +317,8 @@ impl Parser<'_> {
         Err(self.here(foreign::function_with_mark(":", head, None)))
     }
 
+    /// Rejects `size : Nat = 1`, which needs a line for the type and another for
+    /// the value.
     fn no_value_after(&self, head: Head) -> Parsed<()> {
         if self.peek() != Kind::Eq || head.arguments.is_some() {
             return Ok(());

@@ -1,3 +1,5 @@
+//! Parses the `package`, `import` and `export` lines of a file.
+
 use super::{Empty, Parsed, Parser, Spanned, name};
 use crate::ast::{
     Dependency, Export, ExportsDecl, Exposure, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
@@ -71,7 +73,7 @@ impl Parser<'_> {
         })
     }
 
-    /// The string may not contain interpolations.
+    /// Parses a string without interpolations.
     fn text(&mut self, what: &'static str) -> Parsed<Spanned<Run<Span>>> {
         self.expect(Kind::StrStart, what)?;
         let mut text = Vec::new();
@@ -138,7 +140,8 @@ impl Parser<'_> {
         })
     }
 
-    /// Whether a type's name is followed by `.*`, naming every constructor.
+    /// Returns whether `.*` follows, as in `import shapes {Shape.*}`. It imports
+    /// the type's constructors as well.
     fn constructors(&mut self) -> Parsed<bool> {
         if self.eat(Kind::Dot).is_none() {
             return Ok(false);

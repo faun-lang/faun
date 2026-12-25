@@ -1,3 +1,5 @@
+//! Parses types, and the `where` of a signature.
+
 use super::{Empty, Listed, Parsed, Parser, Spanned, finish, name, one_tuple};
 use crate::ast::{
     Arrow, Constraint, ConstructorDecl, Run, Span, Type, TypeField, TypeId, WrittenArrow,
@@ -8,6 +10,7 @@ use crate::lines::WhereList;
 use faun_diagnostics::syntax::definitions::{self, MisplacedStar, RowKind};
 use faun_diagnostics::syntax::foreign;
 
+/// How to parse `[A, B, *]` or `{x: A, y: B, *}`. The `*` allows more members.
 struct Row {
     kind: RowKind,
     begins: fn(Kind) -> bool,
@@ -53,8 +56,8 @@ struct ReadRow<T> {
     span: Span,
 }
 
-/// Parenthesized types are a function type's parameters when an arrow
-/// follows them.
+/// One side of an arrow. `(A, B)` is two parameters before a `->` and a tuple
+/// elsewhere.
 #[derive(Clone, Copy)]
 enum Operand {
     Listed {
@@ -73,8 +76,7 @@ pub(super) struct Signature {
 }
 
 impl Parser<'_> {
-    /// Constraints are joined by `&`, which no type contains, so the list
-    /// ends at the first constraint with no `&` after it.
+    /// Parses `where a.add : (a, a) -> a & a.zero : a`.
     pub(super) fn constraints(&mut self) -> Parsed<WhereList> {
         self.bump();
         let mut constraints = vec![self.constraint()?];
@@ -368,8 +370,8 @@ impl Parser<'_> {
         })
     }
 
-    /// After the `*`, a field's name begins a member only when its `:`
-    /// follows, because `{x: A, *r}` names a rest where there is none.
+    /// Whether a member follows the `*` of a row. In `{x: A, *r}`, `r` has no `:`,
+    /// so it is a name for the rest and gets its own error.
     fn is_member_start(&self, row: &Row) -> bool {
         (row.begins)(self.peek())
             && (matches!(row.member_start, MemberStart::Name)
