@@ -1,11 +1,11 @@
 # Finds the matches of a pattern in a text.
 #
 # A search reads forward and skips to the next place where a match can begin. It
-# looks for a byte that every match has near its start, or for any byte that a
-# match can begin with. Trying places where no match begins could take quadratic
-# time. When those attempts have cost more than the skipping saved, the search
-# reads the rest of the text once from the end, which finds every place where a
-# match starts.
+# looks for the bytes that every match begins with, by the two of them likely to
+# be rarest, or for any byte that a match can begin with. Trying places where
+# no match begins could take quadratic time. When those attempts have cost more than the skipping
+# saved, the search reads the rest of the text once from the end, which finds
+# every place where a match starts.
 
 import byte_set {ByteSet}
 import node {Node.*, Look.*, backwards}
@@ -41,6 +41,8 @@ Skip = [
   FromEnd,
   # Where `byte` lies `offset` bytes on.
   Before({byte: U8, offset: Nat}),
+  # Where a prefix begins, which has `pair` side by side from `offset` bytes on.
+  AtPrefix({prefix: List(U8), pair: (U8, U8), offset: Nat}),
   # At a byte whose number has `True` here.
   At(List(Bool)),
 ]
@@ -59,7 +61,11 @@ search(node) -> (
     _ if every_begins(node, TextStart) then AtStart
     _ if every_ends(node, TextEnd) then FromEnd
     [] then At(leads(forward, begin))
-    bytes then Before(rarest(bytes))
+    [byte] then Before({byte, offset: 0})
+    bytes then (
+      {pair, offset} = rarest(bytes)
+      AtPrefix({prefix: bytes, pair, offset})
+    )
   )
   {skip, forward, begin, backward: explored(backward), finish}
 )
@@ -91,14 +97,19 @@ prefix(Concat(a, b)) -> (
 prefix(Or([node])) -> prefix(node)
 prefix(_) -> {bytes: [], whole: False}
 
-# Returns the byte that is likely to be rarest in a text, and its offset.
-rarest : List(U8) -> {byte: U8, offset: Nat}
+# Returns the two bytes side by side that are likely to be rarest in a text, and
+# the offset of the first.
+rarest : List(U8) -> {pair: (U8, U8), offset: Nat}
 rarest(bytes) -> bytes
+  .zip(bytes.drop(1))
   .with_index()
-  .max_on(|(_, byte)| common.find_index(|other| other == byte).ok_or(common.size()))
-  .map(|(offset, byte)| {byte, offset})
-  .ok_or({byte: 0, offset: 0})
+  .max_on(|(_, (a, b))| rarity(a) + rarity(b))
+  .map(|(offset, pair)| {pair, offset})
+  .ok_or({pair: (0, 0), offset: 0})
 expect rarest("the quiz".to_utf8()).offset == 4
+
+rarity : U8 -> Nat
+rarity(byte) -> common.find_index(|other| other == byte).ok_or(common.size())
 
 # The most common bytes in text, the commonest first.
 common : List(U8)
@@ -177,8 +188,27 @@ candidate(skip, bytes, at) -> skip is (
   AtStart | FromEnd if at == 0 then Ok(0) else Error(Missing)
   Before({byte, offset}) then
     bytes.drop(at + offset).find_index(|other| other == byte).map(|index| at + index)
+  AtPrefix({prefix, pair: (first, second), offset}) then
+    prefix_index(bytes, prefix, first, second, offset, at)
   At(leads) then leading(leads, bytes, at)
 )
+
+prefix_index : (List(U8), List(U8), U8, U8, Nat, Nat) -> Result(Nat, [Missing])
+prefix_index(bytes, prefix, first, second, offset, at) -> (
+  start = at + pair_index(bytes.drop(at + offset), first, second, 0)?
+  if begins_with(bytes.drop(start), prefix) then Ok(start)
+  else prefix_index(bytes, prefix, first, second, offset, start + 1)
+)
+
+begins_with : (List(U8), List(U8)) -> Bool
+begins_with(_, []) -> True
+begins_with([byte, *bytes], [==byte, *prefix]) -> begins_with(bytes, prefix)
+begins_with(_, _) -> False
+
+pair_index : (List(U8), U8, U8, Nat) -> Result(Nat, [Missing])
+pair_index([a, b, *_], first, second, at) if a == first & b == second then Ok(at)
+pair_index([_, *rest], first, second, at) -> pair_index(rest, first, second, at + 1)
+pair_index([], _, _, _) -> Error(Missing)
 
 leading : (List(Bool), List(U8), Nat) -> Result(Nat, [Missing])
 leading(leads, bytes, at) -> (
