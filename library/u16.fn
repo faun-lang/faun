@@ -254,7 +254,7 @@ U16 : Nat.(
 
   # Counts the clear bits.
   #
-  # It is the count of set bits in the complement. See also `count_ones`.
+  # Zero gives 16, the width. See also `count_ones`.
   count_zeros : U16 -> Nat
   count_zeros(word) -> count_ones(!word)
   expect U16.wrap(0x0580).count_zeros() == 13
@@ -265,7 +265,7 @@ U16 : Nat.(
 
   # Counts the set bits above the highest clear bit.
   #
-  # It is the leading zeros of the complement, so a word of all ones gives 16.
+  # A word with every bit set gives 16, the width. See also `leading_zeros`.
   leading_ones : U16 -> Nat
   leading_ones(word) -> leading_zeros(!word)
   expect U16.wrap(0xfff8).leading_ones() == 13
@@ -293,7 +293,7 @@ U16 : Nat.(
 
   # Counts the set bits below the lowest clear bit.
   #
-  # It is the trailing zeros of the complement, so a word of all ones gives 16.
+  # A word with every bit set gives 16, the width. See also `trailing_zeros`.
   trailing_ones : U16 -> Nat
   trailing_ones(word) -> trailing_zeros(!word)
   expect U16.wrap(0x1fff).trailing_ones() == 13
@@ -304,10 +304,10 @@ U16 : Nat.(
 
   # Counts the clear bits below the lowest set bit, which is that bit's index.
   #
-  # Zero has no bit set, so it gives 16, the width. Subtracting one borrows from
-  # the lowest set bit and sets every bit below it, and those are the bits
-  # counted.
+  # Zero has no bit set, so it gives 16, the width. See also `trailing_ones`.
   trailing_zeros : U16 -> Nat
+  # Subtracting one sets every bit below the lowest set bit, and the complement
+  # has only those of them that were clear.
   trailing_zeros(word) -> count_ones(!word & (word - 1))
   expect U16.wrap(0x0580).trailing_zeros() == 7
   expect U16.wrap(0).trailing_zeros() == 16
@@ -354,7 +354,7 @@ U16 : Nat.(
   )
   expect U16.wrap(0x8001).to_be_bytes() == (0x80, 1)
 
-  # Feeds the word to the hasher, widened to a `U64`, and returns the hasher.
+  # Returns the hasher after writing the word, widened to a `U64`.
   hash_into : (U16, h) -> h where Hasher(h)
   hash_into(a, hasher) -> hasher.write_u64(U64.wrap(to_nat(a)))
 

@@ -727,8 +727,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2] == [1, 2] & [1, 2] != [2, 1]
   expect [].equals([]) & ![1].equals([1, 2])
 
-  # Returns the hasher after feeding it the list's length as a `U64` and
-  # then each element in order.
+  # Returns the hasher after writing the list's length and then each element in
+  # order.
   hash_into : (List(a), h) -> h where Hasher(h) & a.hash_into : (a, h) -> h
   hash_into(xs, hasher) ->
     fold(xs, hasher.write_u64(U64.wrap(size(xs))), |fed, item| item.hash_into(fed))

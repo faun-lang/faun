@@ -89,6 +89,7 @@ Stdin : [Stdin].(
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
+  # `Reader.fold_lines!` passes lines as bytes, whatever they contain.
   fold_lines! :
     (Stdin, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), NotUtf8])
   fold_lines!(input, state, step) ->
@@ -121,6 +122,9 @@ Stdin : [Stdin].(
 
   # Has the watcher report under the key when there may be something to read,
   # and returns the stream that never waits.
+  #
+  # Read until `Error(WouldWait)` before the first wait. A regular file is
+  # always ready to read, so the watcher may never report it.
   watch_with! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
   watch_with!(_, Watcher(queue), key) ->
     register_input!(queue, key).map(|_| WatchedStdin).map_error(Other)
@@ -130,7 +134,7 @@ Stdin : [Stdin].(
 # finished.
 WatchedStdin : [WatchedStdin].(
   # Returns up to the requested number of bytes, `Ok(End)` at the end of the
-  # stream, or `Error(WouldWait)` where none have come. A request for zero
+  # stream, or `Error(WouldWait)` when none have come. A request for zero
   # returns `Ok(Data([]))`.
   read_some! :
     (WatchedStdin, Nat) => Result(Chunk, [WouldWait, IsADirectory, Other(Nat)])
@@ -140,14 +144,14 @@ WatchedStdin : [WatchedStdin].(
     filled(bytes, read)
   )
 
-  # Reads up to the requested number of bytes onto the end of the list, and
-  # returns it and how many there were. None is the end of the stream, where
-  # more than zero were requested.
-  #
-  # It asks first whether there is something to read. Having the stream itself
-  # never wait would outlast the program, for whatever shares its terminal.
+  # Reads up to the requested number of bytes onto the end of the list. Returns
+  # the list and how many bytes were read, or `Error(WouldWait)` when none have
+  # come. If the request was for more than zero, `Ok(0)` means the end of the
+  # stream.
   read_onto! : (WatchedStdin, List(U8), Nat) =>
     (List(U8), Result(Nat, [WouldWait, IsADirectory, Other(Nat)]))
+  # It polls first, since a stream set never to wait would stay so after the
+  # program, for whatever shares its terminal.
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
   read_onto!(_, bytes, count) -> outcome(input.wait_ready!(1, 0)) is (
     Ok(0) then (bytes, Error(WouldWait))

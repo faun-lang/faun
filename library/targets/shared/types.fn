@@ -91,6 +91,10 @@ LinesError(e, f) = [NotUtf8, Reading(e), Writing(f)]
 
 # A failure to write to a stream. `Stalled` is a stream that takes none of the
 # bytes it is offered.
+#
+# `BrokenPipe` means that nothing reads the other end of a pipe any more, as
+# when output goes to `head -1`. No signal ends the program, so a filter should
+# stop writing and usually exit with status 0.
 WriteError = [BrokenPipe, NoSpace, Stalled, Other(Nat)]
 
 # A failure reported on close, possibly from an earlier write.
@@ -101,6 +105,10 @@ EntropyError = [NoEntropy]
 
 # A common error type for opening, reading, decoding and writing files
 # and streams. Includes `NotUtf8` for text that cannot be decoded.
+#
+# A function that returns an `IoError` can use `?` on any of those operations.
+# `Other` contains the system's own error number, which can mean different
+# things on different targets.
 IoError = [
   Missing,
   Denied,
@@ -206,7 +214,7 @@ big_endian : (List(U8), Nat, Nat) -> Nat
 big_endian(bytes, at, count) ->
   bytes.slice(at, count).fold(0, |number, byte| number * 256 + byte.to_nat())
 
-# Bytes received whole, and where they came from.
+# The bytes of one datagram and the address that sent them.
 Datagram = {from: Address, bytes: List(U8)}
 
 # A failure to open a socket at an address.
@@ -227,9 +235,11 @@ SendError = [Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)]
 # A failure to open a watcher, or to have one watch something.
 WatchError = [Other(Nat)]
 
-# What changed about something a watcher watches, by the key it was given.
-# `is_ended` says that nothing more will come to read after what is ready, and
-# a failure sets all three. What is not a stream sets only `is_readable`.
+# A change that a watcher reports, with the key given to `watch_with!`.
+#
+# `is_ended` means that no more bytes will come after those ready to read. A
+# stream that fails is reported as readable, writable and ended, in one change
+# or in two.
 Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}
 
 # An input, close request or drawing event from a window.

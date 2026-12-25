@@ -128,11 +128,11 @@ Str : List(U8).(
   expect "é🦌".drop_suffix("é🦌") == ""
   expect "café".drop_suffix("è") == "café"
 
-  # Returns the text without the white space at either end.
+  # Returns the text without the whitespace at either end.
   #
-  # Only ASCII white space is removed: space, tab, line feed, carriage return,
-  # vertical tab and form feed. Other spaces, such as a no-break space, are
-  # kept, as is white space between words.
+  # Removes only ASCII whitespace: space, tab, line feed, carriage return,
+  # vertical tab and form feed. Keeps other spaces, such as a no-break space,
+  # and whitespace between words.
   trim : Str -> Str
   trim(Str(bytes)) -> Str(trim_end(bytes.drop_while(space)))
   expect "  hi \n".trim() == "hi"
@@ -198,10 +198,10 @@ Str : List(U8).(
   expect "a\r".lines() == ["a\r"] & "a\r\r\n".lines() == ["a\r"]
   expect "\n".lines() == [""] & "no end".lines() == ["no end"]
 
-  # Splits the text into the pieces between runs of white space.
+  # Splits the text into the pieces between runs of whitespace.
   #
-  # No piece is empty, so text with only white space gives `[]`. White space
-  # is ASCII only, as for `trim`. See also `split`.
+  # No piece is empty, so text with only whitespace gives `[]`. Only ASCII
+  # whitespace counts, as for `trim`. See also `split`.
   words : Str -> List(Str)
   words(Str(bytes)) -> words_of(bytes, [], [])
   expect "  one two\n three ".words() == ["one", "two", "three"]
@@ -232,9 +232,9 @@ Str : List(U8).(
 
   # Returns whether the bytes are well-formed UTF-8.
   #
-  # Checks the same rules as `from_utf8` without building a string. Rejects
-  # overlong encodings, surrogates, values above U+10FFFF and incomplete
-  # sequences.
+  # Overlong encodings, surrogates, values above U+10FFFF and incomplete
+  # sequences are malformed. No bytes give `True`. See also `from_utf8`, which
+  # accepts the same bytes.
   is_utf8 : List(U8) -> Bool
   is_utf8(bytes) -> utf8(bytes, 0, 128, 191)
   expect Str.is_utf8([0xc3, 0xa9])
@@ -264,7 +264,7 @@ Str : List(U8).(
 
   # Returns the bytes as hexadecimal text, two lowercase digits to a byte.
   #
-  # It is how a digest is shown. No bytes give `""`.
+  # No bytes give `""`.
   hex : List(U8) -> Str
   hex(bytes) -> Str(bytes.flat_map(|byte| [hex_digit(byte / 16), hex_digit(byte % 16)]))
   expect Str.hex([0x0f, 0xa0]) == "0fa0"
@@ -282,8 +282,7 @@ Str : List(U8).(
   expect "app".compare("apple") == Lt
   expect "Zebra" < "apple"
 
-  # Feeds the text's bytes to the hasher with `write_bytes`, and returns the
-  # hasher.
+  # Returns the hasher after writing the text's bytes with `write_bytes`.
   hash_into : (Str, h) -> h where Hasher(h)
   hash_into(Str(bytes), hasher) -> hasher.write_bytes(bytes)
 

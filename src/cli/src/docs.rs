@@ -315,9 +315,8 @@ impl Pages<'_> {
     fn value(&self, canonical: Symbol, name: &str) -> Option<Definition> {
         let (id, local) = self.declared(canonical);
         let module = &self.program().module(id).syntax;
-        let found = definitions::definitions(module, self.program().source(id).text())
-            .into_iter()
-            .find(|definition| definition.name == local)?;
+        let source = self.program().source(id).text();
+        let found = definitions::definition(module, source, &local)?;
         Some(self.placed(
             id,
             "",
