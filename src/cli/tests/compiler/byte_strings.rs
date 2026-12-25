@@ -498,7 +498,7 @@ fn a_search_adds_to_a_count_past_a_word() {
     }
 }
 
-/// `Str.split` searches for the separator's first byte, read from input,
+/// `Str.split` searches for the separator's first two bytes, read from input,
 /// and keeps every piece, an empty one at either end included.
 #[test]
 fn split_searches_for_a_separator_read_from_input() {
@@ -512,7 +512,7 @@ fn split_searches_for_a_separator_read_from_input() {
           host.exit!(0)
         )
     "#;
-    assert!(Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Equal)) > 0);
+    assert!(Emitted::of(Stage::Claims, source).count(Pattern::Find(Match::Pair)) > 0);
     let program = Package::new("split", source).compile();
     for (input, expected) in [
         (",,", "[0]"),

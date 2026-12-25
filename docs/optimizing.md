@@ -77,6 +77,10 @@ instructions can form a longer dependency chain.
   sixteen at a time. The loop's state takes each run's totals after it, so its
   own width and where it started do not matter to the lanes. Lists of under 16
   bytes pay about half a nanosecond for the test.
+- **Search for two bytes side by side as one.** Most texts have the first byte
+  of a word everywhere and its rarest pair almost nowhere. Splitting at two
+  bytes or more ran twice as fast, and finding a rare word with `regex` six to
+  eight times as fast.
 - **If a hot function counts references, look at its rare paths.** If any path
   consumes a list, the function owns the list, so every call claims and
   releases it. A `fold_right` that copied the list, run 21 times in 166,526
