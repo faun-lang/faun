@@ -260,8 +260,11 @@ impl WideFloat {
 }
 
 /// The routines that a target provides, and the operations that it has
-/// instructions for. The compiler doesn't know what a routine does, so it never
-/// removes a call to one.
+/// instructions for.
+///
+/// The compiler assumes that a routine has effects, so it keeps every call. The
+/// exceptions are the [`WideFloat`] routines and [`FMA_AVAILABLE`], which
+/// lowering marks as free of effects.
 #[derive(Clone, Debug)]
 pub struct Routines {
     contracts: Vec<Routine>,

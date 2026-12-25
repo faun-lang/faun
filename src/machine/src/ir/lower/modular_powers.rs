@@ -1,5 +1,5 @@
-//! Finds powers that are only used by a remainder in the same body, as in `base
-//! ** exponent % modulus`.
+//! Finds powers that are only used by a remainder in the same body, as in
+//! `base ** exponent % modulus`.
 //!
 //! The two can be computed together. Moving the power down to the remainder is
 //! safe, because a power always ends and has no effects. The bindings of the

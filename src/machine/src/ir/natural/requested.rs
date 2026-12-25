@@ -692,7 +692,9 @@ impl Requested {
         b.if_(kept, &[W], |b| b.yield_(&[more]), |b| b.yield_(&[left]))[0]
     }
 
-    /// Returns whether a block is free, either on a size list or in a bin.
+    /// Returns whether a block is free. A block on a size list has the count
+    /// `listed`. Any other free block, such as one in a bin, has a count of
+    /// zero.
     fn is_free(self, b: &mut Builder<'_>, block: ValueId) -> ValueId {
         let count = b.load(Width::Word, block, Offset::Words(1));
         let nil = number(b, 0);

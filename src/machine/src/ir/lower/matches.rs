@@ -232,7 +232,7 @@ impl Lowering<'_> {
         scope: &Scope<'_>,
     ) -> ReturnValue<LoweredValue> {
         let class = b.class(scrutinee);
-        // Either arm that returns gives the class of the match. The counting
+        // The match gets the widest class of the arms that return. The counting
         // arm binds the number below the scrutinee, which fits the scrutinee's
         // class.
         let result = {

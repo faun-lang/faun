@@ -122,14 +122,14 @@ fn tested(
         return None;
     };
     match (source.constant_value(left), source.constant_value(right)) {
-        // The test is `k < v`. In the number arm, `v <= k` if `holds`, and `v >
-        // k` otherwise.
+        // The test is `k < v`. In the number arm, `v <= k` if `holds`, and
+        // `v > k` otherwise.
         (Some(k), None) => {
             let ruled_out = if holds { number > k } else { number <= k };
             ruled_out.then_some((right, (!holds).then_some(k)))
         }
-        // The test is `v < k`. In the number arm, `v >= k` if `holds`, and `v <
-        // k` otherwise.
+        // The test is `v < k`. In the number arm, `v >= k` if `holds`, and
+        // `v < k` otherwise.
         (None, Some(k)) => {
             let ruled_out = if holds { number < k } else { number >= k };
             let most = if holds { k.checked_sub(1) } else { None };

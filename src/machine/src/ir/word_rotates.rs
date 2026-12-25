@@ -222,9 +222,9 @@ impl Shapes<'_> {
         })
     }
 
-    /// Matches `low_w(x << n) + ((x << n) >> w)`, or `x << n` joined with `x >>
-    /// (w - n)`. The two parts have no bits in common, so `add`, `or` and `xor`
-    /// all give the same result.
+    /// Matches `low_w(x << n) + ((x << n) >> w)`, or `x << n` joined with
+    /// `x >> (w - n)`. The two parts have no bits in common, so `add`, `or` and
+    /// `xor` all give the same result.
     fn join(&self, low: ValueId, high: ValueId) -> Option<Rotate> {
         let HighPart {
             value: moved,

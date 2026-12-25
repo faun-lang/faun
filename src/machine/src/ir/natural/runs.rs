@@ -27,8 +27,8 @@ pub const DIGIT_RUNS: [&str; 5] = [
 pub enum Run {
     /// `out = a + c`, with `n` digits in each run: `(out, a, c, n)`.
     Add,
-    /// `out = a - c`, with `n` digits in each run. Returns the borrow: `(out,
-    /// a, c, n)`.
+    /// `out = a - c`, with `n` digits in each run. Returns the borrow:
+    /// `(out, a, c, n)`.
     Sub,
     /// `out = a * x`: `(out, a, n, x)`.
     Mul,

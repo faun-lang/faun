@@ -978,9 +978,9 @@ impl<'a> Wrote<'a> {
         }
     }
 
-    /// Returns the test behind `rest == 0`, where `rest` is `length -
-    /// min(index, length)`. The comparison that chose the minimum gives the
-    /// answer.
+    /// Returns the test behind `rest == 0`, where `rest` is
+    /// `length - min(index, length)`. The comparison that chose the minimum
+    /// gives the answer.
     fn rest_test(&self, source: &Program, rest: ValueId) -> Option<BranchTest> {
         let Op::Binary {
             op: Binary::Sub | Binary::Monus,

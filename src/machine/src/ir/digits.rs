@@ -92,8 +92,8 @@ pub(super) fn mul_halves(
     let across = b.binary(Binary::Mul, x0, y1);
     let back = b.binary(Binary::Mul, x1, y0);
     let high = b.binary(Binary::Mul, x1, y1);
-    // The sum of the two middle products can carry. That carry is worth `1 <<
-    // bits` in the high word.
+    // The sum of the two middle products can carry. That carry is worth
+    // `1 << bits` in the high word.
     let middle = b.binary(Binary::Add, across, back);
     let middle_carry = b.compare(Relation::Less, middle, across);
     let shifted = b.shift(W, Direction::Up, middle, bits);

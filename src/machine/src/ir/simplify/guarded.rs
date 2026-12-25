@@ -51,7 +51,8 @@ const DEPTH: usize = 4;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Path {
     Never,
-    /// Exactly one path does, and its conditions are recorded.
+    /// Only one path can, so the recorded conditions must hold if it does. The
+    /// path may have more conditions than those.
     Taken,
     /// Some paths may, but their conditions are not known.
     Unknown,
@@ -380,8 +381,8 @@ impl Walk<'_> {
     }
 
     /// Returns whether some path makes `value` equal to `number`, or different
-    /// from it if `holds` is false. If exactly one does, its conditions are
-    /// added to `taken`.
+    /// from it if `holds` is false. If only one can, the conditions known to
+    /// hold on it are added to `taken`.
     fn chosen(
         &self,
         value: ValueId,

@@ -172,8 +172,8 @@ fn outside_loops(source: &Program, region: RegionId, found: &mut dyn FnMut(Value
 }
 
 /// Returns the divisor if `value` is a quotient or remainder of `counter`, and
-/// which of the two it is. A remainder can also be written as `counter -
-/// quotient * divisor`.
+/// which of the two it is. A remainder can also be written as
+/// `counter - quotient * divisor`.
 fn part(read: &Reading<'_>, value: ValueId, counter: ValueId) -> Option<(ValueId, Part)> {
     let source = read.source;
     let fits = |value| source.class(value).fits(Class::Word, source.word());

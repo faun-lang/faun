@@ -69,8 +69,8 @@ fn choose_innermost(program: &Program) -> Option<Program> {
 /// Finds the conditions of the `If`s to replace. The `If` must be in a loop and
 /// test something loaded, and no later branch may test its result.
 ///
-/// A distance is always replaced, because a later branch that tests it learns
-/// nothing from the arm taken.
+/// A distance is replaced even if a later branch tests it, because that branch
+/// learns nothing from the arm taken.
 fn chosen(
     program: &Program,
     defined: &Definitions<'_>,

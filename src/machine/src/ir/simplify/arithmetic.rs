@@ -106,7 +106,7 @@ impl Simplify<'_> {
     }
 
     /// Records the number that a constant becomes when it is converted. A
-    /// conversion to a word is also replaced by a constant.
+    /// conversion from an address to a word is also replaced by a constant.
     ///
     /// Legalization converts a natural's handle to an address and back. A
     /// small natural written as a constant is therefore still known after both
@@ -578,8 +578,8 @@ impl Simplify<'_> {
     }
 
     /// Moves a constant that is added to an index into the offset, so that
-    /// `base + (i + k) * size` becomes `base + i * size` with the offset `k *
-    /// size`.
+    /// `base + (i + k) * size` becomes `base + i * size` with the offset
+    /// `k * size`.
     ///
     /// All the elements read near `i` can then share one address.
     fn displaced_index(
@@ -1113,8 +1113,8 @@ impl Simplify<'_> {
         true
     }
 
-    /// Joins tests for clear bits: `a & m == 0` and `b & m == 0` becomes `(a |
-    /// b) & m == 0`.
+    /// Joins tests for clear bits: `a & m == 0` and `b & m == 0` becomes
+    /// `(a | b) & m == 0`.
     pub(super) fn clear_together(
         &self,
         rebuild: &rewrite::Rebuild<'_>,

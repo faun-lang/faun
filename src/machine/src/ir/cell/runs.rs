@@ -336,8 +336,8 @@ fn held_at(b: &mut Builder<'_>, count: ValueId, word: u64) -> ValueId {
 }
 
 impl Sweep {
-    /// Returns the end of the cells in use so far. The newest run may not be
-    /// full yet, so its end comes from the slot.
+    /// Returns the end of the run's cells that have been handed out. The newest
+    /// run may not be full yet, so its end comes from the slot.
     fn filled_to(self, b: &mut Builder<'_>, run: ValueId, newest: ValueId) -> ValueId {
         let slot = self.slot;
         let named = b.convert(W, run);

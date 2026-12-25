@@ -52,8 +52,8 @@ pub fn nonzero_divisors(program: &Program) -> Vec<bool> {
 /// - Less one, on a path where it isn't zero.
 /// - Less one, on a path where the new value isn't zero, if it started nonzero.
 ///
-/// If some edges pass it on plus one, on a path where it is below `n`, and `n`
-/// is at most `N`, it stays at most the larger of `hi` and `N`.
+/// The other edges can pass it on plus one, on a path where it is below `n`, if
+/// `n` is at most `N`. It then stays at most the larger of `hi` and `N`.
 ///
 /// It can also go up by one on every edge while another parameter goes down by
 /// one from at most `h` to zero. Their sum doesn't change, so it stays at most
@@ -407,8 +407,8 @@ impl Walk<'_> {
     /// Returns how `passed` changes `param` on a continue edge under `path`.
     ///
     /// `param - 1` counts as a step down only if it can't go below zero. Either
-    /// `param` isn't zero on this path, or `param` starts nonzero and `param -
-    /// 1` isn't zero on this path.
+    /// `param` isn't zero on this path, or `param` starts nonzero and
+    /// `param - 1` isn't zero on this path.
     fn step(
         &self,
         param: ValueId,

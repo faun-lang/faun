@@ -1,10 +1,10 @@
 //! Replaces division by a constant with a multiplication.
 //!
-//! To divide by `d`, let `m` be `2^s / d` rounded up, and let `e = m * d -
-//! 2^s`. Then `x / d == x * m >> s` for every `x` up to `most`, as long as `e
-//! * most < 2^s`. For a dividend that uses all 32 or 64 bits, `m` may need one
-//! bit more than that. The high product is then averaged with the dividend
-//! before the shift, which can't overflow.
+//! To divide by `d`, let `m` be `2^s / d` rounded up, and let `e` be
+//! `m * d - 2^s`. Then `x / d == x * m >> s` for every `x` up to `most`, as
+//! long as `e * most < 2^s`. For a dividend that uses all 32 or 64 bits, `m`
+//! may need one bit more than that. The high product is then averaged with the
+//! dividend before the shift, which can't overflow.
 //!
 //! A test of whether `x` is a multiple of an odd constant multiplies `x` by
 //! the inverse of the constant, without computing a remainder.
@@ -134,12 +134,16 @@ impl Reciprocal {
             } => {
                 let high = high_product(b, value, multiplier, bits);
                 let class = b.class(high);
+                // `high` is at most `value`, so neither the difference nor
+                // the average overflows.
                 let difference = b.binary_at(class, Binary::Sub, value, high);
                 let half = shift_down(b, difference, 1);
                 let average = b.binary_at(class, Binary::Add, high, half);
                 shift_down(b, average, by)
             }
         };
+        // The quotient is exact for every dividend up to `most`, so the
+        // conversion drops no bits.
         b.fit_word(upto(most / divisor), quotient)
     }
 }
@@ -162,6 +166,7 @@ fn high_product(b: &mut Builder, value: ValueId, multiplier: u64, bits: u16) -> 
     match (bits, b.word().bits()) {
         (32, _) => {
             let multiplier = number(b, multiplier);
+            // Both factors are below 2^32, so the product never wraps.
             let product = b.binary_at(upto(u64::MAX), Binary::Mul, value, multiplier);
             let high = shift_down(b, product, 32);
             b.fit_word(upto(u64::from(u32::MAX)), high)
@@ -342,6 +347,7 @@ fn divided_constant(
             let divided = number(b, divisor);
             let whole = b.binary_at(class, Binary::Mul, quotient, divided);
             let remainder = b.binary_at(class, Binary::Sub, value, whole);
+            // The quotient is exact, so the remainder is below the divisor.
             b.fit_word(upto(divisor - 1), remainder)
         }
     }

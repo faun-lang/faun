@@ -12,9 +12,9 @@
 //! constants. A loop that contains another loop is left as it is.
 //!
 //! If the rounds each add an element to a list, room for all of them is still
-//! made once: see [`super::reserved`]. If the list is extended further after
-//! the loop, the loop is kept, because it can then make room for the later
-//! elements too.
+//! made once: see [`super::reserved`]. If the list then gets elements at its
+//! front, or is joined with another list, the loop is kept, because it can
+//! then make room for those elements too.
 //!
 //! `range(9).all(fits)` also leaves at the first index that doesn't fit, which
 //! is only known at run time. The later rounds are then written inside the arm
@@ -186,9 +186,9 @@ impl<'a> Counted<'a> {
     /// Returns the arms that each round's branches take, or `None` if the loop
     /// shouldn't be written out.
     ///
-    /// If every way out returns from the function, the loop has no results. The
-    /// code after the loop is never reached but still reads those results, so
-    /// such a loop is left alone.
+    /// If every way out returns from the function, no round computes the loop's
+    /// results. The code after the loop is never reached but may still read
+    /// them, so a loop with results is then left alone.
     fn rounds(
         mut self,
         initial: super::Range,

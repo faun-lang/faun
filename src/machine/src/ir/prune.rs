@@ -570,7 +570,8 @@ impl Read {
 
     /// Returns whether an instruction has to stay, before its regions have
     /// been marked. A branch or loop stays if something in it has an effect,
-    /// even if its results are unused.
+    /// may run forever or leaves the surrounding region, even if its results
+    /// are unused.
     fn needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
         let returned = || results.iter().any(|value| self.values[value.index()]);
         match *op {

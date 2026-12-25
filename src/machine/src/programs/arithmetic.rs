@@ -1,8 +1,9 @@
 //! Arithmetic checks as programs that run on the target.
 //!
-//! The operands are run-time parameters, so Barb can't fold the operations.
-//! Each program returns the number of wrong results, compared at full width.
-//! There are few enough cases that the count fits an eight-bit exit status.
+//! Most operands are parameters of a call, so Barb can't fold the operations.
+//! Each program returns zero only if every result is right, compared at full
+//! width. Most programs return the number of wrong results, and have few
+//! enough cases that it fits an eight-bit exit status.
 
 use crate::ir::{Binary, Class, Direction, Program, Relation};
 

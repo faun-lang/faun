@@ -1,6 +1,7 @@
 //! Finds copies of stored text that a loop doesn't need. The loop can read the
-//! text in the value that holds it, if that value comes from outside the loop
-//! and the copy is only used inside.
+//! text in the value that holds it, if the copy is only used inside. The holder
+//! must come from outside the loop, or be a loop parameter that is passed on
+//! unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 

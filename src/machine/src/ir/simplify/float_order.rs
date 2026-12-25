@@ -172,8 +172,8 @@ impl Wrote<'_> {
     }
 
     /// Returns whether to compare `rank`'s float with a float instruction. This
-    /// is so if the target asks for it, or if the float is the result of a
-    /// float instruction.
+    /// is so if the target asks for it, or if the float fits in a word and is
+    /// the result of a float instruction.
     fn native(&self, source: &Program, rank: Rank) -> bool {
         let bits = rank.patterns.format.bits();
         bits <= source.compared_floats || (bits <= source.word().bits() && self.float_result(rank))
@@ -624,9 +624,10 @@ impl Rank {
             let limit = b.constant(p.class(), rank - p.sign);
             return b.compare(Relation::Less, value, limit);
         }
-        // The rank's order differs from the numeric one only for -0 and +0.
-        // Reversing the comparison excludes NaN, which ranks last. A limit of
-        // +0 is one range of words, tested without the busy float adder.
+        // -0 ranks below +0 but is numerically equal to it, so a float
+        // comparison is wrong for a limit of +0. For any other limit the two
+        // orders agree.
+        // Reversing the comparison excludes NaN, which ranks last.
         if matches!(encoding, Encoding::Native)
             && rank != p.sign
             && (p.sign - p.infinity..=p.sign + p.infinity).contains(&rank)

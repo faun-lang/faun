@@ -129,8 +129,8 @@ impl Runtime {
     /// released.
     ///
     /// Slots outside the recorded range hold no claims. A sequence usually
-    /// grows at the same end as last time, so `span` starts where the range
-    /// ends. It is then enough to move the range's `grown` end.
+    /// grows at the same end as last time, so `span` directly adjoins that
+    /// end of the range. It is then enough to move the end.
     fn claim_slots(b: &mut Builder<'_>, walkers: Walkers, object: ValueId, span: Span, grown: End) {
         let (counted, beside, to) = match grown {
             End::Last => (HIGH, span.from, span.to),
