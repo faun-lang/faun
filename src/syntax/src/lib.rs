@@ -38,6 +38,7 @@ mod error;
 mod foreign;
 mod grammar;
 pub mod highlight;
+mod joints;
 pub mod lex;
 mod likely;
 mod lines;
@@ -174,7 +175,7 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
     let mut discarded = Vec::new();
     if errors.is_empty() {
         for discard in placement::discarded_values(&module.tree, source) {
-            let mistake = foreign_line(&discard.error, &joints, &tokens, source);
+            let mistake = joints.explain_discarded(&discard.error, &tokens, source);
             if mistake.is_some() || discard.is_certain {
                 errors.push(mistake.unwrap_or(discard.error));
                 break;
@@ -189,23 +190,6 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
         errors,
         discarded,
     }
-}
-
-/// A discarded value that shares its row with another line is most likely part
-/// of one line of another language, as `f x` is.
-fn foreign_line(
-    discard: &SyntaxError,
-    joints: &[grammar::Joint],
-    tokens: &[lex::Token],
-    source: &str,
-) -> Option<SyntaxError> {
-    joints
-        .iter()
-        .filter(|joint| {
-            tokens[joint.at].start == discard.span.start
-                || tokens[joint.at - 1].end == discard.span.end
-        })
-        .find_map(|joint| joint.mistake(discard, tokens, source))
 }
 
 fn validate_module(

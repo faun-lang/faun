@@ -15,6 +15,14 @@ use faun_diagnostics::syntax::{blocks, conditions, definitions};
 /// A help shows no more of a program than this.
 const LONGEST_SHOWN: usize = 60;
 
+/// The index of the first token on the row of the token at `at`.
+pub(crate) fn row_start(tokens: &[Token], source: &str, at: usize) -> usize {
+    (0..=at)
+        .rev()
+        .find(|&at| tokens[at].begins_line(source))
+        .unwrap_or(0)
+}
+
 impl<'a> Unexpected<'a> {
     pub(crate) fn code(&self, first: usize, last: usize) -> Option<&'a str> {
         let text = self.span_of(first, last)?.text(self.source);

@@ -23,9 +23,10 @@ use super::ast::{
 use super::block_line::{BlockLine, arrow_parameters};
 use super::discarded::discarded;
 use super::error::{LateCheck, SyntaxError};
+use super::joints::Joints;
 use super::lex::{Kind, Token};
 use super::lines::{ItemBuilder, Line, MethodBlock, Read, Typed, WhereList};
-use super::nearby::{is_short, short};
+use super::nearby::{is_short, row_start, short};
 use super::patterns::{Patterns, Taker, Written};
 use super::placement;
 use super::unexpected::Unexpected;
@@ -57,7 +58,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         errors: Vec::new(),
         tree: Tree::default(),
         stacks: Stacks::default(),
-        joints: Vec::new(),
+        joints: Joints::default(),
         depth: Depth::default(),
     };
     let mut items = Vec::new();
@@ -87,7 +88,7 @@ pub(crate) struct File {
     /// The first line that was read and is no item, which matters only where
     /// `errors` is empty.
     pub(crate) first_item_error: Option<SyntaxError>,
-    pub(crate) joints: Vec<Joint>,
+    pub(crate) joints: Joints,
 }
 
 struct Parser<'a> {
@@ -102,7 +103,7 @@ struct Parser<'a> {
     errors: Vec<SyntaxError>,
     tree: Tree,
     stacks: Stacks,
-    joints: Vec<Joint>,
+    joints: Joints,
     depth: Depth,
 }
 
@@ -113,41 +114,6 @@ struct Parser<'a> {
 struct Depth {
     here: u32,
     reached: u32,
-}
-
-/// Where a line follows another on the same row. What another language would
-/// write there, `let x = 1` or `f x`, reads as two lines, and an error after
-/// it is most likely that one mistake.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Joint {
-    /// The index of the second line's first token.
-    pub(crate) at: usize,
-    /// The index of the first token of the item the first line is in.
-    line: usize,
-    /// Whether the second line turned out to be a binding or an early return,
-    /// which no mistaken half of a line does.
-    is_meant: bool,
-}
-
-impl Joint {
-    /// The mistake here that `error` follows from, if a known one.
-    pub(crate) fn mistake(
-        self,
-        error: &SyntaxError,
-        tokens: &[Token],
-        source: &str,
-    ) -> Option<SyntaxError> {
-        let unexpected = Unexpected {
-            tokens,
-            line: self.line,
-            at: self.at,
-            source,
-            expected: &["a new line"],
-        };
-        let mut mistake = unexpected.mistake()?;
-        mistake.late = error.late;
-        Some(mistake)
-    }
 }
 
 struct Spanned<T> {
@@ -266,60 +232,16 @@ impl Parser<'_> {
     }
 
     fn join_lines(&mut self) {
-        if self.joints.last().is_none_or(|last| last.at != self.at) {
-            self.joints.push(Joint {
-                at: self.at,
-                line: self.line,
-                is_meant: false,
-            });
-        }
-    }
-
-    /// Marks the joint before the line that began at `start`, if there is one.
-    fn mark_meant(&mut self, start: usize) {
-        if let Ok(joint) = self.joints.binary_search_by_key(&start, |joint| joint.at) {
-            self.joints[joint].is_meant = true;
-        }
+        self.joints.join(self.at, self.line);
     }
 
     /// The index of the first token on the row of the token at `at`.
     fn row_start(&self, at: usize) -> usize {
-        (0..=at)
-            .rev()
-            .find(|&at| self.tokens[at].begins_line(self.source))
-            .unwrap_or(0)
+        row_start(self.tokens, self.source, at)
     }
 
     fn row_column(&self, at: usize) -> usize {
         self.unexpected().column(self.row_start(at))
-    }
-
-    /// Reports the first mistake where two lines meet on the row of `error`,
-    /// up to it, or else `error`. A token that cannot be read is a mistake of
-    /// its own.
-    fn mistake_on_row(&self, error: SyntaxError) -> SyntaxError {
-        if error.late == Some(LateCheck::Depth) {
-            return error;
-        }
-        // A discarded name is itself the mistake, with the joint after it.
-        let last = if error.late == Some(LateCheck::DiscardedValue) {
-            self.current.start
-        } else {
-            error.span.start
-        };
-        let after = self.tokens.partition_point(|token| token.start <= last);
-        let at = after.saturating_sub(1);
-        if self.tokens[at].kind == Kind::Error {
-            return error;
-        }
-        let row = self.row_start(at);
-        let from = self.joints.partition_point(|joint| joint.at <= row);
-        self.joints[from..]
-            .iter()
-            .take_while(|joint| joint.at < after)
-            .filter(|joint| !joint.is_meant)
-            .find_map(|joint| joint.mistake(&error, self.tokens, self.source))
-            .unwrap_or(error)
     }
 
     fn bump(&mut self) -> Token {
@@ -513,7 +435,9 @@ impl Parser<'_> {
     }
 
     fn report(&mut self, error: SyntaxError) {
-        let mistake = self.mistake_on_row(error);
+        let mistake = self
+            .joints
+            .explain(error, self.current, self.tokens, self.source);
         // The lines of an unclosed block are read again as the file's own.
         self.errors.retain(|earlier| earlier.span != mistake.span);
         if !self.follows_on_row(&mistake) {
@@ -2470,7 +2394,7 @@ impl Parser<'_> {
             let start = self.at;
             let statement = self.statement()?;
             if !matches!(statement, Written::Value(_)) {
-                self.mark_meant(start);
+                self.joints.mark_meant(start);
             }
             self.stacks.statements.push(statement);
         }
