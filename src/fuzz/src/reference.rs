@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::ir::natural::live_objects;
-use faun_machine::targets::{self, Accepted, SymbolTable, Target};
+use faun_machine::targets::{self, Accepted, Instructions, SymbolTable, Target};
 use faun_x86_64::X86_64_LINUX;
 use num_bigint::BigUint;
 
@@ -69,6 +69,13 @@ impl Target for Word32 {
 
     fn provides(&self, routine: &str) -> bool {
         X86_64_LINUX.provides(routine)
+    }
+
+    fn instructions(&self) -> Instructions {
+        Instructions {
+            frame_slots: true,
+            ..Instructions::default()
+        }
     }
 
     fn emit(&self, _: Accepted<'_>, _: SymbolTable) -> Result<Vec<u8>, String> {

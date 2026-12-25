@@ -2,7 +2,7 @@
 //! made from it, so that it can report its results without printing them.
 
 use super::Generator;
-use crate::program::{Arm, Binding, Expr, Kind, Pattern, Ty, constructor_name};
+use crate::program::{Arm, Binding, Expr, Kind, Line, Pattern, Ty, constructor_name};
 
 /// The number of nested lists and trees that a digest looks into.
 const DEEPEST: usize = 2;
@@ -23,11 +23,20 @@ impl Generator {
             Ty::Nat => nat("({0} % 65521)", value),
             Ty::Int => nat("({0}.abs() % 65521)", value),
             Ty::Word(_) | Ty::Bool => nat("({0}.to_nat() % 65521)", value),
+            Ty::Float(_) => nat("({0}.to_bits().to_nat() % 65521)", value),
             Ty::Str => nat("{0}.size()", value),
-            Ty::Fault => Expr::number(Ty::Nat, 0),
-            Ty::List(_) if depth == 0 => nat("{0}.size()", value),
+            Ty::Fault | Ty::Open => Expr::number(Ty::Nat, 0),
+            Ty::List(_) | Ty::Map(..) | Ty::Set(..) if depth == 0 => nat("{0}.size()", value),
             Ty::List(element) => self.digest_list(value, element, depth),
             Ty::Tuple(parts) | Ty::Record(parts) => self.digest_parts(value, parts, depth),
+            Ty::Map(..) | Ty::Set(..) => {
+                let entries = value.ty.entries();
+                let Ty::List(element) = &entries else {
+                    unreachable!("entries are a list")
+                };
+                let list = Expr::apply(entries.clone(), "{0}.to_list()", vec![value.clone()]);
+                self.digest_list(&list, element, depth)
+            }
             Ty::Result(inner) => self.digest_result(value, inner, depth),
             Ty::Named(declared) => self.digest_tree(value, *declared, depth),
         }
@@ -67,7 +76,10 @@ impl Generator {
             pattern,
             value: value.clone(),
         };
-        Expr::new(Ty::Nat, Kind::Block(vec![taken], Box::new(summed(digests))))
+        Expr::new(
+            Ty::Nat,
+            Kind::Block(vec![Line::Bind(taken)], Box::new(summed(digests))),
+        )
     }
 
     fn digest_result(&mut self, value: &Expr, inner: &Ty, depth: usize) -> Expr {

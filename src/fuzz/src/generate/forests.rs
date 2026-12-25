@@ -105,10 +105,12 @@ impl Shape {
             clauses: vec![
                 Clause {
                     patterns: vec![Pattern::Number(0)],
+                    guard: None,
                     body: self.leaf(),
                 },
                 Clause {
                     patterns: vec![name("depth")],
+                    guard: None,
                     body: constructor(inner, "B0", vec![value, children]),
                 },
             ],
@@ -141,10 +143,12 @@ impl Shape {
             clauses: vec![
                 Clause {
                     patterns: vec![Pattern::Number(0), name("items"), Pattern::Wildcard],
+                    guard: None,
                     body: constructor(result.clone(), "Ok", vec![partial]),
                 },
                 Clause {
                     patterns: vec![name("remaining"), name("items"), name("stop")],
+                    guard: None,
                     body: Expr::new(
                         result,
                         Kind::If(Box::new(stop), Box::new(error), Box::new(again)),
@@ -169,6 +173,7 @@ impl Shape {
             clauses: vec![
                 Clause {
                     patterns: vec![Pattern::Construct("A0".into(), vec![])],
+                    guard: None,
                     body: Expr::number(Ty::Nat, 0),
                 },
                 Clause {
@@ -176,6 +181,7 @@ impl Shape {
                         "B0".into(),
                         vec![name("payload"), name("children")],
                     )],
+                    guard: None,
                     body: Expr::apply(Ty::Nat, "{0} + {1}", vec![weight, sum]),
                 },
             ],
@@ -194,6 +200,7 @@ impl Shape {
             result: self.tree.clone(),
             clauses: vec![Clause {
                 patterns: vec![name("items")],
+                guard: None,
                 body: Expr::apply(
                     self.tree.clone(),
                     "{0}.first().ok_or({1})",
@@ -218,6 +225,7 @@ impl Shape {
             clauses: vec![
                 Clause {
                     patterns: vec![Pattern::Construct("A0".into(), vec![])],
+                    guard: None,
                     body: self.leaf(),
                 },
                 Clause {
@@ -225,6 +233,7 @@ impl Shape {
                         "B0".into(),
                         vec![name("payload"), name("children")],
                     )],
+                    guard: None,
                     body: constructor(self.tree.clone(), "B0", vec![value, next]),
                 },
             ],

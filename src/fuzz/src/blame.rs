@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use faun_machine::ir;
+use faun_machine::{ir, targets};
 
 use crate::oracle::Observation;
 use crate::reference::{Limits, Schedule, catching, executed, lower, panic_message, prepare};
@@ -33,7 +33,7 @@ fn blamed(program: barb::Program, schedule: Schedule, size: u64, limits: Limits)
         caught(|| {
             let program = barb::test_support::unoptimized(program.clone(), &facts);
             let machine = faun_machine::lower_to_machine_ir(&program, &routines)?;
-            let prepared = target.prepare(&machine)?;
+            let prepared = targets::prepare(target, &machine)?;
             Ok(executed(&prepared, target.word(), size, limits).observation)
         })
     };
@@ -55,7 +55,7 @@ fn blamed(program: barb::Program, schedule: Schedule, size: u64, limits: Limits)
             );
         };
         let machine = faun_machine::lower_to_machine_ir_watched(&optimized, &routines, &mut watch)?;
-        let prepared = target.prepare_watched(&machine, &mut watch)?;
+        let prepared = targets::prepare_watched(target, &machine, &mut watch)?;
         Ok(executed(&prepared, target.word(), size, limits).observation)
     });
     changes.note("the end of machine IR", ended);
