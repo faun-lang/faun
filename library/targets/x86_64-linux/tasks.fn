@@ -288,15 +288,12 @@ first!(one!, two!) -> both!(|_| Error(one!({})), |_| Error(two!({}))) is (
 # Runs two tasks, the first with the value. Where one ends in the way given, the other is
 # told to stop. Returns what each returned and which ended first.
 pair! : (v, v => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
-pair!(value, one!, two!, one_ends, two_ends) -> pause_task!(Check, NoTask) is (
-  NoTask then
-    run_all!(value, |given| pair_in_task!(given, one!, two!, one_ends, two_ends))
-  _ then pair_in_task!(value, one!, two!, one_ends, two_ends)
+pair!(value, one!, two!, one_ends, two_ends) -> in_task!(value, |given, standing|
+  pair_in_task!(given, standing, one!, two!, one_ends, two_ends)
 )
 
-pair_in_task! : (v, v => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
-pair_in_task!(value, one!, two!, one_ends, two_ends) -> (
-  standing = inherited!({})
+pair_in_task! : (v, Standing, v => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
+pair_in_task!(value, standing, one!, two!, one_ends, two_ends) -> (
   (one, notes) =
     settled!(
       start_task!(value, |given| packed!(given, one!, one_ends)), standing, 0, Nothing
@@ -380,14 +377,11 @@ Crew = {
 # Starts `run!(item)` for each item `next!` returns, at most `limit` at once. Ends, once
 # the tasks have, with the error `next!` returned.
 each_at_once! : (Nat, {} => Result(a, e), a => {}) => e
-each_at_once!(limit, next!, run!) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!({}, |_| each_in_task!(limit, next!, run!))
-  _ then each_in_task!(limit, next!, run!)
-)
+each_at_once!(limit, next!, run!) ->
+  in_task!({}, |_, standing| each_in_task!(limit, standing, next!, run!))
 
-each_in_task! : (Nat, {} => Result(a, e), a => {}) => e
-each_in_task!(limit, next!, run!) -> (
-  standing = inherited!({})
+each_in_task! : (Nat, Standing, {} => Result(a, e), a => {}) => e
+each_in_task!(limit, standing, next!, run!) -> (
   (giver, notes) =
     settled!(start_task!({}, |_| handed!(next!)), standing, 0, Nothing)
   crew = {giver: Asked(giver), slots: [], free: [], running: 0, standing, notes}
@@ -529,24 +523,19 @@ slot_stopped!(crew, at, time) -> (
 
 # Stops what is inside once the time is up, and returns `Error(TimedOut)` then.
 within! : (Duration, {} => Result(a, _)) => Result(a, _)
-within!(limit, work!) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!({}, |_| limited!(limit, False, work!))
-  _ then limited!(limit, False, work!)
-)
+within!(limit, work!) ->
+  in_task!({}, |_, standing| limited!(limit, False, standing, work!))
 
 # The same, for what no stop from outside cuts short. It ends that long after its start or
 # after the stop, whichever is first.
 finish_within! : (Duration, {} => Result(a, _)) => Result(a, _)
-finish_within!(limit, work!) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!({}, |_| limited!(limit, True, work!))
-  _ then limited!(limit, True, work!)
-)
+finish_within!(limit, work!) ->
+  in_task!({}, |_, standing| limited!(limit, True, standing, work!))
 
 Limit = {time: U64, is_deaf: Bool, is_late: Bool, is_told: Bool}
 
-limited! : (Duration, Bool, {} => Result(a, _)) => Result(a, _)
-limited!(limit, is_deaf, work!) -> (
-  standing = inherited!({})
+limited! : (Duration, Bool, Standing, {} => Result(a, _)) => Result(a, _)
+limited!(limit, is_deaf, standing, work!) -> (
   time = clock_now!({}) + nanoseconds(limit)
   if is_deaf & standing.told is Told(told) then
     limited_until!(
@@ -694,10 +683,7 @@ Holding = {
 
 # Returns what `use!` did and the last state.
 with_shared! : (s, Shared(s) => r) => (r, s)
-with_shared!(state, use!) -> pause_task!(Check, NoTask) is (
-  NoTask then run_all!({}, |_| sharing!(state, use!))
-  _ then sharing!(state, use!)
-)
+with_shared!(state, use!) -> in_task!({}, |_, _| sharing!(state, use!))
 
 sharing! : (s, Shared(s) => r) => (r, s)
 sharing!(state, use!) -> (
@@ -958,6 +944,14 @@ World = {
   told: Nat,
   time: U64,
 }
+
+# Does the work, which starts tasks, with the value and how this task stands. Where none
+# is running, it starts one.
+in_task! : (v, (v, Standing) => a) => a
+in_task!(value, work!) -> pause_task!(Check, NoTask) is (
+  Stands(standing) then work!(value, standing)
+  _ then run_all!(value, |given| in_task!(given, work!))
+)
 
 # Runs a task with the value, and those it starts, where none is running.
 run_all! : (v, v => a) => a
