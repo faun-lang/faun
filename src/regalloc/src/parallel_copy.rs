@@ -36,15 +36,10 @@ impl<R: Register> Copy<R> {
         }
     }
 
-    /// The key differs for every copy, so a repeated copy is found without a
-    /// search.
+    /// Whether it leaves everything as it was.
     #[must_use]
-    pub fn key(self) -> CopyKey {
-        let CopySource::Place(source) = self.source;
-        CopyKey {
-            source: key(source),
-            destination: key(self.destination),
-        }
+    pub fn is_still(self) -> bool {
+        self.source == CopySource::Place(self.destination)
     }
 
     /// A copy from a slot to itself needs no register, so it is not in memory.
@@ -59,23 +54,22 @@ impl<R: Register> Copy<R> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CopyKey {
-    source: u64,
-    destination: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CopyId(u32);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Move<R> {
     source: CopySource<R>,
     destination: Place<R>,
-    origin: Option<CopyId>,
 }
 
 impl<R: Register> Move<R> {
+    /// The moves `copies` need. A copy of a place to itself needs none.
+    fn of(copies: &[Copy<R>]) -> impl Iterator<Item = Self> {
+        let moving = copies.iter().filter(|copy| !copy.is_still());
+        moving.map(|copy| Self {
+            source: copy.source,
+            destination: copy.destination,
+        })
+    }
+
     #[must_use]
     pub(crate) fn with_frame_slots(self, rename: impl Fn(FrameSlot) -> FrameSlot) -> Self {
         let renamed = |place| match place {
@@ -86,7 +80,6 @@ impl<R: Register> Move<R> {
         Self {
             source: CopySource::Place(renamed(source)),
             destination: renamed(self.destination),
-            origin: self.origin,
         }
     }
 
@@ -145,7 +138,6 @@ impl TransitionCost {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlanError<R> {
-    TooManyCopies,
     DuplicateDestination(Place<R>),
     TemporaryRequired,
     TemporaryInUse(Place<R>),
@@ -156,6 +148,18 @@ pub enum PlanError<R> {
 pub struct MovePlan<R> {
     moves: Vec<Move<R>>,
     cost: TransitionCost,
+}
+
+impl<R: Register> MovePlan<R> {
+    fn costed(moves: Vec<Move<R>>) -> Result<Self, PlanError<R>> {
+        let mut cost = TransitionCost::default();
+        for movement in &moves {
+            cost = cost
+                .add(movement.requirements())
+                .ok_or(PlanError::CostOverflow)?;
+        }
+        Ok(Self { moves, cost })
+    }
 }
 
 impl<R> MovePlan<R> {
@@ -182,13 +186,6 @@ impl<R> MovePlan<R> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Pending<R> {
-    source: CopySource<R>,
-    destination: Place<R>,
-    origin: CopyId,
-}
-
 /// A `temporary` that is passed in must be reserved for this transition.
 ///
 /// # Errors
@@ -202,7 +199,7 @@ pub fn plan<R: Register>(
     if copies.len() <= MAX_SEARCHED_COPIES {
         return plan_small(copies, temporary);
     }
-    let mut planning = Planning::of(copies)?;
+    let mut planning = Planning::of(copies);
     let mut checked_temporary = false;
     while let Some(&first) = planning.remaining.first() {
         if let Some(at) = planning.ready.pop_first() {
@@ -221,92 +218,59 @@ pub fn plan<R: Register>(
         planning.save(first, temporary);
     }
 
-    let mut cost = TransitionCost::default();
-    for movement in &planning.moves {
-        cost = cost
-            .add(movement.requirements())
-            .ok_or(PlanError::CostOverflow)?;
-    }
-    Ok(MovePlan {
-        moves: planning.moves,
-        cost,
-    })
+    MovePlan::costed(planning.moves)
 }
 
 /// An instruction or an edge usually needs only a few copies. For so few,
 /// searching is faster than indexing them. Both methods produce the same plan.
 const MAX_SEARCHED_COPIES: usize = 16;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "cycle breaking and ready-move ordering are one small planning algorithm"
-)]
+/// The moves already in order come first, and then those still to order, as
+/// they were given.
 fn plan_small<R: Register>(
     copies: &[Copy<R>],
     temporary: Option<Place<R>>,
 ) -> Result<MovePlan<R>, PlanError<R>> {
-    let mut pending = Vec::with_capacity(copies.len());
-    for (at, copy) in copies.iter().copied().enumerate() {
-        if copy.source == CopySource::Place(copy.destination) {
-            continue;
-        }
-        pending.push(Pending {
-            source: copy.source,
-            destination: copy.destination,
-            origin: CopyId(u32::try_from(at).map_err(|_| PlanError::TooManyCopies)?),
+    let mut moves: Vec<_> = Move::of(copies).collect();
+    let mut ordered = 0;
+    while ordered < moves.len() {
+        let pending = &mut moves[ordered..];
+        let ready = pending.iter().position(|copy| {
+            let written = CopySource::Place(copy.destination);
+            !pending.iter().any(|other| other.source == written)
         });
-    }
-
-    if pending.is_empty() {
-        return Ok(MovePlan::empty());
-    }
-    let mut moves = Vec::with_capacity(pending.len().saturating_add(1));
-    while !pending.is_empty() {
-        if let Some(ready) = pending.iter().position(|copy| {
-            !pending
-                .iter()
-                .any(|other| other.source == CopySource::Place(copy.destination))
-        }) {
-            let copy = pending.remove(ready);
-            moves.push(Move {
-                source: copy.source,
-                destination: copy.destination,
-                origin: Some(copy.origin),
-            });
+        if let Some(ready) = ready {
+            pending[..=ready].rotate_right(1);
+            ordered += 1;
             continue;
         }
-
         let temporary = temporary.ok_or(PlanError::TemporaryRequired)?;
         if copies.iter().any(|copy| {
             copy.destination == temporary || copy.source == CopySource::Place(temporary)
         }) {
             return Err(PlanError::TemporaryInUse(temporary));
         }
-        let saved = pending[0].destination;
-        moves.push(Move {
-            source: CopySource::Place(saved),
-            destination: temporary,
-            origin: None,
-        });
-        for copy in &mut pending {
-            if copy.source == CopySource::Place(saved) {
+        let saved = CopySource::Place(pending[0].destination);
+        for copy in pending {
+            if copy.source == saved {
                 copy.source = CopySource::Place(temporary);
             }
         }
+        moves.insert(
+            ordered,
+            Move {
+                source: saved,
+                destination: temporary,
+            },
+        );
+        ordered += 1;
     }
-
-    let mut cost = TransitionCost::default();
-    for movement in &moves {
-        cost = cost
-            .add(movement.requirements())
-            .ok_or(PlanError::CostOverflow)?;
-    }
-    Ok(MovePlan { moves, cost })
+    MovePlan::costed(moves)
 }
 
 /// The maps are keyed by place.
 struct Planning<R> {
-    pending: Vec<Pending<R>>,
+    pending: Vec<Move<R>>,
     reader_counts: HashMap<u64, usize>,
     readers: HashMap<u64, Vec<usize>>,
     writer: HashMap<u64, usize>,
@@ -316,18 +280,8 @@ struct Planning<R> {
 }
 
 impl<R: Register> Planning<R> {
-    fn of(copies: &[Copy<R>]) -> Result<Self, PlanError<R>> {
-        let mut pending: Vec<Pending<R>> = Vec::with_capacity(copies.len());
-        for (at, copy) in copies.iter().copied().enumerate() {
-            if copy.source == CopySource::Place(copy.destination) {
-                continue;
-            }
-            pending.push(Pending {
-                source: copy.source,
-                destination: copy.destination,
-                origin: CopyId(u32::try_from(at).map_err(|_| PlanError::TooManyCopies)?),
-            });
-        }
+    fn of(copies: &[Copy<R>]) -> Self {
+        let pending: Vec<_> = Move::of(copies).collect();
         let mut reader_counts: HashMap<u64, usize> = HashMap::default();
         let mut readers: HashMap<u64, Vec<usize>> = HashMap::default();
         let mut writer: HashMap<u64, usize> = HashMap::default();
@@ -348,7 +302,7 @@ impl<R: Register> Planning<R> {
             .collect();
         let remaining = (0..pending.len()).collect();
         let moves = Vec::with_capacity(pending.len().saturating_add(1));
-        Ok(Self {
+        Self {
             pending,
             reader_counts,
             readers,
@@ -356,17 +310,13 @@ impl<R: Register> Planning<R> {
             ready,
             remaining,
             moves,
-        })
+        }
     }
 
     fn emit(&mut self, at: usize) {
         self.remaining.remove(&at);
         let copy = self.pending[at];
-        self.moves.push(Move {
-            source: copy.source,
-            destination: copy.destination,
-            origin: Some(copy.origin),
-        });
+        self.moves.push(copy);
         let CopySource::Place(source) = copy.source;
         let count = self.reader_counts.entry(key(source)).or_insert(1);
         *count -= 1;
@@ -383,7 +333,6 @@ impl<R: Register> Planning<R> {
         self.moves.push(Move {
             source: CopySource::Place(saved),
             destination: temporary,
-            origin: None,
         });
         let redirected = self.readers.remove(&key(saved)).unwrap_or_default();
         let mut redirections = 0;
@@ -411,24 +360,6 @@ pub fn temporary<R: Register>(copies: &[Copy<R>], register: Option<R>) -> Place<
     }
 }
 
-/// Tells copies apart as they are requested.
-#[derive(Debug, Default)]
-pub struct Distinct {
-    numbered: Option<HashSet<CopyKey>>,
-}
-
-impl Distinct {
-    /// `copies` must be the list that `copy` is about to join.
-    pub fn new_copy<R: Register>(&mut self, copies: &[Copy<R>], copy: Copy<R>) -> bool {
-        if self.numbered.is_none() && copies.len() < MAX_SEARCHED_COPIES {
-            return !copies.contains(&copy);
-        }
-        self.numbered
-            .get_or_insert_with(|| copies.iter().map(|earlier| earlier.key()).collect())
-            .insert(copy.key())
-    }
-}
-
 /// The result is different for every register and slot.
 fn key<R: Register>(place: Place<R>) -> u64 {
     match place {
@@ -438,9 +369,6 @@ fn key<R: Register>(place: Place<R>) -> u64 {
 }
 
 fn validate<R: Register>(copies: &[Copy<R>]) -> Result<(), PlanError<R>> {
-    if copies.len() > usize::try_from(u32::MAX).expect("u32 fits usize") {
-        return Err(PlanError::TooManyCopies);
-    }
     if copies.len() <= MAX_SEARCHED_COPIES {
         for (at, copy) in copies.iter().enumerate() {
             if copies[..at]
@@ -501,19 +429,17 @@ mod tests {
                 Move {
                     source: CopySource::Place(RCX),
                     destination: RDX,
-                    origin: Some(CopyId(1)),
                 },
                 Move {
                     source: CopySource::Place(RAX),
                     destination: RCX,
-                    origin: Some(CopyId(0)),
                 },
             ]
         );
     }
 
     #[test]
-    fn cycle_saves_one_location_keeping_origins() {
+    fn cycle_saves_one_location() {
         let temporary = frame(0);
         let plan = plan(
             &[Copy::between(RAX, RCX), Copy::between(RCX, RAX)],
@@ -526,17 +452,14 @@ mod tests {
                 Move {
                     source: CopySource::Place(RCX),
                     destination: temporary,
-                    origin: None,
                 },
                 Move {
                     source: CopySource::Place(RAX),
                     destination: RCX,
-                    origin: Some(CopyId(0)),
                 },
                 Move {
                     source: CopySource::Place(temporary),
                     destination: RAX,
-                    origin: Some(CopyId(1)),
                 },
             ]
         );

@@ -2357,14 +2357,13 @@ impl<'a, R: Register> Allocator<'a, R> {
             return Ok(());
         }
         let mut copies = Vec::new();
-        let mut distinct = parallel_copy::Distinct::default();
         let frame = &mut self.frames[self.owner.index()];
         for (at, (&source, &destination)) in range.range().zip(before.iter().zip(assigned)) {
             if matches!(source, Location::Spill(_)) {
                 frame.sources.push(at);
             }
             let copy = ParallelCopy::between(place(source), place(destination));
-            if distinct.new_copy(&copies, copy) {
+            if source != destination && !copies.contains(&copy) {
                 copies.push(copy);
             }
         }
@@ -2391,17 +2390,15 @@ impl<'a, R: Register> Allocator<'a, R> {
                 let target_layout = &self.liveness.blocks[target.index()];
                 let params = self.code.blocks[target].params;
                 let parameters = &self.code.block_params[params.range()];
-                let mut copies: Vec<_> = self.code.operands[args.range()]
-                    .iter()
-                    .zip(parameters)
-                    .map(|(&source, &destination)| {
-                        Ok(ParallelCopy::between(
-                            place(self.location(layout.terminator, source)?),
-                            place(self.location(target_layout.entry, destination)?),
-                        ))
-                    })
-                    .collect::<Result<_, String>>()?;
-                let mut distinct = parallel_copy::Distinct::default();
+                let mut copies = Vec::new();
+                let args = &self.code.operands[args.range()];
+                for (&source, &destination) in args.iter().zip(parameters) {
+                    let from = self.location(layout.terminator, source)?;
+                    let to = self.location(target_layout.entry, destination)?;
+                    if from != to {
+                        copies.push(ParallelCopy::between(place(from), place(to)));
+                    }
+                }
                 // Blocks are allocated independently, so they may place a
                 // dominating value differently although it is not a parameter.
                 let mut leaving =
@@ -2425,10 +2422,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     {
                         continue;
                     }
-                    let copy = ParallelCopy::between(place(from), place(to));
-                    if distinct.new_copy(&copies, copy) {
-                        copies.push(copy);
-                    }
+                    copies.push(ParallelCopy::between(place(from), place(to)));
                 }
                 let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
                 let cost = plan.cost();

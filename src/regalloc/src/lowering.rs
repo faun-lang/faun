@@ -239,7 +239,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                 place(self.allocation.sources[at]),
                 place(self.allocation.operands[at]),
             );
-            if !copies.contains(&copy) {
+            if !copy.is_still() && !copies.contains(&copy) {
                 copies.push(copy);
             }
         }
@@ -252,9 +252,6 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     /// Where the moves cannot be ordered.
     pub fn late_moves(&self, points: &InstPoints, side: Side) -> Result<MovePlan<R>, String> {
         let transitions = self.allocation.transitions_at(points.late);
-        if transitions.is_empty() {
-            return Ok(MovePlan::empty());
-        }
         let copies: Vec<_> = transitions
             .iter()
             .filter(|transition| {
@@ -272,9 +269,6 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     /// Where the moves cannot be ordered.
     pub fn moves_at(&self, point: Point) -> Result<MovePlan<R>, String> {
         let transitions = self.allocation.transitions_at(point);
-        if transitions.is_empty() {
-            return Ok(MovePlan::empty());
-        }
         let copies: Vec<_> = transitions
             .iter()
             .map(|&transition| copy_of(transition))
@@ -442,6 +436,9 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     }
 
     fn plan(&self, copies: &[ParallelCopy<R>], at: Point) -> Result<MovePlan<R>, String> {
+        if copies.is_empty() {
+            return Ok(MovePlan::empty());
+        }
         let temporary = match parallel_copy::temporary(copies, Some(self.copy_scratch)) {
             Place::Frame(_) if self.allocation.spill_slots[self.owner_at(at).index()] == 0 => None,
             temporary => Some(temporary),

@@ -33,7 +33,7 @@ impl<R: Register> Allocator<'_, R> {
             numbers[owner.index()] = self.shared(&blocks[first..end]);
             first = end;
         }
-        self.renumber(&Renumbering(numbers));
+        self.renumber(&Renumbering::of(numbers));
     }
 
     /// Returns how often each function's slots are used, in their new order.
@@ -51,7 +51,7 @@ impl<R: Register> Allocator<'_, R> {
             numbers.push(renumbered);
             ordered.push(order.iter().map(|&slot| uses[slot]).collect());
         }
-        let numbers = Renumbering(numbers);
+        let numbers = Renumbering::of(numbers);
         self.renumber(&numbers);
         for store in stores {
             let owner = self.owner_of(store.at);
@@ -187,6 +187,9 @@ impl<R: Register> Allocator<'_, R> {
 
     fn renumber(&mut self, numbers: &Renumbering) {
         for (owner, frame) in self.frames.iter_mut().enumerate() {
+            if !numbers.moves(owner) {
+                continue;
+            }
             for value in &frame.values {
                 let slot = self.value_spills[value.index()]
                     .as_mut()
@@ -203,7 +206,7 @@ impl<R: Register> Allocator<'_, R> {
         }
         for layout in &self.liveness.blocks {
             let owner = self.code.blocks[layout.block].owner.index();
-            if numbers.0[owner].len() <= 2 {
+            if !numbers.moves(owner) {
                 continue;
             }
             let start = self.states.starts[layout.entry.index()].expect("allocated entry");
@@ -223,10 +226,25 @@ impl<R: Register> Allocator<'_, R> {
     }
 }
 
-/// Each function's new number for each of its slots.
+/// Each function's new number for each of its slots. The list is empty where
+/// every slot keeps its number.
 struct Renumbering(Vec<Vec<u32>>);
 
 impl Renumbering {
+    fn of(mut numbers: Vec<Vec<u32>>) -> Self {
+        for slots in &mut numbers {
+            if slots.iter().zip(0..).all(|(&slot, at)| slot == at) {
+                slots.clear();
+            }
+        }
+        Self(numbers)
+    }
+
+    /// Whether any slot of `owner` gets another number.
+    fn moves(&self, owner: usize) -> bool {
+        !self.0[owner].is_empty()
+    }
+
     fn slot(&self, owner: usize, slot: u32) -> u32 {
         self.0[owner].get(index(slot)).copied().unwrap_or(slot)
     }
