@@ -50,6 +50,16 @@ impl Budget {
         }
     }
 
+    #[must_use]
+    pub const fn params(self) -> usize {
+        self.params
+    }
+
+    #[must_use]
+    pub const fn results(self) -> usize {
+        self.results
+    }
+
     /// How many values an `if` or a loop carries into or out of itself.
     #[must_use]
     pub const fn transfers(self) -> usize {

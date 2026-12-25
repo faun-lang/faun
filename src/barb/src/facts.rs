@@ -121,6 +121,27 @@ pub enum SequenceOperation {
     Replace,
 }
 
+impl SequenceOperation {
+    /// The index of the list that the operation changes, such as 0 for
+    /// `append(list, x)`. The result reuses its memory if nothing else uses it.
+    pub(super) const fn written(self) -> Option<usize> {
+        match self {
+            Self::Prepend | Self::Append | Self::Replace => Some(0),
+            Self::ReverseOnto => Some(1),
+            Self::Length | Self::Drop | Self::Take => None,
+        }
+    }
+
+    /// The index of the list that the result is a part of, such as 0 for
+    /// `drop(list, n)`. The two share memory.
+    pub(super) const fn viewed(self) -> Option<usize> {
+        match self {
+            Self::Drop | Self::Take => Some(0),
+            Self::Length | Self::ReverseOnto | Self::Prepend | Self::Append | Self::Replace => None,
+        }
+    }
+}
+
 /// Which definitions are recognized, one entry per function in each table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Recognised {

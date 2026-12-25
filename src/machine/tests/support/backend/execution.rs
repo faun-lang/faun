@@ -3,16 +3,14 @@ use super::{
     execute_with_input, faun, programs, read, status,
 };
 use faun_machine::programs::CELLS;
-use faun_machine::targets::Target as _;
+use faun_machine::targets::{Accepted, Target as _, prepare};
 
 /// Every way a file is opened, beneath where the program runs, as
 /// `files.fn` says, and nothing made where there is nothing to read.
 #[test]
 fn opens_files_relative_to_working_directory() {
     let program = read(include_str!("../files.fn")).expect("a program that opens files");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let input: Directory = [("input.txt".to_owned(), b"from the file\n".to_vec())].into();
     let (code, left) = execute_among(&program, &input);
     assert_eq!(code, 0);
@@ -85,7 +83,7 @@ fn passes_managed_products_through_calls_and_matches() {
         "{}",
         machine.render()
     );
-    let prepared = TARGET.prepare(&machine).unwrap();
+    let prepared = prepare(&TARGET, &machine).unwrap();
     assert!(!has_cells(&prepared));
     assert_eq!(status(&prepared), 42);
 }
@@ -127,7 +125,7 @@ fn preserves_managed_fields_across_calls() {
             .every(body)
             .any(|op| matches!(op, Op::CellField { .. }))
     );
-    let prepared = TARGET.prepare(&optimized).unwrap();
+    let prepared = prepare(&TARGET, &optimized).unwrap();
     assert_eq!(
         execute_counts(&prepared, &[1, 2]),
         [(2, String::new()), (4, String::new())]
@@ -206,9 +204,7 @@ const NUMBER_PAIR: &str = "import faun {Succ}
 #[test]
 fn lowers_small_pairs_without_allocation() {
     let program = read(NUMBER_PAIR).expect("a program holding a pair of numbers");
-    let prepared = TARGET
-        .prepare(&program)
-        .expect("every target must support this test program");
+    let prepared = prepare(&TARGET, &program).expect("every target must support this test program");
     assert!(
         !prepared.render().contains("allocate"),
         "{}",
@@ -305,12 +301,13 @@ const BIT_PATTERNS: [u64; 11] = [
 fn matches_rust_bit_counts_at_each_width() {
     for bits in [8u16, 16, 32, 64] {
         let text = bit_counts_program(bits);
-        let optimized = TARGET
-            .prepare(&read(&text).expect("a program counting bits"))
+        let optimized = prepare(&TARGET, &read(&text).expect("a program counting bits"))
             .expect("every target must support this test program");
-        let walked = TARGET
-            .prepare(&faun::walking_counts(&text, &TARGET).expect("a program counting bits"))
-            .expect("every target must support this test program");
+        let walked = prepare(
+            &TARGET,
+            &faun::walking_counts(&text, &TARGET).expect("a program counting bits"),
+        )
+        .expect("every target must support this test program");
         assert_eq!(
             counts_bits(&optimized),
             TARGET.instructions().counts != barb::Counts::NONE
@@ -369,12 +366,13 @@ fn widened_counts_program(read: u16, counted: u16) -> String {
 fn counts_widened_words_at_wider_width() {
     for (narrow, wide) in [(8, 16), (8, 32), (16, 32), (8, 64), (16, 64), (32, 64)] {
         let text = widened_counts_program(narrow, wide);
-        let optimized = TARGET
-            .prepare(&read(&text).expect("a program counting bits"))
+        let optimized = prepare(&TARGET, &read(&text).expect("a program counting bits"))
             .expect("every target must support this test program");
-        let walked = TARGET
-            .prepare(&faun::walking_counts(&text, &TARGET).expect("a program counting bits"))
-            .expect("every target must support this test program");
+        let walked = prepare(
+            &TARGET,
+            &faun::walking_counts(&text, &TARGET).expect("a program counting bits"),
+        )
+        .expect("every target must support this test program");
         for value in BIT_PATTERNS {
             let top = value >> 63 << (narrow - 1);
             let value = (value & (u64::MAX >> (64 - narrow))) | top;
@@ -423,9 +421,7 @@ const LIST: &str = "import faun {Succ}
 #[test]
 fn reserves_buffers_for_runtime_lists() {
     let program = read(LIST).expect("a program building a list");
-    let prepared = TARGET
-        .prepare(&program)
-        .expect("every target must support this test program");
+    let prepared = prepare(&TARGET, &program).expect("every target must support this test program");
     assert!(
         prepared.render().contains("seq.reserve"),
         "{}",
@@ -454,9 +450,7 @@ const LENGTH: &str = "import faun {Succ}
 #[test]
 fn reads_list_length_without_traversal() {
     let program = read(LENGTH).expect("a program counting a list");
-    let prepared = TARGET
-        .prepare(&program)
-        .expect("every target must support this test program");
+    let prepared = prepare(&TARGET, &program).expect("every target must support this test program");
     assert!(
         !prepared.render().contains("List.size"),
         "{}",
@@ -479,9 +473,8 @@ fn packs_values_across_wide_boundaries() {
         programs.push(abi::region(kind, 3));
     }
     for program in programs {
-        let prepared = TARGET
-            .prepare(&program)
-            .expect("every target must support this test program");
+        let prepared =
+            prepare(&TARGET, &program).expect("every target must support this test program");
         assert_eq!(status(&prepared), 0);
     }
 }
@@ -504,7 +497,7 @@ fn preserves_managed_aliases_across_wide_calls() {
         let sum = b.binary(Binary::Add, left, right);
         b.ret(&[sum]);
     });
-    let prepared = TARGET.prepare(&program).unwrap();
+    let prepared = prepare(&TARGET, &program).unwrap();
     assert_eq!(status(&prepared), 42);
 }
 
@@ -545,9 +538,8 @@ fn prints_zero_width_values() {
     ];
     for (above, body, expected) in cases {
         let program = read(&sized(above, body)).expect("a program printing a zero-width value");
-        let program = TARGET
-            .prepare(&program)
-            .expect("this target must support the test program");
+        let program =
+            prepare(&TARGET, &program).expect("this target must support the test program");
         assert_eq!(execute(&program), (0, expected.to_owned()), "{body}");
     }
 }
@@ -559,18 +551,14 @@ fn narrows_natural_in_one_arm() {
     let body = "  low = (List.repeat(0, n) is (\n    [] then U8.wrap(3)\n    \
                 [first, *rest] then U8.wrap(n)\n  ))\n  host.println!(\"${low}\")";
     let program = read(&sized("", body)).expect("a program narrowing a natural");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(execute(&program), (0, "7\n".to_owned()));
 }
 
 #[test]
 fn reads_zero_width_values() {
     let program = read(include_str!("../zero_width.fn")).expect("a program of zero-width values");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let expected = "0\n1 0 7 0\nzero\nbelow\n0 7\n322\n7\n0 0\n[0, 7, 0] 3 0 True\n\
                     [0] 1 0 True\n0 7 True\n0 0 True\n0 0\n";
     assert_eq!(execute(&program), (0, expected.to_owned()));
@@ -600,8 +588,7 @@ fn counts_arguments() {
 /// leaves what it means to, whether the target selects it or writes it out.
 #[test]
 fn runs_block_operations() {
-    let program = TARGET
-        .prepare(&programs::blocks::checked())
+    let program = prepare(&TARGET, &programs::blocks::checked())
         .expect("every target must support block operations");
     assert_eq!(status(&program), 0);
 }
@@ -613,10 +600,8 @@ fn runs_block_operations() {
 #[test]
 fn emits_lists_only_once_prepared() {
     let program = read(LENGTH).expect("a program counting a list");
-    assert!(TARGET.accepts(&program).is_err(), "{}", program.render());
-    let prepared = TARGET
-        .prepare(&program)
-        .expect("every target must support this test program");
-    TARGET.accepts(&prepared).expect("a prepared program");
+    let refused = Accepted::by(&TARGET, program.clone()).unwrap_err();
+    assert!(refused.contains("lists or other cells"), "{refused}");
+    let prepared = prepare(&TARGET, &program).expect("every target must support this test program");
     assert_eq!(status(&prepared), 5);
 }

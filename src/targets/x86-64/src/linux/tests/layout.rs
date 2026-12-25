@@ -2,7 +2,7 @@ use crate::X86_64_LINUX;
 use faun_machine::ir::BufferPosition;
 use faun_machine::ir::{Class, legalize, natural::Config};
 use faun_machine::programs::{self, BUFFERS};
-use faun_machine::targets::Target;
+use faun_machine::targets::{Accepted, SymbolTable, compile, prepare};
 
 #[test]
 fn rejects_foreign_runtime_layouts() {
@@ -14,14 +14,18 @@ fn rejects_foreign_runtime_layouts() {
     });
     let foreign = legalize(&program, config(32)).unwrap();
     for error in [
-        X86_64_LINUX.accepts(&foreign).unwrap_err(),
-        X86_64_LINUX.prepare(&foreign).unwrap_err(),
-        X86_64_LINUX.compile_machine_ir(&foreign).unwrap_err(),
+        Accepted::by(&X86_64_LINUX, foreign.clone()).unwrap_err(),
+        prepare(&X86_64_LINUX, &foreign).unwrap_err(),
+        compile(&X86_64_LINUX, &foreign, SymbolTable::Omitted).unwrap_err(),
     ] {
         assert!(error.contains("layout"));
     }
     let native = legalize(&program, config(64)).unwrap();
-    assert!(!X86_64_LINUX.compile_machine_ir(&native).unwrap().is_empty());
+    assert!(
+        !compile(&X86_64_LINUX, &native, SymbolTable::Omitted)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -46,7 +50,7 @@ main!(host) -> (
 )
 "#;
     let machine = super::faun::lower(source, &super::TARGET).unwrap();
-    let prepared = super::TARGET.prepare(&machine).unwrap();
+    let prepared = prepare(&super::TARGET, &machine).unwrap();
     assert_eq!(
         super::shared::execute(&prepared),
         (0, "éééééééééééé|c3a9|ffc0|ffc02a".into())
@@ -91,7 +95,7 @@ main!(host) -> (
             .count(),
         1
     );
-    let prepared = super::TARGET.prepare(&machine).unwrap();
+    let prepared = prepare(&super::TARGET, &machine).unwrap();
     assert_eq!(super::shared::execute(&prepared), (0, "beechash".into()));
 }
 
@@ -113,7 +117,7 @@ main!(host) -> (
 )
 ";
     let machine = super::faun::lower(source, &super::TARGET).unwrap();
-    let prepared = super::TARGET.prepare(&machine).unwrap();
+    let prepared = prepare(&super::TARGET, &machine).unwrap();
     assert_eq!(
         super::shared::execute_with_input(&prepared, b"abcdefghijklmnop"),
         (0, "6d6e6f7065666768696a6b6c626364".into())
@@ -145,7 +149,7 @@ fn buffer_room_covers_parameter_range() {
         b.keep(buf);
         b.ret(&[back]);
     });
-    let prepared = super::TARGET.prepare(&p).unwrap();
+    let prepared = prepare(&super::TARGET, &p).unwrap();
     assert!(prepared.globals().len() >= 7 * 8 + 255);
     assert_eq!(super::shared::status(&prepared), 42);
 }
@@ -169,7 +173,7 @@ main!(host) -> (
 )
 ";
     let machine = super::faun::lower(source, &super::TARGET).unwrap();
-    let prepared = super::TARGET.prepare(&machine).unwrap();
+    let prepared = prepare(&super::TARGET, &machine).unwrap();
     assert_eq!(
         super::shared::execute_with_input(&prepared, b"A"),
         (0, "414141114141".into())

@@ -140,6 +140,9 @@ Implement `faun_machine::targets::Target`. A name, a word size, `provides` and
 `emit` are required, and the other methods have defaults that you can
 override. Register the target in the CLI.
 
+The compiler checks that a program uses only what your target supports before it
+calls `emit`. `emit` returns an error if the image is too large for the board.
+
 - List the routines in one table, each with its name and the function that
   generates its code. `provides` looks names up in the table, and a test
   checks the table against `system.fn`.

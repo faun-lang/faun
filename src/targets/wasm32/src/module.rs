@@ -181,12 +181,12 @@ fn pages(code: &Code) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use faun_machine::targets::Target;
+    use faun_machine::programs::image;
 
     use super::*;
 
     fn hello() -> Vec<u8> {
-        crate::Wasm32Wasi.emit(&faun_machine::programs::hello_world())
+        image(&crate::Wasm32Wasi, &faun_machine::programs::hello_world())
     }
 
     #[test]

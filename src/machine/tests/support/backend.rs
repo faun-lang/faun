@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 
 use faun_driver::test_support as faun;
 use faun_machine::ir::{Binary, Class, Op, Program, ValueId};
-use faun_machine::programs;
+use faun_machine::programs::{self, image};
 use faun_machine::targets::Target;
 
 use super::{RUNNER, TARGET};
@@ -292,14 +292,11 @@ pub(super) fn execute_with_input(program: &Program, input: &[u8]) -> (i32, Strin
 fn execute_cases(program: &Program, cases: &[(u16, &[u8])]) -> Vec<(i32, String)> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-    faun_machine::ir::validate(program).expect("a well-formed program");
-    TARGET
-        .accepts(program)
-        .expect("this target must support the test program");
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = scratch("faun");
     let path = TARGET
-        .write(&TARGET.emit(program), &dir.join("program"))
+        .image_file()
+        .write(&image(&TARGET, program), &dir.join("program"))
         .expect("somewhere to write it");
     let results = cases
         .iter()
@@ -360,7 +357,8 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
         fs::write(work.join(name), bytes).expect("a file to start with");
     }
     let path = TARGET
-        .write(&TARGET.emit(program), &dir.join("program"))
+        .image_file()
+        .write(&image(&TARGET, program), &dir.join("program"))
         .expect("somewhere to write it");
     let mut command = RUNNER.map_or_else(
         || Command::new(&path),
@@ -432,14 +430,9 @@ fn optimized(program: &Program) -> Program {
     faun_machine::ir::optimize(program)
 }
 
-/// The image of a program this target accepts as it stands: emitting one it
-/// does not, such as one holding a list not yet prepared, would panic inside
-/// the target rather than say so.
+/// The image of a program that needs no preparation for this target.
 pub(super) fn bytes(program: &Program) -> Vec<u8> {
-    TARGET
-        .accepts(program)
-        .expect("this target must support the test program");
-    TARGET.emit(program)
+    image(&TARGET, program)
 }
 
 pub(super) fn wide(value: u64) -> Program {
@@ -454,8 +447,9 @@ pub(super) fn wide(value: u64) -> Program {
 pub(super) fn narrow(bits: u16) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
-        let value = b.constant(Class::fixed(bits), 1);
-        b.ret(&[value]);
+        b.constant(Class::fixed(bits), 1);
+        let status = b.constant(Class::Word, 0);
+        b.ret(&[status]);
     });
     program
 }

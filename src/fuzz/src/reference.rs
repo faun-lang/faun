@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use faun_machine::ir::evaluate::{self, Error, Host, HostResult, Memory};
 use faun_machine::ir::natural::live_objects;
-use faun_machine::targets::Target;
+use faun_machine::targets::{self, Accepted, SymbolTable, Target};
 use faun_x86_64::X86_64_LINUX;
 use num_bigint::BigUint;
 
@@ -54,7 +54,7 @@ impl Target for Word32 {
         X86_64_LINUX.provides(routine)
     }
 
-    fn emit(&self, _: &faun_machine::ir::Program) -> Vec<u8> {
+    fn emit(&self, _: Accepted<'_>, _: SymbolTable) -> Result<Vec<u8>, String> {
         unreachable!("the interpreter runs a 32-bit program; nothing emits one")
     }
 }
@@ -253,7 +253,7 @@ fn prepared(
     barb: barb::Program,
     schedule: Schedule,
     target: &dyn Target,
-) -> Result<faun_machine::ir::Program, String> {
+) -> Result<Accepted<'_>, String> {
     let routines = target.routines();
     let facts = faun_machine::ir::barb_target(&barb, &routines);
     let optimized = match schedule {
@@ -265,7 +265,7 @@ fn prepared(
         panic!("a call breaks Barb's facts: {call}");
     }
     faun_machine::lower_to_machine_ir(&optimized, &routines)
-        .and_then(|machine| target.prepare(&machine))
+        .and_then(|machine| targets::prepare(target, &machine))
 }
 
 fn exited(evaluation: &evaluate::Evaluation, output: Vec<u8>) -> Observation {

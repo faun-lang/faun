@@ -626,7 +626,7 @@ fn offset_base(
 #[cfg(test)]
 mod division_tests {
     use faun_machine::ir::{Binary, Class, Offset, Program, Width};
-    use faun_machine::targets::Target;
+    use faun_machine::targets::prepare;
 
     use super::select_and_allocate;
     use crate::{Aarch64Macos, machine::Inst};
@@ -644,7 +644,7 @@ mod division_tests {
             let sum = b.binary(Binary::Add, quotient, remainder);
             b.ret(&[sum]);
         });
-        let prepared = Aarch64Macos.prepare(&program).unwrap();
+        let prepared = prepare(&Aarch64Macos, &program).unwrap();
         let selected = select_and_allocate(&prepared).unwrap();
         let instructions = selected.instructions();
         let high_products = instructions
@@ -757,14 +757,15 @@ mod argument_tests {
     use crate::Aarch64Macos;
     use crate::import::Import;
     use faun_machine::programs::abi;
-    use faun_machine::targets::Target;
+    use faun_machine::targets::Accepted;
 
     #[test]
     fn floats_leave_the_general_registers_to_words() {
         for (floats, words, stacked) in [(8, 8, 0), (1, 9, 1), (9, 1, 1), (11, 10, 5)] {
-            let program = abi::floats(floats, words);
             // A Mac runs it too, and few checks have one.
-            Aarch64Macos.accepts(&program).unwrap();
+            let program = Accepted::by(&Aarch64Macos, abi::floats(floats, words))
+                .unwrap()
+                .into_program();
             let selected = super::select(&program).unwrap();
             let most = (selected.functions.iter()).map(|function| function.stack_params);
             assert_eq!(most.max(), Some(stacked), "{floats} floats, {words} words");
