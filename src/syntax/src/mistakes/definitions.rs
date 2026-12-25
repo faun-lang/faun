@@ -19,7 +19,7 @@ impl Unexpected<'_> {
         let begins_with_type = self.code.kind_at(line) == Kind::TypeIdent;
         let follows_name = self.at == line + 1 && self.expects("`=`");
         match kind {
-            Kind::Colon => self.typed_name(open?),
+            Kind::Colon if !begins_with_type => self.typed_name(open?),
             Kind::LBrace if self.expects("`->`") && self.expects("`=`") => {
                 let head = self.code.part(line..self.at).shown();
                 Some(foreign::function_in_braces(head.unwrap_or(name)))
@@ -111,6 +111,7 @@ impl Unexpected<'_> {
     fn parameter_type(&self, parameter: Part<'_>) -> Option<String> {
         let colon = parameter.first + 1;
         if self.code.kind_at(parameter.first) != Kind::Ident
+            || parameter.contains(Kind::Eq)
             || self.code.kind_at(colon) != Kind::Colon
         {
             return None;

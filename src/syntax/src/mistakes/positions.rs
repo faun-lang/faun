@@ -44,13 +44,24 @@ impl<'a> Unexpected<'a> {
         let whole = self.code.part(first..brackets.end);
         let new = self.value_bound_to(whole);
         let inside = self.code.part(self.at + 1..brackets.end - 1);
-        let written = inside.translated();
+        let written = self.single_index(inside);
         let index = self
             .slice(inside)
             .unwrap_or_else(|| self.index(written.as_deref(), new.as_deref()));
         let message = foreign::index_in_brackets(whole.shown(), value, index);
         let span = brackets.span().unwrap_or_else(|| self.span(0, 0));
         SyntaxError::new(span, message)
+    }
+
+    /// Returns `n + 1` for `n + 1`, and `None` for what isn't the index of one
+    /// element, such as `1..3`, `-2` or `1, 2`.
+    fn single_index(&self, inside: Part<'_>) -> Option<String> {
+        let index = self.code.whole_expression(inside.first)?;
+        let is_range = (index.first..index.end)
+            .any(|at| self.code.kind_at(at) == Kind::Dot && self.code.kind_at(at + 1) == Kind::Dot);
+        let written = index.translated()?;
+        let is_negative = self.code.kind_at(index.first) == Kind::Minus && written != "-1";
+        (index.end == inside.end && !is_range && !is_negative).then_some(written)
     }
 
     /// Returns the kind of index. `written` is what is in the brackets, and
@@ -193,6 +204,16 @@ impl<'a> Unexpected<'a> {
     /// code already uses one of the [`MEMBERS`].
     fn with_pattern(&self, tuple: &str, parameters: Part<'_>, body: usize) -> Option<WithPattern> {
         let body = self.code.expression_from(body)?;
+        // `(p, q)` or `{x: p}` would need its brackets as well.
+        let are_names = (parameters.first..parameters.end).all(|at| {
+            matches!(
+                self.code.kind_at(at),
+                Kind::Ident | Kind::Wild | Kind::Comma
+            )
+        });
+        if !are_names {
+            return None;
+        }
         let is_used =
             (parameters.first..body.end).any(|at| MEMBERS.contains(&self.code.text_at(at)));
         let mut names = ["_"; MEMBERS.len()];

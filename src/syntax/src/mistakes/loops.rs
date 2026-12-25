@@ -48,11 +48,15 @@ impl Unexpected<'_> {
             return None;
         }
         let list = self.code.operand_from(item + 2)?;
+        let is_range = self.code.kind_at(list.end) == Kind::Dot
+            || self.code.text_at(list.first) == "range" && !self.code.defines("range");
         Some(Loop {
             item: self.code.text_at(item),
-            list: self
-                .numbers_from(list)
-                .or_else(|| list.shown().map(str::to_owned))?,
+            list: if is_range {
+                self.numbers_from(list)?
+            } else {
+                list.shown()?.to_owned()
+            },
         })
     }
 

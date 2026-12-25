@@ -143,6 +143,45 @@ impl<'a> Code<'a> {
         (end > first).then(|| self.part(first..end))
     }
 
+    /// Returns `x + 1`, where `first` is the index of its `x`, in `f(x + 1, y)`.
+    /// Returns `None` if the expression continues in a way that Faun's don't, as
+    /// for the `b` of `b if a else c`.
+    pub(crate) fn whole_expression(&self, first: usize) -> Option<Part<'a>> {
+        let value = self.expression_from(first)?;
+        let next = self.kind_at(value.end);
+        let is_whole = matches!(next, Kind::Eof | Kind::Comma)
+            || next.is_closing()
+            || self.text_at(value.end) == ";"
+            || self.begins_row(value.end);
+        (is_whole && self.kind_at(value.end - 1).ends_operand()).then_some(value)
+    }
+
+    /// Returns `x > 1`, where `first` is the index of its `x`, in
+    /// `x > 1 & y > 2`.
+    pub(crate) fn test_from(&self, first: usize) -> Option<Part<'a>> {
+        let mut test = self.expression_from(first)?;
+        let end = test.outside_brackets().find(|&at| self.joins_tests(at));
+        test.end = end.unwrap_or(test.end);
+        (!test.is_empty()).then_some(test)
+    }
+
+    /// Returns `y > 2`, where `end` is the index of the `then` of
+    /// `if x > 1 & y > 2 then z`.
+    pub(crate) fn test_before(&self, end: usize) -> Option<Part<'a>> {
+        let mut test = self.expression_before(end)?;
+        let joint = test
+            .outside_brackets()
+            .filter(|&at| self.joins_tests(at))
+            .last();
+        test.first = joint.map_or(test.first, |at| at + 1);
+        (!test.is_empty()).then_some(test)
+    }
+
+    fn joins_tests(&self, at: usize) -> bool {
+        matches!(self.kind_at(at), Kind::Amp | Kind::Bar)
+            || matches!(self.text_at(at), "and" | "or")
+    }
+
     fn continues_expression(&self, at: usize, first: usize) -> bool {
         let is_new_row = at > first && self.begins_row(at);
         let begins_body =
@@ -234,13 +273,8 @@ impl<'a> Code<'a> {
     /// Returns `x + 1`, where `at` is the index of the `=` of `y = x + 1`.
     /// Returns `None` if other code follows, as in `y = x + 1, 2`.
     pub(crate) fn value_after(&self, at: usize) -> Option<String> {
-        let value = self.expression_from(at + 1)?;
-        let next = self.kind_at(value.end);
-        let is_whole = next == Kind::Eof
-            || next.is_closing()
-            || self.text_at(value.end) == ";"
-            || self.begins_row(value.end);
-        (is_whole && self.kind_at(value.end - 1).ends_operand())
+        let value = self.whole_expression(at + 1)?;
+        (self.kind_at(value.end) != Kind::Comma)
             .then(|| value.translated())
             .flatten()
     }
@@ -305,6 +339,19 @@ impl<'a> Code<'a> {
         })
     }
 
+    /// Whether the token at `at` is the `not` of `not a` or the `in` of
+    /// `a in b`.
+    fn is_word_test(&self, at: usize) -> bool {
+        let follows_operand = at > 0 && self.kind_at(at - 1).ends_operand();
+        self.kind_at(at + 1).begins_expression()
+            && self.kind_at(at + 1) != Kind::CallParen
+            && match self.text_at(at) {
+                "not" => !follows_operand,
+                "in" => follows_operand,
+                _ => false,
+            }
+    }
+
     /// Returns the Faun operator for the one that begins at `at`, and how many
     /// tokens that one has: `&` and 2 for `&&`, `&` and 1 for `and`.
     fn operator_at(&self, at: usize) -> Option<(&'static str, usize)> {
@@ -356,9 +403,15 @@ impl<'a> Part<'a> {
     }
 
     /// Returns the code with Faun's operators for those of other languages:
-    /// `a & b` for `a && b`.
+    /// `a & b` for `a && b`. Returns `None` for `not a` and `a in b`, which need
+    /// more than another operator.
     pub(crate) fn translated(self) -> Option<String> {
         self.shown()?;
+        if self.code.text_at(self.first) == "not"
+            || (self.first..self.end).any(|at| self.code.is_word_test(at))
+        {
+            return None;
+        }
         let Code { tokens, source, .. } = self.code;
         let mut written = String::new();
         let mut end = tokens[self.first].start;

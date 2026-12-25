@@ -85,7 +85,8 @@ impl Unexpected<'_> {
     /// Returns `"text"` for `throw "text"` and `throw new Error("text")`.
     fn thrown(&self) -> Option<String> {
         let first = self.at + usize::from(self.text(0) == "new");
-        let is_error = self.code.kind_at(first) == Kind::TypeIdent
+        let name = self.code.text_at(first);
+        let is_error = (name.ends_with("Error") || name.ends_with("Exception"))
             && self.code.kind_at(first + 1) == Kind::CallParen;
         if is_error {
             return self.code.inside(first + 1)?.translated();

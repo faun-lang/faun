@@ -104,8 +104,11 @@ impl Unexpected<'_> {
                 .unwrap_or_else(|| "…".to_owned())
         });
         changed.or_else(|| {
+            let compared = self.code.expression_before(operator.first)?;
+            let is_compared =
+                operator.shown() == Some("/=") && !self.code.begins_line(compared.first);
             let whole = self.code.expression_around(operator.first);
-            (operator.shown() == Some("/=")).then(|| fixes::compare_unequal(whole.as_deref()))
+            is_compared.then(|| fixes::compare_unequal(whole.as_deref()))
         })
     }
 
@@ -142,6 +145,15 @@ impl Unexpected<'_> {
             return None;
         }
         let changed = self.code.operand_before(operator.first)?;
+        // Outside a block, `n = n + 1` would define `n` with itself. In a block
+        // that a lambda returns, it wouldn't change the `n` outside.
+        let block = self.opener()?;
+        let is_local = (block..changed.first).any(|at| {
+            self.code.begins_line(at) && self.code.text_at(at) == self.code.text_at(changed.first)
+        });
+        if self.code.is_lambda_bar(block.saturating_sub(1)) && !is_local {
+            return None;
+        }
         let is_path = (changed.first..changed.end).enumerate().all(|(place, at)| {
             let expected = if place % 2 == 0 {
                 Kind::Ident

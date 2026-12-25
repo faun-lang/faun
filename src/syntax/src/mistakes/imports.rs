@@ -150,13 +150,20 @@ impl Unexpected<'_> {
         Some(SyntaxError::new(path, message))
     }
 
-    /// Explains `import a.b c` and `import a.b exposing (c)`.
+    /// Explains `import a.b c`, `import a.b.C` and `import a.b exposing (c)`.
     fn names_without_braces(&self) -> Option<SyntaxError> {
         if self.text(0) == "as" {
             return None;
         }
+        if self.kind(-1) == Kind::Dot {
+            let names = self.code.row_from(self.at).names();
+            let module = self.module_before(self.at - 1)?;
+            return Some(self.here(foreign::import_in_parentheses(module, names)));
+        }
         let module = self.module_before(self.at)?;
-        let names = if self.kind(1).is_opening() {
+        let names = if self.text(0) == "hiding" {
+            None
+        } else if self.kind(1).is_opening() {
             self.code.inside(self.at + 1)?.names()
         } else {
             let row = self.code.row_from(self.code.line);

@@ -37,7 +37,11 @@ impl Unexpected<'_> {
             }
             // In a block, `{r: 1}` is a line of its own, and type checking
             // reports it.
-            Kind::LBrace if self.kind(-1) == Kind::TypeIdent && bracket != Some(Kind::LParen) => {
+            Kind::LBrace
+                if self.kind(-1) == Kind::TypeIdent
+                    && self.at > self.code.line + 1
+                    && bracket != Some(Kind::LParen) =>
+            {
                 Some(self.tag_with_record())
             }
             Kind::LBrace => self.braced_lambda(),
@@ -89,9 +93,11 @@ impl Unexpected<'_> {
         let called = open.checked_sub(1)?;
         let tag = self.code.text_at(called);
         let message = if self.code.kind_at(called) == Kind::TypeIdent && self.takes_record(tag) {
-            let fields = self.code.inside(open).and_then(Part::translated);
-            let written =
-                fields.map(|fields| format!("{tag}({{{}}})", fields.replace(" = ", ": ")));
+            let fields = self.code.members(open).and_then(|fields| {
+                let fields = fields.into_iter().map(|field| self.updated_field(field));
+                Some(fields.collect::<Option<Vec<_>>>()?.join(", "))
+            });
+            let written = fields.map(|fields| format!("{tag}({{{fields}}})"));
             foreign::named_field_of_tag(name, written.as_deref())
         } else {
             foreign::named_argument(name, self.unnamed_arguments(open).as_deref())

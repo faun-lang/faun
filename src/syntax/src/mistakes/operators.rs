@@ -20,12 +20,7 @@ const OPERATORS: [&str; 16] = [
 impl<'a> Unexpected<'a> {
     /// Returns `!a` for `not a & b`, whose `a` is at `first`.
     pub(super) fn negated(&self, first: usize) -> Option<String> {
-        let mut negated = self.code.expression_from(first)?;
-        let end = negated.outside_brackets().find(|&at| {
-            matches!(self.code.kind_at(at), Kind::Amp | Kind::Bar)
-                || matches!(self.code.text_at(at), "and" | "or")
-        });
-        negated.end = end.unwrap_or(negated.end);
+        let negated = self.code.test_from(first)?;
         let written = negated.translated()?;
         Some(if negated.operators().next().is_some() {
             format!("!({written})")
@@ -36,7 +31,7 @@ impl<'a> Unexpected<'a> {
 
     /// Returns `!(a is b)` for `a is not b`, whose `b` is the token.
     pub(super) fn negated_test(&self) -> Option<String> {
-        let value = self.code.expression_before(self.at - 2)?.shown()?;
+        let value = self.code.test_before(self.at - 2)?.shown()?;
         let pattern = self.code.operand_from(self.at)?.shown()?;
         Some(format!("!({value} is {pattern})"))
     }
@@ -59,7 +54,15 @@ impl<'a> Unexpected<'a> {
                 let fix = fixes::map_list(self.mapped_list().as_deref());
                 return Some(self.here(foreign::unknown_keyword(word, fix)));
             }
-            "as" if self.kind(1) == Kind::TypeIdent => {
+            "not" if self.text(1) == "in" => {
+                let written = self.contained(self.at + 2).map(|test| format!("!{test}"));
+                let fix = fixes::call_contains(written.as_deref());
+                let message = foreign::unknown_operator("not in", Some(fix));
+                return Some(SyntaxError::new(self.span(0, 1), message));
+            }
+            "as" if self.kind(1) == Kind::TypeIdent
+                && self.code.kind_at(self.code.line) != Kind::KwImport =>
+            {
                 fixes::convert_with_call(self.converted().as_deref())
             }
             _ if !self.begins_operand(1) => return None,
@@ -76,19 +79,37 @@ impl<'a> Unexpected<'a> {
     /// `x in 1..9`. The `in` is the token.
     fn membership(&self) -> Option<Fix> {
         let list = self.code.operand_from(self.at + 1)?;
-        let value = self.code.operand_before(self.at).and_then(Part::shown);
         let is_range = [list.end, list.end + 1].map(|at| self.code.kind_at(at)) == [Kind::Dot; 2];
-        Some(if is_range {
+        if !is_range {
+            return Some(fixes::call_contains(self.contained(self.at + 1).as_deref()));
+        }
+        let written = || {
             let end = self.code.operand_from(list.end + 2)?.end;
-            let range = self.code.part(list.first..end).shown();
-            let written = value.zip(range);
-            let written = written.map(|(value, range)| format!("{value} is {range}"));
-            fixes::test_range(written.as_deref())
-        } else {
-            let written = value.zip(list.shown());
-            let written = written.map(|(value, list)| format!("{list}.contains({value})"));
-            fixes::call_contains(written.as_deref())
-        })
+            // `x is a..b` would need `a` and `b` to be numbers.
+            let has_numbers = [list.first, end - 1]
+                .iter()
+                .all(|&at| matches!(self.code.kind_at(at), Kind::Number | Kind::Char));
+            let range = self.code.part(list.first..end).shown()?;
+            has_numbers.then_some(format!("{} is {range}", self.member()?))
+        };
+        Some(fixes::test_range(written().as_deref()))
+    }
+
+    /// Returns `xs.contains(x)` for the `in` or the `not in` of `x in xs`, where
+    /// `list` is the index of the `xs`.
+    fn contained(&self, list: usize) -> Option<String> {
+        let list = self.code.operand_from(list)?.shown()?;
+        Some(format!("{list}.contains({})", self.member()?))
+    }
+
+    /// Returns `x` for the `in` of `x in xs`, and `None` for `1 + x in xs`, where
+    /// it isn't clear what is tested.
+    fn member(&self) -> Option<&str> {
+        let test = self.code.test_before(self.at)?;
+        let member = self.code.operand_before(self.at)?;
+        (member.first == test.first)
+            .then(|| member.shown())
+            .flatten()
     }
 
     /// Returns `U8.wrap(x)` for `x as U8`, whose `as` is the token.
@@ -250,7 +271,11 @@ impl<'a> Unexpected<'a> {
         }
         let written = || {
             let first = self.code.operand_before(operator.first)?.shown()?;
-            let rest = self.code.operand_from(after)?.shown()?;
+            let rest = self.code.operand_from(after)?;
+            if self.code.kind_at(rest.end) == Kind::Colon {
+                return None;
+            }
+            let rest = rest.shown()?;
             let written = format!("[{first}, *{rest}]");
             is_short(&written).then_some(written)
         };

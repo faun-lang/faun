@@ -45,8 +45,9 @@ impl Unexpected<'_> {
             );
             return is_grouped.then(|| self.comparison_in(open)).flatten();
         }
-        let is_named =
-            self.kind(0) == Kind::Ident && matches!(self.kind(1), Kind::Ident | Kind::Number);
+        let is_named = self.text(-1) != "assert"
+            && self.kind(0) == Kind::Ident
+            && matches!(self.kind(1), Kind::Ident | Kind::Number);
         let before = self.at.checked_sub(1)?;
         self.code.value_after(before + usize::from(is_named))
     }

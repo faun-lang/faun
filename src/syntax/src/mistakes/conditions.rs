@@ -69,11 +69,17 @@ impl<'a> Unexpected<'a> {
     /// Explains `if a = b` and `if Ok(a) = b`.
     fn condition_with_equals(&self) -> Option<Message> {
         let condition = self.code.expression_before(self.at)?;
+        // In `f(x) if x > 1 = 2`, the `=` is for a `then`.
+        let head = self.code.line + 1;
+        let is_guard = self.code.closing_of(head).map(|close| close + 2) == Some(condition.first);
+        if is_guard && !self.code.row_from(self.at).contains(Kind::KwThen) {
+            return None;
+        }
         let is_pattern = self.code.kind_at(condition.first) == Kind::TypeIdent
             && self.code.kind_at(condition.first + 1) == Kind::CallParen;
         let operands = || {
-            let left = self.code.operand_before(self.at)?.shown()?;
-            Some((left, self.code.operand_from(self.at + 1)?.shown()?))
+            let left = self.code.test_before(self.at)?.shown()?;
+            Some((left, self.code.test_from(self.at + 1)?.shown()?))
         };
         Some(if is_pattern {
             let tested = operands().map(|(pattern, value)| format!("{value} is {pattern}"));
@@ -213,7 +219,7 @@ impl<'a> Unexpected<'a> {
     pub(crate) fn arm_without_then(&self) -> SyntaxError {
         let written = || {
             let pattern = self.code.expression_before(self.at)?.shown()?;
-            let result = self.code.expression_from(self.at + 1)?.shown()?;
+            let result = self.body_from(self.at + 1)?;
             Some(format!("{pattern} then {result}"))
         };
         let message = conditions::arm_without_then(self.text(0), written().as_deref());

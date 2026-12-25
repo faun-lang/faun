@@ -139,6 +139,12 @@ impl Unexpected<'_> {
                 _ => break,
             };
         }
+        // A type variable, as in `A | B b`, or more tags on the next row.
+        let continues = end < row_end && !self.code.kind_at(end).is_closing()
+            || self.code.kind_at(row_end) == Kind::Bar;
+        if continues {
+            return None;
+        }
         let tags = self.code.part(first..end).split(Kind::Bar).into_iter();
         let tags = tags
             .map(|tag| self.tag(tag))

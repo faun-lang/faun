@@ -63,7 +63,7 @@ impl Unexpected<'_> {
     pub(super) fn unreadable_character(&self) -> SyntaxError {
         let start = index(self.code.tokens[self.at].start);
         let row = self.code.source[start..].lines().next().unwrap_or_default();
-        let Some(length) = row[1..].find('\'') else {
+        let Some(length) = closing_quote(&row[1..]) else {
             return self.here(literals::unclosed_character());
         };
         let text = &row[1..=length];
@@ -85,6 +85,17 @@ impl Unexpected<'_> {
         };
         SyntaxError::new(Span::new(start, start + length + 2), message)
     }
+}
+
+/// Returns the position of the `'` that ends `ab'` or `a\'b'`. In `\'`, it is the
+/// only one.
+fn closing_quote(text: &str) -> Option<usize> {
+    let mut quotes = text.match_indices('\'').map(|(at, _)| at);
+    let first = quotes.next()?;
+    if !text[..first].ends_with('\\') {
+        return Some(first);
+    }
+    quotes.next().or(Some(first))
 }
 
 /// Returns `"a ${b}"` for `"a {b}"`, if every `{…}` contains a name.

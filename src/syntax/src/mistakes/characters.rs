@@ -18,7 +18,15 @@ impl Unexpected<'_> {
         let row = (self.code.line..=self.at)
             .rev()
             .find(|&at| self.code.begins_row(at));
-        let places = [self.at.checked_sub(1), Some(self.at), row];
+        // `x -- text here` is read as `x - (-text)`, and stops at the `here`.
+        let is_apart = |at: usize| {
+            self.code.text_at(at) == "-"
+                && !self.code.touches_next(at - 1)
+                && self.code.touches_next(at)
+                && !self.code.touches_next(at + 1)
+        };
+        let after_code = row.and_then(|row| (row + 1..self.at).find(|&at| is_apart(at)));
+        let places = [self.at.checked_sub(1), Some(self.at), row, after_code];
         places.into_iter().flatten().find_map(|at| {
             let mark = self.pair(at)?;
             let written = mark.shown()?;

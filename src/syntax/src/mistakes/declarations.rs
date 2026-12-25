@@ -123,6 +123,9 @@ impl Unexpected<'_> {
             bound.shown()?
         };
         let value = equals.and_then(|equals| self.code.value_after(equals));
+        if let Some(fix) = equals.and_then(|equals| self.binding_with_in(first, equals)) {
+            return Some(fix);
+        }
         if value.is_none()
             && let Some(function) = equals.and_then(|equals| self.arrow_function(written, equals))
         {
@@ -135,18 +138,27 @@ impl Unexpected<'_> {
         })
     }
 
+    /// Returns the fix for `let y = x + 1 in y * 2`, where `name` is the index of
+    /// the `y`.
+    fn binding_with_in(&self, name: usize, equals: usize) -> Option<Fix> {
+        let has_in =
+            (equals..self.code.row_from(equals).end).any(|at| self.code.text_at(at) == "in");
+        (has_in && self.code.kind_at(name) == Kind::Ident)
+            .then(|| fixes::bind_in_block(self.bound_at(name)))
+    }
+
     /// Returns the fix for `const f = (x) => x + 1`. `name` is `f`.
     fn arrow_function(&self, name: &str, equals: usize) -> Option<Fix> {
         let arrow = self.code.row_from(equals).find(Kind::FatArrow)?;
         let first = equals + 1;
         let parameters = match self.code.kind_at(first) {
             Kind::LParen if self.code.closing_of(first) == Some(arrow - 1) => {
-                self.code.inside(first)?.translated()?
+                self.parameter_names(&self.code.members(first)?)?
             }
             Kind::Ident if first + 1 == arrow => self.code.text_at(first).to_owned(),
             _ => return None,
         };
-        let body = self.code.value_after(arrow);
+        let body = self.body_from(arrow + 1);
         Some(fixes::start_with_function(
             &format!("{name}({parameters})"),
             body.as_deref(),
@@ -165,12 +177,19 @@ impl Unexpected<'_> {
         let Some(parameters) = is_call.then(|| self.code.members(open)).flatten() else {
             return fixes::start_with_function(&format!("{function}(…)"), None);
         };
-        let names: Vec<&str> = parameters
-            .iter()
-            .map(|parameter| self.code.text_at(parameter.first))
-            .collect();
-        let head = format!("{function}({})", names.join(", "));
+        let names = self.parameter_names(&parameters);
+        let head = format!("{function}({})", names.as_deref().unwrap_or("…"));
         fixes::start_with_function(&head, self.braced_body(open).as_deref())
+    }
+
+    /// Returns `x, y` for the parameters `x: Nat, y: Nat`, and `None` if one is a
+    /// pattern.
+    fn parameter_names(&self, parameters: &[Part<'_>]) -> Option<String> {
+        let names = parameters.iter().map(|parameter| {
+            let is_name = matches!(self.code.kind_at(parameter.first), Kind::Ident | Kind::Wild);
+            is_name.then(|| self.code.text_at(parameter.first))
+        });
+        Some(names.collect::<Option<Vec<_>>>()?.join(", "))
     }
 
     /// Returns `x + 1` for the `(` of `f(x) { x + 1 }`.
@@ -189,6 +208,9 @@ impl Unexpected<'_> {
             Kind::LBrace => self.code.members(first)?,
             Kind::Eq => {
                 let row = self.code.row_from(first);
+                if self.code.kind_at(row.end) == Kind::Bar {
+                    return None;
+                }
                 self.code.part(first + 1..row.end).split(Kind::Bar)
             }
             _ => return None,
@@ -201,10 +223,11 @@ impl Unexpected<'_> {
 
     /// Returns `Tag(a, b)` for `Tag(a, b)` and for `Tag a b`.
     pub(super) fn tag(&self, tag: Part<'_>) -> Option<String> {
-        if tag.is_empty() || self.code.kind_at(tag.first) != Kind::TypeIdent {
+        let after = tag.first + 1;
+        let has_rows = (after..tag.end).any(|at| self.code.begins_row(at));
+        if tag.is_empty() || has_rows || self.code.kind_at(tag.first) != Kind::TypeIdent {
             return None;
         }
-        let after = tag.first + 1;
         let is_call = self.code.kind_at(after) == Kind::CallParen
             && self.code.closing_of(after) == Some(tag.end - 1);
         if after == tag.end || is_call {
@@ -228,7 +251,8 @@ impl Unexpected<'_> {
             let is_field = self.code.kind_at(field.first) == Kind::Ident
                 && self.code.kind_at(field.first + 1) == Kind::Colon
                 && !field.contains(Kind::Error);
-            is_field.then(|| field.shown()).flatten()
+            let field = is_field.then(|| field.shown()).flatten()?;
+            Some(field.replace('<', "(").replace('>', ")"))
         });
         let fields = fields.collect::<Option<Vec<_>>>()?.join(", ");
         (!fields.is_empty() && is_short(&fields)).then_some(fields)

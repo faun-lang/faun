@@ -132,9 +132,14 @@ impl Unexpected<'_> {
         Some(SyntaxError::new(copy.span()?, message))
     }
 
-    /// Whether the brace at `open` is in the parameters of `f({x, *}) -> …`, or
-    /// before the `=` of `{x, *} = …`. The `*` can't have a name there.
+    /// Whether the brace at `open` is in the parameters of `f({x, *}) -> …` or
+    /// `|{x, *}| …`, after an `is`, or before the `=` of `{x, *} = …`. The `*`
+    /// can't have a name there.
     fn is_in_pattern(&self, open: usize) -> bool {
+        let before = open.saturating_sub(1);
+        if self.code.kind_at(before) == Kind::KwIs || self.code.begins_lambda(before) {
+            return true;
+        }
         let parameters = self.code.line + 1;
         if self.code.kind_at(parameters) == Kind::CallParen
             && let Some(close) = self.code.closing_of(parameters)
@@ -175,7 +180,7 @@ impl Unexpected<'_> {
     }
 
     /// Returns `x: 1` for `x = 1`.
-    fn updated_field(&self, field: Part<'_>) -> Option<String> {
+    pub(super) fn updated_field(&self, field: Part<'_>) -> Option<String> {
         let mark = field.first + 1;
         if self.code.kind_at(field.first) != Kind::Ident
             || !matches!(self.code.kind_at(mark), Kind::Eq | Kind::Colon)
@@ -194,7 +199,11 @@ impl Unexpected<'_> {
             && self.begins_body(open)
             && !self.begins_record(open + 1);
         is_block.then(|| {
-            let line = self.code.inside(open).and_then(Part::value);
+            let line = self
+                .code
+                .inside(open)
+                .filter(|inside| self.code.kind_at(inside.first) != Kind::Bar)
+                .and_then(Part::value);
             let message = blocks::block_in_braces(line.as_deref());
             SyntaxError::new(self.code.tokens[open].span(), message)
         })
@@ -221,13 +230,15 @@ impl Unexpected<'_> {
     }
 
     /// Whether the code after a `{` is more likely a record than a block.
-    fn begins_record(&self, first: usize) -> bool {
+    pub(super) fn begins_record(&self, first: usize) -> bool {
         match self.code.kind_at(first) {
             Kind::Ident => {}
             // `{"a": 1}` and `{...r}` are records in other languages.
             Kind::RBrace | Kind::Star | Kind::Wild | Kind::StrStart | Kind::Dot | Kind::Eof => {
                 return true;
             }
+            // `{1: a}` is a map.
+            Kind::Number | Kind::Char => return self.code.kind_at(first + 1) == Kind::Colon,
             _ => return false,
         }
         let mut after = first + 1;

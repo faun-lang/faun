@@ -1,0 +1,25 @@
+import a.b hiding (c)
+import a.Foo
+import b {A as C}
+assert a and b
+f(x) -> c & a is not B
+f(x) -> a not in xs
+f(a) -> if a + b = c then 1 else 2
+f(xs) -> xs.map(x => { return x })
+f(x) -> throw Foo(1)
+f(x) -> x -- text here
+const f = (x: Nat) => x + 1
+f = (x, y) => { x + y }
+struct T {x: List<Nat>}
+g(r) -> Circle({r: 1})
+g(r) -> Circle(r = 1, s = "a = b")
+g(rs) -> rs.map(|{x, ...s}| x)
+g(r) -> {1: 2}
+g(x) -> 'a\'b'
+enum T {
+  A
+  B
+}
+h(x) -> (
+  let y = x + 1 in y * 2
+)

@@ -59,7 +59,7 @@ impl<'a> Unexpected<'a> {
         Some(definitions::parameters_after_name(NamedFunction {
             name: self.code.text_at(name),
             parameters,
-            body: self.code.value_after(self.at).as_deref(),
+            body: self.body_from(self.at + 1).as_deref(),
         }))
     }
 
@@ -87,10 +87,20 @@ impl<'a> Unexpected<'a> {
             _ => return None,
         };
         self.code.begins_argument(first).then(|| {
-            let body = self.code.expression_from(self.at + 1);
-            let body = body.and_then(Part::translated);
+            let body = self.body_from(self.at + 1);
             self.here(foreign::lambda_with_arrow(parameters, body.as_deref()))
         })
+    }
+
+    /// Returns `x + 1` for a body `x + 1`, `{ x + 1 }` or `{ return x + 1 }`,
+    /// where `first` is the index of its first token.
+    pub(super) fn body_from(&self, first: usize) -> Option<String> {
+        if self.code.kind_at(first) != Kind::LBrace || self.begins_record(first + 1) {
+            return self.code.whole_expression(first)?.translated();
+        }
+        let mut inside = self.code.inside(first)?;
+        inside.first += usize::from(self.code.kind_at(inside.first) == Kind::KwReturn);
+        inside.value()
     }
 
     /// Returns the first token after the parameters: the `:` of `x, y: x + y`.
@@ -114,10 +124,7 @@ impl<'a> Unexpected<'a> {
         {
             return None;
         }
-        let body = self.code.inside(self.at).and_then(|mut body| {
-            body.first += usize::from(self.code.kind_at(body.first) == Kind::KwReturn);
-            body.value()
-        });
+        let body = self.body_from(self.at);
         self.function_keyword(word, self.code.part(open + 1..last), body.as_deref())
     }
 
@@ -134,8 +141,7 @@ impl<'a> Unexpected<'a> {
         {
             return None;
         }
-        let body = self.code.expression_from(end + 1);
-        let body = body.and_then(Part::translated);
+        let body = self.body_from(end + 1);
         self.function_keyword(word, self.code.part(self.at..end), body.as_deref())
     }
 
@@ -181,9 +187,8 @@ impl<'a> Unexpected<'a> {
             .map(|at| self.code.text_at(at))
             .collect();
         let body = (self.code.kind_at(end) == Kind::Arrow)
-            .then(|| self.code.expression_from(end + 1))
-            .flatten()
-            .and_then(Part::translated);
+            .then(|| self.body_from(end + 1))
+            .flatten();
         tokens::backslash_before_name(&parameters.join(", "), body.as_deref())
     }
 
