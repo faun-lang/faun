@@ -1,19 +1,16 @@
-//! Dropping definitions the entry cannot reach.
+//! Remove the definitions that the entry doesn't reach.
 //!
-//! Inlining copies a helper into its callers and fusion writes a walk in
-//! place of two, and each leaves the definition it read behind. Nothing
-//! calls it any more, but every definition is a root to the passes before
-//! this one, so it stays until this: a program keeps what its entry reaches
-//! and nothing else.
+//! Inlining and fusion copy definitions and leave the originals behind, often
+//! without callers. Earlier passes treat every definition as reachable, so
+//! these stay in the program until this pass.
 //!
-//! Function IDs are renumbered, keeping their order, so an ID held from
-//! before this names nothing or something else. Types, constructors and
-//! constants are neither dropped nor renumbered.
+//! The remaining definitions keep their order but get new IDs, so a `FnId` from
+//! before this pass is no longer valid. Types, constructors and constants keep
+//! their IDs, and none are removed.
 
 use super::{Expr, ExprId, FnId, Program};
 use crate::index::Pool;
 
-/// Keep only the definitions the entry reaches.
 pub(crate) fn sweep(program: &mut Program) {
     let entry = program.entry();
     let Reachability {
@@ -47,8 +44,8 @@ pub(super) struct Reachability {
     pub(super) calls: Vec<ExprId>,
 }
 
-/// Which definitions `entry` reaches, by function, and every call in them,
-/// each once however many bodies share it.
+/// Returns whether `entry` reaches each definition, and every call in those it
+/// reaches. A call that several bodies share is listed once.
 pub(super) fn reached(program: &Program, entry: FnId) -> Reachability {
     let mut reached = vec![false; program.functions.len()];
     let mut seen = vec![false; program.terms.exprs_count()];

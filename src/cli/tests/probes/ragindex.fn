@@ -1,5 +1,5 @@
-# `n` rows of 0 to 15 numbers in a list of lists, a row read `n` times at
-# scattered places with `get`.
+# Builds a list of `n` rows. A row is a list of 0 to 15 numbers. Reads `n` rows
+# with `get`, at scattered positions.
 
 package {}
 

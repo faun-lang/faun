@@ -1,7 +1,7 @@
-//! Print types in errors as a reader writes them.
+//! Prints types in errors as Faun code.
 //!
-//! A pair of large types is printed with `…` for the parts in which they
-//! agree, so the reader does not have to search for the difference.
+//! When two large types are printed together, the parts that agree are replaced
+//! by `…`, so that the difference is easy to find.
 
 use super::ty::{Ty, View};
 use super::unify::{Tag, entries, tags};
@@ -10,7 +10,7 @@ use faun_diagnostics::diagnostic::{DifferingPart, Types};
 use faun_diagnostics::types::Rest;
 use rustc_hash::FxHashMap as HashMap;
 
-/// Types up to this many characters are easier to read whole.
+/// Types with at most this many characters are easy to read whole.
 const SMALL: usize = 30;
 
 const ELIDED: &str = "…";
@@ -19,7 +19,8 @@ pub(super) struct TypeNames<'a> {
     pub(super) symbols: &'a Symbols,
     /// The type variables of the signature that is being checked.
     pub(super) variables: HashMap<Symbol, Ty>,
-    /// Unnamed variables to call `a`, `b`, … in this order, rather than `_`.
+    /// The variables to print as `a`, `b` and so on, in this order. Any other
+    /// variable without a name is printed as `_`.
     pub(super) letters: Vec<Ty>,
 }
 
@@ -78,7 +79,8 @@ pub(super) fn show_pair(
     })
 }
 
-/// The two types, and where they differ if they are large.
+/// Returns both types as text. If they are large, this includes the part where
+/// they differ.
 pub(super) fn show_mismatch(
     expected: impl Into<Ty>,
     found: impl Into<Ty>,
@@ -156,8 +158,8 @@ fn differing_part(expected: Ty, found: Ty) -> Option<DifferingField> {
     Some(part)
 }
 
-/// When two types display alike, number their rigid tails to show the
-/// difference.
+/// Prints two types. If they look the same, prints them again with numbers on
+/// their rigid tails, such as `*1` and `*2`.
 fn numbered_if_alike(
     expected: Ty,
     found: Ty,
@@ -181,7 +183,8 @@ fn numbered_if_alike(
     pair(Some(&rests))
 }
 
-/// What the first `*` that a signature writes in `ty` stands for.
+/// Returns the kind of thing that the first `*` in `ty` stands for: more tags
+/// or more fields.
 pub(super) fn rigid_rest(ty: Ty) -> Rest {
     fn first(ty: Ty) -> Option<Rest> {
         match ty.view() {
@@ -212,7 +215,7 @@ fn rigid_rests(ty: Ty, rests: &mut Vec<u32>) {
     }
 }
 
-/// An unknown type agrees with every other.
+/// Returns whether two types differ. An unknown type agrees with every other.
 pub(super) fn differ(a: Ty, b: Ty) -> bool {
     match (a.view(), b.view()) {
         _ if a == b => false,
@@ -303,11 +306,11 @@ impl Printer<'_> {
         shown.join(", ")
     }
 
-    /// Print `ty`, with the parts elided in which it agrees with `other`.
+    /// Prints `ty`, with `…` for each part that agrees with `other`.
     fn against(&self, ty: Ty, other: Option<Ty>) -> String {
         let other = other.map(Ty::view);
         match ty.view() {
-            // A flexible variable has no source-level identity.
+            // An inference variable has no name in the source.
             View::Var(_) => self.names.letter(ty).unwrap_or_else(|| "_".to_owned()),
             View::Rigid(_) => self.names.variable(ty).map_or_else(
                 || self.names.letter(ty).unwrap_or_else(|| "_".to_owned()),

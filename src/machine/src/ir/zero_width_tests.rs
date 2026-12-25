@@ -9,9 +9,9 @@ use num_bigint::BigUint;
 const ZERO: Class = Class::fixed(0);
 const BIT: Class = Class::fixed(1);
 
-/// The arithmetic library with the authority an entry is passed and the two
-/// routines these programs call: `read_byte!`, bounded as its routine says, and
-/// `exit!`, which does not come back.
+/// The arithmetic library, with a `Host` type and the two routines that these
+/// programs call. `read_byte!` returns a bounded number, and `exit!` doesn't
+/// return.
 struct Hosted {
     library: Library,
     host: TypeId,
@@ -35,7 +35,7 @@ impl Hosted {
         }
     }
 
-    /// Declare the entry, `main!(host)`, which leaves through `exit!`.
+    /// Declares the entry, `main!(host)`, which ends by calling `exit!`.
     fn main(&mut self, body: impl FnOnce(&mut Builder, Atom) -> Atom) {
         let p = &mut self.library.program;
         let main = p.declare_named("main!", &[parameter("host", self.host)], self.never);
@@ -43,7 +43,6 @@ impl Hosted {
         p.set_entry(main);
     }
 
-    /// Lower after running `stages`.
     fn lower(mut self, routines: &Routines, stages: impl FnOnce(&mut barb::Program)) -> Program {
         stages(&mut self.library.program);
         let program = crate::lower_built_to_machine_ir(&self.library.program, routines).unwrap();
@@ -52,8 +51,8 @@ impl Hosted {
     }
 }
 
-/// Declare `Host`, `Never`, and the routines `read_byte!` and `exit!` over `nat`,
-/// answering `(host, never, input, exit)`.
+/// Declares `Host`, `Never`, and the routines `read_byte!` and `exit!`. Returns
+/// `(host, never, input, exit)`.
 fn host_routines(p: &mut barb::Program, nat: TypeId) -> (TypeId, TypeId, FnId, FnId) {
     let host = p.declare_type("Host");
     p.define_type(host, &[constructor("Host", &[])]);
@@ -81,7 +80,7 @@ impl Natural {
     }
 }
 
-/// `n` as the chain of constructors a program writes for it.
+/// Builds `n` out of constructors, as a program would.
 fn written(b: &mut Builder, Natural { zero, succ, .. }: Natural, n: usize) -> Atom {
     let zero_value = b.con(zero, &[]);
     (0..n).fold(zero_value, |value, _| b.con(succ, &[value]))
@@ -93,7 +92,6 @@ enum Optimization {
     Unoptimized,
 }
 
-/// Every stage, or none of them.
 fn stages(optimization: Optimization) -> fn(&mut barb::Program) {
     if optimization == Optimization::Scheduled {
         barb::test_support::schedule
@@ -102,8 +100,8 @@ fn stages(optimization: Optimization) -> fn(&mut barb::Program) {
     }
 }
 
-/// Inlining and folding, without the laws that would decide a remainder
-/// outright.
+/// Inlines and folds the program, but leaves out the laws that would remove a
+/// remainder altogether.
 fn without_laws(program: &mut barb::Program) {
     barb::test_support::structural(program);
     barb::test_support::normalize(program);
@@ -137,8 +135,9 @@ fn lowers_zero_constant_with_word_entry_result() {
     }
 }
 
-/// `keep_zero!(h, n) -> if read_byte!(h) is Zero then n else Zero`: answers
-/// its parameter on one path only, so a caller still reads its result.
+/// Declares `keep_zero!(h, n) -> if read_byte!(h) is Zero then n else Zero`. It
+/// returns `n` on one path only, so its callers can't replace the result by
+/// `n`.
 fn keep_zero(p: &mut barb::Program, host: TypeId, nat: TypeId, input: FnId, zero: CtorId) -> FnId {
     let keep_params = [parameter("h", host), parameter("n", nat)];
     let keep_zero = p.declare_named("keep_zero!", &keep_params, nat);
@@ -155,10 +154,12 @@ fn keep_zero(p: &mut barb::Program, host: TypeId, nat: TypeId, input: FnId, zero
     keep_zero
 }
 
-/// A known-zero scalar is still an argument, a result and a branch result.
-/// Computing it calls `read_byte!` again: knowing the result must not erase that
-/// call. Optimized or not, since inlining would otherwise remove the calls
-/// and joins these tests are about.
+/// A program in which a number known to be zero is an argument, a result and
+/// the result of a branch.
+///
+/// Calculating the number calls `read_byte!` again, and that call must stay
+/// even though the result is known. The unoptimized mode exists because
+/// inlining removes the calls and branches that some tests check.
 fn program(bits: u16, mode: Optimization) -> Program {
     let mut hosted = Hosted::new();
     let (host, input, exit) = (hosted.host, hosted.input, hosted.exit);
@@ -202,7 +203,7 @@ fn program(bits: u16, mode: Optimization) -> Program {
     hosted.lower(&Routines::builtin().with_word(bits), stages(mode))
 }
 
-/// Whether the arms of any branch of `p` join as one value of `class`.
+/// Returns whether some branch of `p` has a single result of `class`.
 fn has_join(p: &Program, class: Class) -> bool {
     p.regions.ids().any(|id| {
         p.walk(id).any(|(op, results)| {
@@ -257,8 +258,8 @@ fn selects_zero_width_for_proven_zero_arithmetic() {
         });
         let p = hosted.lower(&routines, without_laws);
         let body = p.function(p.entry()).body().unwrap();
-        // A remainder by one is every bit below the first, which is none of
-        // them: read at no width at all rather than divided by anything.
+        // The remainder of a division by one is read as the low zero bits of
+        // the number, so there is no division.
         assert!(!p.every(body).any(|op| matches!(
             op,
             Op::Binary {
@@ -281,21 +282,22 @@ fn selects_zero_width_for_proven_zero_arithmetic() {
     }
 }
 
-/// What a comparison probe asks of the argument count.
+/// The question that a comparison program asks about its input.
 #[derive(Clone, Copy, Debug)]
 enum Probe {
     /// `equals(n, Succ(Zero))`
     IsOne,
     /// `less_than(n, Succ(Zero))`
     BelowOne,
-    /// `equals(mod(n, Succ(Zero)), Zero)`, which always holds.
+    /// `equals(mod(n, Succ(Zero)), Zero)`, which is always true.
     DividesByOne,
-    /// `less_than(n, Zero)`, which never does.
+    /// `less_than(n, Zero)`, which is always false.
     BelowZero,
 }
 
-/// Comparison, remainder and the `Bool` they answer with, its constructors
-/// in the order given: which tag means yes is up to the program.
+/// The comparisons, the remainder and the `Bool` that they return. A program
+/// may declare the constructors of `Bool` in either order, so the tag of `True`
+/// varies.
 struct Comparisons {
     bool_: TypeId,
     no: CtorId,
@@ -304,8 +306,8 @@ struct Comparisons {
     modulo: FnId,
 }
 
-/// Declare `Bool` in `order` and both comparisons and the remainder over it,
-/// clause by clause as the arithmetic library writes them.
+/// Declares `Bool` with its constructors in `order`, both comparisons and the
+/// remainder. Each has the same clauses as in the arithmetic library.
 #[expect(
     clippy::too_many_lines,
     reason = "the remainder and both comparisons are written clause by clause"
@@ -391,7 +393,7 @@ fn comparisons(
     }
 }
 
-/// `probe(n)`, answering what `probe` asks of `n`.
+/// Declares `probe(n)`, which returns the answer to `probe`.
 fn declare_probe(p: &mut barb::Program, natural: Natural, ops: &Comparisons, probe: Probe) -> FnId {
     let id = p.declare("probe", &[natural.ty], ops.bool_);
     let zero = natural.zero;
@@ -421,12 +423,11 @@ fn declare_probe(p: &mut barb::Program, natural: Natural, ops: &Comparisons, pro
     id
 }
 
-/// The program as lowering leaves it, and as the machine passes leave it.
+/// Returns the program as lowering writes it, and after the machine passes.
 ///
-/// Lowering writes a comparison as the tag it answers with, whatever reads
-/// it; the passes read a match on that tag together with it. Both are worth
-/// holding here, since what says a pass changed the shape and not the
-/// answer is running the two of them against each other.
+/// Lowering writes every comparison as the tag that it returns. The passes then
+/// join it with a match on that tag. Running both programs shows that the
+/// passes keep the answer.
 fn comparison_programs(word_bits: u16, order: [&str; 2], probe: Probe) -> (Program, Program) {
     let routines = Routines::builtin().with_word(word_bits);
     let mut p = barb::Program::default();
@@ -464,12 +465,13 @@ fn comparison_programs(word_bits: u16, order: [&str; 2], probe: Probe) -> (Progr
     });
     p.set_entry(main);
 
-    // Inlining, without the laws or folding that would decide the comparison.
+    // Inline, but leave out the laws and the folding, which would decide the
+    // comparison.
     barb::test_support::structural(&mut p);
     barb::test_support::normalize(&mut p);
     let lowered = crate::ir::lower_built(&p, &routines).unwrap();
     validate(&lowered).unwrap();
-    let optimized = crate::ir::optimize(&lowered);
+    let optimized = crate::ir::optimize(&lowered, word_bits);
     validate(&optimized).unwrap();
     (lowered, optimized)
 }

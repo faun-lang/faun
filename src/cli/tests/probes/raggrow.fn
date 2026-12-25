@@ -1,6 +1,5 @@
-# A graph of `n` vertices and eight edges for each, the edges arriving in no
-# order: a list of each vertex's edges, each edge appended to its vertex's
-# list.
+# Builds a graph of `n` vertices with eight edges for each. The edges arrive in
+# no order, and each one is appended to its vertex's list.
 
 package {}
 

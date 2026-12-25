@@ -1,13 +1,11 @@
-# Each of `n` codes looked up in a table of 64 keys, the table built where
-# it is read: a closed call, `keys(64)`, taking nothing from the walk,
-# named inside the definition the walk calls, as a pattern compiled where
-# it is matched is.
+# Looks up `n` codes in a table of 64 keys. Each lookup calls `keys(64)` to
+# build the table. The call depends on nothing in the walk, as when a program
+# compiles a fixed pattern at the place where it matches it.
 
 package {}
 
 import faun {Succ}
 
-# `count` codes, each keyed by its multiple of a large odd number.
 keys : Nat -> Map(Nat, Nat)
 keys(count) ->
   Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))

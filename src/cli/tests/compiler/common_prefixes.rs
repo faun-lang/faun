@@ -1,13 +1,13 @@
-//! A function of two sequences that passes over their equal first elements,
-//! as string order and equality do, drops their common prefix with one
-//! block comparison before its body runs.
+//! Tests functions of two sequences that skip the equal elements at the front,
+//! as string order and equality do. One block comparison drops the common
+//! prefix before the body of the function runs.
 
 use std::cmp::Ordering;
 
 use crate::support::emitted::{Emitted, Pattern, Stage};
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// Every pair of the words on standard input, in order and compared for
+/// Compares every pair of the words on standard input, for order and for
 /// equality.
 const ORDERED: &str = r#"
 sign : (Str, Str) -> Str
@@ -90,8 +90,8 @@ fn compares_strings_by_one_block_comparison() {
     );
 }
 
-/// Counting the equal first elements is not passing over them: each one
-/// adds to the result.
+/// This function counts the equal elements at the front, and each one adds to
+/// the result. So they can't be skipped.
 #[test]
 fn counts_common_prefix_element_by_element() {
     let emitted = Emitted::of(

@@ -1,19 +1,19 @@
-//! What each local of a body being read stands for in the one being written.
+//! Maps the locals of the body being read to atoms of the body being written.
 
 use crate::{Atom, Local};
 
-/// The atom each local stands for, by its level. Bodies within one another
-/// take turns to extend it, each leaving it as it was.
+/// The atom for each local, by level. Nested bodies extend the map in turn, and
+/// each restores it at the end.
 #[derive(Clone)]
 pub(super) struct Locals {
-    /// The locals below this level stand for themselves, and are not held.
+    /// Locals below this level map to themselves and aren't in `atoms`.
     itself: usize,
     atoms: Vec<Atom>,
-    /// The entries [`Self::replace`] wrote over, the last one last.
+    /// The entries that [`Self::replace`] changed, oldest first.
     replaced: Vec<(usize, Atom)>,
 }
 
-/// How much a [`Locals`] held at one point.
+/// The state of a [`Locals`] to go back to.
 #[derive(Clone, Copy)]
 pub(super) struct Mark {
     len: usize,
@@ -21,7 +21,7 @@ pub(super) struct Mark {
 }
 
 impl Locals {
-    /// `count` locals, each standing for itself.
+    /// Creates a map of `count` locals that each map to themselves.
     pub(super) const fn themselves(count: usize) -> Self {
         Self {
             itself: count,
@@ -61,7 +61,7 @@ impl Locals {
         self.atoms.extend(atoms);
     }
 
-    /// Have each local that stands for `before` stand for `after`.
+    /// Changes every entry that is `before` to `after`.
     pub(super) fn replace(&mut self, before: Atom, after: Atom) {
         if before.0.index() < self.itself {
             self.atoms = self.iter().collect();
@@ -82,8 +82,8 @@ impl Locals {
         }
     }
 
-    /// Go back to what was held at `mark`, or before it where that is what
-    /// is held already.
+    /// Goes back to the state at `mark`. Does nothing if the map is already at
+    /// an earlier state.
     pub(super) fn restore(&mut self, mark: Mark) {
         for (level, before) in self
             .replaced

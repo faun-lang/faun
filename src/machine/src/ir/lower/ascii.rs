@@ -1,11 +1,11 @@
-use barb::{CtorId, Expr, ExprId, FnId, Range, Search, SearchKey};
+use barb::{ByteKey, CtorId, Expr, ExprId, FnId, Range, Search, SearchKey};
 
 use super::{
     Binary, BufferPosition, BufferSlice, Class, Fact, Locals, LoweredValue, Lowering, Relation,
     ValueId,
 };
 use crate::ir::{
-    Builder,
+    Builder, Direction,
     block::{Block, BlockKind, Match},
 };
 
@@ -30,8 +30,9 @@ impl Lowering<'_> {
         })
     }
 
-    // Stop before the first match. The original loop still handles the
-    // match and exhaustion, including any effects on those paths.
+    // Skips the bytes before the first match of a search loop. The original
+    // loop still handles the match and the end of the list, including any
+    // effects there.
     pub(super) fn skip_misses(
         &self,
         b: &mut Builder,
@@ -138,16 +139,23 @@ impl Lowering<'_> {
     }
 }
 
-/// The search counter `count` advanced by the `skip` bytes passed over, in
-/// the counter's own class.
+/// Returns the search counter `count` plus the `skip` bytes that were passed
+/// over, in the counter's class.
 fn counted(b: &mut Builder, count: ValueId, skip: ValueId) -> ValueId {
+    let class = b.class(count);
+    if class == Class::Natural {
+        let skip = b.convert(class, skip);
+        return b.binary(Binary::Add, count, skip);
+    }
     let value = b.convert(Class::Word, count);
     let total = b.binary(Binary::Add, value, skip);
-    b.convert(b.class(count), total)
+    b.convert(class, total)
 }
 
-/// How a search matches a byte, the byte it compares with, and the count of
-/// misses it adds to, when the byte fits eight bits and the count a word.
+/// Returns how a search matches a byte, the byte it compares with, and the
+/// counter of misses if it has one.
+///
+/// The byte must fit in eight bits, and the counter must be a number.
 fn search_operands(
     b: &mut Builder,
     search: &Search,
@@ -155,7 +163,9 @@ fn search_operands(
 ) -> Option<(Match, ValueId, Option<ValueId>)> {
     let count = match search.counter.and_then(|at| locals[at].as_ref()) {
         None => None,
-        Some(&LoweredValue::One(count)) if b.class(count).fits(Class::Word, b.word()) => {
+        Some(&LoweredValue::One(count))
+            if b.class(count) == Class::Natural || b.class(count).fits(Class::Word, b.word()) =>
+        {
             Some(count)
         }
         Some(_) => return None,
@@ -165,12 +175,32 @@ fn search_operands(
             let (matching, byte) = Match::among(set);
             (matching, b.constant(Class::fixed(8), u64::from(byte)))
         }
-        SearchKey::Parameter(at) => match locals[at] {
-            Some(LoweredValue::One(key)) if b.class(key).fits(Class::fixed(8), b.word()) => {
-                (Match::Equal, key)
-            }
-            _ => return None,
-        },
+        SearchKey::Parameter(at) => {
+            let key = byte_key(b, ByteKey::Parameter(at), locals)?;
+            (Match::Equal, key)
+        }
+        SearchKey::Pair([first, second]) => {
+            let first = byte_key(b, first, locals)?;
+            let second = byte_key(b, second, locals)?;
+            let second = b.convert(Class::Word, second);
+            let second = b.shift(Class::Word, Direction::Up, second, 8);
+            let both = b.binary(Binary::Or, second, first);
+            (Match::Pair, b.convert(Class::fixed(16), both))
+        }
     };
     Some((matching, key, count))
+}
+
+/// Returns the byte that a search compares with, if its parameter is stored
+/// as a byte.
+fn byte_key(b: &mut Builder, key: ByteKey, locals: &[Option<LoweredValue>]) -> Option<ValueId> {
+    match key {
+        ByteKey::Literal(byte) => Some(b.constant(Class::fixed(8), u64::from(byte))),
+        ByteKey::Parameter(at) => match locals[at] {
+            Some(LoweredValue::One(key)) if b.class(key).fits(Class::fixed(8), b.word()) => {
+                Some(key)
+            }
+            _ => None,
+        },
+    }
 }

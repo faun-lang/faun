@@ -1,5 +1,6 @@
-# A loop that stops on its first round, only reading a list it borrows: the
-# list was copied on entry, the copy left claimed, the list released twice.
+# A loop over a borrowed list only reads it, and stops in its first round. The
+# list was copied on entry, the copy was never released, and the list itself was
+# released twice.
 
 package {}
 

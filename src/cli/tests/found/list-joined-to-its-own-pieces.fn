@@ -1,5 +1,7 @@
-# A list and a piece of it are joined under one claim, also where the piece
-# lies outside what it is joined to, either is empty, or the list is held.
+# Joins two slices of the same list, which takes one claim on it for both. If
+# the second slice is outside the first, it takes a claim of its own, so that
+# the list is copied and the slice isn't overwritten. The cases also include
+# empty slices and a list that is still used afterwards.
 joined : (List(a), Nat, Nat, Nat, Nat) -> List(a)
 joined(whole, from, size, then_from, then_size) ->
   whole.slice(from, size).concat(whole.slice(then_from, then_size))

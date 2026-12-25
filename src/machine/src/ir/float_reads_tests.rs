@@ -7,10 +7,12 @@ const ROOT: Float = Float {
     operation: Operation::Sqrt,
 };
 
-/// Which parameters of `main` are read as floats, where it calls `passing`,
-/// which starts a loop with its first two parameters and becomes `reading`
-/// with its last two. The loop reads its second as a float, and `reading`
-/// its first.
+/// Returns which parameters of `outer` are read as floats.
+///
+/// `outer` passes them to `passing`, which passes the first two to a loop and
+/// tail-calls `reading` with values from the last two. The loop reads its
+/// second parameter as a float, and `reading` reads its first. If `both` is
+/// set, `reading` also reads its first as a word.
 fn read(both: bool) -> Vec<bool> {
     let pattern = Class::fixed(64);
     let (mut p, main) = Program::new("main");
@@ -49,7 +51,7 @@ fn read(both: bool) -> Vec<bool> {
     params.iter().map(|param| reads[param.index()]).collect()
 }
 
-/// One the callee also reads as a word is a float still.
+/// A parameter that is read as both a float and a word still counts as a float.
 #[test]
 fn follows_arguments_into_calls_and_loops() {
     for both in [false, true] {

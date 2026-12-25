@@ -1,13 +1,16 @@
-//! [`Failures`] decides which definitions an earlier error leaves unchecked,
-//! and which errors to leave out, so that one mistake is reported once.
+//! Decides which definitions to skip after an error, and which errors to leave
+//! out, so that one mistake is reported once.
 //!
-//! An unsigned definition that fails has no type, so what uses it is skipped.
-//! One that checks may still contain the mistake, and then every use of it can
-//! fail, so two errors are never reported that share one. A signature tells the
-//! two sides apart, so what uses a signed definition is always checked.
+//! A definition without a signature that fails has no type, so the definitions
+//! that use it are skipped. One that passes may still contain the mistake, and
+//! then every use of it can fail. If two errors could come from the same
+//! definition without a signature, only the first is reported. A signature
+//! shows which side is wrong, so a definition that only uses signed ones is
+//! always checked.
 //!
-//! This leaves out some independent errors. The reader meets those on the next
-//! run, but cannot fix an error that follows from another.
+//! This leaves out some independent errors, which the next run reports.
+//! Reporting an error that follows from another would be worse, because the
+//! reader can't fix it.
 
 use super::{
     HashMap, HashSet, ModuleSite, PassError, PassErrors, PendingMethod, Symbol, UnsignedMethod, n,
@@ -25,10 +28,11 @@ pub(super) struct Failures<'a> {
     broken: HashSet<Symbol>,
     /// The typed definitions that a failed one uses, directly or not.
     suspects: HashSet<Symbol>,
-    /// A member derived from a signature shares the signature's site.
+    /// The sites of signatures with an error. A member derived from a signature
+    /// has the same site, and its error isn't reported again.
     signatures: HashSet<ModuleSite>,
     errors: PassErrors,
-    /// These may follow from a bound on a method that has no type.
+    /// Errors that may follow from a bound on a method that has no type.
     doubtful: PassErrors,
 }
 
@@ -73,8 +77,9 @@ impl<'a> Failures<'a> {
                 .any(|name| self.broken.contains(&name))
     }
 
-    /// A definition requires the methods in the bounds of those it uses, which
-    /// its own text does not name.
+    /// Returns whether one of the methods in `required` is broken. A definition
+    /// requires the methods in the bounds of the definitions it uses, and its
+    /// own code doesn't name them.
     pub(super) fn requires_broken(&self, required: &[PendingMethod]) -> bool {
         !self.broken.is_empty()
             && self
@@ -82,7 +87,8 @@ impl<'a> Failures<'a> {
                 .any(|method| self.broken.contains(&method))
     }
 
-    /// Add the error of functions checked together.
+    /// Adds the error of functions that were checked together, unless an
+    /// earlier error may have the same cause.
     pub(super) fn add(
         &mut self,
         error: PassError,

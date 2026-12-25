@@ -1,17 +1,19 @@
-//! Which `expect`s are examples.
+//! Finds which `expect`s are examples of a definition.
 //!
-//! An `expect` directly beneath a definition, or beneath another of its
-//! examples, with no blank line between, is an example of that definition.
-//! A comment between them does not separate them, and neither does the end
-//! of a method block.
+//! An `expect` directly below a definition, without a blank line between them,
+//! is an example of that definition. So is an `expect` directly below another
+//! of its examples. A comment or the end of a method block can come between
+//! them.
 //!
-//! The rule names an expectation and changes nothing else: `faun test`
-//! says which definition a failing example shows, and `faun docs` shows
-//! examples on their definition's page. The parser reads no blank line.
+//! This only names an expectation. `faun test` says which definition a failing
+//! example belongs to, and `faun docs` shows examples on their definition's
+//! page. The parser doesn't record blank lines, so this module looks for them
+//! in the source.
 
 use crate::ast::{Item, MethodItem, Module, Name, Span};
 
-/// For a method, `owner` names the type that contains it.
+/// An `expect` that is an example of the definition `name`. For a method,
+/// `owner` is the type that contains it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Example {
     /// The `expect`'s clause.
@@ -32,7 +34,7 @@ impl Example {
     }
 }
 
-/// The examples among `module`'s `expect`s, its method blocks' included.
+/// The examples in `module`, including those in method blocks.
 #[must_use]
 pub fn examples(module: &Module, source: &str) -> Vec<Example> {
     let mut found = Vec::new();
@@ -50,7 +52,8 @@ pub fn examples(module: &Module, source: &str) -> Vec<Example> {
         Item::Expect(clause) => Written::Expect(clause.span),
         _ => Written::Other,
     });
-    // Collected first: reading a type finds its methods' examples.
+    // Collect first, because the iterator adds the examples of methods to
+    // `found`.
     let top: Vec<_> = top.collect();
     examples_in(top.into_iter(), None, source, &mut found);
     found
@@ -68,8 +71,8 @@ fn examples_in(
     source: &str,
     found: &mut Vec<Example>,
 ) {
-    // The definition an `expect` directly below would be an example of, and
-    // where the line above that `expect` would end.
+    // The definition that an `expect` directly below would be an example of,
+    // and the end of the item above that `expect`.
     let mut above: Option<(Name, u32)> = None;
     for item in written {
         above = match item {
@@ -89,7 +92,7 @@ fn examples_in(
     }
 }
 
-/// Whether no blank line lies between `end` and `start`.
+/// Returns whether there is no blank line between `end` and `start`.
 fn adjacent(source: &str, end: u32, start: u32) -> bool {
     let between = Span {
         start: end,
@@ -97,8 +100,8 @@ fn adjacent(source: &str, end: u32, start: u32) -> bool {
     }
     .text(source);
     let lines: Vec<&str> = between.split('\n').collect();
-    // The first piece ends the line above, and the last starts the line of
-    // the `expect`.
+    // The first piece is the end of the line above. The last is the start of
+    // the line with the `expect`.
     lines
         .get(1..lines.len() - 1)
         .is_some_and(|inner| inner.iter().all(|line| !line.trim().is_empty()))
@@ -108,7 +111,8 @@ fn adjacent(source: &str, end: u32, start: u32) -> bool {
 mod tests {
     use super::examples;
 
-    /// Each `expect` that is an example, by the name a caller writes.
+    /// The name of the definition that each example belongs to, as a caller
+    /// writes it.
     fn named(source: &str) -> Vec<String> {
         let module = crate::parse(source).unwrap_or_else(|error| panic!("{error}"));
         let examples = examples(&module, source);
@@ -126,8 +130,8 @@ mod tests {
         assert_eq!(named(source), ["Box.get", "Box"]);
     }
 
-    /// Only a definition has examples: an `expect` below a signature, an
-    /// import or nothing is a test.
+    /// An `expect` below a signature, an import or nothing is a test, since
+    /// only a definition has examples.
     #[test]
     fn declines_what_no_definition_is_directly_above() {
         assert!(named("double : Nat -> Nat\nexpect 1 == 1\n").is_empty());

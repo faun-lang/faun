@@ -1,5 +1,6 @@
-# A cell the schedule builds once at the start and passes to main!, which
-# never returns and only read it: nothing released it before the exit.
+# The schedule builds a cell once at the start and passes it to `main!`, which
+# only reads it. `main!` never returns, so nothing released the cell before the
+# program exited.
 
 package {}
 

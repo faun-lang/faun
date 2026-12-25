@@ -1,5 +1,5 @@
-# What an unsigned function computes from an unsigned value has the one type
-# that the uses of both decide.
+# The values and functions here have no signatures. A value and a result
+# computed from it have the same type, which the uses of both decide.
 width = 80
 step = 3
 

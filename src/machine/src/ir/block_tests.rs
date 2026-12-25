@@ -257,12 +257,14 @@ fn search_result(
         let args = match kind {
             BlockKind::Difference => [start, b.address_of(other), count],
             BlockKind::Find(matching) => {
-                let bound = match matching {
+                let key = match matching {
                     Match::Above => 127,
                     Match::Equal => 255,
                     Match::Among(_) => 0,
+                    Match::Pair => 0xffff,
                 };
-                [start, count, b.constant(Class::fixed(8), bound)]
+                let [_, _, class] = Block::new(kind).operand_classes();
+                [start, count, b.constant(class, key)]
             }
             _ => unreachable!(),
         };
@@ -279,8 +281,9 @@ fn search_result(
     returned(&p, word_bits)
 }
 
-/// A copy of a count known exactly, written out as loops: what they count
-/// is a word, not the count, which a later pass would read as always it.
+/// The copy has a length of exactly five, and it is written as loops. Their
+/// counters must have the class of a word. If they had the length's class, a
+/// later pass would treat them as always five.
 #[test]
 fn counts_a_copy_of_a_known_count_in_words() {
     use super::block::{Block, BlockKind, Overlap};

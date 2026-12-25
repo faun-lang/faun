@@ -1,16 +1,15 @@
-//! A call to a function whose body only answers numbers it writes is those
-//! numbers. Lowering writes such a body where the tier above proved every
-//! arm but one unreachable, as a list's tail compared with nothing once
-//! the caller has proven it empty; leaving the call costs its frame and the
-//! arguments evaluated for it, and the function, inlined, does nothing.
+//! Replaces a call with constants if the function only returns constants.
+//!
+//! Lowering writes such a function when Barb has proved all arms but one
+//! unreachable. For example, a comparison with a list's tail becomes a constant
+//! once the list is known to be empty. Without this pass, the call would still
+//! set up a frame and compute its arguments.
 
 use std::collections::BTreeMap;
 
 use crate::ir::rewrite::{self, Pass, Rebuild};
 use crate::ir::{Builder, Exit, FunctionId, Op, Program, RegionId, ValueId};
 
-/// `program`, each call to a function answering only constants replaced by
-/// them.
 pub(super) fn replace_constant_calls(program: &Program) -> Program {
     let constants: BTreeMap<_, _> = program
         .functions()
@@ -27,8 +26,7 @@ pub(super) fn replace_constant_calls(program: &Program) -> Program {
     rewrite::rebuild(program, &mut ConstantCalls(constants))
 }
 
-/// What a body answers, where it writes nothing but constants and returns
-/// them.
+/// Returns the constants that `body` returns, if it does nothing else.
 fn constants_returned(program: &Program, body: RegionId) -> Option<Vec<u64>> {
     let region = program.region(body);
     let terminator = region.terminator.filter(|t| t.exit == Exit::Return)?;

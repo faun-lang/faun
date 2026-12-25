@@ -42,7 +42,7 @@ impl<'a> Walk<'a> {
 impl Pass<'_> {
     pub(super) fn reusable_map(&self, id: FunctionId) -> Option<&Map> {
         let map = self.reuse.maps.get(&id)?;
-        self.owned[id.index()][0].then_some(map)
+        self.owned[id][0].then_some(map)
     }
 
     pub(super) fn map(&self, b: &mut Builder, body: RegionId, params: &[ValueId], map: &Map) {
@@ -56,9 +56,10 @@ impl Pass<'_> {
         let empty = b.compare(Relation::Equal, input.len, zero);
         let private = map.private(source, &self.owned);
         let mut outputs = map.outputs(params);
-        // Keep even a backed empty slice in its slot. A private recursive
-        // call always returns its input descriptor, so the parent need
-        // only store the changed scalar fields.
+        // An empty list keeps its buffer, even if the buffer has storage. If
+        // the buffer is private, the function always returns the buffer, start
+        // and length that it was given. A caller that stores the result in the
+        // parent then only has to write the other fields that changed.
         if private {
             let end = outputs.len();
             outputs[end - 3..].copy_from_slice(&params[..3]);
@@ -142,8 +143,9 @@ impl Pass<'_> {
         self.exit(b, map.step, end);
     }
 
-    // A leaf returns the initial fold state and empty output without
-    // passing all the captures into a recursive call.
+    // If the child is empty, the result is the initial fold state and an empty
+    // list. Returning it here avoids passing all the captured values to a
+    // recursive call.
     fn map_child(
         &self,
         b: &mut Builder,
@@ -152,8 +154,9 @@ impl Pass<'_> {
         args: &[ValueId],
         results: &[ValueId],
     ) -> Vec<ValueId> {
-        // The canonical empty buffer holds no claim. Other empty slices
-        // take the ordinary call, which releases their backing storage.
+        // Only the shared empty buffer is handled here, because it has no
+        // claim. Any other empty list goes through the call, which releases its
+        // buffer.
         let vacant = self.shapes.empty(b, walk.map.shape);
         let empty = b.compare(Relation::Equal, self.value(args[0]), vacant);
         let classes: Vec<_> = results
@@ -181,7 +184,9 @@ impl Pass<'_> {
     }
 
     fn claim_child_for_copy(&self, b: &mut Builder, walk: &Walk) {
-        // The unique slot passes its claim to the call and takes the result.
+        // If the slot is unshared, its claim is passed to the call, and the
+        // result is stored in its place. Otherwise the child needs another
+        // claim.
         let child = walk.map.child;
         b.unless(walk.unique, |b| {
             self.retained(b, self.source.class(child), child);
@@ -231,9 +236,11 @@ impl Pass<'_> {
         )
     }
 
-    // Unchanged scalar fields may be needed before recursion and again
-    // only on the copy path. Reload there instead of keeping them live
-    // across every call. The shared source slot cannot be overwritten.
+    // Loads unchanged numbers from the old element again before it is copied.
+    // They may be needed before the recursive call and then only for the copy,
+    // so loading them again is cheaper than keeping them in registers across
+    // every call. This path runs only if the buffer is shared, so nothing has
+    // overwritten the old element.
     fn reload_unchanged(
         &self,
         b: &mut Builder,

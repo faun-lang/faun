@@ -1,7 +1,8 @@
-//! Arms of a match that do the same, which one test or none tells apart.
+//! Merges the arms of a match that do the same thing.
 //!
-//! A wildcard is written out for each constructor it stands for, so naming
-//! four of an enumeration's sixty-four leaves sixty arms alike.
+//! A wildcard is expanded to one arm for each constructor that it covers. A
+//! match that names four constructors of an enumeration with 64 therefore has
+//! 60 equal arms.
 
 use barb::{Arm, Atom, Body, Expr, ExprId};
 
@@ -27,8 +28,8 @@ impl Levels {
 }
 
 impl Lowering<'_> {
-    /// `arms` with the largest set of those alike kept as one, last, where
-    /// nothing is left to ask. A match whose arms are all alike is gone
+    /// Replaces the largest set of equal arms with a single last arm, which
+    /// needs no test. A match whose arms are all equal was already removed
     /// before lowering.
     pub(super) fn with_default(&self, arms: Vec<Arm>) -> Vec<Arm> {
         let mut alike: Vec<(Arm, usize)> = Vec::new();
@@ -55,9 +56,9 @@ impl Lowering<'_> {
         kept
     }
 
-    /// Whether two bodies say the same, term for term, with the same known
-    /// of each: an arm knows which constructor it is of, so what is known of
-    /// one may not hold of another.
+    /// Returns whether two bodies are the same, including the facts known about
+    /// each expression. An arm knows its constructor, so a fact that is true in
+    /// one arm may be false in another.
     fn same_body(&self, a: Body, b: Body) -> bool {
         self.same_body_at(
             a,

@@ -1,17 +1,17 @@
-# Find the start below a limit whose Collatz chain is the longest: halve an
-# even number, triple an odd one and add one, until it is 1.
+# Finds the start below a limit that has the longest Collatz chain. A chain
+# halves an even number, or triples an odd one and adds one, until it reaches 1.
 
-# How many steps take `n` to 1, counted on from `count`. Whether every
-# chain stays bounded is the Collatz conjecture, so no bound on `n` can be
-# proved, nor on how many steps it takes. A chain from below 100,000 stays
-# below 2^32, so both are 64-bit words.
+# Counts the steps from `n` to 1, starting from `count`. Nobody has proved that
+# every chain stays bounded, so the compiler can't either. A chain from a start
+# below 100,000 stays below 2^32, which fits in a `U64`.
 steps : (U64, U64) -> U64
 steps(n, count)
   if n == 1 then count
   if n % 2 == 0 then steps(n / 2, count + 1)
   else steps(3 * n + 1, count + 1)
 
-# The start with the most steps and how many it takes; the first of equals.
+# Returns the start with the most steps, and its steps. The first one wins a
+# tie.
 longest : Nat -> (Nat, Nat)
 longest(limit) -> List.range(limit).drop(1).fold((1, 0), |(best, most), start| (
   count = steps(U64.wrap(start), 0).to_nat()

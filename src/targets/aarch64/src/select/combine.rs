@@ -1,9 +1,9 @@
-//! Pairs of selected instructions that `AArch64` does in one, where the first
-//! has no reader but the second: a product added or subtracted, and a
-//! choice on one bit.
+//! Combines two selected instructions into one that `AArch64` has. An addition
+//! of a product becomes `madd`, for example, and a choice on one bit becomes
+//! `tst` and `csel`.
 //!
-//! Each pair must be in one block, so that the instruction left keeps its
-//! place in or out of a loop.
+//! The first instruction must have no reader but the second. Both must be in
+//! the same block, so that nothing moves into or out of a loop.
 
 use super::{Arm64, BlockId, Extra, Inst, InstId, Opcode, Terminator, VReg};
 use crate::machine::{ProductOp, RegisterWidth, add_immediate, mask};
@@ -11,10 +11,12 @@ use faun_machine::ir::Direction;
 use faun_regalloc::selection::{Draft, Immediate, Selector, append};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// An integer product that only an addition or subtraction reads becomes
-/// `madd` or `msub`. Float arithmetic never comes here: it is
-/// [`Opcode::Float`], and a product rounded once in place of twice would
-/// change its result.
+/// Turns an integer product that is read only by an addition or subtraction
+/// into `madd` or `msub`.
+///
+/// Float products have another opcode, [`Opcode::Float`], so they aren't
+/// changed here. A fused float instruction rounds once instead of twice, which
+/// can give a different result.
 #[expect(
     clippy::too_many_lines,
     reason = "one walk over each block, pairing as it goes"
@@ -34,8 +36,8 @@ pub(super) fn products(selector: &mut Selector<'_, Arm64>) {
             };
             let operands = &draft.operands[inst.operands.range()];
             match inst.opcode {
-                // A multiplier that shifts and adds stays: see
-                // `multiplier` in lowering.
+                // Lowering turns some constant multipliers into shifts and
+                // additions. Leave those alone. See `multiplier` in lowering.
                 Opcode::Multiply
                     if reads[result.index()] == 1
                         && constants[operands[1].index()]
@@ -46,9 +48,10 @@ pub(super) fn products(selector: &mut Selector<'_, Arm64>) {
                 }
                 Opcode::Add | Opcode::Subtract => {
                     let (left, right) = (operands[0], operands[1]);
-                    // A product less a number is not one instruction. A
-                    // number that lowering adds as an immediate, which it
-                    // does only on the right, costs no instruction.
+                    // `msub` computes `z - x * y`, so `x * y - z` can't be
+                    // fused. In `x * y + 5`, lowering adds the 5 as an
+                    // immediate, which it does only on the right. Fusing would
+                    // save nothing there.
                     let immediate =
                         constants[right.index()].is_some_and(|number| fits_add(number, bits));
                     let pairs: &[(VReg, VReg)] = match inst.opcode {
@@ -84,9 +87,11 @@ pub(super) fn products(selector: &mut Selector<'_, Arm64>) {
     }
 }
 
-/// A choice on one bit of a value, which only the choice reads, becomes
-/// `tst` of that bit and `csel`: a sign extracted by a shift, a bit kept
-/// by a mask, or the low bit a conversion keeps.
+/// Turns a choice on one bit into `tst` of that bit and `csel`, if only the
+/// choice reads the bit.
+///
+/// The bit can come from a shift that extracts the sign, from a mask with one
+/// bit, or from a conversion that keeps only the lowest bit.
 pub(super) fn bit_selects(selector: &mut Selector<'_, Arm64>) {
     let reads = reads(selector);
     let constants = constants(selector);
@@ -150,13 +155,14 @@ fn multiply_add(
     }
 }
 
-/// The one bit of its first operand that `inst` keeps, in place, if it
-/// keeps one alone.
+/// If the result of `inst` depends on just one bit of its first operand,
+/// returns that bit as a mask.
 fn one_bit(inst: Inst, operands: &[VReg], constants: &[Option<u64>]) -> Option<u64> {
     let sign = 1 << 63;
     match (inst.opcode, inst.immediate) {
-        // A shift by 32 or more shifts the whole register, so the sign is
-        // all that is left of it, as of a shift by a register.
+        // Shifts by an immediate of 32 or more shift the full 64 bits, and so
+        // do shifts by a register. A shift down by 63 therefore leaves the
+        // sign.
         (
             Opcode::Shift,
             Immediate::Shift {
@@ -178,7 +184,7 @@ fn fits_add(number: u64, bits: u16) -> bool {
     add_immediate(number & mask).is_some() || add_immediate(number.wrapping_neg() & mask).is_some()
 }
 
-/// How many operands, conditions and edges read each value.
+/// Counts the operands, conditions and block arguments that read each value.
 fn reads(selector: &Selector<'_, Arm64>) -> Vec<u32> {
     let draft = &selector.draft;
     let mut reads = vec![0; draft.widths.len()];
@@ -210,7 +216,7 @@ fn reads(selector: &Selector<'_, Arm64>) -> Vec<u32> {
     reads
 }
 
-/// The number each value is, where a constant defines it.
+/// Returns the number in each value that a constant instruction defines.
 fn constants(selector: &Selector<'_, Arm64>) -> Vec<Option<u64>> {
     let draft = &selector.draft;
     let mut constants = vec![None; draft.widths.len()];
@@ -236,8 +242,8 @@ mod tests {
     use barb::float::{Float, Format, Operation};
     use faun_machine::ir::{Binary, Class, Direction, Program, Relation};
 
-    /// What `body` selects to, as the one function `main` calls with three
-    /// words.
+    /// Compiles `body` as a function of three words that `main` calls, and
+    /// returns the program's instructions.
     fn selected(
         results: usize,
         body: impl FnOnce(&mut faun_machine::ir::Builder, &[faun_machine::ir::ValueId]),
@@ -256,8 +262,8 @@ mod tests {
             .to_vec()
     }
 
-    /// A product only a sum or a difference reads is `madd` or `msub`; one
-    /// read twice, or less a number, stays `mul`.
+    /// A product stays `mul` if it's read twice, or if something is subtracted
+    /// from it.
     #[test]
     fn fuses_a_product_into_its_only_sum() {
         let instructions = selected(5, |b, args| {
@@ -292,8 +298,7 @@ mod tests {
         );
     }
 
-    /// Faun rounds every float operation on its own, so a float product
-    /// that a float sum reads stays `fmul` and `fadd`.
+    /// Faun rounds every float operation separately.
     #[test]
     fn leaves_a_float_product_and_sum_apart() {
         for format in [Format::Binary32, Format::Binary64] {
@@ -337,8 +342,8 @@ mod tests {
         }
     }
 
-    /// A choice on the sign, by either shift, or on one masked bit, tests
-    /// that bit in place; a choice on two bits still compares.
+    /// The sign is tested with both kinds of shift. A choice on two bits still
+    /// needs a comparison.
     #[test]
     fn chooses_on_one_bit_with_tst() {
         let instructions = selected(4, |b, args| {
@@ -375,8 +380,8 @@ mod tests {
         assert_eq!(selects, 4, "{instructions:?}");
     }
 
-    /// A branch on whether the low bit is clear, which compares the bit
-    /// with a constant that writes nothing, is `tbz` of the source.
+    /// `bit == 0` is a comparison with a constant, and neither gets an
+    /// instruction. The branch tests the bit in the register it came from.
     #[test]
     fn branches_on_a_compared_bit_with_tbz() {
         let instructions = selected(1, |b, args| {

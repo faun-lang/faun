@@ -224,6 +224,17 @@ impl<R: Register> Code<R> {
         &self.specs[inst.specs.range()][usize::from(inst.result.is_some())..]
     }
 
+    /// The registers that an operand or the result of `inst` must be in.
+    pub(super) fn fixed_registers(&self, inst: &Inst) -> RegSet {
+        let mut fixed = RegSet::EMPTY;
+        for spec in &self.specs[inst.specs.range()] {
+            if let Constraint::Fixed(reg) = spec.constraint {
+                fixed.insert(reg);
+            }
+        }
+        fixed
+    }
+
     pub(super) fn read_at_end(&self, block: BlockId) -> impl Iterator<Item = VReg> + '_ {
         let terminator = self.blocks[block].terminator;
         let args = terminator.operands().map(|at| self.operands[at]);

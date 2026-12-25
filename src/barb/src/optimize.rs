@@ -5,7 +5,9 @@ use super::split::CountedSequences;
 use super::target::{ChainRelease, Recursions};
 use std::cell::OnceCell;
 
-use super::{Facts, FnId, HostRead, InlineLimits, Program, ReturnedPiece, Target};
+use super::{
+    Detail, Facts, FnId, HostRead, InlineLimits, Program, Rendering, ReturnedPiece, Target,
+};
 
 /// A program optimized for a target, with what is known of it there.
 ///
@@ -66,11 +68,14 @@ impl Optimized {
         })
     }
 
-    /// The program in text, each definition recognized as an operation
-    /// shown as that operation, with what is known of it.
+    /// The whole program as text, with each recognized operation shown by its
+    /// name.
     #[must_use]
     pub fn render(&self) -> String {
-        self.program.render_analyzed(&self.facts)
+        self.program.render_with(Rendering {
+            functions: None,
+            detail: Detail::Operations(self),
+        })
     }
 }
 
@@ -181,7 +186,6 @@ const SIMPLIFICATION: &[Pass] = &[
     ("inline", |program| {
         super::normalize::inline_with_identities(program, InlineLimits::for_program(program));
     }),
-    ("downward", super::downward::downward),
     ("from-end", super::from_end::from_end),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),
@@ -205,7 +209,6 @@ const SPECIALIZATION: &[Pass] = &[
 ];
 
 const CLEANUP: &[Pass] = &[
-    ("resweep", super::sweep::sweep),
     ("slices", slices),
     ("unreverse", super::reversed::unreversed),
     ("products", super::unpack::products),

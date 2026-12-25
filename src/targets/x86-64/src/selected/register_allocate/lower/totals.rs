@@ -1,4 +1,4 @@
-//! A run of batches of bytes, taken into totals.
+//! Writes the loop that computes totals over batches of bytes, such as a sum.
 
 use faun_machine::ir::Direction;
 use faun_machine::ir::byte_lanes::{Chunk, Run, Taken, Total};
@@ -10,11 +10,12 @@ use crate::machine::{
 };
 use crate::selected::lanes::{Totaling, is_steady};
 
-/// The most of a lane that is not negative as a signed number.
+/// The largest 16-bit number that is positive when read as signed.
 const SIGNED: u64 = 0x7fff;
 
-/// `args` are the index, the end, where the totals go, the weights where
-/// there are any, and what the steps read.
+/// Writes the loop for `run`. `args` holds the index, the end, the address for
+/// the totals, the address of the weights if there are any, and then the
+/// registers that the steps read.
 pub(super) fn emit(asm: &mut Assembler, chunk: &Chunk, run: &Run, args: &[Reg], disp: i32) {
     let regs = Totaling::of(chunk, run).expect("selection found registers");
     let [index, end, into, ref inputs @ ..] = *args else {
@@ -36,7 +37,8 @@ pub(super) fn emit(asm: &mut Assembler, chunk: &Chunk, run: &Run, args: &[Reg], 
     asm.bind(again);
     let changes = |step: &_| !is_steady(step);
     steps(asm, chunk, &regs.steps, inputs, disp, addr, changes);
-    // A sum of sums adds the sum as it was before this batch.
+    // Go backwards, because a total of prefixes adds the sum from before this
+    // batch, and that sum comes earlier in the list.
     for place in (0..run.totals.len()).rev() {
         take(asm, run, &regs, place);
     }
@@ -54,13 +56,14 @@ pub(super) fn emit(asm: &mut Assembler, chunk: &Chunk, run: &Run, args: &[Reg], 
     }
 }
 
-/// Sets each register that a batch adds to, or that is the same for all.
+/// Sets the totals to their starting values, and the ones and the weights that
+/// every batch uses.
 fn begin(asm: &mut Assembler, run: &Run, regs: &Totaling, weights: &[Reg]) {
     let at = COPY_SCRATCH;
     for (total, &reg) in run.totals.iter().zip(&regs.totals) {
         joined(asm, Joined::Xor, reg, reg, reg);
         if matches!(total.taken, Taken::Least | Taken::And) {
-            // Equal to itself, so all ones.
+            // A register compares equal to itself, which sets every bit.
             asm.bytes(
                 ByteVector::Equal {
                     dst: reg,
@@ -99,7 +102,6 @@ fn shift(asm: &mut Assembler, direction: Direction, bits: LaneBits, by: u8, dst:
     asm.packed(op, dst, src);
 }
 
-/// Adds a batch to the total at `place`.
 fn take(asm: &mut Assembler, run: &Run, regs: &Totaling, place: usize) {
     let Total { taken, step, most } = run.totals[place];
     let (total, lanes, scratch) = (regs.totals[place], regs.steps[step], regs.scratch);
@@ -131,7 +133,8 @@ fn take(asm: &mut Assembler, run: &Run, regs: &Totaling, place: usize) {
     joined(asm, op, total, total, lanes);
 }
 
-/// Adds `lanes` to lanes twice as wide, the high ones and then the low.
+/// Adds unsigned 16-bit lanes to 32-bit ones, first the high lane of each pair
+/// and then the low lane.
 fn add_unsigned(asm: &mut Assembler, total: Reg, lanes: Reg, scratch: Reg) {
     use Direction::{Down, Up};
     let bits = LaneBits::ThirtyTwo;
@@ -142,7 +145,8 @@ fn add_unsigned(asm: &mut Assembler, total: Reg, lanes: Reg, scratch: Reg) {
     joined(asm, Joined::Add32, total, total, scratch);
 }
 
-/// Leaves the total at `place` in the low word of its register.
+/// Adds up or combines the lanes of the total at `place`, and leaves the result
+/// in the low 64 bits of its register.
 fn gather(asm: &mut Assembler, regs: &Totaling, place: usize, Total { taken, .. }: Total) {
     let (total, scratch) = (regs.totals[place], regs.scratch);
     let op = match taken {
@@ -151,7 +155,8 @@ fn gather(asm: &mut Assembler, regs: &Totaling, place: usize, Total { taken, .. 
             Joined::Add64
         }
         Taken::Prefixes => {
-            // Each batch before a lane's adds to all sixteen of its lanes.
+            // A batch has 16 lanes, and the sum of the earlier batches is part
+            // of the prefix at each of them. So that part counts 16 times.
             let within = regs.within[place].expect("a register for each prefixes");
             widen(asm, total, scratch);
             shift(asm, Direction::Up, LaneBits::SixtyFour, 4, total, total);
@@ -184,7 +189,7 @@ fn gather(asm: &mut Assembler, regs: &Totaling, place: usize, Total { taken, .. 
     }
 }
 
-/// Lanes of 32 bits added to their neighbours in lanes of 64.
+/// Adds each pair of 32-bit lanes into one lane of 64 bits.
 fn widen(asm: &mut Assembler, lanes: Reg, scratch: Reg) {
     shift(
         asm,

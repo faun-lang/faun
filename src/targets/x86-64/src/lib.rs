@@ -184,7 +184,6 @@ impl Target for X86_64 {
                 Level::V3 | Level::V4 => Batch::Sixteen,
             }),
             prefer_select: true,
-            reuse_quotient: true,
             constant_division_bits: WORD_BITS,
             software_division: false,
             joined_reads: WORD_BITS,

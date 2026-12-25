@@ -1,11 +1,12 @@
-//! Which place writes each record field's and tag's name, for an editor that
-//! asks where else one is written.
+//! Identifies each place that writes the name of a record field or a tag, so
+//! that an editor can find the other places that write the same one.
 //!
-//! A record or a tag has no declaration that its labels could refer to, so
-//! each place that writes one has an identity of its own, a type that nothing
-//! else has. A record holds its fields' identities in further fields, and a
-//! tag holds its own after its values. Inference then meets two identities
-//! wherever it makes two labels one, through any alias, row or signature.
+//! Records and tags have no declaration that these labels could refer to. Each
+//! place that writes a label therefore gets its own identity, which is a type
+//! that nothing else uses. A record has an extra field for the identity of each
+//! of its fields, and a tag has its identity after its values. When inference
+//! unifies two labels, through any alias, row or signature, it also compares
+//! their identities, which shows that the labels are the same.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -13,9 +14,10 @@ use super::{ModuleId, Scope, Symbol, Symbols, h, s};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Label {
-    /// The field that holds the identity in a record.
+    /// The extra field that contains the identity in a record.
     pub(crate) beside: Symbol,
-    /// A type, and the constructor of its one value.
+    /// A type that has one value. The constructor of that value has the same
+    /// name.
     pub(crate) identity: Symbol,
 }
 
@@ -33,11 +35,13 @@ impl Label {
     }
 }
 
-/// The identity of every label of the checked standard library, which has no
-/// places. No name that a program writes has a `'`.
+/// The identity of every label in the standard library, which is checked
+/// separately and has no places for its labels. No name in a program can
+/// contain a `'`.
 pub(crate) const UNWRITTEN: &str = "'";
 
-/// The field that holds the identity of the field `label`.
+/// Returns the name of the field that contains the identity of the field
+/// `label`.
 pub(crate) fn beside(label: Symbol, symbols: &mut Symbols) -> Symbol {
     let text = format!("{}'", symbols.text(label));
     symbols.intern(&text)
@@ -48,7 +52,8 @@ pub(crate) fn beside(label: Symbol, symbols: &mut Symbols) -> Symbol {
 pub(crate) struct Labels {
     module: ModuleId,
     pub(crate) places: HashMap<s::Span, Label>,
-    /// The labels of the expressions that read a field or are a tag alone.
+    /// The labels of the expressions that read a field, or that are a tag
+    /// without values.
     pub(crate) sites: HashMap<h::SiteId, Label>,
 }
 
@@ -84,7 +89,7 @@ impl Labels {
 }
 
 impl Scope {
-    /// The label that `name` writes, where labels are asked for.
+    /// Creates the label that `name` writes, if an editor asked for labels.
     pub(super) fn label(
         &self,
         name: s::Name,
@@ -94,7 +99,8 @@ impl Scope {
         self.with_labels(|labels| labels.add(name, spelling, symbols))
     }
 
-    /// Give another name the identity of `label`, which one record has once.
+    /// Gives `name` the identity of `label`. An update of `a.b` and `a.c`
+    /// writes `a` twice, but the record has one field `a`.
     pub(super) fn label_again(&self, name: s::Name, label: Label) {
         self.with_labels(|labels| labels.places.insert(name.0, label));
     }

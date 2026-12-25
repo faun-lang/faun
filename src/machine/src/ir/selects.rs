@@ -1,10 +1,11 @@
-//! A choice of two values written as a branch, for a target with no
-//! instruction that chooses: an if whose arms yield the two values.
+//! Replaces [`Op::Select`] with a branch, for targets that have no instruction
+//! for choosing between two values.
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Op, Program, ValueId};
 
-/// `program` with each [`Op::Select`] an if.
+/// Returns `program` with each [`Op::Select`] replaced by an `if` whose arms
+/// yield the two values.
 #[must_use]
 pub fn expand_selects(program: &Program) -> Program {
     if !program.ops.iter().any(|op| matches!(op, Op::Select { .. })) {

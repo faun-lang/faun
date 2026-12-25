@@ -7,10 +7,10 @@
 
 use super::{Marks, Parsed, Parser};
 use crate::ast::Span;
+use crate::code::row_start;
 use crate::error::SyntaxError;
 use crate::lex::Kind;
 use crate::lines::Read;
-use crate::nearby::row_start;
 use faun_diagnostics::ERRORS_SHOWN;
 
 /// The place that contains the lines.
@@ -180,7 +180,7 @@ impl Parser<'_> {
     }
 
     fn row_column(&self, at: usize) -> usize {
-        self.unexpected().column(self.row_start(at))
+        self.code().column(self.row_start(at))
     }
 }
 

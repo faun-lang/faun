@@ -1,13 +1,8 @@
-//! Scoped construction of function bodies.
+//! Builds function bodies.
 //!
-//! [`Program::define`] starts construction; this module owns the temporary
-//! bindings and local levels used to build a body.
-//!
-//! Every operation returns an [`Atom`], and the `Let` that binds it is
-//! written for you: A-normal form is the shape of the IR, not a burden on
-//! whoever constructs it. A caller never names a local, and sees an
-//! [`ExprId`] only through [`Builder::call_site`], to map an error naming
-//! that call back to the source it came from.
+//! [`Program::define`] creates a [`Builder`]. Each operation on it adds a
+//! binding and returns the [`Atom`] that reads it, so the caller never writes a
+//! `Let` or numbers a local.
 
 use num_bigint::BigUint;
 
@@ -16,12 +11,11 @@ use super::places::{PlaceId, Places};
 use super::program::Program;
 use super::{ConstructionError, Value};
 
-/// Builds one function's body.
+/// Builds the body of one function.
 ///
-/// Bindings accumulate in order and become a `Body` when the scope
-/// closes, which is what lets an operation hand back an atom. Locals are de
-/// Bruijn levels, so the level a binding takes is fixed the moment it is
-/// emitted and no renaming is ever needed.
+/// Bindings are collected in order and become a `Body` when the scope closes.
+/// Locals are numbered by de Bruijn level, so a binding keeps its number when
+/// more code is added around or after it.
 #[derive(Debug)]
 pub struct Builder<'a> {
     program: &'a mut Program,
@@ -30,7 +24,7 @@ pub struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    /// Build a root scope with the function's parameters as its first locals.
+    /// Builds a body whose first locals are the function's parameters.
     pub(super) fn build(
         program: &mut Program,
         arity: u32,
@@ -44,14 +38,17 @@ impl Builder<'_> {
         builder.scope(arity, build)
     }
 
-    /// Where source wrote what the program holds.
+    /// Returns the source locations that the program records.
     #[must_use]
     pub const fn places(&self) -> &Places {
         self.program.places()
     }
 
-    /// Save where source wrote the expression just emitted, if `value` is
-    /// it. A match is not one: what tests its patterns is for the arms.
+    /// Records the source location of the expression just added, if `value`
+    /// reads it.
+    ///
+    /// It does nothing for a match, because the arms record their own
+    /// locations.
     pub fn note_expression(&mut self, value: Atom, place: PlaceId) {
         if self.level.checked_sub(1).map(Local) == Some(value.0)
             && let Some(&expression) = self.pending.last()
@@ -64,19 +61,19 @@ impl Builder<'_> {
         }
     }
 
-    /// A saturated constructor application.
+    /// Adds a saturated constructor application.
     pub fn con(&mut self, ctor: CtorId, args: &[Atom]) -> Atom {
         let args = self.program.terms.store_atoms(args.iter().copied());
         self.emit(Expr::Con(ctor, args))
     }
 
-    /// A saturated call to a top-level name.
+    /// Adds a saturated call of a definition.
     pub fn call(&mut self, function: FnId, args: &[Atom]) -> Atom {
         let args = self.program.terms.store_atoms(args.iter().copied());
         self.emit(Expr::Call(function, args))
     }
 
-    /// Hold a number in the program's pool, for [`Self::known`].
+    /// Stores a number in the program's pool, to be read with [`Self::known`].
     ///
     /// # Errors
     /// If the type is undefined or is not a natural-number shape.
@@ -84,7 +81,7 @@ impl Builder<'_> {
         self.program.intern_number(id, value)
     }
 
-    /// Hold an arbitrary-precision natural in the program's pool.
+    /// Stores a natural of any size in the program's pool.
     ///
     /// # Errors
     /// If the type is undefined or is not a natural-number shape.
@@ -92,7 +89,7 @@ impl Builder<'_> {
         self.program.intern_natural(id, value)
     }
 
-    /// Validate and hold a constructor value in the program's pool.
+    /// Checks a constructor value and stores it in the program's pool.
     ///
     /// # Errors
     /// If the value does not have the declared type and shape.
@@ -100,7 +97,8 @@ impl Builder<'_> {
         self.program.intern(id, value)
     }
 
-    /// Hold bytes in a spine whose one element field is a natural, or wraps one.
+    /// Stores bytes as a list in the program's pool. The element type must be a
+    /// natural or wrap one.
     ///
     /// # Errors
     /// If the type is undefined or does not have that structural shape.
@@ -108,19 +106,22 @@ impl Builder<'_> {
         self.program.intern_byte_spine(id, bytes)
     }
 
-    /// A value known outright.
+    /// Adds a binding of a constant from the pool.
     pub fn known(&mut self, value: ConstId) -> Atom {
         self.emit(Expr::Static(value))
     }
 
-    /// One arm per constructor of `owner`, in tag order, so a match is
-    /// exhaustive by construction. Each arm binds its constructor's fields
-    /// as the next locals; sibling arms take the same ones, being
-    /// alternatives rather than a sequence.
+    /// Adds a match on `scrutinee`, whose type is `owner`. `arm` is called for
+    /// each constructor of `owner` in tag order, so the match is always
+    /// exhaustive.
+    ///
+    /// `arm` gets the constructor and the locals of its fields. Two arms use
+    /// the same numbers for their locals.
     ///
     /// # Panics
     ///
-    /// If the type outgrew the constructors it may have.
+    /// If the type has more constructors than fit in a `u32`, or a constructor
+    /// has more fields than that.
     pub fn match_(
         &mut self,
         scrutinee: Atom,
@@ -142,13 +143,12 @@ impl Builder<'_> {
         self.emit(Expr::Match(scrutinee, arms))
     }
 
-    /// Bind an expression to the next local and answer it.
+    /// Adds `expr` as the next binding and returns its local.
     fn emit(&mut self, expr: Expr) -> Atom {
         let id = self.program.terms.push(expr);
         self.bind(id)
     }
 
-    /// Bind an expression already pushed, as the next local.
     fn bind(&mut self, id: ExprId) -> Atom {
         self.pending.push(id);
         let bound = Atom(Local(self.level));
@@ -156,7 +156,8 @@ impl Builder<'_> {
         bound
     }
 
-    /// Build a nested scope that first binds `bound` locals of its own.
+    /// Builds a nested scope whose first `bound` locals are bound by the scope
+    /// itself.
     fn scope(&mut self, bound: u32, build: impl FnOnce(&mut Self, &[Atom]) -> Atom) -> Body {
         let outer = std::mem::take(&mut self.pending);
         let level = self.level;
@@ -171,9 +172,9 @@ impl Builder<'_> {
         body
     }
 
-    /// This scope's bindings, with its result as the tail. A result that is
-    /// the last binding becomes the tail itself rather than a binding an
-    /// atom then reads back, since nothing after it could have read it.
+    /// Ends the scope with `result` as its tail. If `result` reads the last
+    /// binding, that expression becomes the tail, since nothing else can read
+    /// it.
     fn close(&mut self, result: Atom) -> Body {
         let mut pending = std::mem::take(&mut self.pending);
         let last = self.level.checked_sub(1).map(Local);

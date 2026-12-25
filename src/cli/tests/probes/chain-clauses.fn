@@ -1,15 +1,14 @@
-# `n` readings, each two steps that may fail, added up with 1 for a failed one:
-# a clause for each step's outcome.
+# Adds up `n` readings. A reading takes two steps that can fail, and a failed
+# reading counts as 1. This version has a helper function with a clause for each
+# step's outcome.
 
 package {}
 
 Fault = [Unreadable, TooLarge]
 
-# The last digit of `i`, unreadable at every multiple of 11.
 digit : Nat -> Result(Nat, Fault)
 digit(i) -> if i % 11 == 0 then Error(Unreadable) else Ok(i % 10)
 
-# A digit scaled, too large where it is 7.
 scaled : Nat -> Result(Nat, Fault)
 scaled(7) -> Error(TooLarge)
 scaled(d) -> Ok(d * 3 + 1)
@@ -17,7 +16,6 @@ scaled(d) -> Ok(d * 3 + 1)
 reading : Nat -> Result(Nat, Fault)
 reading(i) -> added(digit(i))
 
-# A digit's reading: it scaled, and added to that, where both are read.
 added : Result(Nat, Fault) -> Result(Nat, Fault)
 added(Ok(d)) -> plus(d, scaled(d))
 added(Error(fault)) -> Error(fault)

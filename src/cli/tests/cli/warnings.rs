@@ -1,5 +1,5 @@
-//! Tests what `faun` does with a program that has warnings. `tests/warned/`
-//! tests the warnings themselves.
+//! Tests what `faun` does with a program that has warnings. The warnings
+//! themselves are tested in `tests/warned/`.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -62,8 +62,8 @@ fn warning_is_yellow() {
     assert!(output.stderr.starts_with(b"\x1b[1;33mwarning\x1b[0m"));
 }
 
-/// A module that is no program by itself fails with an error instead, and is
-/// checked with the program that imports it.
+/// A module that isn't a program by itself fails with an error, which this test
+/// ignores. The module is checked as part of the program that imports it.
 #[test]
 fn repository_has_no_warnings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

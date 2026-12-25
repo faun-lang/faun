@@ -1,6 +1,6 @@
-# The low `k` bits of a natural, `k` known only at run time, as inflate
-# reads a symbol's extra bits: `x % 2.pow(k)`, `k` the same each of `n`
-# steps.
+# Computes the low `k` bits of a natural with `x % 2.pow(k)`, as inflate does
+# for the extra bits of a symbol. `k` is known only at run time, and is the same
+# in all `n` steps.
 
 package {}
 

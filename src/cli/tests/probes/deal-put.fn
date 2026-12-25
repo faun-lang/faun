@@ -1,6 +1,6 @@
-# `n` values dealt into 16 buckets by their last hex digit, as a radix
-# sort's pass deals them, and joined in order: a fold appending each value
-# to the bucket it reads back out of the list of buckets.
+# Deals `n` values into 16 buckets by their last hex digit, as one pass of a
+# radix sort does, and joins the buckets in order. This version reads a bucket
+# back out of the list and appends the value to it.
 
 package {}
 

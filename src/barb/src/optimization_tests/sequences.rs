@@ -3,11 +3,13 @@ use crate::{Atom, Builder, FnId, Program, TypeId, Value, validate};
 
 use super::{callees, run};
 
-/// A list of numbers, its reversal, and walks over it written the way a
-/// standard library writes them: `bump` builds `x + 1` for each `x` onto an
-/// accumulator and answers it reversed, `running` builds each sum so far
-/// the same way, `total` folds a list into a sum, and `index_over(xs limit
-/// at)` counts from `at` to the first element past `limit`.
+/// A list type and definitions over it, written as a standard library writes
+/// them.
+///
+/// `bump` pushes `x + 1` for each `x` onto an accumulator and returns it
+/// reversed. `running` does the same with the running sums. `total` adds up a
+/// list. `index_over(xs, limit, at)` returns the position of the first element
+/// above `limit`, counted from `at`.
 struct Walks {
     reverse: FnId,
     nat: TypeId,
@@ -144,13 +146,13 @@ impl Walks {
     }
 }
 
-/// A list built by one walk and read once by another is never built: the
-/// two become one walk over what the first walks, and a chain of them
-/// fuses a link at a time.
+/// A list that one walk builds and another reads once is never built. The two
+/// become one walk over the first one's input. A longer chain is fused one link
+/// at a time.
 #[test]
 fn fuses_single_use_list_producer() {
     let (mut p, w) = walks();
-    // total(bump(xs [])) and index_over(running(bump(xs []) 0 []) 5 0).
+    // total(bump(xs, [])) and index_over(running(bump(xs, []), 0, []), 5, 0).
     let summed = p.declare("summed", &[w.list], w.nat);
     p.define(summed, |b, args| {
         let empty = b.con(w.nil, &[]);
@@ -185,7 +187,6 @@ fn fuses_single_use_list_producer() {
             assert_eq!(run(&p, id, args, &mut vec![]), expected, "{values:?}");
         }
     }
-    // The chain became one walk doing all three steps.
     let chained = callees(&p, found)[0];
     assert_eq!(p.name(p.function(chained).name), "bump+running+index_over");
 }
@@ -196,10 +197,11 @@ enum Accumulation {
     Append,
 }
 
-/// `below`, named `small`: the elements below the bound, pushed in front and answered
-/// reversed, a filter built back to front, whose step that keeps nothing
-/// comes second; or, `appended`, the same appending and still answered
-/// reversed, which reverses what it keeps.
+/// Defines a filter that keeps the elements below the bound.
+///
+/// `small` pushes each one onto the front of its accumulator and returns that
+/// reversed, so the order is kept. `appended` appends each one and still
+/// reverses the result, so the order is reversed.
 fn below(p: &mut Program, w: &Walks, accumulation: Accumulation) -> FnId {
     let (less_than, bool_, true_) = (w.less_than, w.bool_, w.true_);
     let (list, nil, cons, reverse) = (w.list, w.nil, w.cons, w.reverse);
@@ -236,11 +238,10 @@ fn below(p: &mut Program, w: &Walks, accumulation: Accumulation) -> FnId {
     walk
 }
 
-/// A filter's walk, which continues without pushing where it keeps nothing,
-/// is a producer as a map's is: a list bumped, filtered either way round,
-/// then summed or searched, is one walk; and a walk appending but answering
-/// reversed, which a consumer would read the other way round, is built
-/// before it is searched.
+/// A filter fuses like a map does, whether it is built in order or in reverse.
+///
+/// A walk that appends its elements and then reverses them isn't fused with a
+/// search, because the search would read the elements in the wrong order.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -309,10 +310,8 @@ fn fuses_single_use_filter() {
     }
 }
 
-/// Once lists are fused, a call of a pure definition the same as one still
-/// in scope answers what that one did, so a search asked twice searches
-/// once; but a list two calls build is two lists as written, and both are
-/// built.
+/// Two equal calls that return a number become one. Two equal calls that build
+/// a list stay separate.
 #[test]
 fn shares_scalar_calls_without_sharing_structures() {
     let (mut p, w) = walks();
@@ -352,10 +351,10 @@ fn shares_scalar_calls_without_sharing_structures() {
     }
 }
 
-/// A walk built front to back may stop before its list ends, answering
-/// what it built as its empty arm does, as `map2` stops where its second
-/// list runs out: it is a producer all the same, and where it stops the
-/// fused walk ends as the consumer ends on the empty list.
+/// A walk that appends may stop before its input ends, as `map2` does at the
+/// end of its second list. It still fuses with its reader.
+///
+/// Where it stops, the fused walk does what the reader does for an empty list.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -420,9 +419,9 @@ fn fuses_early_ending_ordered_producer() {
     }
 }
 
-/// A producer walking a number built a list that long: fused into what
-/// reads it, the list is built no more, and the number is passed to the
-/// fused walk through the declaration saying it was a list's length.
+/// The producer counts down a number, which is the length of its list. After
+/// fusion the list isn't built, but the number still passes through the check
+/// that it fits as a list length.
 #[test]
 fn forwards_unbuilt_list_length() {
     let (mut p, w) = walks();
@@ -486,8 +485,8 @@ fn two_sums_share_a_walk_unless_the_second_needs_the_first() {
     }
 }
 
-/// A walk reaching something outside may do something while it walks, so
-/// what it does is neither interleaved with another walk nor cut short.
+/// A walk that calls an external may have effects. It must not be combined with
+/// another walk or stopped early.
 #[test]
 fn keeps_effectful_walks_separate() {
     let (mut p, w) = walks();
@@ -517,9 +516,8 @@ fn keeps_effectful_walks_separate() {
     assert!(callees(&p, main).contains(&w.bump));
 }
 
-/// A reversal onto another list, and a reversal of one onto nothing
-/// reversed again, are recognized by their equations: what a buffer does
-/// in one step. A walk doing anything else to what it moves is neither.
+/// A reversal onto another list is recognized by its code, and so is a prepend,
+/// which reverses a list twice. A walk that changes the elements is neither.
 #[test]
 fn recognizes_reversals_and_prepends() {
     let (mut p, w) = walks();
@@ -537,9 +535,49 @@ fn recognizes_reversals_and_prepends() {
     assert_eq!(of(w.total), None);
 }
 
-/// A walk rebuilding a list's front with the element a count reaches
-/// replaced is recognized as one element written over. One that writes
-/// anything but the value it was passed is not.
+/// `rev!(xs, onto)` reverses, but it also calls `effect!` for each element.
+#[test]
+fn keeps_a_reversal_or_repetition_that_has_an_effect() {
+    let (mut p, w) = walks();
+    let effect = p.declare("effect!", &[], w.nat);
+    let reverse = p.declare("rev!", &[w.list, w.list], w.list);
+    p.define(reverse, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            b.call(effect, &[]);
+            let pushed = b.con(w.cons, &[fields[0], args[1]]);
+            b.call(reverse, &[fields[1], pushed])
+        })
+    });
+    assert_eq!(p.recognised().sequence(reverse), None);
+
+    let repeat = |p: &mut Program, name: &str, with_effect: bool| {
+        let id = p.declare(name, &[w.nat, w.nat, w.list], w.list);
+        p.define(id, |b, args| {
+            b.match_(args[1], w.nat, |b, ctor, fields| {
+                if ctor == w.zero {
+                    return args[2];
+                }
+                if with_effect {
+                    b.call(effect, &[]);
+                }
+                let pushed = b.con(w.cons, &[args[0], args[2]]);
+                b.call(id, &[args[0], fields[0], pushed])
+            })
+        });
+        id
+    };
+    let plain = repeat(&mut p, "repeat", false);
+    let loud = repeat(&mut p, "repeat!", true);
+    let repeated = crate::repeat::analyze(&p);
+    assert_eq!(repeated[plain.index()], Some(crate::Repeated::Parameter));
+    assert_eq!(repeated[loud.index()], None);
+}
+
+/// A walk that rebuilds a list with one element replaced is recognized. One
+/// that writes anything other than the value it was passed is not.
 #[test]
 fn recognizes_replacements() {
     let (mut p, w) = walks();
@@ -578,8 +616,8 @@ fn recognizes_replacements() {
     assert_eq!(of(bumped), None);
 }
 
-/// Declare a walk swapping an element of a list, putting back in its place
-/// `left` of the value passed.
+/// Declares a walk that swaps one element of a list. It writes the result of
+/// `left` on the passed value in its place.
 fn swap(p: &mut Program, w: &Walks, left: impl Fn(&mut Builder, Atom) -> Atom) -> FnId {
     let pair = p.declare_type("Pair");
     p.define_type(pair, &[constructor("Pair", &[w.nat, w.list])]);
@@ -642,165 +680,15 @@ fn keeps_walk_changing_swapped_value() {
     assert!(callees(&p, swap).contains(&swap));
 }
 
-/// A list of numbers, the arithmetic over them, and `up(x, n, built)`
-/// building `x, x + step .. x + (n - 1) step` after `built`, as a range
-/// built forwards does: `step` is the constant given, or a parameter.
-struct Counting {
-    p: Program,
-    nat: TypeId,
-    list: TypeId,
-    nil: crate::CtorId,
-    reverse: FnId,
-    up: FnId,
-}
-
-/// `up`: see [`Counting`].
-fn write_up(
-    p: &mut Program,
-    params: &[TypeId],
-    add: FnId,
-    append: FnId,
-    step: Option<u64>,
-) -> FnId {
-    let (nat, list) = (params[0], params[2]);
-    let up = p.declare("up", params, list);
-    p.define(up, |b, args| {
-        b.match_(args[1], nat, |b, _, fields| {
-            let [left] = fields else {
-                return args[2];
-            };
-            let by = step.map_or_else(
-                || args[3],
-                |step| {
-                    let value = b.number(nat, step).unwrap();
-                    b.known(value)
-                },
-            );
-            let next = b.call(add, &[args[0], by]);
-            let built = b.call(append, &[args[2], args[0]]);
-            let mut again = args.to_vec();
-            again[0] = next;
-            again[1] = *left;
-            again[2] = built;
-            b.call(up, &again)
-        })
-    });
-    up
-}
-
-fn counting(step: Option<u64>) -> Counting {
-    let library = crate::fixture::Library::new();
-    let (nat, add) = (library.nat, library.add);
-    let mut p = library.program;
-    let list = p.declare_type("List");
-    p.define_type(
-        list,
-        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
-    );
-    let nil = p.ctor_at(list, 0);
-    let reverse = crate::sequence::write_reverse_onto(&mut p, list);
-    let prepend = crate::sequence::write_prepend(&mut p, list, reverse);
-    let append = crate::sequence::write_append(&mut p, list, nat, prepend);
-    let params: &[TypeId] = if step.is_some() {
-        &[nat, nat, list]
-    } else {
-        &[nat, nat, list, nat]
-    };
-    let up = write_up(&mut p, params, add, append, step);
-    Counting {
-        p,
-        nat,
-        list,
-        nil,
-        reverse,
-        up,
-    }
-}
-
-/// `down(x, n, onto) = reverse(up(x, n, start), onto)`, with `start` and
-/// `onto` empty, or `[7]` where `seeded` says.
-fn reversed_up(c: &mut Counting, seeded: [bool; 2]) -> FnId {
-    let Counting {
-        nat,
-        list,
-        nil,
-        reverse,
-        up,
-        ..
-    } = *c;
-    let cons = c.p.ctor_at(list, 1);
-    let mut params = c.p.params(up).to_vec();
-    params.remove(2);
-    let down = c.p.declare("down", &params, list);
-    c.p.define(down, |b, args| {
-        let list = |b: &mut Builder, empty: bool| {
-            let nothing = b.con(nil, &[]);
-            if empty {
-                return nothing;
-            }
-            let seven = b.number(nat, 7).unwrap();
-            let seven = b.known(seven);
-            b.con(cons, &[seven, nothing])
-        };
-        let start = list(b, !seeded[0]);
-        let onto = list(b, !seeded[1]);
-        let mut passed = args.to_vec();
-        passed.insert(2, start);
-        let built = b.call(up, &passed);
-        b.call(reverse, &[built, onto])
-    });
-    down
-}
-
 fn calls_named(p: &Program, id: FnId, name: &str) -> bool {
     callees(p, id)
         .into_iter()
         .any(|called| p.name(p.function(called).name) == name)
 }
 
-/// A counted run of numbers built forwards and reversed is built counting
-/// down, by a constant step or one passed in, with no reversal left.
-#[test]
-fn counts_reversed_run_down() {
-    for step in [Some(1), Some(3), None] {
-        let mut c = counting(step);
-        let down = reversed_up(&mut c, [false, false]);
-        crate::fixture::enter(&mut c.p, &[down]);
-        validate(&c.p).unwrap();
-        let original = c.p.clone();
-        crate::downward::downward(&mut c.p);
-        validate(&c.p).unwrap();
-        assert!(calls_named(&c.p, down, "up.down"), "{}", c.p.render());
-        assert!(!callees(&c.p, down).contains(&c.reverse));
-        for (x, n) in [(0, 0), (0, 4), (5, 3)] {
-            let nat = |v| crate::tests::nat(&original, c.nat, v);
-            let mut args = vec![nat(x), nat(n)];
-            if step.is_none() {
-                args.push(nat(2));
-            }
-            let expected = run(&original, down, args.clone(), &mut vec![]);
-            assert_eq!(run(&c.p, down, args, &mut vec![]), expected);
-        }
-    }
-}
-
-/// A run started after a list, or reversed onto one, is left as it is.
-#[test]
-fn keeps_reversal_of_run_after_or_onto_a_list() {
-    for seeded in [[true, false], [false, true]] {
-        let mut c = counting(Some(1));
-        let down = reversed_up(&mut c, seeded);
-        crate::fixture::enter(&mut c.p, &[down]);
-        crate::downward::downward(&mut c.p);
-        validate(&c.p).unwrap();
-        assert!(callees(&c.p, down).contains(&c.reverse), "{}", c.p.render());
-        assert!(!calls_named(&c.p, down, "up.down"));
-    }
-}
-
-/// Declare `outer(xs)`: `walk` passed `xs` reversed onto nothing, read
-/// `reads` times, or reversed onto a list of one where `onto_nothing` is
-/// false.
+/// Declares `outer(xs)`, which reverses `xs` and passes the result to `walk`.
+/// The result is read `reads` times. If `onto_nothing` is false, `xs` is
+/// reversed onto a list with one element.
 fn reversed_walk(p: &mut Program, w: &Walks, walk: FnId, reads: usize, onto_nothing: bool) -> FnId {
     let outer = p.declare("outer", &[w.list], w.nat);
     let (nil, cons, add, list, total) = (w.nil, w.cons, w.add, w.list, w.total);
@@ -820,7 +708,6 @@ fn reversed_walk(p: &mut Program, w: &Walks, walk: FnId, reads: usize, onto_noth
             let walked = if empty_walked {
                 let built = b.con(nil, &[]);
                 let sums = b.call(walk, &[reversed, zero, built]);
-                // Read the running sums in order, so that their order counts.
                 b.match_(sums, list, |b, ctor, fields| {
                     if ctor == nil {
                         zero
@@ -838,8 +725,8 @@ fn reversed_walk(p: &mut Program, w: &Walks, walk: FnId, reads: usize, onto_noth
     outer
 }
 
-/// A walk passed a list reversed onto nothing, as `fold_right` passes one,
-/// reads the list from its end, and the reversal goes.
+/// A walk over a reversed list, as in `fold_right`, reads the original list
+/// from its end instead.
 #[test]
 fn walks_a_list_reversed_onto_nothing_from_its_end() {
     for walk in [|w: &Walks| w.total, |w: &Walks| w.running] {
@@ -862,8 +749,8 @@ fn walks_a_list_reversed_onto_nothing_from_its_end() {
     }
 }
 
-/// Each arm of a match may walk a reversal of its own, though both name it by
-/// one number.
+/// Two arms can each have their own reversal, although both use the same number
+/// for its local.
 #[test]
 fn walks_a_reversal_in_each_arm_from_its_end() {
     let (mut p, w) = walks();
@@ -892,7 +779,8 @@ fn walks_a_reversal_in_each_arm_from_its_end() {
     assert!(!callees(&p, outer).contains(&w.reverse));
 }
 
-/// A reversal read twice, or onto a list, is left for each walk to read.
+/// The rewrite doesn't apply if the reversed list is read twice or was reversed
+/// onto a list.
 #[test]
 fn keeps_a_reversal_read_twice_or_onto_a_list() {
     for (reads, onto_nothing) in [(2, true), (1, false)] {
@@ -906,8 +794,8 @@ fn keeps_a_reversal_read_twice_or_onto_a_list() {
     }
 }
 
-/// A walk that reads its rest other than as the list it walks next, here
-/// `bump`'s first step reading the rest twice, keeps its reversal.
+/// The rewrite doesn't apply to `peek`, because it uses the rest of its list
+/// for more than its next call.
 #[test]
 fn keeps_a_reversal_whose_walk_reads_the_rest() {
     let (mut p, w) = walks();
@@ -929,8 +817,8 @@ fn keeps_a_reversal_whose_walk_reads_the_rest() {
     assert!(callees(&p, outer).contains(&w.reverse), "{}", p.render());
 }
 
-/// Declare `update(xs, i)`: the element at `i` written over with what
-/// `change` makes of the list, the index and it.
+/// Declares `update(xs, i)`, which replaces the element at `i` with the result
+/// of `change` on the list, the index and the element.
 fn update(
     p: &mut Program,
     list: TypeId,
@@ -962,7 +850,7 @@ fn named_calls(p: &Program, id: FnId, name: &str) -> usize {
         .count()
 }
 
-/// A list of lists of numbers, and how to write one down.
+/// Declares a type for lists of lists of numbers.
 fn rows(p: &mut Program, w: &Walks) -> TypeId {
     let rows = p.declare_type("Rows");
     p.define_type(
@@ -975,8 +863,8 @@ fn rows(p: &mut Program, w: &Walks) -> TypeId {
     rows
 }
 
-/// Vacates `p` and checks that `update` answers as it did, writing its
-/// list `writes` times.
+/// Runs `vacate` on `p`. `update` must then write to its list `writes` times
+/// and return the same results as before.
 fn assert_vacated(mut p: Program, w: &Walks, rows: TypeId, update: FnId, writes: usize) {
     crate::fixture::enter(&mut p, &[update]);
     validate(&p).unwrap();
@@ -1006,8 +894,8 @@ fn assert_vacated(mut p: Program, w: &Walks, rows: TypeId, update: FnId, writes:
     }
 }
 
-/// A list read from a list and grown before it is written over is taken
-/// out: a constant is left in its place.
+/// An element that is read from a list, extended and written back is first
+/// taken out. A constant is written in its place, so `update` writes twice.
 #[test]
 fn takes_out_an_element_that_is_changed_and_written_over() {
     let (mut p, w) = walks();
@@ -1026,7 +914,7 @@ fn takes_out_an_element_that_is_changed_and_written_over() {
     assert_vacated(p, &w, rows, reversed, 2);
 }
 
-/// The first element is read by matching the list itself.
+/// Here the first element is read by matching on the list itself.
 #[test]
 fn takes_out_the_first_element() {
     let (mut p, w) = walks();
@@ -1046,17 +934,15 @@ fn takes_out_the_first_element() {
     assert_vacated(p, &w, rows, update, 2);
 }
 
-/// What the arm of a list with an element returns, in a match before the
-/// element is written over.
+/// The result of a match that reads the element before it is written back.
 #[derive(Clone, Copy, Debug)]
 enum Returned {
     Element,
-    /// A copy of the element with a number in front.
     Grown,
 }
 
-/// `list.set(at, list.get(at).ok_or([]).append(at))`, once the option that
-/// `get` returns is gone: the element outlives the match that reads it.
+/// This is `list.set(at, list.get(at).ok_or([]).append(at))` after the option
+/// from `get` is removed. The element is used after the match that reads it.
 #[test]
 fn takes_out_an_element_that_a_match_returns() {
     for (returned, writes) in [(Returned::Element, 2), (Returned::Grown, 1)] {
@@ -1084,20 +970,20 @@ fn takes_out_an_element_that_a_match_returns() {
     }
 }
 
-/// What a pair of lists in a list is written over with: its first list
-/// grown, beside its second.
+/// The use of a pair of lists that is read from a list and written back. The
+/// first list is always extended, and the cases differ in the second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Beside {
-    /// As it was, and written where the pair is matched.
+    /// The second list is unchanged. The pair is written back inside its match.
     Kept,
-    /// Reversed, so better held once.
+    /// The second list is reversed, so it should also be held only once.
     Reversed,
-    /// As it was, and written past the match that took the pair apart.
+    /// The second list is unchanged. The pair is written back after its match.
     WrittenLater,
 }
 
-/// A list of pairs of lists, and `update(xs, n)` writing its pair at `n`
-/// over by `case`.
+/// Declares a list of pairs of lists, and `update(xs, n)`, which changes the
+/// pair at `n` as `case` says.
 fn paired_update(p: &mut Program, w: &Walks, case: Beside) -> (TypeId, FnId) {
     let pair = p.declare_type("Pair");
     p.define_type(pair, &[constructor("Pair", &[w.list, w.list])]);
@@ -1140,9 +1026,11 @@ fn paired_update(p: &mut Program, w: &Walks, case: Beside) -> (TypeId, FnId) {
     (rows, update)
 }
 
-/// Where one list of a pair is grown, the pair left in its place still
-/// holds the other. Nothing is left of it where the other is changed too,
-/// or where the pair is not yet matched where it is taken out.
+/// If only the first list of a pair changes, the pair that is left in the outer
+/// list still holds the second.
+///
+/// If both change, or if the pair is written back outside its match, neither of
+/// its lists is left there.
 #[test]
 fn takes_out_only_the_part_that_is_changed() {
     for (case, left) in [
@@ -1158,7 +1046,6 @@ fn takes_out_only_the_part_that_is_changed() {
         crate::vacate::vacate(&mut p);
         validate(&p).unwrap();
         assert_eq!(named_calls(&p, update, "replace"), 2, "{}", p.render());
-        // The second list is `v6` where the pair is matched.
         assert!(p.render().contains(left), "{case:?} {}", p.render());
         let (nil, cons) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1));
         let paired = p.ctor_at(p.fields(cons)[0], 0);
@@ -1172,9 +1059,9 @@ fn takes_out_only_the_part_that_is_changed() {
     }
 }
 
-/// Each of these writes the list once, as before: the element is only
-/// looked at, the list is read again before the write, or one path never
-/// writes the element over.
+/// These definitions keep their single write. The first only reads the element,
+/// the second reads the list again before the write, and the third has a path
+/// that doesn't write the element back.
 #[test]
 fn leaves_an_element_in_a_list_that_gains_nothing_or_is_read_again() {
     let (mut p, w) = walks();
@@ -1221,7 +1108,7 @@ fn leaves_an_element_in_a_list_that_gains_nothing_or_is_read_again() {
     assert_vacated(p, &w, rows, sometimes, 1);
 }
 
-/// A number holds nothing to take out.
+/// A number holds no other value, so there is no reason to take it out.
 #[test]
 fn leaves_a_number_in_its_list() {
     let (mut p, w) = walks();
@@ -1231,8 +1118,8 @@ fn leaves_a_number_in_its_list() {
     assert_eq!(named_calls(&p, update, "replace"), 1, "{}", p.render());
 }
 
-/// A list reversed onto nothing and read once, by a reversal onto another,
-/// is never built: the two are one prepend in order.
+/// A list that is reversed onto an empty one and then onto another is never
+/// built. The two reversals become one prepend.
 #[test]
 fn combines_two_reversals_into_prepend() {
     let (mut p, w) = walks();
@@ -1268,8 +1155,8 @@ fn combines_two_reversals_into_prepend() {
     }
 }
 
-/// A list reversed onto nothing and read once, as the first of two put one
-/// before the other, is never built: it is reversed onto the second.
+/// A reversed list that is only joined before another list is never built. It
+/// is reversed onto the other list instead.
 #[test]
 fn combines_reverse_prepend_into_reverse_onto() {
     let (mut p, w) = walks();
@@ -1304,9 +1191,11 @@ fn combines_reverse_prepend_into_reverse_onto() {
     }
 }
 
-/// `tree(n, k)`: the leaves of a tree of depth `n`, numbered from `k`, the
-/// left half's before the right's: `2^n` of them, built by joining what the
-/// two halves answer. With `effect`, each leaf is passed to it first.
+/// Declares `tree(n, k)`, which lists the leaves of a tree of depth `n` from
+/// left to right, numbered from `k`. It joins the lists of its two halves, for
+/// `2^n` leaves.
+///
+/// If `effect` is given, each leaf is passed to it first.
 fn declare_leaf_list(p: &mut Program, w: &Walks, effect: Option<FnId>) -> FnId {
     let join = crate::sequence::write_prepend(p, w.list, w.reverse);
     let tree = p.declare("tree", &[w.nat, w.nat], w.list);
@@ -1327,7 +1216,8 @@ fn declare_leaf_list(p: &mut Program, w: &Walks, effect: Option<FnId>) -> FnId {
     tree
 }
 
-/// The first of what `tree(n, 0)` answers, or zero where it is empty.
+/// Declares a function that returns the first element of `tree(n, 0)`, or zero
+/// if it is empty.
 fn first_leaf(p: &mut Program, w: &Walks, tree: FnId) -> FnId {
     let first = p.declare("first_leaf", &[w.nat], w.nat);
     p.define(first, |b, args| {
@@ -1344,10 +1234,12 @@ fn first_leaf(p: &mut Program, w: &Walks, tree: FnId) -> FnId {
     first
 }
 
-/// A list read only for its first element, whose definition joins what its
-/// own calls answer, is built only as far as that: a copy tries the first
-/// half and the second only where the first is empty, so a tree of depth
-/// thirty, a billion leaves, answers its first in thirty calls.
+/// If only the first element of a joined list is read, a copy of its definition
+/// returns just that element. The copy reads the second half only if the first
+/// is empty.
+///
+/// In a tree of depth 30, which has a billion leaves, it finds the first in 30
+/// calls.
 #[test]
 fn builds_only_first_element() {
     let (mut p, w) = walks();
@@ -1356,7 +1248,6 @@ fn builds_only_first_element() {
     crate::fixture::enter(&mut p, &[first]);
     validate(&p).unwrap();
     let original = p.clone();
-    // Cleanup moves the second half into the arm that reads it.
     crate::head::heads(&mut p);
     crate::cleanup::cleanup(&mut p);
     validate(&p).unwrap();
@@ -1374,8 +1265,8 @@ fn builds_only_first_element() {
     assert_eq!(run(&p, first, deep, &mut vec![]), zero);
 }
 
-/// A half that puts an element before a list is that element alone, so a
-/// walk that lists each node before its children stops at the root.
+/// `nodes` lists each node before its children. Reading the first element stops
+/// at the root.
 #[test]
 fn builds_nothing_after_first_element() {
     let (mut p, w) = walks();
@@ -1421,8 +1312,8 @@ fn builds_entire_list_when_tail_is_used() {
     assert!(!p.functions().iter().any(|f| p.name(f.name) == "tree.head"));
 }
 
-/// A definition reaching something outside may do something for every
-/// element it builds, so it is never cut short.
+/// A definition that calls an external may have an effect for each element, so
+/// it must build its whole list.
 #[test]
 fn materializes_list_passed_to_external_call() {
     let (mut p, w) = walks();
@@ -1435,8 +1326,8 @@ fn materializes_list_passed_to_external_call() {
     assert!(callees(&p, first).contains(&tree));
 }
 
-/// What a fold's step is passed: the element, the bound, what is built so
-/// far, the rest, the fold itself, and the append it builds with.
+/// The arguments for the step of a fold: the element, the bound, the list built
+/// so far, the rest, the fold itself and the append to use.
 #[derive(Clone, Copy)]
 struct Step {
     element: Atom,
@@ -1447,9 +1338,8 @@ struct Step {
     append: FnId,
 }
 
-/// `name(list, bound, built)`: `built` with what `step` appends for each
-/// element of `list`, in order: a fold written front to back, as `keep_if`
-/// and `map` become.
+/// Declares `name(list, bound, built)`, a fold that calls `step` for each
+/// element in order. `keep_if` and `map` have this form.
 fn fold_walk(
     p: &mut Program,
     w: &Walks,
@@ -1479,7 +1369,7 @@ fn fold_walk(
     walk
 }
 
-/// `kept`: the elements no less than the bound, a filter.
+/// Declares `kept`, a filter for the elements that are at least the bound.
 fn filter_at_least(p: &mut Program, w: &Walks) -> FnId {
     let (less_than, bool_, true_) = (w.less_than, w.bool_, w.true_);
     fold_walk(p, w, "kept", move |b, s| {
@@ -1495,7 +1385,7 @@ fn filter_at_least(p: &mut Program, w: &Walks) -> FnId {
     })
 }
 
-/// `bumped`: each element and one, a map.
+/// Declares `bumped`, a map that adds one to each element.
 fn bumped(p: &mut Program, w: &Walks) -> FnId {
     let succ = w.succ;
     fold_walk(p, w, "bumped", move |b, s| {
@@ -1505,8 +1395,8 @@ fn bumped(p: &mut Program, w: &Walks) -> FnId {
     })
 }
 
-/// `upto`: the elements before the first no less than the bound, a walk
-/// that stops before the end of its list.
+/// Declares `upto`, which returns the elements before the first one that is at
+/// least the bound. It can stop before the end of its list.
 fn upto(p: &mut Program, w: &Walks) -> FnId {
     let (less_than, bool_, true_) = (w.less_than, w.bool_, w.true_);
     fold_walk(p, w, "upto", move |b, s| {
@@ -1522,7 +1412,8 @@ fn upto(p: &mut Program, w: &Walks) -> FnId {
     })
 }
 
-/// The first element `walk(tree(n, 0), bound, [])` answers, or zero.
+/// Declares a function that returns the first element of
+/// `walk(tree(n, 0), bound, [])`, or zero.
 fn first_walked(p: &mut Program, w: &Walks, tree: FnId, walk: FnId) -> FnId {
     let first = p.declare("first_walked", &[w.nat, w.nat], w.nat);
     p.define(first, |b, args| {
@@ -1547,9 +1438,11 @@ struct DeepTreeCase {
     expected: u64,
 }
 
-/// That `walk`, read for its first element, is pushed into `tree`: its
-/// caller calls the copy `name`, which agrees with the original on small
-/// trees and returns the expected value for the bound on a billion leaves.
+/// Checks that reading the first element of `walk` over `tree` calls the
+/// combined copy `name`.
+///
+/// The copy must agree with the original on small trees, and return the
+/// expected value for a tree with a billion leaves.
 fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: DeepTreeCase) {
     let (mut p, w) = walks();
     let tree = declare_leaf_list(&mut p, &w, None);
@@ -1558,8 +1451,8 @@ fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: D
     crate::fixture::enter(&mut p, &[first]);
     validate(&p).unwrap();
     let original = p.clone();
-    // The walk's call goes to the copy, and what it walked is read by
-    // nothing; cleanup drops it, as it does after every pass.
+    // The call of the walk is redirected to the copy. Nothing reads the tree
+    // then, so cleanup removes it.
     crate::head::heads(&mut p);
     crate::cleanup::cleanup(&mut p);
     validate(&p).unwrap();
@@ -1586,10 +1479,11 @@ fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: D
     assert_eq!(run(&p, first, args, &mut vec![]), nat(&p, deep.expected));
 }
 
-/// A filter over a joined list, read for its first element, keeps that of
-/// the first list's where it has one, so it is pushed into what joins:
-/// each list it does not join is filtered, and the second only where the
-/// first kept nothing.
+/// The first element of a filtered join comes from the first list, or from the
+/// second if the filter keeps nothing of the first.
+///
+/// The filter can therefore run inside the definition that joins them, on each
+/// list separately.
 #[test]
 fn stops_filter_at_first_element() {
     walked_no_further(
@@ -1602,7 +1496,6 @@ fn stops_filter_at_first_element() {
     );
 }
 
-/// So is a map.
 #[test]
 fn stops_map_at_first_element() {
     walked_no_further(
@@ -1615,9 +1508,8 @@ fn stops_map_at_first_element() {
     );
 }
 
-/// A walk that may stop before the end of its list answers on a joined
-/// list what walking the second from where the first left off need not,
-/// so it is not pushed into what joins, and the list is built whole.
+/// `upto` may stop inside the first list, and must then ignore the second. It
+/// can't run on each list separately, so the whole list is built.
 #[test]
 fn keeps_early_stopping_walk_outside_join() {
     let (mut p, w) = walks();
@@ -1630,8 +1522,8 @@ fn keeps_early_stopping_walk_outside_join() {
     assert!(callees(&p, first).contains(&tree), "{}", p.render());
 }
 
-/// `any_from(list, bound)`: whether an element is no less than `bound`, a
-/// search answering `False` on the empty list and `True` where it accepts.
+/// Declares `any_from(list, bound)`, which returns whether an element is at
+/// least `bound`. It stops at the first one.
 fn any_from(p: &mut Program, w: &Walks) -> FnId {
     let any = p.declare("any_from", &[w.list, w.nat], w.bool_);
     p.define(any, |b, args| {
@@ -1653,9 +1545,9 @@ fn any_from(p: &mut Program, w: &Walks) -> FnId {
     any
 }
 
-/// A search answering at the first element it accepts answers on a joined
-/// list what it answers on the first, or where that found nothing, on the
-/// second, so it too is pushed into what joins.
+/// A search of a joined list returns the result for the first list, or if that
+/// finds nothing, for the second. It can therefore run inside the definition
+/// that joins them.
 #[test]
 fn stops_joined_list_search_at_match() {
     let (mut p, w) = walks();
@@ -1698,9 +1590,9 @@ fn stops_joined_list_search_at_match() {
     assert_eq!(run(&p, some, args, &mut vec![]), Value(w.true_, vec![]));
 }
 
-/// `grown(n)`: at zero `[0]`; past it what `grown` answers one lower,
-/// followed by its own first element, so the join's first half is also
-/// matched on.
+/// Declares `grown(n)`. `grown(0)` is `[0]`, and `grown(n + 1)` is `grown(n)`
+/// with its own first element appended. The first half of the join is therefore
+/// also read by a match.
 fn declare_grown(p: &mut Program, w: &Walks) -> FnId {
     let join = crate::sequence::write_prepend(p, w.list, w.reverse);
     let grown = p.declare("grown", &[w.nat], w.list);
@@ -1727,8 +1619,8 @@ fn declare_grown(p: &mut Program, w: &Walks) -> FnId {
     grown
 }
 
-/// A search of `grown` is still pushed into the join, and the copy searches
-/// the first half's list where the match reads it, not the search's answer.
+/// The search still runs inside the join. The match on the first half must read
+/// the list itself and not the result of the search.
 #[test]
 fn searches_joined_half_read_elsewhere_as_list() {
     let (mut p, w) = walks();
@@ -2195,17 +2087,17 @@ fn a_short_fold_can_choose_its_next_accumulator_in_two_arms() {
     }
 }
 
-/// What [`repeated_transform`] does to each item.
+/// The step of [`repeated_transform`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
-    /// Adds one to the first of `numbers` numbers.
+    /// Adds one to the first field of an item with `numbers` fields.
     Pure { numbers: usize },
-    /// Does so to a pair, after an effect.
+    /// Does the same to an item with two fields, after an effect.
     Effect,
 }
 
-/// `repeat(count, items)`, which maps `step` over the items that often,
-/// and the list of a few items it is run on.
+/// Declares `repeat(count, items)`, which applies `step` to every item `count`
+/// times. Also returns a list of three items to run it on.
 fn repeated_transform(step: Change) -> (Program, Walks, FnId, Value) {
     let (mut p, w) = walks();
     let numbers = match step {
@@ -2377,8 +2269,8 @@ fn forwards_only_the_length_of_a_walk_that_always_emits() {
         crate::fuse::fuse(&mut p);
         validate(&p).unwrap();
         assert_eq!(callees(&p, main).contains(&length), stop);
-        // The interpreter treats external declarations as zero. On these
-        // small inputs the target length check is the identity.
+        // The interpreter returns zero for an external. Replace the length
+        // check with the identity, which is what it does for small numbers.
         if !stop {
             let check = super::named(&p, crate::split::AS_LENGTH);
             p.define(check, |_, args| args[0]);
@@ -2535,8 +2427,8 @@ fn reversals_are_eliminated_independently_for_each_empty_seed() {
     }
 }
 
-/// The last element of a list of exactly `count`, in a list, and otherwise
-/// none.
+/// Returns the last element of a list of exactly `count` elements, in a list.
+/// Returns an empty list for any other length.
 fn last_of(b: &mut Builder<'_>, w: &Walks, list: Atom, count: usize) -> Atom {
     b.match_(list, w.list, |b, c, one| {
         if c == w.nil {
@@ -2556,7 +2448,8 @@ fn last_of(b: &mut Builder<'_>, w: &Walks, list: Atom, count: usize) -> Atom {
     })
 }
 
-/// The walk is written once for each length, which 400 are too many for.
+/// The walk is copied once for each length. A length of 400 would need too many
+/// copies.
 #[test]
 fn a_reader_of_one_exact_length_gets_only_those_elements_unless_there_are_many() {
     for (count, left) in [(2, 0), (7, 0), (400, 1)] {
@@ -2580,8 +2473,9 @@ fn a_reader_of_one_exact_length_gets_only_those_elements_unless_there_are_many()
     }
 }
 
-/// Two readers of one walk, of two elements and of one. The second returns
-/// what follows its element where `rest` says so, which needs the list.
+/// Two readers of the same walk, one for two elements and one for one element.
+/// If `rest` is set, the second also returns the elements after the first, so
+/// it needs the list.
 #[test]
 fn each_reader_of_a_few_exact_lengths_gets_only_those_elements() {
     for rest in [false, true] {
@@ -2659,22 +2553,24 @@ fn keeps_a_reversal_beside_a_push_returned_backwards() {
     }
 }
 
-/// What a program does with what it reads onto nothing.
+/// The use of the bytes that a program reads into an empty list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Reading {
-    /// Returns the list with it joined, then it alone, then the list.
+    /// Returns the earlier list with the bytes joined after it, then the bytes,
+    /// then the list again.
     Joined,
-    /// As above, where something is evaluated between the read and the join.
+    /// Does the same, but calls something between the read and the join.
     Interrupted,
-    /// Joins it after a list built from the count.
+    /// Joins the bytes after a list that is built from the count of the read.
     JoinedLater,
-    /// Puts it before the list.
+    /// Joins the bytes before the earlier list.
     Unjoined,
-    /// Joins it where the body evaluates more afterwards.
+    /// Joins the bytes, but evaluates more after the match on the read.
     Whole,
 }
 
-/// `(chunk, n) = read!([], room)`, and what `reading` does with `chunk`.
+/// Declares an entry that calls `(chunk, n) = read!([], room)` and uses `chunk`
+/// as `reading` says.
 fn host_reading(reading: Reading) -> (Program, Walks, FnId, FnId) {
     let (mut p, w) = walks();
     let prepend = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
@@ -2721,8 +2617,8 @@ fn read_places(p: &Program) -> Vec<crate::ReadPlace> {
     reads.iter().map(|read| read.place).collect()
 }
 
-/// Gives the routine `read` a body that fills as a host does: it returns the
-/// list it is passed with the count pushed after it.
+/// Gives `read` a body that acts like a host. It returns its list with the
+/// count added at the end.
 fn play_host(p: &mut Program, w: &Walks, read: FnId) {
     let result = p.function(read).result;
     let filled = p.ctor_at(result, 0);
@@ -2735,8 +2631,9 @@ fn play_host(p: &mut Program, w: &Walks, read: FnId) {
     });
 }
 
-/// The list, what was read and the two joined keep their values, though all
-/// three come from the one list the read returns.
+/// The read appends to the earlier list. The program must still see the same
+/// earlier list, bytes and joined list, although all three now come from the
+/// list that the read returns.
 #[test]
 fn fills_after_a_list_what_was_read_is_joined_to() {
     let (mut p, w, entry, read) = host_reading(Reading::Joined);

@@ -30,9 +30,9 @@ fn lower_program(source: &barb::Program) -> Result<Program, String> {
     lower_built(&source.clone(), &routines())
 }
 
-/// Natural arithmetic, the host, a byte held as eight flags and a signed
-/// number held as a sum, with the few conversions these tests call. A test
-/// adds its own entry.
+/// A library with arithmetic, the host, a byte stored as eight flags and a
+/// signed number stored as a sum, with a few conversions. Each test adds its
+/// own entry.
 struct Standard {
     library: Library,
     world: World,
@@ -103,7 +103,7 @@ impl Standard {
             })
         });
 
-        // The low bit of each of eight halvings, lowest first.
+        // Reads the low bit after each of eight halvings, lowest bit first.
         let low_bit = p.declare("u8_low_bit", &[nat], bool_);
         p.define(low_bit, |b, args| {
             let two = b.known(two);
@@ -167,7 +167,7 @@ impl Standard {
         }
     }
 
-    /// Give the program its entry, `main!(host)`, built by `body`.
+    /// Declares the entry, `main!(host)`, with the body that `body` builds.
     fn main(
         mut self,
         body: impl FnOnce(&mut barb::Builder<'_>, barb::Atom, &Self) -> barb::Atom,
@@ -194,7 +194,7 @@ impl Standard {
         self.exit(b, host, zero)
     }
 
-    /// A number known outright, built as the constructors that spell it.
+    /// Builds the number `n` out of constructors.
     fn nat(&self, b: &mut barb::Builder<'_>, n: u64) -> barb::Atom {
         let mut value = b.con(self.library.zero, &[]);
         for _ in 0..n {
@@ -224,8 +224,8 @@ fn skips_unused_library_representations() {
     }
 }
 
-/// A byte's value and a signed magnitude, each evaluated through the
-/// library: all eight flags set is 255, and the magnitude of minus one is 1.
+/// Builds two numbers through the library: 255, from a byte with all eight
+/// flags set, and 1, from the magnitude of minus one.
 fn statuses(b: &mut barb::Builder<'_>, s: &Standard) -> [barb::Atom; 2] {
     let ones = b.call(s.u8_ones, &[]);
     let byte = b.call(s.u8_to_nat, &[ones]);
@@ -244,8 +244,8 @@ fn skips_runtime_representation_after_folding_library_call() {
         s.exit(b, host, sum)
     });
     barb::test_support::fold(&mut source);
-    // The old function bodies and library types remain in the arenas, but
-    // their callers now hold naturals, not products or signed sums.
+    // The old function bodies and types are still in the arenas, but the
+    // callers now hold naturals and don't use them.
     let machine = lower_program(&source).unwrap();
     assert_eq!(bodies(&machine), 1);
     assert_eq!(externals(&machine), 1);
@@ -274,7 +274,7 @@ fn removes_folded_library_temporaries() {
                 .every(machine.function(machine.entry()).body().unwrap())
                 .any(|op| matches!(op, Op::Constant { value, .. } if *value == expected))
         );
-        // Without cleanup, which would remove what folding left behind.
+        // Skip the cleanup that would remove what folding left behind.
         let mut uncleaned = source;
         barb::test_support::structural(&mut uncleaned);
         barb::test_support::normalize(&mut uncleaned);
@@ -284,9 +284,9 @@ fn removes_folded_library_temporaries() {
     }
 }
 
-/// A sum of numbers is held as its tag and slots, each slot as wide as the
-/// widest leaf any constructor puts there; nothing is built as a cell, and
-/// a projection reads a leaf back at the class its field says.
+/// A sum of numbers is held as a tag and slots, and no cell is built. Each slot
+/// is as wide as the widest leaf that any constructor stores there. A
+/// projection reads a leaf back at the class of its field.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -336,8 +336,8 @@ fn sizes_tagged_union_slots_for_constructed_values() {
         .iter()
         .find(|function| machine.name(function.name) == "first")
         .unwrap();
-    // The tag, then a slot for each number a machine holds: the byte read,
-    // and the zero beside it.
+    // The tag, then a slot for the byte that was read and one for the zero
+    // beside it.
     assert_eq!(
         machine.signature(first.params),
         [
@@ -358,8 +358,8 @@ enum RoundTrip {
     Signed,
 }
 
-/// A byte converted from a count and back, or a count made signed and its
-/// magnitude taken; each answers zero.
+/// Converts a number to a byte and back, or to a signed number and back to its
+/// magnitude. The program exits with zero in both cases.
 fn runtime_product(conversion: RoundTrip) -> barb::Program {
     Standard::new().main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
@@ -384,9 +384,9 @@ fn lowers_runtime_products_in_default_pipeline() {
     }
 }
 
-/// A byte is a product of eight flags, held flat as eight words; a signed
-/// number is a sum carrying a number, held flat as its tag and a slot.
-/// Neither builds a cell, and neither unused binding is erased by lowering.
+/// A byte is a product of eight flags, and a signed number is a sum. Both are
+/// held without a cell. Lowering keeps the calls even though nothing uses their
+/// results.
 #[test]
 fn preserves_unused_bindings_when_lowering_products_and_sums() {
     let zero_byte = Standard::new().main(|b, host, s| {
@@ -419,9 +419,9 @@ enum Selection {
     Bool,
 }
 
-/// `select!(host, x)` leaves with zero where `x` is built by `good` and
-/// evaluates a byte's value where it is anything else, and `main!` calls it
-/// with a value built by `argument`.
+/// Declares `select!(host, x)`, which exits with zero if `x` was built by the
+/// constructor `good`, and otherwise evaluates a byte's value. `main!` passes
+/// it a value built by the constructor `argument`.
 fn selected(owner_type: Selection, good: usize, argument: usize) -> barb::Program {
     let mut standard = Standard::new();
     let lib = &standard.library;
@@ -463,15 +463,15 @@ fn selected(owner_type: Selection, good: usize, argument: usize) -> barb::Progra
 
 #[test]
 fn skips_storage_and_functions_in_impossible_arms() {
-    // Zero is `Zero`, one is `Succ(Zero)`, and the Bool case takes `True`.
+    // The arguments are `Zero`, `Succ(Zero)` and `True`.
     for (owner_type, good, argument) in [
         (Selection::Nat, 0, 0),
         (Selection::Nat, 1, 1),
         (Selection::Bool, 1, 1),
     ] {
         let source = selected(owner_type, good, argument);
-        // No folding or inlining: the lowering's own reachability must agree
-        // between function discovery, type demand, and branch emission.
+        // Nothing is folded or inlined here. Finding functions, demanding types
+        // and writing branches must all agree about what is reachable.
         let machine = lower_program(&source).unwrap();
         assert_eq!(bodies(&machine), 2, "main and select only");
         assert_eq!(externals(&machine), 1);
@@ -566,7 +566,7 @@ fn skips_values_after_nonreturning_binding() {
         for normalized in [false, true] {
             let mut source = source.clone();
             if normalized {
-                // The second case becomes a match whose every arm leaves.
+                // The second case becomes a match in which every arm exits.
                 barb::test_support::normalize(&mut source);
             }
             lower_program(&source).unwrap();
@@ -595,9 +595,8 @@ fn ignores_detached_arena_expressions() {
     assert_eq!(externals(&machine), 1);
 }
 
-/// A wrapper around a product is held as that product, so matching one binds
-/// the product itself rather than taking a step into it. Both are held flat,
-/// so nothing is built and nothing is read back.
+/// A type that wraps a product is held as the product itself. Matching on the
+/// wrapper binds the product without reading anything, and no cell is built.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -641,7 +640,6 @@ fn matches_product_wrapper_transparently() {
             .any(|op| matches!(op, Op::Cell { .. } | Op::CellField { .. })),
         "{rendered}"
     );
-    // The wrapper and the product it holds are the same two values.
     let unbox = machine
         .functions()
         .iter()
@@ -654,9 +652,9 @@ fn matches_product_wrapper_transparently() {
     assert_eq!(machine.signature(unbox.params).len(), 2, "{rendered}");
 }
 
-/// A cell's fields are held at the class the cell says, which is the class a
-/// projection reads them back at. Storing a value at whatever width it was
-/// evaluated as would let a projection read a count as an address.
+/// A cell stores each field at the class that a projection reads it at. If a
+/// value were stored at a narrower class, a projection could take a number for
+/// an address.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -666,7 +664,7 @@ fn preserves_cell_field_class_in_projection() {
     let mut standard = Standard::new();
     let (nat, zero) = (standard.library.nat, standard.library.zero);
     let p = &mut standard.library.program;
-    // It reaches itself, so no run of slots bounds it and it is a cell.
+    // This type is recursive, so it is stored in cells.
     let pair = p.declare_type("Pair");
     p.define_type(
         pair,
@@ -718,9 +716,8 @@ fn preserves_cell_field_class_in_projection() {
             _ => {}
         }
     }
-    // The byte read is held as wide as a read can answer, and the second
-    // field only ever holds zero: each field is as wide as what is built
-    // there.
+    // Each field is as wide as the values stored there. A read returns at most
+    // 511, and the second field is always zero.
     assert_eq!(
         built,
         [

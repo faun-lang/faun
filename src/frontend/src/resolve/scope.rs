@@ -7,14 +7,14 @@ use crate::ModuleId;
 use crate::diagnostic::ModuleSite;
 use crate::modules::TypeBinding;
 
-/// The names a module sees, and which of them its code looked up.
+/// The names in scope in a module, and which of them its code has looked up.
 pub(super) struct Scope {
-    /// Read directly, these do not count as a use.
+    /// Reading this field directly doesn't count as a use.
     pub(super) names: Interface,
-    /// The types that the module could import, with where each is.
+    /// The types that the module could import, and where each is.
     pub(super) importable_types: HashMap<Symbol, ImportableType>,
     used: RefCell<HashSet<Symbol>>,
-    /// Present only where an editor asks what names mean.
+    /// Present only when an editor asks what names mean.
     pub(super) recorder: Option<RefCell<Recorder>>,
 }
 
@@ -61,8 +61,11 @@ impl Scope {
         Some(binding)
     }
 
-    /// The type whose constructors `name` lacks. An alias names a structural
-    /// type, whose row may hold a tag of the alias's own name.
+    /// Returns the type called `name`, for the error that it has no constructor
+    /// with that name.
+    ///
+    /// Returns `None` for an alias. It names a structural type, and that type
+    /// can have a tag with the same name, as in `Bad = [Bad(Nat)]`.
     pub(super) fn use_data(&self, name: s::Name, spelling: Symbol) -> Option<&TypeBinding> {
         self.used.borrow_mut().insert(spelling);
         let binding = self.names.types.get(&spelling)?;
@@ -82,8 +85,9 @@ impl Scope {
         self.used.borrow_mut().extend(names);
     }
 
-    /// An export uses a name too. Importing a whole module of the package is
-    /// how its expectations come to run.
+    /// Warns of unused imports. Exporting a name counts as a use. Importing a
+    /// whole module of the same package does too, because that is how the
+    /// module's expectations come to run.
     pub(super) fn warn_of_unused_imports(
         &self,
         module: &LoadedModule,

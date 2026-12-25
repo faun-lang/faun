@@ -1,22 +1,19 @@
-//! Copying terms into a body under construction, every local read through
-//! a map from the levels the terms were written at to the atoms they stand
-//! for where they are copied.
+//! Copies expressions into a body under construction.
 //!
-//! A pass building a definition out of pieces of others -- fusing two walks,
-//! or putting a definition's base cases where its recursion was -- copies
-//! each piece where it goes. Terms are appended; nothing is shared with the
-//! bodies copied from, which stay as they were until a pass replaces them.
+//! Passes that combine definitions use this, for example to fuse two loops. A
+//! map gives the new atom for each local of the original. The copy is appended
+//! to the program and shares nothing with the original, which a pass may
+//! replace afterwards.
 
 use super::{Arm, Atom, Body, Expr, ExprId, Local, Program};
 
-/// The bindings of a body under construction, and the level the next takes.
+/// The bindings of a body under construction, and the level of the next one.
 pub(super) struct Scope {
     pub bindings: Vec<ExprId>,
     pub level: usize,
 }
 
 impl Scope {
-    /// A scope whose first binding takes `level`.
     pub(super) const fn at(level: usize) -> Self {
         Self {
             bindings: Vec::new(),
@@ -25,8 +22,12 @@ impl Scope {
     }
 }
 
-/// Write an arm whose first field takes `level`, its `fields` standing for
-/// themselves, then take them and what the arm bound out of `locals`.
+/// A stand-in for a local that no copied expression reads.
+pub(super) const UNREAD: Atom = Atom(Local(u32::MAX));
+
+/// Calls `write` for an arm whose fields start at `level`, with the fields
+/// added to `locals`. Afterwards it removes them and anything that `write`
+/// added.
 pub(super) fn within_arm<T>(
     locals: &mut Vec<Atom>,
     level: usize,
@@ -40,13 +41,14 @@ pub(super) fn within_arm<T>(
     written
 }
 
-/// What a copy writes in place of an expression it copies: passed the
-/// scope it is copied into, the expression's id in the body copied from,
-/// and the expression with its locals already read through the map, it
-/// answers what to write, having written any bindings that needs first.
+/// Changes expressions as they are copied.
+///
+/// It gets the new scope, the id of the original expression, and the expression
+/// with its locals already mapped. It returns the expression to write, and may
+/// first add bindings to the scope.
 pub(super) type Edit<'e> = dyn FnMut(&mut Program, &mut Scope, ExprId, Expr) -> Expr + 'e;
 
-/// Copy `body` as a body of its own, whose first binding takes `level`.
+/// Copies `body` into a new body whose first binding is at `level`.
 pub(super) fn body(
     program: &mut Program,
     body: Body,
@@ -59,7 +61,8 @@ pub(super) fn body(
     close(program, scope, result)
 }
 
-/// Copy `body`'s bindings into `scope`, answering what its tail comes to.
+/// Copies the bindings of `body` into `scope` and returns the atom for its
+/// result.
 pub(super) fn into(
     program: &mut Program,
     body: Body,
@@ -70,7 +73,7 @@ pub(super) fn into(
     onto(program, body, &mut locals, scope, edit)
 }
 
-/// [`into`], putting what stands for each binding at the end of `locals`.
+/// Does the same as [`into`], and adds the atom for each binding to `locals`.
 fn onto(
     program: &mut Program,
     body: Body,
@@ -85,8 +88,7 @@ fn onto(
     nested(program, body.tail, locals, scope, edit)
 }
 
-/// Copy one expression into `scope`, answering the local it takes, or the
-/// atom it reads where it is only that.
+/// Copies one expression into `scope` and returns the atom that reads it.
 pub(super) fn expr(
     program: &mut Program,
     id: ExprId,
@@ -101,7 +103,7 @@ pub(super) fn expr(
     }
 }
 
-/// [`expr`], whose arms take turns to extend `locals`.
+/// Does the same as [`expr`], but the arms of a match extend `locals` in place.
 fn nested(
     program: &mut Program,
     id: ExprId,
@@ -134,7 +136,6 @@ fn nested(
     local
 }
 
-/// Copy an expression with no arms.
 fn flat(
     program: &mut Program,
     id: ExprId,
@@ -163,7 +164,7 @@ fn flat(
     local
 }
 
-/// Write an expression down as the next binding, answering its local.
+/// Adds an expression as the next binding and returns its local.
 pub(super) fn push(program: &mut Program, scope: &mut Scope, expr: Expr) -> Atom {
     let id = program.terms.push(expr);
     scope.bindings.push(id);
@@ -172,8 +173,8 @@ pub(super) fn push(program: &mut Program, scope: &mut Scope, expr: Expr) -> Atom
     local
 }
 
-/// A scope's bindings, answering `result`: the last binding is the tail
-/// where it is what the scope answers.
+/// Ends a scope with `result` as its tail. If `result` reads the last binding,
+/// that expression becomes the tail.
 pub(super) fn close(program: &mut Program, mut scope: Scope, result: Atom) -> Body {
     let tail = if result.0.index() + 1 == scope.level && !scope.bindings.is_empty() {
         scope.bindings.pop().expect("the last binding")

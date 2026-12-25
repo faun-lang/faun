@@ -111,7 +111,6 @@ mod pretty;
 mod program;
 mod prune;
 mod region;
-mod remainders;
 mod reserved;
 mod residue;
 mod reuse;
@@ -147,12 +146,11 @@ mod words;
 pub use accumulate::accumulate;
 pub(crate) use accumulate::accumulate_if_needed;
 pub(crate) use agreed::agreed;
-pub use bounds::{conversions_taking_nothing, nonzero_divisors};
+pub use bounds::ValueFacts;
 pub use builder::Builder;
 pub use choices::choose;
 pub(crate) use choices::choose_if_needed;
 pub(crate) use claims::insert as insert_claims;
-pub use claims::place as place_claims;
 pub(crate) use common::common;
 pub use contract::{Contract, Effects, Frequency, Passing};
 pub(crate) use counters::bases::hoist_bases;
@@ -186,16 +184,14 @@ pub use model::{
     Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Termination,
     Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
+pub use optimize::optimize;
 pub(crate) use optimize::{
     Lowered, Optimization, Pass, optimize_lowering, pass_names, report_unused, rewritten, run,
     settle_constants, swept,
 };
-pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
 pub(crate) use prune::{prune, undefine_uncalled};
-pub use remainders::remainders;
-pub(crate) use remainders::remainders_if_needed;
 pub use residue::Residue;
 pub(crate) use rewrite::drop_unwritten;
 pub use rotate::rotate;
@@ -272,8 +268,6 @@ mod optimize_tests;
 mod ownership_tests;
 #[cfg(test)]
 mod pretty_tests;
-#[cfg(test)]
-mod remainders_tests;
 #[cfg(test)]
 mod representation_tests;
 #[cfg(test)]

@@ -1,7 +1,10 @@
-//! Thread a nonnegative, small floating-point input through the branches
-//! checking its exponent, magnitude and sign. Only specialize a path
-//! proved to do nothing except truncate that input. Keep the original
-//! expression for negatives, exceptional values and arbitrary precision.
+//! Shortens the conversion of a float to a natural if the float is small and
+//! not negative.
+//!
+//! The conversion tests the exponent, the magnitude and the sign before it
+//! truncates. This module follows such an input through those branches. If the
+//! path only truncates the input, one test and a truncation replace it. The
+//! original code still runs for negative, exceptional and very large values.
 use super::{
     Builder, Class, Definitions, HashMap, Narrow, Op, Program, Rebuild, RegionId, Relation, ValueId,
 };
@@ -16,8 +19,8 @@ pub(super) struct Shortcut {
     format: Format,
 }
 
-/// The original field comparison, needed only on the slow path.
-/// Each conversion keeps a prefix of low bits of the shifted input.
+/// The original test of the exponent, which only the slow path needs. It
+/// compares the low bits of the shifted input.
 #[derive(Clone, Copy)]
 struct Field {
     by: u16,
@@ -167,7 +170,7 @@ struct Path<'a> {
 
 impl<'a> Path<'a> {
     fn new(p: &'a Program, format: Format) -> Self {
-        // Limit compile work and the depth of nested branches we follow.
+        // Limits the compile time and the depth of nested branches.
         Self {
             p,
             format,

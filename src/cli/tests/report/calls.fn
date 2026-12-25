@@ -1,8 +1,8 @@
-# A sum allocates only once it is too large for a word.
+# The sum allocates only if it becomes too large for a word.
 total : List(Nat) -> Nat
 total(numbers) -> numbers.fold(0, |sum, number| sum + number * number)
 
-# The library's own work, and apart from it what each callback does.
+# The report separates the library's own work from the work of each callback.
 lines : List(Nat) -> List(Str)
 lines(numbers) -> numbers
   .keep_if(|number| number > total(numbers))
@@ -11,7 +11,7 @@ lines(numbers) -> numbers
     number.inspect().concat("!"),
   ])
 
-# One list, grown from an empty one that the caller begins.
+# `halves` grows a single list, which starts as the caller's empty list.
 halves : (List(Nat), Nat) -> List(Nat)
 halves(found, 0) -> found
 halves(found, number) -> halves(found.append(number), number / 2)

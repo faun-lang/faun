@@ -1,18 +1,20 @@
 use super::test_support::{left_unread, returned};
 use super::{Binary, Class, Op, Program, Relation, Termination, ValueId, unroll::unroll, validate};
 
-/// What a loop summing squares is like.
+/// The kinds of loop that add up squares.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sum {
-    /// The program knows how many rounds it takes.
+    /// The number of iterations is a constant.
     Counted,
-    /// It asks a function how many.
+    /// The number of iterations is the result of a call.
     Asked,
-    /// It knows, and each round holds a loop of its own.
+    /// The number of iterations is a constant, and each one contains another
+    /// loop.
     Nested,
 }
 
-/// One round of a loop adding the squares of the indexes below `rounds`.
+/// Writes one iteration of a loop that adds up the squares of the numbers below
+/// `rounds`.
 fn squares(b: &mut super::Builder, state: &[ValueId], rounds: ValueId, nested: bool) {
     let [index, sum] = [state[0], state[1]];
     let done = b.compare(Relation::Equal, index, rounds);
@@ -35,7 +37,6 @@ fn squares(b: &mut super::Builder, state: &[ValueId], rounds: ValueId, nested: b
     );
 }
 
-/// The sum of the squares below `rounds`.
 fn summing(rounds: u64, sum: Sum) -> Program {
     let (mut p, main) = Program::new("main");
     let asked = p.declare("asked", &[], &[Class::Word]);
@@ -101,8 +102,8 @@ fn keeps_a_loop_of_many_rounds() {
     assert!(unroll(&summing(17, Sum::Counted)).is_none());
 }
 
-/// Five rounds, each adding its index seventy times to itself, or to the sum
-/// so far where `summed`.
+/// Builds a loop of five iterations. Each one adds its index seventy times,
+/// either to the index itself or, with `summed`, to the sum so far.
 fn adding(summed: bool) -> Program {
     let (mut p, main) = Program::new("main");
     let asked = p.declare("asked", &[], &[Class::Word]);
@@ -151,17 +152,18 @@ fn keeps_a_loop_holding_another() {
     assert_eq!(count(&written, is_product), 1);
 }
 
-/// A small machine's code is counted in bytes, so its loops stay.
+/// On a small machine the size of the code matters more, so loops aren't
+/// unrolled.
 #[test]
 fn keeps_loops_for_a_small_word() {
     let p = summing(5, Sum::Counted);
-    assert_eq!(count(&super::optimize_lowered(&p, 16), is_loop), 1);
-    assert_eq!(count(&super::optimize_lowered(&p, 64), is_loop), 0);
+    assert_eq!(count(&super::optimize(&p, 16), is_loop), 1);
+    assert_eq!(count(&super::optimize(&p, 64), is_loop), 0);
 }
 
-/// Three rounds, each adding its index to a list whose second element is the
-/// answer. The loop ends the function where it `returns`, which leaves
-/// nothing to write after it.
+/// Builds a loop of three iterations that adds each index to a list. The result
+/// is the list's second element. With `returns`, the loop returns from the
+/// function itself, so no code follows it.
 fn listing(returns: bool) -> Program {
     use super::test_support::BUFFERS;
     use super::{BufferPosition, BufferSlice, Exit};
@@ -205,8 +207,9 @@ fn writes_out_a_loop_adding_to_a_list() {
     }
 }
 
-/// Three numbers added to a list in a loop, and one more put after them, or
-/// before them where `front`. Answers the first and the last.
+/// Builds a list of three numbers in a loop and then adds a fourth at the end,
+/// or at the front if `front` is set. The result combines the first and the
+/// last element.
 fn building_round(front: bool) -> Program {
     use super::test_support::BUFFERS;
     use super::{BufferPosition, BufferSlice};
@@ -244,7 +247,8 @@ fn building_round(front: bool) -> Program {
     p
 }
 
-/// A counted loop leaves room before its list for what is put there.
+/// A loop with a known count can leave room at the front of its list for
+/// elements that are added there later.
 #[test]
 fn leaves_the_loop_of_a_list_more_is_put_in_front_of() {
     assert!(unroll(&building_round(true)).is_none());
@@ -258,10 +262,10 @@ fn leaves_the_loop_of_a_list_more_is_put_in_front_of() {
     );
 }
 
-/// Whether the first four numbers a scale of an index gives all differ
-/// from `sought`, asked in a loop that leaves at the first that does not.
-/// The scale is of the index alone, or of a number the program asks for
-/// where `asked`.
+/// Builds a search for the first of four numbers that equals `sought`.
+///
+/// Each number is computed from the index alone or, with `asked`, from a value
+/// that isn't a constant. The result is the index, or four if none matches.
 fn searching(sought: u64, asked: bool) -> Program {
     let (mut p, main) = Program::new("main");
     let ask = p.declare("ask", &[Class::Word], &[Class::Word]);
@@ -298,11 +302,11 @@ fn searching(sought: u64, asked: bool) -> Program {
     p
 }
 
-/// Each round is written where the one before it goes on, and the answer
-/// is that of the round that leaves.
+/// Each iteration is written in the arm where the one before it continues. The
+/// result comes from the iteration that leaves the loop.
 #[test]
 fn writes_out_a_loop_that_may_leave_early() {
-    // An index is found where 4 * index * index + index is what is sought.
+    // The search tests `4 * index * index + index == sought`.
     for (sought, found) in [(0, 0_u64), (5, 1), (39, 3), (7, 4)] {
         let p = searching(sought, false);
         assert_eq!(returned(&p, p.entry()), [found.into()]);
@@ -314,14 +318,15 @@ fn writes_out_a_loop_that_may_leave_early() {
     }
 }
 
-/// Where only the count folds away, rounds that may never run stay a loop.
+/// Only the count can be folded here. Copies of iterations that may never run
+/// would then cost more than they save.
 #[test]
 fn keeps_a_loop_that_may_leave_early_and_folds_little() {
     assert!(unroll(&searching(5, true)).is_none());
 }
 
-/// The inner loop's rounds are written out in each round of the outer one, whose
-/// count the program asks for.
+/// The inner loop is unrolled inside the outer loop, whose count isn't a
+/// constant.
 #[test]
 fn a_loop_that_may_hang_stays_unread_round_one_written_out() {
     let (mut p, main) = Program::new("main");
@@ -352,9 +357,8 @@ fn a_loop_that_may_hang_stays_unread_round_one_written_out() {
     assert_eq!(left(Termination::Ends), 0);
 }
 
-/// A loop that answers in its tenth round. Where `early`, the function returns
-/// in its fourth.
-/// The answer is read after it.
+/// Builds a loop that breaks in its tenth iteration, and a sum that reads its
+/// result. With `early`, the function returns in the fourth iteration.
 fn returning(early: bool) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -376,8 +380,8 @@ fn returning(early: bool) -> Program {
     p
 }
 
-/// Every round of the second is found to leave the function, so nothing
-/// answers what follows the loop.
+/// With `early`, every path leaves the function before the loop breaks. The
+/// code after the loop would then have no result to read.
 #[test]
 fn keeps_a_loop_with_no_answer_for_what_follows() {
     assert!(unroll(&returning(false)).is_some());

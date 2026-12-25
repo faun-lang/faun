@@ -1,5 +1,6 @@
-//! Use Kosaraju's algorithm to infer mutually recursive groups after their
-//! dependencies.
+//! Groups mutually recursive definitions, and orders the groups so that each is
+//! inferred after its dependencies. The groups are strongly connected
+//! components, found with Kosaraju's algorithm.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -30,8 +31,8 @@ fn graph_gather(node: usize, edges: &[Vec<usize>], seen: &mut [bool], output: &m
 
 /// The unsigned definitions, grouped and ordered for inference.
 ///
-/// Source order decides where nothing else does, so that a mistake is reported
-/// at the same place whatever other names the program has.
+/// If the dependencies allow several orders, source order decides. A mistake is
+/// then reported at the same place, whatever other names the program has.
 pub(super) fn components(
     definitions: &HashMap<Symbol, &n::Function>,
     unsigned: &HashSet<Symbol>,
@@ -72,11 +73,11 @@ pub(super) fn components(
         .collect()
 }
 
-/// Put each component after the methods it may need through a bound.
+/// Puts each component after the methods that it may need through a bound.
 ///
-/// Where such a method itself uses the component, the calls decide the order.
-/// Joining the two would reject valid programs, since a definition has only one
-/// type within its component.
+/// If such a method also uses the component, only the calls decide the order.
+/// Joining the two components would reject valid programs, because a definition
+/// has only one type within its component.
 fn order(
     mut components: Vec<Vec<usize>>,
     called: &[Vec<usize>],
@@ -111,7 +112,7 @@ fn order(
         .collect()
 }
 
-/// The strongly connected components, each after those it has edges to.
+/// The strongly connected components. Each comes after those it has edges to.
 fn connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut reverse = vec![Vec::new(); edges.len()];
     for (from, targets) in edges.iter().enumerate() {
@@ -139,8 +140,8 @@ fn connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     result
 }
 
-/// The members in the bounds of signed definitions, by the name of the
-/// definition and by the spelling of the method.
+/// The members that the bounds of signed definitions require. The keys are the
+/// names of the definitions, and the spellings of the methods among them.
 #[derive(Default)]
 pub(super) struct RequiredMembers {
     members: HashMap<Symbol, HashSet<Symbol>>,
@@ -173,7 +174,8 @@ impl RequiredMembers {
         }
     }
 
-    /// A method that meets a bound has bounds of its own.
+    /// The members that the definitions in `used` require. A method that meets
+    /// a bound has bounds of its own, whose members are included.
     fn from(&self, used: &[Symbol]) -> HashSet<Symbol> {
         let mut reached = HashSet::default();
         let mut waiting = used.to_vec();
@@ -185,8 +187,8 @@ impl RequiredMembers {
     }
 }
 
-/// The names a definition uses, and the unsigned methods it may call by a
-/// member's spelling.
+/// The names that a definition uses, and the unsigned methods whose spelling is
+/// one of those names.
 pub(super) fn names_used(
     function: &n::Function,
     methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
@@ -251,8 +253,7 @@ fn expr_globals(expression: &h::Expr, symbols: &Symbols, output: &mut HashSet<Sy
         h::ExprKind::Binary(operator, ..) => {
             output.extend(symbols.find(binary_member(*operator)));
         }
-        // A member reference can depend on any unsigned method with that
-        // spelling.
+        // Any unsigned method with this spelling may be the one that is used.
         h::ExprKind::Method(_, member, _, _) | h::ExprKind::Member(_, member) => {
             output.insert(*member);
         }

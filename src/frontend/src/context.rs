@@ -1,7 +1,8 @@
-//! [`Context`] contains source and symbol data shared across compiler stages.
+//! [`Context`] contains the sources and symbols that the stages of the compiler
+//! share.
 //!
-//! Stage-specific trees refer to that data rather than copying it.
-//! The context only grows as stages add names and sites.
+//! The trees of each stage refer to this data and don't copy it. Stages only
+//! add names and sites to it.
 
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
@@ -18,7 +19,7 @@ pub struct Context {
     pub symbols: Symbols,
     pub(crate) sites: h::Sites,
     pub(crate) module_sources: Vec<SourceId>,
-    /// Compilation includes every definition in the entry's package.
+    /// The modules of the entry's package. All their definitions are compiled.
     pub package: Vec<ModuleId>,
     /// Only the target's package can declare what the target provides.
     pub target: Vec<ModuleId>,
@@ -28,7 +29,8 @@ pub struct Context {
     /// The host is absent while checking the standard package alone.
     pub host: Option<HostIds>,
     pub(crate) warnings: Warnings,
-    /// Lines whose values nothing reads, reported once the types are right.
+    /// Errors for lines whose value nothing reads. They are reported once the
+    /// types are right.
     pub(crate) discarded: Vec<PassError>,
 }
 
@@ -47,7 +49,8 @@ impl Context {
             .into_diagnostics(&self.package, |module| self.source(module))
     }
 
-    /// Attach source text only when a pass fails.
+    /// Turns the errors of a pass into a diagnostic, which includes source
+    /// text.
     pub(crate) fn report<T>(
         &self,
         result: Result<T, impl Into<PassErrors>>,
@@ -64,8 +67,8 @@ impl Context {
         Location::of(self.source(module), span)
     }
 
-    /// The source of a loaded module. Public for tools, which read what
-    /// checking drops, such as comments.
+    /// Returns the source of a loaded module. It's public for tools that need
+    /// what checking drops, such as comments.
     ///
     /// # Panics
     /// Panics if `module` is outside this program.

@@ -1,5 +1,5 @@
-//! Listing and inspecting directories, as programs run on this machine. Only
-//! x86-64 Linux has built them.
+//! Tests listing and inspecting directories, in programs that run on this
+//! machine. Only the x86-64 Linux host has directories.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
@@ -11,9 +11,9 @@ use std::process::Command;
 use crate::support;
 use crate::support::Ran;
 
-/// Lists where it runs twice, then inspects and opens each name it is
-/// passed in what it listed. The entries are sorted, since the system
-/// chooses their order.
+/// Lists the directory it runs in twice. Then it inspects and opens each name
+/// from its arguments, relative to that directory. The entries are sorted
+/// because the system chooses their order.
 const PROBE: &str = r#"import faun.host {Host, Directory, OpenError}
 
     main!(host) -> (
@@ -50,8 +50,8 @@ const PROBE: &str = r#"import faun.host {Host, Directory, OpenError}
     )
     listed!(Error(error)) -> "${error}""#;
 
-/// The probe, built, and a fresh directory for it to run in, both removed
-/// with the package.
+/// The built probe and a new directory for it to run in. Both are removed with
+/// the package.
 struct Probe {
     _package: support::Package,
     program: PathBuf,
@@ -92,8 +92,8 @@ fn run(probe: &Probe, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// A file, an empty file, a directory holding one file, and a link to the
-/// first file and to the directory.
+/// Creates a file, an empty file, a directory with one file in it, and links to
+/// the first file and to the directory.
 fn plant_each_kind(tree: &Path) {
     fs::write(tree.join("big"), vec![7; 12345]).unwrap();
     fs::write(tree.join("empty"), b"").unwrap();
@@ -103,8 +103,8 @@ fn plant_each_kind(tree: &Path) {
     std::os::unix::fs::symlink("folder", tree.join("to-folder")).unwrap();
 }
 
-/// Each kind is reported as it is, never through a link. A name of more
-/// than one part, or one that is `.` or `..`, is rejected.
+/// Each entry is reported as what it is, so a link is reported as a link. A
+/// name with more than one part is rejected, and so are `.` and `..`.
 #[test]
 fn lists_and_inspects_without_following_links() {
     let probe = probe("directories-kinds");
@@ -145,14 +145,15 @@ fn lists_and_inspects_without_following_links() {
     );
 }
 
-/// What the system says a directory's size is, which depends on its
+/// Returns the size that the system gives for a directory, which depends on the
 /// filesystem.
 fn folder_size(tree: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
     fs::symlink_metadata(tree.join("folder")).unwrap().size()
 }
 
-/// A directory takes several reads, and listing it again starts over.
+/// It takes several reads to list this directory. Listing it again must start
+/// from the beginning.
 #[test]
 fn lists_more_than_one_read_holds() {
     let probe = probe("directories-many");
@@ -174,7 +175,7 @@ fn lists_more_than_one_read_holds() {
     assert_eq!(lines[1..], expected);
 }
 
-/// A name that is not UTF-8 is an error, never skipped or changed.
+/// A name that isn't UTF-8 is an error. It must never be skipped or changed.
 #[test]
 fn rejects_a_name_that_is_not_text() {
     let probe = probe("directories-bytes");
@@ -185,7 +186,7 @@ fn rejects_a_name_that_is_not_text() {
     assert_eq!(run(&probe, &[]), "same True\nNotUtf8\n");
 }
 
-/// An empty directory lists nothing, not `.` and `..`.
+/// The listing leaves out `.` and `..`, so an empty directory has no entries.
 #[test]
 fn lists_an_empty_directory() {
     let probe = probe("directories-empty");

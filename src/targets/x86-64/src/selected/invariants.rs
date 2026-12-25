@@ -1,12 +1,13 @@
-//! Keep constants in registers across a small counted loop that holds no
-//! call: float constants in the vector bank, and integers no instruction
-//! reading them can take as an immediate in the general bank.
+//! Keeps constants in registers across a small counted loop without calls.
 //!
-//! Each loop is keyed by the block before it, its preheader. A constant is
-//! written once before the outermost loop around its reader in which every
-//! loop, from the reader's own outwards, has room for it and holds no call,
-//! so a call in an outer loop still leaves a call-free inner loop its
-//! constants.
+//! Float constants go in vector registers. An integer goes in a general
+//! register if an instruction that reads it can't take it as an immediate.
+//!
+//! Each loop is identified by its preheader, the block before it. Starting from
+//! the innermost loop around a constant's reader, this goes outwards as long as
+//! each loop has room for the constant and makes no call. The constant is
+//! written once, before the last of those loops. So a call in an outer loop
+//! doesn't stop an inner loop from keeping its constants.
 
 use barb::index::Range;
 use faun_machine::ir::{FunctionId, Width};
@@ -20,21 +21,26 @@ use super::{BlockId, Described, Extra, GPRS, Immediate, Opcode, Reg, Selector, V
 const FLOAT_CONSTANT: Opcode = Opcode::Target(Extra::FloatConstant);
 const KEPT_CONSTANT: Opcode = Opcode::Target(Extra::KeptConstant);
 
-/// The float values and constants a loop's instructions read, counted
-/// whether or not their ranges overlap, may take all vector registers but
-/// two, which temporary results need.
+/// The number of vector registers that a loop's floats and constants may take.
+///
+/// The remaining two are for temporary results. All the values that the loop's
+/// float instructions read are counted, even if some are never live at the same
+/// time.
 const VECTOR_ROOM: usize = 14;
 
-/// The general registers live at once in a loop of the program's entry,
-/// kept constants with them, may take the fourteen the allocator assigns but
-/// one, which the fixed operands of a shift, a division or a multiplication
-/// need.
+/// The number of general registers that may be live at once in a loop of the
+/// program's entry, including the constants kept for it.
+///
+/// The allocator assigns 14. One is left for the fixed operands of shifts,
+/// divisions and multiplications.
 const ENTRY_ROOM: usize = 13;
 
-/// In any other function they may take the eight a call overwrites but
-/// one, unless the function already needs more: a register the function
-/// keeps for its caller is saved and restored at every call, which can
-/// cost more than a short loop saves.
+/// The same limit for any other function. A call overwrites eight general
+/// registers, and one of those is left free.
+///
+/// Using more would mean saving and restoring a register at every call of the
+/// function, which can cost more than a short loop saves. If the function
+/// already needs more than those eight registers, [`ENTRY_ROOM`] applies.
 const CALLED_ROOM: usize = 7;
 
 type Literal = (u64, u16);
@@ -49,21 +55,21 @@ enum Bank {
 struct Loop {
     floats: Set<VReg>,
     float_constants: Set<Literal>,
-    /// The integers its instructions cannot take as immediates.
+    /// Integers that an instruction in the loop can't take as an immediate.
     wide: Set<Literal>,
-    /// The blocks in it and in the loops inside it.
+    /// The loop's blocks, including those of the loops inside it.
     blocks: Vec<BlockId>,
-    /// Whether an instruction in it overwrites every vector register, or
-    /// more general registers than one, as a call does.
+    /// Whether an instruction in the loop overwrites any vector register, as a
+    /// call does. `calls_general` is set if one overwrites more than one
+    /// general register.
     calls_vector: bool,
     calls_general: bool,
     counted: bool,
     owner: Option<Owner>,
-    /// The general registers it may take: all where its function keeps no
-    /// register for a caller, being the program's entry, or keeps some
-    /// already, and otherwise only those a call overwrites.
+    /// Either [`ENTRY_ROOM`] or [`CALLED_ROOM`], depending on the function.
     general_room: usize,
-    /// The most general registers live at once, where any integer is wide.
+    /// The largest number of general registers that are live at once. It's only
+    /// measured if `wide` isn't empty and there are no calls.
     live: usize,
 }
 
@@ -116,7 +122,8 @@ pub(super) fn hoist(selector: &mut Selector<'_, X86>) {
     }
 }
 
-/// The number and width of each value a constant writes.
+/// Returns the number and width of each value that a constant instruction
+/// defines.
 fn literals(draft: &Draft<Extra, Reg>) -> Vec<Option<Literal>> {
     let mut literals = vec![None; draft.widths.len()];
     for inst in &draft.instructions {
@@ -129,10 +136,10 @@ fn literals(draft: &Draft<Extra, Reg>) -> Vec<Option<Literal>> {
     literals
 }
 
-/// Each loop by its preheader, with what the loops inside it hold.
+/// The loops, by preheader. Each includes what the loops inside it contain.
 struct Nest<'a> {
     loops: Map<BlockId, Loop>,
-    /// The preheader of the innermost loop each block is in, by block.
+    /// The preheader of the innermost loop around each block, by block.
     outer: &'a [Option<BlockId>],
 }
 
@@ -167,8 +174,9 @@ impl Nest<'_> {
         }
     }
 
-    /// Counts the general registers live at once in each loop that reads
-    /// a wide constant and holds no call, in those loops' functions alone.
+    /// Counts the general registers that are live at once in each loop that
+    /// reads a wide constant and makes no calls. Only the functions with such
+    /// loops are analysed.
     fn measure_live(&mut self, draft: &Draft<Extra, Reg>, literals: &[Option<Literal>]) {
         let owners: Set<Owner> = self
             .loops
@@ -206,8 +214,10 @@ impl Nest<'_> {
         }
     }
 
-    /// The preheader of the outermost counted loop around `block` where it
-    /// and every loop inside it around `block` have room in `bank`.
+    /// Returns the preheader of the outermost loop around `block` that has room
+    /// in `bank`, if every loop inside it around `block` also has room.
+    ///
+    /// The loop has to run many rounds, or contain a loop that does.
     fn chosen(&self, block: BlockId, bank: Bank) -> Option<BlockId> {
         let mut chosen = None;
         let mut preheader = self.outer_of(block);
@@ -250,8 +260,9 @@ pub(super) const fn is_float(opcode: Opcode) -> bool {
     )
 }
 
-/// The operands, by position, that `inst` reads from any general register
-/// and could not take as an immediate, with the constant each is.
+/// Returns the operands of `inst` that are constants too large for an
+/// immediate, with their positions. Only operands that can be in any general
+/// register are included.
 fn reads_wide<'a>(
     draft: &'a Draft<Extra, Reg>,
     inst: Inst<Extra>,
@@ -279,8 +290,9 @@ fn reads_wide<'a>(
     })
 }
 
-/// Whether an instruction `bits` wide can take `number` as its immediate,
-/// which sign-extends 32 bits to the operation's width.
+/// Returns whether an instruction of `bits` bits can take `number` as an
+/// immediate. An immediate has 32 bits, which are sign-extended to the
+/// instruction's width.
 fn is_immediate(number: u64, bits: u16) -> bool {
     i32::try_from(number.cast_signed()).is_ok() || (bits <= 32 && u32::try_from(number).is_ok())
 }
@@ -294,15 +306,17 @@ const fn width_bits(width: Width) -> u16 {
     }
 }
 
-/// The most general registers taken at once in each block.
+/// The largest number of general registers in use at once, for each block.
 struct Live {
     most: Vec<usize>,
 }
 
 impl Live {
-    /// Values a float instruction reads or writes, and those a constant
-    /// writes, which is written again just before its reader, are left out.
-    /// Only the blocks of `owners` are counted; the rest count none.
+    /// Counts the registers in the functions `owners`. The blocks of other
+    /// functions get zero.
+    ///
+    /// Floats aren't counted, because they are in vector registers. Constants
+    /// aren't either, because each is written again just before its reader.
     fn of(draft: &Draft<Extra, Reg>, literals: &[Option<Literal>], owners: &Set<Owner>) -> Self {
         let uncounted = uncounted(draft, literals);
         let counted = |value: &VReg| !uncounted[value.index()];
@@ -317,7 +331,7 @@ impl Live {
             (live_in[id.index()], writes[id.index()]) = reads_and_writes(draft, id, &counted);
         }
         let mut out = vec![Set::<VReg>::default(); count];
-        // Each pass only adds to the sets, so a pass that grows none ends.
+        // The sets only grow, so this ends.
         let mut changed = true;
         while changed {
             changed = false;
@@ -346,7 +360,8 @@ impl Live {
     }
 }
 
-/// What `block` reads before writing it, and what it writes.
+/// Returns the values that `block` reads before it writes them, and those it
+/// writes.
 fn reads_and_writes(
     draft: &Draft<Extra, Reg>,
     block: BlockId,
@@ -377,9 +392,11 @@ fn reads_and_writes(
     (read, written)
 }
 
-/// The most general registers taken at once in `block`, where `out` is
-/// live as it ends: by values live past each instruction or read or
-/// written by it, and by what it overwrites besides its result.
+/// Returns the largest number of general registers in use at once in `block`.
+/// `out` is the set of values that are live at its end.
+///
+/// At each instruction, this counts the values that are live after it, those
+/// that it reads or writes, and any other registers that it overwrites.
 fn most_in(
     draft: &Draft<Extra, Reg>,
     block: BlockId,
@@ -419,9 +436,9 @@ fn most_in(
     most
 }
 
-/// Whether each value is left out of a count of general registers: one a
-/// float instruction reads or writes, or a constant, which is written again
-/// just before its reader.
+/// Marks the values that don't count towards the general registers: those that
+/// a float instruction reads or writes, and constants, which are written again
+/// just before their readers.
 fn uncounted(draft: &Draft<Extra, Reg>, literals: &[Option<Literal>]) -> Vec<bool> {
     let mut uncounted: Vec<bool> = literals.iter().map(Option::is_some).collect();
     for inst in &draft.instructions {
@@ -485,14 +502,16 @@ fn terminator_reads(
 struct Hoisted {
     literals: Vec<Option<Literal>>,
     written: Map<(BlockId, Literal, Bank), VReg>,
-    /// The general registers each loop has left for constants.
+    /// The general registers that each loop still has free for constants.
     room: Map<BlockId, usize>,
 }
 
 impl Hoisted {
-    /// Reads in `block` the constants written before the loop at `vector`
-    /// that float instructions read, and those at `general` that integer
-    /// instructions cannot take as immediates.
+    /// Changes the instructions in `block` to read constants from registers
+    /// that are written before a loop.
+    ///
+    /// Float instructions use the loop at `vector`. Others use the loop at
+    /// `general`, for integers that can't be immediates.
     fn block(
         &mut self,
         draft: &mut Draft<Extra, Reg>,
@@ -581,8 +600,8 @@ mod tests {
 
     use crate::selected::Selected;
 
-    /// A loop counting to twenty, carrying `state` beside its counter, that
-    /// calls `call` each round where there is one.
+    /// Builds a loop of 20 rounds that carries `state` beside its counter. It
+    /// calls `call` in each round, if there is one.
     fn counting(
         b: &mut Builder,
         state: &[ValueId],
@@ -638,7 +657,7 @@ mod tests {
         program
     }
 
-    /// The blocks holding an instruction of `opcode`.
+    /// Returns the blocks that contain an instruction with this opcode.
     fn holding(selected: &Selected, opcode: Opcode) -> Vec<BlockId> {
         selected
             .blocks
@@ -663,9 +682,9 @@ mod tests {
         }
     }
 
-    /// An inner loop adding a float constant, inside an outer loop that
-    /// calls a function each round where `call_inside` is false, and inside
-    /// the inner loop where it is true.
+    /// Builds two nested loops. The inner one adds a float constant. If
+    /// `call_inside` is set, the inner loop makes a call in each round, and
+    /// otherwise the outer loop does.
     fn nested(call_inside: bool) -> Program {
         let (mut program, main) = Program::new("main");
         let opaque = opaque(&mut program);
@@ -694,8 +713,8 @@ mod tests {
             assert_eq!(loaded.len(), 1);
             assert_eq!(loaded == holding(&selected, Opcode::Float), call_inside);
             if !call_inside {
-                // Loaded before the inner loop, the constant is loaded in
-                // the outer loop, in the block of its call.
+                // The constant is loaded before the inner loop. That is in the
+                // outer loop, in the same block as its call.
                 assert_eq!(loaded, holding(&selected, Opcode::Call));
             }
         }
@@ -703,8 +722,9 @@ mod tests {
 
     const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 
-    /// A loop multiplying a hash by a constant too wide for an immediate,
-    /// carrying `others` more words, each added to every round.
+    /// Builds a loop that multiplies a hash by a constant too large for an
+    /// immediate. It carries `others` more words and adds each one in every
+    /// round.
     fn hashing(others: usize, has_call: bool) -> Program {
         let (mut program, main) = Program::new("main");
         let opaque = opaque(&mut program);
@@ -745,7 +765,7 @@ mod tests {
         let kept = kept(&selected);
         assert_eq!(kept.len(), 1);
         assert_ne!(kept, holding(&selected, Opcode::Multiply));
-        // The register is free across the loop, so no loop value is spilled.
+        // A register is free throughout the loop, so nothing is spilled.
         let allocated = super::super::select_and_allocate(&hashing(2, false)).unwrap();
         assert!(!allocated.instructions().iter().any(|inst| matches!(
             inst,

@@ -1,29 +1,27 @@
-//! A front of a sequence built again from its own elements, written where
-//! it lies.
+//! Updates the front of a list in place when a program takes it apart and
+//! rebuilds it.
 //!
-//! Taking a sequence apart costs nothing: its first element, the rest and
-//! what follows a front are runs of one buffer, a start and a length each.
-//! Building one again out of those runs copies, though, since each run is
-//! one more holder of the buffer:
+//! Taking a list apart is free. Its first element, the rest, and what follows a
+//! front are parts of one buffer, each with a start and a length. Rebuilding a
+//! list from those parts copies, though, because each part holds the buffer
+//! too:
 //!
 //! ```text
 //! rest, after = (b, s + 1, n), (b, s + 1 + n, m)
-//! append(rest, x) ++ after       -- the first put after the rest
-//! push(x, rest) ++ after         -- something put in front of the rest
+//! append(rest, x) ++ after       -- moves the first element after the rest
+//! push(x, rest) ++ after         -- puts something in front of the rest
 //! ```
 //!
-//! appends to a run whose next element belongs to `after`, so it copies the
-//! run, and the join then copies one or the other again. But where the
-//! rest ends just where what follows starts, and something stands before
-//! the rest in the buffer, every element of the answer is one of the
-//! buffer's own or `x`, and the answer is the `1 + n + m` elements from
-//! `s`: the rest moved one place towards the front and `x` written after
-//! it, or `x` written over the one in front of the rest. A buffer nothing
-//! else holds is written where it lies, and a shared one is copied once.
+//! The slot after `rest` belongs to `after`, so the append copies `rest`, and
+//! the join then copies one of the two again. But the result can be written in
+//! the old buffer if `after` starts just where `rest` ends and there is an
+//! element before `rest`. It is then the `1 + n + m` elements from `s`. For the
+//! append, `rest` moves one place towards the front and `x` is written after
+//! it. For the push, `x` overwrites the element before `rest`. An unshared
+//! buffer is updated in place, and a shared one is copied once.
 //!
-//! Where the runs are not where that needs, the sequence is built as it
-//! was: which they are is asked where it runs, and only runs of a buffer of
-//! elements holding no claims are written so.
+//! The positions are tested at run time. If they don't fit, the list is built
+//! as before. This only applies to elements that hold no claims.
 
 mod decimal;
 mod joins;
@@ -42,23 +40,12 @@ struct BuiltFront {
     start: ValueId,
 }
 
-/// `source` with every such front rewritten, if it has any.
-pub(super) fn fronts(
-    source: &Program,
-    word_bits: Option<u16>,
-    sequence_limit: Option<u64>,
-) -> Option<Program> {
-    if word_bits.is_none()
-        && !source
-            .ops
-            .iter()
-            .any(|op| matches!(op, Op::BufferExtend { .. }))
-    {
-        return None;
-    }
+/// Rewrites every such front in `source`, and the joins that [`joins`] finds.
+/// Returns `None` if there are none.
+pub(super) fn fronts(source: &Program, word_bits: u16, sequence_limit: u64) -> Option<Program> {
     let uses = source.use_counts();
     let mut joins = match word_bits {
-        Some(word_bits @ (32 | 64)) => joins::Joins::of(source, &uses, sequence_limit, word_bits),
+        32 | 64 => joins::Joins::of(source, &uses, sequence_limit, word_bits),
         _ => joins::Joins::default(),
     };
     let found = rebuilt_fronts(source, &uses, &joins);
@@ -112,7 +99,7 @@ pub(super) fn byte_shape(source: &Program, shape: super::ShapeId) -> bool {
     matches!(source.shaped(shape), [class] if matches!(class.width(), Some(1..=8)))
 }
 
-/// Whether elements of `shape` hold no claims.
+/// Returns whether elements of `shape` hold no claims.
 fn plain(source: &Program, shape: super::ShapeId) -> bool {
     source
         .shaped(shape)
@@ -120,9 +107,9 @@ fn plain(source: &Program, shape: super::ShapeId) -> bool {
         .all(|&class| !matches!(class, Class::Natural | Class::Cell(_) | Class::Buffer(_)))
 }
 
-/// Whether a join of what `front` built, answered at `start`, and a run of
-/// the buffer it was built from is a front built again: the first joined
-/// is what the front answered, and the second a run of its buffer.
+/// Returns whether a join rebuilds a front. Its first list must be the result
+/// of `front`, and its second must be in the buffer that `front` was built
+/// from.
 fn rebuilt(
     source: &Program,
     BuiltFront { op: front, start }: BuiltFront,
@@ -135,7 +122,7 @@ fn rebuilt(
 }
 
 struct Fronts {
-    /// The push or append building each front, by the buffer it answers.
+    /// The push or append that builds each front, by the buffer it returns.
     found: HashMap<ValueId, Op>,
     joins: joins::Joins,
 }
@@ -155,7 +142,7 @@ impl rewrite::Pass for Fronts {
                 self.joins.finish_signed(rebuild, b, results, piece);
                 true
             }
-            // Built where it is joined, if it is built at all.
+            // This is emitted at the join, if the join still needs it.
             Op::BufferPush { .. } | Op::BufferAppend { .. }
                 if self.found.contains_key(&results[0]) =>
             {
@@ -189,9 +176,9 @@ fn word(b: &mut Builder, value: ValueId) -> ValueId {
     }
 }
 
-/// The join of what `front` builds and the run `joined` names after it:
-/// written where it lies where the runs stand as that needs, and built as
-/// it was otherwise.
+/// Emits the join of a front and the part after it. It tests whether the
+/// positions allow an update in place, and otherwise builds the front and joins
+/// it as before.
 fn written(
     rebuild: &rewrite::Rebuild<'_>,
     b: &mut Builder,
@@ -239,9 +226,9 @@ fn written(
     [result[0], result[1]]
 }
 
-/// Whether something stands before the rest of `len` from `start`, what
-/// follows starts `after` where it ends, and the front `built` long is one
-/// longer than the rest.
+/// Tests whether the list can be updated in place. There must be an element
+/// before the rest, `after` must start where the rest ends, and the front must
+/// be one longer than the rest.
 fn lies(b: &mut Builder, start: ValueId, len: ValueId, after: ValueId, built: ValueId) -> ValueId {
     let zero = b_zero(b);
     let room = b.compare(Relation::Less, zero, start);
@@ -299,10 +286,11 @@ impl Insertion<'_> {
     }
 }
 
-/// The `whole` sequence -- the element before the rest of `len`, the rest
-/// and what follows -- written where it lies: the rest moved one place
-/// forward and `fields` written after it where they were `appended`, and
-/// over the element before it otherwise.
+/// Updates `whole` in place. It consists of the element before the rest, the
+/// rest of `len`, and what follows.
+///
+/// An append moves the rest one place towards the front and writes `fields`
+/// after it. A prepend overwrites the element before the rest.
 fn in_place(
     b: &mut Builder,
     whole: BufferSlice,
@@ -328,7 +316,8 @@ fn b_zero(b: &mut Builder) -> ValueId {
     b.constant(Class::Word, 0)
 }
 
-/// The bounded decimal appends left after joining chains of pieces.
+/// The appends of short decimal numbers that remain after chains of pieces are
+/// joined.
 pub(super) struct DecimalAppends {
     pub magnitudes: HashMap<ValueId, ValueId>,
     pub length: super::FunctionId,

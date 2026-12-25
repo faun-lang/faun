@@ -1,19 +1,19 @@
-//! Types as checking holds them, each held once.
+//! The types that checking works on, each stored once.
 //!
-//! A [`Ty`] is a variable, flexible or rigid, held in place, or a handle to
-//! the one copy of a type made of other types, the way a [`Symbol`] is to
-//! its name: copying one copies two words, two are equal when they are
-//! the same copy, and hashing one hashes the number it was given when
-//! first made. Every expression a program writes has a type, and the ten
-//! thousand numerals of a table share the one `Int` rather than each
-//! holding its own.
+//! A [`Ty`] is two words. It is either a variable, stored in place, or a
+//! reference to the only copy of a type made of other types, as a [`Symbol`]
+//! refers to its name. Two types are equal if they are the same copy, and a
+//! type is hashed by the number it got when it was created. Every expression in
+//! a program has a type, and the ten thousand numerals of a table all share one
+//! `Int`.
 //!
-//! Each copy knows whether it holds a flexible variable, which a binding
-//! could make another type: one that holds none is resolved already, so
-//! resolving it is answering it. Each is made once, by [`Ty::intern`], and
-//! kept for the rest of the process, as a concrete type is
-//! ([`crate::specialize`]): a compilation's types are few beside its
-//! expressions, and compilations in one process share most of them.
+//! Each copy records whether it contains a flexible variable, which inference
+//! may replace with another type. A type without one is already resolved.
+//!
+//! [`Ty::intern`] creates each copy and keeps it for the rest of the process.
+//! Concrete types are kept in the same way ([`crate::specialize`]). A
+//! compilation has few types compared with its expressions, and compilations in
+//! one process share most of them.
 
 use crate::ast::Arrow;
 use std::fmt;
@@ -27,7 +27,7 @@ mod snapshot;
 
 use crate::Symbol;
 
-/// A type: a variable, or a handle to what [`Ty::view`] reads.
+/// A type. [`Ty::view`] returns its structure.
 #[derive(Clone, Copy)]
 pub struct Ty(Repr);
 
@@ -39,17 +39,18 @@ enum Repr {
 }
 
 struct Node {
-    /// Which this is of the types made so far, in the order they were.
+    /// The position of this type in the order that types were created.
     number: u32,
-    /// Whether a flexible variable is in it, which a binding may replace.
+    /// Whether the type contains a flexible variable, which inference may
+    /// replace.
     flexible: bool,
-    /// Whether any variable is in it, flexible or rigid.
+    /// Whether the type contains any variable, flexible or rigid.
     variables: bool,
     size: u32,
     kind: Kind,
 }
 
-/// What a type other than a variable is made of.
+/// The structure of a type that isn't a variable.
 #[derive(PartialEq, Eq, Hash)]
 enum Kind {
     Named(Symbol, Box<[Ty]>),
@@ -62,27 +63,27 @@ enum Kind {
 /// A tag row's tags, each with its fields.
 pub(super) type TagList = &'static [(Symbol, Box<[Ty]>)];
 
-/// What a type is, as read through [`Ty::view`].
+/// The structure of a type, as [`Ty::view`] returns it.
 #[derive(Clone, Copy, Debug)]
 pub enum View {
-    /// A variable inference may bind.
+    /// A variable that inference may replace.
     Var(u32),
-    /// A variable a signature names, which only its caller chooses.
+    /// A variable named in a signature, which only the caller chooses.
     Rigid(u32),
     Named(Symbol, &'static [Ty]),
     Function(&'static [Ty], Ty),
-    /// A tag row: the tags it holds, and where it is open, a tail standing
-    /// for the rest. A tail is a variable, which unification may widen, or
-    /// rigid: a written `*`, which only the caller chooses.
+    /// A tag row. An open row has a tail for the tags it doesn't list. The tail
+    /// is a variable, which unification may extend, or it is rigid for a
+    /// written `*`, which only the caller chooses.
     Variants(TagList, Option<Ty>),
-    /// A record's fields, and where it is open, a tail standing for the
-    /// fields a caller's record has besides.
+    /// A record's fields. An open record has a tail for the other fields that a
+    /// caller's record has.
     Record(&'static [(Symbol, Ty)], Option<Ty>),
-    /// A positional product of two or more.
+    /// A tuple of two or more members.
     Tuple(&'static [Ty]),
 }
 
-/// A variable of a type as a scheme or a substitution names it.
+/// A type variable in a scheme or a substitution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TypeVariable {
     pub index: u32,
@@ -100,7 +101,6 @@ impl TypeVariable {
     }
 }
 
-/// Every type made, by what it is made of.
 static INTERNED_TYPES: LazyLock<Mutex<HashMap<&'static Kind, &'static Node>>> =
     LazyLock::new(|| Mutex::new(HashMap::default()));
 
@@ -125,9 +125,12 @@ impl Ty {
         Self::intern(Kind::Function(parameters.into(), arrow, result))
     }
 
-    /// Which arrow a function's type has. Inference does not compare it: a
-    /// pure function goes where an effect may, so `second_class` checks it
-    /// where functions are passed.
+    /// Returns the arrow of a function type, and `Arrow::Pure` for any other
+    /// type.
+    ///
+    /// Inference doesn't compare arrows, because a pure function can be passed
+    /// where an effect is accepted. `second_class` checks the arrow where a
+    /// function is passed.
     #[must_use]
     pub const fn arrow(self) -> Arrow {
         match self.0 {
@@ -148,8 +151,8 @@ impl Ty {
         Self::intern(Kind::Variants(tags, tail))
     }
 
-    /// A record of `fields`, held in the order of their symbols, so that
-    /// two records written in two orders are one type.
+    /// Creates a record type. The fields are sorted by their symbols, so
+    /// records whose fields are written in different orders have the same type.
     #[must_use]
     pub fn record(fields: Vec<(Symbol, Self)>, tail: Option<Self>) -> Self {
         let mut fields = fields.into_boxed_slice();
@@ -164,7 +167,7 @@ impl Ty {
         Self::intern(Kind::Tuple(members.into()))
     }
 
-    /// The type made of `kind`: the one already made, or a new one.
+    /// Returns the type made of `kind`, and creates it if it doesn't exist.
     fn intern(kind: Kind) -> Self {
         let mut interned = INTERNED_TYPES
             .lock()
@@ -191,7 +194,6 @@ impl Ty {
         Self(Repr::Interned(node))
     }
 
-    /// What this type is.
     #[must_use]
     pub fn view(self) -> View {
         match self.0 {
@@ -207,7 +209,6 @@ impl Ty {
         }
     }
 
-    /// The variable this is, where it is one.
     #[must_use]
     pub const fn as_variable(self) -> Option<TypeVariable> {
         match self.0 {
@@ -220,8 +221,8 @@ impl Ty {
         }
     }
 
-    /// Whether a flexible variable is in it, which a binding may replace:
-    /// one with none is resolved already.
+    /// Returns whether the type contains a flexible variable, which inference
+    /// may replace. A type without one is already resolved.
     #[must_use]
     pub const fn flexible(self) -> bool {
         match self.0 {
@@ -231,7 +232,7 @@ impl Ty {
         }
     }
 
-    /// Whether any variable is in it, flexible or rigid.
+    /// Returns whether the type contains any variable, flexible or rigid.
     #[must_use]
     pub const fn has_variables(self) -> bool {
         match self.0 {
@@ -240,7 +241,7 @@ impl Ty {
         }
     }
 
-    /// How many types it is written with, itself among them.
+    /// Returns the number of types that this type is made of, including itself.
     pub(super) const fn size(self) -> u32 {
         match self.0 {
             Repr::Var(_) | Repr::Rigid(_) => 1,
@@ -259,7 +260,6 @@ impl Ty {
 }
 
 impl Kind {
-    /// The types directly inside this one, in order.
     fn parts(&self) -> Vec<Ty> {
         match self {
             Self::Named(_, parts) | Self::Tuple(parts) => parts.to_vec(),

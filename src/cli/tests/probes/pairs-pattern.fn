@@ -1,5 +1,5 @@
-# The dot product of two lists of `n` numbers: a recursion taking the
-# first of each apart.
+# Computes the dot product of two lists of `n` numbers. This version recurses
+# with a pattern that takes the first element off each list.
 
 package {}
 

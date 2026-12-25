@@ -109,3 +109,9 @@ error: this `return` has no condition
    |                            ^^^^^^
    |
    = help: remove `return`: a body returns its last value
+
+error: expected `->`, `:` or `=`, found `|`
+  --> a_definition_written_as_in_other_languages.fn:18:7
+   |
+18 | twice |n| = n * 2
+   |       ^

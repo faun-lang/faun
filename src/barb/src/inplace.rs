@@ -207,9 +207,11 @@ fn inert(program: &Program, body: Body) -> bool {
     })
 }
 
-/// A second input can end the walk before the first one runs out.
-/// Require the recursive call to consume both tails. A search that
-/// returns a short prefix could otherwise copy a long shared input.
+/// Finds a match on a second list that can end the walk before the first list
+/// ends, as when zipping two lists.
+///
+/// The recursive call must take the rest of both lists. Otherwise a search that
+/// returns a short prefix could copy a long shared input.
 fn zipped(program: &Program, walk: &WalkStep, body: Body, base: usize) -> Option<(usize, Body)> {
     let input = super::walk::top_match(program, body)?;
     let ty = *program.params(walk.id).get(input.subject)?;
@@ -571,8 +573,11 @@ impl Operations {
     }
 }
 
-/// The walk counting up through the list it writes over. Reading a
-/// nonempty suffix establishes the bound for the replacement.
+/// Writes the variant of a walk that counts an index up through the list and
+/// replaces its elements.
+///
+/// Each replacement comes after the walk found that the list from the index on
+/// isn't empty, so the index is in bounds.
 fn placed(
     program: &mut Program,
     id: FnId,
@@ -773,8 +778,12 @@ fn rewritten(
 }
 
 impl Walk {
-    /// Clip before the first write so even a shared input copies only the
-    /// common prefix. Both empty arms must simply return the accumulator.
+    /// Writes the definition that starts the walk. If a second list can end the
+    /// walk, the first is cut to the shorter length before any write, so that a
+    /// shared list only copies that part.
+    ///
+    /// The cut is safe because the walk returns the accumulator unchanged when
+    /// either list ends.
     fn entry(
         &self,
         program: &mut Program,

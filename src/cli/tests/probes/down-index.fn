@@ -1,5 +1,5 @@
-# The numbers below `n`, last first, hashed: a fold over the range, each
-# number counted back from the end.
+# Hashes the numbers below `n`, last first. This version folds over the range
+# and computes `n - 1 - i` for each `i`.
 
 package {}
 

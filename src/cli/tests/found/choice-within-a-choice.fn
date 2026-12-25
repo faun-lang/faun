@@ -1,6 +1,6 @@
-# A choice of true or false whose arm makes another, each followed by a call.
-# The 6502 writes the two numbers of such a choice once and jumps to them,
-# and it forgot where the outer choice's were on reaching the inner one.
+# An arm of one choice between true and false makes another, and a call follows
+# each. The 6502 writes the two numbers of a choice once and jumps to them. When
+# it reached the inner choice, it lost the place of the outer choice's numbers.
 
 import faun.host {Stdout}
 

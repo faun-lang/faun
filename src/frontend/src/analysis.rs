@@ -26,14 +26,17 @@ pub struct CheckedProgram {
 }
 
 impl CheckedProgram {
-    /// Collect analysis warnings now. Later lowering returns only new warnings.
+    /// Returns the warnings found so far. Lowering then returns only new ones.
     pub fn take_warnings(&mut self) -> Vec<Diagnostic> {
         self.context.take_warnings()
     }
 }
 
-/// Check the entire package through pattern coverage, including unused functions.
-/// Warnings that depend on specialization are only available from [`crate::check_package_using`].
+/// Checks the whole package, including unused functions, up to and including
+/// pattern coverage.
+///
+/// Warnings that depend on specialization are only available from
+/// [`crate::check_package_using`].
 ///
 /// # Errors
 /// Reports loading, resolution, type and pattern coverage errors.
@@ -58,13 +61,11 @@ pub struct ResolvedPackage {
 }
 
 impl ResolvedPackage {
-    /// Resolved definitions before type inference.
     #[must_use]
     pub const fn program(&self) -> &hir::Program {
         &self.program
     }
 
-    /// Source locations and names used by the resolved definitions.
     #[must_use]
     pub const fn context(&self) -> &Context {
         &self.context
@@ -195,7 +196,7 @@ mod tests {
         assert!(lowered.warnings.is_empty());
     }
 
-    /// A search that split every column would not end.
+    /// If the search split every column, it would never finish.
     #[test]
     fn covers_many_columns_whose_rows_each_test_one() {
         const COLUMNS: usize = 40;

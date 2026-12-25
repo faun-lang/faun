@@ -5,33 +5,32 @@ use super::{
     Binary, Builder, Class, Layout, Op, Program, Relation, ValueId, hoist::hoist, validate,
 };
 
-/// What a loop adding something up each round is like.
+/// The form of a loop that adds up a number each round.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Round {
-    /// It answers its test where it is done and breaks with the answer, as
-    /// lowering writes one, and adds a quotient of two steady numbers.
+    /// The test yields the sum, and the loop breaks with the result, as in
+    /// lowered code. The number added is a quotient of two values that don't
+    /// change.
     Answering,
-    /// The arm that is done breaks.
+    /// The arm that is done breaks directly.
     Breaking,
-    /// The round returns what its test answers: the loop is the last of
-    /// its function.
+    /// The test's result is returned from the function.
     Returning,
-    /// The arm that is done is the second.
+    /// The arm that is done is the second one.
     DoneSecond,
-    /// It answers a second test, of whether the count is past a cap, in
-    /// the arm of the first.
+    /// The other arm of the first test makes a second test, of whether the
+    /// count is over a cap.
     TestedTwice,
-    /// It adds a steady number divided three times by this constant.
+    /// The number added is divided three times by this constant.
     ByAConstant(u64),
-    /// The quotient is by the count.
+    /// The divisor is the next count, which changes every round.
     ByTheCount,
-    /// A call comes before the quotient.
     AfterACall,
-    /// It adds a sum in place of the quotient.
+    /// The number added is a sum, which is cheap, instead of a quotient.
     Summing,
 }
 
-/// The numbers a test's loop reads from outside it.
+/// The values from outside the loop that a round reads.
 #[derive(Clone, Copy)]
 struct Outside {
     rounds: ValueId,
@@ -40,7 +39,7 @@ struct Outside {
     asked: super::FunctionId,
 }
 
-/// The work of a round: what it adds, added, and the loop gone round.
+/// Writes the work of a round: computes a number, adds it and continues.
 fn work(b: &mut Builder, state: &[ValueId], outside: Outside, round: Round) {
     let [index, sum, by] = [state[0], state[1], state[2]];
     let one = b.constant(Class::Word, 1);
@@ -63,7 +62,7 @@ fn work(b: &mut Builder, state: &[ValueId], outside: Outside, round: Round) {
     b.continue_(&[next, sum, by]);
 }
 
-/// A round: the test of whether the loop is done, and the work.
+/// Writes a round: the test of whether the loop is done, and the work.
 fn round(b: &mut Builder, state: &[ValueId], outside: Outside, round: Round) {
     let (index, sum) = (state[0], state[1]);
     match round {
@@ -105,7 +104,6 @@ fn round(b: &mut Builder, state: &[ValueId], outside: Outside, round: Round) {
     }
 }
 
-/// Leave the loop with what its test `answered`.
 fn leave(b: &mut Builder, answered: &[ValueId], round: Round) {
     if round == Round::Returning {
         b.ret(answered);
@@ -114,8 +112,8 @@ fn leave(b: &mut Builder, answered: &[ValueId], round: Round) {
     }
 }
 
-/// The second test of a round, answering the sum and one where the count
-/// is past the cap, and the work.
+/// Writes the second test of a round and the work. If the count is over the
+/// cap, the test yields the sum plus one.
 fn capped(b: &mut Builder, state: &[ValueId], outside: Outside) {
     let (index, sum) = (state[0], state[1]);
     let one = b.constant(Class::Word, 1);
@@ -133,12 +131,13 @@ fn capped(b: &mut Builder, state: &[ValueId], outside: Outside) {
     b.yield_(&answered);
 }
 
-/// A loop of `rounds` rounds like `like`, adding up from 1000 and 7.
+/// A loop with the form `like`, with `rounds` rounds and the numbers 1000 and
+/// 7.
 fn adding(rounds: u64, like: Round) -> Program {
     adding_to(rounds, 1000, like)
 }
 
-/// [`adding`], with a cap on the count.
+/// Like [`adding`], with a cap on the count.
 fn adding_to(rounds: u64, cap: u64, like: Round) -> Program {
     let (mut p, main) = Program::new("main");
     let asked: Vec<_> = [
@@ -202,12 +201,12 @@ const fn takes_a_remainder(op: &Op) -> bool {
     )
 }
 
-/// How many quotients the loops of `p` take in a round.
+/// Returns how many quotients the loops of `p` contain.
 fn divided_each_round(p: &Program) -> usize {
     each_round(p, divides)
 }
 
-/// How many instructions that `count` the loops of `p` hold.
+/// Returns how many instructions in the loops of `p` match `count`.
 fn each_round(p: &Program, count: fn(&Op) -> bool) -> usize {
     p.ops
         .iter()
@@ -238,8 +237,8 @@ fn hoists_a_quotient_of_steady_numbers_under_the_loops_test() {
     }
 }
 
-/// Where either test is done at once, the loop answers what that test
-/// hands on, and nothing is divided.
+/// If either test stops the loop in the first round, the program returns that
+/// test's result without dividing.
 #[test]
 fn hoists_under_each_test_a_round_makes_before_its_work() {
     for (rounds, cap) in [(5, 1000), (5, 2), (5, 0), (0, 0)] {
@@ -261,7 +260,7 @@ fn leaves_what_a_round_changes_or_may_not_reach() {
     assert!(hoist(&adding(3, Round::AfterACall), 64).is_none());
 }
 
-/// A quotient by a power of two is a shift.
+/// Division by a power of two is a shift, which isn't worth moving.
 #[test]
 fn hoists_quotients_by_a_constant_that_each_take_a_product() {
     let p = adding(3, Round::ByAConstant(7));
@@ -272,35 +271,39 @@ fn hoists_quotients_by_a_constant_that_each_take_a_product() {
     assert!(hoist(&adding(3, Round::ByAConstant(8)), 64).is_none());
 }
 
-/// A sum held across the loop would take a register for an instruction.
+/// Moving a sum would save one instruction and take a register for the whole
+/// loop.
 #[test]
 fn leaves_what_costs_little() {
     assert!(hoist(&adding(3, Round::Summing), 64).is_none());
 }
 
-/// The tests written twice cost a small machine their bytes.
+/// On a machine with 16-bit words, the second copy of the tests would take more
+/// bytes than it is worth.
 #[test]
 fn leaves_the_loops_of_a_small_word() {
     let p = adding(3, Round::Answering);
-    assert_eq!(divided_each_round(&super::optimize_lowered(&p, 16)), 1);
-    assert_eq!(divided_each_round(&super::optimize_lowered(&p, 64)), 0);
+    assert_eq!(divided_each_round(&super::optimize(&p, 16)), 1);
+    assert_eq!(divided_each_round(&super::optimize(&p, 64)), 0);
 }
 
-/// How a loop takes the remainder of what is three past its count.
+/// The way a loop takes a remainder. The dividend is the count plus three,
+/// unless noted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Remainder {
-    /// By a divisor asked for before the loop, the count going up by one.
+    /// The divisor is set before the loop, and the count goes up by one.
     Stepped,
-    /// The count goes up by two.
     ByTwos,
-    /// By the count after this one.
+    /// The divisor is the next count.
     ByTheCount,
-    /// It takes the quotient too.
+    /// The loop also takes the quotient.
     WithAQuotient,
-    /// It takes the remainder and the quotient of the count itself, by one
-    /// less than the divisor, worked out each round.
+    /// The dividend is the count itself. The divisor is one less than the
+    /// number from before the loop, subtracted again in each round. The loop
+    /// takes the remainder and the quotient.
     ByOneLess,
-    /// The same, by the sum of the divisor and the count.
+    /// Like `ByOneLess`, but the divisor is the sum of the number and the
+    /// count.
     ByASum,
 }
 
@@ -309,8 +312,8 @@ const SMALL: Class = Class::Bounded(Bounds {
     high: Some(1 << 20),
 });
 
-/// A round of a loop writing out the remainders of what is three past its
-/// count, a decimal digit to each.
+/// Writes a round that takes a remainder and adds it to the result as a decimal
+/// digit.
 fn remaining(b: &mut Builder, state: &[ValueId], divisor: ValueId, like: Remainder) {
     let (index, digits) = (state[0], state[1]);
     let step = b.constant(SMALL, if like == Remainder::ByTwos { 2 } else { 1 });
@@ -344,7 +347,7 @@ fn remaining(b: &mut Builder, state: &[ValueId], divisor: ValueId, like: Remaind
     b.continue_(&[next, digits]);
 }
 
-/// A loop of `rounds` rounds like `like`, taking remainders by `divisor`.
+/// A loop with the form `like`, with `rounds` rounds and this `divisor`.
 fn remainders(rounds: u64, divisor: u64, like: Remainder) -> Program {
     let (mut p, main) = Program::new("main");
     let asked = [("rounds", rounds), ("divisor", divisor)].map(|(name, value)| {
@@ -376,7 +379,8 @@ fn remainders(rounds: u64, divisor: u64, like: Remainder) -> Program {
     p
 }
 
-/// A divisor of zero leaves what it divides, which the steps count up.
+/// A remainder by zero is the dividend. The steps have to count up in that
+/// case.
 #[test]
 fn carries_the_remainder_of_a_count_and_steps_it_each_round() {
     for divisor in [0, 1, 2, 3, 5, 9] {
@@ -394,7 +398,7 @@ fn carries_the_remainder_of_a_count_and_steps_it_each_round() {
     }
 }
 
-/// A quotient beside the remainder is for the pass that carries both.
+/// If the loop also takes the quotient, another pass handles both.
 #[test]
 fn leaves_a_remainder_a_step_does_not_reach() {
     for like in [
@@ -407,8 +411,9 @@ fn leaves_a_remainder_a_step_does_not_reach() {
     }
 }
 
-/// A divisor known before the loop lets the loop carry both the remainder
-/// and the quotient of its count.
+/// The divisor is computed before the loop. The [`counters`](super::counters)
+/// pass can then update the remainder and the quotient in each round without
+/// dividing.
 #[test]
 fn hoists_what_a_count_is_divided_by() {
     for (rounds, divisor) in [(0, 4), (7, 1), (7, 4), (7, 9)] {
@@ -424,13 +429,15 @@ fn hoists_what_a_count_is_divided_by() {
     }
 }
 
-/// The loop carries a remainder in a word.
+/// The loop would keep the remainder in one word, and a 16-bit word is too
+/// small.
 #[test]
 fn leaves_a_remainder_wider_than_a_word() {
     assert!(hoist(&remainders(6, 4, Remainder::Stepped), 16).is_none());
 }
 
-/// The arm that leaves runs once wherever it is written.
+/// The arm that leaves the loop runs at most once, so its empty list doesn't
+/// prevent the move.
 #[test]
 fn hoists_past_a_test_that_leaves_with_an_empty_list() {
     use super::test_support::{BUFFERS, program};

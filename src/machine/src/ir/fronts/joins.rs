@@ -1,11 +1,13 @@
-//! Adjacent joins whose intermediate byte slices have no other reader.
+//! Combines a chain of joins of byte slices into one operation, if nothing
+//! else reads the slices in between.
 
 use std::cell::OnceCell;
 use std::num::NonZeroU64;
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::super::ownership::{self, Unclaimed};
+use super::super::natural::ReferenceCounts;
+use super::super::ownership::{self, OwnedParameters, Unclaimed};
 use super::super::rewrite::Rebuild;
 use super::super::{
     Binary, BufferSlice, Builder, Class, Effects, FunctionId, Known, KnownLeaves, Op, Program,
@@ -14,8 +16,9 @@ use super::super::{
 use super::decimal::{self, Decimal};
 use super::signed::Signed;
 
-/// The fewest pieces a chain has that pays for the routine writing them,
-/// beside the join routine, or for a frame in linear memory.
+/// The number of pieces from which it pays to add the routine that writes a
+/// chain, in addition to the join routine. On wasm32, it is the number from
+/// which a frame in linear memory pays.
 pub(in crate::ir) const PAYING_PIECES: usize = 8;
 
 #[derive(Default)]
@@ -33,7 +36,7 @@ impl Joins {
     pub(super) fn of(
         source: &Program,
         uses: &[usize],
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         word_bits: u16,
     ) -> Self {
         let mut joins = Self::default();
@@ -213,11 +216,12 @@ impl Joins {
         if self.joined.is_empty() {
             return;
         }
-        // On wasm32 each chain passes its pieces in a frame in linear
-        // memory, which a short chain does too little to pay for. Elsewhere
-        // the cost is the routine writing the pieces, once in the program:
-        // a short chain does too little to pay for it beside the join
-        // routine, but once a long chain has, every chain is written by it.
+        // On wasm32, each chain passes its pieces in a frame in linear memory,
+        // which only pays for a long chain.
+        //
+        // Elsewhere, the cost is one routine that writes the pieces. If the
+        // program needs the join routine anyway, only a long chain pays for a
+        // second routine. Once the routine exists, short chains use it too.
         let pays = |concat: &Concat| concat.runs >= PAYING_PIECES;
         let written =
             word_bits != 32 && (self.joined.values().any(pays) || !self.keeps_join(source));
@@ -240,7 +244,8 @@ impl Joins {
                 _ => None,
             })
             .collect();
-        // Even other shapes can share the same packed join routine.
+        // Joins of other shapes count too, because they can share the same
+        // join routine.
         source
             .functions()
             .iter()
@@ -259,7 +264,7 @@ impl Joins {
         uses: &[usize],
         fixed: &Fixed<'_>,
         region: RegionId,
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         decimal_words: bool,
     ) {
         if !source.walk(region).any(|(op, results)| match op {
@@ -299,7 +304,7 @@ impl Joins {
         }
     }
 
-    fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: Option<u64>) {
+    fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: u64) {
         let mut pieces = scan.coalesced(&joined.parts, end.run);
         keep_repeated_decimals(&mut pieces);
         let concat = Concat {
@@ -359,7 +364,8 @@ fn keep_repeated_decimals(pieces: &mut [Piece]) {
             *counts.entry(*number).or_default() += 1;
         }
     }
-    // Preserve the existing formatter calls until their dynamic preparation can be shared.
+    // A formatter call whose digits are used more than once is kept, so that
+    // the number is only formatted once.
     for piece in pieces {
         if let Piece::Decimal {
             part,
@@ -398,7 +404,9 @@ impl Piece {
     }
 }
 
-/// A bounded decimal can borrow its digits even when it isn't part of a join.
+/// A decimal below 100, whose digits can be a slice of a constant table even
+/// if it isn't part of a join. If larger numbers are possible, `fallback`
+/// formats them.
 struct Short {
     value: ValueId,
     ty: TypeId,
@@ -457,7 +465,8 @@ impl Short {
         if self.digits == Some(2) {
             return BufferSlice::new(table.buffer, offset, two);
         }
-        // Skip the leading zero for single digits, including zero itself.
+        // A number below ten is stored with a leading zero, so its slice
+        // starts one byte later.
         let ten = b.constant(Class::Word, 10);
         let skip = b.compare(Relation::Less, n, ten);
         let start = b.binary(Binary::Add, offset, skip);
@@ -536,8 +545,9 @@ impl<'a> Scan<'a> {
         }
     }
 
-    // Private pushes are better written into their destination. Shared
-    // singletons can borrow one byte of an immutable table instead.
+    // If a list of one byte is used more than once, it can be a slice of a
+    // constant table. Otherwise it is better to push the byte directly into
+    // its destination.
     fn shared_byte(&self, op: Op, results: &[ValueId]) -> Option<ValueId> {
         let Op::BufferPush { shape, operands } = op else {
             return None;
@@ -595,7 +605,6 @@ impl<'a> Scan<'a> {
             && let Some(written) = self.decimal_call(function, args, results)
         {
             if let Some(piece) = self.short(&written, args, function) {
-                // A single append can already format straight into the output.
                 let table = if piece.fallback.is_some() {
                     &mut self.guarded
                 } else {
@@ -685,13 +694,14 @@ impl<'a> Scan<'a> {
 
     fn decimal(&self, part: BufferSlice, run: usize) -> Option<Decimal> {
         let written = self.decimals.get(&part.buffer)?;
-        // A length narrowed to the bounds it is known to have is the same
-        // length, as a `Result` read through rather than built leaves it.
+        // A length that was converted to its known bounds is still the same
+        // length. Such conversions appear when the code reads a field of a
+        // `Result` without building it.
         let len = match self.wrote.get(&part.len) {
             Some(&Op::Convert { value }) => value,
             _ => part.len,
         };
-        // A folded length can also name the whole run of digits.
+        // The length can also be a constant, if the number of digits is known.
         let whole = written.bytes.len == len
             || written
                 .decimal
@@ -748,10 +758,12 @@ impl<'a> Scan<'a> {
         sum.then_some(join)
     }
 
-    // A literal, a buffer needed again in this tree or one something else
-    // holds cannot grow in place, so it is copied whichever way the chain
-    // is written. Otherwise leave the first operand available to the join,
-    // especially when it carries an accumulator around a loop.
+    // Returns whether the chain should be written to a new buffer. The first
+    // operand can't grow in place if it is a literal, if the chain uses it
+    // again, or if something else keeps it.
+    //
+    // Otherwise the join should extend the first operand, which is often a
+    // list that a loop builds up.
     fn needs_destination(&self, parts: &[BufferSlice], fixed: &Fixed<'_>) -> bool {
         let first = parts[0].buffer;
         (matches!(self.wrote.get(&first), Some(Op::Known(_)))
@@ -796,8 +808,9 @@ impl<'a> Scan<'a> {
         pieces
     }
 
-    /// Keep the holder alive through the writer if legalization can
-    /// replace the temporary copy with a view.
+    /// Returns the value that owns the bytes of a temporary copy. Legalization
+    /// may replace the copy with a view of these bytes, so the owner has to
+    /// stay alive until they are written.
     fn copy_address(&self, buffer: ValueId) -> Option<ValueId> {
         let &Op::Call { function, args, .. } = self.wrote.get(&buffer)? else {
             return None;
@@ -834,7 +847,7 @@ impl<'a> Scan<'a> {
     fn maximum(
         &self,
         parts: &[BufferSlice],
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         run: usize,
     ) -> Option<NonZeroU64> {
         parts
@@ -843,16 +856,19 @@ impl<'a> Scan<'a> {
                 let maximum = self
                     .number(part.len)
                     .or_else(|| self.decimal(*part, run).and_then(Decimal::maximum))
-                    .or(sequence_limit)?;
+                    .unwrap_or(sequence_limit);
                 sum.checked_add(maximum)
             })
             .and_then(NonZeroU64::new)
     }
 }
 
-/// Which buffers no join could grow where they lie: those laid out before
-/// the program runs, and those borrowed from a holder that outlives them.
-/// Found for the whole program the first time a chain asks.
+/// Finds the buffers that a join can never grow in place: those laid out
+/// before the program runs, and those borrowed from a value that is used for
+/// longer.
+///
+/// The analysis covers the whole program, so it only runs when the first chain
+/// needs it.
 struct Fixed<'a> {
     source: &'a Program,
     unclaimed: OnceCell<Unclaimed>,
@@ -868,7 +884,7 @@ impl<'a> Fixed<'a> {
 
     fn holds(&self, buffer: ValueId) -> bool {
         let unclaimed = self.unclaimed.get_or_init(|| {
-            let owned = ownership::owned_parameters(self.source);
+            let owned = OwnedParameters::of(self.source, ReferenceCounts::Calls);
             let borrows = ownership::Borrows::of(self.source, &owned);
             let immortal = super::super::legalize::immortal(self.source);
             Unclaimed::of(self.source, &owned, &borrows, immortal)
@@ -906,10 +922,14 @@ fn effect_here(source: &Program, op: Op) -> bool {
     }
 }
 
-/// A decimal immediately consumed in full by an append. Check again after
-/// claims so neither its buffer nor its start has another user. Its length
-/// may still be read. Limit this to immediate magnitudes so skipping the
-/// formatter cannot drop an obligation to release a large natural.
+/// Finds each decimal whose digits are only used by the append directly after
+/// it, and returns the number to format by the buffer of digits. The append
+/// can then write the digits itself.
+///
+/// This runs again after claims are placed, to be sure that nothing else uses
+/// the buffer or its start. The number must be small enough to be an immediate
+/// natural, so that leaving out the formatter doesn't leave out the release of
+/// a large one.
 pub(super) fn decimal_appends(source: &Program) -> HashMap<ValueId, ValueId> {
     let mut found = HashMap::default();
     let formats = |op: &Op| matches!(*op, Op::Call {function, ..} if source.function(function).contract.prepends_decimal);

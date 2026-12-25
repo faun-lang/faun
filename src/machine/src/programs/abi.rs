@@ -1,13 +1,15 @@
-//! Valid multivalue IR fixtures: target ABI limits are not language limits.
+//! Programs whose functions, branches and loops pass many values. Every target
+//! must compile them, however few values its calling convention allows. Each
+//! returns zero on success.
 
 use barb::float::{Float, Format, Operation};
 
 use crate::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
 
-/// A runtime call which checks every argument and result, returning zero.
+/// A call that checks every argument and result.
 ///
 /// # Panics
-/// If the requested test signature is too large to count in a u64.
+/// If a signature is too large to count in a `u64`.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -68,11 +70,11 @@ pub fn function(params: usize, returns: usize) -> Program {
 
 const PATTERN: Class = Class::fixed(64);
 
-/// Calls of functions taking `floats` floats and `words` words, returning
-/// zero where every one arrives.
+/// Calls of functions with `floats` floats and `words` words. Returns zero if
+/// every argument arrives.
 ///
-/// `turned` takes the floats first and becomes `weighed`, which takes them
-/// after the words. Both read the first float as a word too.
+/// `turned` takes the floats first and ends in a tail call to `weighed`, which
+/// takes them after the words. Both also read the first float as a word.
 #[must_use]
 pub fn floats(floats: usize, words: usize) -> Program {
     let (mut program, main) = Program::new("main");
@@ -112,8 +114,9 @@ pub fn floats(floats: usize, words: usize) -> Program {
     program
 }
 
-/// The sum of the words, each times its position from one, with the pattern
-/// of the same sum of the floats and that of the first float.
+/// Returns three numbers added together: the sum of the words, each times its
+/// position from one, the bit pattern of the same sum of the floats, and the
+/// bit pattern of the first float.
 fn weigh_all(b: &mut Builder, floats: &[ValueId], words: &[ValueId]) -> ValueId {
     let float = |operation| Float {
         format: Format::Binary64,
@@ -136,7 +139,7 @@ fn weigh_all(b: &mut Builder, floats: &[ValueId], words: &[ValueId]) -> ValueId 
     total
 }
 
-/// What [`weigh_all`] gives where each argument is its position.
+/// Returns the result of [`weigh_all`] when each argument is its own position.
 fn weight(floats: usize, words: usize) -> u64 {
     let squares = |count: usize| (1..=count).map(|at| at * at).sum::<usize>();
     pattern(squares(floats))
@@ -155,8 +158,11 @@ fn pattern(at: usize) -> u64 {
 const ZERO_WIDTH: Class = Class::fixed(0);
 const WEIGHED: usize = 18;
 
-/// Calls passing a value of no bits in each position among eighteen, and
-/// returning one, each read as a word. Returns the number of failures.
+/// Calls with eighteen arguments of which every other one has no bits, first
+/// the even and then the odd positions.
+///
+/// Each argument and a returned value of no bits is read as a word. Returns the
+/// number of failures.
 #[must_use]
 pub fn zero_width_arguments() -> Program {
     let (mut program, main) = Program::new("main");
@@ -176,7 +182,8 @@ pub fn zero_width_arguments() -> Program {
         let zero = b.convert(ZERO_WIDTH, args[0]);
         let one = b.constant(Class::Word, 1);
         let mut failures = b.constant(Class::Word, 2);
-        // Eighteen nines from `spoil`, then the weights of the word positions.
+        // `spoil` returns 18 times 9. The words are all 1, so each adds its
+        // position, counted from one.
         for (weigh, expected) in weigh.into_iter().zip([162 + 90, 162 + 81]) {
             let passed: Vec<_> = (0..WEIGHED)
                 .map(|at| if weigh.is_zero_width(at) { zero } else { one })
@@ -209,11 +216,11 @@ impl Weigh {
     }
 }
 
-/// Declares a function returning each parameter times its position from
-/// one, added to what `spoil` returns, and its first zero-width parameter.
+/// Declares a function that returns the result of `spoil` plus each parameter
+/// times its position from one, and its first parameter without bits.
 ///
-/// It calls `spoil` before it reads its parameters, so nothing an argument
-/// arrived in still contains it.
+/// It calls `spoil` before it reads its parameters. The registers that they
+/// arrived in may then hold other values.
 fn weigh(program: &mut Program, name: &str, zero_parity: usize, spoil: FunctionId) -> FunctionId {
     let classes: Vec<_> = (0..WEIGHED)
         .map(|at| {
@@ -239,7 +246,8 @@ fn weigh(program: &mut Program, name: &str, zero_parity: usize, spoil: FunctionI
     weigh
 }
 
-/// Two pointer results, as an owned-natural return looks after legalization.
+/// Returns two addresses, as a function does that returned an owned natural
+/// before legalization.
 #[must_use]
 pub fn pointer_pair() -> Program {
     let (mut program, main) = Program::new("main");
@@ -257,7 +265,7 @@ pub fn pointer_pair() -> Program {
     program
 }
 
-/// A construct with `count` incoming state or outgoing results.
+/// A place where `count` values cross the edge of a region.
 #[derive(Clone, Copy, Debug)]
 pub enum Transfer {
     If,
@@ -265,7 +273,8 @@ pub enum Transfer {
     LoopResults,
 }
 
-/// Region edges carry multiple values even on targets with one function result.
+/// Passes `count` values across a region's edge. A target must support this
+/// even if its functions return only one value.
 #[must_use]
 pub fn region(kind: Transfer, count: usize) -> Program {
     let (mut program, main) = Program::new("main");

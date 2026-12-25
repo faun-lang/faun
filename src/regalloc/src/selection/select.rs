@@ -8,7 +8,7 @@ use barb::index::{Pool, Range};
 use faun_machine::ir::natural::Run;
 use faun_machine::ir::{
     Binary, Class, Direction, Exit, FrameLayout, FunctionId, Line, Offset, Op as SourceOp, Program,
-    RegionId, Relation, Slot, Terminator as SourceTerminator, ValueId, float_reads,
+    RegionId, Relation, Slot, Terminator as SourceTerminator, ValueFacts, ValueId, float_reads,
     word_rotates as rotates,
 };
 
@@ -115,6 +115,8 @@ pub trait Machine: Sized {
 pub struct Selection<M: Machine> {
     pub selected: Selected<M::Extra, M::Reg>,
     pub machine: M,
+    /// What selection proved about the values of the program.
+    pub facts: ValueFacts,
 }
 
 #[derive(Debug)]
@@ -132,7 +134,7 @@ pub struct Selector<'a, M: Machine> {
     rotates: rotates::Plan,
     /// An entry is true where an enclosing comparison has already bounded
     /// the conversion.
-    whole: Vec<bool>,
+    facts: ValueFacts,
     /// A conversion that changes no bit reads as the value it converts, so
     /// nothing is emitted for it.
     forwarded: Vec<Option<ValueId>>,
@@ -787,7 +789,7 @@ impl<'a, M: Machine> Selector<'a, M> {
             loop_preheaders: Vec::new(),
             uses,
             indexed,
-            whole: faun_machine::ir::conversions_taking_nothing(source),
+            facts: ValueFacts::of(source),
             forwarded: vec![None; source.values_count()],
             passed_to_blocks,
             locals: FrameLayout::default(),
@@ -853,6 +855,7 @@ impl<M: Machine> Selector<'_, M> {
         Ok(Selection {
             selected,
             machine: self.machine,
+            facts: self.facts,
         })
     }
 
@@ -948,7 +951,7 @@ impl<M: Machine> Selector<'_, M> {
     fn forward(&mut self, result: ValueId, value: ValueId) -> bool {
         let value = self.read_as(value);
         let fits = self.draft.widths[value.index()] <= self.draft.widths[result.index()]
-            || (self.whole[result.index()] && !self.passed_to_blocks[result.index()]);
+            || (self.facts.is_lossless(result) && !self.passed_to_blocks[result.index()]);
         if fits {
             self.forwarded[result.index()] = Some(value);
         }
@@ -1362,7 +1365,7 @@ impl<M: Machine> Selector<'_, M> {
                     // A value that an enclosing comparison has already put
                     // below what the conversion keeps loses nothing to it, so
                     // the conversion gives no width.
-                    let kept = if self.whole[results[0].index()] {
+                    let kept = if self.facts.is_lossless(results[0]) {
                         Immediate::None
                     } else {
                         Immediate::Bits(source.class(results[0]).bits(M::WORD_BITS))

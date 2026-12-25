@@ -1,5 +1,5 @@
-# What a callback returns is received, so its `*` is a caller's rest that
-# the arms must take with a catch-all.
+# The caller passes in `judge`, and so chooses which other tags its `*` stands
+# for. The arms need a catch-all for those tags.
 first_stop : (Nat -> [Stop, Go, *]) -> Nat
 first_stop(judge) -> judge(0) is (
   Stop then 1

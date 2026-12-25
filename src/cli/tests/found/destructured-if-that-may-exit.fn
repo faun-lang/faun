@@ -1,5 +1,6 @@
-# The type of the `if` was that of its first branch, which has no values: "a
-# binding's pattern cannot be unpacked".
+# The first branch never returns, so its type has no values. The `if` took its
+# type from that branch, and the build failed with "a binding's pattern cannot
+# be unpacked".
 
 package {}
 

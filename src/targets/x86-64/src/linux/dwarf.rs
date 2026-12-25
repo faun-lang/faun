@@ -1,21 +1,29 @@
-//! Writes DWARF 4 that says where source defines each function and wrote
-//! what each instruction is for, so a debugger shows a file and a line for a
-//! frame and sets a breakpoint by either.
+//! Writes the debug information for a program, as DWARF 4.
 //!
-//! One unit describes the whole image. A function has a sequence of its own
-//! in the line table, so code that has no site, such as the routines for
-//! naturals, has no line. Its instructions are at the line that defines it,
-//! but for each run of instructions that source wrote at a line of their own:
-//! a caller's frame is at the line of its call, and a breakpoint on a line
-//! stops at the first instruction written for it. A run in a function that
-//! source does not define is a sequence of its own. A breakpoint on a
-//! function stops at its first instruction. The image is linked, so every
-//! address is final and nothing here is relocated.
+//! It gives the file and line of each function and of each instruction. A
+//! debugger can then show the line of every frame, and set a breakpoint on a
+//! function or a line.
 //!
-//! A file is written as its directory and its name, as the frontend read
-//! them, so a debugger opens the file wherever it runs. The unit names no
-//! directory of its own: a relative directory, which only the standard
-//! library's files have, is looked up from where the debugger runs.
+//! One unit describes the whole image. In the line table, each function has a
+//! sequence of its own:
+//!
+//! - Code without a place in the source has no line. The routines for naturals
+//!   are an example.
+//! - The first instruction of a function has the line of the function's
+//!   definition. A breakpoint on the function stops there.
+//! - Instructions that were written for an expression have the line of that
+//!   expression. So a caller's frame shows the line of its call, and a
+//!   breakpoint on a line stops at the first instruction for it.
+//! - The other instructions have the line of the definition again.
+//! - If a function has no definition in the source, each run of its
+//!   instructions that has a line becomes a sequence of its own.
+//!
+//! The image is already linked, so all addresses are final.
+//!
+//! A file is recorded with the directory and name that the frontend read it
+//! from. A debugger can then find it from anywhere. Only the standard library's
+//! files have a relative directory, and the debugger looks for it from its own
+//! working directory, because the unit doesn't name one.
 //!
 //! <https://dwarfstd.org/doc/DWARF4.pdf>
 
@@ -25,22 +33,19 @@ use std::rc::Rc;
 
 use faun_machine::targets::bytes::{Bytes, len32};
 
-/// A function that source defines, and the addresses of its code.
+/// A function with a definition in the source, and the addresses of its code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Defined<'a> {
     pub(crate) name: &'a str,
-    /// The file's path.
     pub(crate) file: Rc<str>,
     pub(crate) line: u32,
     pub(crate) from: u64,
     pub(crate) to: u64,
 }
 
-/// The addresses of instructions one after another, and the line where
-/// source wrote what they are for.
+/// Consecutive instructions that were written for the same line of the source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
-    /// The file's path.
     pub(crate) file: Rc<str>,
     pub(crate) line: u32,
     pub(crate) from: u64,
@@ -75,9 +80,9 @@ const FORM_SEC_OFFSET: u32 = 0x17;
 const UNIT: u32 = 1;
 const FUNCTION: u32 = 2;
 
-/// Each is sorted by address, with no two functions sharing code. Nothing
-/// is written for a program in which source defines no function that has
-/// code and wrote no instruction at a line.
+/// Returns the debug information, or `None` if no function and no run has a
+/// place in the source. Both lists must be sorted by address, and functions
+/// must not overlap.
 pub(crate) fn describe(functions: &[Defined<'_>], runs: &[Run]) -> Option<Dwarf> {
     let mut files: Vec<&str> = Vec::new();
     let named = functions.iter().map(|function| &*function.file);
@@ -167,7 +172,7 @@ fn information(functions: &[Defined<'_>], runs: &[Run], files: &[&str]) -> Vec<u
 }
 
 const OPCODE_BASE: u8 = 13;
-/// How many operands each standard opcode takes, from `DW_LNS_copy` on.
+/// The number of operands of each standard opcode, starting with `DW_LNS_copy`.
 const STANDARD_OPERANDS: [u8; 12] = [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1];
 const LNS_COPY: u8 = 1;
 const LNS_ADVANCE_PC: u8 = 2;
@@ -223,7 +228,8 @@ fn line_header(files: &[&str]) -> Vec<u8> {
     for file in files {
         let (directory, name) = split(file);
         string(&mut header, name);
-        // Directories are numbered from 1, and 0 is where the debugger runs.
+        // Directories are numbered from 1. Number 0 is the debugger's own
+        // working directory.
         let number = directories.iter().position(|&known| known == directory);
         header.uleb(number.map_or(0, |at| len32(at + 1)));
         header.bytes(&[0, 0]); // modification time, length
@@ -232,34 +238,36 @@ fn line_header(files: &[&str]) -> Vec<u8> {
     header.finish()
 }
 
-/// A sequence for a run in code that has no line of its own.
+/// Writes a sequence for a run in code that has no definition in the source.
 fn alone(unit: &mut Bytes, files: &[&str], run: &Run) {
     let written = (file_number(files, &run.file), run.line);
     Sequence::start(unit, run.from, written).end(run.to);
 }
 
-/// Rows at rising addresses, which a debugger reads as one run of code.
+/// Rows of the line table with rising addresses. A debugger treats them as one
+/// piece of code.
 struct Sequence<'a> {
     unit: &'a mut Bytes,
     address: u64,
     file: u32,
     line: u32,
-    /// Whether a breakpoint on a row's line stops at the row.
+    /// Whether a breakpoint on the line can stop at this row.
     statement: bool,
 }
 
 impl<'a> Sequence<'a> {
-    /// A file and its line start the sequence at an address.
+    /// Starts a sequence at `address`, whose code is at the given file and
+    /// line.
     fn start(unit: &'a mut Bytes, address: u64, (file, line): (u32, u32)) -> Self {
         unit.bytes(&[0, 1 + ADDRESS_LEN, LNE_SET_ADDRESS]);
         unit.le64(address);
         unit.byte(LNS_SET_FILE);
         unit.uleb(file);
-        // Without the mark a debugger takes the next row for the end of
-        // the prologue, and stops a breakpoint on a function at its first
-        // run.
+        // Marks this row as the end of the prologue. Otherwise a debugger
+        // assumes that the prologue ends at the next row, and a breakpoint on
+        // the function stops there.
         unit.byte(LNS_SET_PROLOGUE_END);
-        // A sequence starts at line 1, where a breakpoint stops.
+        // DWARF starts every sequence at line 1, as a place for breakpoints.
         let mut sequence = Self {
             unit,
             address,
@@ -299,7 +307,8 @@ impl<'a> Sequence<'a> {
     }
 }
 
-/// A path's directory, which is empty for a bare name, and its name.
+/// Splits a path into its directory and its name. The directory of a bare name
+/// is empty.
 fn split(path: &str) -> (&str, &str) {
     let whole = Path::new(path);
     let name = whole.file_name().and_then(OsStr::to_str).unwrap_or(path);
@@ -307,7 +316,7 @@ fn split(path: &str) -> (&str, &str) {
     (directory, name)
 }
 
-/// Each directory a file is in, once, but for the empty one.
+/// Returns the directories of the files, without duplicates or the empty one.
 fn directories<'a>(files: &[&'a str]) -> Vec<&'a str> {
     let mut directories = Vec::new();
     for file in files {
@@ -319,7 +328,7 @@ fn directories<'a>(files: &[&'a str]) -> Vec<&'a str> {
     directories
 }
 
-/// Files are numbered from 1.
+/// Returns the file's number in the line table, which counts from 1.
 fn file_number(files: &[&str], file: &str) -> u32 {
     let at = files
         .iter()
@@ -337,7 +346,7 @@ fn string(out: &mut Bytes, text: &str) {
     out.byte(0);
 }
 
-/// A unit starts with its length, which does not count itself.
+/// Puts the unit's length before it. The length doesn't include itself.
 fn with_length(unit: Bytes) -> Vec<u8> {
     let unit = unit.finish();
     let mut out = Bytes::default();
@@ -422,8 +431,8 @@ mod tests {
         assert_eq!(program, expected);
     }
 
-    /// Each sequence of the line table, without the bytes that start it at
-    /// its address.
+    /// Splits the line table into its sequences. Leaves out the bytes that set
+    /// each sequence's address.
     fn rows(dwarf: &Dwarf) -> Vec<&[u8]> {
         const END: [u8; 3] = [0, 1, LNE_END_SEQUENCE];
         let header = length(&dwarf.lines[6..]);
@@ -449,8 +458,8 @@ mod tests {
         expected.extend([LNS_ADVANCE_LINE, 28, LNS_COPY]);
         expected.extend([LNS_ADVANCE_PC, 0x10, LNS_SET_FILE, 2]);
         expected.extend([LNS_ADVANCE_LINE, 2, LNS_COPY]);
-        // The rest is at the function's line again, where no breakpoint on
-        // that line stops.
+        // The rest of the function is at its own line again. That row isn't a
+        // place for breakpoints.
         expected.extend([LNS_ADVANCE_PC, 5, LNS_SET_FILE, 1]);
         expected.extend([LNS_ADVANCE_LINE, 0x7E, LNS_NEGATE_STMT, LNS_COPY]);
         expected.extend([LNS_ADVANCE_PC, 0x4B, 0, 1, LNE_END_SEQUENCE]);
@@ -511,7 +520,8 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!((rows[0], rows[2]), (&alone[..], &alone[..]));
 
-        // The unit spans the runs too, so a debugger looks in it for them.
+        // The unit's addresses include the runs, or a debugger wouldn't look in
+        // this unit for them.
         let entry = &dwarf.information[11..];
         let mut expected = vec![1];
         expected.extend(b"faun\0/work/regex.fn\0");

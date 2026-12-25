@@ -1,12 +1,13 @@
-//! A declared record's fields follow its constructor. Outside its module, a
-//! type exported without its constructors has no fields to read or copy.
+//! Checks access to the fields of a declared record, which are visible where
+//! its constructor is. If a type is exported without its constructors, code
+//! outside its module can't read or copy its fields.
 
 use super::{Checker, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h, n};
 use crate::unimported::Access;
 use faun_diagnostics::constructors::Sealed;
 use faun_diagnostics::records;
 
-/// What the code does with a sealed type's fields.
+/// The use that code makes of the fields of a sealed type.
 #[derive(Clone, Copy)]
 pub(super) enum FieldUse {
     Read(Symbol),
@@ -14,8 +15,8 @@ pub(super) enum FieldUse {
 }
 
 impl Checker<'_> {
-    /// The declaration of `ty` if it wraps a record whose fields `reader`
-    /// cannot see.
+    /// Returns the declaration of `ty` if it wraps a record whose fields
+    /// `reader` can't see.
     pub(super) fn sealed_record(&self, ty: Ty, reader: ModuleId) -> Option<&n::Data> {
         let View::Named(owner, _) = self.env.infer.resolve(ty).view() else {
             return None;
@@ -25,7 +26,8 @@ impl Checker<'_> {
         (wrapper.fields == h::Fields::Private && data.module != reader).then_some(data)
     }
 
-    /// The error, before [`Checker::unseal`] adds why and what to write.
+    /// Returns the error without the explanation and the advice, which
+    /// [`Checker::unseal`] adds.
     pub(super) fn sealed_fields(
         &self,
         data: &n::Data,
@@ -45,8 +47,8 @@ impl Checker<'_> {
         records::private_to_module(error, sealed)
     }
 
-    /// What `reader` can do about the constructors of `data`, which it cannot
-    /// name.
+    /// Returns the facts that an error needs to advise `reader`, which can't
+    /// name the constructors of `data`.
     pub(super) fn sealed(&self, data: &n::Data, reader: ModuleId) -> Sealed<'_> {
         let module = self.program.unimported_constructors[&reader]
             .iter()
@@ -63,8 +65,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether a value of the type `owner` has a method that is written, as an
-    /// `equals` of the compiler's is not.
+    /// Returns whether the type `owner` has a method that takes a value of it
+    /// as the first parameter. A derived method counts too.
     fn has_methods(&self, owner: Symbol) -> bool {
         self.env.methods.values().flatten().any(|method| {
             method.owner == owner

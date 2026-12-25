@@ -36,7 +36,7 @@ fn printed(arguments: &[&str]) -> String {
     stdout
 }
 
-/// The names on the lines that begin a function's regions.
+/// Returns the names on the lines that begin a function's regions.
 fn functions(text: &str) -> Vec<&str> {
     text.lines()
         .filter_map(|line| line.strip_prefix("# f"))
@@ -55,6 +55,8 @@ fn prints_one_definition_of_each_stage() {
     let barb = printed(&["barb", "--only", "squares"]);
     assert!(barb.starts_with("squares(v0: Nat) -> Nat =\n"), "{barb}");
     assert_eq!(barb.matches(" =\n").count(), 1, "{barb}");
+    let entry = printed(&["barb", "--only", "main!"]);
+    assert!(entry.contains("main!("), "{entry}");
 }
 
 #[test]

@@ -5,41 +5,38 @@ use crate::{Atom, Builder, Expr, FnId, Program, TypeId, Value, validate};
 
 use super::{calls_to, expressions, run};
 
-/// Where a walk calls itself.
+/// The recursive calls that a walk makes.
 #[derive(Clone, Copy)]
 enum Calls {
-    /// Once for each child, before it returns.
+    /// One for each child, before it returns.
     Twice,
-    /// Once for the left child, before it returns.
+    /// One for the left child, before it returns.
     Once,
-    /// Once for one child or the other, by whether the left is a leaf.
+    /// One for a single child, which depends on whether the left one is a leaf.
     Either,
-    /// As its last step.
+    /// One in tail position.
     Last,
-    /// Once for the left child, and for the right one as its last step.
+    /// One for the left child, and one in tail position for the right.
     ThenLast,
-    /// Once for each child, passing one to a loop as well, which ends by
+    /// One for each child. One child is also passed to a loop, which ends by
     /// joining this many values.
     BesideLoop(usize),
 }
 
-/// What a walk takes.
 #[derive(Clone, Copy)]
 enum Taken {
-    /// A binary tree.
     Tree,
-    /// A number, each child of which is the one before it.
+    /// A number. Its only child is its predecessor.
     Number,
 }
 
-/// What a walk returns.
 #[derive(Clone, Copy)]
 enum Returned {
-    /// Whether it met an odd number of leaves.
+    /// Whether the walk met an odd number of leaves.
     Parity,
-    /// A tree as large, of another type.
+    /// A tree of another type.
     Copy,
-    /// A tree as large.
+    /// A tree of the same type.
     Tree,
 }
 
@@ -49,7 +46,7 @@ struct Tree {
     walk: FnId,
 }
 
-/// A type that is nothing, or two of itself.
+/// A type of binary trees without values.
 fn branching(p: &mut Program, name: &str) -> TypeId {
     let ty = p.declare_type(name);
     p.define_type(
@@ -59,8 +56,8 @@ fn branching(p: &mut Program, name: &str) -> TypeId {
     ty
 }
 
-/// The two values below one that a walk calls itself on, if there are any: of
-/// a number, the one before it and the one before that.
+/// Returns the two values that a walk calls itself on. For a number, these are
+/// the numbers one and two below it.
 fn children(b: &mut Builder, before: FnId, fields: &[Atom]) -> Option<[Atom; 2]> {
     match *fields {
         [less] => Some([less, b.call(before, &[less])]),
@@ -69,7 +66,7 @@ fn children(b: &mut Builder, before: FnId, fields: &[Atom]) -> Option<[Atom; 2]>
     }
 }
 
-/// The type a walk of `taken` returns, and how it joins two of them.
+/// Returns the result type of a walk, and the function that joins two results.
 fn joined(p: &mut Program, returned: Returned, taken: TypeId) -> (TypeId, FnId) {
     let is_parity = matches!(returned, Returned::Parity);
     let ty = match returned {
@@ -96,8 +93,8 @@ fn joined(p: &mut Program, returned: Returned, taken: TypeId) -> (TypeId, FnId) 
     (ty, join)
 }
 
-/// A loop down the first child of each value, which ends by joining a leaf
-/// `calls` times.
+/// A loop that follows the first child of each value, and joins a leaf at the
+/// end if `calls` says so.
 fn down(p: &mut Program, taken: TypeId, join: FnId, calls: Calls) -> FnId {
     let returned = p.function(join).result;
     let one = p.ctor_at(returned, 0);
@@ -119,7 +116,7 @@ fn down(p: &mut Program, taken: TypeId, join: FnId, calls: Calls) -> FnId {
     down
 }
 
-/// The definitions a walk calls, and the type it takes.
+/// The definitions that a walk calls, and the type of its parameter.
 struct Called {
     ty: TypeId,
     walk: FnId,
@@ -127,7 +124,7 @@ struct Called {
     join: FnId,
 }
 
-/// What a walk returns of a value with two values below it.
+/// Returns the result of a walk for a value with two children.
 fn round(b: &mut Builder, called: &Called, calls: Calls, [left, right]: [Atom; 2]) -> Atom {
     let &Called {
         ty,
@@ -165,8 +162,8 @@ fn round(b: &mut Builder, called: &Called, calls: Calls, [left, right]: [Atom; 2
     }
 }
 
-/// The walk of a leaf returns the first constructor of its type, and that of
-/// any other value joins what the walks below return, by way of `calls`.
+/// A walk that returns the first constructor of its result type for a leaf. For
+/// any other value it joins the results of the recursive calls.
 fn walk(taken: Taken, calls: Calls, returned: Returned) -> Tree {
     let library = Library::new();
     let mut p = library.program;
@@ -206,12 +203,12 @@ fn walk(taken: Taken, calls: Calls, returned: Returned) -> Tree {
     }
 }
 
-/// A walk of a tree.
 fn tree(calls: Calls, returned: Returned) -> Tree {
     walk(Taken::Tree, calls, returned)
 }
 
-/// What the walk returns of a full tree four deep, or of 4.
+/// Returns the walk's result for a full tree of depth four, or for the number
+/// 4.
 fn walked(program: &Program, tree: &Tree) -> Value {
     let [leaf, node] = [0, 1].map(|at| tree.program.ctor_at(tree.ty, at));
     let is_tree = tree.program.fields(node).len() == 2;
@@ -244,8 +241,8 @@ fn a_branching_recursion_of_numbers_is_written_into_itself() {
     let tree = walk(Taken::Number, Calls::Twice, Returned::Parity);
     let program = with_leaves(&tree);
     assert_eq!(walked(&program, &tree), walked(&tree.program, &tree));
-    // Each level has twice the calls of the one before, and each call left
-    // is an arm of a match on what it is passed.
+    // Each level of inlining doubles the calls, and each remaining call is in
+    // an arm of a match on its argument.
     let calls = calls_to(&program, tree.walk, tree.walk);
     assert!(calls >= 4 && calls.is_power_of_two(), "{calls} calls");
     assert_eq!(matches(&program, tree.walk), 2 * calls - 1);
@@ -279,8 +276,8 @@ fn a_loop_that_calls_itself_once_a_round_is_written_there_once() {
     let tree = tree(Calls::ThenLast, Returned::Parity);
     let program = with_leaves(&tree);
     assert_eq!(walked(&program, &tree), walked(&tree.program, &tree));
-    // The copy calls for its left child and its right one, and the loop
-    // goes on to its own right one.
+    // The inlined copy has a call for each of its children, and the loop still
+    // has its own tail call.
     assert_eq!(calls_to(&program, tree.walk, tree.walk), 3);
     assert_eq!(matches(&program, tree.walk), 3);
 }

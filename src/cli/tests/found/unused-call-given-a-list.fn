@@ -1,5 +1,6 @@
-# A fold over a list nothing reads, left until claims were placed: the
-# call given the list went, and the list with it, still claimed.
+# Nothing reads the list that this fold is over, but the compiler noticed only
+# after it had placed claims on lists. It then removed the call and the list,
+# and left the list's claim behind.
 
 package {}
 

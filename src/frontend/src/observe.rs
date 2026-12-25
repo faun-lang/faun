@@ -1,15 +1,17 @@
-//! Rewrite failed expectations to record what their parts evaluated to.
+//! Rewrites failed expectations to record the values of their parts.
 //!
-//! An expectation is pure, so evaluating it again gives the same values. The
-//! first run says only which are false. This pass then turns each of those
-//! into a definition that returns a record of its values, so an expectation
-//! that passes costs nothing more.
+//! The first run reports only which expectations are false. This pass turns
+//! each of those into a definition that returns a record of its values, and the
+//! rewritten program runs again. Expectations are pure, so the values are the
+//! same as in the first run. An expectation that passes costs nothing extra.
 //!
-//! The rewrite works on checked definitions: a type says which parts have an
-//! `inspect`, and a failed expectation is checked no differently.
+//! The rewrite works on checked definitions, because the types say which parts
+//! have an `inspect`. It also means that a failed expectation is checked in the
+//! usual way.
 //!
-//! Every shown part is bound to a local once. Text for what has been seen so
-//! far is passed along, and a branch returns its value beside that text.
+//! The value of each shown part is bound to a local, so it is computed once.
+//! The rewritten code builds up a string with the values seen so far. A branch
+//! returns a pair of its value and that string.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -22,7 +24,7 @@ use crate::expectations::{RECORD, UNIT};
 use crate::hir::{self as h, LocalId};
 use crate::typed as t;
 
-/// What an observation's number in a record stands for.
+/// The meaning of an observation's number in a record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Mark {
     pub(crate) span: Span,
@@ -32,7 +34,7 @@ pub(crate) struct Mark {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MarkKind {
     Value,
-    /// A type named here has no `inspect`.
+    /// The value isn't shown because this type has no `inspect`.
     Unshown(String),
     Skipped,
     /// The sides of the `==` that made the expectation false.
@@ -47,7 +49,7 @@ pub(crate) struct Failed {
     pub(crate) number: usize,
 }
 
-/// Make `main!` print a record of each failed expectation's values.
+/// Makes `main!` print a record of the values in each failed expectation.
 pub(crate) fn rewrite(checked: &mut CheckedProgram, failed: &[Failed]) -> Vec<Mark> {
     let CheckedProgram {
         program,
@@ -89,7 +91,8 @@ pub(crate) fn rewrite(checked: &mut CheckedProgram, failed: &[Failed]) -> Vec<Ma
     marks
 }
 
-/// Replace what the generated `main!` prints, keeping how it prints.
+/// Makes the generated `main!` print the records, with the same host method
+/// that it already prints with.
 fn print_records(
     program: &mut t::Program,
     sites: &mut h::Sites,
@@ -126,7 +129,7 @@ fn print_records(
         .collect();
 }
 
-/// Which types have an `inspect`.
+/// Finds out which types have an `inspect`.
 struct Inspected<'a> {
     inspect: Option<Symbol>,
     members: &'a HashMap<(Symbol, Symbol), Symbol>,
@@ -144,10 +147,11 @@ impl<'a> Inspected<'a> {
         }
     }
 
-    /// The first type in `ty` that keeps it from being shown.
+    /// The first type in `ty` that prevents its values from being shown.
     fn missing(&self, ty: Ty) -> Option<Ty> {
         match ty.view() {
-            // Nothing determines this type, so no value has it.
+            // No value has an undetermined type. An example is the element type
+            // of `[]`.
             View::Var(_) => None,
             View::Rigid(_) | View::Function(..) => Some(ty),
             View::Named(name, arguments) => self.missing_in_named(ty, name, arguments),
@@ -189,33 +193,34 @@ impl<'a> Inspected<'a> {
     }
 }
 
-/// How a call is written, and where its result is shown.
+/// The way a call is written, which decides where its result is shown.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Written {
-    /// `left + right`, at the operator.
+    /// `left + right`, shown at the operator.
     Infix(usize, &'static str),
-    /// `value.name` and `value.name()`, at the name. Also `-value` and
-    /// `"${value}"`, at their start.
+    /// `value.name` and `value.name()`, shown at the name. Also `-value` and
+    /// `"${value}"`, shown at their start.
     At(usize),
-    /// Desugaring wrote this call, so there is no place for its result.
+    /// A call that desugaring added, whose result has no place in the source.
     Nowhere,
 }
 
-/// The part of an expectation that an expression is.
+/// The role of an expression within an expectation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Part {
     show: Show,
-    /// Whether it decides the expectation.
+    /// Whether the value is the expectation's result, or an operand of `&` or
+    /// `|` in it.
     deciding: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Show {
-    /// The reader sees it elsewhere, or did not write it.
+    /// The value is shown elsewhere, or desugaring added the expression.
     No,
     Yes,
-    /// A side of a comparison is shown even where it is written out, and
-    /// says so when its type has no `inspect`.
+    /// An operand of a comparison. A list, tuple or record written here is
+    /// shown whole. If the type has no `inspect`, a note names the type.
     Side,
 }
 
@@ -232,9 +237,9 @@ struct Recorder<'a> {
     source: &'a str,
     marks: &'a mut Vec<Mark>,
     locals: u32,
-    /// The lines of the branch being rewritten.
+    /// The bindings of the branch being rewritten.
     bindings: Vec<t::Binding>,
-    /// The record so far, in pieces to join.
+    /// The record so far, as strings to join.
     seen: Vec<t::Expr>,
 }
 
@@ -266,7 +271,8 @@ impl Recorder<'_> {
         function.scheme.ty = Ty::function(Vec::new(), arrow, self.str());
     }
 
-    /// Rewrite an expression and return what now stands for its value.
+    /// Rewrites an expression to record its value, and returns the expression
+    /// to use in its place.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per expression form, so a new form must say what it shows"
@@ -376,8 +382,9 @@ impl Recorder<'_> {
         }
     }
 
-    /// The parts of data say what it is, so only a side of a comparison shows
-    /// the whole, and only where some part was computed.
+    /// Rewrites a list, tuple, record or construction. The values of its parts
+    /// already show what it is. It is shown whole only as an operand of a
+    /// comparison, and only if it isn't made of literals.
     fn written_out(&mut self, expression: &t::Expr, show: Show) -> t::Expr {
         let span = expression.span;
         let kind = match &expression.kind {
@@ -398,7 +405,8 @@ impl Recorder<'_> {
             _ => unreachable!("only data is written out"),
         };
         let shown = show == Show::Side && !is_literal(expression);
-        // The bracket that closes a value of several lines has room below it.
+        // Show a value of several lines at its closing bracket, which has room
+        // below it.
         let at = if span.text(self.source).contains('\n') {
             start(span) + span.text(self.source).len() - 1
         } else {
@@ -414,7 +422,8 @@ impl Recorder<'_> {
             .collect()
     }
 
-    /// Desugaring gives a call it nests in another the span of the whole.
+    /// Desugaring gives a nested call the span of the whole expression. Such a
+    /// call isn't shown separately.
     fn each(&mut self, whole: Span, parts: &[t::Expr]) -> Vec<t::Expr> {
         parts
             .iter()
@@ -460,7 +469,8 @@ impl Recorder<'_> {
         (at, operator): (Option<usize>, &str),
         part: Part,
     ) -> t::Expr {
-        // `!=` and the orderings read the result of a method that compares.
+        // `!=` and the orderings call a method on the result of `equals` or
+        // `compare`.
         let (view, target, sides) = match arguments {
             [compared] if compared.span == expression.span => match &compared.kind {
                 t::ExprKind::Method(inner, sides) => (Some((target, compared)), inner, sides),
@@ -490,7 +500,7 @@ impl Recorder<'_> {
         result
     }
 
-    /// Record both sides in full where `equal` is false.
+    /// Records both sides in full if `equal` is false.
     fn sides(&mut self, equal: &t::Expr, sides: &[t::Expr]) {
         let [left, right] = sides else {
             return;
@@ -517,7 +527,8 @@ impl Recorder<'_> {
         (left, right): (&t::Expr, &t::Expr),
         part: Part,
     ) -> t::Expr {
-        // A pattern's `==name` becomes a condition after the test.
+        // A pattern such as `[==limit]` desugars to a test and then a
+        // condition. The left side then has the span of the whole expression.
         if left.span == expression.span {
             let mut test = left;
             while let t::ExprKind::Connective(_, first, _) = &test.kind {
@@ -560,8 +571,9 @@ impl Recorder<'_> {
         self.condition_of(condition, INNER)
     }
 
-    /// The names a test binds are read in the branch it guards, so such a
-    /// condition is recorded and then evaluated as written.
+    /// A test such as `x is Ok(v)` binds names that its branch reads, so the
+    /// test must stay in the `if` as written. It is evaluated once for the
+    /// record and once more there.
     fn condition_of(&mut self, condition: &t::Expr, part: Part) -> t::Expr {
         let value = self.value(condition, part);
         if binds(condition) {
@@ -577,7 +589,8 @@ impl Recorder<'_> {
                 start: binding.pattern_span.end,
                 end: binding.value.span.start.max(binding.pattern_span.end),
             };
-            // A name shows its value where it is read.
+            // A name shows its value where it is read, so its binding shows
+            // nothing.
             let is_named = matches!(binding.pattern, t::Pattern::Bind(_))
                 && between.text(self.source).contains('=');
             let show = if is_named { Show::No } else { Show::Yes };
@@ -591,7 +604,8 @@ impl Recorder<'_> {
         self.value(&body.result, part)
     }
 
-    /// One branch, which returns its value beside the record after it.
+    /// Rewrites a branch to return a pair of its value and the record so far.
+    /// The record marks `others` as skipped.
     fn branch(&mut self, others: &[&t::Expr], ty: Ty, result: &t::Expr, part: Part) -> t::Expr {
         let outer = std::mem::take(&mut self.bindings);
         let seen = self.seen.clone();
@@ -616,7 +630,8 @@ impl Recorder<'_> {
         self.expr(body.result.span, ty, t::ExprKind::Block(body))
     }
 
-    /// Continue after branches with the chosen one's value and record.
+    /// Continues after the branches with the value and the record that the
+    /// chosen branch returned.
     fn join(&mut self, expression: &t::Expr, chosen: t::ExprKind) -> t::Expr {
         let span = expression.span;
         let ty = Ty::tuple(vec![expression.ty, self.str()]);
@@ -631,14 +646,15 @@ impl Recorder<'_> {
         self.expr(span, expression.ty, t::ExprKind::Local(value))
     }
 
-    /// Bind the record so far, which each branch continues.
+    /// Binds the record so far to a local, which each branch extends.
     fn gather(&mut self, span: Span) {
         let pieces = std::mem::take(&mut self.seen);
         let seen = self.joined(span, pieces);
         self.seen = vec![self.bound(seen)];
     }
 
-    /// An expression whose parts are rewritten, bound and shown at `at`.
+    /// Makes an expression of `kind`, whose parts are already rewritten. If it
+    /// has a place `at` to be shown, its value is also bound and shown.
     fn computed(
         &mut self,
         expression: &t::Expr,
@@ -701,7 +717,7 @@ impl Recorder<'_> {
         self.expr(value.span, self.str(), kind)
     }
 
-    /// The whole record, which the expectation's definition returns.
+    /// The finished record, which the rewritten definition returns.
     fn record(&mut self, span: Span) -> t::Expr {
         let mut pieces = std::mem::take(&mut self.seen);
         pieces.push(self.text(span, &[RECORD]));
@@ -793,11 +809,11 @@ impl Recorder<'_> {
         }
     }
 
-    /// Where the operator after `left` is.
+    /// The place and the text of the operator after `left`.
     fn operator(&self, left: Span) -> Option<(usize, &'static str)> {
         let at = self.next(left)?;
         let text = self.text_at(at);
-        // The longer of two operators that start alike comes first.
+        // Longer operators come first, so that `<=` isn't read as `<`.
         let operators = [
             "==", "!=", "<=", ">=", "<<", ">>", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^",
         ];
@@ -807,7 +823,7 @@ impl Recorder<'_> {
             .map(|operator| (at, operator))
     }
 
-    /// Where the name after `receiver` and a dot is.
+    /// The place of the name after `receiver` and a dot.
     fn member(&self, receiver: Span) -> Option<usize> {
         let at = self.next(receiver)?;
         let name = self.text_at(at).strip_prefix('.')?;
@@ -819,8 +835,8 @@ impl Recorder<'_> {
             .filter(|&at| self.text_at(at).starts_with(word))
     }
 
-    /// The first character after an expression, past the parentheses around
-    /// it, space and comments.
+    /// The place of the first character after an expression, past any closing
+    /// parentheses, spaces and comments.
     fn next(&self, expression: Span) -> Option<usize> {
         let mut at = end(expression);
         loop {
@@ -850,7 +866,7 @@ const fn is_name_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '_' | '!' | '.')
 }
 
-/// Whether the source writes the value itself.
+/// Returns whether the source writes the value itself, as `[1, 2]` does.
 fn is_literal(expression: &t::Expr) -> bool {
     match &expression.kind {
         t::ExprKind::Literal(_) | t::ExprKind::Numeral(_) | t::ExprKind::Constructor(_) => true,
@@ -863,7 +879,7 @@ fn is_literal(expression: &t::Expr) -> bool {
     }
 }
 
-/// Whether a condition binds names for the branch it guards.
+/// Returns whether a condition binds names for the branch it guards.
 fn binds(condition: &t::Expr) -> bool {
     match &condition.kind {
         t::ExprKind::Is(_, pattern) => names(pattern),
@@ -876,8 +892,8 @@ fn names(pattern: &t::Pattern) -> bool {
     matches!(pattern, t::Pattern::Bind(_) | t::Pattern::As(..)) || pattern.parts().any(names)
 }
 
-/// The source of a branch that did not run. A line that returns early says so
-/// by its condition.
+/// The source of a branch that didn't run. A line that returns early is left
+/// out, because its condition already shows whether it ran.
 fn skipped(branch: &t::Expr) -> Option<Span> {
     match &branch.kind {
         t::ExprKind::Return(_) => None,

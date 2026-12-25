@@ -6,7 +6,8 @@ use super::{
 use crate::specialize::TypeKind;
 
 impl Walk<'_, '_> {
-    /// The values of `exprs`, each taken, those that are locals last.
+    /// Takes the values of `exprs` and returns the resources they hold. The
+    /// locals are taken last.
     pub(super) fn values<'e>(
         &mut self,
         exprs: impl Iterator<Item = &'e d::Expr> + Clone,
@@ -21,8 +22,8 @@ impl Walk<'_, '_> {
         origins
     }
 
-    /// A call: each argument lent or taken as the callee does, and what it
-    /// answers made here, where it holds a resource.
+    /// Walks a call. Each argument is lent or taken, as the callee's contract
+    /// says. If the result holds a resource, the call counts as creating it.
     pub(super) fn call(
         &mut self,
         expr: &d::Expr,
@@ -36,8 +37,9 @@ impl Walk<'_, '_> {
             .map(|&at| self.known[at].clone())
             .unwrap_or_default();
         let contract = |at: usize| contracts.get(at).copied().unwrap_or(Contract::Lent);
-        // What each argument evaluates first, then what looks at a local,
-        // then what takes one: all of it happens before the call does.
+        // Everything here happens before the call itself. First evaluate the
+        // arguments that aren't locals. Then check the locals that are lent,
+        // and last take the ones that are consumed.
         self.evaluate_arguments(callee, arguments, contract);
         for (at, argument) in arguments.iter().enumerate() {
             if is_local(argument) && contract(at) != Contract::Taken {
@@ -65,7 +67,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Every argument but a local, evaluated and lent or taken.
+    /// Evaluates the arguments that aren't locals, and lends or takes each.
     pub(super) fn evaluate_arguments(
         &mut self,
         callee: &FunctionKey,
@@ -78,9 +80,9 @@ impl Walk<'_, '_> {
             }
             match contract(at) {
                 Contract::Lent => self.lend(argument),
-                // A callee that takes it on only some ways is rejected where
-                // it is written; here it is taken, so the caller is not
-                // rejected for that too.
+                // The callee may take the argument on only some of its paths.
+                // That is reported in the callee. Treat the argument as taken
+                // here, so that the caller isn't reported for it too.
                 Contract::Taken | Contract::Disagrees => {
                     let origins = self.value(argument);
                     self.consume(&origins, place(argument), callee);
@@ -93,8 +95,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Every local argument holding a resource, taken where the callee
-    /// takes it.
+    /// Takes each local argument that holds a resource, if the callee takes it.
     pub(super) fn consume_local_arguments(
         &mut self,
         callee: &FunctionKey,
@@ -122,8 +123,8 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Resources `origins` names, passed at `at` to `callee`, which closes
-    /// or returns them. A guard may only look.
+    /// Records that `callee` consumed the resources in `origins` at `at`. This
+    /// is an error in a guard, which may only lend.
     fn consume(&mut self, origins: &[Origin], at: Place, callee: &FunctionKey) {
         let name = self.facts.spelled(callee.name);
         let went = if consumes(name.rsplit('.').next().unwrap_or(name)) {
@@ -153,7 +154,7 @@ impl Walk<'_, '_> {
         });
     }
 
-    /// Resources passed to a function nothing is known of yet.
+    /// Records resources passed to a function whose contract isn't known yet.
     pub(super) fn mark_unknown(&mut self, origins: &[Origin]) {
         if !origins.is_empty() {
             self.slots.push(ResourceSlot {
@@ -163,8 +164,8 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Look at what `expr` is without taking it: what it evaluates that
-    /// holds a resource, nobody holds afterwards.
+    /// Evaluates `expr` without consuming its value. If `expr` isn't a local,
+    /// no name holds its resources afterwards, so they still count as open.
     pub(super) fn lend(&mut self, expr: &d::Expr) {
         if is_local(expr) {
             self.look(expr);
@@ -174,7 +175,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// A local looked at, which must still be held.
+    /// Reports an error if the local `expr` was already consumed.
     pub(super) fn look(&mut self, expr: &d::Expr) {
         let Some(slot) = self.local(expr) else {
             return;
@@ -191,7 +192,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// A local taken whole: what it held, which it holds no longer.
+    /// Takes everything that the local `expr` holds, and returns the resources.
     pub(super) fn take(&mut self, expr: &d::Expr) -> Vec<Origin> {
         let Some(slot) = self.local(expr) else {
             return Vec::new();
@@ -200,9 +201,9 @@ impl Walk<'_, '_> {
         self.take_leaves(expr, leaves)
     }
 
-    /// The record `base` with `replaced` in place of its own fields of those
-    /// names. It takes only the others, so a resource in a field it replaces
-    /// must be consumed elsewhere.
+    /// Walks an update that copies `base` with new values for the fields in
+    /// `replaced`. It takes only the other fields of `base`, so a resource in a
+    /// replaced field must be consumed elsewhere.
     pub(super) fn update(&mut self, base: &d::Expr, replaced: &[(Symbol, d::Expr)]) -> Vec<Origin> {
         let is_replaced = |field: &Symbol| replaced.iter().any(|(name, _)| name == field);
         let mut origins = Vec::new();
@@ -238,7 +239,7 @@ impl Walk<'_, '_> {
         origins
     }
 
-    /// What `expr` held at `leaves`, which it holds no longer.
+    /// Takes the resources in the slots `leaves` of `expr`, and returns them.
     fn take_leaves(&mut self, expr: &d::Expr, leaves: Vec<usize>) -> Vec<Origin> {
         let mut origins = Vec::new();
         let mut used_twice = None;
@@ -264,7 +265,7 @@ impl Walk<'_, '_> {
         origins
     }
 
-    /// A resource used again at `expr`, which was consumed at `gone`.
+    /// Reports that `expr` uses a resource that was already consumed at `gone`.
     fn reject_second_use(&mut self, expr: &d::Expr, gone: Place) {
         if let Some(consumed) = self.consumed_by_lambda(gone) {
             let error = ResourceError::GoneInLambda {
@@ -277,7 +278,8 @@ impl Walk<'_, '_> {
             return;
         }
         let resource = self.facts.resource_in(expr.ty);
-        // A program does not know the parts of the host's own types.
+        // An error about one of the host's own types doesn't mention parts,
+        // because a program doesn't know what is inside them.
         let is_whole =
             matches!(expr.ty.kind(), TypeKind::Named(name, _) if Some(*name) == resource);
         let is_in_part = !is_whole
@@ -294,7 +296,8 @@ impl Walk<'_, '_> {
         self.report(place(expr), error);
     }
 
-    /// Where a lambda consumed what it was passed at `gone`.
+    /// Returns where a lambda consumed the argument that it was passed at
+    /// `gone`.
     fn consumed_by_lambda(&self, gone: Place) -> Option<Consumption> {
         let LambdaParameter { lambda, parameter } = *self.taken_by_lambda.get(&gone)?;
         let (paths, _) = self.facts.paths(lambda, self.known);
@@ -313,8 +316,8 @@ impl Walk<'_, '_> {
         self.errors.push(Found { at, error });
     }
 
-    /// Which held thing a name, or a field read off one, is, where it holds
-    /// any.
+    /// Returns the slot of a local, or of a field read from one, if it holds a
+    /// resource.
     pub(super) fn local(&self, expr: &d::Expr) -> Option<usize> {
         match &expr.kind {
             ExprKind::Local(local) => self.locals.get(local).copied(),
@@ -332,9 +335,8 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// One way the function continues ends here with `result`: what
-    /// is still held is kept where it is a parameter's and dropped where
-    /// it was made here.
+    /// Ends a path that returns `result`. Any resource that is still held is
+    /// kept if it came from a parameter, and dropped if it was created here.
     pub(super) fn end(&mut self, result: &[Origin], end: PathEnd) {
         let mut path = Path {
             end,
@@ -342,7 +344,8 @@ impl Walk<'_, '_> {
             kept: Vec::new(),
             partly: self.partly_consumed(),
         };
-        // An `?` returns the error, not the resource it was tried on.
+        // `?` returns only the error, so the resource in the value it was
+        // applied to isn't returned.
         let (returned, by) = match end.kind {
             Leaving::PropagateError => (&[][..], Went::Moving),
             Leaving::Return | Leaving::Ending => (result, Went::Return),
@@ -366,8 +369,8 @@ impl Walk<'_, '_> {
         self.paths.push(path);
     }
 
-    /// Adds what became of each parameter's resources to `path`, and returns
-    /// the resources created on it that are still open.
+    /// Records in `path` what happened to each parameter's resources. Returns
+    /// the resources created on the path that are still open.
     fn sort_slots(&self, path: &mut Path) -> Vec<DroppedResource> {
         let mut dropped = Vec::new();
         for (at, slot) in self.slots.iter().enumerate() {
@@ -395,7 +398,8 @@ impl Walk<'_, '_> {
         dropped
     }
 
-    /// Which of the resources created on this path it closes or returns.
+    /// Records which resources created on this path were closed or returned. If
+    /// another part of the same value was dropped, its site goes in `parted`.
     fn settle_created(&mut self, returned: &[Origin], dropped: &[DroppedResource]) {
         let gone = self.slots.iter().filter(|slot| match slot.state {
             State::Gone(gone) => self.went_at(gone).is_final(),
@@ -417,7 +421,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Add to each error what only the whole walk shows.
+    /// Fills in the parts of each error that depend on the whole walk.
     pub(super) fn complete_errors(&mut self) {
         for found in &mut self.errors {
             if let ResourceError::UsedAgain {
@@ -441,8 +445,8 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// The parameters a record of which is held in part: a field holding a
-    /// resource consumed, and another still held.
+    /// Returns the parameters that hold a record of which one field was
+    /// consumed and another is still held.
     pub(super) fn partly_consumed(&self) -> Vec<usize> {
         let mut partly = Vec::new();
         for record in self.fields.keys() {
@@ -463,7 +467,8 @@ impl Walk<'_, '_> {
         partly
     }
 
-    /// A resource that nothing closes or returns before `end`.
+    /// Returns the error for a resource that nothing closes or returns before
+    /// `end`.
     fn dropped(&self, dropped: &DroppedResource, end: PathEnd) -> ResourceError {
         let close = self
             .closable

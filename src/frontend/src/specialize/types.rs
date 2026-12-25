@@ -1,14 +1,14 @@
-//! Concrete types, each held once.
+//! Concrete types, each stored once.
 //!
-//! A [`Type`] is a handle to the one copy of its structure, the way a
-//! [`Symbol`] is to its name: copying one copies a pointer, two are equal
-//! when they are the same copy, and hashing one hashes the number it was
-//! given when first made. Specializing writes a type at every expression it
-//! makes and every function it keys, so these cost nothing to pass around.
+//! A [`Type`] is a pointer to the only copy of its structure. Copying a type
+//! copies the pointer. Two types are equal if their pointers are, and the hash
+//! of a type is the hash of its number. Specialization stores a type in every
+//! expression and in the key of every function, so these operations have to be
+//! cheap.
 //!
-//! Each structure is made once, by [`Type::new`], and kept for the rest of
-//! the process: a compilation's types are few, and many compilations in one
-//! process share most of them.
+//! [`Type::new`] makes each structure and keeps it for the rest of the process.
+//! A compilation has few types, and the compilations in one process share most
+//! of them.
 
 use crate::ast::Arrow;
 use std::cmp::Ordering;
@@ -22,40 +22,41 @@ use super::Signature;
 use crate::Symbol;
 use crate::check::Ty;
 
-/// A concrete type: a handle to the structure [`Type::kind`] reads.
+/// A concrete type. [`Type::kind`] gives its structure.
 #[derive(Clone, Copy)]
 pub(crate) struct Type(&'static Node);
 
 struct Node {
-    /// Which this is of the types made so far, in the order they were.
+    /// The number of types that were made before this one.
     number: u32,
     size: u32,
     kind: TypeKind,
 }
 
-/// What a concrete type is made of.
+/// The structure of a concrete type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum TypeKind {
     Named(Symbol, Vec<Type>),
     Function(Signature),
-    /// A closed tag row, its tags in the order of their names
-    /// ([`Symbols::order`](crate::Symbols)), so that two spellings of one
-    /// row are one type and a tag's number is fixed by the row alone. The
-    /// empty row is the type with no values.
+    /// A closed tag row, with its tags sorted by name
+    /// ([`Symbols::order`](crate::Symbols)).
+    ///
+    /// A row therefore has one type however it is written, and a tag's number
+    /// depends only on the row. The empty row is the type without values.
     Variants(Vec<(Symbol, Vec<Type>)>),
-    /// A closed record, its fields in the order of their names, as it is
-    /// built, compared, hashed and shown.
+    /// A closed record, with its fields sorted by name. It is built, compared,
+    /// hashed and shown in that order.
     Record(Vec<(Symbol, Type)>),
-    /// A positional product of two or more.
+    /// A tuple of two or more members.
     Tuple(Vec<Type>),
 }
 
-/// Every type made, by its structure.
+/// The types made so far, by their structure.
 static TYPES: LazyLock<Mutex<HashMap<&'static TypeKind, Type>>> =
     LazyLock::new(|| Mutex::new(HashMap::default()));
 
 impl Type {
-    /// This type as checking writes one.
+    /// Converts this type to the form that the checker uses.
     pub(crate) fn to_checked(self) -> Ty {
         let all = |types: &[Self]| types.iter().map(|ty| ty.to_checked()).collect();
         match self.kind() {
@@ -82,7 +83,7 @@ impl Type {
         }
     }
 
-    /// The type made of `kind`: the one already made, or a new one.
+    /// The type with the structure `kind`. It is made if it doesn't exist yet.
     pub(crate) fn new(kind: TypeKind) -> Self {
         let mut types = TYPES
             .lock()
@@ -101,12 +102,11 @@ impl Type {
         ty
     }
 
-    /// What this type is made of.
     pub(crate) const fn kind(self) -> &'static TypeKind {
         &self.0.kind
     }
 
-    /// How many types it is written with, itself among them.
+    /// The number of types in the whole structure, including this one.
     pub(super) const fn size(self) -> u32 {
         self.0.size
     }
@@ -158,8 +158,8 @@ impl Hash for Type {
     }
 }
 
-/// Types are ordered by their structure, not by when they were made, so
-/// what is kept in their order comes out the same in every compilation.
+/// Types are ordered by structure. Their numbers depend on the order in which
+/// they were made, which can differ between two compilations.
 impl Ord for Type {
     fn cmp(&self, other: &Self) -> Ordering {
         if self == other {

@@ -1,8 +1,9 @@
-//! What a program asks of its target, through [`Routines`].
+//! The routines that a target provides to a program, listed in [`Routines`].
 //!
-//! A target's Faun package declares each routine that a program can reach, and
-//! [`crate::ir::lower()`] reads its contract off that signature. This module holds
-//! the contracts of the routines that the compiler itself calls.
+//! A target's Faun package declares each routine that a program can call, and
+//! [`crate::ir::lower()`] reads the routine's contract from that signature.
+//! This module holds the contracts of the routines that the compiler calls
+//! itself.
 
 use barb::float::Operation;
 
@@ -10,25 +11,26 @@ pub mod memory;
 
 use crate::ir::Class;
 
-/// One source parameter may require more than one machine argument.
+/// A parameter of a routine as source declares it. It can take more than one
+/// machine argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parameter {
     Scalar(Class),
-    /// Pass a list of numbers by the address of its first and how many
-    /// bytes they span: its length, for bytes. They must remain live until
-    /// the routine returns.
+    /// A list of numbers, passed as the address of the first and the number of
+    /// bytes they take. The list must stay live until the routine returns.
     Bytes,
-    /// The bytes a routine that fills some fills after: it is passed only
-    /// where its room starts, and returns them followed by what it filled.
+    /// The byte string that a routine appends to. The routine receives only the
+    /// address of the free room after the string. The result is the string
+    /// followed by the bytes that the routine wrote.
     Onto,
-    /// Pass several byte strings by the address of an array of address and
-    /// length pairs, a word each, and how many pairs it holds: as many as
-    /// [`PIECES`] at most, from the first.
+    /// Several byte strings, passed as the address of an array and the number
+    /// of its entries. Each entry is an address and a length, a word each. A
+    /// longer list is cut off after the first [`PIECES`].
     Pieces,
 }
 
-/// The most byte strings one routine is passed at once. Their pairs are in
-/// the caller's frame, and `writev` takes no more than 1024.
+/// The most byte strings passed to a routine at once. Their array is in the
+/// caller's frame, so it has to be small. `writev` accepts at most 1024.
 pub const PIECES: u32 = 64;
 
 impl Parameter {
@@ -48,14 +50,16 @@ pub enum Returns {
     Never,
     Unit,
     Value(Class),
-    /// The bytes that the routine filled, and the number it returned. Its last
-    /// parameter is how many bytes there is room for, which follows their address.
+    /// The bytes that the routine wrote, and the number it returned. Its last
+    /// parameter is the number of bytes there is room for. The address of the
+    /// room is passed just before that.
     Filled(Class),
 }
 
 #[derive(Clone, Debug)]
 pub struct Routine {
-    /// The source and the target use the same name, including any `!`.
+    /// The name of the routine in both the source and the target, including any
+    /// `!`.
     pub name: String,
     pub parameters: Vec<Parameter>,
     pub returns: Returns,
@@ -90,7 +94,7 @@ impl Routine {
         classes
     }
 
-    /// What the target returns in a register.
+    /// Returns the class of the register that the routine returns, if any.
     #[must_use]
     pub const fn returned_class(&self) -> Option<Class> {
         match self.returns {
@@ -99,7 +103,8 @@ impl Routine {
         }
     }
 
-    /// Retain the source parameter names on the external declaration.
+    /// Declares the routine in `program` with the parameter names that source
+    /// gives it.
     ///
     /// # Panics
     /// If there is not exactly one name for each parameter.
@@ -152,7 +157,8 @@ impl Routine {
         !matches!(self.returns, Returns::Never)
     }
 
-    /// The machine width bounds a numeric result.
+    /// Returns the bounds that the width of the result gives, if the routine
+    /// returns a value.
     #[must_use]
     pub fn bounds(&self) -> Option<barb::Bounds> {
         self.result_class().map(natural_bounds)
@@ -169,37 +175,40 @@ fn natural_bounds(class: Class) -> barb::Bounds {
                 u64::MAX
             }
         }),
-        // Non-numeric or unknown-width values supply no useful bound.
+        // Other classes, and numbers of unknown width, have no useful bound.
         _ => None,
     };
     barb::Bounds { low: 0, high }
 }
 
-/// How a target computes a recognized `fma`.
+/// The way that a target computes a recognized `fma`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fused {
-    /// The definition runs.
+    /// By running the Faun definition.
     #[default]
     Software,
-    /// The instruction, which every processor of the target has.
+    /// With an instruction that every processor of the target has.
     Native,
-    /// The instruction where the processor has it, as the routine
-    /// [`FMA_AVAILABLE`] answers, and the definition elsewhere. Both return
-    /// the same bits, so the choice is not observable.
+    /// With an instruction if the processor has one, and otherwise by running
+    /// the definition. The routine [`FMA_AVAILABLE`] says which. Both return
+    /// the same bits, so a program can't tell the difference.
     Detected,
 }
 
-/// Whether the processor running the program has a fused multiply-add:
-/// the same answer for the whole run.
+/// The routine that returns whether the processor has a fused multiply-add. It
+/// returns the same answer during the whole run.
 pub const FMA_AVAILABLE: &str = "fma_available";
 
-/// A binary64 computation as a routine. A target computing floats in a word
-/// narrower than the pattern is passed each pattern as words and performs
-/// the routine in place of a call.
+/// A computation on binary64 floats, as a routine.
+///
+/// It is for targets whose words are narrower than 64 bits, so that each float
+/// is passed in several words. The target emits the routine's code in place of
+/// a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WideFloat {
     Operation(Operation),
-    /// True when unordered or the first pattern is at most the second.
+    /// Returns true if the first float is at most the second, or if either is
+    /// NaN.
     NotAbove,
 }
 
@@ -250,11 +259,16 @@ impl WideFloat {
     }
 }
 
-/// External calls remain observable because their effects are opaque.
+/// The routines that a target provides, and the operations that it has
+/// instructions for.
+///
+/// The compiler assumes that a routine has effects, so it keeps every call. The
+/// exceptions are the [`WideFloat`] routines and [`FMA_AVAILABLE`], which
+/// lowering marks as free of effects.
 #[derive(Clone, Debug)]
 pub struct Routines {
     contracts: Vec<Routine>,
-    /// Word results remain target-independent until the target sets a width.
+    /// The width of a word in bits. See [`Self::with_word`].
     word: u16,
     address: Option<u16>,
     floats: bool,
@@ -264,7 +278,7 @@ pub struct Routines {
     integral: bool,
 }
 
-/// Tests without a target use 64-bit words.
+/// The width used by tests that have no target.
 const DEFAULT_WORD: u16 = 64;
 
 impl Default for Routines {
@@ -283,22 +297,23 @@ impl Default for Routines {
 }
 
 impl Routines {
-    /// The routines that compiled code calls for itself: to end the program, and to
-    /// get memory and give it back. [`crate::platform::memory`] says what each
-    /// memory routine promises.
+    /// Returns the routines that compiled code calls itself, to end the program
+    /// and to get and return memory. [`crate::platform::memory`] describes each
+    /// memory routine.
     #[must_use]
     pub fn builtin() -> Self {
         let word = Parameter::Scalar(Class::Word);
         let a_word = Returns::Value(Class::Word);
         let an_address = Returns::Value(Class::Address);
         let runs = crate::ir::natural::Run::ALL.map(|run| {
-            // A digit routine returns the carry from its last digit.
+            // Each of these returns the carry from the last digit.
             Routine::new(run.name(), &run.params().map(Parameter::Scalar), a_word)
         });
         let contracts = [
             Routine::new("exit!", &[word], Returns::Never),
             Routine::new("grow", &[word], an_address),
-            // A target that owns its memory answers these two in its place.
+            // Targets that own their memory provide these two instead of
+            // `grow`.
             Routine::new("heap_start", &[], an_address),
             Routine::new("heap_bytes", &[], a_word),
         ]
@@ -306,7 +321,7 @@ impl Routines {
         .chain(memory::MemoryRoutine::ALL.map(memory::MemoryRoutine::routine));
         #[cfg(test)]
         let contracts = contracts.into_iter().chain([
-            // The unit tests' programs take their input from this.
+            // The programs in unit tests read their input with this.
             Routine::new("read_byte!", &[], Returns::Value(Class::fixed(9))),
         ]);
         Self {
@@ -321,7 +336,8 @@ impl Routines {
         }
     }
 
-    /// Set the word width used in the target contract.
+    /// Sets the width of a word, which is also the width of a routine's word
+    /// result.
     #[must_use]
     pub fn with_word(mut self, bits: u16) -> Self {
         for routine in &mut self.contracts {
@@ -338,14 +354,16 @@ impl Routines {
         self.word
     }
 
-    /// Every sequence element needs at least one addressable byte.
+    /// Sets the width of an address. This limits the length of a list, because
+    /// every element takes at least one byte.
     #[must_use]
     pub const fn with_address(mut self, bits: u16) -> Self {
         self.address = Some(bits);
         self
     }
 
-    /// Native float operations must round to nearest-even without traps.
+    /// Adds the float routines, for a target with float instructions. These
+    /// must round to nearest even and must not trap.
     #[must_use]
     pub fn with_floats(mut self) -> Self {
         self.floats = true;
@@ -354,8 +372,8 @@ impl Routines {
         self
     }
 
-    /// How a recognized `fma` runs. Where the processor decides, the
-    /// routine that asks it is part of the contract.
+    /// Sets how a recognized `fma` runs. If the processor decides, this adds
+    /// the routine that asks it.
     #[must_use]
     pub fn with_fused(mut self, fused: Fused) -> Self {
         self.fused = fused;
@@ -369,8 +387,8 @@ impl Routines {
         self
     }
 
-    /// Whether a recognized truncation converts a float below 2^63 with
-    /// an instruction; see [`crate::ir::Op::Truncate`].
+    /// Sets whether the target has an instruction that truncates a float below
+    /// 2^63 to an integer. See [`crate::ir::Op::Truncate`].
     #[must_use]
     pub const fn with_truncation(mut self, truncates: bool) -> Self {
         self.truncates = truncates;
@@ -382,8 +400,8 @@ impl Routines {
         self.truncates
     }
 
-    /// Whether a recognized rounding to an integer value is an
-    /// instruction, and its definition runs elsewhere.
+    /// Sets whether the target has an instruction that rounds a float to an
+    /// integer value. Without one, the definition runs.
     #[must_use]
     pub const fn with_integral(mut self, integral: bool) -> Self {
         self.integral = integral;
@@ -400,7 +418,8 @@ impl Routines {
         self.fused
     }
 
-    /// The routine computing `float` where its patterns are wider than a word.
+    /// Returns the routine that computes `float`, if a float is wider than a
+    /// word.
     #[must_use]
     pub fn wide_float(&self, float: WideFloat) -> Option<&Routine> {
         (self.floats && WideFloat::BITS > self.word)
@@ -413,7 +432,8 @@ impl Routines {
         self.floats
     }
 
-    /// Counts are native at every width up to the machine word.
+    /// Sets the bit counts that the target has instructions for, at every width
+    /// up to a word.
     #[must_use]
     pub const fn with_counts(mut self, counts: barb::Counts) -> Self {
         self.counts = counts;
@@ -425,26 +445,31 @@ impl Routines {
         self.counts
     }
 
-    /// This includes encoded errors returned alongside filled bytes.
+    /// Returns the bounds of any number in a word. A routine that fills bytes
+    /// also returns a number, which can stand for an error, and these bounds
+    /// include it.
     #[must_use]
     pub fn word_bounds(&self) -> barb::Bounds {
         natural_bounds(Class::fixed(self.word))
     }
 
-    /// The buffer header leaves room for one more than any valid index.
+    /// Returns the bounds of a list's length. The greatest length is less than
+    /// the greatest word, so a length plus one always fits in a word.
     #[must_use]
     pub fn length(&self) -> barb::Bounds {
-        let word = natural_bounds(Class::fixed(self.word));
-        let memory = self
-            .address
-            .filter(|&bits| bits < 64)
-            .map(|bits| (1u64 << bits) - 1);
         barb::Bounds {
-            high: word
-                .high
-                .map(|high| memory.map_or(high - 1, |memory| memory.min(high - 1))),
-            ..word
+            low: 0,
+            high: Some(self.longest_list()),
         }
+    }
+
+    /// The most elements a list can have: one less than a word holds, and no
+    /// more than an address does.
+    #[must_use]
+    pub fn longest_list(&self) -> u64 {
+        let most = |bits: u16| u64::MAX >> (64 - bits.min(64));
+        let word = most(self.word) - 1;
+        self.address.map_or(word, |bits| word.min(most(bits)))
     }
 
     #[must_use]
@@ -452,7 +477,7 @@ impl Routines {
         self.contracts.iter().find(|routine| routine.name == name)
     }
 
-    /// Declare a routine with this environment’s contract.
+    /// Declares the routine called `name` in `program`.
     ///
     /// # Panics
     /// If the environment has no routine with this name.

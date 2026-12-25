@@ -1,4 +1,4 @@
-# A callback takes as many parameters as it is passed: `fold` hands two,
-# and a section takes one.
+# `fold` passes two arguments to its callback, but a short lambda such as `.add`
+# takes only one.
 
 expect [1, 2].fold(0, .add) == 3

@@ -633,46 +633,55 @@ pub(crate) fn select(
     options: Options,
     routines: Routines,
 ) -> Result<crate::system::Selection, String> {
-    let mut selected = selection::select(
+    let selection::Selection {
+        mut selected,
+        facts,
+        ..
+    } = selection::select(
         source,
         X86 {
             routines,
             level: options.level,
         },
-    )?
-    .selected;
+    )?;
     if options.level >= crate::features::Level::V3 {
-        for inst in &mut selected.instructions {
-            // Untie the result only after shared selection has seen the
-            // ordinary opcodes. The encoder can still use the legacy form
-            // if allocation gives the result the left operand's register.
-            inst.opcode = match (inst.opcode, inst.immediate) {
-                (
-                    Opcode::RotateLeft,
-                    Immediate::Rotate {
-                        bits: 32 | 64,
-                        by: Some(_),
-                    },
-                ) => Opcode::Target(Extra::RotateImmediate),
-                (Opcode::Float, Immediate::Float(float))
-                    if float.operation.arity() == 2 && !float.operation.is_fused() =>
-                {
-                    Opcode::Target(Extra::FloatBinary)
-                }
-                (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
-                (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
-                (Opcode::ShiftUp, _) => Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Left)),
-                (Opcode::ShiftDown, _) => {
-                    Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Right))
-                }
-                (opcode, _) => opcode,
-            };
-        }
+        use_three_operands(&mut selected);
     }
     Ok(crate::system::Selection {
         selected,
         entry: owner_of(source.entry()),
+        facts,
     })
+}
+
+/// Replaces the opcodes that write over their left operand with ones that
+/// name a separate result, which level 3 has.
+///
+/// Selection matches on the ordinary opcodes, so this runs after it. The
+/// encoder still uses the older, shorter form if the result is allocated to
+/// the left operand's register.
+fn use_three_operands(selected: &mut Selected) {
+    for inst in &mut selected.instructions {
+        inst.opcode = match (inst.opcode, inst.immediate) {
+            (
+                Opcode::RotateLeft,
+                Immediate::Rotate {
+                    bits: 32 | 64,
+                    by: Some(_),
+                },
+            ) => Opcode::Target(Extra::RotateImmediate),
+            (Opcode::Float, Immediate::Float(float))
+                if float.operation.arity() == 2 && !float.operation.is_fused() =>
+            {
+                Opcode::Target(Extra::FloatBinary)
+            }
+            (Opcode::Target(Extra::FloatBits(op)), _) => Opcode::Target(Extra::VexBits(op)),
+            (Opcode::MultiplyHigh, _) => Opcode::Target(Extra::HighProduct),
+            (Opcode::ShiftUp, _) => Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Left)),
+            (Opcode::ShiftDown, _) => Opcode::Target(Extra::ShiftAnywhere(ShiftDirection::Right)),
+            (opcode, _) => opcode,
+        };
+    }
 }
 
 pub(crate) fn allocate(
@@ -681,13 +690,7 @@ pub(crate) fn allocate(
     options: Options,
     system: &mut dyn System,
 ) -> Result<crate::machine::Allocated, String> {
-    register_allocate::allocate(
-        &selection.selected,
-        source,
-        selection.entry,
-        options,
-        system,
-    )
+    register_allocate::allocate(selection, source, options, system)
 }
 
 #[cfg(test)]

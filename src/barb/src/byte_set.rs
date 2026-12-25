@@ -1,10 +1,10 @@
-//! Sets of bytes a search can test a word or a vector of at once.
+//! Sets of bytes that a search can test for a whole word or vector at once.
 
-/// The most runs a set has. Each costs a search a few instructions for
-/// every word or vector it reads.
+/// The most runs in a set. Each one adds a few instructions for every word or
+/// vector that a search reads.
 const RUNS: usize = 4;
 
-/// The bytes from `low` to `high`, both included.
+/// A range of bytes, including both ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ByteRun {
     pub low: u8,
@@ -12,14 +12,15 @@ pub struct ByteRun {
 }
 
 impl ByteRun {
-    /// Whether it is one byte, a run of ASCII, or a run that has every byte
-    /// past ASCII: what tells a byte by comparing its low seven bits.
+    /// Returns whether a search can test this run by comparing the low seven
+    /// bits of a byte. It must be a single byte, contain only ASCII, or contain
+    /// every byte above ASCII.
     const fn is_testable(self) -> bool {
         self.low == self.high || self.high < 128 || (self.low <= 128 && self.high == u8::MAX)
     }
 }
 
-/// A set of bytes with one to four runs, the lowest first.
+/// A set of one to four runs of bytes, in ascending order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ByteSet {
     runs: [ByteRun; RUNS],
@@ -27,7 +28,7 @@ pub struct ByteSet {
 }
 
 impl ByteSet {
-    /// The bytes `test` holds for, where they are few enough runs.
+    /// Returns the set of bytes that `test` accepts, if a search can test it.
     #[must_use]
     pub fn of(test: impl Fn(u8) -> bool) -> Option<Self> {
         let mut set = Self {

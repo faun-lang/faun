@@ -18,25 +18,26 @@ pub(super) struct Arena {
     pub(super) max: u64,
     pub(super) empty: DataId,
     pub(super) fail: FunctionId,
-    /// What word 0 of a counted cell holds, where the program builds any.
+    /// The contents of word 0 of a counted cell, if the program builds any.
     pub(super) cells: Option<SizeWord>,
 }
 
-/// What word 0 of a block in use holds. A free block's is always its size
-/// alone, so only a search passing a block in use, and a release, ask.
+/// The contents of word 0 of a block in use. In a free block it is always just
+/// the size, so only a release, or a search that passes a block in use, needs
+/// this.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ir) enum SizeWord {
-    /// Its size.
+    /// The block's size.
     #[default]
     Whole,
-    /// A cell's holds its size in the bits of `size`, beside what else the
-    /// cell keeps there, and sets bit 0, which no size does. Any other
-    /// block's is its size.
+    /// A cell keeps its size in the bits of `size`, next to other data, and
+    /// sets bit 0. A size never has bit 0 set, so any other block still holds
+    /// just its size.
     Shared { size: u64 },
 }
 
 impl SizeWord {
-    /// The size of the block in use whose word 0 is `word`.
+    /// Computes the size of the block in use whose word 0 is `word`.
     pub(super) fn size(self, b: &mut Builder<'_>, word: ValueId) -> ValueId {
         let Self::Shared { size } = self else {
             return word;
@@ -55,7 +56,7 @@ impl SizeWord {
         )[0]
     }
 
-    /// The size of a block in use whose word 0 is `word`, read after a run.
+    /// Does the same as [`Self::size`] for a word read after a run.
     #[cfg(any(test, feature = "test-support"))]
     const fn size_of(self, word: u64) -> u64 {
         match self {
@@ -64,7 +65,7 @@ impl SizeWord {
         }
     }
 
-    /// Leave the block at `block`, which is being freed, its size alone.
+    /// Reduces word 0 of `block`, which is being freed, to its size.
     fn free(self, b: &mut Builder<'_>, block: ValueId) {
         let Self::Shared { size } = self else {
             return;
@@ -81,7 +82,7 @@ impl SizeWord {
 }
 
 struct ClassLookup {
-    /// How far into the lists the word of this one lies, in bytes.
+    /// The offset of the list's word from the first list, in bytes.
     offset: ValueId,
     kept: ValueId,
 }
@@ -109,7 +110,8 @@ pub(super) fn counting(
     define_release(p, routines, max, classes, sizes, mapped);
 }
 
-/// Most claims given up are the last, so that is asked first.
+/// Defines the release routine. It tests for the last claim first, because that
+/// is the most common case.
 fn define_release(
     p: &mut Program,
     CountRoutines { release, fail, .. }: CountRoutines,
@@ -151,8 +153,8 @@ fn define_release(
     });
 }
 
-/// One claim fewer than `refs`, which is not the last. An immortal object
-/// has no count to lower: the routine returns.
+/// Computes `refs` less one, for a `refs` that isn't one. Fails if the object
+/// is already free, and returns from the routine if it is immortal.
 fn one_fewer(b: &mut Builder<'_>, refs: ValueId, max: u64, fail: FunctionId) -> ValueId {
     let nil = number(b, 0);
     let freed = eq(b, refs, nil);
@@ -172,7 +174,7 @@ fn live_count(b: &mut Builder<'_>, object: ValueId, fail: FunctionId) -> ValueId
     refs
 }
 
-/// A block's header and `cap` bytes, in whole words.
+/// The size of a block's header and `cap` bytes, in whole words.
 pub(super) fn block_size(b: &mut Builder<'_>, cap: ValueId, word: usize) -> ValueId {
     let overhead = number(b, size64(4 * word - 1));
     let size = add(b, cap, overhead);
@@ -180,28 +182,29 @@ pub(super) fn block_size(b: &mut Builder<'_>, cap: ValueId, word: usize) -> Valu
     b.binary(Binary::And, size, whole_words)
 }
 
-/// The allocator's entries. Where blocks are kept on size lists and cells
-/// share word 0, the search is a routine of its own, entered where a list
-/// has no block, as the allocator of cells does too. So it is on a heap
-/// that grows, whose front is split before the search is entered.
+/// The entry points of the allocator.
+///
+/// `search` is a separate routine if the heap grows, or if it has size lists
+/// and the program builds counted cells. It is called when the size's list has
+/// no block and, in a heap that grows, the front has no room.
 #[derive(Clone, Copy)]
 pub(super) struct Allocator {
     pub(super) allocate: FunctionId,
     pub(super) search: Option<FunctionId>,
-    /// The heap, where it grows.
+    /// The heap, if it can grow.
     pub(super) requested: Option<Requested>,
 }
 
-/// What a block split from the front of a free one holds beside its count.
+/// The contents of a newly claimed block, besides its count.
 #[derive(Clone, Copy)]
 pub(super) enum Claimed {
-    /// Its size, and the capacity asked for where a natural keeps its length.
+    /// The size, and `cap` in the word where a natural keeps its length.
     Block { cap: ValueId },
-    /// The word 0 a cell that shares it asked for.
+    /// Word 0 of a cell that keeps other data next to its size.
     Cell { shared: ValueId },
 }
 
-/// Claim the front `requested` bytes of a free block.
+/// Claims the first `requested` bytes of a free block.
 pub(super) fn claim_front(
     b: &mut Builder<'_>,
     block: ValueId,
@@ -221,7 +224,8 @@ pub(super) fn claim_front(
     }
 }
 
-/// Claim a free block, whose word 0 is its size, for `cap` bytes.
+/// Claims all of a free block for `cap` bytes. Its word 0 already holds its
+/// size.
 pub(super) fn claim_whole(b: &mut Builder<'_>, block: ValueId, cap: ValueId) {
     let one = number(b, 1);
     b.store(Width::Word, block, Offset::Words(1), one);
@@ -229,13 +233,12 @@ pub(super) fn claim_whole(b: &mut Builder<'_>, block: ValueId, cap: ValueId) {
 }
 
 impl Arena {
-    /// What word 0 of a block in use holds.
     pub(super) fn sizes(self) -> SizeWord {
         self.cells.unwrap_or_default()
     }
 
-    /// Return the one empty object for a request for no bytes, and fail for
-    /// one too large to meet.
+    /// Returns the shared empty object from the routine if `cap` is zero, and
+    /// fails if `cap` is too large.
     pub(super) fn answer_unusual(self, b: &mut Builder<'_>, cap: ValueId) {
         let nil = number(b, 0);
         let is_empty = eq(b, cap, nil);
@@ -243,50 +246,55 @@ impl Arena {
             let empty = b.address_of(self.empty);
             b.ret(&[empty]);
         });
-        // Far below what could wrap: no request that large is met.
+        // No request this large can be met, and the limit is low enough that
+        // the arithmetic on sizes can't wrap.
         let limit = number(b, self.max / 4);
         let huge = lt(b, limit, cap);
         b.fail_if(huge, self.fail);
     }
 }
 
-/// The size of the smallest block, in words: a header of three and a word
-/// of digits or fields. A cell that shares word 0 has a header of two, so
-/// one of a single field leaves a word unused.
+/// The size of the smallest block, in words: a header of three words and one
+/// word of digits or fields. A cell with a header of two words leaves one
+/// unused if it has a single field.
 pub(super) const SMALLEST_BLOCK: u64 = 4;
 
-/// The bytes of the block a request for `cap` bytes asks for, as
-/// [`block_size`] computes them while the program runs.
+/// Returns the size of the block for a request of `cap` bytes, as
+/// [`block_size`] computes it at run time.
 pub(in crate::ir) const fn block_bytes(cap: u64, word: u64) -> u64 {
     (cap + 4 * word - 1) / word * word
 }
 
-/// The most bytes a block answering a request for `cap` bytes holds: a
-/// free block is taken whole where splitting it would leave less than the
-/// smallest block. A heap that grows rounds a large request up first, but
-/// not a cell's, whose size may have to fit beside its tag.
+/// Returns the most bytes that a block for a request of `cap` bytes can have.
+///
+/// A free block is used whole if splitting it would leave less than the
+/// smallest block. A heap that grows also rounds up large requests, but not
+/// those for cells, whose size may have to fit next to the tag.
 pub(in crate::ir) const fn most_block_bytes(cap: u64, word: u64) -> u64 {
     block_bytes(cap, word) + (SMALLEST_BLOCK - 1) * word
 }
 
-/// How a cell that shares word 0 is given its block.
+/// The way to allocate a counted cell.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ir) enum CellBlocks {
-    /// A routine taking the word a block just large enough holds.
+    /// The routine takes word 0 of the cell, with the cell's exact size in it.
     Listed(FunctionId),
-    /// A routine taking the bytes to ask the allocator for, then what the
-    /// word holds beside the block's size.
+    /// The routine takes the bytes to request from the allocator, and the data
+    /// to add to word 0 next to the block's size.
     Marked(FunctionId),
-    /// The allocator, on a 16-bit word, where the size is the word's low
-    /// byte: the mark is set there and the high byte stored where the cell
-    /// is built, which is smaller than passing both to a routine.
+    /// The allocator itself, for 16-bit words.
+    ///
+    /// The size is the low byte of word 0, so the code that builds the cell
+    /// sets the mark there and stores the high byte. That takes less code than
+    /// passing both to a routine.
     InPlace(FunctionId),
 }
 
-/// The allocator of cells that share word 0, where blocks are kept on no
-/// size list: the allocator's block, with `rest` beside its size. One
-/// call is smaller than the load, the mask and the store where each cell
-/// is built.
+/// Defines the allocator of cells for a heap without size lists.
+///
+/// It allocates a block and adds `args[1]` to word 0, next to the size. A call
+/// takes less code than the load, mask and store at each place that builds a
+/// cell.
 pub(super) fn marked_cell_blocks(p: &mut Program, allocate: FunctionId) -> FunctionId {
     let f = declare(p, "nat.cell", &[W, W], &[A]);
     p.define(f, |b, args| {
@@ -299,11 +307,12 @@ pub(super) fn marked_cell_blocks(p: &mut Program, allocate: FunctionId) -> Funct
     f
 }
 
-/// The allocator of cells that share word 0, where blocks are kept on
-/// size lists. It takes the word a cell of the size asked for holds
-/// there, and answers a block holding it, but for the size where the block
-/// was left larger. A block from its size's list is exactly as large, so
-/// it is claimed here with no split to try.
+/// Defines the allocator of cells for a heap with size lists.
+///
+/// It takes word 0 of the cell, which includes the size, and returns a block
+/// with that word in it. A block from the size's list fits exactly, so it needs
+/// no split. A block from the search can be larger, and then keeps its own
+/// size.
 pub(super) fn cell_blocks(
     p: &mut Program,
     allocator: Allocator,
@@ -336,26 +345,25 @@ pub(super) fn cell_blocks(
     f
 }
 
-/// How many sizes of block, a word apart from the smallest, keep a list of
-/// their free blocks.
+/// The number of block sizes, one word apart from the smallest, that have a
+/// list of free blocks.
 const SIZE_CLASSES: u64 = 32;
 
-/// Lists of free blocks, one for each small size, kept in the globals as
-/// the first block of each. A block on a list says where the next is in
-/// its third word, which a live block holds its length in, and holds a
-/// count of one short of an immortal's, so the heap's search, which takes
-/// only blocks counting zero, passes over it.
+/// Lists of free blocks, one for each small size. The globals hold the first
+/// block of each list, and word 2 of a listed block points to the next one.
+///
+/// A listed block's count is one less than an immortal's. The heap's search
+/// only takes blocks with a count of zero, so it skips them.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SizeClasses {
     heads: DataId,
     pub(super) word: usize,
-    /// The count a block on a list holds.
     pub(super) listed: u64,
     pub(super) sizes: SizeWord,
-    /// Where the heap grows, `nat.free`, which is given each block too large
-    /// for a list.
+    /// `nat.free`, which frees a block too large for a list, if the heap can
+    /// grow.
     pub(super) free: Option<FunctionId>,
-    /// How many bins of larger blocks follow the lists.
+    /// The number of bins of larger blocks, stored after the lists.
     pub(super) bins: u64,
 }
 
@@ -389,14 +397,12 @@ impl SizeClasses {
         }
     }
 
-    /// Where the first bin is.
     pub(super) fn first_bin(self, b: &mut Builder<'_>) -> ValueId {
         let heads = b.address_of(self.heads);
         let lists = number(b, SIZE_CLASSES * size64(self.word));
         address(b, heads, lists)
     }
 
-    /// Empty the lists and the bins.
     pub(super) fn forget_all(self, b: &mut Builder<'_>) {
         let nil = number(b, 0);
         b.loop_(&[nil], &[], |b, state| {
@@ -413,8 +419,8 @@ impl SizeClasses {
         });
     }
 
-    /// Give every listed block back to a search for blocks that count zero.
-    /// Returns whether there was one, as a word that is not zero.
+    /// Takes every block off the lists and sets its count to zero, so that a
+    /// search finds it. Returns a word that isn't zero if there were any.
     pub(super) fn flush(self, b: &mut Builder<'_>) -> ValueId {
         let nil = number(b, 0);
         let any = self.each(b, nil, |b, listed, _, any| {
@@ -427,15 +433,14 @@ impl SizeClasses {
         any
     }
 
-    /// How many bytes the lists hold.
     pub(super) fn listed_bytes(self, b: &mut Builder<'_>) -> ValueId {
         let nil = number(b, 0);
         self.each(b, nil, |b, _, size, bytes| add(b, bytes, size))
     }
 
-    /// Run `step` on every listed block, with where it lies, the size of its
-    /// list's blocks and what the step before returned, `first` at the
-    /// start. Returns what the last did.
+    /// Runs `step` on every listed block and returns its last result. `step`
+    /// takes the block's address, its size and the previous result, starting
+    /// with `first`.
     fn each(
         self,
         b: &mut Builder<'_>,
@@ -468,7 +473,7 @@ impl SizeClasses {
         })[0]
     }
 
-    /// The word holding the first block of `class`'s list.
+    /// Returns the address of the word that holds the first block of `class`.
     fn slot(b: &mut Builder<'_>, heads: DataId, class: ValueId, word: usize) -> ValueId {
         let base = b.address_of(heads);
         let bytes = number(b, size64(word));
@@ -476,10 +481,11 @@ impl SizeClasses {
         address(b, base, offset)
     }
 
-    /// The list a block of `size` bytes is kept on, and whether it is kept
-    /// on one: a size below the smallest wraps past the last class. A size
-    /// is whole words, so how far it is past the smallest block is how far
-    /// its list's word is into the lists.
+    /// Finds the list for a block of `size` bytes, if there is one.
+    ///
+    /// Sizes are whole words, so a size's distance from the smallest is also
+    /// the offset of its list's word. A size below the smallest wraps around to
+    /// a large offset, which has no list.
     fn class(self, b: &mut Builder<'_>, size: ValueId) -> ClassLookup {
         let word = size64(self.word);
         let smallest = number(b, SMALLEST_BLOCK * word);
@@ -489,19 +495,18 @@ impl SizeClasses {
         ClassLookup { offset, kept }
     }
 
-    /// The word holding the first block of the list `class` finds.
     fn listed(self, b: &mut Builder<'_>, class: &ClassLookup) -> ValueId {
         let base = b.address_of(self.heads);
         address(b, base, class.offset)
     }
 
-    /// Whether a block of `size` bytes is kept on a list.
+    /// Returns whether blocks of `size` bytes have a list.
     pub(super) fn keeps(self, b: &mut Builder<'_>, size: ValueId) -> ValueId {
         self.class(b, size).kept
     }
 
-    /// Put the free block at `block`, of `size` bytes, on its size's list,
-    /// and return, where it has one.
+    /// Puts the free block at `block` on the list for its size and returns from
+    /// the routine. Does nothing if the size has no list.
     pub(super) fn list(self, b: &mut Builder<'_>, block: ValueId, size: ValueId) {
         let class = self.class(b, size);
         b.exit_if(class.kept, |b| {
@@ -516,8 +521,8 @@ impl SizeClasses {
         });
     }
 
-    /// Give back the block at `block`, whose last claim is going, and
-    /// return, where a list or the heap is given it.
+    /// Frees the block at `block`, whose last claim is being released. Returns
+    /// from the routine if a list or the heap takes the block.
     pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId, mapped: Option<Mapped>) {
         let size = b.load(Width::Word, block, Offset::Words(0));
         let size = self.sizes.size(b, size);
@@ -528,8 +533,8 @@ impl SizeClasses {
         if let Some(mapped) = mapped {
             mapped.give(b, block, size);
         }
-        // A buffer slot outside the heap counts its size as zero, which is
-        // below the lists too.
+        // A buffer in a slot outside the heap has a size of zero, which is too
+        // small for a list and must not reach `free`.
         if let Some(free) = self.free {
             let smallest = number(b, SMALLEST_BLOCK * size64(self.word));
             let slot = lt(b, size, smallest);
@@ -537,8 +542,8 @@ impl SizeClasses {
         }
     }
 
-    /// Return a block of exactly `requested` bytes from its size's list,
-    /// counted once and holding `shared` in word 0, where the list has one.
+    /// Returns a block from the list for `requested` bytes, with a count of one
+    /// and `shared` in word 0. Does nothing if the list is empty.
     fn take_cell(self, b: &mut Builder<'_>, requested: ValueId, shared: ValueId) {
         let class = self.class(b, requested);
         b.when(class.kept, |b| {
@@ -558,10 +563,11 @@ impl SizeClasses {
         });
     }
 
-    /// Return a block of `requested` bytes from its size's list, claimed for
-    /// `cap` bytes, where the list has one. A listed block is exactly that
-    /// large, so there is nothing to split. For a size too large for
-    /// a list, `larger` says how the region it is given ends.
+    /// Returns a block from the list for `requested` bytes, claimed for `cap`
+    /// bytes. It fits exactly, so it needs no split.
+    ///
+    /// Does nothing if the list is empty. If the size has no list, `larger`
+    /// writes the code for that case, including the region's exit.
     pub(super) fn take(
         self,
         b: &mut Builder<'_>,
@@ -653,8 +659,7 @@ pub(super) fn claiming(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
-/// Where a program's heap keeps its blocks, so that a test can count those
-/// still claimed after a run.
+/// The parts of a program's heap that a test needs to count the claimed blocks.
 #[cfg_attr(
     not(any(test, feature = "test-support")),
     expect(dead_code, reason = "only a test reads where the blocks are")
@@ -664,18 +669,16 @@ pub(in crate::ir) struct KeptHeap {
     pub(super) place: Place,
     pub(in crate::ir) sizes: SizeWord,
     pub(super) word: usize,
-    /// The count of an object no release frees.
+    /// The count of an object that is never freed.
     pub(super) immortal: u64,
-    /// The count of a free block on a size list, where there are lists.
+    /// The count of a free block on a size list, if the heap has lists.
     pub(super) listed: Option<u64>,
-    /// Where the program keeps cells in runs, the slots of their sizes.
+    /// The slots of the runs of cells, if the program uses runs.
     pub(in crate::ir) runs: Option<KeptRuns>,
-    /// The slots of the runs of pages kept for the next large blocks.
     pub(super) kept_pages: Option<DataId>,
 }
 
-/// The slots of the sizes of cells kept in runs: where they lie, how many
-/// there are and how wide each is.
+/// The slots of the runs of cells: their address, number and width.
 #[cfg_attr(
     not(any(test, feature = "test-support")),
     expect(dead_code, reason = "only a test walks the runs")
@@ -685,7 +688,8 @@ pub(in crate::ir) struct KeptRuns {
     pub slots: DataId,
     pub count: usize,
     pub stride: u64,
-    /// Where the slots lie in the globals, once read.
+    /// The slots' address in the globals, filled in before the blocks are
+    /// counted.
     slots_at: Option<u64>,
 }
 
@@ -730,13 +734,12 @@ impl KeptRuns {
     }
 }
 
-/// What runs of cells take from the heap: its allocator and what gives a
-/// block back, the routine giving empty runs back that the heap calls before
-/// it grows, the count that marks a run, and the most bytes a run grows to.
+/// The parts of the heap that runs of cells use. `run` is the count that marks
+/// a block as a run, and `most_run` is the largest size of a run in bytes.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ir) struct RunsHeap {
     pub allocate: FunctionId,
-    /// Gives back a block no longer in use, where the heap grows.
+    /// Frees a block, if the heap can grow.
     pub free: Option<FunctionId>,
     pub sweep: FunctionId,
     pub run: u64,
@@ -744,20 +747,20 @@ pub(in crate::ir) struct RunsHeap {
 }
 
 impl RunsHeap {
-    /// Give back the block at `block`, whose word 0 is its size alone.
     pub(in crate::ir) fn give(self, b: &mut Builder<'_>, block: ValueId) {
         give(b, self.free, block);
     }
 
-    /// The count that marks a block holding a run of cells: below a listed
-    /// block's, which is below an immortal's.
+    /// Returns the count that marks a block as a run of cells: one less than a
+    /// listed block's, which is one less than an immortal's.
     pub(in crate::ir) const fn run_count(max: u64) -> u64 {
         max - 2
     }
 }
 
-/// Give back the block at `block`, whose word 0 is its size alone, to
-/// `free`, where the heap grows. Another finds it by its count of zero.
+/// Frees the block at `block`, whose word 0 must be just its size. A heap that
+/// can't grow finds free blocks by their count of zero, so setting that is
+/// enough.
 pub(super) fn give(b: &mut Builder<'_>, free: Option<FunctionId>, block: ValueId) {
     if let Some(free) = free {
         b.call(free, &[block]);
@@ -768,7 +771,6 @@ pub(super) fn give(b: &mut Builder<'_>, free: Option<FunctionId>, block: ValueId
 }
 
 impl KeptHeap {
-    /// Note that cells are kept in runs, whose sizes' slots `runs` says.
     pub(in crate::ir) const fn with_runs(self, runs: KeptRuns) -> Self {
         Self {
             runs: Some(runs),
@@ -788,8 +790,8 @@ impl KeptHeap {
         }
     }
 
-    /// How many blocks in the mapping `bytes` at `base` hold a claim, where
-    /// the pages in `kept` hold none.
+    /// Counts the claimed blocks in the mapping `bytes` at `base`, skipping the
+    /// free pages in `kept`.
     #[cfg(any(test, feature = "test-support"))]
     fn claimed_in_mapping(
         self,
@@ -809,7 +811,7 @@ impl KeptHeap {
                 at += run.end - run.start;
                 continue;
             }
-            // A skipped line starts with zero.
+            // A skipped cache line starts with a zero word.
             if memory.word(at)? == 0 {
                 at += super::large::LINE;
             }
@@ -819,8 +821,8 @@ impl KeptHeap {
         Some(claimed)
     }
 
-    /// Whether a block whose count is `count` holds a claim a release may
-    /// give up.
+    /// Returns whether a block with this count is claimed. Free, listed and
+    /// immortal blocks aren't.
     #[cfg(any(test, feature = "test-support"))]
     fn is_claimed(self, count: u64) -> bool {
         count != 0 && count != self.immortal && Some(count) != self.listed
@@ -829,21 +831,22 @@ impl KeptHeap {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Place {
-    /// One run in the globals, and the global whose second word is how
-    /// many bytes of it are in use.
+    /// The blocks are end to end in one global. The second word of `state` is
+    /// the number of bytes in use.
     #[cfg_attr(
         not(any(test, feature = "test-support")),
         expect(dead_code, reason = "only a test reads where the blocks are")
     )]
     Run { blocks: DataId, state: DataId },
-    /// Arenas, and the global whose first word is where the newest lies.
+    /// A list of arenas. The first word of `newest` is the newest arena's
+    /// address.
     Arenas { newest: DataId },
-    /// Memory the target hands over, which a run does not show.
+    /// Memory from the target, which can't be read after a run.
     Target,
 }
 
-/// How many blocks of `program`'s heap hold a claim when `evaluation`
-/// ended; `None` where the heap is the target's, or reads as no heap could.
+/// Counts the claimed blocks in `program`'s heap at the end of `evaluation`.
+/// Returns `None` if the target owns the heap's memory or the heap is corrupt.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn live_objects(
@@ -885,18 +888,15 @@ pub fn live_objects(
         .map(|claimed| claimed + mapped)
 }
 
-/// The globals at the end of a run, read a word at a time.
 #[cfg(any(test, feature = "test-support"))]
 struct Memory<'a> {
     globals: &'a [u8],
-    /// The address of the first byte.
     base: u64,
     word: usize,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Memory<'_> {
-    /// The word `at` bytes into the globals.
     fn word(&self, at: u64) -> Option<u64> {
         let at = usize::try_from(at).ok()?;
         let bytes = self.globals.get(at..at.checked_add(self.word)?)?;
@@ -905,8 +905,7 @@ impl Memory<'_> {
         Some(u64::from_le_bytes(value))
     }
 
-    /// The runs of pages kept for the next large blocks, whose slots lie at
-    /// `slots`.
+    /// Returns the runs of free pages kept for the next large blocks.
     fn kept_pages(&self, slots: u64) -> Option<Vec<std::ops::Range<u64>>> {
         let word = size64(self.word);
         (0..super::kept::SLOTS)
@@ -919,8 +918,9 @@ impl Memory<'_> {
             .collect()
     }
 
-    /// Where each arena's blocks begin and end, from the newest, which the
-    /// word at `newest` names, to the oldest.
+    /// Returns the start and end of the blocks in each arena. `newest` is the
+    /// offset of the word that points to the newest arena, and each arena
+    /// points to the one before it.
     fn arenas(&self, newest: u64) -> Option<Vec<(u64, u64)>> {
         let word = size64(self.word);
         let mut runs = Vec::new();
@@ -937,8 +937,8 @@ impl Memory<'_> {
         Some(runs)
     }
 
-    /// How many blocks from `start` to `end` hold a claim a release may
-    /// give up: word 1 of a block is its count, zero where it is free.
+    /// Counts the claimed blocks from `start` to `end`. Word 1 of a block is
+    /// its count, which is zero if the block is free.
     fn claimed_blocks(&self, start: u64, end: u64, kept: KeptHeap) -> Option<usize> {
         let word = size64(self.word);
         let (mut at, mut claimed) = (start, 0);
@@ -964,8 +964,9 @@ impl Memory<'_> {
         Some(claimed)
     }
 
-    /// How many cells of the run at `at`, `size` bytes, hold a claim: the
-    /// newest run of its size is filled only to where its slot says.
+    /// Counts the claimed cells in the run at `at`, which has `size` bytes. The
+    /// newest run of a size is only partly filled, up to an address stored in
+    /// its slot.
     fn claimed_cells(&self, at: u64, size: u64, runs: KeptRuns, kept: KeptHeap) -> Option<usize> {
         let word = size64(self.word);
         let cell = self.word(at + 2 * word)?;

@@ -1,6 +1,6 @@
-# Each of a list of `n` naturals paired with its position, Cantor's way,
-# the pairs added up modulo 1000003: the position a natural that only the
-# list's length bounds, so the pairing's product can pass a word.
+# Pairs each of `n` naturals with its position by Cantor's pairing function, and
+# adds up the results modulo 1000003. Only the length of the list bounds the
+# position, so the product in the pairing function can be too large for a word.
 
 package {}
 

@@ -1,5 +1,6 @@
-# The elements of a list of `n` naturals, each times its position, added up
-# modulo 1000003: a fold carrying the position beside the sum in a pair.
+# Multiplies each element of a list of `n` naturals by its position, and adds up
+# the products modulo 1000003. The fold carries a pair of the position and the
+# sum.
 
 package {}
 

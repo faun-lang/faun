@@ -1,15 +1,17 @@
-//! The sign operations of the standard floats act on the sign bit alone on
-//! every target that computes floats, wherever their result goes: into its
-//! pattern, and into arithmetic that holds it in a float register.
+//! Tests that the sign operations on floats change only the sign bit, on every
+//! target that computes floats.
+//!
+//! The result is read as a bit pattern, and is also used in arithmetic that
+//! holds it in a float register.
 
 use crate::support::{Package, Ran, faun};
 
-/// The 6502 image of any float arithmetic does not fit its 64 KiB.
+/// A program with any float arithmetic is too large for the 6502's 64 KiB.
 const FLOAT_MACHINES: [&str; 2] = ["x86_64-linux", "wasm32-wasi"];
 
-/// What each sign operation makes of each argument's pattern, doubled.
-/// Each result is read only by the multiplication, so a target that holds
-/// floats apart from words holds it as a float.
+/// Prints the pattern of twice the result of each sign operation, for each
+/// argument. Only the multiplication reads the result, so a target with float
+/// registers holds the result in one.
 const SOURCE: &str = r#"
     main!(host) -> (
       args = host.args!()
@@ -31,7 +33,7 @@ trait Float: Copy + std::ops::Mul<Output = Self> + std::ops::Neg<Output = Self> 
     fn of_pattern(pattern: u64) -> Self;
     fn abs(self) -> Self;
     fn copysign(self, sign: Self) -> Self;
-    /// The pattern, with every NaN read as the canonical one.
+    /// Returns the bit pattern. Every NaN becomes the canonical one.
     fn observed(self) -> u64;
 }
 
@@ -79,7 +81,6 @@ impl Float for f32 {
     }
 }
 
-/// The line the program prints for `pattern`, as Rust's floats compute it.
 fn expected<F: Float>(pattern: u64) -> String {
     let y = F::of_pattern(pattern) * F::ONE_AND_A_HALF;
     let results = [y.abs(), -y, y.copysign(F::ONE), y.copysign(-F::ONE)];

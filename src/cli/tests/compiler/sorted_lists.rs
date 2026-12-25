@@ -1,15 +1,17 @@
-//! Tests the library's sort where it runs: that it orders, that ties keep
-//! their order across its merges, that a list held from before is left as it
-//! was, that it writes its lists in place, so twice the elements cost little
-//! more than twice the work, and that it copies no list to move a word the
-//! list stores.
+//! Tests the library's sort by running it. It must put the list in order, keep
+//! the order of ties across its merges, and leave a list that is still held
+//! elsewhere unchanged.
+//!
+//! It must also write its lists in place, so that twice the elements cost
+//! little more than twice the work. Moving a word that is stored in the list
+//! must not copy a list.
 
 use crate::support::{
     Counted, MACHINES, Package, Ran, faun, run_counting_calls, run_counting_fuel,
 };
 
-/// Each element is too large for a word, so it is an allocation that the
-/// sort must claim and give up exactly once wherever it moves one.
+/// Makes each element too large for a word, so that it is an allocation. The
+/// sort must claim and give up each one exactly once, wherever it moves it.
 const BIG: u128 = 1 << 70;
 const LENGTHS: u128 = 40;
 const MODULUS: u128 = 65521;
@@ -68,7 +70,6 @@ fn sort_is_stable_and_leaves_its_argument() {
     }
 }
 
-/// The program sorts as many numbers as its input has bytes.
 fn fuel_to_sort(package: &Package, length: usize) -> (String, u64) {
     let Counted {
         status,
@@ -104,8 +105,8 @@ fn sort_writes_its_lists_in_place() {
     let (few, first) = fuel_to_sort(&package, 2000);
     let (many, second) = fuel_to_sort(&package, 4000);
     assert_eq!((few, many), (expected(2000), expected(4000)));
-    // One more pass over twice the elements: a copy of a list for each
-    // element written would cost four times as much.
+    // Twice the elements need one more pass. If a list were copied for each
+    // element written, they would cost four times as much.
     assert!(
         second * 2 < first * 5,
         "sorting 4000 cost {second} fuel and 2000 cost {first}"
@@ -156,9 +157,9 @@ fn sort_copies_no_list_to_move_a_word_stored_in_it() {
         assert_eq!(called.calls_to("seq.own"), 0, "{called:?}");
         called.calls_to("nat.allocate")
     };
-    // A word read from a list is a view of that list's buffer, and a write
-    // to the list while the view is held copies the list. Each merge reads
-    // one list and writes the other, so more words ask for no more lists.
+    // A word read from a list is a view of that list's buffer. Writing to the
+    // list while the view is held copies the list. Each merge reads one list
+    // and writes the other, so sorting more words doesn't allocate more lists.
     let (few, many) = (blocks(200), blocks(400));
     assert!(
         many <= few + 2,

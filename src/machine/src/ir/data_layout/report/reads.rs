@@ -1,4 +1,4 @@
-//! Where each call that has the host fill a list puts what it reads.
+//! Where the host puts the data it reads into a list, for each call.
 
 use std::fmt::{self, Display, Formatter};
 
@@ -51,7 +51,8 @@ impl Display for Read {
     }
 }
 
-/// The line inlining and other passes have kept for a read.
+/// Returns the source line of a read, which inlining and other passes
+/// preserve.
 fn line_of(program: &Program, read: &HostRead) -> String {
     let places = program.places();
     let line = program
@@ -77,8 +78,8 @@ impl Report {
             .collect();
     }
 
-    /// Where each host read calling or called by `function` puts what it
-    /// reads.
+    /// Returns where each host read that `function` calls or is called by puts
+    /// its data.
     #[must_use]
     pub fn read_places(&self, function: &str) -> Vec<ReadPlace> {
         let reads = self.host_reads.iter();

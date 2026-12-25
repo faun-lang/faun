@@ -1,4 +1,4 @@
-# `[]` takes the type of the ways it meets, never the other way: a
-# body returning a numeral is not one that never returns.
+# A call that never returns has type `[]` and fits any other type. The reverse
+# isn't true: a body that returns a number can't have type `[]`.
 bad : Nat -> []
 bad(n) -> 3

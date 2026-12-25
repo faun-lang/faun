@@ -1,9 +1,9 @@
-//! The frame slots of the activations that have not returned.
+//! The frame slots of the calls that have not returned.
 //!
-//! Each activation's slots lie below every earlier one's, and no address is
-//! used twice, so a read through the address of a slot whose function has
-//! returned is an error. So is a read of a byte that nothing wrote since its
-//! slot's operation last ran.
+//! Each call's slots are at lower addresses than those of every earlier call,
+//! and no address is used twice. Reading a slot whose function has returned is
+//! therefore an error. Reading a byte that nothing has written since its slot
+//! was last created is an error too.
 
 use super::Error;
 
@@ -24,7 +24,7 @@ struct Activation {
 const ALIGNMENT: u64 = 8;
 
 impl Stack {
-    /// A stack whose first activation ends at `top`.
+    /// Creates a stack whose first activation ends at `top`.
     pub(super) const fn new(top: u64) -> Self {
         Self {
             lowest: top,
@@ -32,14 +32,14 @@ impl Stack {
         }
     }
 
-    /// Where the lowest slot ever reserved begins: no other memory lies at
-    /// or above it.
+    /// Returns the lowest address ever used by a slot. No other memory is at or
+    /// above it.
     pub(super) const fn lowest(&self) -> u64 {
         self.lowest
     }
 
-    /// The base of `bytes` of slots for a new activation, which must lie at
-    /// or above `floor`.
+    /// Reserves `bytes` of slots for a new activation and returns their base.
+    /// Fails if that would be below `floor`.
     pub(super) fn push(&mut self, bytes: u32, floor: u64) -> Result<u64, Error> {
         let base = if bytes == 0 {
             self.lowest
@@ -64,7 +64,7 @@ impl Stack {
         self.activations.pop();
     }
 
-    /// Say that nothing has written the `len` bytes at `address`.
+    /// Marks `len` bytes at `address` as unwritten.
     pub(super) fn forget(&mut self, address: u64, len: usize) -> Result<(), Error> {
         let (at, range) = self.find(address, len)?;
         self.activations[at].written[range].fill(false);
@@ -91,10 +91,10 @@ impl Stack {
         Ok(())
     }
 
-    /// The activation whose slots hold all `len` bytes at `address`, and
-    /// where they lie among them.
+    /// Finds the activation whose slots contain all `len` bytes at `address`,
+    /// and their range within its bytes.
     fn find(&self, address: u64, len: usize) -> Result<(usize, std::ops::Range<usize>), Error> {
-        // Bases fall from the first activation to the last.
+        // Later activations have lower bases, so the list is sorted in reverse.
         let at = self
             .activations
             .partition_point(|activation| activation.base > address);

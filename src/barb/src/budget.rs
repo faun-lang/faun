@@ -1,39 +1,41 @@
-//! Shared folding policy for evaluation and bounded traversal of constants.
+//! Limits on the work that folding constants may do.
 
 use std::fmt;
 
-/// Values longer than this many bytes are shared rather than copied.
+/// Longer values are shared instead of copied, in bytes.
 pub(crate) const SHARED_ABOVE: usize = 64;
 
-/// How many bytes a folded value may hold beyond the values and code it
-/// was worked out from.
+/// The number of bytes by which a folded value may exceed the values and the
+/// code it was computed from.
 const FOLDED_GROWTH: usize = 256;
 
-/// Whether a value of `value` bytes, worked out from values of `given`
-/// bytes by code of about `code` bytes, is too large to fold. One such as
-/// a table built by a loop would make the program larger than the code
-/// that computes it, so it is left to be computed.
+/// Returns whether a value of `value` bytes is too large to fold. It was
+/// computed from `given` bytes of values by about `code` bytes of code.
+///
+/// A table built by a loop, for example, can be larger than the loop. Folding
+/// it would make the program larger.
 pub(crate) const fn outgrows(value: usize, given: usize, code: usize) -> bool {
     value > given.saturating_add(code).saturating_add(FOLDED_GROWTH)
 }
 
-/// What passing on a shared value costs, however long it is: about what
-/// copying a number does, so that the limits allow about as much
-/// evaluation of short values as when every value was copied.
+/// The cost of passing on a shared value of any length. It is close to the cost
+/// of copying a number, so the limits allow about as much evaluation of short
+/// values as they would if every value were copied.
 const SHARED_COST: u64 = 16;
 
-/// Resource limits for one folding pass, not language integer limits.
-/// Work counts visits, copied bytes and conservative bigint word operations.
-/// A long value passed on, or a long list's rest, is shared rather than
-/// copied, and costs no more than a short one; `max_bytes` bounds every
-/// value held, shared or copied.
+/// Limits for one folding pass. They don't limit the numbers of the language.
+///
+/// `work` counts visited expressions, copied bytes and an upper estimate of the
+/// word operations on big numbers. A long value that is passed on is shared, so
+/// it costs no more than a short one. `max_bytes` limits every value, shared or
+/// copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FoldLimits {
-    /// What a whole pass may spend.
+    /// The work that the whole pass may do.
     pub(crate) work: u64,
-    /// What one definition may spend of it on what gives no value, so that
-    /// a costly answer declined in one leaves the rest something to fold
-    /// with. What gives a value is spent by the pass alone.
+    /// The work that one definition may spend on calls that don't fold, so that
+    /// an expensive one leaves work for other definitions. Work that produces a
+    /// value only counts against the whole pass.
     pub(crate) work_per_function: u64,
     pub(crate) max_bytes: usize,
     pub(crate) max_depth: usize,
@@ -50,7 +52,8 @@ impl Default for FoldLimits {
     }
 }
 
-/// Why a bounded operation stopped. Refusal is not an invalid constant.
+/// The limit that stopped an evaluation. The constant itself may still be
+/// valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitExceeded {
     Work,
@@ -67,9 +70,9 @@ impl std::error::Error for LimitExceeded {}
 
 #[derive(Debug)]
 pub(crate) struct Budget {
-    /// What is left to the definition at hand, never more than to the pass.
+    /// The work left for the current definition. Never more than `pass`.
     pub(super) remaining: u64,
-    /// What is left to the whole pass.
+    /// The work left for the whole pass.
     pass: u64,
     limits: FoldLimits,
     depth: usize,
@@ -86,8 +89,8 @@ impl Budget {
         }
     }
 
-    /// A budget nothing exhausts, for revisiting what was already built
-    /// within one.
+    /// Returns a budget that is never exceeded, for reading values that were
+    /// already built within a budget.
     #[must_use]
     pub(crate) const fn unlimited() -> Self {
         Self::new(FoldLimits {
@@ -98,14 +101,14 @@ impl Budget {
         })
     }
 
-    /// Start on a definition, with its own allowance of what is left.
+    /// Sets the allowance of the next definition.
     pub(super) fn begin_definition(&mut self) {
         self.remaining = self.limits.work_per_function.min(self.pass);
     }
 
-    /// Evaluate, and give the definition back what a value took, which the
-    /// pass has spent. A definition that folds much then has as much left to
-    /// fold with as one that folds nothing.
+    /// Runs `evaluate`. If it returns a value, the definition gets back the
+    /// work it took, but the pass doesn't. A definition with many calls that
+    /// fold can therefore fold all of them.
     pub(super) fn evaluate<T, E>(
         &mut self,
         evaluate: impl FnOnce(&mut Self) -> Result<T, E>,
@@ -135,9 +138,9 @@ impl Budget {
         self.spend(u64::try_from(size).map_err(|_| LimitExceeded::ValueSize)?)
     }
 
-    /// Pass on a value of `size` bytes without copying it. Its encoding is
-    /// shared, so it costs its length only up to [`SHARED_COST`]. A value
-    /// too large to copy is still too large to hold.
+    /// Charges for passing on a value of `size` bytes without copying it. The
+    /// cost is at most [`SHARED_COST`], but a value above the size limit is
+    /// still rejected.
     pub(super) fn share(&mut self, size: usize) -> Result<(), LimitExceeded> {
         if size > self.limits.max_bytes {
             return Err(LimitExceeded::ValueSize);
@@ -145,8 +148,8 @@ impl Budget {
         self.spend(u64::try_from(size).map_or(SHARED_COST, |size| size.min(SHARED_COST)))
     }
 
-    /// Expression visits and encoded-field scans share the same depth limit.
-    /// Restore depth even when a nested operation declines to evaluate.
+    /// Runs `visit` one level deeper. Visits of expressions and scans of
+    /// encoded fields share one depth limit.
     pub(super) fn descend<T, E: From<LimitExceeded>>(
         &mut self,
         visit: impl FnOnce(&mut Self) -> Result<T, E>,

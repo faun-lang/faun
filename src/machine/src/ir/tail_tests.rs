@@ -11,10 +11,11 @@ const WORD: Class = Class::Word;
 const CELL: Class = Class::Cell(CELLS);
 const BORROWED: Class = Class::Frame(Slot::Borrowed);
 
-/// What `source` returns as [`settled`] checks it, and the tail calls the
-/// legalized program's own functions make, by the function each becomes.
-/// The runtime's routines, such as a release giving up a cell's last field,
-/// are left out.
+/// Returns the results of `source`, checked by [`settled`], and the functions
+/// that the legalized program tail-calls.
+///
+/// Only the program's own functions count. A runtime routine can also make tail
+/// calls, such as a release that frees the last field of a cell.
 fn jumped(source: &Program) -> (Vec<BigUint>, Vec<FunctionId>) {
     let mut calls = Vec::new();
     let expected = settled(source, |legalized| {
@@ -60,7 +61,6 @@ fn word(b: &mut Builder, value: u64) -> ValueId {
     b.constant(WORD, value)
 }
 
-/// A chain of `length` links, each holding a word, built in a loop.
 fn chain(b: &mut Builder, length: u64) -> ValueId {
     let (nothing, link) = (b.shape(&[]), b.shape(&[WORD, CELL]));
     let end = b.cell(CELLS, 0, nothing, &[]);
@@ -82,8 +82,9 @@ fn chain(b: &mut Builder, length: u64) -> ValueId {
     })[0]
 }
 
-/// The end of the chain `args[0]` yields `args[1]`; a link yields what
-/// `step` makes of its word and the rest.
+/// Writes one step of a walk. At the end of the chain `args[0]`, it yields
+/// `args[1]`. At a link, it yields the result of `step` on the link's word and
+/// the rest of the chain.
 fn walked(
     b: &mut Builder,
     args: &[ValueId],
@@ -106,8 +107,8 @@ fn walked(
     )
 }
 
-/// `walk` adds each word to its sum and goes on with the rest, handing it
-/// to `other` at a multiple of `divisor`.
+/// Defines `walk` to add each word to its sum. It passes the rest of the chain
+/// to `other` after a multiple of `divisor`, and otherwise to itself.
 fn define_walk(p: &mut Program, walk: FunctionId, other: FunctionId, divisor: u64) {
     p.define(walk, |b, args| {
         let sum = walked(b, args, |b, x, rest| {
@@ -128,7 +129,8 @@ fn define_walk(p: &mut Program, walk: FunctionId, other: FunctionId, divisor: u6
     });
 }
 
-/// A program whose entry walks a chain of `length` links with `first`.
+/// Defines an entry that builds a chain of `length` links and calls `first` on
+/// it.
 fn walking(p: &mut Program, main: FunctionId, first: FunctionId, length: u64) {
     p.define(main, |b, _| {
         let chain = chain(b, length);
@@ -138,8 +140,8 @@ fn walking(p: &mut Program, main: FunctionId, first: FunctionId, length: u64) {
     });
 }
 
-/// Two walks along a chain handing it to each other, as `ping` and `pong`
-/// in the audit's program: each call is the last thing its caller does.
+/// Two walks pass a chain to each other. Each call is the last thing its caller
+/// does.
 #[test]
 fn walks_handing_on_a_borrowed_chain_become_their_callees() {
     let (mut p, main) = program("main");
@@ -153,10 +155,9 @@ fn walks_handing_on_a_borrowed_chain_become_their_callees() {
     assert_eq!(calls.len(), 4, "each walk calls both in tail position");
 }
 
-/// `looped` written as the loop its call to itself becomes, which steps to
-/// a field of its chain, and so holds a claim to it each round. It passes
-/// the claim to `skipping`, which then owns the chain, and so passes its
-/// own to `looped`.
+/// `looped` is a loop that steps to a field of its chain, so each round holds a
+/// claim to it. It passes that claim to `skipping`. That makes `skipping` own
+/// the chain, so it passes its claim to `looped`.
 #[test]
 fn a_loop_holding_its_chain_passes_its_claim_on() {
     let (mut p, main) = program("main");
@@ -186,9 +187,11 @@ fn a_loop_holding_its_chain_passes_its_claim_on() {
     assert_eq!(calls, [looped, skipping]);
 }
 
-/// `building(n, chain)` links `n` onto what it was given and hands it to
-/// `turning`, which hands it back: each owns the chain, since the last
-/// returns it, so the link built is passed on with its claim.
+/// `building(n, chain)` adds a link for `n` and passes the chain to `turning`,
+/// which passes it back.
+///
+/// Each function owns the chain, because the chain is returned in the end. So a
+/// new link is passed on with its claim.
 fn building_and_turning(steps: u64) -> Program {
     let (mut p, main) = program("main");
     let building = p.declare("building", &[WORD, CELL], &[CELL]);
@@ -226,9 +229,9 @@ fn building_and_turning(steps: u64) -> Program {
     p
 }
 
-/// `there` and `back` call each other, `there` in tail position, each
-/// passing a new cell that the other only reads. The calls make a cycle of
-/// tail calls only where `back` adds nothing to its result.
+/// `there` and `back` call each other, and each passes a new cell that the
+/// other only reads. If `back` adds to its result, its call isn't a tail call,
+/// and there is no cycle of tail calls.
 #[test]
 fn only_a_cycle_of_tail_calls_passes_on_claims_to_what_is_read() {
     for adds in [false, true] {
@@ -259,9 +262,9 @@ fn only_a_cycle_of_tail_calls_passes_on_claims_to_what_is_read() {
             let result = b.call(there, &[cell, steps]);
             b.ret(&result);
         });
-        let owned = super::ownership::owned_parameters(&p);
+        let owned = super::test_support::owned_parameters(&p);
         for function in [there, back] {
-            assert_eq!(owned[function.index()], [!adds, false], "adds: {adds}");
+            assert_eq!(owned[function], [!adds, false], "adds: {adds}");
         }
         let (result, _) = jumped(&p);
         assert_eq!(result, [BigUint::from(if adds { 6u8 } else { 1 })]);
@@ -275,9 +278,8 @@ fn passes_a_built_cell_on_with_its_claim() {
     assert_eq!(calls.len(), 2);
 }
 
-/// `made(n)` builds a cell holding `n` and passes it to `read`, which only
-/// reads it: the caller gives up its claim once `read` returns, so the call
-/// stays a call.
+/// `made(n)` passes a new cell to `read`, which only reads it. The caller
+/// releases its claim after `read` returns, so this can't be a tail call.
 #[test]
 fn keeps_a_call_its_caller_releases_after() {
     let (mut p, main) = program("main");
@@ -304,10 +306,11 @@ fn keeps_a_call_its_caller_releases_after() {
     assert!(calls.is_empty());
 }
 
-/// `boxing(n, box)` and `unboxing(n, box)` each read the word in the box
-/// they are given and pass the other a new box of another size: in a cycle
-/// of tail calls the box passes with its claim, which the one given it gives
-/// up.
+/// `boxing(n, box)` and `unboxing(n, box)` each read the word in the box they
+/// get, and pass the other a new box of a different size.
+///
+/// In a cycle of tail calls, the box is passed with its claim, and the function
+/// that gets it releases it.
 #[test]
 fn passes_a_box_it_built_to_a_function_that_reads_it() {
     let program = crate::programs::tails::passes_boxes_by_turns(10_000);
@@ -316,8 +319,8 @@ fn passes_a_box_it_built_to_a_function_that_reads_it() {
     assert_eq!(calls.len(), 2);
 }
 
-/// `counted(n)` gives up a cell it built before handing on a word, so the
-/// cell's release comes before the tail call.
+/// `counted(n)` releases a cell that it built and then passes on a word, so the
+/// release comes before the tail call.
 #[test]
 fn releases_what_dies_before_the_tail_call() {
     let (mut p, main) = program("main");
@@ -344,8 +347,8 @@ fn releases_what_dies_before_the_tail_call() {
     assert_eq!(calls, [doubled]);
 }
 
-/// A call whose result its caller converts, and a call from the entry,
-/// whose return ends the program, both stay calls.
+/// A call can't be a tail call if its caller converts the result. Nor can a
+/// call from the entry, whose return ends the program.
 #[test]
 fn keeps_a_converted_result_and_the_entry_calls() {
     let (mut p, main) = program("main");
@@ -455,8 +458,8 @@ fn validation_rejects_a_tail_call_to_an_external() {
     assert!(error.contains("external"), "{error}");
 }
 
-/// `reading` loads a word from the slot it is lent; `lending` writes `word`
-/// into a slot of its own frame, or passes on the one it was lent.
+/// `reading` loads a word from the slot it borrows. `lending` passes it either
+/// a slot in its own frame, or the slot that `lending` borrowed.
 fn lent_slot(own: bool) -> (Program, FunctionId) {
     let (mut p, main) = program("main");
     let reading = p.declare("reading", &[BORROWED], &[WORD]);
@@ -516,8 +519,8 @@ fn validation_rejects_a_tail_call_lending_its_own_slot() {
     assert!(error.contains("lending a slot"), "{error}");
 }
 
-// A field read from a borrowed buffer is not always lent: loading a
-// natural takes a claim. That claim must outlive a call borrowing it.
+// Loading a natural from a borrowed buffer takes a claim. The claim must last
+// until a call that borrows the natural returns, so this can't be a tail call.
 #[test]
 fn a_loaded_natural_passed_to_a_borrowing_callee_is_not_a_tail_call() {
     let (mut p, main) = program("main");

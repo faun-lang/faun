@@ -1,11 +1,11 @@
 //! Machine IR, its optimization passes and the interface to each target.
 //!
-//! Source-language policy lives in the sibling `faun-frontend` crate, and
-//! Barb, the shared functional core, in `faun-barb`: this crate says what
-//! Barb is told of a target, and takes the [`barb::Optimized`] program from
-//! there, as `faun-driver` hands it on. [`ir`] decides how a value is
-//! held, while [`platform`] describes what a target answers for. A target is
-//! a separate crate implementing [`targets::Target`].
+//! A program arrives here as Barb, the shared functional core, which is defined
+//! in `faun-barb`. The `faun-frontend` crate handles the source language. This
+//! crate gives Barb the facts it needs about a target, and `faun-driver` passes
+//! back the [`barb::Optimized`] program. [`ir`] decides how each value is
+//! stored, and [`platform`] describes what a target provides. Each target is a
+//! separate crate that implements [`targets::Target`].
 
 pub mod ir;
 pub mod platform;
@@ -13,25 +13,28 @@ pub mod platform;
 pub mod programs;
 pub mod targets;
 
-/// Optimize a frontend's Barb for the target `routines` describe: Barb's
-/// schedule, told of the target only what [`ir::barb_target`] says.
+/// Optimizes a frontend's Barb for the target that `routines` describe.
+///
+/// Barb's passes know only the facts about the target that [`ir::barb_target`]
+/// returns.
 ///
 /// # Panics
-/// Where `program` is not a valid Barb program, which is the frontend's
-/// mistake.
+///
+/// Panics if `program` isn't valid Barb, which is a bug in the frontend.
 #[must_use]
 pub fn optimize(program: barb::Program, routines: &platform::Routines) -> barb::Optimized {
     let target = ir::barb_target(&program, routines);
     barb::optimize(program, &target)
 }
 
-/// Lower a Barb program optimized for the target to machine IR and run the machine
-/// optimization passes: the middle stage of compiling, between a frontend's
-/// Barb and a target's image.
+/// Lowers an optimized Barb program to machine IR and runs the machine
+/// optimization passes.
+///
+/// The program must have been optimized for the same target.
 ///
 /// # Errors
 ///
-/// Names what the machine tier cannot represent.
+/// Returns a message naming what machine IR can't represent.
 pub fn lower_to_machine_ir(
     program: &barb::Optimized,
     routines: &platform::Routines,
@@ -39,17 +42,19 @@ pub fn lower_to_machine_ir(
     lower_to_machine_ir_watched(program, routines, &mut |_, _| {})
 }
 
-/// The passes [`lower_to_machine_ir`] runs, in order.
+/// Returns the names of the passes that [`lower_to_machine_ir`] runs, in order.
 pub fn pass_names() -> impl Iterator<Item = &'static str> {
     std::iter::once("lower").chain(ir::pass_names())
 }
 
-/// [`lower_to_machine_ir`], passing the name of each of [`pass_names`] and the
-/// program it produced to `watch`.
+/// Does the same as [`lower_to_machine_ir`], and calls `watch` after each pass
+/// with the pass's name and the program it produced.
+///
+/// The names are those of [`pass_names`].
 ///
 /// # Errors
 ///
-/// Names what the machine tier cannot represent.
+/// Returns a message naming what machine IR can't represent.
 pub fn lower_to_machine_ir_watched(
     program: &barb::Optimized,
     routines: &platform::Routines,
@@ -58,10 +63,11 @@ pub fn lower_to_machine_ir_watched(
     lower_watching(program, routines, watch, None)
 }
 
-/// Lower a program while recording its value layouts.
+/// Lowers a program and records its value layouts in `report`.
 ///
 /// # Errors
-/// Names what the machine tier cannot represent.
+///
+/// Returns a message naming what machine IR can't represent.
 pub fn lower_to_machine_ir_reported(
     program: &barb::Optimized,
     routines: &platform::Routines,
@@ -80,15 +86,14 @@ fn lower_watching(
     ir::validate_between_passes(&lowered)?;
     watch("lower", &lowered);
     let machine = ir::Lowered {
-        word: Some(routines.word()),
-        longest_list: routines.length().high,
+        longest_list: routines.longest_list(),
     };
     Ok(ir::optimize_lowering(lowered, machine, watch))
 }
 
-/// [`lower_to_machine_ir`], for a Barb program built by hand and optimized
-/// by no more than the steps a test ran: what a test of a shape the
-/// schedule would have rewritten lowers.
+/// Lowers a Barb program that a test built by hand. Only the steps that the
+/// test ran have been applied, so a test can use a shape that Barb's own passes
+/// would rewrite.
 #[cfg(test)]
 pub(crate) fn lower_built_to_machine_ir(
     program: &barb::Program,

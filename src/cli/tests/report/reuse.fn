@@ -12,7 +12,8 @@ bump : Tree -> Tree
 bump(Leaf) -> Leaf
 bump(Node(left, key, right)) -> Node(bump(left), key + 1, bump(right))
 
-# Inspect the root as well so the fold cannot consume the only use of bump.
+# Testing `tree` is a second use of what `bump` returns. If `total` were the
+# only use, the compiler could merge `bump` into it.
 main!(host) -> (
   wrote = host.stdout.write_some!([])
   count = wrote.ok_or(0) + 1
