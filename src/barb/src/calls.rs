@@ -97,6 +97,43 @@ impl Graph {
         recursive
     }
 
+    /// Which functions `entry` calls, directly or through other functions. It
+    /// counts as one of them.
+    pub(super) fn reached(&self, entry: FnId) -> Vec<bool> {
+        let mut reached = vec![false; self.calls.len()];
+        let mut waiting = vec![entry];
+        while let Some(id) = waiting.pop() {
+            if !std::mem::replace(&mut reached[id.index()], true) {
+                waiting.extend(&self.calls[id.index()]);
+            }
+        }
+        reached
+    }
+
+    /// Which functions run at most once each time the program runs `entry`.
+    ///
+    /// A function does if there is one call to it, in a function that runs at
+    /// most once. A loop is a function that calls itself, so nothing in a loop
+    /// runs at most once.
+    pub(super) fn run_once(&self, entry: FnId) -> Vec<bool> {
+        let reached = self.reached(entry);
+        let mut calls_to = vec![0_usize; self.calls.len()];
+        for (_, calls) in self.calls.iter().enumerate().filter(|&(at, _)| reached[at]) {
+            for callee in calls {
+                calls_to[callee.index()] += 1;
+            }
+        }
+        let mut once = vec![false; self.calls.len()];
+        let mut waiting = vec![entry];
+        while let Some(id) = waiting.pop() {
+            once[id.index()] = true;
+            let calls = self.calls[id.index()].iter().copied();
+            waiting
+                .extend(calls.filter(|&callee| callee != entry && calls_to[callee.index()] == 1));
+        }
+        once
+    }
+
     /// Which definitions are known to return whatever they are passed, given
     /// those that count something down at every call to themselves. One in a
     /// round with others is not known to, however it recurses.
@@ -253,4 +290,36 @@ fn calls(program: &Program) -> Vec<Vec<FnId>> {
             calls
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_what_the_entry_reaches_and_what_runs_once() {
+        let [entry, setup, helper, walk, step] = [0, 1, 2, 3, 4].map(FnId::at);
+        let graph = Graph {
+            calls: vec![
+                vec![setup, walk, helper], // entry
+                vec![helper],              // setup
+                vec![],                    // helper, which is called twice
+                vec![step, walk],          // walk, which is a loop
+                vec![],                    // step, which the loop calls
+                vec![setup],               // a function that nothing calls
+            ],
+            rounds: Vec::new(),
+        };
+        let functions = |which: Vec<bool>| -> Vec<_> {
+            (which.iter().enumerate())
+                .filter(|&(_, &is)| is)
+                .map(|(at, _)| FnId::at(at))
+                .collect()
+        };
+        assert_eq!(
+            functions(graph.reached(entry)),
+            [entry, setup, helper, walk, step]
+        );
+        assert_eq!(functions(graph.run_once(entry)), [entry, setup]);
+    }
 }
