@@ -849,7 +849,15 @@ impl Compiler<'_> {
         let subject = &matrix.subjects[column];
         let mut specialized = Vec::with_capacity(matrix.rows.len());
         for row in matrix.rows {
-            let pattern = self.normalize_pattern(row.patterns[column].clone(), subject.ty)?;
+            let pattern = &row.patterns[column];
+            // Each tag's arm passes over the rows of all the others.
+            if let (Pattern::Constructor(found, _), Head::Constructor(constructor)) =
+                (pattern, head)
+                && *found != constructor
+            {
+                continue;
+            }
+            let pattern = self.normalize_pattern(pattern.clone(), subject.ty)?;
             let (fields, bound) = match (pattern, head) {
                 (Pattern::Wild, _) => (vec![Pattern::Wild; arity], None),
                 (Pattern::Bind(local), _) => (vec![Pattern::Wild; arity], Some(local)),
