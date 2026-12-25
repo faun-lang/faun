@@ -10,8 +10,11 @@
 //! `seq.copy` copies the bytes and then walks over the elements to take their
 //! claims.
 
+use super::polynomial::Polynomial;
 use super::program::Convertible;
-use super::{Binary, Builder, Class, FunctionId, Offset, Op, Program, Relation, ValueId, Width};
+use super::{
+    Binary, Builder, Class, Direction, FunctionId, Offset, Op, Program, Relation, ValueId, Width,
+};
 
 /// The block operations that a target selects itself. The rest are written out
 /// as loops.
@@ -20,12 +23,16 @@ pub struct Native {
     /// Where copies and fills go, if the target selects them.
     pub moves: Option<Placement>,
     pub searches: bool,
+    /// [`BlockKind::Remainder`], for a program that first asks
+    /// [`crate::platform::CARRYLESS_AVAILABLE`].
+    pub remainders: bool,
 }
 
 impl Native {
     pub const NOTHING: Self = Self {
         moves: None,
         searches: false,
+        remainders: false,
     };
 
     /// Copies and fills.
@@ -34,6 +41,7 @@ impl Native {
         Self {
             moves: Some(placement),
             searches: false,
+            remainders: false,
         }
     }
 
@@ -43,6 +51,7 @@ impl Native {
         Self {
             moves: Some(placement),
             searches: true,
+            remainders: false,
         }
     }
 }
@@ -114,7 +123,12 @@ fn written_out(
         panic!("three block operands")
     };
     let args = [first, second, third];
-    if native.searches && matches!(block.kind, BlockKind::Find(_)) {
+    let selected = match block.kind {
+        BlockKind::Find(_) => native.searches,
+        BlockKind::Remainder(_) => native.remainders,
+        _ => false,
+    };
+    if selected {
         return None;
     }
     let short = if native.moves.is_some() && block.writes() {
@@ -210,6 +224,9 @@ pub enum BlockKind {
     /// `(start, bytes, byte)`. Returns the index of the first byte that matches
     /// `byte`, or `bytes` if none does.
     Find(Match),
+    /// `(start, bytes, register)`. Returns the register of a cyclic redundancy
+    /// check after it takes the bytes.
+    Remainder(Polynomial),
 }
 
 /// The test that a search applies to each byte.
@@ -260,6 +277,9 @@ impl std::fmt::Display for Block {
             BlockKind::Find(Match::Equal) => "find",
             BlockKind::Find(Match::Above) => "find_above",
             BlockKind::Find(Match::Pair) => "find_pair",
+            BlockKind::Remainder(divisor) => {
+                return write!(formatter, "remainder {:#x}", divisor.bits());
+            }
             BlockKind::Find(Match::Among(set)) => {
                 formatter.write_str("find_among")?;
                 for run in set.runs() {
@@ -292,6 +312,7 @@ impl Block {
                 [Class::Address, Class::Address, Class::Word]
             }
             BlockKind::Find(Match::Pair) => [Class::Address, Class::Word, Class::fixed(16)],
+            BlockKind::Remainder(_) => [Class::Address, Class::Word, Class::fixed(64)],
             BlockKind::Fill | BlockKind::Find(_) => [Class::Address, Class::Word, BYTE],
         }
     }
@@ -300,6 +321,7 @@ impl Block {
     pub const fn result(self) -> Option<Class> {
         match self.kind {
             BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => Some(Class::Word),
+            BlockKind::Remainder(_) => Some(Class::fixed(64)),
             BlockKind::Copy(_) | BlockKind::Fill => None,
         }
     }
@@ -314,7 +336,7 @@ impl Block {
     pub const fn count_operand(self) -> usize {
         match self.kind {
             BlockKind::Copy(_) | BlockKind::Difference | BlockKind::Equal => 2,
-            BlockKind::Fill | BlockKind::Find(_) => 1,
+            BlockKind::Fill | BlockKind::Find(_) | BlockKind::Remainder(_) => 1,
         }
     }
 }
@@ -351,7 +373,46 @@ fn write_out(
             words,
             counts,
         )),
+        BlockKind::Remainder(divisor) => Some(remainder(b, divisor, first, second, third)),
     }
+}
+
+/// Divides a run of bytes a bit at a time.
+fn remainder(
+    b: &mut Builder<'_>,
+    divisor: Polynomial,
+    start: ValueId,
+    bytes: ValueId,
+    register: ValueId,
+) -> ValueId {
+    const REGISTER: Class = Class::fixed(64);
+    let zero = b.constant(Class::Word, 0);
+    let start = b.convert(Class::Word, start);
+    let register = b.convert(REGISTER, register);
+    let all = b.loop_(&[zero, register], &[REGISTER], |b, args| {
+        let [index, register] = *args else {
+            unreachable!("an index and a register")
+        };
+        let done = b.compare(Relation::Equal, index, bytes);
+        b.exit_if(done, |b| b.break_(&[register]));
+        let at = b.binary(Binary::Add, start, index);
+        let at = b.convert(Class::Address, at);
+        let byte = b.load(Width::Byte, at, Offset::Bytes(0));
+        let byte = b.convert(REGISTER, byte);
+        let mut register = b.binary_at(REGISTER, Binary::Xor, register, byte);
+        let one = b.constant(REGISTER, 1);
+        let bits = b.constant(REGISTER, divisor.bits());
+        for _ in 0..8 {
+            let low = b.binary_at(REGISTER, Binary::And, register, one);
+            let carry = b.binary_at(REGISTER, Binary::Mul, low, bits);
+            let halved = b.shift(REGISTER, Direction::Down, register, 1);
+            register = b.binary_at(REGISTER, Binary::Xor, halved, carry);
+        }
+        let next = b.constant(Class::Word, 1);
+        let next = b.binary(Binary::Add, index, next);
+        b.continue_(&[next, register]);
+    });
+    all[0]
 }
 
 /// Writes a copy or fill of at most two words as one or two loads and stores.
@@ -387,7 +448,7 @@ fn short(
             let repeated = b.binary(Binary::Mul, byte, ones);
             (first, vec![repeated; pieces.len()])
         }
-        BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => {
+        BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) | BlockKind::Remainder(_) => {
             unreachable!("only copies and fills are short")
         }
     };
@@ -617,7 +678,7 @@ fn find_pair(
             let next = offset(b, start, one);
             let ends = b.binary_at(Class::Word, Binary::Sub, bytes, one);
             let first = b.convert(Class::fixed(8), keys);
-            let second = b.shift(Class::Word, super::Direction::Down, keys, 8);
+            let second = b.shift(Class::Word, Direction::Down, keys, 8);
             let second = b.convert(Class::fixed(8), second);
             let pair = Scan::Pair([(start, first), (next, second)]);
             let found = search(b, pair, ends, words, counts);
@@ -742,7 +803,7 @@ fn first_byte(b: &mut Builder<'_>, mask: ValueId, bits: u16) -> ValueId {
         },
         mask,
     );
-    b.shift(Class::Word, super::Direction::Down, bit, 3)
+    b.shift(Class::Word, Direction::Down, bit, 3)
 }
 
 /// Writes a search for the first whole word where the scan might stop. If there

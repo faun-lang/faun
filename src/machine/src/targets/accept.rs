@@ -259,6 +259,7 @@ impl Check<'_> {
         match kind {
             BlockKind::Copy(_) | BlockKind::Fill => blocks.moves.is_some(),
             BlockKind::Find(_) => blocks.searches,
+            BlockKind::Remainder(_) => blocks.remainders,
             BlockKind::Difference | BlockKind::Equal => false,
         }
     }

@@ -199,6 +199,11 @@ pub enum Fused {
 /// returns the same answer during the whole run.
 pub const FMA_AVAILABLE: &str = "fma_available";
 
+/// The routine that returns whether the processor has carryless products, with
+/// which a target selects [`crate::ir::block::BlockKind::Remainder`]. It
+/// returns the same answer during the whole run.
+pub const CARRYLESS_AVAILABLE: &str = "carryless_available";
+
 /// A computation on binary64 floats, as a routine.
 ///
 /// It is for targets whose words are narrower than 64 bits, so that each float

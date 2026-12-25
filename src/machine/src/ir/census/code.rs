@@ -247,6 +247,7 @@ const fn kind(op: Op) -> &'static str {
         Op::Block { block, .. } => match block.kind {
             BlockKind::Copy(_) => "copy",
             BlockKind::Fill => "fill",
+            BlockKind::Remainder(_) => "integer",
             _ => "scan",
         },
         Op::Convert { .. } => "convert",

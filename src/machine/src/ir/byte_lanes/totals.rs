@@ -378,7 +378,7 @@ fn added(state: &[(ValueId, Carried)], at: usize) -> &[ValueId] {
 }
 
 /// The bytes a loop reads as its index goes up to `ends`.
-fn walk(index: ValueId, ends: Vec<ValueId>, ops: &[(Op, ValueId)]) -> Option<Walk> {
+pub(super) fn walk(index: ValueId, ends: Vec<ValueId>, ops: &[(Op, ValueId)]) -> Option<Walk> {
     let offset = ops.iter().find_map(|(op, _)| match *op {
         Op::Load { offset, .. } => Some(offset),
         _ => None,

@@ -86,7 +86,7 @@ fn respects_overlaps_and_tail_lengths() {
             for dest in [0, 16, 17, 18, 19, 24, 25, 26, 32, 33, 34, 68] {
                 let p = copy(Input::Adjacent, count, dest, Relation::Equal);
                 let original = run(&p);
-                let held = run(&widen(p, batch));
+                let held = run(&widen(p, batch, Native::NOTHING));
                 assert_eq!(original.globals, held.globals, "{count} {dest}");
                 let safe = !(18..=17 + batch.bytes()).contains(&dest);
                 assert_eq!(
@@ -104,7 +104,7 @@ fn batches_loops_that_go_round_while_below_the_end() {
         for count in 0..=35 {
             let p = copy(Input::Adjacent, count, 68, Relation::Less);
             let original = run(&p);
-            let held = run(&widen(p, batch));
+            let held = run(&widen(p, batch, Native::NOTHING));
             assert_eq!(original.globals, held.globals, "{count}");
             assert_eq!(
                 held.counts.stores < original.counts.stores,
@@ -120,7 +120,7 @@ fn falls_back_for_wrapping_indices_and_carries_between_lanes() {
     for kind in [Input::Wrapped, Input::TooWide] {
         let p = copy(kind, 25, 68, Relation::Equal);
         let original = run(&p);
-        let held = run(&widen(p, Batch::Eight));
+        let held = run(&widen(p, Batch::Eight, Native::NOTHING));
         assert_eq!(original.globals, held.globals);
         assert_eq!(original.counts.stores, held.counts.stores);
     }
@@ -227,7 +227,7 @@ fn a_map_of_operations_on_lanes_batches_every_byte() {
         let p = map(each);
         let original = run(&p);
         for batch in [Batch::Eight, Batch::Sixteen] {
-            let wide = run(&widen(p.clone(), batch));
+            let wide = run(&widen(p.clone(), batch, Native::NOTHING));
             assert_eq!(wide.globals, original.globals, "{name}");
             assert!(wide.counts.stores < 50, "{name}");
         }
@@ -248,7 +248,11 @@ fn a_map_that_leaves_its_lane_is_not_batched() {
         },
     ];
     for each in maps {
-        assert!(widen(map(each), Batch::Sixteen).byte_chunks().is_empty());
+        assert!(
+            widen(map(each), Batch::Sixteen, Native::NOTHING)
+                .byte_chunks()
+                .is_empty()
+        );
     }
 }
 
@@ -291,7 +295,7 @@ fn packed_sums_keep_carries_out_of_neighbouring_lanes() {
         for count in [1, group - 1, group, group + 1, 2 * group + 3] {
             let p = sum(count, bits);
             let original = run(&p);
-            let wide = widen(p, Batch::Eight);
+            let wide = widen(p, Batch::Eight, Native::NOTHING);
             let packed = run(&wide);
             assert_eq!(packed.returned(), original.returned(), "{bits} {count}");
             let words = wide.ops.iter().any(|op| {
@@ -347,7 +351,7 @@ fn counts_flags_without_carries_at_batch_boundaries() {
         for step in [1, 2] {
             let p = count_flags(count, step);
             let expected = run(&p);
-            let wide = widen(p, Batch::Eight);
+            let wide = widen(p, Batch::Eight, Native::NOTHING);
             assert_eq!(run(&wide).returned(), expected.returned());
             assert_eq!(
                 wide.ops.iter().any(|op| matches!(
@@ -435,7 +439,7 @@ fn floating_maps_preserve_partial_overlaps_in_place_updates_and_tails() {
                 for dest in [0, 1, 4, 8, 16, 24, 31, 32, 96] {
                     let p = float_map(format, count, dest, operation);
                     let original = run(&p);
-                    let wide = widen(p, Batch::Sixteen);
+                    let wide = widen(p, Batch::Sixteen, Native::NOTHING);
                     assert_eq!(wide.byte_chunks().len(), 1);
                     assert_eq!(
                         original.globals,
@@ -453,7 +457,7 @@ fn floating_maps_require_wide_vectors_and_separate_rounding_steps() {
     use barb::float::Operation::{Mul, ProductError};
     for (batch, op) in [(Batch::Eight, Mul), (Batch::Sixteen, ProductError)] {
         let p = float_map(Format::Binary64, 11, 0, op);
-        assert!(widen(p, batch).byte_chunks().is_empty());
+        assert!(widen(p, batch, Native::NOTHING).byte_chunks().is_empty());
     }
 }
 
@@ -536,7 +540,7 @@ fn batches_only_inside_a_row_and_without_forward_dependencies() {
             for dest in [3, 128] {
                 let p = rows(width, 71, dest);
                 let original = run(&p);
-                let wide = widen(p, batch);
+                let wide = widen(p, batch, Native::NOTHING);
                 assert_eq!(wide.byte_chunks().len(), 1);
                 let held = run(&wide);
                 assert_eq!(held.globals, original.globals);
@@ -627,14 +631,14 @@ fn checks_the_entire_source_range_before_batching() {
         for limit in [0, 15, minimum - 1, minimum, 63, 64, 67] {
             let p = checked_copy(limit, false);
             let expected = run(&p);
-            let wide = widen(p, batch);
+            let wide = widen(p, batch, Native::NOTHING);
             assert_eq!(wide.byte_chunks().len(), 1);
             let actual = run(&wide);
             assert_eq!(actual.globals, expected.globals);
             assert_eq!(actual.counts.stores < 72, limit >= minimum);
         }
         assert!(
-            widen(checked_copy(67, true), batch)
+            widen(checked_copy(67, true), batch, Native::NOTHING)
                 .byte_chunks()
                 .is_empty()
         );
@@ -904,7 +908,7 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
                 for dest in [8, 128] {
                     let p = stencil(format, width, 15, dest, kind);
                     let expected = run(&p);
-                    let wide = widen(p, Batch::Sixteen);
+                    let wide = widen(p, Batch::Sixteen, Native::NOTHING);
                     assert_eq!(wide.byte_chunks().len(), 1);
                     let actual = run(&wide);
                     assert_eq!(actual.globals, expected.globals);
@@ -913,7 +917,11 @@ fn floating_rows_keep_borders_tails_and_forward_dependencies() {
         }
         for kind in [Stencil::WrongArm, Stencil::ExtraStore, Stencil::WrongSign] {
             let p = stencil(format, 10, 15, 128, kind);
-            assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+            assert!(
+                widen(p, Batch::Sixteen, Native::NOTHING)
+                    .byte_chunks()
+                    .is_empty()
+            );
         }
     }
 }
@@ -928,7 +936,7 @@ fn floating_rows_batch_a_chosen_limit() {
             let p = crate::ir::choose(&p);
             assert!(p.ops.iter().any(|op| matches!(op, Op::Select { .. })));
             let expected = run(&p);
-            let wide = widen(p, Batch::Sixteen);
+            let wide = widen(p, Batch::Sixteen, Native::NOTHING);
             assert_eq!(wide.byte_chunks().len(), chunks);
             assert_eq!(run(&wide).globals, expected.globals);
         }
@@ -970,12 +978,16 @@ fn alternating_reads_require_a_common_stride_and_check_later_batches() {
         for dest in [0, 8, 32, 48, 56, 64, 88, 96, 128] {
             let p = stencil(format, 15, 15, dest, Stencil::Pairs);
             let expected = run(&p);
-            let wide = widen(p, Batch::Sixteen);
+            let wide = widen(p, Batch::Sixteen, Native::NOTHING);
             assert!(wide.byte_chunks()[0].paired);
             assert_eq!(run(&wide).globals, expected.globals);
         }
         let p = stencil(format, 15, 15, 128, Stencil::Mixed);
-        assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+        assert!(
+            widen(p, Batch::Sixteen, Native::NOTHING)
+                .byte_chunks()
+                .is_empty()
+        );
     }
 }
 
@@ -985,7 +997,7 @@ fn expanding_pairs_keep_alternating_neighbors_and_decline_a_wider_gap() {
         for dest in [0, 8, 16, 24, 32, 40, 56, 64, 96, 128] {
             let p = stencil(Format::Binary64, width, 15, dest, Stencil::Expand);
             let expected = run(&p);
-            let wide = widen(p, Batch::Sixteen);
+            let wide = widen(p, Batch::Sixteen, Native::NOTHING);
             let steps = &wide.byte_chunks()[0].steps;
             assert!(matches!(steps[0], Step::Expand(_, Pairing::Centers)));
             assert!(matches!(steps[1], Step::Expand(_, Pairing::Neighbors)));
@@ -997,7 +1009,11 @@ fn expanding_pairs_keep_alternating_neighbors_and_decline_a_wider_gap() {
         (Format::Binary32, Stencil::Expand),
     ] {
         let p = stencil(f, 15, 15, 128, kind);
-        assert!(widen(p, Batch::Sixteen).byte_chunks().is_empty());
+        assert!(
+            widen(p, Batch::Sixteen, Native::NOTHING)
+                .byte_chunks()
+                .is_empty()
+        );
     }
 }
 
@@ -1018,7 +1034,7 @@ fn narrow_coordinates_and_near_writes_keep_every_element() {
         for dest in [0, 8, 32, 40, 128] {
             let p = stencil(Format::Binary64, width, 15, dest, kind);
             let expected = run(&p);
-            let wide = widen(p, Batch::Sixteen);
+            let wide = widen(p, Batch::Sixteen, Native::NOTHING);
             assert_eq!(wide.byte_chunks().len(), 1);
             assert_eq!(run(&wide).globals, expected.globals);
         }
@@ -1139,7 +1155,7 @@ fn folds_terms_worked_out_in_lanes_in_their_order() {
         for count in [1, 32, 33, 34, 64, 65, 100] {
             let p = float_fold(count, kind);
             let expected = run(&p);
-            let wide = widen(p, Batch::Sixteen);
+            let wide = widen(p, Batch::Sixteen, Native::NOTHING);
             let [chunk] = wide.byte_chunks() else {
                 panic!("one batch");
             };
@@ -1163,7 +1179,7 @@ fn leaves_folds_whose_terms_wait_for_one_another_or_for_nothing() {
         total_first: true,
     };
     for kind in [Folded::ReadsTotal, Folded::Skips, Folded::Undivided, uneven] {
-        let wide = widen(float_fold(100, kind), Batch::Sixteen);
+        let wide = widen(float_fold(100, kind), Batch::Sixteen, Native::NOTHING);
         assert!(wide.byte_chunks().is_empty(), "{kind:?}");
     }
 }
@@ -1184,7 +1200,7 @@ fn a_batched_loop_that_may_hang_stays_unread() {
         let left = |termination| {
             left_unread(p.clone(), termination, |p| {
                 let before = p.ops.len();
-                let wide = widen(p, batch);
+                let wide = widen(p, batch, Native::NOTHING);
                 assert_ne!(wide.ops.len(), before, "nothing was batched");
                 wide
             })
@@ -1307,7 +1323,7 @@ fn totals_are_those_of_a_byte_at_a_time() {
         for count in (0..=50).chain([127, 128, 129]) {
             let p = total(&mixed(130), count, classes, next);
             let expected = run(&p);
-            let wide = widen(p, Batch::Sixteen);
+            let wide = widen(p, Batch::Sixteen, Native::NOTHING);
             assert_eq!(wide.byte_chunks().len(), 1, "{name}");
             assert_eq!(run(&wide).returned(), expected.returned(), "{name} {count}");
         }
@@ -1322,7 +1338,7 @@ fn totals_go_on_past_the_longest_run() {
     for count in [65_535, 65_536, 65_553, 131_072 + 40] {
         let p = total(&vec![255; 131_200], count, classes, next);
         let expected = run(&p);
-        let wide = widen(p, Batch::Sixteen);
+        let wide = widen(p, Batch::Sixteen, Native::NOTHING);
         assert_eq!(run(&wide).returned(), expected.returned(), "{count}");
     }
 }
@@ -1367,7 +1383,11 @@ fn a_fold_that_is_no_total_is_not_batched() {
         }),
     ];
     for (name, classes, next) in folds {
-        let wide = widen(total(&mixed(64), 64, classes, next), Batch::Sixteen);
+        let wide = widen(
+            total(&mixed(64), 64, classes, next),
+            Batch::Sixteen,
+            Native::NOTHING,
+        );
         assert!(wide.byte_chunks().is_empty(), "{name}");
     }
 }
@@ -1436,7 +1456,7 @@ fn a_walk_of_two_lists_stops_at_the_end_of_the_shorter() {
     ] {
         let p = zipped(count, other);
         let original = run(&p);
-        let wide = run(&widen(p, Batch::Sixteen));
+        let wide = run(&widen(p, Batch::Sixteen, Native::NOTHING));
         assert_eq!(wide.globals, original.globals, "{count} {other}");
         let batched = count.min(other) > 16;
         assert_eq!(

@@ -9,6 +9,8 @@ mod bytes;
 mod clamps;
 mod floats;
 mod folds;
+mod parities;
+mod remainders;
 mod rounds;
 mod rows;
 mod sums;
@@ -19,7 +21,8 @@ use rounds::{Rounds, counted, index_arms};
 
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId};
+use super::{Binary, Builder, Class, Exit, FunctionId, Op, Program, RegionId, Relation, ValueId};
+use crate::ir::block::Native;
 use crate::ir::{Direction, Offset, Width};
 use barb::float::{Float, Format};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
@@ -61,7 +64,9 @@ fn may_batch(p: &Program, batch: Batch) -> bool {
         })
 }
 
-pub(crate) fn widen(p: Program, batch: Batch) -> Program {
+/// Batches the loops of `p`. `blocks` says which operations on a whole run the
+/// target selects.
+pub(crate) fn widen(p: Program, batch: Batch, blocks: Native) -> Program {
     if !may_batch(&p, batch) {
         return p;
     }
@@ -83,11 +88,19 @@ pub(crate) fn widen(p: Program, batch: Batch) -> Program {
                 && let Some(totals) = totals::Totals::read(&p, &defs, body)
             {
                 pass.totals.insert(body, totals);
+            } else if blocks.remainders
+                && let Some(remainder) = remainders::Remainder::read(&p, &defs, body)
+            {
+                pass.remainders.insert(body, remainder);
             }
         }
     }
     if pass.is_empty() {
         return p;
+    }
+    let mut p = p;
+    if !pass.remainders.is_empty() {
+        pass.carryless = Some(remainders::ask_for_carryless(&mut p));
     }
     let mut result = rewrite::rebuild(&p, &mut pass);
     result.chunks = pass.chunks;
@@ -101,6 +114,9 @@ struct Wide {
     sums: HashMap<RegionId, sums::Sum>,
     folds: HashMap<RegionId, folds::Fold>,
     totals: HashMap<RegionId, totals::Totals>,
+    remainders: HashMap<RegionId, remainders::Remainder>,
+    /// The routine that says whether remainders can be taken, if there are any.
+    carryless: Option<FunctionId>,
     chunks: Vec<Chunk>,
 }
 
@@ -111,6 +127,7 @@ impl Wide {
             && self.sums.is_empty()
             && self.folds.is_empty()
             && self.totals.is_empty()
+            && self.remainders.is_empty()
     }
 }
 
@@ -142,6 +159,9 @@ impl Pass for Wide {
             fold.emit(r, b, &args, &mut self.chunks)
         } else if let Some(totals) = self.totals.remove(&body) {
             totals.emit(r, b, &args, &mut self.chunks)
+        } else if let Some(remainder) = self.remainders.remove(&body) {
+            let available = self.carryless.expect("a routine to ask");
+            remainder.emit(r, b, &args, available)
         } else {
             return false;
         };

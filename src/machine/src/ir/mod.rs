@@ -107,6 +107,7 @@ pub mod natural;
 mod optimize;
 mod ownership;
 mod packing;
+pub mod polynomial;
 mod pretty;
 mod program;
 mod prune;

@@ -1498,7 +1498,10 @@ impl Lowering<'_> {
         let (operands, instruction) = match block.kind {
             BlockKind::Copy(_) => ([second, first, third], MEMORY_COPY),
             BlockKind::Fill => ([first, third, second], MEMORY_FILL),
-            BlockKind::Difference | BlockKind::Equal | BlockKind::Find(_) => {
+            BlockKind::Difference
+            | BlockKind::Equal
+            | BlockKind::Find(_)
+            | BlockKind::Remainder(_) => {
                 unreachable!("preparation writes out comparisons and searches")
             }
         };

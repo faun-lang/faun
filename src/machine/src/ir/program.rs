@@ -612,6 +612,11 @@ impl Program {
         &blob[start..start + len]
     }
 
+    /// Returns the bytes of a datum that the program never changes.
+    pub(super) fn constant_datum(&self, data: DataId) -> Option<&[u8]> {
+        (self.spans[data].origin == Origin::Data).then(|| self.datum_bytes(data))
+    }
+
     #[must_use]
     pub fn class(&self, value: ValueId) -> Class {
         self.classes[value]
