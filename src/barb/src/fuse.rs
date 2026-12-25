@@ -1,8 +1,8 @@
-//! Fuse a list producer with its sole consumer to avoid allocating the
-//! intermediate list.
+//! Combines a function that builds a list with the only function that reads it,
+//! so the list isn't built.
 //!
-//! Fusion can skip part of the producer when a consumer stops
-//! early, so it requires purity on both sides.
+//! If the reader stops early, the rest of the producer doesn't run. So both
+//! must be pure.
 
 pub(super) mod branches;
 pub(super) mod carried;
@@ -20,12 +20,12 @@ use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape,
 };
 
-/// Fusion requires the producer's result to have exactly one reader.
+/// Fuses every producer whose list has exactly one reader.
 pub(crate) fn fuse(program: &mut Program) {
     apply(program, None);
 }
 
-/// Revisit only the producers exposed by slice recognition.
+/// Fuses only the producers in `runs`, which the slice pass found.
 pub(crate) fn runs(program: &mut Program, runs: &[FnId]) {
     apply(program, Some(runs));
 }
@@ -52,8 +52,7 @@ fn apply(program: &mut Program, runs: Option<&[FnId]>) {
 }
 
 fn revisit(fusion: &mut Fusion<'_>, count: usize) {
-    // Visit newly fused definitions because their steps can contain further
-    // producer and consumer calls.
+    // The step of a fused definition can contain another producer and consumer.
     let mut read = count;
     while read < fusion.program.functions().len().min(revisited(count)) {
         let id = FnId::at(read);
@@ -70,9 +69,11 @@ fn revisit(fusion: &mut Fusion<'_>, count: usize) {
     }
 }
 
-/// Where revisiting stops in a program that had `count` definitions: a
-/// fused definition past it is left as it was made. Fusion makes under a
-/// fifth as many definitions as it reads in this repository's programs.
+/// Returns the number of definitions at which revisiting stops, for a program
+/// that had `count`. Fused definitions after that aren't fused again.
+///
+/// In this repository's programs, fusion adds fewer than one definition for
+/// every five.
 const fn revisited(count: usize) -> usize {
     count.saturating_mul(5).saturating_add(256)
 }
@@ -140,8 +141,8 @@ impl OriginalCall {
 struct Pair {
     id: FnId,
     list: usize,
-    /// The fused walk omits both parameters because the intermediate list never
-    /// exists.
+    /// The fused definition has neither this parameter of the producer nor the
+    /// consumer's `taken`, because they hold the list.
     acc: usize,
     taken: usize,
     consumer: FnId,
@@ -200,8 +201,8 @@ struct Fusion<'a> {
 /// An invalid local makes any accidental read fail validation.
 const UNREAD: Atom = Atom(Local(u32::MAX));
 
-/// The consumer can pass the rest only to another consumer call, which fusion
-/// redirects.
+/// Stands for the rest of the list. A consumer only passes it to another call
+/// of a consumer, and fusion replaces that call.
 const REST: Atom = Atom(Local(u32::MAX - 1));
 
 impl<'a> Fusion<'a> {
@@ -243,8 +244,8 @@ impl Fusion<'_> {
                 |expr| matches!(self.program.expr(expr), Expr::Call(id,_) if runs.contains(&id)),
             );
         }
-        // Asking whether a callee is a producer caches the answer, which the
-        // walk's borrow forbids.
+        // `producer` caches its result, so it can't be called while the walk
+        // borrows the program.
         let callees: Vec<FnId> = walk::within(self.program, body)
             .filter_map(|id| match self.program.expr(id) {
                 Expr::Call(callee, _) => Some(callee),
@@ -258,8 +259,11 @@ impl Fusion<'_> {
         })
     }
 
-    /// Each recursive path reads the accumulator at most once and adds at most
-    /// one element. A forward producer can also return early.
+    /// Returns the shape of `id` if it is a producer. On each recursive path,
+    /// it reads the accumulator once and adds at most one element.
+    ///
+    /// A producer that returns the accumulator as it is, without reversing it,
+    /// can also return early.
     fn producer(&mut self, id: FnId) -> Option<Producer> {
         if let Some(&known) = self.producers.get(&id) {
             return known;
@@ -300,8 +304,9 @@ impl Fusion<'_> {
             }
             _ => return None,
         };
-        // A reversed walk can push its last element just before reversing.
-        // The pushed list must flow only to the reversal.
+        // A producer that reverses its result can push one last element just
+        // before the reversal. Only the reversal may read the list with that
+        // element.
         if acc >= arity && self.runs.is_some_and(|runs| runs.contains(&id)) {
             let (reverse, _) = ended?;
             if !super::sequence::reverses(self.program, reverse)
@@ -364,8 +369,8 @@ impl Fusion<'_> {
             }
             append_paths += 1;
             let pushed = walk::bound(self.program, inner, base, args[acc].0.index())?;
-            // An unchanged element can be pushed in either direction without
-            // changing a repeated sequence.
+            // If every step pushes the same value, the order of the elements
+            // doesn't matter.
             let element = self.pushed_element(pushed, acc, built)?;
             let same = element.0.index() < arity && args[element.0.index()] == element;
             let in_order = if reversed {
@@ -455,13 +460,15 @@ impl Fusion<'_> {
         self.pure[id.index()] && !self.is_recognised(id)
     }
 
-    /// Definitions this pass writes come after those recognition has seen.
+    /// Definitions that this pass wrote are newer than the recognized facts, so
+    /// they have no entry there.
     fn is_recognised(&self, id: FnId) -> bool {
         id.index() < self.recognised.operations.len() && self.recognised.is_recognised(id)
     }
 
-    /// The match must be the list's only reader, and each path may pass the
-    /// rest to a consumer at most once.
+    /// Returns the shape of `id` if it is a consumer. Its match must be the
+    /// only reader of the list, and each path may pass the rest to a consumer
+    /// at most once.
     fn consumer(&mut self, id: FnId) -> Option<Consumer> {
         if let Some(&known) = self.consumers.get(&id) {
             return known;
@@ -487,9 +494,9 @@ impl Fusion<'_> {
         Some(Consumer { list, step })
     }
 
-    // Specialization can leave unused literals before the match. Drop
-    // only those bindings when copying the reader, keeping later cleanup
-    // (including the scheduling of other computations) in its usual place.
+    // Specialization can leave unused constants before the match, which this
+    // ignores. They are only removed from the copy, because removing them from
+    // the definition here would change when later cleanup schedules other work.
     fn consumer_match(&mut self, body: Body, arity: usize) -> Option<walk::TopMatch> {
         if body.bindings.is_empty() || self.runs.is_none() {
             return walk::top_match(self.program, body);
@@ -561,8 +568,8 @@ impl Fusion<'_> {
             .collect();
         let mut consumer_calls = Vec::new();
         for (callee, args) in calls {
-            // Only accept the current consumer or another nonproducer here so
-            // continued fusion terminates.
+            // Only accept this consumer or one that isn't a producer. Otherwise
+            // fusing one pair could go on creating new pairs forever.
             let taken = match own {
                 Some(ConsumerInput { id, list }) if id == callee => Some(list),
                 _ if self.producer(callee).is_some() => None,
@@ -598,21 +605,24 @@ impl Fusion<'_> {
             .sum()
     }
 
-    /// Every arm binds levels beyond this local, so its reads stay identifiable
-    /// throughout the body.
+    /// Counts the reads of local `level` in `body`. Every arm binds levels
+    /// above this one, so no other local in the body has the same level.
     fn reads(&self, body: Body, level: usize) -> usize {
         walk::reads(self.program, walk::within(self.program, body), level)
     }
 
-    /// An earlier arm can use the same level for a different binding.
+    /// Counts the reads of the binding at `level` in the rest of `body`. An
+    /// earlier arm can use the same level for another local, so the bindings
+    /// before it are skipped.
     fn reads_after(&self, body: Body, base: usize, level: usize) -> usize {
         let later = &self.program.bindings(body.bindings)[level + 1 - base..];
         let exprs = walk::nested(self.program, later.iter().copied().chain([body.tail]));
         walk::reads(self.program, exprs, level)
     }
 
-    /// The parameters are the producer's without its accumulator, followed by
-    /// the consumer's without its list.
+    /// Returns the definition that fuses the two, and creates it if needed. Its
+    /// parameters are the producer's without the accumulator, then the
+    /// consumer's without the list.
     fn fused(&mut self, producer: FnId, consumer: FnId) -> FnId {
         if let Some(&id) = self.fused.get(&(producer, consumer)) {
             return id;
@@ -630,8 +640,10 @@ impl Fusion<'_> {
     fn fuse_pair(&mut self, producer: FnId, consumer: FnId, pair: &mut Pair) {
         let p_body = self.program.function(producer).body().expect("a producer");
         let mut step = self.consumers[&consumer].expect("a consumer").step;
-        // The producer can put work before the state test. Expose the exit
-        // on this copy only, so other readers can still pair the full fold.
+        // In the fused step, the producer's work comes before the consumer
+        // tests whether its state is final. Move that test to the front here,
+        // and only in this copy, so that other readers can still be paired with
+        // the whole fold.
         if let Some(item) = super::absorbing::branch(
             self.program,
             &self.pure,
@@ -897,7 +909,8 @@ impl Fusion<'_> {
                 return expr;
             };
             let Some(mut going) = recursive_args.clone() else {
-                // The last emission leaves no input for the next consumer.
+                // This was the last element, so the next consumer gets an empty
+                // list.
                 return Expr::Atom(copy::into(program, continuation.empty, atoms, scope, None));
             };
             going.extend(but(&atoms, continuation.argument));
@@ -935,8 +948,9 @@ impl Fusion<'_> {
         }
     }
 
-    /// A numeric producer replaced by fusion still needs the original
-    /// list-length bound; see `AS_LENGTH`.
+    /// If a producer counts through a number, that number was also bound by the
+    /// longest list the target can store. The fused loop must still check it;
+    /// see `AS_LENGTH`.
     fn checked_length(
         &mut self,
         producer: FnId,
@@ -1030,8 +1044,12 @@ impl Fusion<'_> {
         self.close(scope, result.atom)
     }
 
-    /// A length query need not be a second reader. Follow walks which
-    /// consume one cell and always emit one, back to their starting count.
+    /// If `id` asks for the length of a list built from a number by exact
+    /// producers, returns that number. An exact producer adds one element for
+    /// each one it reads.
+    ///
+    /// The length query then doesn't count as a second reader of the list,
+    /// which would prevent fusion.
     fn known_length(&mut self, body: Body, base: usize, id: ExprId) -> Option<Atom> {
         let Expr::Call(length, args) = self.program.expr(id) else {
             return None;
@@ -1040,8 +1058,8 @@ impl Fusion<'_> {
             return None;
         }
         let mut value = self.program.atoms(args)[0];
-        // Leave a lone length query alone. The producer must still have
-        // a reader to carry the target length check through fusion.
+        // Only do this if the list also has a consumer. Fusing with the
+        // consumer keeps the check that the length fits the target.
         if value.0.index() < base
             || !self.has_consumer(body, base, value.0.index(), self.program.params(length)[0])
         {
@@ -1205,8 +1223,8 @@ impl Fusion<'_> {
             } else {
                 let ty = typed(self.program, binding, &locals.types);
                 TypedAtom {
-                    // A dead tuple may mention a producer deferred to its only
-                    // live reader. Neither the tuple nor its fields need copying.
+                    // An unused construction may mention a producer whose call
+                    // is deferred to its only live reader, so don't copy it.
                     atom: if matches!(expr, Expr::Con(..))
                         && reads.as_ref().and_then(|r| r.get(at)) == Some(&0)
                     {
@@ -1227,8 +1245,10 @@ impl Fusion<'_> {
         }
     }
 
-    // A producer may be the result of an arm. Delay the match until its
-    // only reader, crossing only constants and constructors.
+    // Finds the only reader of the match at binding `at`, if an arm of the
+    // match ends with a producer. Returns the reader's position and the
+    // argument that takes the list. The match is then moved to the reader, so
+    // no call or match may come between them.
     fn reader(
         &mut self,
         body: Body,
@@ -1270,8 +1290,9 @@ impl Fusion<'_> {
         })
     }
 
-    /// Copy the match at the reader's level, renaming fields as we enter
-    /// each arm. Fuse only a tail producer starting from an empty list.
+    /// Copies the match `id` into `scope` and passes the result of each arm to
+    /// `reader`. If an arm ends with a producer that starts from an empty list,
+    /// the producer is fused with the reader.
     fn through(
         &mut self,
         id: ExprId,
@@ -1320,8 +1341,8 @@ impl Fusion<'_> {
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
-    /// Extract the match as a function so it can participate in fusion like any
-    /// other consumer.
+    /// Moves the match `id` into a new function, so that it can be fused like
+    /// any other consumer.
     fn outlined(&mut self, id: ExprId, types: &[TypeId]) -> OriginalCall {
         let Expr::Match(on, arms) = self.program.expr(id) else {
             unreachable!("only a match is outlined")

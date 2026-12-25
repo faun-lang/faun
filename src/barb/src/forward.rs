@@ -1,12 +1,10 @@
-//! Building a list front to back.
+//! Rewrites a function that returns `[f(x), *walk(rest)]` to build its list
+//! front to back.
 //!
-//! A walk answering `[f(x), *walk(rest)]` builds on the way out: each call
-//! waits for the rest before putting its element in front, so it goes as
-//! deep as its list is long. Written with an accumulator it would be a loop,
-//! but one building backwards that must turn round at the end. A sequence is
-//! a buffer, and a buffer grows at its end where nothing else holds it, so
-//! the walk is written again carrying what it has built so far, each element
-//! put after it:
+//! As written, each call waits for the rest of the list before it adds its
+//! element, so the recursion is as deep as the list is long. A list is stored
+//! in a buffer that can grow at its end while nothing else uses it. So the walk
+//! gets a parameter with the list built so far, and appends each element to it:
 //!
 //! ```text
 //! walk([], ..) = base                   walk'([], .., built) = built ++ base
@@ -14,20 +12,21 @@
 //!   [f(x), *walk(rest, ..)]               walk'(rest, .., built ++ [f(x)])
 //! ```
 //!
-//! and `walk` calls `walk'` with nothing built. Every call `walk'` makes of
-//! itself is then in tail position, which is a loop.
+//! `walk` then only calls `walk'` with an empty list. Every recursive call in
+//! `walk'` is a tail call, so it compiles to a loop.
 //!
-//! The list may be a field of what the walk answers, the rest of a pair it
-//! took apart and put back together around one more element: `map_with_state`
-//! answers its state beside its list. A call answering the walk's answer
-//! outright is a call of `walk'` handing on what was built, as a filter
-//! skipping an element does; a clause calling nothing answers what was
-//! built followed by what it answers. Any other call of itself leaves the
-//! walk as it was.
+//! The list may also be a field of the result, if the walk destructures the
+//! result of the recursive call and builds it again with one more element in
+//! that field. `map_with_state` does this to return a state with its list.
 //!
-//! Nothing is recognized by name: the clauses' shapes are what is read, and
-//! the definitions putting one element or one list after another are
-//! written here, as recognized sequence operations, where none is found.
+//! A path may also return `walk(rest)` unchanged, as a filter does when it
+//! skips an element. It becomes a call of `walk'` with the same list. A path
+//! without a recursive call puts the built list before its own. If a path calls
+//! the walk in any other way, the walk isn't rewritten.
+//!
+//! A walk is recognized by the shape of its body. The rewrite uses the
+//! program's recognized append and concatenation, and writes them if there are
+//! none.
 
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
@@ -37,8 +36,8 @@ use super::facts::Recognised;
 use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, SequenceOperation, TypeId};
 use super::{TypeShape, type_shape};
 
-/// Rewrite every walk building a list on the way out to build it front to
-/// back.
+/// Rewrites every walk that builds a list after its recursive call returns, so
+/// that it builds the list front to back.
 pub(crate) fn forward(program: &mut Program) {
     let recognised = program.recognised().clone();
     let count = program.functions().len();
@@ -61,17 +60,17 @@ pub(crate) fn forward(program: &mut Program) {
     writer.program.replace_bodies(bodies);
 }
 
-/// Where the list a walk builds is in what it answers.
+/// The position of the list in the result of a walk.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// It is the result.
+    /// The list is the whole result.
     Whole,
-    /// It is this field of the result's one constructor.
+    /// The list is a field of the result, whose type has one constructor.
     Field { ctor: CtorId, field: usize },
 }
 
-/// A walk this rewrites: the sequence it builds, its constructors, and
-/// where it is in the result.
+/// A definition that can be rewritten, with the type of the list it builds and
+/// that type's constructors.
 struct Walk {
     list: TypeId,
     empty: CtorId,
@@ -80,20 +79,19 @@ struct Walk {
     place: Place,
 }
 
-/// What one way through a body answers.
+/// The end of one path through a body.
 enum Tail {
-    /// A match, each arm read on its own.
+    /// A match, whose arms are separate paths.
     Branch,
-    /// Its own answer for other arguments: a call of itself in tail position.
+    /// A recursive call in tail position.
     Pass,
-    /// Its own answer for other arguments with one more element in front,
-    /// `element`, where the list is.
+    /// A recursive call, with `element` added to the front of its list.
     Step { element: Atom, place: Place },
-    /// Something calling nothing of itself.
+    /// A result computed without a recursive call.
     Base,
 }
 
-/// Whether `id` is a walk this rewrites, and if so what it builds.
+/// Returns the walk that `id` defines, if it can be rewritten.
 fn walk(program: &Program, id: FnId) -> Option<Walk> {
     let body = program.function(id).body()?;
     let result = program.function(id).result;
@@ -131,8 +129,11 @@ fn walk(program: &Program, id: FnId) -> Option<Walk> {
     })
 }
 
-/// Whether every way through `body`, whose first binding takes `base`, is
-/// one this rewrites, all building the list at one place; how many step.
+/// Returns whether every path through `body` can be rewritten and all of them
+/// build the list in the same place.
+///
+/// Adds the number of paths that add an element to `steps`. `base` is the level
+/// of the body's first binding.
 fn read(
     program: &Program,
     id: FnId,
@@ -163,7 +164,8 @@ fn read(
     }
 }
 
-/// What way through it `body` is, where it is one this rewrites.
+/// Classifies the end of `body`, or returns `None` if the walk can't be
+/// rewritten.
 fn tail(program: &Program, id: FnId, body: Body, base: usize) -> Option<Tail> {
     let bindings = program.bindings(body.bindings);
     let before = bindings.split_last();
@@ -191,10 +193,9 @@ fn tail(program: &Program, id: FnId, body: Body, base: usize) -> Option<Tail> {
     }
 }
 
-/// The element a body whose last binding calls itself puts in front of
-/// what that call answers, as its tail, and where the list is: the call's
-/// answer the rest of a push, or a field of it destructured and put back
-/// together as one.
+/// For a body whose last binding is the recursive call, returns the element
+/// that the tail adds to the front of the call's list, and the position of that
+/// list.
 fn stepped(program: &Program, body: Body, base: usize) -> Option<(Atom, Place)> {
     let count = program.bindings(body.bindings).len();
     let call = base + count - 1;
@@ -218,13 +219,16 @@ fn stepped(program: &Program, body: Body, base: usize) -> Option<(Atom, Place)> 
         }
         _ => return None,
     };
-    // The element is made before the call, never out of what it answers.
+    // The element must be computed before the call, so it can't depend on the
+    // call's result.
     (element.0.index() < call).then_some((element, place))
 }
 
-/// Where an arm destructuring what a call answered, its fields from level
-/// `first`, puts it back together with one field pushed onto: the element
-/// pushed, and which field.
+/// Finds the element that an arm adds to one field of the call's result, and
+/// the index of that field.
+///
+/// The arm must destructure the result and build the same constructor again.
+/// `first` is the level of its first field.
 fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {
     let taken = program.fields(arm.ctor).len();
     let &[pushing] = program.bindings(arm.body.bindings) else {
@@ -240,7 +244,7 @@ fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {
     if again != arm.ctor || fields.len() != taken {
         return None;
     }
-    // Every field is the one taken out there, but one: the push, once.
+    // Every other field must be passed through unchanged.
     let pushed_at = first + taken;
     let mut field = None;
     for (at, atom) in fields.iter().enumerate() {
@@ -255,8 +259,8 @@ fn rebuilt(program: &Program, arm: Arm, first: usize) -> Option<(Atom, usize)> {
     Some((element, field))
 }
 
-/// The element of a push whose rest is local `rest`, where `ctor` is a
-/// sequence's push and the element is not `rest` too.
+/// If `ctor` adds an element to the front of the list in local `rest`, returns
+/// the element. It must not be `rest` itself.
 fn pushed(program: &Program, ctor: CtorId, fields: &[Atom], rest: usize) -> Option<Atom> {
     let TypeShape::Sequence {
         push, recursive, ..
@@ -271,13 +275,12 @@ fn pushed(program: &Program, ctor: CtorId, fields: &[Atom], rest: usize) -> Opti
     (ctor == push && tail.0.index() == rest && element.0.index() != rest).then_some(element)
 }
 
-/// Whether `expr` calls `id`, anywhere in it.
 fn calls_itself(program: &Program, id: FnId, expr: super::ExprId) -> bool {
     super::walk::nested(program, [expr])
         .any(|inner| matches!(program.expr(inner), Expr::Call(callee, _) if callee == id))
 }
 
-/// The sequence operations a rewritten walk calls, for one sequence type.
+/// The operations that a rewritten walk calls, for one type of list.
 #[derive(Clone, Copy)]
 struct Helpers {
     append: FnId,
@@ -290,8 +293,8 @@ struct Writer<'a> {
     helpers: HashMap<TypeId, Helpers>,
 }
 
-/// One walk being written again: itself, what it now calls, and where the
-/// list built so far is.
+/// The walk being rewritten. `forward` is the new definition, and `built` is
+/// its parameter with the list built so far.
 struct Rewriting<'w> {
     walk: &'w Walk,
     id: FnId,
@@ -301,7 +304,8 @@ struct Rewriting<'w> {
 }
 
 impl Writer<'_> {
-    /// Write `walk'` and answer `walk`'s body calling it with nothing built.
+    /// Writes `walk'`, and returns a new body for `walk` that calls it with an
+    /// empty list.
     fn rewrite(&mut self, id: FnId, walk: &Walk) -> Body {
         let helpers = self.helpers(walk);
         let params = self.program.params(id).to_vec();
@@ -339,8 +343,9 @@ impl Writer<'_> {
         copy::close(self.program, scope, result)
     }
 
-    /// Write one way through `body`, whose first binding took `base`, into
-    /// `scope`, each local read through `locals`: what it answers.
+    /// Writes one path of `body` into `scope` and returns its result. `base` is
+    /// the level of the body's first binding in the source, and `locals` maps
+    /// the source's locals to the new ones.
     fn write(
         &mut self,
         rewriting: &Rewriting<'_>,
@@ -388,8 +393,8 @@ impl Writer<'_> {
         written
     }
 
-    /// A match, each arm written as a way through of its own. Its arms'
-    /// fields take the next levels after `level` in the source.
+    /// Writes a match whose arms are separate paths. In the source, the fields
+    /// of an arm start at `level`.
     fn branch(
         &mut self,
         rewriting: &Rewriting<'_>,
@@ -417,7 +422,7 @@ impl Writer<'_> {
         copy::push(self.program, scope, Expr::Match(locals[on.0.index()], arms))
     }
 
-    /// The call of itself `call` makes, as a call of `walk'` handing on
+    /// Writes the recursive call `call` as a call of `walk'` that passes on
     /// `built`.
     fn again(
         &mut self,
@@ -440,7 +445,7 @@ impl Writer<'_> {
         self.call(scope, rewriting.forward, args)
     }
 
-    /// What a clause calling nothing of itself answers, with what was built
+    /// Writes the result of a path without a recursive call, with `built` put
     /// before its list.
     fn finish(&mut self, rewriting: &Rewriting<'_>, result: Atom, scope: &mut Scope) -> Atom {
         let prepend = rewriting.helpers.prepend;
@@ -470,8 +475,8 @@ impl Writer<'_> {
         copy::push(self.program, scope, Expr::Call(callee, args))
     }
 
-    /// The definitions putting one element, and one list, after a list of
-    /// the walk's type: found among those recognized, or written.
+    /// Returns the append and concatenation for the walk's type of list. Writes
+    /// them if the program has none.
     fn helpers(&mut self, walk: &Walk) -> Helpers {
         if let Some(&helpers) = self.helpers.get(&walk.list) {
             return helpers;

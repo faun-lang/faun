@@ -1,9 +1,11 @@
-//! Avoid building a list whose sole reader uses only its length and indexed
-//! elements.
+//! Removes a list whose only reader uses its length and the elements at given
+//! positions.
 //!
-//! The producer must be pure because some elements may be evaluated later or
-//! skipped. The reader must advance its position so no element is evaluated
-//! twice. For existing lists, carry reads shared by successive iterations.
+//! Each element is then computed where it is read. Some may be computed later
+//! or not at all, so the producer must be pure. The reader must move forward
+//! through the positions, so that no element is computed twice. For a list that
+//! exists anyway, an element that two iterations in a row read is passed on to
+//! the next one.
 
 mod overwrite;
 
@@ -354,7 +356,8 @@ impl Indexed<'_> {
     }
 
     fn find_producer(&self, id: FnId) -> Option<Producer> {
-        // Row analysis can reach workers created after both fact tables were built.
+        // A definition written after the facts were computed has no entry in
+        // `pure`.
         if !self.pure.get(id.index()).copied()? || self.recognised.is_recognised(id) {
             return None;
         }
@@ -378,7 +381,8 @@ impl Indexed<'_> {
             return None;
         }
         let producer = self.stepped(id, step.body, count, acc)?;
-        // No other use of the accumulator, rest, or count is permitted.
+        // The accumulator and the rest must not be read anywhere else, and the
+        // count must not be read at all.
         let reads = |level| walk::reads(program, walk::within(program, step.body), level);
         (reads(acc) == 1 && reads(arity) == 1 && reads(count) == 0).then_some(producer)
     }
@@ -786,7 +790,8 @@ struct Countdown {
     args: crate::Range,
 }
 
-/// A walk that counts one parameter down to zero, calling itself last.
+/// Finds a walk that counts one parameter down to zero and only calls itself in
+/// tail position.
 fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
     let params = p.params(reader);
     let arity = params.len();
@@ -798,7 +803,7 @@ fn countdown(p: &Program, reader: FnId, body: Body) -> Option<Countdown> {
         return None;
     };
     let [_, step] = walk::split_arms(p, arms, empty, push)?;
-    // Destructuring a product does not introduce an early exit.
+    // A match with a single arm can't end the loop early, so look through it.
     let mut tail = step.body.tail;
     while let Expr::Match(_, arms) = p.expr(tail) {
         let [only] = p.arms(arms) else { return None };

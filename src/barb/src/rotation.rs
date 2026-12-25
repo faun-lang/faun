@@ -1,11 +1,13 @@
-//! Recognize rotation from natural arithmetic before choosing a word size.
+//! Recognizes rotations from arithmetic on naturals, before the size of a
+//! machine word is chosen.
 use num_traits::ToPrimitive;
 use std::rc::Rc;
 
 use super::{Atom, Body, Expr, ExprId, FnId, Operation, Program, TypeShape, type_shape};
 
-/// A left rotation of the first parameter by the second modulo `bits`.
-/// The input must fit in `bits`; Facts checks that range before exposing it.
+/// A left rotation of the first parameter by the second modulo `bits`. The
+/// first must fit in `bits`. `Facts` checks its range before it reports the
+/// rotation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rotation {
     pub bits: u16,
@@ -87,7 +89,8 @@ fn call(term: &Term, operation: Operation) -> Option<(&Term, &Term)> {
     }
 }
 
-/// Only bounded structural matching runs here. Names and machine widths are absent.
+/// Returns the rotation that each definition computes, if its body has a shape
+/// that is recognized.
 pub(super) fn recognize(
     program: &Program,
     operations: &[Option<Operation>],

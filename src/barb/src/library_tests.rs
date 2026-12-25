@@ -4,8 +4,8 @@ use super::evaluate::Evaluator;
 use super::*;
 use num_bigint::BigUint;
 
-/// The fixture's arithmetic, with a signed number (a sum carrying a
-/// magnitude) and a pair of numbers (a product) over it.
+/// The fixture's arithmetic, with a `Signed` type (a sum of two magnitudes) and
+/// a `Pair` of naturals built on it.
 struct Library {
     program: Program,
     operations: Vec<Option<Operation>>,
@@ -68,8 +68,8 @@ impl Library {
                 }
             })
         });
-        // signed_mul(a, b): the product of the magnitudes, negative where
-        // exactly one side is.
+        // signed_mul(a, b) is the product of the magnitudes. It is negative if
+        // exactly one operand is.
         let signed_mul = p.declare("signed_mul", &[signed, signed], signed);
         p.define(signed_mul, |b, args| {
             b.match_(args[0], signed, |b, left, a| {
@@ -164,7 +164,8 @@ impl Library {
         OwnedConstant::number(self.program.type_info(), owner, &n.into())
     }
 
-    // Construct values independently of the library's own definitions.
+    // Builds a value by constructor name, without calling the library's own
+    // definitions.
     fn construct(&self, name: &str, fields: &[OwnedConstant]) -> OwnedConstant {
         let ctor = (0..self.program.types().len())
             .flat_map(|at| self.program.ctors(TypeId::at(at)))
@@ -207,8 +208,8 @@ fn same(actual: &OwnedConstant, expected: &OwnedConstant) {
     assert_eq!(actual.encoded(), expected.encoded());
 }
 
-/// Evaluation reads a definition's equations when nothing about it is
-/// recognised, and answers what recognised arithmetic would.
+/// Evaluation runs the definitions' bodies if no arithmetic is recognized, and
+/// the results are the same.
 #[test]
 fn evaluates_without_arithmetic_recognition() {
     let mut lib = Library::new();
@@ -315,8 +316,8 @@ enum ProbeNames {
     Renamed,
 }
 
-/// A probe over renamed types whose constructors are declared in another
-/// order folds to what the same probe does over the usual ones.
+/// A probe folds to the same value when its types are renamed and their
+/// constructors are declared in another order.
 #[test]
 fn ignores_names_and_constructor_order() {
     for names in [ProbeNames::Standard, ProbeNames::Renamed] {
@@ -334,10 +335,9 @@ fn ignores_names_and_constructor_order() {
     }
 }
 
-/// `magnitude(NegSucc(sub(add(k, one), one)))` for `k = 254`, over a number
-/// type and a signed type that are, in the renamed case, called otherwise, with
-/// their constructors declared the other way round and the arithmetic
-/// called otherwise too.
+/// Declares `magnitude(NegSucc(sub(add(k, one), one)))` for `k = 254`. In the
+/// renamed case, the types, constructors and arithmetic have other names, and
+/// the constructors are declared in reverse order.
 #[expect(
     clippy::too_many_lines,
     reason = "the types, the arithmetic and the probe are one fixture"
@@ -424,9 +424,11 @@ fn naming_probe(names: ProbeNames) -> (Program, FnId) {
     (p, probe)
 }
 
-/// A list of naturals, with `nth(list, n)`, its element at `n` or zero
-/// past its end, and `count_down(n, rest)`, the naturals below `n`
-/// counted up and put before `rest`, one element at a time.
+/// A list of naturals with two functions.
+///
+/// `nth(list, n)` returns the element at `n`, or zero past the end.
+/// `count_down(n, rest)` puts the naturals below `n` before `rest`, in
+/// ascending order, one element at a time.
 struct Lists {
     program: Program,
     operations: Vec<Option<Operation>>,
@@ -515,7 +517,8 @@ impl Lists {
         OwnedConstant::number(self.program.type_info(), owner, &BigUint::from(n))
     }
 
-    /// The naturals below `n`, counted up, written whole.
+    /// Returns the list of the naturals below `n` in ascending order, encoded
+    /// whole.
     fn counted(&mut self, n: u8) -> OwnedConstant {
         let bytes: Vec<u8> = (0..n).collect();
         let known = self.program.intern_byte_spine(self.list, &bytes).unwrap();
@@ -526,7 +529,7 @@ impl Lists {
     }
 }
 
-/// How much of `limits` evaluating `function` spends, or why it stops.
+/// Returns the result of evaluating `function` and the work spent on it.
 fn spent(
     lists: &Lists,
     function: FnId,
@@ -538,9 +541,9 @@ fn spent(
     Ok((value, limits.work - budget.remaining))
 }
 
-/// Walking down a known list to an element shares what is left at each
-/// step rather than copying it: the walk costs the steps, not the steps
-/// times the list's size.
+/// Each step down a known list shares the rest instead of copying it. The cost
+/// is therefore proportional to the number of steps, and doesn't depend on the
+/// length of the list.
 #[test]
 fn walks_a_list_in_steps_of_its_length() {
     let mut lists = Lists::new();
@@ -556,9 +559,8 @@ fn walks_a_list_in_steps_of_its_length() {
         .unwrap();
         same(&value, &lists.natural(at));
     }
-    // The same hundred steps down a list two and a half times as long cost
-    // about the same; a copy of the rest at each step would cost about
-    // three times as much.
+    // A hundred steps down a list two and a half times as long cost about the
+    // same. Copying the rest at each step would cost about three times as much.
     let shorter = lists.counted(100);
     let costs: Vec<_> = [shorter, list.clone()]
         .into_iter()
@@ -569,7 +571,6 @@ fn walks_a_list_in_steps_of_its_length() {
         })
         .collect();
     assert!(costs[1] * 2 < costs[0] * 3, "{costs:?}");
-    // Past the end there is no element.
     let (value, _) = spent(
         &lists,
         lists.nth,
@@ -578,7 +579,7 @@ fn walks_a_list_in_steps_of_its_length() {
     )
     .unwrap();
     same(&value, &lists.natural(0));
-    // A list too large to hold is refused whether it is copied or shared.
+    // A list above the size limit is rejected even if it would be shared.
     let small = FoldLimits {
         max_bytes: 100,
         ..limits
@@ -589,8 +590,8 @@ fn walks_a_list_in_steps_of_its_length() {
     );
 }
 
-/// A list built an element at a time holds what it was put before rather
-/// than copying it, and reads back as the same list written whole.
+/// A list built one element at a time shares each rest instead of copying it.
+/// It is equal to the same list encoded whole.
 #[test]
 fn builds_a_list_in_steps_of_its_length() {
     let mut lists = Lists::new();
@@ -610,8 +611,8 @@ fn builds_a_list_in_steps_of_its_length() {
     )
     .unwrap();
     same(&built, &lists.counted(250));
-    // Twice as long costs about twice as much; a copy of the rest at each
-    // step would make it about four times.
+    // A list twice as long costs about twice as much to build. Copying the rest
+    // at each step would cost about four times as much.
     let (_, half) = spent(
         &lists,
         lists.count_down,
@@ -620,7 +621,6 @@ fn builds_a_list_in_steps_of_its_length() {
     )
     .unwrap();
     assert!(cost < half * 3, "{half} then {cost}");
-    // Walking what was built finds each element where it was put.
     for at in [0, 1, 70, 249] {
         let (value, _) = spent(
             &lists,
@@ -631,14 +631,14 @@ fn builds_a_list_in_steps_of_its_length() {
         .unwrap();
         same(&value, &lists.natural(at));
     }
-    // And a rest of one is what remains of the other, shared or not.
+    // A list too short to share is also equal to the one encoded whole.
     let (short, _) = spent(&lists, lists.count_down, &[lists.natural(3), nil], limits).unwrap();
     same(&short, &lists.counted(3));
 }
 
-/// For each of `calls`, a definition taking nothing that calls the named
-/// function on known values; whether each became a value once folded
-/// within `limits`.
+/// Declares a definition without parameters for each of `calls`, folds the
+/// program within `limits`, and returns whether each definition became a
+/// constant.
 fn folded(
     lists: &mut Lists,
     calls: &[(String, FnId, Vec<OwnedConstant>)],
@@ -681,9 +681,11 @@ impl Lists {
     }
 }
 
-/// A list built from a few small values, such as a table filled in by a
-/// loop, is left to be built: as a value it would be larger than the code
-/// that makes it. A short one, or an element read from a long one, folds.
+/// A long list built from a few small values, such as a table filled by a loop,
+/// isn't folded, because the constant would be larger than the code that builds
+/// it.
+///
+/// A short list, and an element read from a long one, are folded.
 #[test]
 fn leaves_a_large_built_value_to_be_computed() {
     let mut lists = Lists::new();
@@ -708,9 +710,9 @@ fn leaves_a_large_built_value_to_be_computed() {
     );
 }
 
-/// A call declined for want of work is not tried again by the next
-/// definition making it with no more to spend, so the pass has work left
-/// for what does fold.
+/// If a call exceeds the work limit, a later definition with the same call and
+/// no more work to spend doesn't try it again. The pass then has work left for
+/// calls that do fold.
 #[test]
 fn remembers_a_declined_call() {
     let mut lists = Lists::new();
@@ -733,9 +735,10 @@ fn remembers_a_declined_call() {
     assert!(folded[10], "the pass kept work for the last");
 }
 
-/// How many calls are left in each of some definitions once folded. Each reads
-/// the last element of a list of 250, after as many earlier ones as `earlier`
-/// says for it. `limits` is given what reading the last takes.
+/// Returns the number of calls left in each definition after folding.
+///
+/// Definition `i` reads `earlier[i]` other elements of a list of 250, then the
+/// last one. `limits` is passed the work that reading the last element takes.
 fn reads_left(earlier: &[usize], limits: impl Fn(u64) -> FoldLimits) -> Vec<usize> {
     let mut lists = Lists::new();
     let long = lists.counted(250);
@@ -779,9 +782,9 @@ fn reads_left(earlier: &[usize], limits: impl Fn(u64) -> FoldLimits) -> Vec<usiz
         .collect()
 }
 
-/// What gives a value takes nothing from its definition: ten reads that each
-/// take most of its allowance all fold, and so does one after them. The
-/// definitions after it have as much to fold with.
+/// A definition isn't charged for calls that fold to a value. Eleven reads
+/// fold, although each takes most of the definition's allowance, and later
+/// definitions can fold as much.
 #[test]
 fn charges_a_definition_only_for_what_is_declined() {
     let within = |whole| FoldLimits {
@@ -791,7 +794,7 @@ fn charges_a_definition_only_for_what_is_declined() {
     assert_eq!(reads_left(&[10, 0, 1], within), [0, 0, 0]);
 }
 
-/// The pass still pays for every value, so what may be spent has an end.
+/// The pass is charged for every value, so its total work stays bounded.
 #[test]
 fn charges_the_pass_for_every_value() {
     let within = |whole| FoldLimits {

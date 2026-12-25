@@ -1,10 +1,10 @@
-//! A type shaped as a sequence that the program uses as a chain.
+//! Choose the types that are stored as chains of cells instead of buffers.
 //!
-//! A type with an empty constructor and a step of one value and the rest
-//! is a sequence, stored as a buffer: it grows at one end where nothing
-//! else references it, and a walk reads it without following a reference.
-//! A step built on a value that is still in use cannot be written into
-//! that value's buffer, so the whole buffer is copied for one more element:
+//! A type with an empty constructor and a constructor of one element and the
+//! rest has the shape of a sequence. It is normally stored in a buffer. A
+//! buffer can grow at one end while nothing else references it, and iterating
+//! over it follows no pointers. If a program adds an element to a value that it
+//! still uses, the whole buffer is copied:
 //!
 //! ```text
 //! forked(placement, column) =
@@ -12,29 +12,29 @@
 //!   Pair(first, Queen(column + 1, placement)) // so its buffer is copied
 //! ```
 //!
-//! A search that tries every move from one position copies the position
-//! for each move. Stored as a chain, where each step is a cell that
-//! references the next, the same step is one cell and the value it extends
-//! is shared. So a type becomes a chain here, before anything is
-//! recognized of sequences, where all of these are true:
+//! A search that tries every move from a position copies the position for each
+//! move. In a chain, each constructor is a cell that points to the rest, so
+//! each move takes one new cell and shares the position.
 //!
-//! - **It is extended while in use.** A step is built on a local that is
-//!   read again afterwards, or the local is passed to a parameter that the
-//!   callee builds a step on, and read again after the call.
-//! - **Nothing reads it as a list.** No definition recognized as a sequence
-//!   operation takes or returns it. A buffer gives its length, a run of its
-//!   elements, a replaced element and an element added at its end without
-//!   a walk, and a chain gives none of them.
-//! - **It never leaves the program.** No external routine takes or returns
-//!   it, since a routine reads a buffer.
-//! - **No walk of it waits on itself.** A cycle of calls with a call
-//!   outside tail position uses stack for every iteration. Later passes
-//!   make such a cycle a loop where it builds or walks a sequence, and not
-//!   where it builds or walks a chain. So such a cycle may neither return
-//!   the type nor pass itself a different value of it.
+//! A type becomes a chain if all of these are true. The pass runs before
+//! sequence operations are recognized for the other passes.
 //!
-//! Only the type's shape changes. Its constructors, its constants and
-//! every definition stay as written. Enter through [`chains`].
+//! - A value is extended while in use. Either a constructor is applied to a
+//!   local that is read again afterwards, or the local is passed to a parameter
+//!   that the callee extends and is read again after the call.
+//! - No recognized sequence operation takes or returns the type. A buffer gives
+//!   the length, a slice, a replaced element or an appended element without
+//!   iterating, and a chain can't.
+//! - No external routine takes or returns the type, because routines read
+//!   buffers. The same goes for the program's entry.
+//! - No recursion on the type needs the stack. A call cycle with a call outside
+//!   tail position uses stack for each iteration. Later passes turn such a
+//!   cycle into a loop if it builds or reads a sequence, but not if it builds
+//!   or reads a chain. So the cycle may not return the type, or pass itself a
+//!   different value of the type.
+//!
+//! Only the shape of the type changes. Its constructors, its constants and
+//! every definition stay the same.
 
 use std::rc::Rc;
 
@@ -44,14 +44,12 @@ use super::facts::Recognised;
 use super::walk;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, TypeId, TypeShape, type_shape};
 
-/// Make a chain of every type the program uses as one.
 pub(crate) fn chains(program: &mut Program) {
     for ty in chained(program) {
         program.chain(ty);
     }
 }
 
-/// The types shaped as sequences that the program uses as chains.
 fn chained(program: &Program) -> Vec<TypeId> {
     let mut found = Candidates::of(program);
     if found.0.iter().all(|&extended| !extended) {
@@ -66,7 +64,7 @@ fn chained(program: &Program) -> Vec<TypeId> {
         .collect()
 }
 
-/// Which types are extended while in use, less those declined since.
+/// For each type, whether it is extended while in use and hasn't been declined.
 struct Candidates(Vec<bool>);
 
 impl Candidates {
@@ -90,7 +88,8 @@ impl Candidates {
         self.0[ty.index()] = false;
     }
 
-    /// Decline every type a recognized sequence operation takes or returns.
+    /// Declines every type that a recognized sequence operation takes or
+    /// returns.
     fn decline_listed(&mut self, program: &Program, recognised: &Recognised) {
         for id in program.function_ids() {
             if recognised.sequences[id.index()].is_some() {
@@ -101,8 +100,8 @@ impl Candidates {
         }
     }
 
-    /// Decline every type in a value an external routine or the entry
-    /// takes or returns.
+    /// Declines every type that an external routine or the entry takes or
+    /// returns, including the types of fields.
     fn decline_external(&mut self, program: &Program) {
         let mut seen = vec![false; program.types().len()];
         let mut waiting: Vec<TypeId> = program
@@ -120,8 +119,8 @@ impl Candidates {
         }
     }
 
-    /// Decline every sequence that a cycle of calls with a call outside
-    /// tail position returns, or passes itself changed.
+    /// Declines every sequence that a call cycle returns or passes to itself
+    /// changed, if the cycle has a call outside tail position.
     fn decline_waiting(&mut self, program: &Program) {
         let direct = Direct::of(program);
         for round in &program.graph().rounds {
@@ -141,17 +140,16 @@ impl Candidates {
     }
 }
 
-/// The types of a definition's parameters and of its result.
 fn signature(program: &Program, id: FnId) -> impl Iterator<Item = &TypeId> {
     (program.params(id).iter()).chain([&program.function(id).result])
 }
 
-/// The type of every field of every constructor of `ty`.
 fn fields(program: &Program, ty: TypeId) -> impl Iterator<Item = TypeId> + '_ {
     (program.ctors(ty).iter()).flat_map(|ctor| program.types_of(ctor.fields).iter().copied())
 }
 
-/// Whether `id` calls a definition of its `round` outside tail position.
+/// Returns whether `id` calls a definition of its call cycle outside tail
+/// position.
 fn waits(program: &Program, round: &[FnId], id: FnId) -> bool {
     (program.function(id).body()).is_some_and(|body| waits_in(program, round, body))
 }
@@ -169,8 +167,9 @@ fn waits_in(program: &Program, round: &[FnId], body: Body) -> bool {
         }
 }
 
-/// The sequences in each argument `id` passes to its `round`, except its
-/// own parameter passed to itself in the same position.
+/// Returns the sequences in the arguments that `id` passes to its call cycle.
+/// An argument is skipped if `id` passes its own parameter to itself in the
+/// same position.
 fn changed<'a>(
     program: &'a Program,
     direct: &'a Direct,
@@ -192,10 +191,11 @@ fn changed<'a>(
         })
 }
 
-/// The sequences a value of each type contains directly: the type itself
-/// where it is one, and those among its fields. A field of a recursive type
-/// contains none, since its values are stored behind a reference whatever
-/// they contain.
+/// For each type, the sequences that its values contain directly: the type
+/// itself if it is a sequence, and those of its fields.
+///
+/// A recursive type's fields are left out, because its values are always stored
+/// behind a pointer.
 struct Direct(Vec<Vec<TypeId>>);
 
 impl Direct {
@@ -232,8 +232,8 @@ impl Direct {
     }
 }
 
-/// Whether `found` is true of a type among `from` or of a field of one,
-/// reading the fields only of the types `through` allows.
+/// Returns whether `found` is true of a type in `from` or of a type nested in
+/// its fields. Only the fields of types that pass `through` are searched.
 fn reaches(
     program: &Program,
     from: impl IntoIterator<Item = TypeId>,
@@ -256,7 +256,6 @@ fn reaches(
     false
 }
 
-/// The step of a sequence, and which of its fields is the rest.
 fn step(program: &Program, ty: TypeId) -> Option<Step> {
     match type_shape(program, ty) {
         TypeShape::Sequence {
@@ -277,8 +276,8 @@ struct Step {
     rest: usize,
 }
 
-/// Which parameters each definition builds a step on, directly or by
-/// passing one to a definition that does.
+/// For each definition, the parameters that it extends, either itself or by
+/// passing them to a definition that does.
 struct Extends(Vec<Vec<bool>>);
 
 impl Extends {
@@ -313,9 +312,9 @@ impl Extends {
         }
     }
 
-    /// Each local `expr` builds a step on, with the sequence's type: the
-    /// rest of a step it constructs, and each argument to a parameter the
-    /// callee builds a step on.
+    /// Calls `found` with each local that `expr` extends and the type of the
+    /// sequence. `expr` extends the rest of a sequence that it constructs, and
+    /// each argument to a parameter that the callee extends.
     fn extended(&self, program: &Program, expr: ExprId, found: &mut impl FnMut(TypeId, Atom)) {
         match program.expr(expr) {
             Expr::Con(ctor, args) => {
@@ -339,19 +338,24 @@ impl Extends {
     }
 }
 
-/// A match some body is an arm of: the level it binds, where it stands in
-/// its own body, and that body's last reads. The expressions after it and
-/// its arms read the same local at every level below the one it binds.
+/// A match that encloses the body being scanned. `level` is the level that the
+/// match binds, `at` is its position in its own body, and `last` has the last
+/// reads of that body.
+///
+/// A local below `level` has the same level in the arms and after the match.
 struct After {
     level: usize,
     at: usize,
     last: Rc<LastReads>,
 }
 
-/// Where each local is last read among a body's expressions, by level. An
-/// arm's own locals are entered too, at the levels they share with the
-/// body's later ones. Nothing asks about those: a local is asked about only
-/// past the expression that binds it, which no arm before that reads.
+/// The position of the last expression of a body that reads each local, by
+/// level.
+///
+/// An arm's own locals are recorded too, under levels that later bindings of
+/// the body reuse. This is harmless, because a local is only looked up for
+/// reads after the expression that binds it, and no arm after that reuses its
+/// level.
 struct LastReads(FxHashMap<usize, usize>);
 
 impl LastReads {
@@ -367,7 +371,6 @@ impl LastReads {
         Self(last)
     }
 
-    /// Whether an expression after the one at `at` reads local `level`.
     fn after(&self, at: usize, level: usize) -> bool {
         self.0.get(&level).is_some_and(|&last| last > at)
     }
@@ -379,10 +382,11 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
-    /// Mark in `extended` each sequence that `body` builds a step on where
-    /// the local it extends is read again: in the same expression, later in
-    /// `body`, or after a match that `body` is an arm of. `body` binds from
-    /// `depth`.
+    /// Marks in `extended` each sequence that `body` extends while the extended
+    /// local is still in use.
+    ///
+    /// The local is in use if it is read again in the same expression, later in
+    /// `body`, or after an enclosing match.
     fn body(&self, body: Body, depth: usize, outer: &mut Vec<After>, extended: &mut [bool]) {
         let program = self.program;
         let exprs: Vec<ExprId> = (program.bindings(body.bindings).iter().copied())

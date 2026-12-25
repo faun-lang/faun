@@ -1,15 +1,15 @@
-//! Small affine summaries for recognized natural arithmetic.
+//! Describe natural arithmetic as `c + k1 * x1 + k2 * x2 + ..` where possible.
 //!
-//! These are facts about existing five-node Barb terms, not another term
-//! language. They stop at nonlinear products and at a small term count, so
-//! analysis never expands a general polynomial.
+//! The descriptions are facts about Barb expressions and don't replace them. A
+//! product of two unknown values has none, and neither does a sum of too many
+//! terms, so the analysis stays small.
 
 use super::{Atom, ConstantView, Expr, ExprId, FnId, Local, Operation, Program};
 
 use std::fmt;
 
-/// Enough independent terms for ordinary indexes, offsets and small formulas
-/// without turning this into a symbolic-algebra system.
+/// The maximum number of terms, which is enough for ordinary indexes and
+/// offsets.
 const TERM_LIMIT: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +85,8 @@ impl Affine {
     }
 }
 
-/// Derive one summary per expression where every lexical occurrence agrees.
+/// Returns the form of each expression. An expression that several bodies share
+/// has one only if it is the same in all of them.
 pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Vec<Option<Affine>> {
     let mut analysis = Analysis {
         program,
@@ -157,8 +158,8 @@ impl Analysis<'_> {
                 }
                 None
             }
-            // Constructor arithmetic is left to lowering. Recognized calls
-            // are the canonical semantic boundary this analysis needs.
+            // `Succ` isn't followed here. Lowering handles arithmetic written
+            // with constructors.
             Expr::Con(..) => None,
         };
         self.record(id, stored.clone());

@@ -1,9 +1,9 @@
-//! Storage for terms, independent of declarations and rewrite policy.
+//! Storage for expressions, bodies and arms.
 //!
-//! Runs remain contiguous and expressions keep stable IDs while appending.
-//! Replacing the arena invalidates those IDs and ranges; Program coordinates
-//! replacement with the remapped function roots. IDs remain unbranded, and
-//! construction still assumes well-formed references and lexical scopes.
+//! A range refers to consecutive entries, and an `ExprId` stays valid as
+//! entries are added. Replacing the arena makes them all invalid, so `Program`
+//! must update the root of each function too. An ID doesn't record which arena
+//! it belongs to, and nothing here checks that references and scopes are valid.
 
 use super::places::{PlaceId, Places};
 use super::program::Derived;
@@ -16,18 +16,17 @@ pub(super) struct TermArena {
     atoms: Vec<Atom>,
     bindings: Vec<ExprId>,
     arms: Vec<Arm>,
-    /// Where source wrote each expression, for those it is known of. An
-    /// expression past the end has no place, so a program that recorded none
-    /// stores none.
+    /// The source location of each expression, if it is known. Expressions past
+    /// the end have none, so a program without locations stores nothing.
     placed: Derived<Vec<Option<PlaceId>>>,
-    /// Where source wrote what is being written now: the place of each
-    /// expression pushed without one of its own.
+    /// The source location of the code being written. New expressions get it
+    /// unless they have a location of their own.
     writing: Derived<Option<PlaceId>>,
     places: Derived<Places>,
 }
 
 impl TermArena {
-    /// An empty arena for the program whose places are `places`.
+    /// Returns an empty arena for a program with these source locations.
     pub(super) fn of(places: Places) -> Self {
         Self {
             places: Derived(places),
@@ -39,17 +38,18 @@ impl TermArena {
         &self.places.0
     }
 
-    /// Write what follows in place of what source wrote at `place`, within
-    /// whatever was being written. Returns what to pass [`Self::resume`]
-    /// afterwards.
+    /// Sets the source location of the code written next, inside the current
+    /// one. Returns the previous location, which must be passed to
+    /// [`Self::resume`] afterwards.
     pub(super) fn write_at(&mut self, place: Option<PlaceId>) -> Option<PlaceId> {
         let outer = self.writing.0;
         self.writing.0 = self.places.0.join(place, outer);
         outer
     }
 
-    /// Write what follows in place of nothing source wrote, as a definition
-    /// written whole is. Returns what to pass [`Self::resume`] afterwards.
+    /// Clears the source location for the code written next, such as a new
+    /// definition. Returns the previous location, which must be passed to
+    /// [`Self::resume`] afterwards.
     pub(super) const fn write_anew(&mut self) -> Option<PlaceId> {
         self.writing.0.take()
     }
@@ -58,8 +58,8 @@ impl TermArena {
         self.writing.0 = outer;
     }
 
-    /// Where source wrote the expression `id` came from. A pass that writes
-    /// an expression without saying so leaves it with none.
+    /// Returns the source location of `id`. It has none if the pass that wrote
+    /// it didn't set one.
     pub(super) fn place(&self, id: ExprId) -> Option<PlaceId> {
         self.placed.0.get(id.index()).copied().flatten()
     }
@@ -74,7 +74,7 @@ impl TermArena {
         }
     }
 
-    /// [`Self::push`], for an expression that stands where one at `place` did.
+    /// Adds an expression that replaces one at the location `place`.
     pub(super) fn push_at(&mut self, expr: Expr, place: Option<PlaceId>) -> ExprId {
         let id = self.exprs.push(expr);
         self.set_place(id, self.places.0.join(place, self.writing.0));
@@ -105,7 +105,8 @@ impl TermArena {
         &self.arms[range.range()]
     }
 
-    // Mutating walks copy one stable slot before appending or rewriting.
+    // These return copies, so the caller can change the arena while it goes
+    // through a range.
     pub(super) fn binding(&self, at: usize) -> ExprId {
         self.bindings[at]
     }
@@ -118,8 +119,8 @@ impl TermArena {
         self.push_at(expr, None)
     }
 
-    /// Accept copied or mapped arguments without requiring a temporary vector.
-    /// Check the run before writing; a panicking iterator is not rolled back.
+    /// Stores arguments from an iterator, which saves collecting them first. If
+    /// the iterator panics, the entries that it added stay in the arena.
     pub(super) fn store_atoms(&mut self, atoms: impl ExactSizeIterator<Item = Atom>) -> Range {
         let range = Range::of(self.atoms.len(), atoms.len());
         self.atoms.extend(atoms);
@@ -138,7 +139,8 @@ impl TermArena {
     }
 }
 
-/// Copy a run only on its first edit. Other bodies may still refer to the original.
+/// Sets one entry of a run. The first change copies the run, because other
+/// bodies may still use the original.
 fn replace<T: Copy>(pool: &mut Vec<T>, original: Range, run: &mut Range, at: usize, value: T) {
     if *run == original {
         *run = Range::of(pool.len(), original.len());
@@ -150,8 +152,9 @@ fn replace<T: Copy>(pool: &mut Vec<T>, original: Range, run: &mut Range, at: usi
 type Edit<'a> = dyn FnMut(&mut TermArena, ExprId) -> Option<Expr> + 'a;
 
 impl TermArena {
-    /// Replace expressions without changing local levels. Keep the IDs of
-    /// untouched siblings and copy only paths from edits to the root.
+    /// Replaces the expressions for which `edit` returns a new one. The levels
+    /// of locals don't change. Only the edited expressions and the matches
+    /// around them get new IDs.
     pub(super) fn rewrite(&mut self, body: Body, edit: &mut Edit<'_>) -> Body {
         let mut bindings = body.bindings;
         for (at, slot) in body.bindings.range().enumerate() {

@@ -1,4 +1,5 @@
-//! What a loop does with a list one match chose, done in the match's arms.
+//! Move the end of a loop's body into the arms of a match that chooses its next
+//! list.
 //!
 //! ```text
 //! next = match x                      match x
@@ -7,9 +8,11 @@
 //! walk(rest, next)                      B -> walk(rest, built)
 //! ```
 //!
-//! Fusion follows a loop's list along each path to the next call, and a join
-//! with nothing, or with one element, is then neither. The same holds of
-//! `next = join(built, match x ..)`, which is `flat_map` keeping some.
+//! Fusion follows a loop's list along each path to the next call. After this
+//! rewrite, a path that adds nothing has no join at all, and a path that adds
+//! one element has a plain append. The same works for
+//! `next = join(built, match x ..)`, which is how `flat_map` keeps only some
+//! elements.
 
 use crate::sequence::sequence;
 use crate::walk;
@@ -17,13 +20,14 @@ use crate::{Body, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation};
 
 use super::{Recognised, Rewrite};
 
-/// The most expressions following the match that each arm repeats.
+/// The maximum number of bindings after the match that are copied into each
+/// arm.
 const MOST_REPEATED: usize = 4;
 
-/// The most ways through the match.
+/// The maximum number of paths through the match.
 const MOST_WAYS: usize = 4;
 
-/// Each definition with a match [`Chosen::arms`] finds.
+/// Returns the definitions that have a match to rewrite.
 pub(super) fn choosing(program: &mut Program) -> Vec<FnId> {
     let recognised = program.recognised().clone();
     program
@@ -41,7 +45,7 @@ pub(super) fn choosing(program: &mut Program) -> Vec<FnId> {
         .collect()
 }
 
-/// What one match chooses for the next step of `walk`.
+/// A search for matches that choose the next list of the loop `walk`.
 struct Chosen<'p> {
     program: &'p Program,
     recognised: &'p Recognised,
@@ -49,8 +53,8 @@ struct Chosen<'p> {
 }
 
 impl Chosen<'_> {
-    /// Whether `body`, whose first binding is local `level`, or an arm in it
-    /// has such a match.
+    /// Returns whether `body`, or an arm in it, has a match to rewrite. The
+    /// first binding of `body` has level `level`.
     fn within(&self, body: Body, level: usize) -> bool {
         let bindings = body.bindings.range();
         let tail = level + bindings.len();
@@ -71,8 +75,9 @@ impl Chosen<'_> {
         })
     }
 
-    /// Whether the binding at `at` takes a value apart to walk a list in it,
-    /// so what reads the walk's own list goes in the arm beside it.
+    /// Returns whether the binding at `at` is a match with a single arm that
+    /// ends by calling a function that returns a list. The expressions that
+    /// follow can move into that arm.
     fn opens(&self, at: usize) -> bool {
         let Expr::Match(_, arms) = self.program.expr(self.program.terms.binding(at)) else {
             return false;
@@ -86,8 +91,8 @@ impl Chosen<'_> {
         sequence(self.program, self.program.function(callee).result).is_some()
     }
 
-    /// The arms of the binding at `at`, which binds local `level`, where the
-    /// rest of `body` can be repeated in each.
+    /// Returns the arms of the binding at `at`, which has level `level`, if the
+    /// rest of `body` can be copied into each of them.
     fn arms(&self, body: Body, at: usize, level: usize) -> Option<Range> {
         let Expr::Call(next, passed) = self.program.expr(body.tail) else {
             return None;
@@ -116,7 +121,7 @@ impl Chosen<'_> {
         suits.then_some(arms)
     }
 
-    /// Whether `id` puts the list `last` after another.
+    /// Returns whether `id` joins the list `last` to the end of another list.
     fn joins(&self, id: ExprId, last: Local) -> bool {
         let Expr::Call(callee, args) = self.program.expr(id) else {
             return false;
@@ -125,8 +130,8 @@ impl Chosen<'_> {
             && self.program.atoms(args)[1].0 == last
     }
 
-    /// Whether each way through `choice` appends to a list of the walk's or
-    /// leaves it as it was, and one of them appends.
+    /// Returns whether each path through `choice` appends to a list or returns
+    /// a parameter of the loop unchanged. At least one path must append.
     fn appends_or_keeps(&self, choice: ExprId) -> bool {
         let params = self.program.params(self.walk).len();
         let mut appends = false;
@@ -140,7 +145,8 @@ impl Chosen<'_> {
         }) && appends
     }
 
-    /// Whether each way through `choice` ends in a list written there.
+    /// Returns whether each path through `choice` ends in a construction or a
+    /// constant.
     fn short(&self, choice: ExprId) -> bool {
         self.each_way(choice, |expr| {
             matches!(expr, Expr::Con(..) | Expr::Static(_))
@@ -157,9 +163,9 @@ impl Chosen<'_> {
 }
 
 impl Rewrite<'_> {
-    /// The arms of the binding at `at` where what follows it goes into them.
-    /// The bodies read here are the definition's own, so a local's level in
-    /// `body` is how many are in reach.
+    /// Returns the arms of the binding at `at` if the rest of `body` moves into
+    /// them. `body` must come from the original definition, where a local's
+    /// level is the number of locals in scope.
     pub(super) fn repeats_in_arms(&self, body: Body, at: usize, level: usize) -> Option<Range> {
         let walk = self.arms_of?;
         let chosen = Chosen {

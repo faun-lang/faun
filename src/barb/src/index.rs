@@ -1,9 +1,11 @@
-//! Store compiler entities in flat pools addressed by four-byte typed indices.
+//! Typed pools. Each pool has its own four-byte index type, so an index into
+//! one pool can't be used with another.
 //!
-//! Separate index types prevent cross-pool access. Contiguous ranges avoid
-//! allocating each argument list separately.
+//! A list that belongs to an entry, such as a call's arguments, is a [`Range`]
+//! of a shared pool. This saves an allocation per list.
 
-/// The optional `at` visibility restricts who can create an ID.
+/// Declares ID types, each a `u32` in a struct. `; at $vis` sets the visibility
+/// of the constructor, so a module can prevent others from creating IDs.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __index {
@@ -21,7 +23,7 @@ macro_rules! __index {
         impl $name {
             /// # Panics
             ///
-            /// If the program outgrew the four billion of these it may have.
+            /// If `index` doesn't fit in `u32`.
             #[inline]
             #[must_use]
             $at fn at(index: usize) -> Self {
@@ -49,7 +51,7 @@ macro_rules! __index {
         impl $name {
             /// # Panics
             ///
-            /// If the program outgrew the four billion of these it may have.
+            /// If `index` doesn't fit in `u32`.
             #[inline]
             #[must_use]
             $vis fn at(index: usize) -> Self {
@@ -67,13 +69,14 @@ macro_rules! __index {
 
 pub use crate::__index as index;
 
-/// Index conversion must round trip and reject unrepresentable positions.
+/// A typed index into a [`Pool`]. `Self::at(i).index()` must return `i`, and
+/// `at` must panic if the type can't represent `i`.
 pub trait Id: Copy {
     fn at(index: usize) -> Self;
     fn index(self) -> usize;
 }
 
-/// Appending never changes existing IDs.
+/// Values stored by ID. Adding a value doesn't change existing IDs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pool<I, T> {
     entries: Vec<T>,
@@ -101,7 +104,8 @@ impl<I: Id, T> FromIterator<T> for Pool<I, T> {
 }
 
 impl<I: Id, T> Pool<I, T> {
-    /// Discard all entries and IDs, retaining storage for the next pool.
+    /// Removes every entry, which invalidates the pool's IDs. The allocation is
+    /// kept for reuse.
     pub fn clear(&mut self) {
         self.entries.clear();
     }
@@ -114,14 +118,14 @@ impl<I: Id, T> Pool<I, T> {
         }
     }
 
-    /// Discard the entries `keep` refuses, which renumbers those after them.
+    /// Keeps only the entries that pass `keep`. The IDs of the entries after a
+    /// removed one change.
     pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
         self.entries.retain(keep);
     }
 
-    /// Validate the index before adding an entry so failure leaves storage
-    /// intact.
     pub fn push(&mut self, value: T) -> I {
+        // This panics if the pool is full, before the value is added.
         let id = I::at(self.entries.len());
         self.entries.push(value);
         id
@@ -166,8 +170,8 @@ impl<I: Id, T> Pool<I, T> {
             .map(|(at, value)| (I::at(at), value))
     }
 
-    /// The iterator owns only the length, so the caller may append while
-    /// iterating.
+    /// Returns the IDs that exist now, without borrowing the pool. The caller
+    /// can add entries while it iterates.
     pub fn ids(&self) -> impl DoubleEndedIterator<Item = I> + ExactSizeIterator + use<I, T> {
         (0..self.entries.len()).map(I::at)
     }
@@ -210,7 +214,7 @@ impl<'a, I, T> IntoIterator for &'a mut Pool<I, T> {
     }
 }
 
-/// Membership uses one bit per index.
+/// A set of IDs, stored as one bit per possible ID.
 pub struct BitSet<I> {
     words: Vec<u64>,
     id: std::marker::PhantomData<fn() -> I>,
@@ -252,42 +256,38 @@ impl<I: Id> BitSet<I> {
         }
     }
 
-    /// Add `id`.
-    ///
     /// # Panics
     ///
-    /// If `id` is at or past the bound the set was built for.
+    /// If `id` is at or past the bound given to [`Self::new`], rounded up to a
+    /// multiple of 64.
     pub fn insert(&mut self, id: I) {
         let (word, bit) = Self::locate(id);
         self.words[word] |= bit;
     }
 
-    /// Remove `id`.
-    ///
     /// # Panics
     ///
-    /// If `id` is at or past the bound the set was built for.
+    /// If `id` is at or past the bound given to [`Self::new`], rounded up to a
+    /// multiple of 64.
     pub fn remove(&mut self, id: I) {
         let (word, bit) = Self::locate(id);
         self.words[word] &= !bit;
     }
 
-    /// Whether `id` is a member.
-    ///
     /// # Panics
     ///
-    /// If `id` is at or past the bound the set was built for.
+    /// If `id` is at or past the bound given to [`Self::new`], rounded up to a
+    /// multiple of 64.
     #[must_use]
     pub fn contains(&self, id: I) -> bool {
         let (word, bit) = Self::locate(id);
         self.words[word] & bit != 0
     }
 
-    /// Add every member of a set over the same bound.
-    ///
     /// # Panics
     ///
-    /// If `other` was built for a different bound.
+    /// If the bounds of the two sets differ after rounding up to a multiple of
+    /// 64.
     pub fn union_with(&mut self, other: &Self) {
         assert_eq!(self.words.len(), other.words.len(), "sets over one bound");
         for (stored, &added) in self.words.iter_mut().zip(&other.words) {
@@ -295,11 +295,10 @@ impl<I: Id> BitSet<I> {
         }
     }
 
-    /// Remove every member of a set over the same bound.
-    ///
     /// # Panics
     ///
-    /// If `other` was built for a different bound.
+    /// If the bounds of the two sets differ after rounding up to a multiple of
+    /// 64.
     pub fn subtract(&mut self, other: &Self) {
         assert_eq!(self.words.len(), other.words.len(), "sets over one bound");
         for (stored, &removed) in self.words.iter_mut().zip(&other.words) {
@@ -307,11 +306,11 @@ impl<I: Id> BitSet<I> {
         }
     }
 
-    /// Members in ascending order.
+    /// Returns the members in ascending order.
     ///
     /// # Panics
     ///
-    /// Never for a set whose bound its IDs can represent.
+    /// Never, because every member was inserted as an `I`.
     pub fn iter(&self) -> impl Iterator<Item = I> + '_ {
         self.words.iter().enumerate().flat_map(|(at, &word)| {
             let mut rest = word;
@@ -331,12 +330,13 @@ impl<I: Id> BitSet<I> {
     }
 }
 
-/// Iteration scales with the number of members, independently of the size of
-/// the index space.
+/// A set of IDs that takes time proportional to its members to iterate, however
+/// large its bound is.
 #[derive(Clone, Debug)]
 pub struct SparseSet<I> {
     dense: Vec<I>,
-    /// An absent member can have a stale index in `sparse`.
+    /// The position in `dense` of each member. The entry of an ID that isn't a
+    /// member can be stale, so `contains` also checks `dense`.
     sparse: Vec<u32>,
 }
 
@@ -349,12 +349,10 @@ impl<I: Id> SparseSet<I> {
         }
     }
 
-    /// Add `id`.
-    ///
     /// # Panics
     ///
-    /// If `id` is at or past the bound the set was built for, or the set
-    /// would hold four billion.
+    /// If `id` is at or past the bound given to [`Self::new`], or the set
+    /// already has 2^32 members.
     pub fn insert(&mut self, id: I) {
         if !self.contains(id) {
             self.sparse[id.index()] =
@@ -363,11 +361,11 @@ impl<I: Id> SparseSet<I> {
         }
     }
 
-    /// Remove `id`, moving the last member into its place.
+    /// Removes `id` by moving the last member into its position.
     ///
     /// # Panics
     ///
-    /// If `id` is at or past the bound the set was built for.
+    /// If `id` is at or past the bound given to [`Self::new`].
     pub fn remove(&mut self, id: I) {
         if !self.contains(id) {
             return;
@@ -380,11 +378,9 @@ impl<I: Id> SparseSet<I> {
         }
     }
 
-    /// Whether `id` is a member.
-    ///
     /// # Panics
     ///
-    /// If `id` is at or past the bound the set was built for.
+    /// If `id` is at or past the bound given to [`Self::new`].
     #[must_use]
     pub fn contains(&self, id: I) -> bool {
         let at = usize::try_from(self.sparse[id.index()]).expect("u32 fits usize");
@@ -397,35 +393,35 @@ impl<I: Id> SparseSet<I> {
         self.dense.clear();
     }
 
-    /// Add each of `ids`.
-    ///
     /// # Panics
     ///
-    /// As [`Self::insert`] does.
+    /// If [`Self::insert`] panics for one of `ids`.
     pub fn extend(&mut self, ids: impl IntoIterator<Item = I>) {
         for id in ids {
             self.insert(id);
         }
     }
 
-    /// Members have no specified order.
+    /// Returns the members in no particular order.
     #[must_use]
     pub fn members(&self) -> &[I] {
         &self.dense
     }
 }
 
-/// Empty runs retain the current end position.
+/// Appends `values` to `pool` and returns their range. The range of an empty
+/// list starts at the end of the pool.
 ///
 /// # Panics
-/// Panics if the start or length exceeds `u32`, or cloning an element panics.
+///
+/// If the start or the length doesn't fit in `u32`, or cloning a value panics.
 pub fn append_range<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
     let range = Range::of(pool.len(), values.len());
     pool.extend_from_slice(values);
     range
 }
 
-/// A range addresses contiguous entries in a pool.
+/// A run of consecutive entries in a pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Range {
     start: u32,
@@ -437,7 +433,7 @@ impl Range {
 
     /// # Panics
     ///
-    /// If the program outgrew the four billion entries a pool may hold.
+    /// If `start` or `len` doesn't fit in `u32`.
     #[must_use]
     #[inline]
     pub fn of(start: usize, len: usize) -> Self {
@@ -449,7 +445,7 @@ impl Range {
 
     /// # Panics
     ///
-    /// Never, on any machine whose pointers reach 32 bits.
+    /// Only on a machine with pointers of fewer than 32 bits.
     #[must_use]
     #[inline]
     pub fn len(self) -> usize {
@@ -468,7 +464,7 @@ impl Range {
 
     /// # Panics
     ///
-    /// Never, on any machine whose pointers reach 32 bits.
+    /// Only on a machine with pointers of fewer than 32 bits.
     #[must_use]
     #[inline]
     pub fn range(self) -> std::ops::Range<usize> {

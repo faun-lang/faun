@@ -1,16 +1,17 @@
-//! A list built backwards and reversed where it is finished, built forwards.
+//! Builds a list front to back if the program builds it back to front and then
+//! reverses it.
 //!
-//! A walk carrying an accumulator puts each element in front of it, the
-//! only end a linked list grows at, and reverses it where it stops:
+//! A walk with an accumulator can only add elements to the front of a linked
+//! list, so it reverses the list at the end:
 //!
 //! ```text
-//! f(.., acc) = f(.., [x, *acc])        f(.., acc) = f(.., acc ++ [x])
-//! f(.., acc) = reverse(acc)            f(.., acc) = acc
+//! f(.., acc) = f(.., [x, *acc])     f(.., acc) = f(.., acc ++ [x])
+//! f(.., acc) = reverse(acc)         f(.., acc) = acc
 //! ```
 //!
-//! A sequence is a buffer, which grows at its end, so the walk appends and
-//! reverses nothing. Started from an empty accumulator it returns the same
-//! list, and every caller must start it so. Enter through [`unreversed`].
+//! A list here is stored in a buffer that grows at its end, so the walk can
+//! append and doesn't need to reverse. The result is only the same if the
+//! accumulator starts empty, so every caller must pass an empty list.
 
 mod bounded;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -21,22 +22,24 @@ use super::sequence::SequenceConstructors;
 use super::terms::TermArena;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
 
-/// Rewrite every walk that pushes onto an accumulator it only ever returns
-/// reversed to append to it, where every caller starts it empty.
+/// Rewrites every walk whose accumulator starts empty and is only returned
+/// reversed, so that it appends to the accumulator.
 pub(crate) fn unreversed(program: &mut Program) {
     let recognised = program.recognised().clone();
     let callers = Callers::of(program);
     let walks: Vec<Walk> = program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id) && callers.calls_itself(id))
-        // Each accumulator can only feed its own parameter. Their
-        // pushes and reversals are disjoint even within one branch.
+        // A walk can have several accumulators. Each is only passed on as
+        // itself, so their pushes and reversals are different expressions even
+        // in one arm.
         .flat_map(|id| (0..program.params(id).len()).map(move |at| (id, at)))
         .filter_map(|(id, at)| Walk::of(program, &recognised, &callers, id, at))
         .collect();
     let mut rewritten = HashSet::default();
     for walk in walks {
-        // What was read of a body holds of that body alone.
+        // The walk describes the old body of its definition, so it can't be
+        // used once that is rewritten.
         if rewritten.contains(&walk.id) {
             continue;
         }
@@ -56,8 +59,8 @@ pub(crate) fn unreversed(program: &mut Program) {
     }
 }
 
-/// The definition putting one element after a list of the walk's type:
-/// found among those recognized, or written.
+/// Returns the append for the walk's type of list, and writes it if the program
+/// has none.
 fn append(program: &mut Program, recognised: &Recognised, walk: &Walk) -> Option<FnId> {
     let list = program.params(walk.id)[walk.accumulator];
     let SequenceConstructors {
@@ -78,18 +81,18 @@ fn append(program: &mut Program, recognised: &Recognised, walk: &Walk) -> Option
     })
 }
 
-/// What the rewritten walk has in place of one expression of the original.
+/// The replacement for one expression of the walk.
 enum Change {
-    /// A push onto the accumulator is an append to it: `element` is which
-    /// field of the push the element is.
+    /// A push onto the accumulator becomes an append. `element` is the index of
+    /// the push's field that has the element.
     Append { element: usize },
-    /// The accumulator reversed is the accumulator.
+    /// The reversed accumulator becomes the accumulator.
     Built,
 }
 
 impl Change {
-    /// What stands in place of `expr`, the changed expression or a copy of
-    /// it, appending by `append`.
+    /// Returns the replacement for `expr`, which may be a copy of the changed
+    /// expression. `append` is the definition to call.
     fn written(&self, terms: &mut TermArena, append: FnId, expr: Expr) -> Expr {
         match (self, expr) {
             (Self::Append { element }, Expr::Con(_, fields)) => {
@@ -103,8 +106,7 @@ impl Change {
     }
 }
 
-/// A walk this rewrites: which parameter is the accumulator, and what
-/// changes in its body.
+/// A walk to rewrite, with its accumulator and the changes to its body.
 struct Walk {
     id: FnId,
     accumulator: usize,
@@ -123,8 +125,8 @@ impl Walk {
             .filter(|_| callers.always_empty(program, recognised, id, accumulator))
     }
 
-    /// The walk, were its accumulator started empty: what its body alone
-    /// decides.
+    /// Returns the walk if its body allows the rewrite. The callers must still
+    /// be checked.
     fn read(
         program: &Program,
         recognised: &Recognised,
@@ -164,8 +166,8 @@ impl Walk {
     }
 }
 
-/// The last expression of `body` and of every arm inside it: what each
-/// returns to its function's caller or to a binding.
+/// Collects the last expression of `body` and of every arm inside it. These
+/// become the result of the function or the value of a binding.
 fn yields(program: &Program, body: Body, found: &mut HashSet<ExprId>) {
     found.insert(body.tail);
     for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
@@ -177,10 +179,9 @@ fn yields(program: &Program, body: Body, found: &mut HashSet<ExprId>) {
     }
 }
 
-/// How an expression reads the accumulator.
 enum Reading {
     Unread,
-    /// In a way that reads the same of the list built forwards.
+    /// A read that gives the same result for the list built front to back.
     Kept,
     Changed(Change),
     Otherwise,
@@ -192,8 +193,9 @@ struct Reader<'a> {
     id: FnId,
     accumulator: usize,
     shape: SequenceConstructors,
-    /// A push among these leaves the walk still backwards, where no
-    /// origin shows it was pushed.
+    /// The results of the body and its arms. A push isn't allowed here. A local
+    /// bound to a match could then hold the accumulator with a new element, and
+    /// its origin wouldn't show that.
     yielded: HashSet<ExprId>,
     changes: HashMap<ExprId, Change>,
     holds: bool,
@@ -210,15 +212,16 @@ impl Reader<'_> {
         }
     }
 
-    /// Whether `atom` is the accumulator, or it with an element pushed.
+    /// Returns whether `atom` is the accumulator, with or without a new
+    /// element.
     fn is_built(&self, atom: Atom, origins: &[Origin]) -> bool {
         atom.0.index() == self.accumulator
             || matches!(origins[atom.0.index()], Origin::Binding(wrote)
                 if self.pushed_element(wrote).is_some())
     }
 
-    /// Which field of `expr` is the element, where it pushes one onto the
-    /// accumulator.
+    /// If `expr` pushes an element onto the accumulator, returns the index of
+    /// the field that has the element.
     fn pushed_element(&self, expr: ExprId) -> Option<usize> {
         let Expr::Con(ctor, fields) = self.program.expr(expr) else {
             return None;
@@ -231,8 +234,9 @@ impl Reader<'_> {
             .then_some(1 - recursive)
     }
 
-    /// How a call of the walk itself with `args` reads the accumulator: any
-    /// list passed on but it would have to be reversed first.
+    /// Classifies how a recursive call with `args` reads the accumulator. The
+    /// call may pass it on or pass an empty list. Any other list would first
+    /// have to be reversed.
     fn passing(&self, args: &[Atom], origins: &[Origin]) -> Reading {
         let is_built = |atom: &Atom| self.is_built(*atom, origins);
         let passed = args[self.accumulator];
@@ -266,7 +270,6 @@ impl Reader<'_> {
         match self.program.expr(expr) {
             Expr::Call(_, args) if calls_itself => self.passing(self.program.atoms(args), origins),
             Expr::Call(callee, args) => {
-                // A definition written since recognition has no entry.
                 let reverses = self.recognised.sequences.get(callee.index())
                     == Some(&Some(SequenceOperation::ReverseOnto));
                 match self.program.atoms(args) {

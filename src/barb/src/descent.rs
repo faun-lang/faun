@@ -1,4 +1,4 @@
-//! A definition taking two numbers down together is a subtraction.
+//! Rewrite a function that counts two numbers down together as a subtraction.
 //!
 //! ```text
 //! f(.. a .. b ..) = match a
@@ -8,12 +8,10 @@
 //!     step(y) => f(.. x .. y ..)
 //! ```
 //!
-//! steps both down until one is nought, with nothing else changing on the
-//! way, so it answers what its base cases answer for `a` less `b` and `b`
-//! less `a`: of those two, at least one is nought, and where the first is
-//! not the second is. Written that way it walks nothing, calls nothing but
-//! two subtractions, and calls itself not at all, so a caller may take it
-//! in whole where it once had to call it:
+//! This recursion subtracts one from both numbers until one of them is zero,
+//! and changes nothing else. The base cases then see `a - b` and `b - a`, where
+//! a difference below zero is zero. So the function can be written without
+//! recursion:
 //!
 //! ```text
 //! f(.. a .. b ..) =
@@ -24,13 +22,12 @@
 //!     step(x) => E2 with a', b' for a, b
 //! ```
 //!
-//! A signed number's sum is written this way, where its signs differ, and
-//! it is a loop as long as the smaller magnitude until it is not.
+//! A caller can now inline it. Without this, adding two signed numbers with
+//! different signs would loop as many times as the smaller magnitude.
 //!
-//! Nothing is recognized by name: the equation's shape is what is read,
-//! and the subtraction is whichever definition is recognized as natural
-//! monus over that type, or one written here in the shape the recognizer
-//! reads where the program has none.
+//! The function is recognized by its shape, so names don't matter. The
+//! subtraction is a definition that was recognized as natural monus on the same
+//! type. If the program has none, one is written here.
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
@@ -38,7 +35,6 @@ use super::program::FunctionBody;
 use super::walk::{calls, split_arms, top_match};
 use super::{Atom, Body, CtorId, Expr, FnId, Local, Operation, Program, TypeId, TypeShape};
 
-/// Rewrite every definition of that shape.
 pub(crate) fn descend(program: &mut Program) {
     let recognised = program.recognised().clone();
     let count = program.functions().len();
@@ -57,17 +53,16 @@ pub(crate) fn descend(program: &mut Program) {
     program.replace_bodies(bodies);
 }
 
-/// Where a definition of the shape takes its two numbers down, and the
-/// arms answering once one of them is zero.
+/// A function of the shape described above.
 struct Descent {
     number: TypeId,
-    /// The parameters taken down, the first the one matched first.
+    /// The parameters that are counted down. `first` is matched first.
     first: usize,
     second: usize,
-    /// What answers where the first is zero, and where only the second is.
+    /// The results if the first is zero, and if only the second is.
     first_empty: Body,
     second_empty: Body,
-    /// The constructors, in the order a match on the type takes them.
+    /// The constructors, in the order of the arms of a match on the type.
     arms: [CtorId; 2],
     step: CtorId,
 }
@@ -97,8 +92,8 @@ fn descent(program: &Program, id: FnId) -> Option<Descent> {
         return None;
     }
     let [second_empty, both_step] = split_arms(program, inner, empty, push)?.map(|arm| arm.body);
-    // Both a step: itself again, on the two numbers one less, with every
-    // other parameter as it was.
+    // If both are nonzero, the function must call itself with both numbers one
+    // less and every other parameter unchanged.
     if !both_step.bindings.is_empty() {
         return None;
     }
@@ -117,7 +112,7 @@ fn descent(program: &Program, id: FnId) -> Option<Descent> {
     {
         return None;
     }
-    // And nowhere else: the base cases are what it answers.
+    // The base cases must not recurse.
     if calls(program, first_empty, id) || calls(program, second_empty, id) {
         return None;
     }
@@ -133,8 +128,8 @@ fn descent(program: &Program, id: FnId) -> Option<Descent> {
     })
 }
 
-/// The definition recognized as natural monus over `number`, or one written
-/// in the shape the recognizer reads.
+/// Returns a definition recognized as natural monus on `number`, or writes one
+/// that will be recognized.
 fn monus(program: &mut Program, recognised: &Recognised, number: TypeId) -> FnId {
     let params = [number, number];
     recognised

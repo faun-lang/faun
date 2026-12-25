@@ -1,6 +1,10 @@
-//! A range map can overwrite an input read only at the current position.
-//! After i steps its suffix from i is unchanged. The entry test leaves
-//! mismatched lengths to the original builder.
+//! Lets a loop that maps over a list by position write its results into the
+//! same list.
+//!
+//! This works if the loop reads the list only at the current position, because
+//! the rest of the list is still unchanged at each step. A test before the loop
+//! checks that the count equals the length of the list. If it doesn't, the
+//! original loop runs.
 
 use super::{
     Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Local, Operation,
@@ -61,7 +65,7 @@ impl Indexed<'_> {
             })
     }
 
-    /// Whether every read of `list` is at `index`.
+    /// Returns whether `list` is read, and only at `index`.
     fn reads_at(&self, id: FnId, body: Body, list: usize, index: usize) -> bool {
         self.list_reads(id, body, list).is_some_and(|reads| {
             !reads.drops.is_empty()
@@ -82,8 +86,8 @@ impl Indexed<'_> {
         let count = shape.count;
         let args = p.atoms(step.args);
         let output = args[acc].0.index();
-        // The empty case may only return the accumulator. The append
-        // must feed the back edge alone.
+        // The accumulator may only be returned at the end and appended to in
+        // the step. The result of the append may only go to the recursive call.
         if walk::reads(p, walk::within(p, body), acc) != 2
             || output != params.len() + p.bindings(step.step.bindings).len()
             || args.iter().filter(|arg| arg.0.index() == output).count() != 1
@@ -109,7 +113,7 @@ impl Indexed<'_> {
             acc,
             list,
             append: shape.append,
-            // Only the append may use the preceding item binding.
+            // The item can be moved if only the append reads it.
             move_item: !args.iter().any(|a| a.0.index() + 1 == output),
             equal,
         })
@@ -132,8 +136,8 @@ fn entries(
             let Some(plan) = plans.get(&f) else { return };
             let args = p.atoms(xs);
             let value = |i: usize| bound[args[i].0.index()].map(|e| p.expr(e));
-            // A slice often shares a larger backing list and is unlikely
-            // to match the output length. Avoid cloning the loop for it.
+            // A slice often shares a larger buffer, and its length is unlikely
+            // to match the output. Copying the loop for it isn't worthwhile.
             if let Some(Expr::Call(g, _)) = value(plan.list)
                 && recognised.sequences.get(g.index()) == Some(&Some(SequenceOperation::Drop))
             {
@@ -232,7 +236,8 @@ impl Map {
     }
 }
 
-// A map that returns the old element on an edge need not write it back.
+// Moves the write into the arms of the match that chooses the new element. An
+// arm that returns the old element then writes nothing.
 fn conditional(
     p: &mut Program,
     scope: &mut Scope,
@@ -279,8 +284,9 @@ fn conditional(
     Some(Expr::Match(test, p.terms.store_arms(&arms)))
 }
 
-// Recognise the two projections in get(i).ok_or(k) by their constructors.
-// Any other work in either projection must stay in place.
+// Returns the read in `list.get(i).ok_or(k)`, which is two nested matches after
+// inlining. It is recognized by the constructors. The arms may contain only
+// constants, since any other work must stay where it is.
 fn lookup(p: &Program, spine: &[Option<ExprId>], level: usize, e: ExprId) -> Option<ExprId> {
     let Expr::Match(result, arms) = p.expr(e) else {
         return None;

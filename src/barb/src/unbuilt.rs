@@ -1,7 +1,10 @@
-//! Avoid constructing values that only a callee destructures.
+//! Avoids building a value that is only passed to a call and destructured
+//! there.
 //!
-//! Preserve eager effects. Keep a specialization only if simplification removes
-//! a constructor test, and skip bodies that already run at most once.
+//! The callee is copied for the known constructor, and the copy takes the
+//! fields as parameters. The fields are still evaluated where they were, so
+//! effects keep their order. A copy is kept only if simplifying it removes a
+//! match on a constructor. Definitions that run at most once are skipped.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -9,7 +12,8 @@ use super::copy::{self, Scope};
 use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, TypeId};
 
 const COPIES: usize = 8;
-/// Cap additional allocation across all copies of a construction.
+/// The limit on the size of a copy times the number of constructions that it
+/// avoids.
 const LARGEST: usize = 256;
 
 pub(crate) fn constructions(program: &mut Program) {
@@ -34,10 +38,9 @@ pub(crate) fn constructions(program: &mut Program) {
             unbuilt.rewrite(id);
         }
     }
-    // A kept copy can expose another constructor to specialize.
     let mut first = count;
-    // A copy of a copy past this is left as it was made, so that copies
-    // cannot multiply without end. Programs here make a few in a hundred.
+    // Stop rewriting copies of copies at this many functions, since they could
+    // go on forever. In practice few functions are copied.
     let last = count.saturating_mul(2).saturating_add(256);
     loop {
         let end = unbuilt.program.functions().len();
@@ -102,7 +105,8 @@ struct Site {
 struct Unbuilt<'a> {
     program: &'a mut Program,
     recognized_functions: Vec<bool>,
-    /// A cached `None` means an attempted copy decided no match.
+    /// `None` means that no copy is used. The copy removed no match or was too
+    /// large, or the function already had [`COPIES`] copies.
     copies: HashMap<(FnId, Key), Option<FnId>>,
     origins: HashMap<FnId, (FnId, Key)>,
     redirects: Vec<(ExprId, FnId, Vec<Atom>)>,
@@ -119,7 +123,8 @@ impl Unbuilt<'_> {
         };
         let mut sites = Vec::new();
         let mut known = vec![None; self.program.params(id).len()];
-        // A specialized copy may expose the end of a recursive sequence.
+        // In a copy, a known empty list may be the end of a sequence that the
+        // original built.
         let origin = if self.origins.contains_key(&id) {
             BodyOrigin::Specialized
         } else {
@@ -133,8 +138,7 @@ impl Unbuilt<'_> {
             let Some(key) = self.key(&site) else {
                 continue;
             };
-            // A recursive call with the same specialization key can reuse the
-            // current copy.
+            // A recursive call with the same key can call this copy.
             let copy = match self.origins.get(&id) {
                 Some((origin, made_for)) if *origin == site.callee && *made_for == key => Some(id),
                 _ => self.copy(site.callee, &key),
@@ -153,8 +157,9 @@ impl Unbuilt<'_> {
         }
     }
 
-    /// Simplify a generation together so purity and recognition are computed
-    /// once. Publish calls only after deciding which copies removed a test.
+    /// Simplifies a batch of copies together, so that purity and recognition
+    /// are computed once. Calls are redirected only after it is known which
+    /// copies removed a match.
     fn finish(&mut self, first: usize, end: usize) {
         let copies: Vec<_> = (first..end).map(FnId::at).collect();
         super::normalize::resimplify(self.program, &copies);
@@ -164,10 +169,11 @@ impl Unbuilt<'_> {
                 let body = self.program.function(id).body().expect("copied a body");
                 super::specialize::branches(self.program, body)
             };
-            // Charge the retained body. A known constructor can remove
-            // most of the original, including entire recursive paths.
+            // Measure the simplified body. A known constructor can remove most
+            // of the original, including whole recursive paths.
             let body = self.program.function(copy).body().expect("copied a body");
-            // Fieldless arguments decide branches in this same copy.
+            // A constructor without fields costs nothing to build, so it
+            // doesn't count.
             let nodes: usize = key
                 .iter()
                 .flatten()
@@ -231,7 +237,7 @@ impl Unbuilt<'_> {
         known.truncate(depth);
     }
 
-    /// Fieldless known values need no field extraction.
+    /// Returns a known constructor without fields, unless it is a natural.
     fn fieldless(&self, value: super::ConstId, origin: BodyOrigin) -> Option<Construction> {
         let ctor = self.program.constant(value).constructor();
         let owner = self.program.ctor(ctor).owner;
@@ -342,9 +348,8 @@ fn site(
     for &atom in &args {
         let mut nodes = NODES;
         let mut fields = Vec::new();
-        // A known flag can decide which path reads a constructed
-        // argument. Include it in that copy, never as the sole reason
-        // to create one.
+        // A known flag can decide which path reads a constructed argument, so
+        // it is part of the key. A flag alone isn't a reason to make a copy.
         built.push(
             known[atom.0.index()]
                 .as_ref()

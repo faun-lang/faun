@@ -1,4 +1,5 @@
-//! Result bounds obtained from a returned list or a list in a result field.
+//! Bounds for the length of a returned list, or of a list in a field of the
+//! result.
 
 use crate::{
     Body, Bounds, Expr, FnId, Program, ResultField, ReturnedPiece, SequenceOperation, TypeId,
@@ -14,14 +15,15 @@ pub(super) struct Lengths {
 #[derive(Debug)]
 pub(super) struct Piece {
     pub(super) field: Option<ResultField>,
-    /// Where the solver stores the field.
+    /// The index of the field among the solver's field bounds.
     slot: Option<usize>,
     argument: usize,
     length: Length,
 }
 
-/// A result field that is the list passed as `onto` with one element
-/// appended for each of `count`.
+/// A result field that contains the list passed as `onto`, with one element
+/// appended for each step of `count`. The numbers are parameter positions, and
+/// `slot` is the index of the field's bounds.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CountedField {
     pub(super) slot: usize,
@@ -34,7 +36,7 @@ enum Length {
     Whole,
     Slice,
     Plus(usize),
-    /// As `Plus`, from a definition that only calls such a builder.
+    /// The same as `Plus`, for a definition that only calls such a builder.
     PlusForwarded(usize),
 }
 
@@ -117,9 +119,9 @@ pub(super) fn infer(
     lengths
 }
 
-/// The counted field of a definition whose every path returns what a call
-/// of a counted builder returns, passed the definition's own parameters as
-/// the list and the count.
+/// Returns the counted field if every path of a definition ends in a call of a
+/// counted builder. The definition must pass its own parameters as the list and
+/// the count.
 fn forwarded(program: &Program, body: Body, params: usize, lengths: &[Lengths]) -> Option<Piece> {
     match program.expr(body.tail) {
         Expr::Match(_, arms) => {
@@ -227,8 +229,9 @@ fn constructors(program: &Program, result: TypeId) -> Vec<(usize, usize)> {
         .collect()
 }
 
-// A forward map can return its output beside a fold state. Prove the
-// length from the tail calls alone. Nested calls build independent lists.
+// Recognizes a loop that appends one element per step and returns the list in a
+// field, possibly next to other state. Only tail calls matter for the proof.
+// Other recursive calls build separate lists.
 fn counted(p: &Program, id: FnId, known: &Recognised) -> Option<Piece> {
     let params = p.params(id);
     let input = walk::top_match(p, p.function(id).body()?)?;

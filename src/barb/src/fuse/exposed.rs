@@ -1,21 +1,22 @@
-//! Rewrite what stands between a list and its reader, so that fusion sees a
-//! producer whose result one consumer reads.
+//! Rewrites what is between a list and its reader, so that fusion finds a
+//! producer whose result has one consumer.
 //!
-//! A walk may return its list beside something else, which the caller drops:
-//!
-//! ```text
-//! (_, xs) = f(..)      xs = f'(..)     f' returns the second of what f does
-//! ```
-//!
-//! A fold may read only the first elements of a list. It then counts them
-//! down in its state:
+//! A walk may return its list with another value that the caller ignores. A
+//! copy of the walk then returns only the list:
 //!
 //! ```text
-//! fold(take(xs, n), s) = (_, s') = fold'(xs, (n, s)); s'
+//! (_, xs) = f(..)      xs = f'(..)
 //! ```
 //!
-//! Once `n` is zero the state stays as it is to the end of the list, whose
-//! elements have no effects and are not looked at.
+//! A fold may read only the first elements of a list. A copy of the fold then
+//! counts them down in its state and reads the whole list:
+//!
+//! ```text
+//! fold(take(xs, n), s)  =  (_, s') = fold'(xs, (n, s)); s'
+//! ```
+//!
+//! Once `n` is zero, the state no longer changes. The fold goes on to the end
+//! of the list but doesn't use the elements, which are pure.
 
 use super::together::projection;
 use super::{
@@ -24,17 +25,17 @@ use super::{
 };
 use crate::{CtorId, TypeId};
 
-/// The calls of one body to rewrite, by where each is written.
+/// The calls in one body to rewrite.
 #[derive(Default)]
 struct Returns {
-    /// Each call of a walk whose caller reads one field of what it returns,
-    /// and the copy that returns only that.
+    /// For each call whose caller reads only one field of the result, the copy
+    /// that returns only that field.
     calls: HashMap<ExprId, FnId>,
-    /// The match that read the field, and which it was.
+    /// For each match that read such a field, the index of the field.
     opened: HashMap<ExprId, usize>,
 }
 
-/// The copies made of walks, by walk and the field returned.
+/// The copy made for each walk and field, or `None` if there can't be one.
 type Fields = HashMap<(FnId, usize), Option<FnId>>;
 
 fn local(i: usize) -> Atom {
@@ -54,15 +55,17 @@ impl Fusion<'_> {
             self.single_fields(id, &mut fields);
             self.taken_folds(id);
         }
-        // These may describe bodies since rewritten.
+        // These caches may describe the old bodies.
         self.producers.clear();
         self.consumers.clear();
         self.segments.clear();
     }
 
-    /// A list may be built inside the one arm of a match opening a record, as
-    /// `Map.values` builds one, with its reader after the match. Put the
-    /// reader in the arm, where it meets the producer.
+    /// Moves the code after a match with one arm into the arm, if the arm ends
+    /// with a producer. The reader is then next to the producer.
+    ///
+    /// For example, `Map.values` builds its list inside a match that opens the
+    /// map.
     fn float(&mut self) {
         let mut opened = Vec::new();
         for id in (0..self.program.functions().len()).map(FnId::at) {
@@ -134,8 +137,8 @@ impl Fusion<'_> {
         }
     }
 
-    /// `id` returning only the field at `field` of what it returns, where
-    /// that is a list it builds for a consumer to read.
+    /// Returns a copy of `id` that returns only the field at `field` of its
+    /// result, if that field is a list and the copy is a producer.
     fn returning(&mut self, id: FnId, field: usize) -> Option<FnId> {
         if !self.takes_part(id) {
             return None;
@@ -198,8 +201,8 @@ impl Fusion<'_> {
         }
     }
 
-    /// The binding at `at` in `body`, where it takes from a list built for it
-    /// alone, for a fold alone.
+    /// Finds a `take` at binding `at` whose list is built only for it, and
+    /// whose result is read only by a fold.
     fn taken(&mut self, body: Body, base: usize, at: usize) -> Option<Taken> {
         let p = &*self.program;
         let bindings = p.bindings(body.bindings);
@@ -239,7 +242,8 @@ impl Fusion<'_> {
         })
     }
 
-    /// `fold` reading no more elements than its state counts.
+    /// Writes a copy of `fold` that stops using elements after the number in
+    /// its state.
     fn counting(&mut self, fold: FnId, state: usize, count: TypeId) -> Option<CountingFold> {
         let step = self.fold(fold)?.step;
         let p = &mut *self.program;
@@ -267,7 +271,7 @@ impl Fusion<'_> {
             bindings: crate::Range::EMPTY,
             tail: p.terms.push(Expr::Call(id, again)),
         };
-        // The pair's fields come past the two of the list.
+        // The pair's fields come after the two fields of the list.
         let left = local(params.len() + 2);
         let item = matching(p, left, &[(empty, none_left), (push, some_left)]);
         let item = matching(p, local(state), &[(ctor, item)]);
@@ -286,15 +290,16 @@ impl Fusion<'_> {
     }
 }
 
-/// `body`, of `arity` parameters, with each fold in `folds` reading the list
-/// itself and told how many of its elements to read. A take has no fold.
+/// Rewrites each fold in `folds` to read the list that was given to its `take`,
+/// and to count the elements. The calls of `take` are in `folds` too, without a
+/// fold.
 fn count_takes(
     p: &mut Program,
     body: Body,
     arity: usize,
     folds: &HashMap<ExprId, Option<CountingFold>>,
 ) -> Body {
-    // The list and the count of each take, by the local it was bound to.
+    // For the local that each take was bound to, the list and the count.
     let mut sources = HashMap::default();
     let mut edit = |p: &mut Program, scope: &mut Scope, at: ExprId, expr: Expr| {
         let (Some(fold), Expr::Call(callee, args)) = (folds.get(&at), expr) else {
@@ -305,7 +310,8 @@ fn count_takes(
             return fold.call(p, scope, &args, sources[&args[0].0.index()]);
         }
         sources.insert(scope.level, [args[0], args[1]]);
-        // A dead value, since the list may have no reader but the fold.
+        // The fold must become the only reader of the list, so the take can't
+        // stay. Nothing reads this empty list.
         let list = crate::sequence::sequence(p, p.params(callee)[0]);
         let none = p.terms.store_atoms(std::iter::empty());
         Expr::Con(list.expect("a list to take from").empty, none)
@@ -314,7 +320,7 @@ fn count_takes(
     copy::body(p, body, locals, arity, Some(&mut edit))
 }
 
-/// A match alone, on `on`.
+/// A body that is only a match on `on`.
 fn matching(p: &mut Program, on: Atom, arms: &[(CtorId, Body)]) -> Body {
     let arms: Vec<_> = arms
         .iter()
@@ -325,15 +331,16 @@ fn matching(p: &mut Program, on: Atom, arms: &[(CtorId, Body)]) -> Body {
     p.terms.store_body(&[], tail)
 }
 
-/// A take, the fold that reads what it took, and the fold to call instead.
+/// A take, the call of the fold that reads it, and the copy of the fold to call
+/// instead.
 struct Taken {
     take: ExprId,
     call: ExprId,
     fold: CountingFold,
 }
 
-/// A fold whose state is a pair, `ctor`, of how many elements are left to
-/// read and what it was before.
+/// A fold whose state is a pair `ctor` of the number of elements left to read
+/// and the original state.
 struct CountingFold {
     id: FnId,
     state: usize,
@@ -341,11 +348,11 @@ struct CountingFold {
 }
 
 impl CountingFold {
-    /// What `fold`, of `arity` parameters, does with an element, counting
-    /// one fewer to come.
+    /// Returns the step of `fold`, with its recursive call passing on a count
+    /// that is one lower. `arity` is the number of parameters of `fold`.
     fn advance(&self, p: &mut Program, fold: FnId, step: ConsumerStep, arity: usize) -> Body {
-        // Past the two fields of the list come those of the pair, and then
-        // the count less one.
+        // The levels after the parameters are the two fields of the list, the
+        // two fields of the pair, and the count minus one.
         let [before, fewer] = [3, 4].map(|at| local(arity + at));
         let mut locals: Vec<_> = (0..arity + 2).map(local).collect();
         locals[self.state] = before;
@@ -365,8 +372,8 @@ impl CountingFold {
         copy::body(p, step.item, locals, arity + 5, Some(&mut edit))
     }
 
-    /// Fold the first `count` elements of `list`, for a call that folded
-    /// what was taken with `args`.
+    /// Writes a call that folds the first `count` elements of `list`. `args`
+    /// are the arguments of the original fold.
     fn call(
         &self,
         p: &mut Program,
@@ -384,7 +391,8 @@ impl CountingFold {
     }
 }
 
-/// Visit `body`, whose first binding takes level `base`, and each arm in it.
+/// Calls `visit` on `body` and on the body of each arm inside it, with the
+/// level of its first binding. `base` is that level for `body`.
 fn each_body(p: &Program, body: Body, base: usize, visit: &mut impl FnMut(&Program, Body, usize)) {
     visit(p, body, base);
     let exprs = p.bindings(body.bindings).iter().chain([&body.tail]);
@@ -397,7 +405,7 @@ fn each_body(p: &Program, body: Body, base: usize, visit: &mut impl FnMut(&Progr
     }
 }
 
-/// A call whose result is only opened, by one match reading one field.
+/// A call whose result is only read by one match, which uses one field.
 struct Single {
     call: ExprId,
     callee: FnId,
@@ -436,8 +444,9 @@ fn single_fields(p: &Program, within: FnId, body: Body, base: usize) -> Vec<Sing
     found.collect()
 }
 
-/// `body`, whose every result is a call of the walk itself or a product,
-/// answering a call of `copy` or the product's field.
+/// Rewrites a body that ends in a recursive call or a construction on every
+/// path. The call becomes a call of `copy`, and the construction becomes its
+/// field at `field`.
 fn returning(p: &mut Program, body: Body, copy: FnId, field: usize) -> Body {
     let tail = match p.expr(body.tail) {
         Expr::Call(_, args) => Expr::Call(copy, args),

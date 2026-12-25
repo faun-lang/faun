@@ -1,15 +1,14 @@
-//! Control flow of Barb definitions before machine lowering.
+//! Control flow of definitions, for lowering to machine IR.
 
 use crate::{
     Arm, Body, Bounds, Expr, ExprId, Facts, FnId, Program, Range, TypeShape, type_shape, walk,
 };
 
-/// Match arms that the scrutinee's value, length or tag bounds allow.
+/// Returns the match arms that are possible for a scrutinee whose value, length
+/// or tag is within `bounds`.
 pub fn reachable(program: &Program, arms: Range, bounds: Bounds) -> impl Iterator<Item = Arm> + '_ {
     program.arms(arms).iter().copied().filter(move |arm| {
         match type_shape(program, program.ctor(arm.ctor).owner) {
-            // Numeric bounds constrain values. Sequence bounds constrain
-            // length.
             TypeShape::Natural { empty, .. } | TypeShape::Sequence { empty, .. }
                 if arm.ctor == empty =>
             {
@@ -29,7 +28,8 @@ pub fn reachable(program: &Program, arms: Range, bounds: Bounds) -> impl Iterato
     })
 }
 
-/// A loop must have an exit and every recursive call must be in tail position.
+/// Returns whether `id` is a loop: all its recursive calls are in tail
+/// position, and at least one path ends without one.
 #[must_use]
 pub fn tail_recursive(program: &Program, id: FnId) -> bool {
     let Some(body) = program.function(id).body() else {
@@ -45,8 +45,8 @@ pub fn tail_recursive(program: &Program, id: FnId) -> bool {
         && recursive.iter().all(|expr| ends.contains(expr))
 }
 
-/// Every call of each definition from a function reached other than
-/// itself, and where, by the definition called: one walk of the program.
+/// Lists the calls of each definition from other definitions that are reached.
+/// Each entry has the caller and the call.
 #[must_use]
 pub fn outside_calls(program: &Program, reached: &[bool]) -> Vec<Vec<(FnId, ExprId)>> {
     let mut found = vec![Vec::new(); program.functions().len()];
@@ -65,7 +65,7 @@ pub fn outside_calls(program: &Program, reached: &[bool]) -> Vec<Vec<(FnId, Expr
     found
 }
 
-/// Every call of `id` in `body`.
+/// Returns every call of `id` in `body`.
 #[must_use]
 pub fn calls_of(program: &Program, body: Body, id: FnId) -> Vec<ExprId> {
     walk::within(program, body)
@@ -73,7 +73,8 @@ pub fn calls_of(program: &Program, body: Body, id: FnId) -> Vec<ExprId> {
         .collect()
 }
 
-/// Callers that pass an argument with no known upper bound, in declaration order.
+/// Returns the callers that pass an argument with no known upper bound, in
+/// declaration order.
 #[must_use]
 pub fn unbounded_callers(program: &Program, facts: &Facts, callee: FnId) -> Vec<FnId> {
     let mut callers = Vec::new();
@@ -89,8 +90,8 @@ pub fn unbounded_callers(program: &Program, facts: &Facts, callee: FnId) -> Vec<
     callers
 }
 
-/// Whether `body`, its locals bounded by `locals`, calls `callee` with an
-/// argument that has no greatest bound.
+/// Returns whether `body` calls `callee` with an argument that has no known
+/// upper bound. `locals` has the bounds of the locals in scope.
 fn passes_unbounded_value(
     program: &Program,
     facts: &Facts,
@@ -127,7 +128,7 @@ fn passes_unbounded_value(
     false
 }
 
-/// The calls of `id` in `body` that are what it answers.
+/// Returns the calls of `id` in `body` that are in tail position.
 #[must_use]
 pub fn tail_calls(program: &Program, id: FnId, body: Body) -> Vec<ExprId> {
     tails(program, body)
@@ -136,8 +137,8 @@ pub fn tail_calls(program: &Program, id: FnId, body: Body) -> Vec<ExprId> {
         .collect()
 }
 
-/// What `body` answers: its tail, and the tails of each arm of a match
-/// there.
+/// Returns the expressions that can be the result of `body`. If the tail is a
+/// match, these are the results of its arms.
 #[must_use]
 pub fn tails(program: &Program, body: Body) -> Vec<ExprId> {
     let mut found = Vec::new();

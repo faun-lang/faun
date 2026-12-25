@@ -1,4 +1,4 @@
-//! Rewrite matches without changing evaluation order.
+//! Rewrites of matches. They keep the order of evaluation.
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Step::Done};
@@ -14,7 +14,7 @@ pub(super) struct CascadedMatch {
     pub(super) second: Range,
 }
 
-/// A match on whether two numbers are equal, asked just before it.
+/// The test for equality in the arm that runs when `a < b` is false.
 struct AskedEqual {
     call: BinaryCall,
     arms: Range,
@@ -57,37 +57,40 @@ impl Rewrite<'_> {
     }
 }
 
-/// The most answers a question of tags is composed through.
+/// The most leaves that a tree of matches on tags may have when it is composed
+/// with another match.
 const TAG_TREE_LEAVES: usize = 16;
 
-/// The most expressions more that reading through a built value writes.
+/// The most expressions that reading through a built value may duplicate.
 const COPIED: usize = 24;
 
-/// What the arms of a match build for a later match to take apart.
+/// The constructors that the arms of a match build for a later match on its
+/// result.
 #[derive(Default)]
 struct Builds {
     reached: Vec<Build>,
-    /// Whether the arms evaluate anything before they build.
+    /// Whether the arms evaluate anything that isn't a constant before they
+    /// build.
     evaluates: bool,
 }
 
-/// An arm of the later match reached by one constructor built, and the
-/// constructors its fields were built by, where known.
+/// One constructor that the first match builds: the arm of the later match that
+/// takes it, and the constructor of each of its fields if that is known.
 struct Build {
     arm: Arm,
     fields: Vec<Option<CtorId>>,
 }
 
-/// Questions about tags, answered with tags.
+/// A decision tree that tests tags and returns a tag.
 #[derive(Clone)]
 enum Tags {
     Leaf(CtorId),
-    /// The local asked about, where the answers are what was asked.
+    /// The tested local itself, used when each branch would return the tag it
+    /// tested for.
     Same(Atom),
     Split(Atom, Vec<(CtorId, Self)>),
 }
 
-/// What `map` turns `tag` into, where it turns it.
 fn turned(map: &[(CtorId, CtorId)], tag: CtorId) -> Option<CtorId> {
     map.iter()
         .find(|&&(ctor, _)| ctor == tag)
@@ -95,7 +98,7 @@ fn turned(map: &[(CtorId, CtorId)], tag: CtorId) -> Option<CtorId> {
 }
 
 impl Tags {
-    /// The same questions, of the locals `locals` gives for each level.
+    /// Returns the tree with each local replaced by its entry in `locals`.
     fn renamed(&self, locals: &Locals) -> Self {
         match self {
             Self::Leaf(tag) => Self::Leaf(*tag),
@@ -110,7 +113,7 @@ impl Tags {
         }
     }
 
-    /// Each answer turned into another, or nothing where one is not turned.
+    /// Applies `to` to each leaf. Returns `None` if `to` does for any leaf.
     fn mapped(&self, to: &dyn Fn(CtorId) -> Option<CtorId>) -> Option<Self> {
         Some(match self {
             Self::Leaf(tag) => Self::Leaf(to(*tag)?),
@@ -125,8 +128,8 @@ impl Tags {
         })
     }
 
-    /// Without questions whose answers agree, or that answer with the tag
-    /// asked about.
+    /// Removes each test whose branches all return the same tag, or each return
+    /// the tag that they tested for.
     fn collapsed(self) -> Self {
         let Self::Split(on, branches) = self else {
             return self;
@@ -155,21 +158,22 @@ impl Tags {
     }
 }
 
-/// What rebuilding a match came to.
 enum Matched {
     Rebuilt(Expr),
-    /// Every arm binds nothing and says the same: this one.
+    /// The arms bind no fields and have the same body, which is this one.
     Same(Body),
-    /// Every arm puts back what it took apart.
+    /// Each arm rebuilds the value that the match destructured.
     Scrutinee,
 }
 
 impl Rewrite<'_> {
-    /// Where a body ends by destructuring, and only destructuring, a match
-    /// that is its last binding, each of whose arms ends by building a
-    /// constructor, no two of them one taken by the same arm: the first
-    /// match's scrutinee and arms, and the second's arms. `level` is the
-    /// level of the body's first binding.
+    /// Finds a body that ends with a match on its last binding, which is itself
+    /// a match whose arms all end by building a constructor. Nothing else may
+    /// read that binding.
+    ///
+    /// Each constructor must go to a different arm of the last match, so that
+    /// merging the two copies no arm. `level` is the level of the body's first
+    /// binding.
     pub(super) fn cased(&self, body: Body, level: usize) -> Option<CascadedMatch> {
         let bindings = self.program.bindings(body.bindings);
         let &last = bindings.last()?;
@@ -208,8 +212,8 @@ impl Rewrite<'_> {
         })
     }
 
-    /// The first match, each arm continuing into the second's arm for the
-    /// constructor it built.
+    /// Writes the first match with each arm continued by the arm of the second
+    /// that takes the constructor it built.
     pub(super) fn merged(
         &mut self,
         scrutinee: Atom,
@@ -241,8 +245,8 @@ impl Rewrite<'_> {
                     .iter()
                     .find(|arm| arm.ctor == ctor)
                     .expect("every constructor built has an arm");
-                // Nothing reads the first match's answer, so its level may
-                // stand for anything.
+                // Nothing reads the result of the first match, so any atom can
+                // fill its level.
                 locals.restore(outer);
                 locals.push(scrutinee);
                 rewrite.arm_into(next.body, locals, built, arm_scope)
@@ -258,8 +262,8 @@ impl Rewrite<'_> {
         self.push(Expr::Match(scrutinee, arms), scope)
     }
 
-    /// A match as the walk writes it: the expression it is rebuilt as, or
-    /// the local a rule or splicing answered it with.
+    /// Rewrites a match. Returns the expression to write in its place, or the
+    /// local that already holds its result.
     pub(super) fn match_site(
         &mut self,
         id: ExprId,
@@ -283,14 +287,13 @@ impl Rewrite<'_> {
                 .map_or(Ok(Expr::Match(on, arms)), Err),
             Matched::Rebuilt(value) => Ok(value),
             Matched::Same(body) => Err(self.spliced(body, scope)),
-            // One that puts back what it took apart is what it took apart.
             Matched::Scrutinee => Err(scrutinee),
         }
     }
 
-    /// The arm a match takes where its scrutinee was written as one
-    /// constructor or as a known value, taken where the match stands: its
-    /// fields are the atoms that built it, or known values of their own.
+    /// Selects the arm of a match whose scrutinee was built by a known
+    /// constructor or is a constant. The arm's fields become the atoms that the
+    /// constructor was given, or constants.
     fn selected(
         &mut self,
         scope: &mut Scope,
@@ -299,8 +302,8 @@ impl Rewrite<'_> {
     ) -> Option<MatchStep> {
         let (ctor, fields) = match self.written_as(site.scrutinee)? {
             Expr::Con(ctor, fields) => (ctor, self.program.atoms(fields).to_vec()),
-            // Rereading takes apart no known value but one an arm it reads
-            // through to was written for.
+            // The reread pass opens a constant only inside an arm that it is
+            // copying to where the constant was built.
             Expr::Static(_)
                 if matches!(self.rules, super::Rules::Reread) && !self.reading_through =>
             {
@@ -317,13 +320,12 @@ impl Rewrite<'_> {
         Some(Done(self.arm_into(arm.body, locals, fields, scope)))
     }
 
-    /// A match turning tags into tags, on a local another match wrote out of
-    /// tags alone, is one match: the first's questions, each answered with
-    /// the tag the second turns its answer into. So `a < b`, which asks an
-    /// order and turns it into a truth, asks the comparison itself, and
-    /// what a branch on it says of `a` and `b` is seen by range analysis.
-    /// Nothing is copied but tags, and a question whose answers agree, or
-    /// that answers with what it asked about, is not asked at all.
+    /// Composes two matches that both only map tags to tags, such as a
+    /// definition of `a < b` that matches on `compare(a, b)`.
+    ///
+    /// The result tests the comparison directly, so range analysis learns about
+    /// `a` and `b` in the arms of a later branch. Only tags are copied. A test
+    /// whose branches agree is dropped.
     fn composed(&mut self, scope: &mut Scope, site: &Matching) -> Option<MatchStep> {
         let inner = self.tag_tree(self.wrote(site.scrutinee)?, TAG_TREE_LEAVES)?;
         let outer = self.tag_map(site.arms)?;
@@ -331,11 +333,13 @@ impl Rewrite<'_> {
         Some(Done(self.emit_tags(mapped.collapsed(), scope)))
     }
 
-    /// The same, where the other match works something out in an arm
-    /// before it answers with tags, as taking a number apart to compare it
-    /// does: that match again, each arm evaluating what it did and
-    /// answering with the tags this one turns its answer into. The first
-    /// match is left for cleanup, nothing reading it any more.
+    /// Like [`Self::composed`], for a scrutinee whose arms compute something
+    /// before they return a tag. Comparing two numbers by destructuring them is
+    /// an example.
+    ///
+    /// The scrutinee's match is written again, with each returned tag replaced
+    /// by the result of this match. Cleanup removes the original, which nothing
+    /// reads any more.
     fn composed_within(&mut self, scope: &mut Scope, site: &Matching) -> Option<MatchStep> {
         let level = site.scrutinee.0.index();
         let Expr::Match(on, inner) = self.written_as(site.scrutinee)? else {
@@ -354,8 +358,9 @@ impl Rewrite<'_> {
         let mut found = vec![];
         for (arm, tree) in inner.iter().zip(trees) {
             let fields = self.program.fields(arm.ctor).len();
-            // What the arm read from outside it is where it was, and it
-            // began at the level its match was written at.
+            // The arm's locals from outside the inner match are unchanged, so
+            // they map to themselves. They are the ones below that match's
+            // level.
             let mut locals = Locals::themselves(level);
             locals.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             self.written.truncate(scope.level);
@@ -377,27 +382,21 @@ impl Rewrite<'_> {
         Some(Done(self.push(Expr::Match(on, arms), scope)))
     }
 
-    /// A match on a local another match wrote, each of whose arms ends by
-    /// building a constructor, or by a match whose arms do, asks the other
-    /// match's question: each of its arms goes on to this match's arm for
-    /// what it built. So `get(i).ok_or(fallback)` reads the element or the
-    /// fallback without building the `Result`, which, read twice as
-    /// `update` reads it, would otherwise be built, and where too wide, in a
-    /// cell; and a `Result` a call answers is asked about once, where the
-    /// call decided it, rather than built and taken apart again.
+    /// Reads through a match whose arms all build a constructor. Each of its
+    /// arms continues with the arm of this match that takes the constructor.
     ///
-    /// What the other match's arms evaluate before they build is pure. It is
-    /// written again here only where this match is the only reader of what
-    /// the other built, which is then left unread, so it is moved and not
-    /// repeated, however much it is. An arm of this match reached from more than one place is written at
-    /// each, without the arms inside it that what was built there rules out:
-    /// at most [`COPIED`] expressions more in all, and no call of a
-    /// definition with a body more than once. A second call of a definition
-    /// called once would keep it from being inlined, its arguments handed
-    /// over where they were known. Nor is an arm copied to read through a
-    /// value of bare tags, such as a `Bool`, or through one value in the
-    /// only wrapper its type has, such as a `U64`: neither costs anything
-    /// to build.
+    /// For example, `get(i).ok_or(fallback)` then reads the element or the
+    /// fallback without building a `Result`.
+    ///
+    /// If the inner match evaluates anything, that work must be pure, and this
+    /// match must be the only reader of the result. The work is then moved here
+    /// and isn't repeated.
+    ///
+    /// An arm of this match that several constructors reach is copied to each.
+    /// The copies may add at most [`COPIED`] expressions, and may not repeat a
+    /// call of a definition with a body. A second call would keep the
+    /// definition from being inlined. An arm is also not copied for a type that
+    /// [`Self::free_to_build`] accepts.
     fn through_built(
         &mut self,
         scope: &mut Scope,
@@ -408,8 +407,8 @@ impl Rewrite<'_> {
         let Expr::Match(on, inner) = self.written_as(site.scrutinee)? else {
             return None;
         };
-        // A slice asked about again after a list is written would hold its
-        // buffer across the write, which then copies it.
+        // Moving the match past a write to a list would keep a slice of that
+        // list in use, and the write would then have to copy the buffer.
         if (level + 1..scope.level).any(|at| self.writes_sequence(Atom(Local::at(at)))) {
             return None;
         }
@@ -439,19 +438,20 @@ impl Rewrite<'_> {
         if repeated.iter().any(|&expr| self.calls_a_body(expr)) {
             return None;
         }
-        // What the arms read from outside them is where it was, below the
-        // level the other match was written at.
+        // The arms' locals from outside the inner match are unchanged, so they
+        // map to themselves. They are the ones below that match's level.
         let mut inner_locals = Locals::themselves(level);
         let answer = self.matched_into(on, inner, &mut inner_locals, &outer, locals, scope);
         Some(Done(answer))
     }
 
-    /// Whether what `outer` reads costs nothing to build: bare tags, such as
-    /// a `Bool`, or one value in the only wrapper its type has, such as a
-    /// `U64`. A target asks a condition such as a range in one test where a
-    /// `Bool` is built, and reads a choice of two wrapped values where it is
-    /// made, as it reads the order of two floats from the rank each sign
-    /// chooses. Copying the arms that read either would split it.
+    /// Returns whether the type that `outer` matches costs nothing to build.
+    /// This holds for a type of bare tags such as `Bool`, and for a single
+    /// constructor with one field such as `U64`.
+    ///
+    /// A target can compute a `Bool` such as a range check with one test, and
+    /// can choose between two wrapped values without a branch. Copying the arms
+    /// would split that code.
     fn free_to_build(&self, outer: &[Arm]) -> bool {
         outer
             .iter()
@@ -459,8 +459,9 @@ impl Rewrite<'_> {
             || matches!(outer, [arm] if self.program.fields(arm.ctor).len() == 1)
     }
 
-    /// Whether `arm` is reached twice and calls a definition with a body
-    /// first thing, seen without reading what the arm goes on to.
+    /// Returns whether `arm` is reached more than once and one of its own
+    /// bindings calls a definition with a body. This is a cheap check that
+    /// doesn't look into nested matches.
     fn repeats_a_call(&self, arm: &Arm, reached: &[Build]) -> bool {
         let bindings = self.program.bindings(arm.body.bindings);
         reached
@@ -471,10 +472,12 @@ impl Rewrite<'_> {
             && bindings.iter().any(|&expr| self.calls_a_body(expr))
     }
 
-    /// Each expression written again where the arms `reached`, whose fields
-    /// take their locals from `level`, are written at each place that builds
-    /// for them. An arm inside one that takes a field apart is written only
-    /// where it takes the constructor the field was built by.
+    /// Returns the expressions that would be duplicated by copying each arm in
+    /// `reached` to the places that build for it. `level` is the level of an
+    /// arm's first field.
+    ///
+    /// In a nested match on a field whose constructor is known, only the arm
+    /// for that constructor is counted.
     fn repeated(&self, reached: &[Build], level: usize) -> Vec<ExprId> {
         let mut written = Vec::new();
         for build in reached {
@@ -485,8 +488,8 @@ impl Rewrite<'_> {
         pairs.map(|pair| pair[0]).collect()
     }
 
-    /// Adds to `written` the expressions of `body` evaluated where the locals
-    /// from `level` were built by `fields`.
+    /// Adds to `written` the expressions of `body` that remain when the locals
+    /// from `level` have the constructors in `fields`.
     fn taken(
         &self,
         body: Body,
@@ -510,19 +513,21 @@ impl Rewrite<'_> {
         }
     }
 
-    /// Whether `expr` calls a definition with a body. Barb has no local join
-    /// points, so an arm reached from two places is copied, and the copy
-    /// would call the definition again.
+    /// Returns whether `expr` calls a definition that has a body and isn't
+    /// recognized. Barb has no local join points, so an arm reached from two
+    /// places is copied, and its calls with it.
     fn calls_a_body(&self, expr: ExprId) -> bool {
         matches!(self.program.expr(expr), Expr::Call(callee, _)
             if self.program.function(callee).body().is_some()
                 && !self.recognised.is_recognised(callee))
     }
 
-    /// Adds to `builds` each constructor `body` ends by building for an arm
-    /// of `outer`, or nothing where it ends otherwise or evaluates something
-    /// impure. `known` has the constructor each local from `level` to the
-    /// body's first binding was built by.
+    /// Adds to `builds` each constructor that `body` can end by building.
+    /// Returns `None` if it can end in another way, if it evaluates something
+    /// impure, or if `outer` has no arm for a constructor.
+    ///
+    /// `known` has the constructor of each local from `level` up to the body's
+    /// first binding, if it is known.
     fn builds_into(
         &mut self,
         body: Body,
@@ -573,7 +578,7 @@ impl Rewrite<'_> {
         Some(())
     }
 
-    /// Whether `expr` has no effect but its result.
+    /// Returns whether evaluating `expr` has no observable effect.
     fn quiet(&self, expr: ExprId) -> bool {
         match self.program.expr(expr) {
             Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => true,
@@ -588,8 +593,8 @@ impl Rewrite<'_> {
         }
     }
 
-    /// The match `on` and `arms`, its arms written at `locals`, each going
-    /// on where it builds to the arm of `outer` for what it built.
+    /// Writes the match of `arms` on `on`. Where an arm builds a constructor,
+    /// it continues with the arm of `outer` that takes it.
     fn matched_into(
         &mut self,
         on: Atom,
@@ -619,8 +624,8 @@ impl Rewrite<'_> {
         self.push(Expr::Match(locals.read(on), arms), scope)
     }
 
-    /// `body`, going on where it builds to the arm of `outer` for what it
-    /// built.
+    /// Writes `body`, and continues with the arm of `outer` that takes the
+    /// constructor the body builds.
     fn built_into(
         &mut self,
         body: Body,
@@ -661,7 +666,8 @@ impl Rewrite<'_> {
         result
     }
 
-    /// Whether `atom` was written as a call that may write a list in place.
+    /// Returns whether `atom` is the result of a call that may update a list in
+    /// place.
     fn writes_sequence(&self, atom: Atom) -> bool {
         use crate::SequenceOperation::{Append, Prepend, Replace, ReverseOnto};
         matches!(
@@ -677,15 +683,12 @@ impl Rewrite<'_> {
         nothing_built(self.program, expr)
     }
 
-    /// A match on whether `a` is below `b`, whose other arm asks whether
-    /// they are equal and goes on to what the first arm does for one of the
-    /// answers, asks one question rather than two. Where equal goes on as
-    /// below does, it asks whether `b` is below `a`, since below or equal
-    /// is not above; where not equal does, it asks whether they are equal,
-    /// since below is not equal. So `a > b` and `a <= b`, which ask an
-    /// order, ask one comparison where their arms do more than answer tags,
-    /// as a count of the bytes above a limit does once its test is inlined;
-    /// [`Self::ordered`] does the same where the arms answer tags alone.
+    /// Rewrites a match on `a < b` whose other arm tests `a == b`, if two of
+    /// the three outcomes have the same body. One comparison is then enough.
+    ///
+    /// If less and equal agree, the match tests `b < a`. If less and greater
+    /// agree, it tests `a == b`. [`Self::ordered`] does the same for arms that
+    /// only return tags.
     fn ordered_arms(&mut self, on: Atom, arms: Range, scope: &mut Scope) -> Option<Atom> {
         if matches!(self.rules, super::Rules::Recognition | super::Rules::Reread) {
             return None;
@@ -726,9 +729,8 @@ impl Rewrite<'_> {
         None
     }
 
-    /// Where `body` asks, first thing, whether `a` equals `b`, binding the
-    /// answer at `level`, and matches on it: the question, its match's
-    /// arms, and the bodies for equal and not.
+    /// Finds a test of whether `a` equals `b` that is the only binding of
+    /// `body`, at `level`, and is matched on at once.
     fn asked_equal(&self, body: Body, [a, b]: [Atom; 2], level: usize) -> Option<AskedEqual> {
         let &[asked] = self.program.bindings(body.bindings) else {
             return None;
@@ -758,10 +760,9 @@ impl Rewrite<'_> {
         })
     }
 
-    /// Whether `a` is below `b`, and if not whether it is `b`, is three
-    /// answers, one each for below, equal and above. Where two of them
-    /// agree it is one question: below or equal is not above, and above or
-    /// below is not equal.
+    /// Tests `a < b` and then `a == b` with one comparison, if two of the three
+    /// outcomes return the same tag. If less and equal agree, the comparison is
+    /// `b < a`. If less and greater agree, it is `a == b`.
     fn ordered(&mut self, tags: Tags, scope: &mut Scope) -> Tags {
         let Tags::Split(on, ref branches) = tags else {
             return tags;
@@ -791,7 +792,8 @@ impl Rewrite<'_> {
         }
         if below == equality.yes {
             let swapped = self.emit(call.callee, &[b, a], scope);
-            // The arms in the order the type declares its tags.
+            // The arms must be in the order in which the type declares its
+            // tags.
             let branches = branches
                 .iter()
                 .map(|&(tag, _)| {
@@ -806,8 +808,8 @@ impl Rewrite<'_> {
         tags
     }
 
-    /// Where `tree` answers whether `a` equals `b`, as the answer itself
-    /// or turned into tags: its answers for equal and not.
+    /// If `tree` tests whether `a` equals `b`, returns the tags that it gives
+    /// for equal and for not equal.
     fn equality(&self, tree: &Tags, a: Atom, b: Atom) -> Option<Equality> {
         let comparison = match *tree {
             Tags::Same(comparison) | Tags::Split(comparison, _) => comparison,
@@ -834,14 +836,12 @@ impl Rewrite<'_> {
         })
     }
 
-    /// The recognised operation of two operands a local was written as a
-    /// call of, in this scope or one around it.
     fn comparison(&self, atom: Atom) -> Option<BinaryCall> {
         self.operation(self.written_as(atom)?)
     }
 
-    /// The tag each arm of a match answers with, by the tag it takes, where
-    /// every arm only answers with one.
+    /// Returns the tag that each arm maps its constructor to, if every arm only
+    /// returns a tag.
     fn tag_map(&self, arms: Range) -> Option<Vec<(CtorId, CtorId)>> {
         self.program
             .arms(arms)
@@ -857,7 +857,6 @@ impl Rewrite<'_> {
             .collect()
     }
 
-    /// The nullary constructor `expr` builds or knows, where it is one.
     fn tag(&self, expr: ExprId) -> Option<CtorId> {
         let ctor = match self.program.expr(expr) {
             Expr::Con(ctor, fields) if fields.is_empty() => ctor,
@@ -867,8 +866,8 @@ impl Rewrite<'_> {
         self.program.fields(ctor).is_empty().then_some(ctor)
     }
 
-    /// `expr` as questions about tags answered with tags, of at most
-    /// `leaves` answers.
+    /// Reads `expr` as a tree of tests on tags, if it has at most `leaves`
+    /// leaves and evaluates nothing else.
     fn tag_tree(&self, expr: ExprId, leaves: usize) -> Option<Tags> {
         if let Some(tag) = self.tag(expr) {
             return Some(Tags::Leaf(tag));
@@ -913,9 +912,6 @@ impl Rewrite<'_> {
         }
     }
 
-    /// Rebuild a match's arms: as a match, as the one arm every arm is, or
-    /// as its scrutinee where every arm puts back the constructor it took
-    /// apart.
     fn matching(
         &mut self,
         value: Atom,
@@ -934,8 +930,8 @@ impl Rewrite<'_> {
                 .collect();
             let outer = locals.mark();
             locals.extend(taken.iter().copied());
-            // A sibling arm's bindings may have taken this arm's fields'
-            // levels, and what wrote them is not what this arm binds.
+            // The bindings of the previous arm used the same levels as this
+            // arm's fields, so forget what they were written as.
             self.written.truncate(scope.level);
             let body = self.known_as(scrutinee, arm.ctor, &taken, |rewrite| {
                 rewrite.body(arm.body, locals, scope.level + fields)
@@ -965,12 +961,14 @@ impl Rewrite<'_> {
 }
 
 impl Rewrite<'_> {
-    /// For each field of `ctor`, the atom every arm of the match that wrote
-    /// `scrutinee` puts there, where that atom was in scope before the match.
-    /// A record rebuilt in each arm with a field passed through unchanged is
-    /// then read as that field, so work on it before the match and after it
-    /// is seen to be the same work. Arms building another constructor never
-    /// reach `ctor`'s arm and are passed over.
+    /// Returns, for each field of `ctor`, the atom that the match which wrote
+    /// `scrutinee` puts there in every arm. The atom must have been in scope
+    /// before that match.
+    ///
+    /// If each arm rebuilds a record and passes a field through unchanged, the
+    /// field can then be read as the original, so work on it before and after
+    /// the match is seen to be the same. Arms that build another constructor
+    /// are ignored.
     fn shared_fields(&self, scrutinee: Atom, ctor: CtorId, fields: usize) -> Vec<Option<Atom>> {
         let none = vec![None; fields];
         if fields == 0 || matches!(self.rules, super::Rules::Recognition | super::Rules::Reread) {
@@ -989,8 +987,8 @@ impl Rewrite<'_> {
         shared.unwrap_or(none)
     }
 
-    /// Narrow `shared` to the fields each leaf of `expr` building `ctor`
-    /// agrees on, or answer false where a leaf builds what is not known.
+    /// Clears each field in `shared` that the leaves of `expr` building `ctor`
+    /// disagree on. Returns false if a leaf isn't a construction.
     fn leaves_share(
         &self,
         expr: ExprId,
@@ -1025,8 +1023,8 @@ impl Rewrite<'_> {
     }
 }
 
-/// Whether `expr` is a known value or a constructor without fields,
-/// which allocate nothing however often they are written.
+/// Returns whether `expr` is a constant or a constructor without fields.
+/// Neither allocates, so copying them is free.
 fn nothing_built(program: &Program, expr: ExprId) -> bool {
     match program.expr(expr) {
         Expr::Static(_) => true,
@@ -1035,8 +1033,8 @@ fn nothing_built(program: &Program, expr: ExprId) -> bool {
     }
 }
 
-/// Whether `expr` is a match each of whose arms ends by building a
-/// constructor, or by a match whose arms do.
+/// Returns whether `expr` is a match in which every path ends by building a
+/// constructor or a constant.
 fn only_builds(program: &Program, expr: ExprId) -> bool {
     let Expr::Match(_, arms) = program.expr(expr) else {
         return false;
@@ -1047,14 +1045,16 @@ fn only_builds(program: &Program, expr: ExprId) -> bool {
     })
 }
 
-/// Whether `body`, whose first binding takes level `level`, asks about a
-/// value a match only built, so that rereading it could change it.
+/// Returns whether `body` matches on the result of a match that
+/// [`only_builds`]. If not, the reread pass has nothing to do. `level` is the
+/// level of the body's first binding.
 pub(super) fn reads_built(program: &Program, body: Body, level: usize) -> bool {
     let mut written = vec![None; level];
     reads_built_within(program, body, &mut written)
 }
 
-/// `written` holds what wrote each local in scope, where a binding did.
+/// `written` has the expression that wrote each local in scope, or `None` for a
+/// parameter or a field.
 fn reads_built_within(program: &Program, body: Body, written: &mut Vec<Option<ExprId>>) -> bool {
     let level = written.len();
     let bindings = program.bindings(body.bindings);

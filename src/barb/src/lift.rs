@@ -1,9 +1,9 @@
-//! Lift closed computations into shared constants to avoid evaluating them on
-//! each call.
+//! Moves computations that don't depend on parameters into shared constants, so
+//! that they aren't repeated in each call.
 //!
-//! Specialize a helper for closed arguments only if the copy exposes a
-//! computation worth lifting. The budgets limit compile time. The constants
-//! pass decides how to evaluate the resulting definitions.
+//! If a helper is called with such arguments, it is copied for them, but only
+//! if the copy contains a computation worth moving. Budgets limit the compile
+//! time. The constants pass then decides how to evaluate the new definitions.
 
 pub(super) mod invariant;
 pub(super) mod periodic;
@@ -42,7 +42,8 @@ pub(super) fn lift(program: &mut Program) {
     let mut bodies = Vec::new();
     for at in 0..reached.len() {
         let id = FnId::at(at);
-        // The constants pass handles constant bodies as a whole.
+        // A definition without parameters is a constant already, which the
+        // constants pass handles.
         if id == entry
             || !reached[at]
             || once[at]
@@ -72,8 +73,8 @@ struct Lifter {
 }
 
 impl Lifter {
-    /// Keep a helper copy only when specialization actually exposes work to
-    /// lift.
+    /// Moves the closed computations of `id` into constants. A copy of a helper
+    /// is only kept if it has such a computation.
     fn function(
         &mut self,
         program: &mut Program,
@@ -421,7 +422,8 @@ impl<'a> Analysis<'a> {
             Expr::Static(_) => true,
             Expr::Con(_, fields) => all(program.atoms(fields), &mut work),
             Expr::Call(callee, args) => {
-                // Calling a constant is already a one-time computation.
+                // A call without arguments is a constant already, so it adds no
+                // work.
                 work = !program.params(callee).is_empty();
                 self.pure[callee.index()]
                     && !matches!(
@@ -532,7 +534,8 @@ fn chain_body(program: &mut Program, chain: &[(usize, ExprId)]) -> Body {
     copy::close(program, scope, locals[last])
 }
 
-/// Use the same key for structurally identical bodies so they share a constant.
+/// Returns a key that is equal for bodies with the same structure, so that they
+/// share a constant.
 fn shape(program: &Program, body: Body) -> Vec<usize> {
     let mut out = Vec::new();
     for id in super::walk::within(program, body) {
