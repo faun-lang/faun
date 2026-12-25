@@ -79,7 +79,7 @@ impl Checker<'_> {
             } => return self.miscounted_method(pending, parameter_count, &missing, &extra),
         };
         let (Some(places), Some(argument)) = (&pending.places, argument_at(pending, at)) else {
-            return self.misfit_bound(pending, at, parameter, &reason);
+            return self.misfit_without_argument(pending, at, parameter, &reason);
         };
         if places.same_operands {
             let name = self.symbols.text(pending.name);
@@ -217,9 +217,10 @@ impl Checker<'_> {
         Some(self.unseal(error, data))
     }
 
-    /// Creates the error for a method that a bound or an operator calls. The
-    /// program does not contain an argument to mark.
-    fn misfit_bound(
+    /// Creates the error if there is no argument to mark. Either the receiver has
+    /// the wrong type, or a bound requires the method and the program does not
+    /// contain the call.
+    fn misfit_without_argument(
         &self,
         pending: &PendingMethod,
         at: usize,

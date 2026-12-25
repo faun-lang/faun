@@ -81,9 +81,9 @@ impl Checker<'_> {
             .unwrap_or_else(|| self.name_members(error, pending, receiver))
     }
 
-    /// Creates the error without any suggestion, at the code to change. If a
-    /// numeral took its default type, that is the numeral. If a called function
-    /// requires the member, it is the argument of the wrong type.
+    /// Creates the error without any suggestion. If a numeral took its default
+    /// type, a label marks the numeral too. If a called function requires the
+    /// member, the error marks the argument that has the wrong type.
     fn lacks_here(&self, pending: &PendingMethod, receiver: Ty) -> PassError {
         let name = self.symbols.text(pending.name);
         let shown = show(receiver, &self.names);
@@ -256,9 +256,9 @@ impl Checker<'_> {
         })
     }
 
-    /// Asks for the type of a parameter. Reading `x.name` in a function without a
-    /// signature gives `x` a record type, and a record has no methods. This error
-    /// applies if a declared type has the same fields and the method.
+    /// Suggests a signature for a function that has none. Reading `x.name` there
+    /// gives `x` a record type, and a record has no methods. The suggestion needs
+    /// a declared type that has the same fields and the method.
     fn untyped_parameter(
         &self,
         error: &PassError,

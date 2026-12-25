@@ -8,18 +8,20 @@ use crate::Symbol;
 use crate::check::{Checker, NumeralOperation, PendingMethod, Reach, Ty, View};
 use rustc_hash::FxHashMap as HashMap;
 
-/// The length of the longest method chain that is followed back to a numeral.
+/// The number of calls that are followed back to a numeral. In `[x, x.foo()]`,
+/// the result of `foo` has the type of its receiver, so following the calls
+/// without a limit would not end.
 const LONGEST_CHAIN: usize = 8;
 
 #[derive(Clone, Copy)]
-enum Notation {
+enum NumeralKind {
     Integer,
     Decimal,
 }
 
-/// The numerals and the calls that are pending, by the type that inference has
-/// for them. The scan is made when it is first needed, and
-/// [`Self::forget`] must be called after unification changes a type.
+/// The pending numerals and calls, by their resolved types. The first use scans
+/// them. Call [`Self::forget`] after a pending method is resolved, because that
+/// can change types and add pending methods.
 #[derive(Default)]
 pub(super) struct NumeralReceivers {
     scanned: Option<Scan>,
@@ -27,7 +29,7 @@ pub(super) struct NumeralReceivers {
 
 #[derive(Default)]
 struct Scan {
-    notations: HashMap<Ty, Notation>,
+    kinds: HashMap<Ty, NumeralKind>,
     /// The index of the first pending call that returns each type.
     calls: HashMap<Ty, usize>,
 }
@@ -59,14 +61,14 @@ impl Scan {
             .map(|index| &work.pending_numerals[index])
             .filter(|numeral| !numeral.resolved);
         for numeral in numerals {
-            let notation = if numeral.scale.is_some() {
-                Notation::Decimal
+            let kind = if numeral.scale.is_some() {
+                NumeralKind::Decimal
             } else {
-                Notation::Integer
+                NumeralKind::Integer
             };
-            scan.notations
+            scan.kinds
                 .entry(resolve(numeral.ty))
-                .or_insert(notation);
+                .or_insert(kind);
         }
         let methods = work
             .held_methods
@@ -78,15 +80,15 @@ impl Scan {
             if pending.resolved {
                 continue;
             }
-            let notation = match pending.numeral {
-                Some(NumeralOperation::Natural) => Some(Notation::Integer),
-                Some(NumeralOperation::Decimal) => Some(Notation::Decimal),
+            let kind = match pending.numeral {
+                Some(NumeralOperation::Natural) => Some(NumeralKind::Integer),
+                Some(NumeralOperation::Decimal) => Some(NumeralKind::Decimal),
                 Some(NumeralOperation::Negation) | None => None,
             };
-            if let Some(notation) = notation {
-                scan.notations
+            if let Some(kind) = kind {
+                scan.kinds
                     .entry(resolve(pending.receiver))
-                    .or_insert(notation);
+                    .or_insert(kind);
             }
             if pending.reach == Reach::Called {
                 scan.calls.entry(resolve(pending.result)).or_insert(index);
@@ -97,9 +99,9 @@ impl Scan {
 
     fn types(&self, checker: &Checker<'_>, ty: Ty, longest: usize) -> Vec<Symbol> {
         let prelude = &checker.prelude;
-        match self.notations.get(&ty) {
-            Some(Notation::Decimal) => return prelude.floats.iter().map(|it| it.ty).collect(),
-            Some(Notation::Integer) => {
+        match self.kinds.get(&ty) {
+            Some(NumeralKind::Decimal) => return prelude.floats.iter().map(|it| it.ty).collect(),
+            Some(NumeralKind::Integer) => {
                 return [prelude.nat, prelude.int]
                     .into_iter()
                     .chain(prelude.words.iter().map(|word| word.ty))

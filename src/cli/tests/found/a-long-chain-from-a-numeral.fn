@@ -1,0 +1,13 @@
+# `neg` is a method of the signed types only. The compiler finds that through the
+# calls between it and the numeral.
+a = (2).pow(1).pow(1).pow(1).pow(1).pow(1).pow(1).pow(1).pow(1).neg()
+
+# Here the numeral is in a function without a signature.
+three(_) -> 3
+
+b = three([]).neg()
+
+main!(host) -> (
+  host.println!("${a} ${b}")
+  host.exit!(0)
+)

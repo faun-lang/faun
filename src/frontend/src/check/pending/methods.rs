@@ -38,9 +38,10 @@ enum Attempt {
 }
 
 impl Checker<'_> {
-    /// Resolves the pending methods from `start` on. `generic` has the type
-    /// variables that a definition will be generic in, and a method on one of
-    /// them is left pending to become a bound.
+    /// Resolves the pending methods from `start` on. A method call on a type
+    /// variable in `generic` stays pending. The variable is one that the
+    /// definition will be generic in, or part of a top-level value's type that
+    /// later uses decide.
     ///
     /// The final pass returns an error for any other method that is still
     /// pending.
@@ -110,7 +111,8 @@ impl Checker<'_> {
             View::Var(variable) => Some(variable),
             _ => None,
         };
-        // A method on a generic receiver becomes a bound of the definition.
+        // A method on a generic receiver stays pending, and can become a bound of
+        // the definition.
         let is_generic = variable.is_some_and(|variable| generic.contains(&variable));
         let candidates = if is_generic || (variable.is_some() && pass == Pass::Waiting) {
             Vec::new()
@@ -205,8 +207,9 @@ impl Checker<'_> {
         Ok(true)
     }
 
-    /// Whether the program only compares or shows values of the receiver's type,
-    /// as in `[] == []`. No such value can exist, so the type can be `[]`.
+    /// Whether the program only compares or shows values of the receiver's type.
+    /// In `[] == []`, this is true of the type of the elements. No element exists,
+    /// so that type can be the tag row without tags, which has no values.
     fn is_only_consumed(&self, receiver: Ty, waiting: &[usize]) -> bool {
         let receiver = self.env.infer.resolve(receiver);
         if !matches!(receiver.view(), View::Var(_)) {
