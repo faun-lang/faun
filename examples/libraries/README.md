@@ -12,7 +12,6 @@ in its source are its examples and tests.
   [rational](rational/README.md), [select](select/README.md) (ranked
   elements, and sorts), [strings](strings/README.md) (searching)
 - **Formats:** [crc](crc/README.md), [datetime](datetime/README.md),
-  [flate](flate/README.md) (DEFLATE), [gzip](gzip/README.md),
   [roman](roman/README.md)
 - **Text:** [html](html/README.md), [parser](parser/README.md),
   [regex](regex/README.md), [template](template/README.md)
@@ -25,6 +24,7 @@ in its source are its examples and tests.
 
 Libraries that other repositories use have repositories of their own:
 [base64](https://github.com/faun-lang/base64),
+[flate](https://github.com/faun-lang/flate) (DEFLATE, gzip and zip),
 [json](https://github.com/faun-lang/json),
 [md5](https://github.com/faun-lang/md5),
 [png](https://github.com/faun-lang/png) and
