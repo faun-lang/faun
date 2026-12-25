@@ -24,7 +24,7 @@ struct Plan {
 
 /// How many branches deep an instruction is delayed at most: each round
 /// moves it into the outermost arm that reads it.
-const ROUNDS: usize = 4;
+const ROUNDS: usize = 6;
 
 pub(crate) fn sink(p: &mut Program) {
     let mut bodies: Vec<_> = p.bodies().collect();
