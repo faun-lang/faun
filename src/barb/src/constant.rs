@@ -79,7 +79,7 @@ impl Encoding {
             Self::Rest { count, whole, .. } | Self::Linked { count, whole, .. } => whole
                 .get_or_init(|| {
                     let mut bytes = Vec::with_capacity(self.len());
-                    leb128(*count, &mut bytes);
+                    write_number(*count, &mut bytes);
                     self.write_elements(&mut bytes);
                     bytes.into()
                 }),
@@ -269,7 +269,7 @@ fn encode(types: TypeInfo<'_>, id: TypeId, value: &Value, out: &mut Vec<u8>) {
             }
             assert_eq!(rest.0, nil, "a spine ends in its empty constructor");
             let count = u32::try_from(count).expect("a spine within 4G");
-            leb128(u64::from(count), out);
+            write_number(u64::from(count), out);
             let mut rest = value;
             while rest.0 == cons {
                 for (at, field) in rest.1.iter().enumerate() {
@@ -282,7 +282,7 @@ fn encode(types: TypeInfo<'_>, id: TypeId, value: &Value, out: &mut Vec<u8>) {
         }
         Shape::Tagged => {
             if types.ctors(id).len() > 1 {
-                leb128(u64::from(types.tag(value.0)), out);
+                write_number(u64::from(types.tag(value.0)), out);
             }
             for (field, at) in value.1.iter().zip(types.fields(value.0)) {
                 encode(types, *at, field, out);
@@ -376,7 +376,7 @@ pub(super) fn read_natural(bytes: &[u8]) -> (BigUint, usize) {
 
 pub(super) fn write_natural(value: &BigUint, out: &mut Vec<u8>) {
     if let Ok(value) = u64::try_from(value) {
-        return leb128(value, out);
+        return write_number(value, out);
     }
     let digits = value.to_radix_le(128);
     for (at, digit) in digits.iter().enumerate() {
@@ -390,18 +390,18 @@ pub(super) fn write_natural(value: &BigUint, out: &mut Vec<u8>) {
 
 /// Encoding a number directly avoids constructing a unary chain.
 pub(super) fn write_number(value: u64, out: &mut Vec<u8>) {
-    leb128(value, out);
+    leb128(value, |byte| out.push(byte));
 }
 
-fn leb128(mut value: u64, out: &mut Vec<u8>) {
+fn leb128(mut value: u64, mut out: impl FnMut(u8)) {
     loop {
         let byte = u8::try_from(value & 0x7F).expect("seven bits");
         value >>= 7;
         if value == 0 {
-            out.push(byte);
+            out(byte);
             return;
         }
-        out.push(byte | 0x80);
+        out(byte | 0x80);
     }
 }
 

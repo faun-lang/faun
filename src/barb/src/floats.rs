@@ -117,11 +117,11 @@ fn candidate(program: &Program, id: FnId) -> bool {
 
 /// A recognized float call's answer, from its operands' patterns; nothing where an
 /// operand is no pattern of the format, which the body then answers.
-pub(super) fn evaluate(
+pub(super) fn evaluate<'a>(
     program: &Program,
     float: Float,
     result: TypeId,
-    fields: &[OwnedConstant],
+    fields: impl ExactSizeIterator<Item = &'a OwnedConstant>,
     budget: &mut Budget,
 ) -> Option<Evaluation> {
     let mut patterns = Vec::with_capacity(fields.len());
@@ -153,7 +153,8 @@ pub(super) fn evaluate(
         &BigUint::from(float.calculate(&patterns)),
     );
     for &constructor in wrappers.iter().rev() {
-        output = match OwnedConstant::build(program.type_info(), constructor, &[output], budget) {
+        let fields = std::iter::once(&output);
+        output = match OwnedConstant::build(program.type_info(), constructor, fields, budget) {
             Ok(output) => output,
             Err(super::constant::ConstructionError::Limit(limit)) => {
                 return Some(Err(CannotFold::from(limit)));

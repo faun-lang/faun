@@ -183,7 +183,7 @@ impl Library {
         OwnedConstant::build(
             self.program.type_info(),
             id,
-            fields,
+            fields.iter(),
             &mut Budget::new(FoldLimits::default()),
         )
         .unwrap()
@@ -597,7 +597,7 @@ fn builds_a_list_in_steps_of_its_length() {
     let nil = OwnedConstant::build(
         lists.program.type_info(),
         lists.program.ctor_at(lists.list, 0),
-        &[],
+        [].iter(),
         &mut Budget::unlimited(),
     )
     .unwrap();
@@ -674,7 +674,7 @@ impl Lists {
         OwnedConstant::build(
             self.program.type_info(),
             self.program.ctor_at(self.list, 0),
-            &[],
+            [].iter(),
             &mut Budget::unlimited(),
         )
         .unwrap()

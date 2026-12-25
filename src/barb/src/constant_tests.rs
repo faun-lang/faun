@@ -38,7 +38,8 @@ fn check_view(program: &mut Program, owner: TypeId, value: &Value) {
             (expected.clone(), field.encoded().len())
         );
     }
-    let rebuilt = OwnedConstant::build(program.type_info(), ctor, &fields, &mut budget).unwrap();
+    let rebuilt =
+        OwnedConstant::build(program.type_info(), ctor, fields.iter(), &mut budget).unwrap();
     assert_eq!(rebuilt.owner(), owner);
     assert_eq!(rebuilt.encoded(), view.encoded());
     if let ConstantView::Constructor(ctor) = view.view() {

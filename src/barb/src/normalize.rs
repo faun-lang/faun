@@ -1243,7 +1243,7 @@ impl Rewrite<'_> {
         .arithmetic(
             op,
             self.program.function(called).result,
-            &[left, right],
+            [&left, &right],
             budget,
         )
         .ok()?;
@@ -1368,7 +1368,7 @@ impl Rewrite<'_> {
                     None => Err(CannotFold::DynamicInput),
                 });
             }
-            evaluator.expr(id, &mut env, budget)
+            evaluator.expr(id, env, budget)
         });
         let value = value.ok()?;
         let value = self.program.intern_owned(&value);
