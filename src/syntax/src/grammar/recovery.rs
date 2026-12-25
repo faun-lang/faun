@@ -1,9 +1,9 @@
 //! Splits a file or a method block into lines, and finds the next line after an
 //! error.
 //!
-//! One mistake often causes several errors. Only the first is reported from a
-//! row, and none from lines indented below one that failed, since they were
-//! probably part of it.
+//! One mistake often causes several errors. An error isn't reported if the one
+//! before it is earlier on the same row, or if its line is indented below one that
+//! failed, since it was probably part of that line.
 
 use super::{Marks, Parsed, Parser};
 use crate::ast::Span;
@@ -13,7 +13,7 @@ use crate::lines::Read;
 use crate::nearby::row_start;
 use faun_diagnostics::ERRORS_SHOWN;
 
-/// What the lines are in.
+/// The place that contains the lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Enclosing {
     File,
@@ -39,9 +39,8 @@ impl Parser<'_> {
             let start = self.at;
             self.line = start;
             let marks = self.stacks.marks();
-            // Lines indented below a failed one were probably part of it, and
-            // their errors are not reported. In a file, a failed line that is
-            // itself indented also covers the lines beside it.
+            // In a file, if the failed line is itself indented, later lines with
+            // the same indentation were probably part of the same item.
             let follows_failure = failed_column.is_some_and(|failed| {
                 let column = self.row_column(start);
                 column > failed || column == failed && column > 0 && enclosing == Enclosing::File

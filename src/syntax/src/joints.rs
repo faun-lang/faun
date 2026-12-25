@@ -1,10 +1,11 @@
 //! Finds the mistake when two lines on one row were meant as one.
 //!
-//! Faun doesn't need a separator between lines, so `let x = 1` is read as the
-//! line `let` followed by the line `x = 1`. The error would then be about `let`,
-//! an unknown name. The parser records where a line starts in the middle of a
-//! row, which is a [`Joint`]. If there is an error on that row, this module
-//! looks at the joint for a known mistake, such as another language's `let`.
+//! Faun doesn't need a separator between the lines of a block, so `let x = 1` is
+//! read as the line `let` followed by the line `x = 1`. The error would then be
+//! that the value of `let` is unused. The parser records where a line starts in
+//! the middle of a row, which is a [`Joint`]. If there is an error on that row,
+//! this module looks at the joint for a known mistake, such as the `let` of
+//! another language.
 
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
@@ -16,10 +17,11 @@ use super::unexpected::Unexpected;
 struct Joint {
     /// The index of the first token of the second line.
     at: usize,
-    /// The index of the first token of the item that contains both.
+    /// The index of the first token of the item that contains the first line.
     line: usize,
-    /// Whether the second line is a binding or an early return. The author then
-    /// meant two lines, as in `(a = 1 b = 2 a + b)`.
+    /// Whether the second line was parsed as a binding or an early return. An
+    /// error after it is about something else. `let x = 1` fails before this is
+    /// set, because `let` is rejected first.
     is_meant: bool,
 }
 
@@ -28,8 +30,8 @@ struct Joint {
 pub(crate) struct Joints(Vec<Joint>);
 
 impl Joints {
-    /// Records that a line starts at the token `at`, in the item that starts at
-    /// the token `line`.
+    /// Records that a line starts at the token `at`. The line before it is in the
+    /// item that starts at the token `line`.
     pub(crate) fn join(&mut self, at: usize, line: usize) {
         if self.0.last().is_none_or(|last| last.at != at) {
             self.0.push(Joint {
@@ -40,7 +42,7 @@ impl Joints {
         }
     }
 
-    /// Marks the joint at the token `start`, if there is one.
+    /// Sets `is_meant` on the joint at the token `start`, if there is one.
     pub(crate) fn mark_meant(&mut self, start: usize) {
         if let Ok(joint) = self.0.binary_search_by_key(&start, |joint| joint.at) {
             self.0[joint].is_meant = true;
@@ -59,7 +61,8 @@ impl Joints {
         if error.late == Some(LateCheck::Depth) {
             return error;
         }
-        // In `let x = 1`, `let` is reported, and the joint comes after it.
+        // The error is at the `let` of `let x = 1`, and the joint is at the `x`,
+        // so the search has to go past the error.
         let last = if error.late == Some(LateCheck::DiscardedValue) {
             reached.start
         } else {
@@ -80,8 +83,8 @@ impl Joints {
             .unwrap_or(error)
     }
 
-    /// Returns the mistake at the start or end of `discarded`, a line that does
-    /// nothing. In `f x`, both `f` and `x` are such lines.
+    /// Looks for a mistake at the joints before and after `discarded`, a line
+    /// whose value is unused, such as the `f` of `f x`.
     pub(crate) fn explain_discarded(
         &self,
         discarded: &SyntaxError,
@@ -99,7 +102,6 @@ impl Joints {
 }
 
 impl Joint {
-    /// Returns the known mistake at this joint, if there is one.
     fn mistake(&self, error: &SyntaxError, tokens: &[Token], source: &str) -> Option<SyntaxError> {
         let unexpected = Unexpected {
             tokens,

@@ -19,12 +19,13 @@ impl Parser<'_> {
         self.choice_from(keyword, keyword, condition)
     }
 
-    /// Parses the rest of an `if`. In `if a then 1 if b then 2 else 3`, `first` is
-    /// the first `if` and `keyword` is the one before `condition`. The second `if`
-    /// is stored as the `else` of the first.
+    /// Parses an `if` from its `then`. For the second condition of
+    /// `if a then 1 if b then 2 else 3`, `first` is the `if` before `a` and
+    /// `keyword` is the one before `b`. The second `if` is stored as the `else` of
+    /// the first.
     fn choice_from(&mut self, first: Token, keyword: Token, condition: ExprId) -> Parsed<ExprId> {
-        // The first `if` has no `else`, and the next line of the block is
-        // `if b return c`. It looks like a second condition of the first.
+        // In `if a then 1 if b return c`, the second `if` is a new line of the
+        // block, and the first has no `else`.
         if first != keyword && self.peek() == Kind::KwReturn {
             return Err(SyntaxError::new(
                 first.span(),
@@ -111,7 +112,8 @@ impl Parser<'_> {
         )
     }
 
-    /// `first` is the first `if`, and `yes` is the result after the last `then`.
+    /// Returns the error for `if a then 1` with no `else`. `yes` is the result
+    /// after the last `then`.
     fn if_without_else(&self, first: Token, condition: ExprId, yes: ExprId) -> SyntaxError {
         if let Some((name, value)) = self.only_binding(yes) {
             return self.name_bound_in_branch(first, condition, name, self.short(value));
@@ -147,8 +149,7 @@ impl Parser<'_> {
         Some(self.tokens[at.checked_sub(1)?])
     }
 
-    /// Parses `if a then 1 if b then 2 else 3` after the head of a clause or the
-    /// pattern of an arm.
+    /// Parses the guards of `f(x) if a then 1 if b then 2 else 3`, or of an arm.
     pub(super) fn guards(&mut self, case: Case) -> Parsed<Results> {
         let mark = self.stacks.guarded.len();
         while self.eat(Kind::KwIf).is_some() {
@@ -205,8 +206,8 @@ impl Parser<'_> {
         }
     }
 
-    /// Rejects an `if` that needs parentheses. In `if a then if b then 1`, a
-    /// condition on the next line could belong to either `if`.
+    /// Rejects an `if` that needs parentheses. After `if a then if b then 1`, an
+    /// `if c then 2` could continue either one.
     pub(super) fn not_if(&mut self, place: NestedIf) -> Parsed<()> {
         if self.peek() != Kind::KwIf {
             return Ok(());

@@ -59,8 +59,7 @@ pub(crate) struct WhereList {
     pub(crate) end: Span,
 }
 
-/// A line and its position. `line` is `None` if the parser has already
-/// reported an error in it.
+/// A line and its position. `line` is `None` if it could not be parsed.
 #[derive(Debug)]
 pub(crate) struct Read {
     pub(crate) line: Option<Line>,
@@ -151,7 +150,7 @@ impl<'s> ItemBuilder<'s> {
     }
 
     /// Returns the item. If there was an error, stores it and returns `None`.
-    /// `built` is `None` if the parser has already reported one.
+    /// `built` is `None` if the line could not be parsed.
     fn kept<T>(&mut self, built: Option<Result<T, SyntaxError>>) -> Option<T> {
         match built? {
             Ok(item) => Some(item),

@@ -10,7 +10,8 @@ use crate::lines::WhereList;
 use faun_diagnostics::syntax::definitions::{self, MisplacedStar, RowKind};
 use faun_diagnostics::syntax::foreign;
 
-/// How to parse `[A, B, *]` or `{x: A, y: B, *}`. The `*` allows more members.
+/// The brackets and members of `[A, B, *]` or `{x: A, y: B, *}`. Types like these
+/// are called rows, and the `*` allows more members.
 struct Row {
     kind: RowKind,
     begins: fn(Kind) -> bool,
@@ -367,8 +368,8 @@ impl Parser<'_> {
         })
     }
 
-    /// Whether a member follows the `*` of a row. In `{x: A, *r}`, `r` has no `:`,
-    /// so it is a name for the rest and gets its own error.
+    /// Whether a member follows the `*,` in `{*, x: A}`. A name without a `:`, as
+    /// in `{*, x}`, isn't one.
     fn is_member_start(&self, row: &Row) -> bool {
         (row.begins)(self.peek())
             && (matches!(row.member_start, MemberStart::Name)

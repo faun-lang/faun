@@ -62,8 +62,8 @@ impl Parser<'_> {
     }
 
     /// Parses `a: 1` or `a`, which is short for `a: a`. Also accepts `a.b: 1`,
-    /// for an update, and `_: 1`, for a call `f.{_: 1}`. Later checks reject
-    /// them in other records.
+    /// which updates a field of a field, and `_: 1`, which passes a value without
+    /// a name in a call `f.{_: 1}`. Later checks reject them in other records.
     fn field(&mut self) -> Parsed<()> {
         let field = self.bump();
         let names = self.stacks.names.len();

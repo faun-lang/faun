@@ -1,6 +1,10 @@
-//! Parses what starts with a `(`: a block, a tuple, arms or an expression in
-//! parentheses. What follows the first line inside decides between them: a comma
-//! means a tuple, `then` means arms, and another line means a block.
+//! Parses everything that starts with a `(`:
+//!
+//! - `(a, b)` is a tuple
+//! - `(A then 1)` and `(A return 1)` are arms. After `is`, arms can also have
+//!   guards, as in `(n if n > 3 then 1 else 2)`
+//! - `(x = a)` is a block, and so is anything with several lines
+//! - `(a)` is an expression in parentheses
 
 use super::{Parsed, Parser, finish, one_tuple};
 use crate::ast::{ExprId, ExprKind, Name, Tree};
@@ -49,13 +53,13 @@ impl Parser<'_> {
                 let first = value_of(&self.tree, first, blocks::line_in_tuple)?;
                 self.tuple(open, first)
             }
-            // An arm needs `then`, and `arms` reports a `->` or `return` in its
-            // place. Outside an `is`, an `if` starts the block's next line.
+            // `arms` reports the `->` that other languages use here.
             Kind::KwThen | Kind::KwReturn | Kind::Arrow => {
                 self.not_a_bare_return()?;
                 let first = value_of(&self.tree, first, blocks::line_in_pattern)?;
                 self.arms(open, first)
             }
+            // Without an `is` before the `(`, an `if` starts the block's next line.
             Kind::KwIf if is_match => {
                 let first = value_of(&self.tree, first, blocks::line_in_pattern)?;
                 self.arms(open, first)
@@ -74,8 +78,8 @@ impl Parser<'_> {
         }
     }
 
-    /// Parses a line of a block. One that starts with `if` is an early return if
-    /// `return` follows the condition, and an expression otherwise.
+    /// Parses a line of a block. `if a return b` is an early return, and any other
+    /// `if` is an expression.
     fn statement(&mut self) -> Parsed<Written> {
         self.no_expect_in_a_block()?;
         self.no_module_line_in_a_block()?;
@@ -196,7 +200,8 @@ impl Parser<'_> {
         Ok(self.add(span, ExprKind::Tuple(members)))
     }
 
-    /// Rejects a line that starts with `return`.
+    /// Rejects a line that starts with `return`. An early return needs a
+    /// condition, as in `if a return b`.
     fn not_a_bare_return(&self) -> Parsed<()> {
         if self.peek() != Kind::KwReturn || !self.breaks_line() {
             return Ok(());

@@ -3,10 +3,13 @@
 //! Each grammar rule is a method of [`Parser`]. The `ebnf` tests check that the
 //! next token is always enough to choose between rules.
 //!
-//! Each line of a file is one item, such as `f(x) -> x + 1`. A body with
-//! several lines is in parentheses, which makes it a single expression. The
-//! parser reads the parts of a line, [`lines`](super::lines) converts it to an
-//! item and [`patterns`](super::patterns) converts expressions to patterns.
+//! In this module, a line is one item of a file, such as `f(x) -> x + 1`, or
+//! one statement of a block. It can span several rows of text, and a row can
+//! contain several lines. A body with several lines is in parentheses, which
+//! makes it a single expression.
+//!
+//! The parser reads the parts of a line, [`lines`](super::lines) converts it to
+//! an item and [`patterns`](super::patterns) converts expressions to patterns.
 //!
 //! After an error, parsing continues at the next line, so one run can report
 //! several.
@@ -81,10 +84,10 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
 
 pub(crate) struct File {
     pub(crate) module: Module,
-    /// Lines that could not be parsed.
+    /// Errors from lines that could not be parsed.
     pub(crate) errors: Vec<SyntaxError>,
-    /// The first line that was parsed but isn't a valid item, such as
-    /// `f() -> 1`. It is reported only if `errors` is empty.
+    /// The error of the first line that was parsed but isn't a valid item, such
+    /// as `f() -> 1`, which has no parameter. Reported only if `errors` is empty.
     pub(crate) first_item_error: Option<SyntaxError>,
     pub(crate) joints: Joints,
 }
@@ -98,7 +101,7 @@ struct Parser<'a> {
     line: usize,
     /// The token at `at`. Copying it here makes `peek` faster.
     current: Token,
-    /// What could come next, to list in an error.
+    /// The tokens that could come next, for an error to list.
     expected: Vec<&'static str>,
     errors: Vec<SyntaxError>,
     tree: Tree,
@@ -107,9 +110,9 @@ struct Parser<'a> {
     depth: Depth,
 }
 
-/// How deeply the current expression is nested. In `f(x).g().h()`, the parser
-/// reads `f(x)` first, but it ends up deepest in the tree, so `reached` records
-/// the depth inside it and each `.` adds one.
+/// How deeply the current expression is nested. In `f(x).g().h()`, each `.` puts
+/// what came before it one level deeper in the tree. `reached` is the depth of
+/// the deepest part so far, and each `.` adds one.
 #[derive(Clone, Copy, Debug, Default)]
 struct Depth {
     here: u32,
@@ -137,13 +140,14 @@ impl Parser<'_> {
         self.current = self.tokens[at];
     }
 
-    /// Whether the next token is the first on its row. Used for errors, and has no
-    /// effect on how a valid program is parsed.
+    /// Whether the next token is the first on its row. Used for errors, and to
+    /// reject a `return` at the start of a line.
     fn breaks_line(&self) -> bool {
         self.current.begins_line(self.source)
     }
 
-    /// Whether another line of a block or another arm follows.
+    /// Whether another line of a block or another arm follows. Records a joint if
+    /// it is on the same row.
     fn begins_next_line(&mut self) -> bool {
         if self.breaks_line() {
             return !matches!(self.peek(), Kind::RParen | Kind::Eof);
@@ -179,7 +183,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Adds to what could come next.
+    /// Records that `what` could come next, for an error to list.
     fn note(&mut self, what: &'static str) {
         if !self.expected.contains(&what) {
             self.expected.push(what);

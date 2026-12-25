@@ -61,7 +61,8 @@ impl Parser<'_> {
                 self.no_arrow_after(value_name, value)?;
                 Ok(Line::Value { head, value })
             }
-            // `a.add : …` is a bound, and the line above needs a `&` at its end.
+            // `a.add : …` continues the `where` of the line above, which has no
+            // `&` at its end.
             Kind::Dot
                 if head.arguments.is_none()
                     && matches!(self.tokens[self.at + 1..], [_, after, ..] if after.kind == Kind::Colon) =>
@@ -116,7 +117,7 @@ impl Parser<'_> {
             ..self.unexpected()
         }
         .asserted();
-        // In `f(x)) -> …`, the extra `)` ends the method block.
+        // In a method block, the extra `)` in `f(x)) -> …` closes the block.
         if self.peek() == Kind::RParen
             && !self.breaks_line()
             && matches!(self.tokens[self.at + 1].kind, Kind::Arrow | Kind::KwIf)
@@ -226,6 +227,7 @@ impl Parser<'_> {
 
     fn type_as_function_name(&self) -> SyntaxError {
         // `f : List Nat -> Nat` is read as the lines `f : List` and `Nat -> Nat`.
+        // It should be `List(Nat)`.
         let above = Unexpected {
             line: self.row_start(self.line),
             at: self.line,

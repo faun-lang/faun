@@ -8,6 +8,8 @@
 //!   `a << b + c`
 //! - a comparison with another, as in `a == b == c`
 //!
+//! The parser checks `is` separately, since a pattern follows it.
+//!
 //! `a + 1 == b << 1` is fine: the `==` separates the `+` from the `<<`.
 
 use crate::ast::{BinaryOp, ExprId, ExprKind, Tree};
@@ -22,8 +24,9 @@ pub(crate) enum Level {
     And,
     Is,
     Comparison,
-    /// Arithmetic beside a shift always needs parentheses. It binds tighter here
-    /// so that the parser reads `a + b` in `a + b << c`, then finds the `<<`.
+    /// Arithmetic beside a shift needs parentheses. Arithmetic has a tighter
+    /// level so that the parser reads `a + b` in `a + b << c` before it finds the
+    /// `<<`.
     Shift,
     Sum,
     Product,
@@ -36,7 +39,7 @@ pub(super) struct Infix {
     pub(super) right: Right,
 }
 
-/// What the parser reads as the right side of an operator.
+/// How much the parser reads as an operator's right side.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Right {
     /// Everything that binds tighter than a level: `b * c` in `a + b * c`.
@@ -75,7 +78,8 @@ pub(super) const fn infix(kind: Kind) -> Option<Infix> {
     Some(Infix { op, level, right })
 }
 
-/// Includes `is`, which isn't a [`BinaryOp`].
+/// Returns the level of an infix operator, including `is`, which isn't a
+/// [`BinaryOp`].
 #[cfg(test)]
 pub(crate) fn level(kind: Kind) -> Option<Level> {
     match kind {
@@ -182,8 +186,8 @@ impl Unordered {
     }
 }
 
-/// An error shows `a`, `b` and `c` if the operands are longer than this in
-/// total.
+/// The most bytes of operands that an error quotes. It shows longer ones as
+/// `a`, `b` and `c`.
 const LONGEST_SHOWN: usize = 48;
 
 /// Whether two operators side by side need parentheses.

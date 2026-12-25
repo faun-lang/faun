@@ -33,7 +33,8 @@ impl Parser<'_> {
         {
             return self.here(message);
         }
-        // The last value of a body is its result, so it needs no `return`.
+        // `f(x) -> return 1` needs no `return`, because a body's last value is its
+        // result.
         let begins_body = matches!(before, Some(Kind::Arrow | Kind::LParen))
             || self.unexpected().is_lambda_bar(self.at.saturating_sub(1))
             || matches!(before, Some(Kind::KwThen | Kind::KwElse)) && self.is_in_body_if();
@@ -53,7 +54,8 @@ impl Parser<'_> {
                 .any(|pair| pair[0].kind == Kind::Arrow && pair[1].kind == Kind::KwIf)
     }
 
-    /// Reads operators that bind tighter than `looser`, or all of them for `None`.
+    /// Parses an operand and the operators after it that bind tighter than
+    /// `looser`. `None` allows every operator.
     fn binary(&mut self, looser: Option<Level>) -> Parsed<ExprId> {
         let left = self.operand()?;
         self.binary_from(left, looser)
@@ -95,8 +97,8 @@ impl Parser<'_> {
         ))
     }
 
-    /// Parses `is` and its pattern or arms. An operator after the pattern, as in
-    /// `x is A + 1`, needs parentheses around the `is`.
+    /// Parses `is` and its pattern or arms. A tighter operator after the pattern,
+    /// as in `x is A + 1`, needs parentheses around the `is`.
     fn is(&mut self, value: ExprId) -> Parsed<ExprId> {
         self.wrap()?;
         self.bump();
@@ -155,8 +157,9 @@ impl Parser<'_> {
         }
     }
 
-    /// Rejects `is` or a tighter operator after `x is A`. The error shows the code
-    /// at `span`, or `placeholders` if it is too long.
+    /// Rejects another `is` or a tighter operator after `x is A`. The error shows
+    /// the code at `span`, or `placeholders`, such as `x is pattern`, if it is too
+    /// long.
     fn ends_test(&self, span: Span, placeholders: [&str; 2]) -> Parsed<()> {
         let next = self.current;
         let is_tighter = infix(next.kind).is_some_and(|infix| infix.level > Level::Is);
@@ -497,7 +500,7 @@ impl Parser<'_> {
         Ok(self.add(span, ExprKind::Lambda(patterns, body)))
     }
 
-    /// Parses `x` or `all is Some(n)`.
+    /// Parses `x`, or `all is Some(n)`, which names the whole argument too.
     fn lambda_parameter(&mut self) -> Parsed<ExprId> {
         let parameter = self.operand()?;
         if self.peek() == Kind::KwIs {
