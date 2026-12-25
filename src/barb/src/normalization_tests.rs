@@ -719,6 +719,44 @@ fn builds_a_result_read_twice_after_work() {
     assert_eq!(body.matches("sub(").count(), 1, "{body}");
 }
 
+/// `main(a, b, c)`: the number below `a`, or `b` for none, then the same
+/// again bound one local deeper, with `b` or `c` for none.
+fn matched_twice(fallback: usize) -> String {
+    let library = super::fixture::Library::new();
+    let nat = library.nat;
+    let mut program = library.program;
+    let zero = program.ctor_at(nat, 0);
+    let main = program.declare("main", &[nat, nat, nat], nat);
+    program.define(main, |b, args| {
+        let below = |none: Atom| {
+            b.match_(
+                args[0],
+                nat,
+                |_, ctor, fields| {
+                    if ctor == zero { none } else { fields[0] }
+                },
+            )
+        };
+        let both = [args[1], args[fallback]].map(below);
+        b.call(library.mul, &both)
+    });
+    scheduled_main(program, main)
+}
+
+/// Two matches doing the same are one, though the locals their arms bind
+/// have other numbers.
+#[test]
+fn shares_matches_that_do_the_same() {
+    let body = matched_twice(1);
+    assert_eq!(body.matches("match").count(), 1, "{body}");
+}
+
+#[test]
+fn keeps_matches_whose_arms_differ() {
+    let body = matched_twice(2);
+    assert_eq!(body.matches("match").count(), 2, "{body}");
+}
+
 /// `main(a, b, c)`: whether `a` is below `b` and `b` is not `c`, decided by two
 /// questions and built as a `Bool`, then read once, adding `a` to `c` where
 /// it holds and multiplying `b` by `c` where not: `main` as the whole
