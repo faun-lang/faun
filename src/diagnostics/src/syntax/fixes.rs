@@ -66,7 +66,26 @@ pub fn start_with_record(name: &str, fields: Option<&str>) -> Fix {
     ))
 }
 
+/// `impl T` or `extend T`.
+pub fn define_methods(name: &str) -> Fix {
+    Fix(format!(
+        "write a type's methods in parentheses after it: `{name} : ….( … )`"
+    ))
+}
+
+/// `trait T` or `interface T`.
+pub fn name_bounds(name: &str) -> Fix {
+    Fix(format!(
+        "name the methods that a type needs: `{name}(a) = where a.method : …`"
+    ))
+}
+
 // Imports and exports.
+
+/// `module Main`.
+pub fn remove_module_name() -> Fix {
+    Fix::new("remove the line: a module's name is its file's")
+}
 
 /// `from module`.
 pub fn import_names(module: &str, names: Option<&str>) -> Fix {
@@ -118,6 +137,16 @@ pub fn remove_or_bind() -> Fix {
     Fix::new("remove the line, or bind the value to a name")
 }
 
+/// `let name = value in …` or `… where name = value`.
+pub fn bind_in_block(bound: Option<&str>) -> Fix {
+    Fix(match bound {
+        Some(bound) => {
+            format!("bind the name above the result, in a block: `-> ( {bound} … )`")
+        }
+        None => "bind the names above the result, in a block: `-> ( … )`".to_owned(),
+    })
+}
+
 // Tests and failures.
 
 /// `test "name" (…)` or `assert …`, with the condition it tests.
@@ -141,6 +170,14 @@ pub fn match_result() -> Fix {
     Fix::new(
         "return an `Error` early with `?` after a call, or match its result: `value is (Ok(x) then … Error(e) then …)`",
     )
+}
+
+/// `try value`.
+pub fn return_early_after(value: Option<&str>) -> Fix {
+    let value = value.unwrap_or("value");
+    Fix(format!(
+        "return an `Error` early with `?` after the value: `{value}?`"
+    ))
 }
 
 /// `new Point(…)`.
@@ -272,6 +309,24 @@ pub fn call_concat(written: Option<&str>) -> Fix {
     ))
 }
 
+/// `a in first..last`.
+pub fn test_range(written: Option<&str>) -> Fix {
+    let written = written.unwrap_or("a is 0..9");
+    Fix(format!("test the value with `is`: `{written}`"))
+}
+
+/// `a in list`.
+pub fn call_contains(written: Option<&str>) -> Fix {
+    let written = written.unwrap_or("list.contains(a)");
+    Fix(format!("call `contains`: `{written}`"))
+}
+
+/// `a as T`, as `written` with a call.
+pub fn convert_with_call(written: Option<&str>) -> Fix {
+    let written = written.unwrap_or("a.to_int()");
+    Fix(format!("convert with a call: `{written}`"))
+}
+
 /// `before::after`.
 pub fn write_dot(before: &str, after: &str) -> Fix {
     Fix(format!("write `.`: `{before}.{after}`"))
@@ -284,6 +339,12 @@ pub fn write_list_with_rest(written: Option<&str>) -> Fix {
 }
 
 // Calls.
+
+/// `a b` between brackets, with a comma as `written`.
+pub fn write_comma(written: Option<&str>) -> Fix {
+    let written = written.map_or_else(String::new, |written| format!(": `{written}`"));
+    Fix(format!("write a comma between them{written}"))
+}
 
 /// `` a `function` b ``.
 pub fn call_function(call: &str) -> Fix {

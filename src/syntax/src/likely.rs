@@ -9,7 +9,7 @@ use super::nearby::is_short;
 use super::unexpected::Unexpected;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::foreign::{self, ArmComma, Chosen, Index};
-use faun_diagnostics::syntax::{definitions, literals};
+use faun_diagnostics::syntax::{conditions, definitions, literals};
 
 /// What a help names the members of a tuple that has no names for them.
 const MEMBERS: [&str; 3] = ["first", "second", "third"];
@@ -20,6 +20,12 @@ impl Unexpected<'_> {
         let kind = self.kind(0)?;
         let open = self.opener();
         if let Some(error) = self.string_mistake(kind) {
+            return Some(error);
+        }
+        if let Some(error) = self.unnamed_import().or_else(|| self.binding_after_where()) {
+            return Some(error);
+        }
+        if let Some(error) = self.variable_with_arguments(kind) {
             return Some(error);
         }
         self.import_mistake(kind)
@@ -36,10 +42,12 @@ impl Unexpected<'_> {
         if self.touches(-1) && self.kind(-1) == Some(Kind::StrEnd) {
             let is_code = is_name(kind) || matches!(kind, Kind::Number | Kind::StrStart);
             return is_code.then(|| {
-                SyntaxError::new(
-                    self.span(-1, -1),
-                    literals::quote_ends_string(self.string_has_open_brace()),
-                )
+                self.unclosed_above().unwrap_or_else(|| {
+                    SyntaxError::new(
+                        self.span(-1, -1),
+                        literals::quote_ends_string(self.string_has_open_brace()),
+                    )
+                })
             });
         }
         if kind != Kind::StrStart {
@@ -63,6 +71,18 @@ impl Unexpected<'_> {
             ));
         }
         None
+    }
+
+    /// The quote that begins a string of several rows whose closing quote has
+    /// code against it: the string was most likely meant to end on its first
+    /// row.
+    fn unclosed_above(&self) -> Option<SyntaxError> {
+        let end = self.at.checked_sub(1)?;
+        let start = self.opening_of(end)?;
+        let string = self.span_of(start, end)?.text(self.source);
+        string
+            .contains('\n')
+            .then(|| SyntaxError::new(self.tokens[start].span(), literals::unclosed_string()))
     }
 
     /// Whether the string before the token ends inside a `{` of its text.
@@ -111,7 +131,10 @@ impl Unexpected<'_> {
             }
             Kind::KwExport if begins && is_name(kind) => {
                 let names = self.names_from(self.at, self.row_end(self.at));
-                foreign::export_without_braces(names.as_deref())
+                match names {
+                    Some(names) => foreign::export_without_braces(Some(&names)),
+                    None => foreign::export_of_definition(self.declared_name(self.at)?),
+                }
             }
             _ => return None,
         })
@@ -187,18 +210,35 @@ impl Unexpected<'_> {
                 let head = head.and_then(|last| self.code(self.line, last));
                 Some(foreign::function_in_braces(head.unwrap_or(name)))
             }
+            Kind::Bar | Kind::Ident | Kind::KwWhere if self.expects("`->`") => self
+                .guard()
+                .or_else(|| self.curried_after(first.kind, follows_name)),
             Kind::EqEq if follows_name => Some(foreign::definition_with_two_equals(
                 name,
                 self.value_after(self.at).as_deref(),
             )),
-            Kind::Ident | Kind::Wild if follows_name && first.kind != Kind::TypeIdent => {
-                self.curried_parameters()
+            Kind::Ident | Kind::Wild => self.curried_after(first.kind, follows_name),
+            Kind::LParen | Kind::LBrace
+                if open.is_none()
+                    && first.kind == Kind::TypeIdent
+                    && (self.expects("a new line") || self.expects("`(`")) =>
+            {
+                let is_after_dot = self.kind(-1) == Some(Kind::Dot);
+                let found = if is_after_dot { -1 } else { 0 };
+                let found = self.span(found, 0).text(self.source);
+                Some(foreign::method_block_with_mark(found))
             }
             Kind::Arrow | Kind::Comma if self.expects("a new line") && open.is_none() => {
                 self.ungrouped_signature()
             }
             _ => None,
         }
+    }
+
+    fn curried_after(&self, first: Kind, follows_name: bool) -> Option<Message> {
+        (follows_name && first != Kind::TypeIdent)
+            .then(|| self.curried_parameters())
+            .flatten()
     }
 
     /// `List(Nat)` for `xs: List<Nat>`.
@@ -302,12 +342,44 @@ impl Unexpected<'_> {
                 ))
             }
             Kind::Colon if is_match && self.expects("`then`") => self.arm_without_then(),
+            _ if self.expects("`then`")
+                && !is_match
+                && self.follows_operand()
+                && self.begins_operand(0)
+                && self.keyword_if().is_some()
+                && !self.expression_like(self.at, Kind::KwThen) =>
+            {
+                let written = || {
+                    let condition = self.condition_before()?;
+                    let written = format!("if {condition} then {}", self.rest_of_row(self.at)?);
+                    is_short(&written).then_some(written)
+                };
+                here(foreign::condition_before_value(written().as_deref()))
+            }
+            Kind::KwElse
+                if self.kind(1) == Some(Kind::KwReturn)
+                    && open.is_none()
+                    && self.expects("a new line") =>
+            {
+                here(conditions::early_return_outside_block())
+            }
             Kind::Eq if self.expects("`then`") && !self.expects("`)`") => {
                 let compared = || {
                     let before = self.operand_before(self.at)?;
                     let after = self.operand_from(self.at + 1)?;
                     Some(format!("{before} == {after}"))
                 };
+                let pattern = self.expression_start(self.at.checked_sub(1)?)?;
+                if self.kind_at(pattern) == Kind::TypeIdent
+                    && self.kind_at(pattern + 1) == Kind::CallParen
+                {
+                    let tested = || {
+                        let pattern = self.operand_before(self.at)?;
+                        let value = self.operand_from(self.at + 1)?;
+                        Some(format!("{value} is {pattern}"))
+                    };
+                    return Some(here(foreign::condition_with_pattern(tested().as_deref())));
+                }
                 here(foreign::condition_with_equals(compared().as_deref()))
             }
             Kind::KwThen if self.expects("a new line") => {
@@ -386,6 +458,16 @@ impl Unexpected<'_> {
         let follows_type = self.kind(-1) == Some(Kind::TypeIdent);
         let in_type = self.expects("`=>`") || self.expects("`]`") && self.follows_colon();
         match kind {
+            Kind::Amp | Kind::Star if self.expects("a type") => {
+                Some(foreign::type_with_sign(self.text(0)))
+            }
+            Kind::RParen if self.expects("a type") && self.kind(-1) == Some(Kind::LParen) => {
+                if matches!(self.kind(1), Some(Kind::Arrow | Kind::FatArrow)) {
+                    let result = self.rest_of_row(self.at + 2);
+                    return Some(foreign::function_type_without_parameters(result));
+                }
+                Some(foreign::empty_parentheses_as_type())
+            }
             Kind::Lt if follows_type && self.touches(-1) => {
                 Some(foreign::type_arguments_without_parentheses(
                     self.text(-1),
@@ -407,6 +489,10 @@ impl Unexpected<'_> {
                 let end = (self.at..self.row_end(self.at))
                     .take_while(|&at| matches!(self.kind_at(at), Kind::TypeIdent | Kind::Ident))
                     .last()?;
+                // `(A B(c))` more likely has two types than one of the other.
+                if self.kind_at(end + 1) == Kind::CallParen {
+                    return None;
+                }
                 let arguments: Vec<&str> = (self.at..=end).map(|at| self.text_at(at)).collect();
                 let written = format!("{}({})", self.text(-1), arguments.join(", "));
                 Some(foreign::type_arguments_without_parentheses(
@@ -419,6 +505,24 @@ impl Unexpected<'_> {
             }
             _ => None,
         }
+    }
+
+    /// `list(Nat)`, whose bracket is the token.
+    fn variable_with_arguments(&self, kind: Kind) -> Option<SyntaxError> {
+        let in_type = self.expects("`=>`") && self.kind(-1) == Some(Kind::Ident);
+        if kind != Kind::CallParen || !in_type {
+            return None;
+        }
+        let name = self.text(-1);
+        let mut capitalized = name.to_owned();
+        capitalized.get_mut(..1)?.make_ascii_uppercase();
+        if let Some(arguments) = self.inside(self.at) {
+            capitalized = format!("{capitalized}({arguments})");
+        }
+        Some(SyntaxError::new(
+            self.span(-1, -1),
+            foreign::variable_with_arguments(name, &capitalized),
+        ))
     }
 
     /// Whether the token is in a signature or a type's declaration rather than
@@ -512,9 +616,28 @@ impl Unexpected<'_> {
             Kind::Eq | Kind::Colon if open_kind == Some(Kind::CallParen) => {
                 self.named_argument(open?)
             }
-            Kind::Plus if !self.follows_operand() && self.begins_operand(1) => {
-                Some(here(foreign::plus_sign(self.operand_from(self.at + 1))))
+            Kind::Plus | Kind::Amp if !self.follows_operand() && self.begins_operand(1) => {
+                let operand = self.at + 1 + usize::from(self.text(1) == "mut");
+                Some(here(foreign::sign_without_value(
+                    self.text(0),
+                    self.operand_from(operand),
+                )))
             }
+            // In a block the record is a line of its own, which the types report.
+            Kind::LBrace
+                if self.kind(-1) == Some(Kind::TypeIdent) && open_kind != Some(Kind::LParen) =>
+            {
+                let tag = self.text(-1);
+                let record = self
+                    .closing_of(self.at)
+                    .and_then(|close| self.code(self.at, close))
+                    .unwrap_or("{…}");
+                Some(SyntaxError::new(
+                    self.span(-1, -1),
+                    foreign::call_without_parentheses(&format!("{tag}({record})")),
+                ))
+            }
+            Kind::LBrace => self.braced_lambda(),
             Kind::Number | Kind::Decimal if self.kind(-1) == Some(Kind::Dot) => {
                 self.tuple_position()
             }
@@ -569,6 +692,17 @@ impl Unexpected<'_> {
         if !is_argument || is_declared {
             return None;
         }
+        let called = open.checked_sub(1)?;
+        if self.kind_at(called) == Kind::TypeIdent && self.takes_record(self.text_at(called)) {
+            let call = self.inside(open).map(|fields| {
+                let fields = fields.replace(" = ", ": ");
+                format!("{}({{{fields}}})", self.text_at(called))
+            });
+            return Some(SyntaxError::new(
+                self.span(-1, 0),
+                foreign::named_field_of_tag(self.text(-1), call.as_deref()),
+            ));
+        }
         let written = || {
             let close = self.closing_of(open)?;
             let values = self
@@ -590,6 +724,15 @@ impl Unexpected<'_> {
             self.span(-1, 0),
             foreign::named_argument(self.text(-1), written().as_deref()),
         ))
+    }
+
+    /// Whether the file writes `Tag({…` somewhere, as its type does.
+    fn takes_record(&self, tag: &str) -> bool {
+        self.tokens.windows(3).any(|written| {
+            written[0].text(self.source) == tag
+                && written[1].kind == Kind::CallParen
+                && written[2].kind == Kind::LBrace
+        })
     }
 
     fn is_key(&self) -> bool {
@@ -972,7 +1115,7 @@ impl Unexpected<'_> {
             .map(|token| token.text(self.source))
             .collect();
         let after = self.at + parameters.len();
-        matches!(self.kind_at(after), Kind::Eq | Kind::Arrow).then(|| {
+        matches!(self.kind_at(after), Kind::Eq | Kind::Arrow | Kind::Bar).then(|| {
             foreign::parameters_without_parentheses(
                 self.text(-1),
                 &parameters,
@@ -1117,7 +1260,7 @@ impl Unexpected<'_> {
         let mut start = self.at.checked_sub(1)?;
         while start >= self.line + 2
             && self.tokens[start - 1].kind == Kind::Dot
-            && self.tokens[start - 2].kind == Kind::Ident
+            && matches!(self.tokens[start - 2].kind, Kind::Ident | Kind::TypeIdent)
         {
             start -= 2;
         }

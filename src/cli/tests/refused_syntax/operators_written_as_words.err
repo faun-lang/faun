@@ -1,0 +1,63 @@
+error: unknown operator `as`
+ --> operators_written_as_words.fn:1:18
+  |
+1 | narrowed(n) -> n as U8
+  |                  ^^
+  |
+  = help: convert with a call: `U8.wrap(n)`
+
+error: unknown operator `as`
+ --> operators_written_as_words.fn:3:17
+  |
+3 | widened(n) -> n as F64
+  |                 ^^
+  |
+  = help: convert with a call: `F64.round_of_nat(n)`
+
+error: unknown operator `in`
+ --> operators_written_as_words.fn:5:15
+  |
+5 | digit(n) -> n in 0..9
+  |               ^^
+  |
+  = help: test the value with `is`: `n is 0..9`
+
+error: unknown operator `in`
+ --> operators_written_as_words.fn:7:20
+  |
+7 | has(xs, x) -> if x in xs then 1 else 0
+  |                    ^^
+  |
+  = help: call `contains`: `xs.contains(x)`
+
+error: this `&` has no value before it
+ --> operators_written_as_words.fn:9:25
+  |
+9 | borrowed(x) -> narrowed(&x)
+  |                         ^
+  |
+  = help: remove the `&`: `x`
+
+error: unknown keyword `fn`
+  --> operators_written_as_words.fn:11:23
+   |
+11 | applied(xs) -> xs.map(fn(x) { x + 1 })
+   |                       ^^
+   |
+   = help: write the parameters between bars: `|x| x + 1`
+
+error: unknown keyword `fn`
+  --> operators_written_as_words.fn:13:22
+   |
+13 | mapped(xs) -> xs.map(fn x -> x + 1)
+   |                      ^^
+   |
+   = help: write the parameters between bars: `|x| x + 1`
+
+error: this call needs parentheses
+  --> operators_written_as_words.fn:15:27
+   |
+15 | called(xs, f) -> List.map xs f
+   |                           ^^
+   |
+   = help: write `List.map(xs, f)`

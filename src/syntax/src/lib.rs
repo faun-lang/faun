@@ -32,6 +32,7 @@ macro_rules! listed {
 pub mod ast;
 mod block_line;
 mod brackets;
+mod declarations;
 mod discarded;
 mod error;
 mod foreign;

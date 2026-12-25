@@ -1,0 +1,35 @@
+type alias Point = {x: Nat, y: Nat}
+
+pub struct Size { width: Nat, height: Nat }
+
+pub fn area(s) { s.width * s.height }
+
+const LIMIT: Nat = 5
+
+MAX_SIZE = 5
+
+impl Point {
+  norm(p) -> p.x + p.y
+}
+
+trait Shape {
+  area : a -> Nat
+}
+
+mod shapes
+
+export doubled(x) -> x * 2
+
+norm(p):
+  p.x + p.y
+
+tripled(x)
+  x * 3
+
+Colour : [Red, Green] {
+  invert(c) -> c
+}
+
+Weight : {grams: Nat} (
+  heavy(w) -> w.grams > 1000
+)

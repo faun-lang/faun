@@ -30,6 +30,12 @@ pub fn unexpected_token(expected: &[&str], found: &str) -> Message {
     Message::new(format!("expected {expected}, found `{found}`"))
 }
 
+/// `a b` between brackets, which `error` reports.
+#[must_use]
+pub fn missing_comma(error: Message, fix: Fix) -> Message {
+    fix.of(error)
+}
+
 #[must_use]
 pub fn unexpected_keyword(expected: &[&str], keyword: &str) -> Message {
     unexpected_token(expected, keyword)

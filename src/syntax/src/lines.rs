@@ -19,10 +19,10 @@ use super::discarded::{Discard, discarded};
 use super::error::{LateCheck, SyntaxError};
 use super::nearby::is_short;
 use super::ungrouped::Ungrouped;
-use faun_diagnostics::syntax::blocks;
 use faun_diagnostics::syntax::conditions::{self, Skipped, Test};
 use faun_diagnostics::syntax::definitions::{self, FileItem};
 use faun_diagnostics::syntax::patterns as pattern_errors;
+use faun_diagnostics::syntax::{blocks, foreign};
 
 #[derive(Debug)]
 pub(crate) enum Line {
@@ -924,6 +924,9 @@ pub(crate) fn pattern(
             Pattern::String { span, parts: texts }
         }
         ExprKind::List(elements, rest) => {
+            if rest.is_none() {
+                no_bar_before_rest(tree, span, elements, source)?;
+            }
             let elements = patterns(tree, elements, source)?;
             let rest = rest.map(|rest| pattern(tree, rest, source)).transpose()?;
             Pattern::List {
@@ -1068,6 +1071,45 @@ fn record(
         fields: pattern_fields,
         open,
     })
+}
+
+/// `[x | rest]`, whose `rest` its left side does not bind.
+fn no_bar_before_rest(
+    tree: &Tree,
+    list: Span,
+    elements: Run<ExprId>,
+    source: &str,
+) -> Result<(), SyntaxError> {
+    let Some(&last) = tree[elements].last() else {
+        return Ok(());
+    };
+    let ExprKind::Binary {
+        op: BinaryOp::Or,
+        left,
+        right,
+    } = tree[last].kind
+    else {
+        return Ok(());
+    };
+    let (ExprKind::Name(first), ExprKind::Name(rest)) = (tree[left].kind, tree[right].kind) else {
+        return Ok(());
+    };
+    if [first, rest].map(|name| is_type_name(name, source)) != [false; 2]
+        || first.text(source) == rest.text(source)
+    {
+        return Ok(());
+    }
+    let before = Span {
+        end: first.0.end,
+        ..list
+    };
+    let (before, rest) = (before.text(source), rest.text(source));
+    let message = foreign::list_rest_with_bar(&format!("{before}, *{rest}]"));
+    Err(SyntaxError::late(
+        LateCheck::ValueAsPattern,
+        tree[last].span,
+        message,
+    ))
 }
 
 fn nested_path(path: &[Name], value: Span, source: &str) -> SyntaxError {

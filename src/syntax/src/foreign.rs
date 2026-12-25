@@ -4,7 +4,7 @@
 //! since a wrong one costs the reader more than none.
 
 use super::error::SyntaxError;
-use super::grammar::is_name;
+use super::grammar::{is_name, snake_case};
 use super::lex::Kind;
 use super::nearby::is_short;
 use super::unexpected::Unexpected;
@@ -23,7 +23,7 @@ const LOOPS: [&str; 5] = ["each!", "each", "for_each", "forEach", "map"];
 /// A whole line in a help can be longer than an expression in one.
 const LONGEST_LINE: usize = 80;
 
-const FUNCTION_KEYWORDS: [&str; 5] = ["fn", "fun", "func", "function", "lambda"];
+pub(crate) const FUNCTION_KEYWORDS: [&str; 5] = ["fn", "fun", "func", "function", "lambda"];
 
 /// The types that C and its descendants write before a name, except `double`,
 /// which is as likely a function.
@@ -33,6 +33,7 @@ impl Unexpected<'_> {
     /// Reports a keyword, operator or comment that Faun does not have.
     pub(crate) fn foreign(&self) -> Option<SyntaxError> {
         self.comment()
+            .or_else(|| self.declaration())
             .or_else(|| self.keyword())
             .or_else(|| self.loop_with_a_header())
             .or_else(|| self.condition_after_its_value())
@@ -86,16 +87,11 @@ impl Unexpected<'_> {
         let is_type = self.kind(0) == Some(Kind::TypeIdent);
         Some(match word {
             "def" | "fn" | "func" | "fun" | "function" if is_value => self.function_after(self.at),
-            "let" | "const" | "var" | "val" => return self.binding_after_keyword(),
+            "let" | "const" | "var" | "val" | "mut" => return self.binding_after_keyword(),
             "type" if is_type && self.expression_like(self.at + 1, Kind::Bar) => {
                 fixes::start_with_tags(name, self.tags_after(self.at + 1).as_deref())
             }
-            "type" if is_type => {
-                let meaning = (self.kind(1) == Some(Kind::Eq))
-                    .then(|| self.rest_of_row(self.at + 2))
-                    .flatten();
-                fixes::start_with_type(name, meaning)
-            }
+            "type" if is_type => return self.type_named(self.at),
             "data" | "enum" if is_type => {
                 fixes::start_with_tags(name, self.tags_after(self.at + 1).as_deref())
             }
@@ -103,11 +99,6 @@ impl Unexpected<'_> {
                 fixes::start_with_record(name, self.fields_after(self.at + 1).as_deref())
             }
             "from" | "use" | "using" if is_value => self.import_after(self.at),
-            "pub" | "public" if self.kind(0).is_some_and(is_name) => {
-                let is_function = matches!(name, "fn" | "def" | "func" | "fun" | "function");
-                let exported = if is_function { self.text(1) } else { name };
-                fixes::export_names(exported)
-            }
             "test" | "assert" | "it" if self.begins_test() => {
                 fixes::write_expect(self.tested_condition().as_deref())
             }
@@ -122,6 +113,7 @@ impl Unexpected<'_> {
         let end = match self.kind_at(name) {
             Kind::Ident | Kind::EffectIdent => name,
             Kind::LParen => self.closing_of(name)?,
+            Kind::TypeIdent if self.text_at(name + 1) != "(" => name,
             _ => return None,
         };
         let equals = match self.kind_at(end + 1) {
@@ -132,7 +124,11 @@ impl Unexpected<'_> {
             _ => None,
         };
         let value = equals.and_then(|equals| self.value_after(equals));
-        let bound = self.code(name, end)?;
+        let lowercase = snake_case(self.text_at(name));
+        let bound = match self.kind_at(name) {
+            Kind::TypeIdent => &lowercase,
+            _ => self.code(name, end)?,
+        };
         // `const f = (x) => x + 1`
         if value.is_none()
             && let Some(equals) = equals
@@ -191,7 +187,7 @@ impl Unexpected<'_> {
     }
 
     /// Whether a token of `kind` is on the row, after the token at `first`.
-    fn expression_like(&self, first: usize, kind: Kind) -> bool {
+    pub(crate) fn expression_like(&self, first: usize, kind: Kind) -> bool {
         (first..self.row_end(first)).any(|at| self.kind_at(at) == kind)
     }
 
@@ -257,7 +253,11 @@ impl Unexpected<'_> {
         while self.kind_at(last + 1) == Kind::Dot && self.kind_at(last + 2) == Kind::Ident {
             last += 2;
         }
-        let module = self.code(first, last).unwrap_or("module");
+        // Rust's `std` is Faun's `faun`.
+        let module = match self.code(first, last) {
+            Some("std") => "faun",
+            module => module.unwrap_or("module"),
+        };
         let names = (self.kind_at(last + 1) == Kind::KwImport)
             .then(|| self.names_from(last + 2, self.row_end(last + 1)))
             .flatten();
@@ -363,6 +363,17 @@ impl Unexpected<'_> {
             "for" if !in_list => fixes::map_or_fold(self.loop_after(self.at)),
             "while" if !in_list => fixes::write_recursion(),
             "elif" | "elsif" | "elseif" if begins_line => fixes::write_another_if(),
+            "let" | "var" | "val" | "const" if self.kind(1) == Some(Kind::Eq) => {
+                fixes::bind_in_block(self.bound_at(self.at))
+            }
+            "try"
+                if begins_value
+                    && !self.defines(word)
+                    && matches!(self.kind(0), Some(Kind::Ident | Kind::TypeIdent)) =>
+            {
+                let bound = usize::from(self.kind(1) == Some(Kind::Eq)) * 2;
+                fixes::return_early_after(self.operand_from(self.at + bound))
+            }
             "try" | "catch" if begins_value && self.begins_attempt() => fixes::match_result(),
             "throw" | "raise" if begins_value && !in_list => {
                 fixes::return_error(self.thrown().as_deref())
@@ -534,6 +545,29 @@ impl Unexpected<'_> {
                 let written = self.joined(self.at, 1, "^");
                 foreign::unknown_operator(word, Some(fixes::write_xor(written.as_deref())))
             }
+            "as" if self.kind(1) == Some(Kind::TypeIdent) => {
+                let written = self.converted();
+                foreign::unknown_operator(word, Some(fixes::convert_with_call(written.as_deref())))
+            }
+            "in" if self.begins_operand(1) && self.text(-2) != "for" => {
+                let end = self.operand_end(self.at + 1)?;
+                let is_range = [end + 1, end + 2].map(|at| self.kind_at(at)) == [Kind::Dot; 2];
+                let fix = if is_range {
+                    let written = self
+                        .operand_before(self.at)
+                        .zip(self.code(self.at + 1, self.operand_end(end + 3)?))
+                        .map(|(value, range)| format!("{value} is {range}"));
+                    fixes::test_range(written.as_deref())
+                } else {
+                    let written = || {
+                        let value = self.operand_before(self.at)?;
+                        let list = self.operand_from(self.at + 1)?;
+                        Some(format!("{list}.contains({value})"))
+                    };
+                    fixes::call_contains(written().as_deref())
+                };
+                foreign::unknown_operator(word, Some(fix))
+            }
             "elif" | "elsif" | "elseif" if self.expects("`else`") => {
                 foreign::unknown_keyword(word, fixes::write_another_if())
             }
@@ -544,6 +578,18 @@ impl Unexpected<'_> {
             _ => return None,
         };
         Some(SyntaxError::new(self.span(0, 0), message))
+    }
+
+    /// `U8.wrap(x)` for `x as U8`, whose `as` is the token.
+    fn converted(&self) -> Option<String> {
+        let value = self.operand_before(self.at)?;
+        Some(match self.text(1) {
+            "Nat" => format!("{value}.to_nat()"),
+            "Int" => format!("{value}.to_int()"),
+            ty @ ("U8" | "U16" | "U32" | "U64") => format!("{ty}.wrap({value})"),
+            ty @ ("F32" | "F64") => format!("{ty}.round_of_nat({value})"),
+            _ => return None,
+        })
     }
 
     /// `xs.map(|x| y)` for `[y for x in xs]`, whose `for` is the token.
@@ -858,7 +904,7 @@ impl Unexpected<'_> {
             let body = self.value_after(self.at);
             return Some(SyntaxError::new(
                 self.span(0, 0),
-                foreign::function_with_fat_arrow(head, body.as_deref()),
+                foreign::function_with_mark("=>", head, body.as_deref()),
             ));
         };
         let is_arm =
@@ -955,13 +1001,42 @@ impl Unexpected<'_> {
         )
     }
 
-    /// `lambda x, y: x + y`, whose first parameter is the token.
+    /// `fn(x) { x + 1 }`, whose brace is the token.
+    pub(crate) fn braced_lambda(&self) -> Option<SyntaxError> {
+        let last = self.at.checked_sub(1)?;
+        let open = self.opening_of(last)?;
+        let word = open.checked_sub(1)?;
+        let is_lambda = self.kind(0) == Some(Kind::LBrace)
+            && self.kind_at(open) == Kind::CallParen
+            && FUNCTION_KEYWORDS.contains(&self.text_at(word))
+            && self.begins_argument(word);
+        if !is_lambda {
+            return None;
+        }
+        let body = (self.closing_of(self.at)).and_then(|close| {
+            let returns = usize::from(self.kind(1) == Some(Kind::KwReturn));
+            self.value_between(self.at + returns, close)
+        });
+        Some(SyntaxError::new(
+            self.span_of(word, word)?,
+            foreign::unknown_keyword(
+                self.text_at(word),
+                fixes::write_lambda(self.code(open + 1, last - 1), body.as_deref()),
+            ),
+        ))
+    }
+
+    /// `lambda x, y: x + y` or `fn x -> x + 1`, whose first parameter is the
+    /// token.
     pub(crate) fn python_lambda(&self) -> Option<SyntaxError> {
         let word = self.at.checked_sub(1)?;
         let end = (self.at..self.row_end(self.at))
             .find(|&at| !matches!(self.kind_at(at), Kind::Ident | Kind::Wild | Kind::Comma))?;
-        let is_lambda = self.text_at(word) == "lambda"
-            && self.kind_at(end) == Kind::Colon
+        let is_lambda = FUNCTION_KEYWORDS.contains(&self.text_at(word))
+            && matches!(
+                self.kind_at(end),
+                Kind::Colon | Kind::Arrow | Kind::FatArrow
+            )
             && self.begins_argument(word);
         if !is_lambda {
             return None;
@@ -972,7 +1047,7 @@ impl Unexpected<'_> {
         Some(SyntaxError::new(
             self.span(-1, -1),
             foreign::unknown_keyword(
-                "lambda",
+                self.text_at(word),
                 fixes::write_lambda(self.code(self.at, end - 1), body.as_deref()),
             ),
         ))
