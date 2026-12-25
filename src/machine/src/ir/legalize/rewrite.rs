@@ -1111,7 +1111,18 @@ impl Pass<'_> {
         let (end, prefix, minimum) = (plan.end, plan.prefix, plan.minimum);
         let sequences = self.sequence_library();
         let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
-        let count = word(b, initial[plan.count]);
+        let count = plan
+            .counts
+            .iter()
+            .map(|&count| word(b, initial[count]))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .reduce(|least, count| {
+                let fewer = b.compare(Relation::Less, count, least);
+                let fewer = b.convert(Class::fixed(1), fewer);
+                b.select(fewer, count, least)
+            })
+            .expect("a counted loop has a count");
         let sequence = BufferSlice::new(initial[at], start, len);
         let params = self.source.values(self.source.region(body).params);
         let element = self.element(params[at], plan.shape);

@@ -160,6 +160,15 @@ pub(super) fn inline_loops(program: &mut Program) {
     }
 }
 
+/// Move what follows a match of one arm into the arm, in `changed`, as every
+/// rewrite does for a match it is given. Inlining writes new ones.
+pub(super) fn float(program: &mut Program, changed: &[FnId]) {
+    if !changed.is_empty() {
+        let rules = Rules::Recognition;
+        rewrite(program, None, rules, FoldLimits::default(), Some(changed));
+    }
+}
+
 pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
     if changed.is_empty() {
         return;

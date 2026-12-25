@@ -385,3 +385,180 @@ fn head_and_fold_build_no_list() {
     let rendered = barb.program().render();
     assert!(!rendered.contains("-> List<Nat>"), "{rendered}");
 }
+
+/// `package` runs as `cases` say, from input to the line written, and Barb
+/// ends with a definition that `builds` a list, or with none.
+fn check_built(package: &Package, cases: &[(&str, &str)], builds: &str, built: bool) {
+    let program = package.compile();
+    for &(input, said) in cases {
+        assert_eq!(
+            program.run(input.as_bytes()),
+            Exited {
+                status: 0,
+                written: format!("{said}\n")
+            },
+            "{input:?}"
+        );
+    }
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64_LINUX);
+    let rendered = barb.program().render();
+    assert_eq!(rendered.contains(builds), built, "{rendered}");
+}
+
+/// Lists already held, joined by `flat_map` or `flatten` for a fold alone,
+/// are folded one after another where they lie. A search may stop inside
+/// one of them, so it still reads them joined.
+#[test]
+fn a_fold_over_joined_lists_builds_no_list() {
+    let joined = |read: &str| {
+        Package::new(
+            "joined",
+            &format!(
+                "main!(host) -> host.run_stdin!(app)
+
+                 app : {{stdin: List(U8), *}} -> Str
+                 app(input) -> (
+                   rows = input.stdin.map(|b| List.repeat(U16.wrap(b.to_nat()), (b % 4).to_nat()))
+                   order = List.range(rows.size() + 1).map(|i| i * 5 % 7)
+                   picked = order.flat_map(|i| rows.get(i).ok_or([]))
+                   \"${{{read}}}\"
+                 )"
+            ),
+        )
+    };
+    let folded = joined("picked.fold(7, |sum, x| (sum * 31 + x.to_nat()) % 65521)");
+    let cases = [
+        ("", "7"),
+        ("a", "314"),
+        ("abc", "42806"),
+        ("abcdefg", "21579"),
+    ];
+    check_built(&folded, &cases, "flat_map_into(v", false);
+    let searched = joined("picked.find_index(|x| x == 99).ok_or(50)");
+    let cases = [("", "50"), ("abc", "50"), ("abcdefg", "9")];
+    check_built(&searched, &cases, "flat_map_into(v", true);
+}
+
+/// A fold over the first elements of a list built for it counts them, so
+/// nothing is built. A second reader of what was taken still needs the list.
+#[test]
+fn a_fold_over_the_first_elements_builds_no_list() {
+    let kept = |read: &str| {
+        Package::new(
+            "kept",
+            &format!(
+                "main!(host) -> host.run_stdin!(app)
+
+                 digest : List(U16) -> Nat
+                 digest(values) -> values.fold(7, |sum, x| (sum * 31 + x.to_nat()) % 65521)
+
+                 squares : (Nat, Nat) -> List(U16)
+                 squares(n, k) -> List.range(n).map(|i| U16.wrap((i * i + 3) % 50)).keep(k)
+
+                 thrice : (Nat, Nat) -> List(U16)
+                 thrice(n, k) ->
+                   List.range(n).flat_map(|i| List.range(3).map(|j| U16.wrap(i * 3 + j))).keep(k)
+
+                 app : {{stdin: List(U8), *}} -> Str
+                 app(input) -> (
+                   n = input.stdin.size()
+                   {read}
+                 )"
+            ),
+        )
+    };
+    let folded = kept(
+        "none = digest(squares(n, 0))
+                   two = digest(squares(n, 2))
+                   all = digest(squares(n, n + 5))
+                   across = digest(thrice(n, 4))
+                   \"${none} ${two} ${all} ${across}\"",
+    );
+    let cases = [
+        ("", "7 7 7 7"),
+        ("a", "7 220 220 12007"),
+        ("abc", "7 6824 14988 44615"),
+        ("abcdefghij", "7 6824 34895 44615"),
+    ];
+    check_built(&folded, &cases, "-> List<U16> =", false);
+    let shared = kept(
+        "few = thrice(n, 4)
+                   \"${digest(few)} ${few.get(n).ok_or(0)}\"",
+    );
+    let cases = [("", "7 0"), ("a", "12007 1"), ("abc", "44615 3")];
+    check_built(&shared, &cases, "-> List<U16> =", true);
+}
+
+/// A walk whose caller reads only the list it returns, and not the state it
+/// returns beside it, is fused as any walk is. Reading both needs both.
+#[test]
+fn a_list_returned_beside_an_unread_state_is_not_built() {
+    let generated = |ending: &str| {
+        Package::new(
+            "generated",
+            &format!(
+                "main!(host) -> host.run_stdin!(app)
+
+                 next : U64 -> (U64, U64)
+                 next(state) -> (
+                   state = state * 6364136223846793005 + 1442695040888963407
+                   (state, state >> 33)
+                 )
+
+                 app : {{stdin: List(U8), *}} -> Str
+                 app(input) -> (
+                   n = input.stdin.size()
+                   (state, words) = List.range((n + 3) / 4).map_with_state(U64.wrap(n), |state, _| next(state))
+                   bytes = words.flat_map(|r| List.range(4).map(|i| U8.wrap((r >> (8 * i)) & 255)))
+                   sum = bytes.keep(n).fold(7, |sum, x| (sum * 31 + x.to_nat()) % 65521)
+                   \"${{sum}}{ending}\"
+                 )"
+            ),
+        )
+    };
+    let alone = generated("");
+    let cases = [
+        ("", "7"),
+        ("a", "431"),
+        ("abc", "20314"),
+        ("abcdefghij", "38010"),
+    ];
+    check_built(&alone, &cases, "-> List<U64> =", false);
+    let both = generated(" ${state % 10}");
+    let cases = [
+        ("", "7 0"),
+        ("a", "431 2"),
+        ("abc", "20314 6"),
+        ("abcdefghij", "38010 7"),
+    ];
+    check_built(&both, &cases, "-> (U64, List<U64>) =", true);
+}
+
+/// `Map.values` opens the map in a match of one arm and builds its list
+/// there. What reads the list goes into the arm and is fused with it, unless
+/// something else reads the list too.
+#[test]
+fn a_fold_over_the_values_of_a_map_builds_no_list() {
+    let valued = |read: &str| {
+        Package::new(
+            "valued",
+            &format!(
+                "main!(host) -> host.run_stdin!(app)
+
+                 app : {{stdin: List(U8), *}} -> Str
+                 app(input) -> (
+                   values = Map.counted(input.stdin).remove(98).values()
+                   \"${{values.map(|n| n * 3).fold(1, |sum, n| sum * 5 + n)}}{read}\"
+                 )"
+            ),
+        )
+    };
+    let cases = [("", "1"), ("aab", "11"), ("abca", "58"), ("bb", "1")];
+    check_built(&valued(""), &cases, "-> List<Nat> =", false);
+    let cases = [("", "1 0"), ("aab", "11 0"), ("abca", "58 1")];
+    let shared = valued(" ${values.get(1).ok_or(0)}");
+    check_built(&shared, &cases, "-> List<Nat> =", true);
+}
