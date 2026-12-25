@@ -25,7 +25,7 @@ use super::discarded::discarded;
 use super::error::{LateCheck, SyntaxError};
 use super::joints::Joints;
 use super::lex::{Kind, Token};
-use super::lines::{ItemBuilder, Line, MethodBlock, Read, Typed, WhereList};
+use super::lines::{Head, ItemBuilder, Line, MethodBlock, Read, Typed, WhereList};
 use super::nearby::{is_short, row_start, short};
 use super::patterns::{Patterns, Taker, Written};
 use super::placement;
@@ -554,32 +554,31 @@ impl Parser<'_> {
 
     fn definition(&mut self) -> Parsed<Line> {
         let head = self.head()?;
+        let value_name = head.arguments.is_none().then_some(head.name);
         match self.peek() {
             Kind::Colon => {
                 self.no_colon_before_body(head)?;
                 self.bump();
                 let typed = self.typed()?;
                 self.no_value_after(head)?;
-                Ok(Line::Typed(head, typed))
+                Ok(Line::Signature(head, typed))
             }
             Kind::KwIf | Kind::Arrow => self.clause(head),
             Kind::Eq => {
                 self.bump();
-                self.no_lambda_as_value(head)?;
+                self.no_lambda_as_value(value_name)?;
                 let value = self.expr()?;
                 self.no_binding_after()?;
-                self.no_arrow_after(head, value)?;
+                self.no_arrow_after(value_name, value)?;
                 Ok(Line::Value { head, value })
             }
             // `a.add : …` on its own line is a constraint after a line that
             // did not end with `&`.
             Kind::Dot
-                if matches!(self.tree[head].kind, ExprKind::Name(_))
+                if head.arguments.is_none()
                     && matches!(self.tokens[self.at + 1..], [_, after, ..] if after.kind == Kind::Colon) =>
             {
-                let constraint = self.tree[head]
-                    .span
-                    .through(self.tokens[self.at + 1].span());
+                let constraint = head.span.through(self.tokens[self.at + 1].span());
                 Err(SyntaxError::new(
                     constraint,
                     definitions::bound_needs_ampersand(),
@@ -596,23 +595,32 @@ impl Parser<'_> {
         }
     }
 
-    fn head(&mut self) -> Parsed<ExprId> {
+    fn head(&mut self) -> Parsed<Head> {
         let token = self.bump();
-        let head = self.atom(token, ExprKind::Name(name(token)));
+        let name = name(token);
         if self.peek() != Kind::CallParen {
-            return Ok(head);
+            return Ok(Head {
+                name,
+                arguments: None,
+                span: token.span(),
+            });
         }
-        let Spanned {
-            value: arguments,
-            span: end,
-        } = self.arguments()?;
-        Ok(self.add(token.span().through(end), ExprKind::Call(head, arguments)))
+        let Spanned { value, span: end } = self.arguments()?;
+        Ok(Head {
+            name,
+            arguments: Some(value),
+            span: token.span().through(end),
+        })
     }
 
     /// An indented line is taken for one of a body above it, whose
     /// parentheses are missing.
-    fn defines_nothing(&self, head: ExprId) -> SyntaxError {
-        let Expr { span, kind } = self.tree[head];
+    fn defines_nothing(&self, head: Head) -> SyntaxError {
+        let Head {
+            name,
+            arguments,
+            span,
+        } = head;
         let start = usize::try_from(span.start).expect("u32 fits usize");
         let is_indented = self.source[..start].ends_with([' ', '\t']);
         let asserted = Unexpected {
@@ -636,25 +644,21 @@ impl Parser<'_> {
         if let Some(message) = self.body_below(head) {
             return SyntaxError::new(span, message);
         }
-        let message = match kind {
-            _ if asserted.is_some() => asserted.unwrap_or_else(definitions::call_defines_nothing),
-            _ if is_indented => definitions::indented_line_defines_nothing(),
-            ExprKind::Name(name) if self.peek() == Kind::LParen => {
-                definitions::name_above_parenthesis(name.text(self.source))
+        let message = asserted.unwrap_or_else(|| {
+            let name = name.text(self.source);
+            match (arguments, self.peek()) {
+                _ if is_indented => definitions::indented_line_defines_nothing(),
+                (Some(_), _) | (None, Kind::Dot) => definitions::call_defines_nothing(),
+                (None, Kind::LParen) => definitions::name_above_parenthesis(name),
+                (None, _) => definitions::name_defines_nothing(name),
             }
-            ExprKind::Name(name) if self.peek() != Kind::Dot => {
-                definitions::name_defines_nothing(name.text(self.source))
-            }
-            _ => definitions::call_defines_nothing(),
-        };
+        });
         SyntaxError::new(span, message)
     }
 
     /// `f(x)` above the lines of its body, with no `->` between them.
-    fn body_below(&self, head: ExprId) -> Option<Message> {
-        let ExprKind::Call(_, parameters) = self.tree[head].kind else {
-            return None;
-        };
+    fn body_below(&self, head: Head) -> Option<Message> {
+        let parameters = head.arguments?;
         let are_parameters = self.tree[parameters].iter().all(|&parameter| {
             matches!(
                 self.tree[parameter].kind,
@@ -665,7 +669,7 @@ impl Parser<'_> {
             && self.breaks_line()
             && self.unexpected().column(self.at) > self.unexpected().column(self.line);
         (are_parameters && is_below)
-            .then(|| foreign::function_without_arrow(self.tree[head].span.text(self.source)))
+            .then(|| foreign::function_without_arrow(head.span.text(self.source)))
     }
 
     /// Every line begins with a keyword, a type's name, or the name it
@@ -696,7 +700,7 @@ impl Parser<'_> {
             }
             Kind::Colon => {
                 self.bump();
-                Ok(Line::Typed(head, self.typed()?))
+                Ok(Line::Data(head, self.typed()?))
             }
             Kind::Arrow | Kind::KwIf => Err(self.type_as_function_name()),
             _ => {
@@ -708,10 +712,11 @@ impl Parser<'_> {
     }
 
     /// `LIMIT = 5`, whose value no type begins with.
-    fn value_as_type(&self, head: ExprId) -> Option<SyntaxError> {
-        let ExprKind::Name(name) = self.tree[head].kind else {
+    fn value_as_type(&self, head: Head) -> Option<SyntaxError> {
+        if head.arguments.is_some() {
             return None;
-        };
+        }
+        let name = head.name;
         let is_value = matches!(
             self.peek(),
             Kind::Number | Kind::Decimal | Kind::Minus | Kind::StrStart | Kind::Char | Kind::KwIf
@@ -753,7 +758,7 @@ impl Parser<'_> {
     }
 
     /// Implements `clause`, which is `-> body` or guards after its head.
-    fn clause(&mut self, head: ExprId) -> Parsed<Line> {
+    fn clause(&mut self, head: Head) -> Parsed<Line> {
         let results = if self.peek() == Kind::KwIf {
             self.guards(Case::Clause)?
         } else {
@@ -901,10 +906,10 @@ impl Parser<'_> {
     }
 
     /// `f = |x| …`, where only a function has a name.
-    fn no_lambda_as_value(&mut self, head: ExprId) -> Parsed<()> {
-        if self.peek() != Kind::Bar || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
+    fn no_lambda_as_value(&mut self, bound: Option<Name>) -> Parsed<()> {
+        let Some(name) = bound.filter(|_| self.peek() == Kind::Bar) else {
             return Ok(());
-        }
+        };
         let bar = self.current.span();
         let Ok(lambda) = self.lambda() else {
             return Err(SyntaxError::new(bar, expressions::lambda_outside_call()));
@@ -918,7 +923,7 @@ impl Parser<'_> {
         let body = self.tree[body].span;
         let written = body.text(self.source);
         let function = NamedFunction {
-            name: self.tree[head].span.text(self.source),
+            name: name.text(self.source),
             parameters: parameters.text(self.source),
             body: is_short(written).then_some(written),
         };
@@ -927,10 +932,10 @@ impl Parser<'_> {
     }
 
     /// `f = (a, b) -> …`, as another language's lambda.
-    fn no_arrow_after(&self, head: ExprId, value: ExprId) -> Parsed<()> {
-        if self.peek() != Kind::Arrow || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
+    fn no_arrow_after(&self, bound: Option<Name>, value: ExprId) -> Parsed<()> {
+        let Some(name) = bound.filter(|_| self.peek() == Kind::Arrow) else {
             return Ok(());
-        }
+        };
         let Some(written) = arrow_parameters(&self.tree, value, self.source) else {
             return Ok(());
         };
@@ -938,7 +943,7 @@ impl Parser<'_> {
         let first = self.at + 1;
         let body = nearby.value_after(self.at);
         let function = NamedFunction {
-            name: self.tree[head].span.text(self.source),
+            name: name.text(self.source),
             parameters: &written,
             body: body.as_deref(),
         };
@@ -952,20 +957,20 @@ impl Parser<'_> {
     }
 
     /// `f(x):` above the lines of its body.
-    fn no_colon_before_body(&self, head: ExprId) -> Parsed<()> {
-        let is_function = matches!(self.tree[head].kind, ExprKind::Call(..));
+    fn no_colon_before_body(&self, head: Head) -> Parsed<()> {
+        let is_function = head.arguments.is_some();
         if !is_function || !self.tokens[self.at + 1].begins_line(self.source) {
             return Ok(());
         }
-        let head = self.tree[head].span.text(self.source);
+        let head = head.span.text(self.source);
         Err(self.here(foreign::function_with_mark(":", head, None)))
     }
 
-    fn no_value_after(&self, head: ExprId) -> Parsed<()> {
-        if self.peek() != Kind::Eq || !matches!(self.tree[head].kind, ExprKind::Name(_)) {
+    fn no_value_after(&self, head: Head) -> Parsed<()> {
+        if self.peek() != Kind::Eq || head.arguments.is_some() {
             return Ok(());
         }
-        let name = self.tree[head].span.text(self.source);
+        let name = head.span.text(self.source);
         let value = self.unexpected().value_after(self.at);
         Err(self.here(definitions::signature_with_value(name, value.as_deref())))
     }
@@ -1040,9 +1045,13 @@ impl Parser<'_> {
 
     fn statement_after(&mut self, value: ExprId) -> Parsed<Written> {
         if self.eat(Kind::Eq).is_some() {
-            self.no_lambda_as_value(value)?;
+            let name = match self.tree[value].kind {
+                ExprKind::Name(name) => Some(name),
+                _ => None,
+            };
+            self.no_lambda_as_value(name)?;
             let bound = self.expr()?;
-            self.no_arrow_after(value, bound)?;
+            self.no_arrow_after(name, bound)?;
             if self.peek() == Kind::KwElse {
                 return Err(self.binding_with_else(value, bound));
             }

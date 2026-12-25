@@ -1,9 +1,9 @@
 //! Converts each line of a file to an item, such as an import or a clause.
 //!
-//! For `f(Some(n)) -> n`, the parser returns a [`Line::Clause`] whose head,
-//! `f(Some(n))`, is still an expression. [`ItemBuilder`] takes the name `f` from
-//! the head and converts `Some(n)` to a [pattern](super::patterns). In the head
-//! of a type, `Pair(a, b) : …`, it takes `a` and `b` as type variables.
+//! For `f(Some(n)) -> n`, the parser returns a [`Line::Clause`] whose argument,
+//! `Some(n)`, is still an expression. [`ItemBuilder`] converts it to a
+//! [pattern](super::patterns). In a type, `Pair(a, b) : …`, it converts `a` and
+//! `b` to type variables.
 //!
 //! A line with an error becomes an [`Item::Error`], and the lines after it are
 //! still converted. `f() -> 1` is one, because a function needs a parameter.
@@ -18,6 +18,16 @@ use super::nearby::short;
 use super::patterns::{Patterns, Taker};
 use faun_diagnostics::syntax::definitions::{self, FileItem};
 
+/// The start of a line, before its `->`, `=` or `:`. For `f(x, y) -> …` the
+/// name is `f` and the arguments are `x` and `y`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Head {
+    pub(crate) name: Name,
+    /// `None` without parentheses. `f()` has an empty run.
+    pub(crate) arguments: Option<Run<ExprId>>,
+    pub(crate) span: Span,
+}
+
 #[derive(Debug)]
 pub(crate) enum Line {
     Header(HeaderDecl),
@@ -25,17 +35,22 @@ pub(crate) enum Line {
     Exports(ExportsDecl),
     Expect(Span, ExprId),
     Clause {
-        head: ExprId,
+        head: Head,
         results: Results,
         end: Span,
     },
     Value {
-        head: ExprId,
+        head: Head,
         value: ExprId,
     },
-    Typed(ExprId, Typed),
-    Alias(ExprId, TypeId),
-    Constraints(ExprId, WhereList),
+    /// `size : Str -> Nat`.
+    Signature(Head, Typed),
+    /// `Pair(a, b) : (a, b)`.
+    Data(Head, Typed),
+    /// `Point = {x: Nat, y: Nat}`.
+    Alias(Head, TypeId),
+    /// `Ordered(a) = where a.compare : …`.
+    Constraints(Head, WhereList),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,16 +116,6 @@ struct Misplaced {
     item: FileItem,
 }
 
-struct ClauseHead {
-    name: Name,
-    arguments: Run<ExprId>,
-}
-
-struct TypeHead {
-    name: Name,
-    params: Option<Vec<Name>>,
-}
-
 impl<'s> ItemBuilder<'s> {
     pub(crate) const fn new(source: &'s str) -> Self {
         Self {
@@ -172,7 +177,8 @@ impl<'s> ItemBuilder<'s> {
                 Item::Clause(self.clause(tree, head, results, end)?)
             }
             Line::Value { head, value } => Item::Clause(self.value(tree, head, value)?),
-            Line::Typed(head, typed) => self.typed(tree, head, typed)?,
+            Line::Signature(head, typed) => Item::Signature(self.signature(tree, head, &typed)?),
+            Line::Data(head, typed) => Item::Data(self.data(tree, head, typed)?),
             Line::Alias(head, ty) => Item::Alias(self.alias(tree, head, ty)?),
             Line::Constraints(head, constraints) => {
                 Item::Constraints(self.constraint_alias(tree, head, constraints)?)
@@ -183,21 +189,14 @@ impl<'s> ItemBuilder<'s> {
     fn clause(
         &self,
         tree: &mut Tree,
-        head: ExprId,
+        head: Head,
         results: Results,
         end: Span,
     ) -> Result<Clause, SyntaxError> {
-        let ClauseHead { name, arguments } = self.clause_head(tree, head, results)?;
-        if arguments.is_empty() {
-            let text = name.text(self.source);
-            let body = self.only_result(tree, results);
-            let message = if name.is_effect(self.source) {
-                definitions::effect_needs_parameter(text, body)
-            } else {
-                definitions::function_needs_parameter(text)
-            };
-            return Err(SyntaxError::late(LateCheck::ClauseHead, name.0, message));
-        }
+        let Head { name, .. } = head;
+        let Some(arguments) = head.arguments.filter(|arguments| !arguments.is_empty()) else {
+            return Err(self.clause_without_parameters(tree, head, results));
+        };
         let patterns = Patterns {
             tree,
             source: self.source,
@@ -211,6 +210,20 @@ impl<'s> ItemBuilder<'s> {
         })
     }
 
+    /// Returns the error for `f -> 1` or `f() -> 1`.
+    fn clause_without_parameters(&self, tree: &Tree, head: Head, results: Results) -> SyntaxError {
+        let name = head.name.text(self.source);
+        let is_effect = head.name.is_effect(self.source);
+        let body = self.only_result(tree, results);
+        let message = match (head.arguments, is_effect) {
+            (None, true) => definitions::effect_arrow_needs_parameters(name, body),
+            (None, false) => definitions::arrow_needs_parameters(name, body),
+            (Some(_), true) => definitions::effect_needs_parameter(name, body),
+            (Some(_), false) => definitions::function_needs_parameter(name),
+        };
+        SyntaxError::late(LateCheck::ClauseHead, head.name.0, message)
+    }
+
     /// Returns the body of `f(n) -> n + 1`, to quote in an error, or `None` if it
     /// is long or has guards.
     fn only_result(&self, tree: &Tree, results: Results) -> Option<&'s str> {
@@ -222,37 +235,32 @@ impl<'s> ItemBuilder<'s> {
         short(span, self.source)
     }
 
-    fn value(&self, tree: &Tree, head: ExprId, value: ExprId) -> Result<Clause, SyntaxError> {
-        let Expr { span, kind } = tree[head];
+    fn value(&self, tree: &Tree, head: Head, value: ExprId) -> Result<Clause, SyntaxError> {
+        let Head { name, span, .. } = head;
         let text = span.text(self.source);
-        let ExprKind::Name(name) = kind else {
-            return Err(SyntaxError::late(
-                LateCheck::ClauseHead,
-                span,
-                definitions::function_with_equals(text, self.short(tree[value].span)),
-            ));
+        let written = self.short(tree[value].span);
+        let message = if head.arguments.is_some() {
+            Some(definitions::function_with_equals(text, written))
+        } else {
+            text.strip_suffix('!')
+                .map(|pure| definitions::effect_as_value(text, pure, written))
         };
-        if let Some(pure) = text.strip_suffix('!') {
-            return Err(SyntaxError::late(
-                LateCheck::ClauseHead,
-                span,
-                definitions::effect_as_value(text, pure, self.short(tree[value].span)),
-            ));
+        if let Some(message) = message {
+            return Err(SyntaxError::late(LateCheck::ClauseHead, span, message));
         }
         Ok(Clause {
-            span: name.0.through(tree[value].span),
+            span: span.through(tree[value].span),
             name,
             patterns: Run::empty(),
             results: Results::unguarded(value),
         })
     }
 
-    fn alias(&self, tree: &mut Tree, head: ExprId, ty: TypeId) -> Result<AliasDecl, SyntaxError> {
-        let TypeHead { name, params } = self.declared_type(tree, head)?;
+    fn alias(&self, tree: &mut Tree, head: Head, ty: TypeId) -> Result<AliasDecl, SyntaxError> {
         Ok(AliasDecl {
-            span: tree[head].span.through(tree[ty].span()),
-            name,
-            params: tree.run(&params.unwrap_or_default()),
+            span: head.span.through(tree[ty].span()),
+            name: head.name,
+            params: self.declared_parameters(tree, head)?,
             ty,
         })
     }
@@ -260,12 +268,12 @@ impl<'s> ItemBuilder<'s> {
     fn constraint_alias(
         &self,
         tree: &mut Tree,
-        head: ExprId,
+        head: Head,
         list: WhereList,
     ) -> Result<ConstraintAliasDecl, SyntaxError> {
-        let span = tree[head].span;
-        let TypeHead { name, params } = self.type_head(tree, head)?;
-        let Some(parameters) = params.filter(|parameters| !parameters.is_empty()) else {
+        let Head { name, span, .. } = head;
+        let parameters = self.type_parameters(tree, head)?;
+        if parameters.is_empty() {
             let first = tree[list.constraints].first();
             let bounded = first.map_or("a", |bound| match bound {
                 Constraint::Member { variable, .. } => variable.text(self.source),
@@ -283,88 +291,38 @@ impl<'s> ItemBuilder<'s> {
                     bounds.as_deref(),
                 ),
             ));
-        };
+        }
         Ok(ConstraintAliasDecl {
             span: span.through(list.end),
             name,
-            parameters: tree.run(&parameters),
+            parameters,
             constraints: list.constraints,
         })
     }
 
-    fn clause_head(
-        &self,
-        tree: &Tree,
-        head: ExprId,
-        results: Results,
-    ) -> Result<ClauseHead, SyntaxError> {
-        let Expr { span, kind } = tree[head];
-        if let ExprKind::Call(callee, arguments) = kind
-            && let ExprKind::Name(name) = tree[callee].kind
-            && !name.is_capitalised(self.source)
-        {
-            return Ok(ClauseHead { name, arguments });
-        }
-        let name = span.text(self.source);
-        let body = self.only_result(tree, results);
-        let message = if name.ends_with('!') {
-            definitions::effect_arrow_needs_parameters(name, body)
-        } else {
-            definitions::arrow_needs_parameters(name, body)
-        };
-        Err(SyntaxError::late(LateCheck::ClauseHead, span, message))
-    }
-
-    fn type_name(&self, tree: &Tree, expr: ExprId) -> Option<Name> {
-        match tree[expr].kind {
-            ExprKind::Name(name) if name.is_capitalised(self.source) => Some(name),
-            _ => None,
-        }
-    }
-
-    /// Reads the head `Pair(a, b)` or `Unit`, and rejects `Unit()`.
-    fn declared_type(&self, tree: &Tree, head: ExprId) -> Result<TypeHead, SyntaxError> {
-        let declared = self.type_head(tree, head)?;
-        if declared.params.as_ref().is_some_and(Vec::is_empty) {
-            let name = declared.name.0;
+    /// Returns the parameters of `Pair(a, b)` or `Unit`, and rejects `Unit()`.
+    fn declared_parameters(&self, tree: &mut Tree, head: Head) -> Result<Run<Name>, SyntaxError> {
+        if head.arguments.is_some_and(Run::is_empty) {
+            let name = head.name.0;
             return Err(SyntaxError::late(
                 LateCheck::TypeHead,
                 Span {
                     start: name.end,
-                    end: tree[head].span.end,
+                    end: head.span.end,
                 },
                 definitions::type_with_empty_parentheses(name.text(self.source)),
             ));
         }
-        Ok(declared)
+        self.type_parameters(tree, head)
     }
 
-    fn type_head(&self, tree: &Tree, head: ExprId) -> Result<TypeHead, SyntaxError> {
-        let Expr { span, kind } = tree[head];
-        if let Some(name) = self.type_name(tree, head) {
-            return Ok(TypeHead { name, params: None });
-        }
-        let named = match kind {
-            ExprKind::Call(callee, arguments) => {
-                self.type_name(tree, callee).map(|name| (name, arguments))
-            }
-            _ => None,
-        };
-        let Some((name, arguments)) = named else {
-            return Err(SyntaxError::late(
-                LateCheck::TypeHead,
-                span,
-                definitions::not_a_type_name(span.text(self.source)),
-            ));
-        };
+    fn type_parameters(&self, tree: &mut Tree, head: Head) -> Result<Run<Name>, SyntaxError> {
+        let arguments = head.arguments.unwrap_or_default();
         let parameters = tree[arguments]
             .iter()
             .map(|&argument| self.type_parameter(tree, argument))
-            .collect::<Result<_, _>>()?;
-        Ok(TypeHead {
-            name,
-            params: Some(parameters),
-        })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(tree.run(&parameters))
     }
 
     fn type_parameter(&self, tree: &Tree, argument: ExprId) -> Result<Name, SyntaxError> {
@@ -383,44 +341,39 @@ impl<'s> ItemBuilder<'s> {
         }
     }
 
-    fn typed(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<Item, SyntaxError> {
-        let Expr { span, kind } = tree[head];
-        let callee = match kind {
-            ExprKind::Call(callee, _) => Some(tree[callee].kind),
-            _ => None,
-        };
-        match (kind, callee) {
-            (ExprKind::Name(name), _) if !name.is_capitalised(self.source) => {
-                if let Some(MethodBlock { open, .. }) = typed.methods {
-                    return Err(SyntaxError::late(
-                        LateCheck::SignatureHead,
-                        open,
-                        definitions::signature_with_methods(name.text(self.source)),
-                    ));
-                }
-                let span = span.through(typed.end(tree));
-                let constraints = typed
-                    .constraints
-                    .map_or_else(Run::empty, |constraints| constraints.constraints);
-                Ok(Item::Signature(SignatureDecl {
-                    span,
-                    name,
-                    parameters: typed.parameters,
-                    arrow: typed.arrow,
-                    result: typed.result,
-                    constraints,
-                }))
-            }
-            (_, Some(ExprKind::Name(name))) if !name.is_capitalised(self.source) => {
-                Err(self.typed_parameters(tree, name, span, &typed))
-            }
-            _ => self.data(tree, head, typed).map(Item::Data),
+    fn signature(
+        &self,
+        tree: &Tree,
+        head: Head,
+        typed: &Typed,
+    ) -> Result<SignatureDecl, SyntaxError> {
+        let Head { name, span, .. } = head;
+        if head.arguments.is_some() {
+            return Err(self.typed_parameters(tree, head, typed));
         }
+        if let Some(MethodBlock { open, .. }) = &typed.methods {
+            return Err(SyntaxError::late(
+                LateCheck::SignatureHead,
+                *open,
+                definitions::signature_with_methods(name.text(self.source)),
+            ));
+        }
+        Ok(SignatureDecl {
+            span: span.through(typed.end(tree)),
+            name,
+            parameters: typed.parameters,
+            arrow: typed.arrow,
+            result: typed.result,
+            constraints: typed
+                .constraints
+                .map_or_else(Run::empty, |constraints| constraints.constraints),
+        })
     }
 
     /// Returns the error for `add(x) : Nat -> Nat`, which names a parameter in a
     /// signature.
-    fn typed_parameters(&self, tree: &Tree, name: Name, head: Span, typed: &Typed) -> SyntaxError {
+    fn typed_parameters(&self, tree: &Tree, head: Head, typed: &Typed) -> SyntaxError {
+        let Head { name, span, .. } = head;
         let whole = self
             .short(typed.types(tree))
             .filter(|_| typed.arrow.is_some());
@@ -429,20 +382,16 @@ impl<'s> ItemBuilder<'s> {
             LateCheck::SignatureHead,
             Span {
                 start: name.0.end,
-                end: head.end,
+                end: span.end,
             },
             definitions::signature_with_parameters(name.text(self.source), whole, result),
         )
     }
 
-    fn data(
-        &mut self,
-        tree: &mut Tree,
-        head: ExprId,
-        typed: Typed,
-    ) -> Result<DataDecl, SyntaxError> {
-        let span = tree[head].span.through(typed.end(tree));
-        let TypeHead { name, params } = self.declared_type(tree, head)?;
+    fn data(&mut self, tree: &mut Tree, head: Head, typed: Typed) -> Result<DataDecl, SyntaxError> {
+        let Head { name, span, .. } = head;
+        let span = span.through(typed.end(tree));
+        let params = self.declared_parameters(tree, head)?;
         if !typed.parameters.is_empty() {
             let function = typed.types(tree);
             return Err(SyntaxError::late(
@@ -465,7 +414,7 @@ impl<'s> ItemBuilder<'s> {
         Ok(DataDecl {
             span,
             name,
-            params: tree.run(&params.unwrap_or_default()),
+            params,
             representation,
             methods,
         })

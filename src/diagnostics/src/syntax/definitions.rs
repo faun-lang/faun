@@ -173,11 +173,6 @@ pub fn signature_with_methods(name: &str) -> Message {
 }
 
 #[must_use]
-pub fn not_a_type_name(written: &str) -> Message {
-    Message::new(format!("`{written}` is not a type's name"))
-}
-
-#[must_use]
 pub fn not_a_type_parameter(written: &str) -> Message {
     Message::new(format!("`{written}` cannot be a type parameter"))
         .help("write a lowercase name: `a`")
