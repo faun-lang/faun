@@ -325,6 +325,14 @@ U8 : Nat.(
   expect 'a'.is_ascii_letter() & 'Z'.is_ascii_letter()
   expect !'1'.is_ascii_letter()
 
+  # Returns whether the byte is an ASCII letter of either case or an ASCII digit.
+  #
+  # See also `is_ascii_letter` and `is_ascii_digit`.
+  is_ascii_alphanumeric : U8 -> Bool
+  is_ascii_alphanumeric(byte) -> byte.is_ascii_letter() | byte.is_ascii_digit()
+  expect 'x'.is_ascii_alphanumeric() & '7'.is_ascii_alphanumeric()
+  expect !'_'.is_ascii_alphanumeric()
+
   # Returns whether the byte is an ASCII lowercase letter, `'a'` to `'z'`.
   is_ascii_lower : U8 -> Bool
   is_ascii_lower(U8('a'..'z')) -> True
