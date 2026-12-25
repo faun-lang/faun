@@ -3,7 +3,7 @@
 use faun_machine::ir::{DataId, FunctionId, Line, Program};
 use faun_machine::targets::code::Code;
 
-use super::{Inst, Label, Memory, SlotOffset as _};
+use super::{Inst, Label, Memory, SlotOffset as _, frame_bytes};
 
 #[derive(Debug)]
 pub(crate) struct Allocated {
@@ -158,9 +158,9 @@ impl Allocated {
                     ));
                 }
                 Inst::OpenFrame { slots } | Inst::CloseFrame { slots }
-                    if slots.checked_mul(8).is_none() =>
+                    if frame_bytes(slots).is_none() =>
                 {
-                    return Err(format!("x86 instruction {at} has a frame over 4 GiB"));
+                    return Err(format!("x86 instruction {at} has a frame over 2 GiB"));
                 }
                 Inst::LoadFrame { slot, .. }
                 | Inst::StoreFrame { slot, .. }
@@ -169,7 +169,7 @@ impl Allocated {
                     ..
                 } if slot.checked_offset().is_none() => {
                     return Err(format!(
-                        "x86 instruction {at} refers past the 4 GiB frame limit"
+                        "x86 instruction {at} refers past the 2 GiB frame limit"
                     ));
                 }
                 _ => {}

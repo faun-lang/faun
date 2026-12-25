@@ -692,9 +692,25 @@ mod tests {
 
     #[test]
     fn rejects_unencodable_frame_slot() {
-        let mut builder = Assembler::default();
-        builder.load_slot(Reg::Rax, FrameSlot::at(u32::MAX));
-        let error = builder.finish().unwrap_err();
-        assert!(error.contains("past the 4 GiB frame limit"), "{error}");
+        // The offset of the last slot is the largest multiple of eight that
+        // is positive as a signed 32-bit number.
+        let last = 0x7FFF_FFF8 / 8;
+        let load = |slot| {
+            let mut builder = Assembler::default();
+            builder.load_slot(Reg::Rax, FrameSlot::at(slot));
+            builder.finish()
+        };
+        assert!(load(last).is_ok());
+        let error = load(last + 1).unwrap_err();
+        assert!(error.contains("past the 2 GiB frame limit"), "{error}");
+
+        let open = |slots| {
+            let mut builder = Assembler::default();
+            builder.open_frame(slots);
+            builder.finish()
+        };
+        assert!(open(last).is_ok());
+        let error = open(last + 1).unwrap_err();
+        assert!(error.contains("a frame over 2 GiB"), "{error}");
     }
 }

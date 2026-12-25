@@ -6,7 +6,7 @@
 use super::machine::{
     Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, FloatTest, IndexedAddress,
     Inst, Joined, LaneBits, Lanes, Memory, MemoryWidth, Narrowing, Reg, RegisterWidth,
-    ScanDirection, ShiftDirection, SlotOffset, StringMove, Words,
+    ScanDirection, ShiftDirection, SlotOffset, StringMove, Words, frame_bytes,
 };
 use super::{Code, Reloc, Run};
 use barb::index::Range;
@@ -296,8 +296,8 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             } => asm.compare_memory(width, memory, against),
             Inst::LoadFrame { dst, slot } => asm.slot(0x8B, dst, slot.offset()),
             Inst::StoreFrame { src, slot } => asm.slot(0x89, src, slot.offset()),
-            Inst::OpenFrame { slots } => asm.adjust_rsp(0xEC, frame_bytes(slots)),
-            Inst::CloseFrame { slots } => asm.adjust_rsp(0xC4, frame_bytes(slots)),
+            Inst::OpenFrame { slots } => asm.adjust_rsp(0xEC, checked_frame_bytes(slots)),
+            Inst::CloseFrame { slots } => asm.adjust_rsp(0xC4, checked_frame_bytes(slots)),
             Inst::Alu { op, dst, src, bits } => {
                 asm.alu_sized(alu_opcode(op), dst, src, bits);
             }
@@ -413,8 +413,8 @@ const fn rounding_immediate(rounding: barb::float::Rounding) -> u8 {
     }
 }
 
-const fn frame_bytes(slots: u32) -> u32 {
-    slots.checked_mul(8).expect("an x86 frame below 4 GiB")
+fn checked_frame_bytes(slots: u32) -> i32 {
+    frame_bytes(slots).expect("a verified x86 frame")
 }
 
 const fn alu_opcode(op: Alu) -> u8 {
@@ -957,10 +957,7 @@ impl RawEncoder {
             Memory::At(address, displacement) => {
                 (address.base, address.index, address.scale, displacement)
             }
-            Memory::Frame(slot) => {
-                let offset = i32::try_from(slot.offset()).expect("a checked frame");
-                (Reg::Rsp, None, 0, offset)
-            }
+            Memory::Frame(slot) => (Reg::Rsp, None, 0, slot.offset()),
         };
         if let Some(index) = index {
             let address = IndexedAddress { base, index, scale };
@@ -1418,7 +1415,7 @@ impl RawEncoder {
     /// The opcode is `0x8B` to load from a stack slot or `0x89` to store to
     /// one; an `rm` of 100 means a SIB byte follows, and 0x24 is rsp as the
     /// base with no index.
-    fn slot(&mut self, opcode: u8, reg: Reg, disp: u32) {
+    fn slot(&mut self, opcode: u8, reg: Reg, disp: i32) {
         self.step();
         let mode = match disp {
             0 => 0x00,
@@ -1930,7 +1927,7 @@ impl RawEncoder {
     }
 
     /// The `ModRM` byte alone selects `sub rsp` or `add rsp`.
-    fn adjust_rsp(&mut self, modrm: u8, bytes: u32) {
+    fn adjust_rsp(&mut self, modrm: u8, bytes: i32) {
         self.step();
         if let Ok(small) = i8::try_from(bytes) {
             self.emit(&[0x48, 0x83, modrm, small.cast_unsigned()]);

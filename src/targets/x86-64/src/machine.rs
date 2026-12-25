@@ -303,9 +303,10 @@ pub(crate) use faun_machine::targets::code::Label;
 pub(crate) use faun_regalloc::FrameSlot;
 
 pub(crate) trait SlotOffset {
-    fn checked_offset(self) -> Option<u32>;
+    /// The slot's distance from `rsp`, if it fits in an instruction.
+    fn checked_offset(self) -> Option<i32>;
 
-    fn offset(self) -> u32
+    fn offset(self) -> i32
     where
         Self: Sized,
     {
@@ -314,9 +315,15 @@ pub(crate) trait SlotOffset {
 }
 
 impl SlotOffset for FrameSlot {
-    fn checked_offset(self) -> Option<u32> {
-        self.number().checked_mul(8)
+    fn checked_offset(self) -> Option<i32> {
+        frame_bytes(self.number())
     }
+}
+
+/// The size of `slots`, if it fits in an instruction. The processor extends
+/// the sign of a 32-bit displacement or immediate, so the limit is 2 GiB.
+pub(crate) fn frame_bytes(slots: u32) -> Option<i32> {
+    i32::try_from(slots).ok()?.checked_mul(8)
 }
 
 impl faun_regalloc::Register for Reg {
