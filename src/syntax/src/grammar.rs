@@ -1655,7 +1655,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Reads operators tighter than `looser`, or any where it is `None`.
+    /// Reads operators that bind tighter than `looser`, or all of them for `None`.
     fn binary(&mut self, looser: Option<Level>) -> Parsed<ExprId> {
         let left = self.operand()?;
         self.binary_from(left, looser)
@@ -1684,7 +1684,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Refuses `left op right` where it needs parentheses.
+    /// Rejects `left op right` if it needs parentheses, as `a ^ b & c` does.
     fn ordered(&self, left: ExprId, op: BinaryOp, right: ExprId) -> Parsed<()> {
         let Some(unordered) = unordered(&self.tree, left, op, right) else {
             return Ok(());

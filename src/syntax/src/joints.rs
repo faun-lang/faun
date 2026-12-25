@@ -1,35 +1,35 @@
-//! Finds one mistake in what reads as two lines on a row.
+//! Finds the mistake when two lines on one row were meant as one.
 //!
-//! No separator stands between lines, so `let x = 1` reads as the line `let`
-//! and the line `x = 1`, and `f x` as `f` and `x`. Two lines on a row are
-//! allowed, `(a = 1 b = 2 a + b)`, and only what fails near them tells that
-//! one was meant: the parser notes each [`Joint`] as it passes, and an error
-//! is then explained by the first joint before it that spells a known mistake.
+//! Faun doesn't need a separator between lines, so `let x = 1` is read as the
+//! line `let` followed by the line `x = 1`. The error would then be about `let`,
+//! an unknown name. The parser records where a line starts in the middle of a
+//! row, which is a [`Joint`]. If there is an error on that row, this module
+//! looks at the joint for a known mistake, such as another language's `let`.
 
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 use super::nearby::row_start;
 use super::unexpected::Unexpected;
 
-/// Where a line follows another on its row.
+/// Where a line starts on the same row as the line before.
 #[derive(Clone, Copy, Debug)]
 struct Joint {
-    /// The index of the second line's first token.
+    /// The index of the first token of the second line.
     at: usize,
-    /// The index of the first token of the item the first line is in.
+    /// The index of the first token of the item that contains both.
     line: usize,
-    /// Whether the second line turned out to be a binding or an early return,
-    /// which no mistaken half of a line does.
+    /// Whether the second line is a binding or an early return. The author then
+    /// meant two lines, as in `(a = 1 b = 2 a + b)`.
     is_meant: bool,
 }
 
-/// The joints of a file, in the order they were passed.
+/// The joints of a file, in source order.
 #[derive(Debug, Default)]
 pub(crate) struct Joints(Vec<Joint>);
 
 impl Joints {
-    /// Notes that a line begins at the token `at` on the row of the one before
-    /// it, in the item whose first token is `line`.
+    /// Records that a line starts at the token `at`, in the item that starts at
+    /// the token `line`.
     pub(crate) fn join(&mut self, at: usize, line: usize) {
         if self.0.last().is_none_or(|last| last.at != at) {
             self.0.push(Joint {
@@ -40,16 +40,15 @@ impl Joints {
         }
     }
 
-    /// Marks the joint before the line that began at `start`, if there is one.
+    /// Marks the joint at the token `start`, if there is one.
     pub(crate) fn mark_meant(&mut self, start: usize) {
         if let Ok(joint) = self.0.binary_search_by_key(&start, |joint| joint.at) {
             self.0[joint].is_meant = true;
         }
     }
 
-    /// The first mistake at a joint on the row of `error`, up to it, or else
-    /// `error`. `reached` is the token the parser stopped at. A token that
-    /// cannot be read is a mistake of its own.
+    /// Returns the first mistake at a joint on the row of `error`, or `error` if
+    /// there is none. `reached` is the token where the parser stopped.
     pub(crate) fn explain(
         &self,
         error: SyntaxError,
@@ -60,7 +59,7 @@ impl Joints {
         if error.late == Some(LateCheck::Depth) {
             return error;
         }
-        // A discarded name is itself the mistake, with the joint after it.
+        // In `let x = 1`, `let` is reported, and the joint comes after it.
         let last = if error.late == Some(LateCheck::DiscardedValue) {
             reached.start
         } else {
@@ -81,8 +80,8 @@ impl Joints {
             .unwrap_or(error)
     }
 
-    /// The mistake at either end of a line whose value nothing reads, as `f`
-    /// and `x` are in a block's `f x`.
+    /// Returns the mistake at the start or end of `discarded`, a line that does
+    /// nothing. In `f x`, both `f` and `x` are such lines.
     pub(crate) fn explain_discarded(
         &self,
         discarded: &SyntaxError,
@@ -100,7 +99,7 @@ impl Joints {
 }
 
 impl Joint {
-    /// The mistake here that `error` follows from, if a known one.
+    /// Returns the known mistake at this joint, if there is one.
     fn mistake(&self, error: &SyntaxError, tokens: &[Token], source: &str) -> Option<SyntaxError> {
         let unexpected = Unexpected {
             tokens,

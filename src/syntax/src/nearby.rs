@@ -15,7 +15,7 @@ use faun_diagnostics::syntax::{blocks, conditions, definitions};
 /// A help shows no more of a program than this.
 const LONGEST_SHOWN: usize = 60;
 
-/// The index of the first token on the row of the token at `at`.
+/// Returns the index of the first token on the row of the token at `at`.
 pub(crate) fn row_start(tokens: &[Token], source: &str, at: usize) -> usize {
     (0..=at)
         .rev()

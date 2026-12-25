@@ -1,31 +1,29 @@
-//! How tightly each infix operator binds, and which need parentheses.
+//! Defines how tightly each infix operator binds, and which need parentheses.
 //!
-//! `a | b & c` is `a | (b & c)`, as `&` binds tighter. That alone would also
-//! give `a & b << 1` and `a == b == c` a meaning, which few readers would
-//! guess the same. So some operators have no order with each other:
+//! `a | b & c` is `a | (b & c)`, because `&` binds tighter. Some operators have
+//! no order, and using them side by side is an error:
 //!
-//! - `^` with `&` and `|`;
-//! - a shift with arithmetic, `&`, `|`, `^` and another shift;
-//! - a comparison with another comparison.
+//! - `^` with `&` or `|`, as in `a ^ b & c`
+//! - `<<` or `>>` with arithmetic, `&`, `|`, `^` or another shift, as in
+//!   `a << b + c`
+//! - a comparison with another, as in `a == b == c`
 //!
-//! The parser reads by [`Level`], and asks [`unordered`] of each operation
-//! before it builds it. Operators in parentheses, or on either side of a
-//! comparison, are apart: `a + 1 == b << 1` needs none.
+//! `a + 1 == b << 1` is fine: the `==` separates the `+` from the `<<`.
 
 use crate::ast::{BinaryOp, ExprId, ExprKind, Tree};
 use crate::lex::Kind;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::expressions::{self, Ordering};
 
-/// How tightly an operator binds, from the loosest.
+/// How tightly an operator binds, from loosest to tightest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Level {
     Or,
     And,
     Is,
     Comparison,
-    /// Looser than arithmetic only so that arithmetic on a shift's left meets
-    /// it in the parser's loop, where the two are refused.
+    /// Arithmetic beside a shift always needs parentheses. It binds tighter here
+    /// so that the parser reads `a + b` in `a + b << c`, then finds the `<<`.
     Shift,
     Sum,
     Product,
@@ -38,13 +36,13 @@ pub(super) struct Infix {
     pub(super) right: Right,
 }
 
-/// What an operator takes on its right.
+/// What the parser reads as the right side of an operator.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Right {
-    /// Operations tighter than a level.
+    /// Everything that binds tighter than a level: `b * c` in `a + b * c`.
     Above(Level),
-    /// One operand. An operator after it is left for the parser's loop, where
-    /// it meets the one before.
+    /// One operand: `b` in `a << b + c`. The parser then finds the `+` beside the
+    /// `<<` and reports it.
     Operand,
 }
 
@@ -69,7 +67,7 @@ pub(super) const fn infix(kind: Kind) -> Option<Infix> {
         _ => return None,
     };
     let right = match op {
-        // An `&` on either side of `^` is left for the parser's loop too.
+        // Reads `b` in `a ^ b & c`, to find the `&` beside the `^`.
         BinaryOp::Xor => Right::Above(Level::And),
         BinaryOp::ShiftLeft | BinaryOp::ShiftRight => Right::Operand,
         _ => Right::Above(level),
@@ -77,7 +75,7 @@ pub(super) const fn infix(kind: Kind) -> Option<Infix> {
     Some(Infix { op, level, right })
 }
 
-/// How tightly an operator binds, `is` among them.
+/// Includes `is`, which isn't a [`BinaryOp`].
 #[cfg(test)]
 pub(crate) fn level(kind: Kind) -> Option<Level> {
     match kind {
@@ -86,8 +84,8 @@ pub(crate) fn level(kind: Kind) -> Option<Level> {
     }
 }
 
-/// Two operators side by side that have no order, as `first before second
-/// after third`.
+/// Two operators that need parentheses: `^` and `&` in `a ^ b & c`, with the
+/// operands `a`, `b` and `c`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Unordered {
     before: BinaryOp,
@@ -95,7 +93,8 @@ pub(super) struct Unordered {
     operands: [ExprId; 3],
 }
 
-/// The operators that `left op right` puts side by side without an order.
+/// Returns two operators in `left op right` that need parentheses and don't
+/// have them. One of the two is `op`.
 pub(super) fn unordered(
     tree: &Tree,
     left: ExprId,
@@ -105,11 +104,11 @@ pub(super) fn unordered(
     before(tree, left, op, right).or_else(|| after(tree, left, op, right))
 }
 
-/// The operator nearest the end of `left` that has no order with the `op`
-/// after it.
+/// Looks for an operator in `left` that needs parentheses beside `op`.
 ///
-/// The operators whose right side ends there are found down the right of
-/// `left`. A comparison orders what is on its right.
+/// In `a + b * c << d`, both `+` and `*` do. The `*` is nearest to the `<<`, so
+/// the error is about that one. The search stops at a comparison, which
+/// separates the operators on either side of it.
 fn before(tree: &Tree, left: ExprId, op: BinaryOp, right: ExprId) -> Option<Unordered> {
     let mut nearest = None;
     let mut last = left;
@@ -134,10 +133,8 @@ fn before(tree: &Tree, left: ExprId, op: BinaryOp, right: ExprId) -> Option<Unor
     nearest
 }
 
-/// The operator of `right`, where it has no order with the `op` before it.
-///
-/// Only a shift is read whole on the right of what it has no order with, as
-/// it binds tighter than `&`, `|` and `^`.
+/// Checks `op` against the operator of `right`, as in `a & b << c`. Only a
+/// shift can be there: it binds tighter than `&`, so `b << c` is read first.
 fn after(tree: &Tree, left: ExprId, op: BinaryOp, right: ExprId) -> Option<Unordered> {
     match tree[right].kind {
         ExprKind::Binary {
@@ -154,7 +151,7 @@ fn after(tree: &Tree, left: ExprId, op: BinaryOp, right: ExprId) -> Option<Unord
 }
 
 impl Unordered {
-    /// The operand between the two operators.
+    /// Returns `b` for `a ^ b & c`.
     pub(super) const fn between(&self) -> ExprId {
         self.operands[1]
     }
@@ -185,10 +182,11 @@ impl Unordered {
     }
 }
 
-/// Three operands longer than this together are shown as letters.
+/// An error shows `a`, `b` and `c` if the operands are longer than this in
+/// total.
 const LONGEST_SHOWN: usize = 48;
 
-/// Whether `before` and `after`, side by side, need parentheses.
+/// Whether two operators side by side need parentheses.
 const fn have_no_order(before: BinaryOp, after: BinaryOp) -> bool {
     if is_comparison(before) || is_comparison(after) {
         return is_comparison(before) && is_comparison(after);
@@ -244,8 +242,7 @@ mod tests {
     use crate::ast::{ExprId, ExprKind, Item, Tree};
     use crate::parse;
 
-    /// `written` with each operation in parentheses, or its first two
-    /// operators that have no order.
+    /// Returns `written` with parentheses around each operation, or its error.
     #[track_caller]
     fn read(written: &str) -> String {
         let source = format!("f(a, b, c, d) -> {written}\n");
