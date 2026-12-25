@@ -308,6 +308,7 @@ impl References<'_> {
             | Op::Convert { value, .. }
             | Op::Shift { value, .. }
             | Op::Count { value, .. }
+            | Op::SwapBytes { value, .. }
             | Op::Truncate { value, .. }
             | Op::Keep { value }
             | Op::Claim { value }
@@ -783,6 +784,7 @@ impl Checker<'_> {
             Op::Shift { value, by, .. } => self.shift(value, by, results)?,
             Op::Float { float, operands } => self.float(float, operands, results)?,
             Op::Count { count, value } => self.count(count, value, results)?,
+            Op::SwapBytes { bits, value } => self.swap_bytes(bits, value, results)?,
             Op::Truncate { format, value } => self.truncate(format, value, results)?,
             Op::Compare {
                 relation: super::Relation::FloatNotAbove(format),
@@ -1131,6 +1133,21 @@ impl Checker<'_> {
             return Err(format!("{count} must answer as many as {}", count.bits));
         }
         self.require(value, Class::fixed(count.bits))
+    }
+
+    fn swap_bytes(&self, bits: u16, value: ValueId, results: &[ValueId]) -> Result<(), String> {
+        let [result] = results else {
+            return Err("a swap of bytes must have one result".into());
+        };
+        if !matches!(bits, 16 | 32 | 64) {
+            return Err(format!(
+                "{bits} bits are not a word whose bytes are swapped"
+            ));
+        }
+        if !Class::fixed(bits).fits(self.program.class(*result), self.program.word()) {
+            return Err(format!("a swap of {bits} bits must answer as many"));
+        }
+        self.require(value, Class::fixed(bits))
     }
 
     fn truncate(

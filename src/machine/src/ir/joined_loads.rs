@@ -1,5 +1,4 @@
-//! Bytes read next to each other and joined little-endian are a word read
-//! at the first.
+//! Bytes read next to each other and joined are a word read at the first.
 //!
 //! `b0 | b1 << 8 | b2 << 16 | b3 << 24`, or the same with `+`, where each
 //! `bk` is the byte at `k` past where `b0` is read, is the 32-bit word at
@@ -20,6 +19,9 @@
 //! summing the same values are as far apart as their numbers. A sum that
 //! wraps wraps alike for both.
 //!
+//! Joined big-endian, the last byte lowest, they are that word with its bytes
+//! swapped, where the target swaps them in one instruction.
+//!
 //! A target says how wide a word it reads at any byte, cheaply: the 6502
 //! joins two bytes only by moving them, and reads a word at any byte.
 
@@ -35,19 +37,29 @@ use super::{Binary, Builder, Class, Direction, Offset, Op, Program, RegionId, Va
 /// How many values deep an address is followed into its sums.
 const DEPTH: usize = 8;
 
-/// `source` with each little-endian join of adjacent byte reads, as wide as
-/// `widest` bits, read as one word, if it has any.
+/// The words a target reads at any byte.
+#[derive(Clone, Copy)]
+pub(crate) struct Reads {
+    /// How many bits the widest has.
+    pub widest: u16,
+    /// Whether it swaps their bytes in one instruction.
+    pub swapped: bool,
+}
+
+/// `source` with each join of adjacent byte reads that `reads` allows read
+/// as one word, if it has any.
 #[must_use]
-pub(crate) fn join_loads(source: &Program, widest: u16) -> Option<Program> {
+pub(crate) fn join_loads(source: &Program, reads: Reads) -> Option<Program> {
     let search = Search {
         program: source,
         uses: source.use_counts(),
         definitions: source.definitions(),
         nesting: OnceCell::new(),
+        reads,
     };
     let mut pass = Join::default();
     for region in source.regions.ids() {
-        search.joins(region, widest, &mut pass);
+        search.joins(region, &mut pass);
     }
     if pass.reads.is_empty() {
         return None;
@@ -61,6 +73,7 @@ struct Search<'p> {
     definitions: Definitions<'p>,
     /// Built for the first join found.
     nesting: OnceCell<Nesting>,
+    reads: Reads,
 }
 
 /// The region of each instruction, and the instruction that holds each region.
@@ -102,6 +115,26 @@ struct Byte {
     address: ValueId,
     offset: i32,
     shift: u8,
+}
+
+/// Which of the bytes a join reads is its lowest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    First,
+    Last,
+}
+
+/// The bytes a join reads, in order of their addresses.
+struct Joined {
+    bytes: Vec<Byte>,
+    order: Order,
+}
+
+/// A join, and the read that comes last of its bytes.
+struct Found {
+    join: ValueId,
+    last: usize,
+    joined: Joined,
 }
 
 /// A sum of values, in order of their identities, and a number.
@@ -195,9 +228,10 @@ impl Search<'_> {
         true
     }
 
-    /// The bytes a join reads, in order of their shifts, where they are
-    /// adjacent and the join puts each in its place little-endian.
-    fn adjacent(&self, left: ValueId, right: ValueId, widest: u16) -> Option<Vec<Byte>> {
+    /// The bytes a join reads, where they are adjacent and the join puts each
+    /// in its place in the first order that fits.
+    fn adjacent(&self, left: ValueId, right: ValueId) -> Option<Joined> {
+        let widest = self.reads.widest;
         let mut bytes = Vec::new();
         if !self.gather(left, right, usize::from(widest / 8), &mut bytes) {
             return None;
@@ -206,16 +240,32 @@ impl Search<'_> {
             return None;
         }
         bytes.sort_by_key(|byte| byte.shift);
+        let shifted = |(k, byte): (usize, &Byte)| usize::from(byte.shift) == 8 * k;
+        if !bytes.iter().enumerate().all(shifted) {
+            return None;
+        }
+        if self.follow(&bytes) {
+            return Some(Joined {
+                bytes,
+                order: Order::First,
+            });
+        }
+        bytes.reverse();
+        (self.reads.swapped && self.follow(&bytes)).then_some(Joined {
+            bytes,
+            order: Order::Last,
+        })
+    }
+
+    /// Whether each of `bytes` is read at the address after the one before.
+    fn follow(&self, bytes: &[Byte]) -> bool {
         let first = self.sum(bytes[0].address, DEPTH);
-        let placed = bytes.iter().enumerate().all(|(k, byte)| {
+        bytes.iter().zip(0i128..).all(|(byte, k)| {
             let past = i128::from(byte.offset) - i128::from(bytes[0].offset);
-            usize::from(byte.shift) == 8 * k && {
-                let Sum { values, number } = self.sum(byte.address, DEPTH);
-                let apart = number + past - first.number - i128::try_from(k).unwrap_or(0);
-                values == first.values && apart.rem_euclid(1 << self.program.word().bits()) == 0
-            }
-        });
-        placed.then_some(bytes)
+            let Sum { values, number } = self.sum(byte.address, DEPTH);
+            let apart = number + past - first.number - k;
+            values == first.values && apart.rem_euclid(1 << self.program.word().bits()) == 0
+        })
     }
 
     /// `value` as a sum of values and a number, through sums and
@@ -263,13 +313,7 @@ impl Search<'_> {
 
     /// The bytes `op` joins, where it is a join of adjacent byte reads that
     /// one word read can stand for, after the read that comes last.
-    fn joined(
-        &self,
-        op: Op,
-        at: usize,
-        result: ValueId,
-        widest: u16,
-    ) -> Option<(usize, Vec<Byte>)> {
+    fn joined(&self, op: Op, at: usize, result: ValueId) -> Option<Found> {
         let Op::Binary {
             op: Binary::Or | Binary::Add,
             left,
@@ -278,13 +322,17 @@ impl Search<'_> {
         else {
             return None;
         };
-        let bytes = self.adjacent(left, right, widest)?;
+        let joined = self.adjacent(left, right)?;
         // Every partial join is below the word, so none wraps.
-        let bits = u16::try_from(bytes.len() * 8).unwrap_or(u16::MAX);
+        let bits = u16::try_from(joined.bytes.len() * 8).unwrap_or(u16::MAX);
         if bits > self.program.word().bits() || !self.holds(result, bits) {
             return None;
         }
-        Some((self.last(at, &bytes)?, bytes))
+        Some(Found {
+            join: result,
+            last: self.last(at, &joined.bytes)?,
+            joined,
+        })
     }
 
     /// Whether some byte is read for the join alone, so that the word takes
@@ -344,24 +392,22 @@ impl Search<'_> {
 
     /// Note in `pass` each join in the region of adjacent byte reads. A join
     /// within a wider one is left to it.
-    fn joins(&self, region: RegionId, widest: u16, pass: &mut Join) {
-        let mut found: Vec<(ValueId, usize, Vec<Byte>)> = Vec::new();
+    fn joins(&self, region: RegionId, pass: &mut Join) {
+        let mut found: Vec<Found> = Vec::new();
         for (at, (op, results)) in
             (self.program.region(region).ops.range()).zip(self.program.walk(region))
         {
             let Some(&result) = results.first() else {
                 continue;
             };
-            if let Some((last, bytes)) = self.joined(*op, at, result, widest) {
-                found.retain(|(_, _, inner)| {
-                    !inner
-                        .iter()
-                        .all(|byte| bytes.iter().any(|b| b.at == byte.at))
-                });
-                found.push((result, last, bytes));
+            if let Some(join) = self.joined(*op, at, result) {
+                let reads = |byte: &Byte| join.joined.bytes.iter().any(|b| b.at == byte.at);
+                found.retain(|inner| !inner.joined.bytes.iter().all(reads));
+                found.push(join);
             }
         }
-        for (join, last, bytes) in found {
+        for Found { join, last, joined } in found {
+            let Joined { bytes, order } = joined;
             let read = self.program.values(self.program.results[last])[0];
             let width = match bytes.len() {
                 2 => Width::Bits16,
@@ -374,6 +420,7 @@ impl Search<'_> {
                 address: bytes[0].address,
                 offset: bytes[0].offset,
                 width,
+                order,
             });
         }
     }
@@ -385,6 +432,25 @@ struct Word {
     address: ValueId,
     offset: i32,
     width: Width,
+    order: Order,
+}
+
+impl Word {
+    /// Read it, its lowest byte lowest.
+    fn read(&self, rebuild: &Rebuild<'_>, b: &mut Builder) -> ValueId {
+        let bits = match self.width {
+            Width::Bits16 => 16,
+            Width::Bits32 => 32,
+            _ => 64,
+        };
+        let address = rebuild.value(self.address);
+        let offset = Offset::Bytes(self.offset);
+        let read = b.load_as(self.width, address, offset, Class::fixed(bits));
+        match self.order {
+            Order::First => read,
+            Order::Last => b.swap_bytes(bits, read),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -403,14 +469,7 @@ impl Pass for Join {
         if let Some(words) = self.reads.remove(&result) {
             rebuild.copy(b, op, results, self);
             for word in words {
-                let bits = match word.width {
-                    Width::Bits16 => 16,
-                    Width::Bits32 => 32,
-                    _ => 64,
-                };
-                let address = rebuild.value(word.address);
-                let offset = Offset::Bytes(word.offset);
-                let read = b.load_as(word.width, address, offset, Class::fixed(bits));
+                let read = word.read(rebuild, b);
                 self.joins.insert(word.join, Some(read));
             }
             return true;
@@ -442,7 +501,13 @@ mod tests {
     }
 
     fn check(p: &Program, main: crate::ir::FunctionId, joins: bool) {
-        let after = join_loads(p, 64);
+        let after = join_loads(
+            p,
+            Reads {
+                widest: 64,
+                swapped: false,
+            },
+        );
         assert_eq!(after.is_some(), joins);
         let after = after.unwrap_or_else(|| p.clone());
         validate(&after).unwrap();

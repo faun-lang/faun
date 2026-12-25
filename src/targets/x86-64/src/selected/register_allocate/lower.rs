@@ -895,6 +895,13 @@ impl<'a> Lowering<'a> {
             ) => {
                 self.out.asm.rotate_left(result()?, reg(0)?, bits, by);
             }
+            // `bswap` has no form of 16 bits.
+            (Opcode::SwapBytes, Immediate::Bits(16)) => {
+                self.out.asm.rotate_left(result()?, reg(0)?, 16, Some(8));
+            }
+            (Opcode::SwapBytes, Immediate::Bits(bits)) => {
+                self.out.asm.swap_bytes(result()?, RegisterWidth::of(bits));
+            }
             (Opcode::Multiply, Immediate::Bits(bits)) => {
                 let source = self.selected.operands[inst.operands.range()][1];
                 let source_reg = reg(1)?;

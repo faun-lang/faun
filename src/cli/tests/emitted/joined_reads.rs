@@ -88,6 +88,20 @@ fn reads_every_word_of_a_longer_pattern_as_a_word() {
     assert_eq!(word_reads(PAIRS), 2);
 }
 
+/// `source` with each word's last byte its lowest.
+fn big_endian(source: &str) -> String {
+    source.replace("of_le_bytes", "of_be_bytes")
+}
+
+#[test]
+fn reads_adjacent_bytes_joined_big_endian_as_a_word() {
+    for source in [WORDS, &striding(), MATCHED] {
+        assert_eq!(word_reads(&big_endian(source)), 1);
+    }
+    assert_eq!(word_reads(&big_endian(PAIRS)), 2);
+    assert_eq!(word_reads(&big_endian(&unguarded())), 0);
+}
+
 #[test]
 fn reads_bytes_joined_out_of_order_one_by_one() {
     let swapped = WORDS.replace(
@@ -110,6 +124,9 @@ fn joined_words_print_alike_on_every_target() {
         (PAIRS, "2400750532"),
         (&striding(), "2704786"),
         (&unguarded(), "2738678"),
+        (&big_endian(WORDS), "9335564"),
+        (&big_endian(MATCHED), "2611338220"),
+        (&big_endian(PAIRS), "392401540"),
     ] {
         let package = Package::new("words", source);
         for target in MACHINES {
