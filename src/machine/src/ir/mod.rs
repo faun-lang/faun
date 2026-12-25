@@ -167,7 +167,7 @@ pub use float_reads::float_reads;
 pub use frame::{Alignment, FRAME_LIMIT, FrameLayout, Slot};
 pub(crate) use frame_calls::pass_in_frames;
 pub use high_products::expand_high_products;
-pub(crate) use joined_loads::join_loads;
+pub(crate) use joined_loads::{Reads, join_loads};
 pub(crate) use late_release::late_releases;
 pub(crate) use late_steps::late_steps;
 pub use layout::Layout;

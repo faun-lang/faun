@@ -593,6 +593,11 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
+    /// `bswap`, which has no form with a source of its own.
+    SwapBytes {
+        dst: Reg,
+        width: RegisterWidth,
+    },
     /// Signed and unsigned multiplication agree on the low word, and no
     /// instruction reads the high half.
     Multiply {
@@ -1004,6 +1009,7 @@ impl Inst {
             | Self::ShiftByCount { dst, .. }
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
+            | Self::SwapBytes { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
             Self::PushRegister { src }
             | Self::Divide { divisor: src, .. }
@@ -1580,6 +1586,10 @@ impl Assembler {
 
     pub(crate) fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::PopCount { dst, src, width });
+    }
+
+    pub(crate) fn swap_bytes(&mut self, dst: Reg, width: RegisterWidth) {
+        self.push(Inst::SwapBytes { dst, width });
     }
 
     pub(crate) fn multiply(&mut self, dst: Reg, src: Reg) {

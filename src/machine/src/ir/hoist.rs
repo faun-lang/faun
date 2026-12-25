@@ -560,6 +560,7 @@ fn writes_nothing(source: &Program, op: &Op, results: &[ValueId]) -> bool {
         | Op::Convert { .. }
         | Op::Select { .. }
         | Op::Count { .. }
+        | Op::SwapBytes { .. }
         | Op::Float { .. } => source.operands(op).all(is_number),
         Op::BufferField { start, .. } => is_number(start),
         _ => false,

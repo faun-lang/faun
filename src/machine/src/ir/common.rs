@@ -35,6 +35,7 @@ enum Expression {
     Shift(Direction, ValueId, u16),
     Float(Float, [Option<ValueId>; 3]),
     Count(barb::BitCount, ValueId),
+    SwapBytes(u16, ValueId),
     Truncate(barb::float::Format, ValueId),
 }
 
@@ -129,6 +130,7 @@ pub(super) const fn keeps_memory(op: Op) -> bool {
             | Op::Shift { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::SwapBytes { .. }
             | Op::Truncate { .. }
             | Op::Select { .. }
             | Op::Load { .. }
@@ -302,6 +304,7 @@ impl Common {
                 )
             }
             Op::Count { count, value: from } => Expression::Count(count, value(from)),
+            Op::SwapBytes { bits, value: from } => Expression::SwapBytes(bits, value(from)),
             Op::Truncate {
                 format,
                 value: from,

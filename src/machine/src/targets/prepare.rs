@@ -133,7 +133,12 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
     // A byte that only other arms still read is then sunk into them.
     ("joined-loads", |program, machine| {
         match machine.tuning.joined_reads {
-            widest @ 16.. => rewritten(program, |p| ir::join_loads(p, widest)),
+            widest @ 16.. => {
+                let swapped = machine.instructions.swaps_bytes;
+                rewritten(program, |p| {
+                    ir::join_loads(p, ir::Reads { widest, swapped })
+                })
+            }
             _ => program,
         }
     }),

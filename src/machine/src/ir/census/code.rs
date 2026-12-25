@@ -245,7 +245,7 @@ const fn kind(op: Op) -> &'static str {
         Op::Binary {
             op: Binary::Mod, ..
         } => "remainder",
-        Op::Binary { .. } | Op::Shift { .. } | Op::Count { .. } => "integer",
+        Op::Binary { .. } | Op::Shift { .. } | Op::Count { .. } | Op::SwapBytes { .. } => "integer",
         Op::Block { block, .. } => match block.kind {
             BlockKind::Copy(_) => "copy",
             BlockKind::Fill => "fill",
