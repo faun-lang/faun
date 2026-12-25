@@ -6,7 +6,8 @@ use std::num::NonZeroU64;
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::super::ownership::{self, Unclaimed};
+use super::super::natural::ReferenceCounts;
+use super::super::ownership::{self, OwnedParameters, Unclaimed};
 use super::super::rewrite::Rebuild;
 use super::super::{
     Binary, BufferSlice, Builder, Class, Effects, FunctionId, Known, KnownLeaves, Op, Program,
@@ -883,7 +884,7 @@ impl<'a> Fixed<'a> {
 
     fn holds(&self, buffer: ValueId) -> bool {
         let unclaimed = self.unclaimed.get_or_init(|| {
-            let owned = ownership::owned_parameters(self.source);
+            let owned = OwnedParameters::of(self.source, ReferenceCounts::Calls);
             let borrows = ownership::Borrows::of(self.source, &owned);
             let immortal = super::super::legalize::immortal(self.source);
             Unclaimed::of(self.source, &owned, &borrows, immortal)

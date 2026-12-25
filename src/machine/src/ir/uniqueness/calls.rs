@@ -97,8 +97,7 @@ impl Walk<'_> {
         let source = self.source;
         let is_buffer = |value: &ValueId| matches!(source.class(*value), Class::Buffer(_));
         if self.function != source.entry() {
-            let params = self.params().iter().zip(&self.owned[self.function.index()]);
-            let owned = params.filter(|&(_, &owned)| owned).map(|(&param, _)| param);
+            let owned = self.owned.among(self.function, self.params());
             self.unshared.extend(owned.filter(is_buffer));
         }
         for instruction in &self.ops {

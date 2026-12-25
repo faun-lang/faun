@@ -24,7 +24,7 @@ use num_bigint::BigUint;
 use super::cell::{self, Library as CellLibrary};
 use super::data_layout::{CellForm, CellPlan, ListForm, shapes_of};
 use super::natural::{self, Config, Helper, Inline, Library, Needs};
-use super::ownership::managed;
+use super::ownership::{OwnedParameters, managed};
 use super::packing::{Packed, Unit};
 use super::region::{self, Chunks, Plan};
 use super::reuse::{Maps, Reuse, Rules};
@@ -532,7 +532,7 @@ impl CellPlan {
 struct Planned {
     shapes: Shapes,
     plan: Plan,
-    owned: Vec<Vec<bool>>,
+    owned: OwnedParameters,
     families: cell::Families,
 }
 

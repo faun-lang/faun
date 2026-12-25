@@ -3,8 +3,7 @@
 use num_bigint::BigUint;
 
 use super::evaluate::{Evaluation, Host, HostResult, Memory};
-use super::ownership::owned_parameters;
-use super::test_support::{CELLS, no_live_objects, program, settled, word};
+use super::test_support::{CELLS, no_live_objects, owned_parameters, program, settled, word};
 use super::*;
 use crate::{ir, targets};
 
@@ -225,7 +224,7 @@ fn ownership_reaches_the_first_caller_of_a_deep_chain() {
             }
         });
         let owned = owned_parameters(&p);
-        assert!(chain.iter().all(|link| owned[link.index()] == [owns]));
+        assert!(chain.iter().all(|&link| owned[link] == [owns]));
         assert_eq!(settled(&p, |_| {}), [u8::from(owns).into()]);
     }
 }
@@ -281,7 +280,7 @@ fn ownership_goes_round_functions_calling_each_other() {
     });
     let owned = owned_parameters(&p);
     for function in [first, second, third] {
-        assert_eq!(owned[function.index()], [true, false, false]);
+        assert_eq!(owned[function], [true, false, false]);
     }
     assert_eq!(settled(&p, |_| {}), [6u8.into()]);
 }

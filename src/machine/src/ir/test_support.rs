@@ -5,6 +5,7 @@ use super::evaluate::{self, Evaluation, RejectHost};
 use super::{
     Exit, FunctionId, Op, Origin, Program, RegionId, Termination, ValueId,
     natural::{Config, Heap, ReferenceCounts, WordAccess},
+    ownership::OwnedParameters,
 };
 
 /// Calls `function` without arguments or a host, and returns its results.
@@ -36,6 +37,21 @@ pub(super) fn config(word_bits: u16) -> Config {
         word_access: WordAccess::Anywhere,
         blocks: super::block::Native::Nothing,
     }
+}
+
+/// `source` with the operations that count references, for a 64-bit target
+/// that counts inline.
+pub(super) fn placed(source: &Program) -> Program {
+    let heap = Heap::Requested { first_bytes: 1024 };
+    let config = Config { heap, ..config(64) };
+    let placed = super::insert_claims(source, &config);
+    super::validate(&placed).unwrap();
+    placed
+}
+
+/// Which parameters each function of `source` owns, on the same target.
+pub(super) fn owned_parameters(source: &Program) -> OwnedParameters {
+    OwnedParameters::of(source, ReferenceCounts::Inline)
 }
 
 pub(super) fn fuel(word_bits: u16) -> evaluate::Config {
