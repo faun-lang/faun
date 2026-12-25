@@ -10,7 +10,7 @@ import shared.types {
   SyncError,
   CloseError,
 }
-import system {Handle.*, Stream.*, open!, rename!, remove!, sleep!}
+import system {Handle.*, Stream.*, open!, sleep!}
 
 export {
   Handle,
