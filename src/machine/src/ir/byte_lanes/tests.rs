@@ -1188,3 +1188,84 @@ fn a_batched_loop_that_may_hang_stays_unread() {
         assert_eq!(left(Termination::MayHang), left(Termination::Ends) + 1);
     }
 }
+
+fn mixed(count: usize) -> Vec<u8> {
+    (0..count)
+        .map(|at| u8::try_from(at * at * 31 / 7 % 256).unwrap())
+        .collect()
+}
+
+/// Stores the bits of the bytes at `at` and 100 past it, joined, 200 past it.
+fn store_joined(b: &mut Builder, at: ValueId) {
+    let [x, y, to] = [0, 100, 200].map(|by| {
+        let by = b.constant(W, by);
+        let at = b.binary(Binary::Add, at, by);
+        b.convert(Class::Address, at)
+    });
+    let [x, y] = [x, y].map(|from| b.load(Width::Byte, from, Offset::Bytes(0)));
+    let value = b.binary_at(W, Binary::Xor, x, y);
+    let value = b.convert(Class::fixed(8), value);
+    b.store(Width::Byte, to, Offset::Bytes(0), value);
+}
+
+/// A walk of two lists that asks at the head of a round where each ends,
+/// the second of them after `other` elements.
+fn zipped(count: u64, other: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&mixed(300));
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let [zero, one, end, other] = [0, 1, count, other].map(|value| b.constant(W, value));
+        b.loop_(&[zero], &[], |b, args| {
+            let inside = b.compare(Relation::Less, args[0], end);
+            b.if_(
+                inside,
+                &[],
+                |b| {
+                    let done = b.compare(Relation::Equal, args[0], other);
+                    b.if_(
+                        done,
+                        &[],
+                        |b| b.break_(&[]),
+                        |b| {
+                            let next = b.binary(Binary::Add, args[0], one);
+                            let at = b.binary(Binary::Add, base, args[0]);
+                            store_joined(b, at);
+                            b.continue_(&[next]);
+                        },
+                    );
+                },
+                |b| b.break_(&[]),
+            );
+        });
+        b.ret(&[zero]);
+    });
+    p
+}
+
+#[test]
+fn a_walk_of_two_lists_stops_at_the_end_of_the_shorter() {
+    for (count, other) in [
+        (0, 0),
+        (90, 0),
+        (0, 90),
+        (16, 17),
+        (17, 16),
+        (18, 90),
+        (90, 40),
+        (50, 50),
+    ] {
+        let p = zipped(count, other);
+        let original = run(&p);
+        let wide = run(&widen(p, Batch::Sixteen));
+        assert_eq!(wide.globals, original.globals, "{count} {other}");
+        let batched = count.min(other) > 16;
+        assert_eq!(
+            wide.counts.stores < original.counts.stores,
+            batched,
+            "{count} {other}"
+        );
+    }
+}

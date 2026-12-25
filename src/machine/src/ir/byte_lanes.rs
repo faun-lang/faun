@@ -8,10 +8,13 @@ mod bytes;
 mod clamps;
 mod floats;
 mod folds;
+mod rounds;
 mod rows;
 mod sums;
 #[cfg(test)]
 mod tests;
+use rounds::{Rounds, counted, index_arms};
+
 use super::definitions::Definitions;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId};
@@ -207,7 +210,8 @@ fn word_limit(c: Class) -> u64 {
 
 struct Walk {
     index: ValueId,
-    end: ValueId,
+    /// Where the index ends, each outside the loop.
+    ends: Vec<ValueId>,
     /// The address written each round, or none where what is written goes
     /// to a buffer of the batches' own.
     dest: Option<ValueId>,
@@ -258,16 +262,15 @@ impl Walk {
         let [index] = *p.values(p.region(body).params) else {
             return None;
         };
-        let (end, []) = counted(p, defs, body, index)? else {
+        let rounds = Rounds::read(p, defs, body)?;
+        let (&store, _) = *rounds.ops.last()?;
+        if !rounds.state.is_empty() {
             return None;
-        };
-        let [.., store, _, _] = p.ops(body) else {
-            return None;
-        };
-        Self::store(index, end, *store)
+        }
+        Self::store(index, rounds.ends, store)
     }
 
-    const fn store(index: ValueId, end: ValueId, op: Op) -> Option<Self> {
+    fn store(index: ValueId, ends: Vec<ValueId>, op: Op) -> Option<Self> {
         let Op::Store {
             width,
             address: dest,
@@ -279,7 +282,7 @@ impl Walk {
         };
         Some(Self {
             index,
-            end,
+            ends,
             dest: Some(dest),
             stored,
             offset,
@@ -293,84 +296,15 @@ impl Walk {
     }
 }
 
-/// The arms of a branch on whether an index is at or below its end, for
-/// one before the end and for the end itself.
-const fn index_arms(
-    relation: Relation,
-    then_region: RegionId,
-    else_region: RegionId,
-) -> Option<[RegionId; 2]> {
-    match relation {
-        Relation::Equal => Some([else_region, then_region]),
-        Relation::Less => Some([then_region, else_region]),
-        Relation::FloatNotAbove(_) => None,
-    }
-}
-
-/// Post-tested unit stride: where the index ends, and the state carried
-/// beside it. The scalar loop takes the last step, so it can return anything.
-fn counted<'a>(
-    p: &'a Program,
-    defs: &Definitions<'_>,
-    body: RegionId,
-    index: ValueId,
-) -> Option<(ValueId, &'a [ValueId])> {
-    let [
-        ..,
-        Op::Compare {
-            relation,
-            left: step,
-            right: end,
-        },
-        Op::If {
-            condition,
-            then_region,
-            else_region,
-        },
-    ] = p.ops(body)
-    else {
-        return None;
-    };
-    let [again, done] = index_arms(*relation, *then_region, *else_region)?;
-    let test = p.region(body).ops.range().end - 2;
-    if p.values(p.results[test]) != [*condition]
-        || !p.class(*end).fits(W, p.word())
-        || p.class(index) == W && p.class(*step) != W
-        || !p.class(index).fits(W, p.word())
-        || !p.ops(*then_region).is_empty()
-        || !p.ops(*else_region).is_empty()
-    {
-        return None;
-    }
-    let state = carried(p, done, again, *step)?;
-    let Op::Binary {
-        op: Binary::Add,
-        left,
-        right,
-    } = defs.op(*step)?
-    else {
-        return None;
-    };
-    (left == index && p.constant_value(right) == Some(1)).then_some((*end, state))
-}
-
-fn carried(p: &Program, done: RegionId, again: RegionId, step: ValueId) -> Option<&[ValueId]> {
-    let again = p.region(again).terminator?;
-    let (next, state) = p.values(again.values).split_first()?;
-    (p.region(done).terminator?.exit == Exit::Break
-        && again.exit == Exit::Continue
-        && *next == step)
-        .then_some(state)
-}
-
 impl Map {
     fn read(p: &Program, defs: &Definitions<'_>, body: RegionId, batch: Batch) -> Option<Self> {
+        let rounds = Rounds::read(p, defs, body)?;
         let walk = Walk::read(p, defs, body)?;
         if walk.format.is_some() && batch != Batch::Sixteen {
             return None;
         }
-        let ops = p.walk(body).take(p.ops(body).len() - 3);
-        Self::scan(p, batch, walk, ops, Beside::default())
+        let (_, ops) = rounds.ops.split_last()?;
+        Self::scan(p, batch, walk, ops.iter().copied(), Beside::default())
     }
 
     fn scan<'a>(
@@ -404,7 +338,7 @@ impl Map {
         let arithmetic = |(op, _): &(Lane, ValueId)| {
             matches!(op, Lane::Plain(Op::Float { .. }) | Lane::Positive(..))
         };
-        if kind.contains_key(&map.walk.end)
+        if map.walk.ends.iter().any(|end| kind.contains_key(end))
             || map.reads.is_empty() && beside.ramps.is_empty()
             || !map.walk.accepts(&kind)
             || map.walk.format.is_some() && !map.lanes.iter().any(arithmetic)
@@ -522,24 +456,32 @@ impl Map {
     /// The rounds from `start` that runs of `run` may take.
     fn span(&self, r: &Rebuild<'_>, b: &mut Builder, start: ValueId, run: u64) -> Span {
         let class = b.class(start);
-        let end = r.value(self.walk.end);
         let one = b.constant(W, 1);
         let zero = b.constant(W, 0);
-        let count = b.binary_at(W, Binary::Sub, end, start);
+        let mut refused = vec![];
+        let mut count = None;
+        for &end in &self.walk.ends {
+            let end = r.value(end);
+            let left = b.binary_at(W, Binary::Sub, end, start);
+            count = Some(count.map_or(left, |least| {
+                let shorter = b.compare(Relation::Less, left, least);
+                let shorter = b.convert(Class::fixed(1), shorter);
+                b.select(shorter, left, least)
+            }));
+            refused.push(b.compare(Relation::Less, end, start));
+            refused.push(b.compare(Relation::Equal, end, start));
+            // A zip may compare a narrow index to a word length.
+            if !b.class(end).fits(class, r.source().word()) {
+                let cap = b.constant(W, word_limit(class));
+                refused.push(b.compare(Relation::Less, cap, end));
+            }
+        }
+        let count = count.expect("a loop that ends");
         // The scalar body must run at least once.
         let last = b.binary(Binary::Sub, count, one);
         let mask = b.constant(W, !(run - 1));
         let len = b.binary(Binary::And, last, mask);
-        let mut refused = vec![
-            b.compare(Relation::Less, end, start),
-            b.compare(Relation::Equal, end, start),
-            b.compare(Relation::Equal, len, zero),
-        ];
-        // A zip may compare a narrow index to a word length.
-        if !b.class(end).fits(class, r.source().word()) {
-            let cap = b.constant(W, word_limit(class));
-            refused.push(b.compare(Relation::Less, cap, end));
-        }
+        refused.push(b.compare(Relation::Equal, len, zero));
         Span { refused, last, len }
     }
 
