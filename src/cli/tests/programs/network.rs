@@ -551,23 +551,31 @@ fn websocket_keeps_nothing_of_an_answered_message() {
     let size = u16::try_from(payload.len()).unwrap().to_be_bytes();
     let sent = [&[0x82, 0xfe], &size[..], &[0; 4], &payload].concat();
     let mut clients = Vec::new();
-    for _ in 0..200 {
+    let mut converse = || {
         let mut client = open_websocket(port);
         client.write_all(&sent).unwrap();
         let mut answer = vec![0; 4 + payload.len()];
         client.read_exact(&mut answer).unwrap();
         assert_eq!(answer[4..], payload);
         clients.push(client);
-    }
-    let status = std::fs::read_to_string(format!("/proc/{}/status", server.0.id())).unwrap();
-    let resident = status
-        .lines()
-        .find(|line| line.starts_with("VmRSS"))
+    };
+    converse();
+    let with_one = resident_kilobytes(server.0.id());
+    (0..200).for_each(|_| converse());
+    let grown = resident_kilobytes(server.0.id()).saturating_sub(with_one);
+    // Their messages alone are 3,200 kB.
+    assert!(grown < 2_000, "{grown} kB for 200 clients");
+}
+
+fn resident_kilobytes(process: u32) -> usize {
+    let id = process.to_string();
+    let ran = Command::new("ps")
+        .args(["-o", "rss=", "-p", &id])
+        .output()
         .unwrap();
-    let kilobytes: usize = resident.split_whitespace().nth(1).unwrap().parse().unwrap();
-    assert!(
-        kilobytes < 4_000,
-        "{kilobytes} kB for {} clients",
-        clients.len()
-    );
+    String::from_utf8(ran.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }
