@@ -162,6 +162,12 @@ pub fn because_of_operator(error: PassError, name: &str) -> PassError {
     error.note(format!("this operator calls `{name}`"))
 }
 
+/// An operator on bits is written for an `Int` or a fraction.
+#[must_use]
+pub fn no_bits(error: PassError) -> PassError {
+    error.help("work on the bits of a `Nat`, or of a word such as `U32`")
+}
+
 /// The member is a method that takes only its receiver.
 #[must_use]
 pub fn call_getter(error: PassError) -> PassError {
@@ -273,7 +279,7 @@ pub fn derive_member(
     });
     let hasher = (derived == Derived::HashInto).then(|| "Hasher(h)".to_owned());
     let bounds: Vec<String> = hasher.into_iter().chain(bounds).collect();
-    error.help(if bounds.is_empty() {
+    error.with_one_fix().help(if bounds.is_empty() {
         format!("derive it in the block of `{owner}`: `{member}`")
     } else {
         let bounds = bounds.join(" & ");
@@ -501,6 +507,134 @@ pub fn variable_lacks(variable: Option<&str>, kind: MemberKind, name: &str) -> M
 pub fn unbounded_member(variable: &str, name: &str) -> Message {
     let error = variable_lacks(Some(variable), MemberKind::Member, name);
     add_bound(error, &format!("{variable}.{name} : …"))
+}
+
+/// `variable.name(x)` is written, for a method that a value of the type has.
+#[must_use]
+pub fn method_of_variable_called(variable: &str, name: &str) -> Message {
+    Message::new(format!(
+        "`{variable}.{name}` is a method of a value, not of the type"
+    ))
+}
+
+/// `x.name(y)` for `a.name(x, y)`, whose code after the first argument is
+/// `rest`.
+#[must_use]
+pub fn call_on_first(first: Span, name: &str, rest: Option<Span>) -> Rewrite {
+    let call = format!(".{name}(");
+    let mut code = vec![Piece::Receiver(first), Piece::Text(call)];
+    code.push(rest.map_or_else(|| Piece::text(")"), Piece::Source));
+    Rewrite {
+        help: "call it on the value".to_owned(),
+        code,
+    }
+}
+
+/// `name(x, y)` for `x.name(y)`, whose code after the name is `rest`.
+#[must_use]
+pub fn call_as_function(name: Span, first: Span, rest: Option<Span>) -> Rewrite {
+    let mut code = vec![Piece::Source(name), Piece::text("("), Piece::Source(first)];
+    match rest {
+        Some(rest) => code.extend([Piece::text(", "), Piece::Source(rest)]),
+        None => code.push(Piece::text(")")),
+    }
+    Rewrite {
+        help: "call it as a function".to_owned(),
+        code,
+    }
+}
+
+/// A call of a method that other languages have, whose name is in Faun's
+/// case.
+#[derive(Clone, Copy, Debug)]
+pub struct ForeignCall<'a> {
+    pub name: &'a str,
+    pub receiver: Span,
+    pub arguments: &'a [Span],
+}
+
+impl ForeignCall<'_> {
+    #[must_use]
+    pub fn on_list(self) -> Option<Rewrite> {
+        let (help, after) = match (self.name, self.arguments) {
+            (
+                "iter" | "into_iter" | "iterator" | "stream" | "lazy" | "collect" | "to_list"
+                | "to_vec" | "to_array",
+                [],
+            ) => ("remove the call, as a list has the methods itself", ""),
+            ("tail" | "rest", []) => ("drop its first element", ".drop(1)"),
+            _ => return None,
+        };
+        Some(Rewrite {
+            help: help.to_owned(),
+            code: vec![Piece::Receiver(self.receiver), Piece::text(after)],
+        })
+    }
+
+    #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each method that another language has"
+    )]
+    pub fn on_text(self) -> Option<Rewrite> {
+        let receiver = Piece::Receiver(self.receiver);
+        let (help, code) = match (self.name, self.arguments) {
+            ("join", &[list]) => (
+                "call it on the list",
+                vec![
+                    Piece::Receiver(list),
+                    Piece::text(".join("),
+                    Piece::Source(self.receiver),
+                    Piece::text(")"),
+                ],
+            ),
+            ("replace" | "replace_all", &[old, new]) => (
+                "split it, and join the parts",
+                vec![
+                    receiver,
+                    Piece::text(".split("),
+                    Piece::Source(old),
+                    Piece::text(").join("),
+                    Piece::Source(new),
+                    Piece::text(")"),
+                ],
+            ),
+            ("contains" | "includes", &[part]) => (
+                "test whether it can be split there",
+                vec![
+                    receiver,
+                    Piece::text(".split_once("),
+                    Piece::Source(part),
+                    Piece::text(").is_ok()"),
+                ],
+            ),
+            (
+                "chars" | "get" | "at" | "char_at" | "slice" | "substring" | "substr" | "reverse"
+                | "first" | "last" | "index_of" | "map" | "fold" | "keep" | "drop",
+                _,
+            ) => (
+                "work on its UTF-8 bytes, a `List(U8)`",
+                vec![receiver, Piece::text(".to_utf8()")],
+            ),
+            _ => return None,
+        };
+        Some(Rewrite {
+            help: help.to_owned(),
+            code,
+        })
+    }
+}
+
+/// `variable.name` is a value that is passed, for a method that takes `count`
+/// values with its own.
+#[must_use]
+pub fn method_of_variable_passed(variable: &str, name: &str, count: usize) -> Message {
+    let error = method_of_variable_called(variable, name);
+    match count {
+        0 | 1 => error.help(format!("pass a lambda that calls it: `|x| x.{name}()`")),
+        2 => error.help(format!("pass a lambda that calls it: `|x, y| x.{name}(y)`")),
+        _ => error.help(format!("pass a lambda that calls it: `|x, …| x.{name}(…)`")),
+    }
 }
 
 /// `variable.name` is written, and `variable` names no value. A value that it

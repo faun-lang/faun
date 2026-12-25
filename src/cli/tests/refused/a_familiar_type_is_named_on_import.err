@@ -1,0 +1,7 @@
+error: the standard library does not export `HashMap`
+ --> a_familiar_type_is_named_on_import.fn:1:14
+  |
+1 | import faun {HashMap}
+  |              ^^^^^^^
+  |
+  = help: did you mean `Map`?

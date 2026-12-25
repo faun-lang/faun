@@ -3030,6 +3030,102 @@ fn nested_reservation_rejects_a_branch_extending_the_output() {
     assert!(plans.written.is_empty());
 }
 
+/// What a loop adding an element for each pair does with its second count.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Second {
+    /// Counts it down beside the first.
+    CountsDown,
+    /// Passes it on unchanged, so it says nothing of how many are to come.
+    Stays,
+}
+
+/// Append the first count, and go round again with one fewer to come.
+fn append_paired(b: &mut Builder<'_>, state: &[ValueId], shape: ShapeId, second: Second) {
+    let one = b.constant(Class::Word, 1);
+    let left = b.binary(Binary::Sub, state[0], one);
+    let right = match second {
+        Second::CountsDown => b.binary(Binary::Sub, state[1], one),
+        Second::Stays => state[1],
+    };
+    let list = BufferSlice::new(state[2], state[3], state[4]);
+    let [list, start] = b.buffer_append(list, shape, &[state[0]]);
+    let len = b.binary(Binary::Add, state[4], one);
+    b.continue_(&[left, right, list, start, len]);
+}
+
+/// How many elements a loop appends that leaves when either of its two
+/// counts is zero, and 256 times the last of them.
+fn paired_builder(second: Second) -> (Program, FunctionId) {
+    let w = Class::Word;
+    let (mut p, main) = test_support::program_with_params("main", &[("left", w), ("right", w)]);
+    let shape = p.shape(&[w]);
+    let triple = &[Class::Buffer(BUFFERS), w, w];
+    p.define(main, |b, args| {
+        let zero = b.constant(w, 0);
+        let empty = b.buffer_empty(BUFFERS, shape);
+        let initial = [args[0], args[1], empty, zero, zero];
+        let result = b.loop_(&initial, triple, |b, state| {
+            let zero = b.constant(w, 0);
+            let done = b.compare(Relation::Equal, state[0], zero);
+            let answer = b.if_(
+                done,
+                triple,
+                |b| b.yield_(&state[2..]),
+                |b| {
+                    let zero = b.constant(w, 0);
+                    let done = b.compare(Relation::Equal, state[1], zero);
+                    let answer = b.if_(
+                        done,
+                        triple,
+                        |b| b.yield_(&state[2..]),
+                        |b| append_paired(b, state, shape, second),
+                    );
+                    b.yield_(&answer);
+                },
+            );
+            b.break_(&answer);
+        });
+        let last = last_word(b, [result[0], result[1], result[2]], shape);
+        let scale = b.constant(w, 256);
+        let last = b.binary(Binary::Mul, last, scale);
+        let answer = b.binary(Binary::Add, result[2], last);
+        b.ret(&[answer]);
+    });
+    (p, main)
+}
+
+/// The shorter of two lists walked together says how much room to make. A
+/// count the loop does not take from each time round says nothing.
+#[test]
+fn a_loop_counting_two_lists_down_reserves_the_least() {
+    for second in [Second::CountsDown, Second::Stays] {
+        let (p, main) = paired_builder(second);
+        let reserves = second == Second::CountsDown;
+        let plans = reserved::reserved(&p, |_| true);
+        assert_eq!(plans.loops.len(), usize::from(reserves), "{second:?}");
+        for bits in [16, 32, 64] {
+            let config = fixed_heap(bits, 2048);
+            let program = legalize(&p, config).unwrap();
+            for (left, right) in [(0u32, 3u32), (3, 0), (5, 20), (20, 5), (20, 20)] {
+                let args = [left, right].map(BigUint::from);
+                let result = run(&program, main, &args, bits);
+                let len = match second {
+                    Second::CountsDown => left.min(right),
+                    Second::Stays if right == 0 => 0,
+                    Second::Stays => left,
+                };
+                let last = if len == 0 { 0 } else { left - len + 1 };
+                let answer = BigUint::from(len + 256 * last);
+                assert_eq!(result.returned().unwrap(), &[answer]);
+                if reserves {
+                    assert_eq!(calls_to(&program, &result, "seq.grow"), 0);
+                }
+                no_live_objects(&program, &result, config);
+            }
+        }
+    }
+}
+
 /// How the element `bump` writes back is held and read.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WrittenBack {

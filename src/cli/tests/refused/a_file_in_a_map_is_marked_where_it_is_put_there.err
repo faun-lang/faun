@@ -6,3 +6,4 @@ error: `Map.insert` cannot take an `InputFile`
   |
   = note: it uses the value more than once on some path
   = note: a resource is closed or returned once
+  = help: keep each `InputFile` in a record or a list, which a pattern can take apart

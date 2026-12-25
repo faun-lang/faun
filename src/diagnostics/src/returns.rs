@@ -12,6 +12,10 @@ pub fn expectation_tries() -> Message {
 /// A body with a `?` returns `returned`, which is no `Result`.
 #[must_use]
 pub fn body_without_result(returned: &str) -> Message {
+    if returned == "[]" {
+        return Message::new("`?` can return an `Error` early, but this body never returns")
+            .help("leave with an exit instead: `result is Ok(value) else return host.exit!(1)`");
+    }
     Message::new(format!(
         "`?` can return an `Error` early, but this body returns `{returned}`"
     ))
@@ -64,6 +68,15 @@ pub fn return_result_itself(error: PassError) -> PassError {
     error
         .unrewritten()
         .help("remove the `?` to return the `Result` itself")
+}
+
+/// The error of `result` has a tag that the signature does not name.
+#[must_use]
+pub fn name_or_convert_error(error: PassError, result: Span) -> PassError {
+    error.rewritten(Rewrite {
+        help: "name the tag in the signature, or replace the error".to_owned(),
+        code: vec![Piece::Receiver(result), Piece::text(".set_error(…)?")],
+    })
 }
 
 /// A line that is only `value?` drops the value.

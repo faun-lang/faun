@@ -5,4 +5,4 @@ error: this guard cannot return early with `?`
   |        ^^^^^^^^^^^^^^^^^^^
   |
   = note: a guard runs only where the patterns before it match
-  = help: bind the value with `?` above the `is`, and use its name here
+  = help: try the value in the arm's result: `pattern then (if … then … else …)`

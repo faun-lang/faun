@@ -1,0 +1,8 @@
+f!(r, ready!) -> r is (
+  Ok(n) then n
+  Error(_) then if ready!(3) then 1 else 0
+)
+g(r) -> r is (
+  Ok(n) then n
+  Error(_) then if r.is_ok() then 1 else 0
+)

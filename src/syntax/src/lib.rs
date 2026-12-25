@@ -31,6 +31,8 @@ macro_rules! listed {
 
 pub mod ast;
 mod block_line;
+mod brackets;
+mod declarations;
 mod discarded;
 mod error;
 mod foreign;
@@ -164,6 +166,8 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
     // Broken lines take precedence over errors that need a complete tree.
     if errors.is_empty() {
         errors.extend(first_error.or_else(|| validate_module(&mut module, &tokens, source).err()));
+    } else {
+        brackets::blame(&mut errors, &tokens, source);
     }
     let mut discarded = Vec::new();
     if errors.is_empty() {

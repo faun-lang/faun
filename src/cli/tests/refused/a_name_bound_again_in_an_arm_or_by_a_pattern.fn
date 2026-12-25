@@ -1,0 +1,21 @@
+play(game, line) -> line is (
+  "go" then (
+    (game, said) = (game + 1, 1)
+    game + said
+  )
+  "stay" then (
+    game = game + 0
+    game
+  )
+  _ then game
+)
+
+swapped(a, more) -> (
+  b = if more then (
+    (a, c) = (a + 1, 2)
+    a + c
+  ) else 0
+  a + b
+)
+
+expect play(1, "go") == swapped(1, True)

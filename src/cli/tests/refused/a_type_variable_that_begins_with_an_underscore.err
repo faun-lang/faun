@@ -1,0 +1,7 @@
+error: unknown type `_a`
+ --> a_type_variable_that_begins_with_an_underscore.fn:1:10
+  |
+1 | first : (_a, _b) -> _a
+  |          ^^
+  |
+  = help: write `a` for any type, or `_` for one that the compiler infers
