@@ -5,7 +5,7 @@
 //! it, and what finds an error in one asks here whether the author meant
 //! alternatives.
 
-use super::ast::{BinaryOp, ExprId, ExprKind, Pattern, PatternId, Span, Tree};
+use super::ast::{ExprId, ExprKind, Name, Pattern, PatternId, Span, Tree};
 use super::visit::{Visit, walk_expr, walk_module};
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::patterns;
@@ -42,14 +42,12 @@ impl Ungrouped {
         let Pattern::Constructor { name: matched, .. } = tree[pattern] else {
             return None;
         };
-        let operands = operands(tree, body);
+        let operands = tree.alternatives(body);
         let (_, before_last) = operands.split_last()?;
         let alternatives: Vec<ExprId> = before_last
             .iter()
             .copied()
-            .take_while(|&operand| {
-                constructor(tree, operand, source).is_some_and(|name| name != matched.text(source))
-            })
+            .take_while(|&operand| is_other(tree, operand, matched, source))
             .collect();
         let span = |expr: ExprId| tree[expr].span;
         let at = span(*alternatives.first()?).through(span(*alternatives.last()?));
@@ -112,33 +110,11 @@ fn unnamed(tree: &Tree, pattern: PatternId) -> PatternId {
     }
 }
 
-/// The operands of the `|`s that `expr` is, from the left.
-fn operands(tree: &Tree, expr: ExprId) -> Vec<ExprId> {
-    let mut first = expr;
-    let mut operands = Vec::new();
-    while let ExprKind::Binary {
-        op: BinaryOp::Or,
-        left,
-        right,
-    } = tree[first].kind
-    {
-        operands.push(right);
-        first = left;
-    }
-    operands.push(first);
-    operands.reverse();
-    operands
-}
-
-/// The name of the constructor or tag that `expr` is, or is a call of.
-fn constructor<'a>(tree: &Tree, expr: ExprId, source: &'a str) -> Option<&'a str> {
-    match tree[expr].kind {
-        ExprKind::Name(name) => {
-            let text = name.text(source);
-            text.starts_with(|c: char| c.is_ascii_uppercase())
-                .then_some(text)
-        }
-        ExprKind::Call(head, _) => constructor(tree, head, source),
-        _ => None,
-    }
+/// Whether `operand` is a constructor other than `matched`. Returns false for
+/// `(B(n))`, because the parentheses show it belongs to the lambda's body.
+fn is_other(tree: &Tree, operand: ExprId, matched: Name, source: &str) -> bool {
+    !matches!(tree[operand].kind, ExprKind::Paren(_))
+        && tree
+            .constructor(operand, source)
+            .is_some_and(|name| name.text(source) != matched.text(source))
 }

@@ -1,0 +1,7 @@
+error: this line cannot return early from inside an expression
+ --> a_return_is_not_skipped.fn:4:16
+  |
+4 |     m > 1 else return False
+  |                ^^^^^^^^^^^^
+  |
+  = help: bind the block's value on its own line, and use its name here
