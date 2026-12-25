@@ -759,13 +759,18 @@ mod frame_tests {
 #[cfg(test)]
 mod argument_tests {
     use super::{Constraint, Foreign, Reg};
+    use crate::Aarch64Macos;
     use crate::import::Import;
     use faun_machine::programs::abi;
+    use faun_machine::targets::Target;
 
     #[test]
     fn floats_leave_the_general_registers_to_words() {
         for (floats, words, stacked) in [(8, 8, 0), (1, 9, 1), (9, 1, 1), (11, 10, 5)] {
-            let selected = super::select(&abi::floats(floats, words)).unwrap();
+            let program = abi::floats(floats, words);
+            // A Mac runs it too, and few checks have one.
+            Aarch64Macos.accepts(&program).unwrap();
+            let selected = super::select(&program).unwrap();
             let most = (selected.functions.iter()).map(|function| function.stack_params);
             assert_eq!(most.max(), Some(stacked), "{floats} floats, {words} words");
         }

@@ -112,8 +112,8 @@ pub fn floats(floats: usize, words: usize) -> Program {
     program
 }
 
-/// The sum of each float and each word times its position from one, and
-/// the pattern of the first float.
+/// The sum of each word times its position from one, the pattern of such a sum
+/// of the floats, and the pattern of the first float.
 fn weigh_all(b: &mut Builder, floats: &[ValueId], words: &[ValueId]) -> ValueId {
     let float = |operation| Float {
         format: Format::Binary64,
@@ -125,7 +125,6 @@ fn weigh_all(b: &mut Builder, floats: &[ValueId], words: &[ValueId]) -> ValueId 
         let weighed = b.float(float(Operation::Mul), &[at, value]);
         sum = b.float(float(Operation::Add), &[sum, weighed]);
     }
-    let sum = b.truncate(Format::Binary64, sum);
     let sum = b.convert(Class::Word, sum);
     let first = b.convert(Class::Word, floats[0]);
     let mut total = b.binary(Binary::Add, sum, first);
@@ -139,8 +138,8 @@ fn weigh_all(b: &mut Builder, floats: &[ValueId], words: &[ValueId]) -> ValueId 
 
 /// What [`weigh_all`] gives where each argument is its position.
 fn weight(floats: usize, words: usize) -> u64 {
-    let squares = |count| (1..=small(count)).map(|at| at * at).sum::<u64>();
-    squares(floats) + pattern(1) + squares(words)
+    let squares = |count| (1..=count).map(|at| at * at).sum();
+    pattern(squares(floats)) + pattern(1) + small(squares(words))
 }
 
 fn small(at: usize) -> u64 {
