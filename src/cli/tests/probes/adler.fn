@@ -1,4 +1,4 @@
-# Adler-32's sums over `n` bytes, a byte at a time, as crc.fn writes them.
+# Adler-32's sums over `n` bytes, a byte at a time.
 
 package {}
 
