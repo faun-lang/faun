@@ -121,6 +121,9 @@ Stdin : [Stdin].(
 
   # Has the watcher report under the key when there may be something to read,
   # and returns the stream that never waits.
+  #
+  # Read until `Error(WouldWait)` before the first wait. A regular file is
+  # always ready to read, so the watcher may never report it.
   watch_with! : (Stdin, Watcher, U64) => Result(WatchedStdin, WatchError)
   watch_with!(_, Watcher(queue), key) ->
     register_input!(queue, key).map(|_| WatchedStdin).map_error(Other)

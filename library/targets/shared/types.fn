@@ -227,9 +227,11 @@ SendError = [Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)]
 # A failure to open a watcher, or to have one watch something.
 WatchError = [Other(Nat)]
 
-# What changed about something a watcher watches, by the key it was given.
-# `is_ended` says that nothing more will come to read after what is ready, and
-# a failure sets all three. What is not a stream sets only `is_readable`.
+# A change that a watcher reports, with the key given to `watch_with!`.
+#
+# `is_ended` means that no more bytes will come after those ready to read. A
+# stream that fails is reported as readable, writable and ended, in one change
+# or in two.
 Change = {key: U64, is_readable: Bool, is_writable: Bool, is_ended: Bool}
 
 # An input, close request or drawing event from a window.
