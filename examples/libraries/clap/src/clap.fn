@@ -1,14 +1,15 @@
-# A small, pure command-line argument library.
+# Parses command-line arguments without effects.
 #
-# An option builder contains only first-order configuration: argv, a long
-# name, and an optional short-name policy. Its terminal — `flag`, `nat`,
-# `str`, or `parse` after `str` — runs the scan; `arg`, `opt`, or `default`
-# then chooses what absence means and yields a Match. Match.sequence assembles
-# the caller's record without imposing declaration order on the command line.
+# Declare an option with `opt` and its long name, and add a short name or help.
+# End it with `flag`, `nat`, `str` or `parse`, which search the arguments for
+# it. Then `arg`, `opt` or `default` decides the result when the option is
+# absent. `Match.sequence` combines the options into the caller's record. They
+# can appear on the command line in any order.
 #
-# Args.finish rejects unknown options and replaces the builder's `rest` field
-# with unclaimed values in order. `--help`/`-h` returns Help with
-# documentation generated from the declarations; `--` ends option recognition.
+# `Args.finish` rejects unknown options, and replaces the record's `rest` field
+# with the remaining values in order. With `--help` or `-h` it returns `Help`,
+# with text generated from the declarations. After `--`, everything is
+# positional.
 
 package {}
 
@@ -21,14 +22,15 @@ export {Args, Match, Opt, ParsedArg, ArgError}
 
 ArgError = [Help(Str), Invalid(Str)]
 
-# What one scanned option knows besides its value: the spec that found it, the
-# shape its help entry renders, and the argv positions it claimed.
+# The facts about a scanned option besides its value: its declaration, the kind
+# of value to show in the help, and the positions of the arguments it read.
 OptionDoc = {spec: ArgSpec, shape: HelpValue, claims: List(Nat)}
 
 Match(a) : [Matched(a, List(Nat)), Failed(Str), Documented(Match(a), HelpItem)].(
-  # A builder, `Match.sequence.{verbose: …, count: …}`, pairs its fields in
-  # the order written, so help lists the options in that order. Documentation
-  # wrappers preserve every declaration even when ordinary parsing has failed.
+  # Combines two matches with a function. The builder
+  # `Match.sequence.{verbose: …, count: …}` calls it for its fields in the order
+  # written, which is also their order in the help. The help lists every option
+  # even when parsing has failed.
   sequence : (Match(a), Match(b), (a, b) -> c) -> Match(c)
   sequence(Documented(inner, item), right, combine) ->
     Documented(sequence(inner, right, combine), item)
@@ -41,22 +43,21 @@ Match(a) : [Matched(a, List(Nat)), Failed(Str), Documented(Match(a), HelpItem)].
       Failed("two option declarations claimed the same argument")
     else Matched(combine(x, y), used_x.concat(used_y))
 
-  # Require at least this many positional values. Intended for `args.rest()`:
-  # the requirement lives on the Rest declaration item — stated where help
-  # renders it, recovered where `finish` checks it.
+  # Requires at least this many positional values. Apply it to `args.rest()`.
+  # The help states the number, and `finish` checks it.
   min : (Match(List(Str)), Nat) -> Match(List(Str))
   min(Documented(inner, item), n) -> Documented(min(inner, n), help_min(item, n))
   min(matched, _) -> matched
 )
 
 Args : List(Str).(
-  # The argument view: bind it once, declare options off it, and `finish` with
-  # the sequenced match to validate and receive one flat record.
+  # Returns the arguments to declare options from. Pass the sequenced match to
+  # `finish` to check them and get the record.
   of : List(Str) -> Args
   of(argv) -> Args(argv)
 
-  # Help is an alternate successful process outcome, but cannot construct the
-  # requested record. Keep it distinct from invalid input in the Result error.
+  # Returns the record, `Error(Help(text))` when `--help` or `-h` is given, or
+  # `Error(Invalid(message))` when the arguments are not valid.
   finish(Args(argv), matched)
     if help_requested(argv) then Error(Help(render_help(help_items(matched))))
     else finish_match(argv, matched, rest_min(matched))
@@ -65,15 +66,14 @@ Args : List(Str).(
   opt : (Args, Str) -> Opt
   opt(Args(argv), long) -> Opt(ArgSpec.new(argv, long))
 
-  # A placeholder for the final record's positional arguments. Parsing fills
-  # this field after all option claims have been combined.
+  # Returns the match for the record's `rest` field. `finish` replaces it with
+  # the positional arguments once every option has been read.
   rest : Args -> Match(List(Str))
   rest(Args(_)) -> Documented(Matched([], []), Rest(0))
 )
 
-# One builder for every option kind: configuration first, and the type choice
-# is the terminal, so declaring an option reads as a sentence — named,
-# shortened, documented, parsed as, defaulted to.
+# An option being declared. Set its short name and help first, and then choose
+# the type of its value.
 Opt : ArgSpec.(
   # Adds a short spelling such as `"v"` for `-v`.
   short : (Opt, Str) -> Opt
@@ -100,16 +100,15 @@ Opt : ArgSpec.(
   str : Opt -> ParsedArg(Str)
   str(Opt(spec)) -> read_str(spec)
 
-  # Convert a supplied string immediately, retaining only first-order parsed
-  # data. The conversion function is a second-class parameter, never stored —
-  # and `nat` above is nothing more than this with a stock parser and metavar.
+  # Reads the option value and converts it with a function. The option fails
+  # when the function returns an error. The help shows the long name in capitals
+  # as the value's name.
   parse : (Opt, Str -> Result(a, e)) -> ParsedArg(a)
   parse(Opt(spec), convert) -> parse_custom(read_str(spec), convert, spec_metavar(spec))
 )
 
-# All option kinds converge on one first-order state before applying required,
-# optional, or defaulted cardinality. This keeps those three policies generic
-# rather than repeating them in every public builder.
+# The result of reading an option of any type. `arg`, `opt` and `default` turn
+# it into a `Match` that is required, optional or has a default.
 ParsedArg(a) : [Omitted(OptionDoc), Value(a, OptionDoc), Failed(Str, OptionDoc)].(
   # Requires an option to be present and valid.
   arg : ParsedArg(a) -> Match(a)
@@ -133,8 +132,8 @@ ParsedArg(a) : [Omitted(OptionDoc), Value(a, OptionDoc), Failed(Str, OptionDoc)]
     lost(doc, Defaulted("${fallback}"), message)
 )
 
-# The two outcomes every cardinality judges: a value carrying the doc's
-# claims, or a failure — each documented under its mode.
+# `won` is for a value and `lost` for a failure. Both add the option's help
+# entry, with its mode: required, optional or defaulted.
 won(doc, mode, value) -> document(doc, mode, Matched(value, doc.claims))
 
 lost(doc, mode, message) -> document(doc, mode, Match.Failed(message))
@@ -200,8 +199,8 @@ with_rest(_, rest, n) -> (
   Error(Invalid("expected at least ${n} positional values, got ${got}"))
 )
 
-# The positional requirement, recovered from the one Rest item the
-# declarations carry — the strictest, if several were stated.
+# Returns the number of positional values required. The largest is used when
+# `min` was applied more than once.
 rest_min(Documented(inner, Rest(n))) -> n.max(rest_min(inner))
 rest_min(Documented(inner, _)) -> rest_min(inner)
 rest_min(_) -> 0

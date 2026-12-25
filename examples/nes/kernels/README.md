@@ -1,23 +1,23 @@
 # Kernels
 
-Small loops that `src/cli/tests/nes.rs` builds as cartridges, runs in Mesen
-and holds to a number of cycles, so a change to the code generator shows there
-as the kernels it sped up and the ones it slowed. `base` does nothing but
-start, and its cycles are subtracted from the others'.
+Small loops that `src/cli/tests/nes.rs` builds as cartridges and runs in
+Mesen. The test compares the cycles of each with a recorded number, so a
+change to the code generator shows which kernels became faster and which
+slower. `base` only starts, and its cycles are subtracted from the others'.
 
-- **count:** a byte counted to 201 and added into sixteen bits, 200 times.
-- **array:** 256 bytes filled with `at * 7 + left` and added up, 51 times.
-- **move:** sixteen things of four bytes, moved and turned back at the
+- `count` counts a byte to 201 and adds it into sixteen bits, 200 times.
+- `array` fills 256 bytes with `at * 7 + left` and adds them up, 51 times.
+- `move` moves sixteen objects of four bytes and turns them back at the
   walls, 101 times.
-- **band:** 256 bytes, each asked whether it is inside a band and whether
-  it is at either edge, 41 times: conditions of two tests.
-- **find:** a byte looked for among 256 from the first, 200 times: a loop
-  left early.
-- **touch:** sixteen boxes and a point moving past them, each asked
-  whether it touches, 100 times: a condition of four tests on a record.
-- **glide:** eight things, each sixteen bits of place stepped by sixteen
-  of speed, 200 times.
-- **rand:** sixteen bits shifted and folded into themselves, 4,000 times.
+- `band` tests whether each of 256 bytes is inside a band and whether it is
+  at either edge, 41 times. Its conditions have two tests.
+- `find` searches 256 bytes from the first for one value, 200 times. Its
+  loop ends early.
+- `touch` tests whether each of sixteen boxes touches a moving point, 100
+  times. Its condition has four tests on a record.
+- `glide` moves eight objects, each with a sixteen-bit position and a
+  sixteen-bit speed, 200 times.
+- `rand` shifts sixteen bits and combines them with themselves, 4,000 times.
 
 For comparison, the cycles of the same kernels in
 [NESFab](https://pubby.games/nesfab.html) 1.8, a language made for the NES:

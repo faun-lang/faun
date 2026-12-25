@@ -1,12 +1,13 @@
-# The trie as a benchmark: `count` keys, each a number's decimal digits
-# spelled backwards, inserted one at a time, then every one looked up and
-# every key under a few prefixes listed, returning how many were found.
+# Benchmarks the trie. It inserts `count` keys, each the decimal digits of a
+# number in reverse, looks up every one, and lists the keys under a few
+# prefixes. It returns how many were found.
 
 package {uses: {trie: "../src/trie"}}
 
 import trie {Trie}
 
-# The `index`th key: its digits backwards, so neighbours share no prefix.
+# Returns a key: the digits of `index` in reverse, so that neighbouring numbers
+# have different first digits.
 key : Nat -> Str
 key(index) -> Str.from_ascii(index.inspect().to_utf8().reverse()).ok_or("")
 

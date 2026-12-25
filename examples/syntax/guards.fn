@@ -1,5 +1,5 @@
-# Guards: conditions after a clause's patterns, each with its result. They
-# are tried in order, and `else` is the result where none holds.
+# Guards are conditions after a clause's patterns, each with its result. They
+# are tried in order, and `else` gives the result when none holds.
 
 allowed : Nat -> Bool
 allowed(distance) -> distance % 2 == 0
@@ -15,8 +15,8 @@ expect step(Move(102)) == 3
 expect step(Move(101)) == 2 & step(Move(7)) == 2
 expect step(Move(8)) == 1 & step(Stop) == 0
 
-# Without an `else`, the next clause is tried where no guard holds. Such a
-# clause covers nothing, so one after it must.
+# Without an `else`, the next clause is tried when no guard holds. Such a clause
+# does not count as covering its patterns, so a later clause must cover them.
 token : List(U8) -> Str
 token(['.', *_]) -> "any"
 token([byte, *_])
@@ -27,16 +27,16 @@ token(_) -> "nothing"
 expect ["..", "7", "x", "*", ""].map(|text| token(text.to_utf8()))
   == ["any", "digit", "letter", "nothing", "nothing"]
 
-# One guard may stay on its head's line. A guard reads the head's names, and
-# may call and compare.
+# One guard can go on the same line as the head. A guard can use the names in
+# the head, call functions and compare.
 lower : U8 -> U8
 lower(byte) if byte is 'A'..'Z' then byte + 32
 lower(byte) -> byte
 
 expect lower('Q') == 'q' & lower('q') == 'q' & lower('@') == '@'
 
-# A literal in the head is tested before the guard, and a guard may reach a
-# binding the literal left alone.
+# A literal in the head is tested before the guard, and the guard can use the
+# head's other names.
 label : (Nat, Nat) -> Nat
 label(0, n) if n > 9 then 10
 label(0, _) -> 0
@@ -73,7 +73,7 @@ odd_one(a, b)
 
 expect odd_one(True, False) == 1 & odd_one(False, False) == 2 & odd_one(True, True) == 3
 
-# What a guard's test binds, its own result sees, and no other.
+# The names that a guard binds are in scope only in its own result.
 first_large : List(Nat) -> Nat
 first_large(xs)
   if xs.first() is Ok(x) & x > 10 then x

@@ -1,19 +1,17 @@
-# Chess for Faun: squares, pieces and positions, positions read from and
-# written as FEN, every legal move of a position, castling, en passant and
-# promotion among them, moves read from and written as UCI, sets of
-# squares as bitboards, and perft, the count of the move paths to a depth
-# that checks a move generator.
+# Chess: reads and writes positions as FEN and moves as UCI, and finds every
+# legal move of a position, with castling, en passant and promotion. Sets of
+# squares are bitboards. `perft` counts the paths of legal moves to a depth,
+# which checks a move generator.
 #
-# A `Position` is the whole state of a game at one moment. A `Move` is two
-# squares and what a pawn becomes, read from UCI or one of a position's
-# `legal_moves`; `play` checks a move is legal before playing it, wherever
-# it came from, and `play_unchecked` plays a move `legal_moves` just gave
-# without asking again. A `Square` is one of the board's 64, and a
-# `Position` always one a game can reach.
+# A `Position` is the state of a game at one moment, and a `Square` is one of
+# the 64 on the board. A `Move` is two squares and the role a pawn becomes. It
+# is read from UCI or comes from `legal_moves`. `play` checks that a move is
+# legal before playing it. `play_unchecked` skips the check, for a move that
+# `legal_moves` just returned.
 #
-# Written in the most natural Faun spelling, a board of bitboards and
-# every candidate move played and tested: where that runs slowly, the
-# compiler has a bug to fix.
+# The code plays every candidate move and tests whether the king is attacked,
+# because that is the plainest way to write the rules. If that runs slowly, the
+# fix belongs in the compiler.
 
 package {}
 
@@ -38,10 +36,10 @@ export {
   divide,
 }
 
-# How many paths of `depth` legal moves lead on from `position`: the
-# number perft tables give, which checks a move generator, since every
-# legal move must be found once and no other. Each move `legal_moves`
-# gives is played unchecked, and the last level's are only counted.
+# Returns the number of paths of `depth` legal moves from `position`. Comparing
+# it with a published perft table checks a move generator, which must find every
+# legal move exactly once. The moves come from `legal_moves`, so they are played
+# unchecked, and those of the last level are only counted.
 perft : (Position, Nat) -> Nat
 perft(_, 0) -> 1
 perft(position, 1) -> position.legal_moves().size()
@@ -53,10 +51,10 @@ expect perft(Position.start, 1) == 20
 expect perft(Position.start, 2) == 400
 expect perft(Position.start, 0) == 1
 
-# Each legal move from `position`, by its UCI, and the perft of `depth`
-# less one from where it leads: what a perft to `depth` sums, so two move
-# generators that disagree can be followed to the move they first differ
-# on. `depth` 0 is taken as 1.
+# Returns each legal move from `position` with the perft to `depth` less one
+# after that move. The numbers add up to the perft to `depth`, so where two move
+# generators disagree, they lead to the move that differs. A `depth` of 0 is
+# treated as 1.
 divide : (Position, Nat) -> List((Move, Nat))
 divide(position, depth) -> position
   .legal_moves()
@@ -64,10 +62,9 @@ divide(position, depth) -> position
 expect divide(Position.start, 2).map(|(_, count)| count).sum() == 400
 expect divide(Position.start, 1).all(|(_, count)| count == 1)
 
-# The positions of the Chess Programming Wiki's perft results, and their
-# counts at depths small enough to ask here on the reference interpreter;
-# the tests in src/cli/tests/programs/chess.rs ask the deeper ones of the
-# example built for the machine.
+# The positions of the Chess Programming Wiki's perft results, with counts at
+# depths small enough for the reference interpreter. The tests in
+# src/cli/tests/programs/chess.rs check deeper counts with the compiled example.
 kiwipete : Str
 kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
 
@@ -85,8 +82,8 @@ expect positions.all(|(fen, counts)|
   & counts.with_index().all(|(n, count)| perft(position, n + 1) == count)
 )
 
-# The FEN of the position after the move UCI's `uci` writes, from the
-# position `fen` writes.
+# Returns the FEN of the position after a move in UCI, from the position that
+# `fen` describes.
 after_uci : (Str, Str) -> Result(Str, _)
 after_uci(fen, uci) -> (
   position = Position.from_fen(fen)?
@@ -94,41 +91,40 @@ after_uci(fen, uci) -> (
   Ok(position.play(move)?.to_fen())
 )
 
-# Whether `position`, from the FEN `fen` writes, rejects the move UCI's
-# `uci` writes as illegal.
+# Returns whether the position that `fen` describes rejects a move in UCI as
+# illegal.
 refuses : (Str, Str) -> Bool
 refuses(fen, uci) -> Position.from_fen(fen) is Ok(position)
   & Move.from_uci(uci) is Ok(move)
   & position.play(move) == Error(IllegalMove(move))
 
-# Every FEN read back is written as it was read.
+# Every FEN here is written back exactly as it was read.
 expect positions.all(|(fen, _)| Position.from_fen(fen).map(Position.to_fen) == Ok(fen))
 
-# Castling: both sides at once, the rook going with the king, and the
-# rights of a king that has moved gone.
+# Castling on each side moves the rook too, and the side that castled loses its
+# rights.
 expect after_uci(kiwipete, "e1c1")
   == Ok("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/2KR3R b kq - 1 1")
 expect after_uci("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", "e8g8")
   == Ok("r4rk1/8/8/8/8/8/8/R3K2R w KQ - 1 2")
 
-# A castle through an attacked square is not legal, though the squares
-# between are empty: the bishop on f1 is gone and a rook covers it.
+# A castle through an attacked square is not legal, even when the squares
+# between are empty. Here a black rook attacks f1.
 expect refuses("4kr2/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1")
 
-# En passant, and the en passant capture that would leave the king
-# attacked along its rank, which is not legal.
+# En passant, and an en passant capture that is not legal because it would leave
+# the king attacked along its rank.
 expect after_uci("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2", "e5d6")
   == Ok("4k3/8/3P4/8/8/8/8/4K3 b - - 0 2")
 expect refuses("8/8/8/K2pP2r/8/8/8/7k w - d6 0 2", "e5d6")
 
-# A pawn's double step leaves the en passant square behind it, and only
-# that.
+# Only a pawn's double step leaves an en passant square behind it.
 expect after_uci(kiwipete, "a2a4")
   == Ok("r3k2r/p1ppqpb1/bn2pnp1/3PN3/Pp2P3/2N2Q1p/1PPBBPPP/R3K2R b KQkq a3 0 1")
 expect after_uci(kiwipete, "a2a3")
   == Ok("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/P1N2Q1p/1PPBBPPP/R3K2R b KQkq - 0 1")
 
-# Promotion, to each role, taking or not.
+# Promotion to each role, with and without a capture.
 expect (
   promoting = Position.from_fen("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1")
   promoting is Ok(position)
@@ -150,9 +146,8 @@ expect (
       == ["e2e3", "e2e4", "e2e5", "e2e6", "e2e7"]
 )
 
-# A move is legal wherever a position has it: `e2e4` plays on any
-# position with a pawn free to step from `e2`, and is rejected, holding the
-# move, where that pawn is blocked or missing.
+# `e2e4` is legal in any position with a pawn that is free to step from `e2`,
+# and is rejected when that pawn is blocked. The error contains the move.
 expect after_uci("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "e2e4")
   == Ok("4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1")
 expect refuses("4k3/8/8/8/4p3/8/4P3/4K3 w - - 0 1", "e2e4")

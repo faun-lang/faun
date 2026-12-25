@@ -1,17 +1,16 @@
-# Topological sort by Kahn's algorithm, petgraph's `toposort` and edged's
-# `Topological`: a node is ready once every edge into it has been taken, and
-# taking a ready node takes the edges leaving it. A node is made ready once,
-# when its last edge in is taken. It asks a graph how many edges come into
-# each node, which only a directed graph returns.
+# Topological sort by Kahn's algorithm, like petgraph's `toposort` and edged's
+# `Topological`. A node is ready once every edge into it has been taken, and
+# taking a ready node takes the edges that leave it. This needs the number of
+# edges into each node, which only a directed graph has.
 
 import edge {Edge, Walkable}
 
 export {toposort}
 
-# Every node, each before the targets of the edges leaving it, or `Cycle`
-# where edges iterate and no such order exists. Of the nodes ready at
-# once, the latest made ready goes first, and of those ready from the
-# start, the least.
+# Returns every node, each before the targets of its edges, or `Error(Cycle)`
+# when the edges form a cycle and there is no such order. When several nodes are
+# ready, the one that became ready last goes first. The nodes ready from the
+# start go in increasing order.
 toposort : g -> Result(List(Nat), [Cycle])
   where Walkable(g, e) & g.in_degree : (g, Nat) -> Nat
 toposort(graph) -> (
@@ -19,15 +18,15 @@ toposort(graph) -> (
   degrees = nodes.map(|node| graph.in_degree(node))
   sources = nodes.keep_if(|node| degrees.get(node).ok_or(0) == 0)
   order = taking(graph, {ready: sources, degrees}, [])
-  # A node never ready was on a cycle.
+  # A node on a cycle, or reached from one, is never ready.
   if order.size() == nodes.size() then Ok(order) else Error(Cycle)
 )
 
 # The nodes ready to take, and how many edges still come into each node.
 Kahn = {ready: List(Nat), degrees: List(Nat)}
 
-# Every node taken after `order`: the next ready node, and then those its
-# edges leave ready, before the others.
+# Returns `order` followed by every node that becomes ready. The nodes that a
+# node's edges make ready come before the others.
 taking : (g, Kahn, List(Nat)) -> List(Nat) where Walkable(g, e)
 taking(_, {ready: [], *}, order) -> order
 taking(graph, {ready: [node, *ready], degrees}, order) -> (
@@ -35,8 +34,8 @@ taking(graph, {ready: [node, *ready], degrees}, order) -> (
   taking(graph, kahn, order.append(node))
 )
 
-# One edge into its target taken: the target is ready where that was its
-# last.
+# Takes one edge into its target, which becomes ready when it has no others
+# left.
 released : (Kahn, Edge(e)) -> Kahn
 released({ready, degrees}, {target, *}) -> (
   degree = degrees.get(target).ok_or(0) - 1

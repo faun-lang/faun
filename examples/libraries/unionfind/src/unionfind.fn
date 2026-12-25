@@ -1,47 +1,46 @@
-# Disjoint sets over the naturals below a count, after Tarjan's union-find:
-# each set is a tree whose root names it, kept as a list of parents, a root
-# being its own parent. A union hangs the smaller tree under the larger,
-# and a find halves the path it walks, each node it passes pointed at its
-# grandparent, so a run of operations costs next to nothing beyond its
-# length.
+# Disjoint sets over the naturals below a count, after Tarjan's union-find. Each
+# set is a tree whose root identifies it. The trees are a list of parents, in
+# which a root is its own parent. A union puts the smaller tree under the
+# larger. A find shortens its path by pointing each node it visits at the
+# grandparent, so many operations together take close to linear time.
 #
-# A find changes the forest, so it returns the forest beside the root, and
-# a caller threads it on as it threads a heap. A forest nothing else holds
-# is written where it lies. `root` reads without halving, for a forest
-# only looked at.
+# A find changes the forest, so it returns the new forest with the root. Pass
+# that forest to the next call. `root` returns the root and leaves the forest as
+# it is.
 
 package {}
 
 export {UnionFind}
 
 UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
-  # `count` elements, each a set of its own.
+  # Creates `count` elements, each in a set of its own.
   of_count : Nat -> UnionFind
   of_count(count) ->
     UnionFind({parent: List.range(count), size: List.repeat(1, count), sets: count})
 
-  # How many elements there are, in every set together.
+  # Returns the number of elements in all of the sets.
   size : UnionFind -> Nat
   size(UnionFind({parent, *})) -> parent.size()
 
-  # How many sets there are.
+  # Returns the number of sets.
   sets : UnionFind -> Nat
   sets(UnionFind({sets, *})) -> sets
 
-  # The root of `element`'s set, and the forest with the path to it halved.
-  # An element past the end is a set of its own, and its own root.
+  # Returns the root of `element`'s set, and the forest with a shorter path to
+  # it. An element past the end is its own root.
   find : (UnionFind, Nat) -> (Nat, UnionFind)
   find(UnionFind({parent, size, sets}), element) -> (
     (root, parent) = halved(parent, element)
     (root, UnionFind({parent, size, sets}))
   )
 
-  # Returns the root without compressing the forest.
-  # An out-of-range element is returned unchanged.
+  # Returns the root of `element`'s set without changing the forest. An element
+  # past the end is its own root.
   root : (UnionFind, Nat) -> Nat
   root(UnionFind({parent, *}), element) -> climbed(parent, element)
 
-  # Whether `a` and `b` are in one set, and the forest after finding both.
+  # Returns whether `a` and `b` are in the same set, and the forest after
+  # finding both.
   same : (UnionFind, Nat, Nat) -> (Bool, UnionFind)
   same(forest, a, b) -> (
     (left, forest) = forest.find(a)
@@ -49,9 +48,9 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
     (left == right, forest)
   )
 
-  # Joins the sets of `a` and `b`, compressing the paths it follows.
-  # The groups stay the same if both IDs already share a root or either
-  # ID is out of range.
+  # Joins the sets of `a` and `b`, and shortens the paths to their roots. The
+  # sets stay the same if they are already joined, or if either element is past
+  # the end.
   union : (UnionFind, Nat, Nat) -> UnionFind
   union(forest, a, b) -> (
     (left, forest) = forest.find(a)
@@ -66,22 +65,23 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
     })
   )
 
-  # Returns the size of the set containing `element`.
-  # An out-of-range ID is treated as a singleton and returns 1.
+  # Returns the size of the set that contains `element`. An element past the end
+  # returns 1.
   size_of : (UnionFind, Nat) -> Nat
   size_of(forest, element) -> (
     UnionFind({size, *}) = forest
     size.get(forest.root(element)).ok_or(1)
   )
 
-  # Every set, each its elements in order, the sets in the order of their
-  # least elements.
+  # Returns every set as a list of its elements in order. The sets are in the
+  # order of their least elements.
   groups : UnionFind -> List(List(Nat))
   groups(forest) ->
     Map.grouped(List.range(forest.size()), |element| forest.root(element)).values()
 )
 
-# The root above `element`, each node passed pointed at its grandparent.
+# Returns the root of `element`, and the parents with each visited node pointing
+# at its grandparent.
 halved : (List(Nat), Nat) -> (Nat, List(Nat))
 halved(parent, element) -> (
   above = parent.get(element).ok_or(element)
@@ -110,14 +110,13 @@ expect (
   (apart, forest) = forest.same(0, 1)
   together & !apart & forest.size_of(1) == 1
 )
-# A union of a set with itself, or with an element past the end, changes
-# nothing.
+# A union of two elements in one set changes no set, and neither does one with
+# an element past the end.
 expect (
   forest = UnionFind.of_count(3).union(0, 1)
   forest.union(1, 0).sets() == 2 & forest.union(0, 7).sets() == 2 & forest.root(7) == 7
 )
-# Finding halves a path: a chain of unions, each hung under the larger,
-# keeps every element within a step or two of its root once found.
+# After a chain of unions, every element has the same root.
 expect (
   forest = List.range(15).fold(UnionFind.of_count(16), |forest, n|
     forest.union(n, n + 1)

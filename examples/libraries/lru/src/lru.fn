@@ -1,23 +1,20 @@
-# A bounded cache that forgets its least-recently-used entries first.
+# A bounded cache that evicts the least recently used entry first.
 #
-# Purity makes honest what a mutable LRU hides: *reading refreshes recency*,
-# so `get` returns the cache beside the value — the same threaded-state shape
-# as a memo table — and a caller who drops the returned cache forfeits the
-# refresh. The recency order is the data structure itself: a list of entries,
-# most recently used first, so touching an entry is moving it to the front
-# and eviction is `keep` — the list simply forgets its tail.
+# Reading an entry makes it the most recent, so `get` returns a new cache with
+# the value. If the caller drops that cache, the read does not count. The
+# entries are a list, the most recently used first. Using an entry moves it to
+# the front, and `put` drops the entries past the end.
 #
-# Every operation walks the list once, O(room). That is the right trade for
-# the small caches this is for; the O(log n) spelling stamps entries with a
-# clock and pairs the entry map with an inverse stamp map, which `SortedMap`'s
-# `remove` now allows.
+# Every operation walks the list once, which suits small caches. A larger one
+# could stamp entries with a clock, and keep them in one map by key and another
+# by stamp.
 
 package {}
 
 export {Lru}
 
 Lru(k, v) : {recent: List((k, v)), room: Nat}.(
-  # An empty cache that will hold at most `room` entries.
+  # Returns an empty cache that stores at most `room` entries.
   empty : Nat -> Lru(k, v)
   empty(room) -> Lru({recent: [], room})
 
@@ -25,13 +22,13 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
   size : Lru(k, v) -> Nat
   size(Lru({recent, *})) -> List.size(recent)
 
-  # The keys, most recently used first — the eviction order, reversed.
+  # Returns the keys, the most recently used first.
   keys : Lru(k, v) -> List(k)
   keys(Lru({recent, *})) -> recent.map(|(key, _)| key)
 
-  # Returns the lookup result and the cache with that use remembered.
-  # Keep the returned cache to refresh a hit. A miss returns
-  # `Error(Missing)` and leaves the cache unchanged.
+  # Returns the value under a key, and the cache with that key as the most
+  # recently used. Keep the returned cache for the use to count. A miss returns
+  # `Error(Missing)` and the cache unchanged.
   get : (Lru(k, v), k) -> (Result(v, [Missing]), Lru(k, v)) where Equatable(k)
   get(Lru({recent, room}), key) -> (
     (found, remaining) = pluck(recent, key)
@@ -39,8 +36,9 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
     else (found, Lru({recent: remaining, room}))
   )
 
-  # Insert or refresh: the entry goes to the front, any older entry under the
-  # same key leaves on the way past, and the room's worth survives.
+  # Returns the cache with `value` under `key` as the most recently used entry.
+  # It replaces any earlier value, and evicts the least recently used entry when
+  # the cache is over its limit.
   put : (Lru(k, v), k, v) -> Lru(k, v) where Equatable(k)
   put(Lru({recent, room}), key, value) -> (
     (_, remaining) = pluck(recent, key)
@@ -48,8 +46,7 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
   )
 )
 
-# The entry under `wanted` pulled out in one walk: what was found, and the
-# list without it.
+# Returns the value under `wanted`, and the list without that entry.
 pluck : (List((k, v)), k) -> (Result(v, [Missing]), List((k, v))) where Equatable(k)
 pluck([], _) -> (Error(Missing), [])
 pluck([(key, value), *rest], wanted) if key == wanted then (Ok(value), rest)
@@ -58,20 +55,20 @@ pluck([entry, *rest], wanted) -> (
   (found, [entry, *remaining])
 )
 
-# A fresh entry is readable back.
+# `get` returns a value that `put` just stored.
 expect (
   (found, _) = Lru.empty(2).put(1, "one").get(1)
   found == Ok("one")
 )
 
-# The room is a hard bound: the third entry pushes out the least recent.
+# A third entry in a cache of two evicts the least recently used.
 expect (
   cache = Lru.empty(2).put(1, "one").put(2, "two").put(3, "three")
   (found, _) = cache.get(1)
   found.is_error() & cache.size() == 2
 )
 
-# Reading refreshes: after a get, the *other* entry is the eviction victim.
+# After a `get` of key 1, the other key is evicted.
 expect (
   warm = Lru.empty(2).put(1, "one").put(2, "two")
   (_, touched) = warm.get(1)
@@ -81,20 +78,19 @@ expect (
   one.is_ok() & two.is_error()
 )
 
-# ...and dropping the returned cache forfeits the refresh: without the touch,
-# key 1 is the victim.
+# Without that `get`, key 1 is evicted.
 expect (
   cold = Lru.empty(2).put(1, "one").put(2, "two").put(3, "three")
   (one, _) = cold.get(1)
   one.is_error()
 )
 
-# Re-putting a key refreshes and replaces without growing.
+# Putting a key again replaces its value and does not add an entry.
 expect (
   cache = Lru.empty(2).put(1, "one").put(2, "two").put(1, "uno")
   (found, _) = cache.get(1)
   found == Ok("uno") & cache.size() == 2 & cache.keys() == [1, 2]
 )
 
-# A zero-room cache remembers nothing, totally.
+# A cache with no room stores nothing.
 expect Lru.empty(0).put(1, "one").size() == 0

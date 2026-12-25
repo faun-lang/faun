@@ -1,4 +1,4 @@
-# Empty matches lie only between scalars, in bytes as in strings.
+# Empty matches are only found between scalars, in bytes as in strings.
 
 package {uses: {regex: "../src/regex"}}
 

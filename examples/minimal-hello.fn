@@ -1,9 +1,7 @@
-# Hello, world, as small as a program saying it can be: one write of bytes
-# known before the program runs, from where they lie, and the way out. What
-# the write returns is not asked, so nothing is made of it.
+# A very small Hello, world: it writes some constant bytes once, ignores the
+# result of the write, and exits.
 #
-# `print!` would go on writing until every byte went, which is a loop; this
-# writes once.
+# `print!` would repeat the write until every byte was sent, which takes a loop.
 
 main!(host) -> (
   _ = host.stdout.write_some!("Hello, world!".to_utf8())

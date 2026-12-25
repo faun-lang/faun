@@ -1,5 +1,5 @@
-# Numbers in, numerals out: each number on standard input written as a
-# Roman numeral, and each numeral read back, `?` where it is out of range.
+# Writes each number on standard input as a Roman numeral and reads the numeral
+# back, with `?` for a number that is out of range.
 
 package {uses: {roman: "../src/roman"}}
 

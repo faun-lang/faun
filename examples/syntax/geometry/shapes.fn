@@ -1,5 +1,5 @@
-# A module: what `export` names is all another module may import. `.*`
-# exports a type with its constructors and methods.
+# A module. Another module can import only the names in `export`. `.*` exports a
+# type with its constructors and methods.
 
 export {Shape.*, unit_square}
 

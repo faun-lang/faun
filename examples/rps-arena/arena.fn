@@ -1,11 +1,11 @@
-# The arena knows nothing about any bot. `Player(b)` is the whole contract:
-# a player names itself, opens a match with a throw, and returns each of the
-# opponent's throws with a throw and its own next state. Ori calls `open` and
-# `answer` `init` and `get_move`.
+# Plays matches between any two types that meet `Player(b)`. A player has a
+# name, opens a match with a throw, and answers each of the opponent's throws
+# with its own throw and its next state. Ori calls `open` and `answer` `init`
+# and `get_move`.
 #
-# `play` is generic in *two* player types, so any two bots meet without a
-# union in sight. Only the tournament's list needs every entry to share one
-# type, and that is the seam the composition root pays for (main.fn).
+# `play` is generic in both player types, so any two bots can meet. `tournament`
+# takes a list, whose elements must share one type, so main.fn wraps the bots in
+# a union.
 
 export {Player, Tally, Score, play, pairs, tournament}
 
@@ -15,7 +15,7 @@ Player(b) =
   where b.name :
     b -> Str & b.open : b -> (Throw, b) & b.answer : (b, Throw) -> (Throw, b)
 
-# Who took a round, seen from the left side of the table.
+# The side that won a round, or a draw.
 Outcome : [Left, Right, Draw]
 
 judge : (Throw, Throw) -> Outcome
@@ -30,7 +30,7 @@ Tally = {left: Nat, right: Nat, draws: Nat}
 empty : Tally
 empty = {left: 0, right: 0, draws: 0}
 
-# The same match seen from the right side of the table.
+# Returns the tally as the right player counts it.
 flip : Tally -> Tally
 flip(tally) -> {left: tally.right, right: tally.left, draws: tally.draws}
 
@@ -39,8 +39,8 @@ record(tally, Left) -> {left: tally.left + 1, *tally}
 record(tally, Right) -> {right: tally.right + 1, *tally}
 record(tally, Draw) -> {draws: tally.draws + 1, *tally}
 
-# A seated player is its state and the throw it has just made. `seat` opens;
-# `reply` returns what the other side threw.
+# `seat` returns a player's state and its opening throw. `reply` returns its
+# next state and throw after it answers `seen`, the other side's throw.
 seat(player) -> (
   (throw, state) = player.open()
   {state, last: throw}
@@ -52,7 +52,8 @@ reply(side, seen) -> (
 )
 
 # A table is two seated sides and the tally so far. `score` counts the round
-# both have just thrown; `round` has each side answer the other, then scores.
+# that both have just thrown. `round` has each side answer the other and then
+# scores.
 score(table) -> (
   outcome = judge(table.left.last, table.right.last)
   {tally: record(table.tally, outcome), *table}
@@ -64,8 +65,8 @@ round(table) -> (
   score({left, right, tally: table.tally})
 )
 
-# One match of `rounds` rounds: both players open, that round is scored, and
-# the table is played `rounds - 1` more times.
+# Plays a match of `rounds` rounds. The opening throws are the first round, and
+# the two sides answer each other for the rest.
 play : (p, q, Nat) -> Tally where Player(p) & Player(q)
 play(_, _, 0) -> empty
 play(a, b, rounds) -> (
@@ -74,7 +75,7 @@ play(a, b, rounds) -> (
   last.tally
 )
 
-# Every unordered pairing, each once: the field of a round robin.
+# Returns every pair of elements once, as in a round robin.
 pairs : List(a) -> List((a, a))
 pairs([]) -> []
 pairs([first, *rest]) -> (
@@ -85,9 +86,9 @@ pairs([first, *rest]) -> (
 # One bot's line in the standings.
 Score = {name: Str, wins: Nat, draws: Nat, losses: Nat}
 
-# Round robin: every pairing plays one match, and both bots' lines take the
-# result. Each bot is keyed by its place in the lineup, so two bots may share
-# a name, and the standings come back in lineup order.
+# Plays a round robin: every pair of bots plays one match, and both bots' lines
+# record the result. A bot is identified by its place in the lineup, so two bots
+# can share a name. The standings are in the order of the lineup.
 tournament : (List(p), Nat) -> List(Score) where Player(p)
 tournament(bots, rounds) -> (
   seats = bots.with_index()
@@ -108,7 +109,7 @@ settle(standings, left, right, tally) -> (
   settled.update(right, |score| credit(score, flipped))
 )
 
-# A bot's line with one match added, the tally read from that bot's side.
+# Adds a match to a bot's line, from a tally that has the bot on the left.
 credit : (Score, Tally) -> Score
 credit(score, tally) -> {
   wins: score.wins + tally.left,

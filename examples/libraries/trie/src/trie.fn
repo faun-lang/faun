@@ -1,31 +1,31 @@
-# A map from strings, kept as a tree of their bytes: each node holds the
-# value of the key that ends there, if one does, and a child for each byte
-# a longer key continues with. Keys sharing a prefix share its nodes, so
-# every key under a prefix is found by walking to it, and the keys that
-# begin a text by walking the text.
+# A map with string keys, stored as a tree of their bytes. Each node has the
+# value of the key that ends there, if there is one, and a child for each byte
+# that a longer key continues with. Keys with a common prefix share its nodes.
+# Walking to the end of a prefix finds every key under it, and walking along a
+# text finds every key that begins it.
 #
-# Persistent: an insertion returns a new trie sharing every node off its
-# key's path with the old. The children are a `SortedMap` by byte, so a
-# walk meets keys in byte order, which is `Str`'s order.
+# Inserting a key returns a new trie, which shares every node that is not on the
+# key's path with the old one. The children are a `SortedMap` by byte, so the
+# keys are in byte order, like those of `Str`.
 
 package {}
 
 export {Trie}
 
 Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
-  # The trie holding no key.
+  # The trie with no keys.
   empty : Trie(v)
   empty = Trie({value: Error(Missing), children: SortedMap.empty})
 
   is_empty : Trie(v) -> Bool
   is_empty(Trie({value, children})) -> value.is_error() & children.is_empty()
 
-  # How many keys it holds, counted by walking every node.
+  # Returns the number of keys.
   size : Trie(v) -> Nat
   size(Trie({value, children})) ->
     children.fold(value.is_ok().to_nat(), |count, _, child| count + child.size())
 
-  # The trie with `key` holding `value`, in place of any it held.
+  # Returns the trie with `value` under `key`, replacing any earlier value.
   insert : (Trie(v), Str, v) -> Trie(v)
   insert(trie, key, value) -> inserted(trie, key.to_utf8(), value)
 
@@ -40,12 +40,12 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   contains : (Trie(v), Str) -> Bool
   contains(trie, key) -> trie.get(key).is_ok()
 
-  # The trie without `key`, and without the nodes that led only to it.
+  # Returns the trie without `key`.
   remove : (Trie(v), Str) -> Trie(v)
   remove(trie, key) -> removed(trie, key.to_utf8())
 
-  # Lists keys beginning with `prefix` in UTF-8 byte order, with values.
-  # An empty prefix lists every key.
+  # Returns the keys that begin with `prefix` and their values, in UTF-8 byte
+  # order. An empty prefix returns every key.
   with_prefix : (Trie(v), Str) -> List((Str, v))
   with_prefix(trie, prefix) -> (
     bytes = prefix.to_utf8()
@@ -53,7 +53,7 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
     collected(node, bytes.reverse(), []).reverse()
   )
 
-  # Every key that begins `text`, shortest first, each with its value.
+  # Returns every key that begins `text`, the shortest first, with its value.
   prefixes : (Trie(v), Str) -> List((Str, v))
   prefixes(trie, text) -> (
     bytes = text.to_utf8()
@@ -62,15 +62,15 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
       .map(|(length, value)| (key_of(bytes.keep(length)), value))
   )
 
-  # Returns the longest stored key that begins `text`, with its value.
-  # Returns `Error(Missing)` if no stored key matches, including the empty key.
+  # Returns the longest stored key that begins `text`, with its value, or
+  # `Error(Missing)` when there is none. The empty key begins every text.
   longest_prefix : (Trie(v), Str) -> Result((Str, v), [Missing])
   longest_prefix(trie, text) -> trie.prefixes(text).last().set_error(Missing)
 
   keys : Trie(v) -> List(Str)
   keys(trie) -> trie.to_list().map(|(key, _)| key)
 
-  # Every key with its value, in order.
+  # Returns every key with its value, in order.
   to_list : Trie(v) -> List((Str, v))
   to_list(trie) -> collected(trie, [], []).reverse()
 
@@ -85,7 +85,7 @@ inserted(Trie({value: here, children}), [byte, *rest], value) -> (
   Trie({value: here, children: children.insert(byte, inserted(child, rest, value))})
 )
 
-# The node `bytes` lead to.
+# Returns the node at the end of `bytes`.
 below : (Trie(v), List(U8)) -> Result(Trie(v), [Missing])
 below(trie, bytes) ->
   bytes.try_fold(trie, |Trie({children, *}), byte| children.get(byte))
@@ -99,16 +99,16 @@ removed(trie is Trie({value, children}), [byte, *rest]) -> (
   Trie({value, children: kept})
 )
 
-# `found` with every key at or under `node` put before it, last first,
-# `path` the bytes leading to `node`, last first.
+# Returns `found` with every key at or under `node` before it, the last key
+# first. `path` has the bytes that lead to `node`, the last byte first.
 collected : (Trie(v), List(U8), List((Str, v))) -> List((Str, v))
 collected(Trie({value, children}), path, found) -> (
   here = if value is Ok(held) then [(key_of(path.reverse()), held), *found] else found
   children.fold(here, |so_far, byte, child| collected(child, [byte, *path], so_far))
 )
 
-# The lengths of the keys beginning `bytes`, longest first, onto `found`,
-# `depth` bytes down already.
+# Returns `found` with the length of each key that begins `bytes` before it, the
+# longest first. `depth` bytes lead to this node.
 beginnings : (Trie(v), List(U8), Nat, List((Nat, v))) -> List((Nat, v))
 beginnings(Trie({value, children}), bytes, depth, found) -> (
   found = if value is Ok(held) then [(depth, held), *found] else found
@@ -117,7 +117,7 @@ beginnings(Trie({value, children}), bytes, depth, found) -> (
   beginnings(child, rest, depth + 1, found)
 )
 
-# A key's bytes as the string they came from.
+# Returns the string of a key's bytes.
 key_of : List(U8) -> Str
 key_of(bytes) -> Str.from_utf8(bytes).ok_or("")
 
@@ -140,7 +140,7 @@ expect words.prefixes("inner") == [("i", 6), ("in", 5), ("inn", 4)]
   & words.prefixes("zoo") == []
 expect words.longest_prefix("tent") == Ok(("ten", 2))
   & words.longest_prefix("t") == Error(Missing)
-# Removing a key prunes what led only to it, and keeps what others share.
+# Removing a key keeps the nodes that other keys share.
 expect (
   fewer = words.remove("inn").remove("to").remove("tex")
   fewer.keys() == ["i", "in", "tea", "ten"]
@@ -154,7 +154,7 @@ expect words
   .remove("in")
   .remove("inn")
   .is_empty()
-# The empty key is a key like any other, and bytes beyond ASCII are bytes.
+# The empty key works like any other, and so do keys that are not ASCII.
 expect nothing.insert("", 1).get("") == Ok(1) & nothing.insert("", 1).size() == 1
 expect Trie.of_list([("héllo", 1), ("hé", 2), ("h", 3)]).with_prefix("hé")
   == [("hé", 2), ("héllo", 1)]

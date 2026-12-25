@@ -1,14 +1,14 @@
-# Brick breaker's rules, with nothing of the console in them: a game is a
-# value, and `step` is the game a sixtieth of a second on. So the rules are
-# checked here by `faun test`, on whatever machine that runs, and `main.fn`
-# is only what reads a controller and says where the sprites go.
+# The rules of a brick breaker, separate from the console. A game is a value,
+# and `step` returns the game one frame later, a sixtieth of a second.
+# `faun test` can therefore check the rules on any machine, and only `main.fn`
+# reads the controller and places the sprites.
 #
-# The screen is 256 dots across and 240 down, and everything on it is eight
-# dots square. The ball moves two dots a frame each way, the paddle three.
-# The 48 bricks are a chequerboard, twelve columns sixteen dots apart and
-# eight half rows eight dots apart, a brick wherever column and half row
-# are both even or both odd: the console draws at most eight sprites on a
-# line, and no line of this crosses more than six bricks.
+# The screen is 256 dots across and 240 down, and every sprite is eight dots
+# square. The ball moves two dots a frame along each axis, and the paddle three.
+# The 48 bricks form a checkerboard of twelve columns, sixteen dots apart, and
+# eight half rows, eight dots apart. A brick is wherever the column and half row
+# are both even or both odd. The console draws at most eight sprites on a line,
+# and no line here crosses more than six bricks.
 
 export {start, step, brick_x, brick_y}
 
@@ -19,8 +19,8 @@ start = {
   px: 116, bx: 124, by: 160, vx: Right, vy: Up, bricks: List.repeat(1, 48), left: 48
 }
 
-# The game a frame on, steered `Left`, `Right` or `Still`, and the brick
-# the ball broke on the way, if it broke one.
+# Returns the game one frame later, with the paddle steered `Left`, `Right` or
+# `Still`, and the brick that the ball broke, if any.
 step(game, steer) -> (
   px = steered(game.px, steer)
   (bx, vx) = slide(game.bx, game.vx)
@@ -28,23 +28,24 @@ step(game, steer) -> (
   settle({px, bx, by, vx, vy, *game}, brick_at(bx.to_nat() + 4, by.to_nat() + 4))
 )
 
-# The paddle, kept between the walls.
+# Moves the paddle and keeps it between the walls.
 steered(px, Left) -> if px >= 11 then px - 3 else 8
 steered(px, Right) -> if px <= 221 then px + 3 else 224
 steered(px, Still) -> px
 
-# The ball across, turned back at either wall.
+# Moves the ball across, and turns it back at either wall.
 slide(x, Right) -> if x >= 240 then (x - 2, Left) else (x + 2, Right)
 slide(x, Left) -> if x <= 8 then (x + 2, Right) else (x - 2, Left)
 
-# The ball down or up, turned back at the top and where it lands on the
-# paddle.
+# Moves the ball down or up, and turns it back at the top and where it lands on
+# the paddle.
 drop(y, Up, _) -> if y <= 16 then (y + 2, Down) else (y - 2, Up)
 drop(200, Down, True) -> (198, Up)
 drop(y, Down, _) -> (y + 2, Down)
 
-# The ball served again where it went past the paddle; a brick broken
-# where the ball's middle is in one still standing, which turns it back.
+# Serves the ball again when it has passed the paddle. When the middle of the
+# ball is in a brick that still stands, breaks the brick and turns the ball
+# back.
 settle(game, _) if game.by >= 232 then ({bx: 124, by: 160, vy: Up, *game}, Missed)
 settle(game, At(brick)) if game.bricks.get(brick) == Ok(1) then
   (broken(game, brick), Broke(brick))
@@ -56,7 +57,7 @@ broken(game, brick) ->
 turned(Up) -> Down
 turned(Down) -> Up
 
-# Which brick the dot `x` across and `y` down lies in, standing or not.
+# Returns the brick at the dot `x` across and `y` down, even if it is broken.
 brick_at(x, y)
   if x < 32 | x >= 224 | y < 40 | y >= 104 then Nowhere
   else in_cell((x - 32) / 16, (y - 40) / 8, (x - 32) % 16)
@@ -65,8 +66,8 @@ in_cell(column, half, across)
   if across < 8 & (column + half) % 2 == 0 then At(column + 12 * (half / 2))
   else Nowhere
 
-# Where brick `brick` is drawn: its column's place across, and its half
-# row's down, a brick in an odd column being a half row lower.
+# `brick_x` and `brick_y` return where a brick is drawn, from its column and its
+# row. A brick in an odd column is half a row lower.
 brick_x(brick) -> 32 + 16 * (brick % 12)
 
 brick_y(brick) -> 40 + 16 * (brick / 12) + 8 * (brick % 12 % 2)

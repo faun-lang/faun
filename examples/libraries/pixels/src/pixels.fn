@@ -1,6 +1,6 @@
-# Run a program in a window: its state steps on each frame's events and
-# draws each pixel. The program is pure, so it is the same on every
-# target that opens a window, and its steps are tested without one.
+# Runs a program in a window. The program's state steps on each frame's events
+# and gives a colour for each pixel. The program is pure, so it is the same on
+# every target that opens a window, and its steps can be tested without one.
 
 package {}
 
@@ -11,25 +11,25 @@ export {Color, Step.*, Frame, Window, paint, run!}
 # A colour as a window shows it: red, green and blue, each 0 to 255.
 Color = {red: U8, green: U8, blue: U8}
 
-# What a program's step returns: the state to draw next, or that the
+# The result of a program's step: the state to draw next, or `Stop` when the
 # program is done.
 Step(s) : [Continue(s), Stop]
 
-# What a program's step is passed: the size of the picture to draw, in pixels, and
-# what has happened since its last step.
+# The input to a program's step: the size of the picture to draw, in pixels, and
+# the events since the last step.
 Frame = {width: Nat, height: Nat, events: List(WindowEvent)}
 
-# A window that a program can be run in, which each target that has windows
-# opens in its own way. The methods never wait: a watcher says when to call them.
+# A window that a program can run in. Each target that has windows opens its own
+# kind. The methods never wait, so a watcher reports when to call them.
 Window(w) =
   where w.watch_with! : (w, Watcher, U64) => (Result(w, WatchError), Watcher)
     & w.events! : w => (w, List(WindowEvent)) & w.present! :
     (w, List(U32)) => (w, Result({}, PresentError)) & w.close! : w => {}
 
-# Returns the picture of the width and height whose pixel at each column
-# and row from the top left is the function's colour, as a window presents
-# it: a number to a pixel, row by row, its bytes from the least significant
-# blue, green, red and an opaque one.
+# Returns a picture as a window presents it, with one number for each pixel, row
+# by row from the top left. The function gives the colour at a column and a row.
+# A number's bytes, from the least significant, are blue, green, red and an
+# opaque alpha.
 paint : (Nat, Nat, (Nat, Nat) -> Color) -> List(U32)
 paint(width, height, color) ->
   List.range(width * height).map(|at| pixel(color(at % width, at / width)))
@@ -46,9 +46,9 @@ pixel(color) -> U32.wrap(
 )
 
 # Runs a program in the window until its step returns `Stop`, then closes the
-# window. The program steps each time the window can show a picture, and when the
-# window is asked to close, and the state its step returns is drawn by the colour
-# function.
+# window. The program steps each time the window can show a picture, and when
+# the window is asked to close. The colour function then draws the state that
+# the step returned.
 run! : (Watchers, w, s, (s, Frame) -> Step(s), (s, Nat, Nat) -> Color) =>
   Result({}, [NoSpace, Other(Nat)]) where Window(w)
 run!(watchers, window, state, step, color) -> watchers.open!() is (

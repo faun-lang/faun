@@ -1,6 +1,6 @@
-# A copy two bytes at a time, as Ori's `trickle` does, landing inside
-# characters written in more than one byte on purpose: bytes are bytes.
-# Copying can return early with `?`, and the source is closed even where the
+# Copies a file two bytes at a time, as Ori's `trickle` does. A read can end in
+# the middle of a character that takes several bytes, and the copy is still
+# exact. `?` can end the copy early, and the source is closed even when the
 # target cannot be opened.
 
 import faun {close_after!}
@@ -9,7 +9,8 @@ import faun.host {Files, InputFile, OutputFile, Stdout, IoError, OutputMode.*}
 trickle! : (InputFile, OutputFile) => Result(Nat, IoError)
 trickle!(source, target) -> trickled!(source, target, 0)
 
-# The rest of `source` copied to `target`, `copied` bytes copied before.
+# Copies the rest of `source` to `target` and returns the total, where `copied`
+# bytes were copied before.
 trickled! : (InputFile, OutputFile, Nat) => Result(Nat, IoError)
 trickled!(source, target, copied) -> (
   source.read_some!(2)? is Data(bytes) else return Ok(copied)

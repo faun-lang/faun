@@ -1,10 +1,9 @@
-# String algorithms over lists of anything equatable, and UTF-8 text:
-# finding every place a pattern occurs, after Knuth, Morris
-# and Pratt; the Z-array; Levenshtein edit distance; and a longest common
-# subsequence.
+# Finds and compares sequences, in lists with elements of any equatable type and
+# in UTF-8 text. It has the search of Knuth, Morris and Pratt, the Z-array,
+# Levenshtein's edit distance and a longest common subsequence.
 #
-# The generic algorithms take lists of bytes, scalars, words, or tokens.
-# For strings, `occurrences` returns byte offsets and `text_distance` counts
+# The generic functions take lists of bytes, scalars, words or tokens. For
+# strings, `occurrences` returns byte offsets, and `text_distance` counts
 # Unicode scalars, not grapheme clusters.
 
 package {}
@@ -21,9 +20,9 @@ export {
   scalars,
 }
 
-# For each place in `values`, how long the longest proper prefix of the
-# list up to there is that also ends there: what a matcher falls back to
-# after a mismatch, so it never reads a value twice.
+# Returns, for each place in `values`, the length of the longest proper prefix
+# of the list up to there that also ends there. A search uses it after a
+# mismatch to continue without reading an element twice.
 prefix_function : List(a) -> List(Nat) where Equatable(a)
 prefix_function(values) -> (
   (_, borders) = values.drop(1).fold((0, [0]), |(border, borders), value| (
@@ -33,8 +32,8 @@ prefix_function(values) -> (
   if values.is_empty() then [] else borders
 )
 
-# The border after `value`, the border before it being `border`: as long
-# as the value after the border differs, fall back to the border's own.
+# Returns the border after `value`, given the one before it. While the element
+# after a border is not `value`, it tries the next shorter border.
 fallen : (List(a), List(Nat), Nat, a) -> Nat where Equatable(a)
 fallen(pattern, borders, border, value) -> (
   if pattern.get(border) == Ok(value) return border + 1
@@ -42,8 +41,8 @@ fallen(pattern, borders, border, value) -> (
   fallen(pattern, borders, borders.get(border - 1).ok_or(0), value)
 )
 
-# Every place `pattern` begins in `text`, in order, overlapping ones too.
-# An empty pattern begins at every place, the end included.
+# Returns every place where `pattern` begins in `text`, in order, including
+# overlapping ones. An empty pattern begins at every place, and at the end.
 find_all : (List(a), List(a)) -> List(Nat) where Equatable(a)
 find_all(text, []) -> List.range(text.size() + 1)
 find_all(text, pattern) -> (
@@ -51,16 +50,17 @@ find_all(text, pattern) -> (
   matched(text, pattern, borders, pattern.size(), 0, 0, [])
 )
 
-# The first place `pattern` begins in `text`.
+# Returns the first place where `pattern` begins in `text`, or `Error(Missing)`.
 find_first : (List(a), List(a)) -> Result(Nat, [Missing]) where Equatable(a)
 find_first(text, pattern) -> find_all(text, pattern).first().set_error(Missing)
 
-# Every byte offset where `pattern` begins in `text`.
+# Returns every byte offset where `pattern` begins in `text`.
 occurrences : (Str, Str) -> List(Nat)
 occurrences(text, pattern) -> find_all(text.to_utf8(), pattern.to_utf8())
 
-# The walk down the text: `at` values read, `border` of them matching the
-# pattern's front, the places found so far last first.
+# Searches the rest of the text. `at` elements have been read, and the last
+# `border` of them match the start of the pattern. `found` has the last place
+# first.
 matched : (List(a), List(a), List(Nat), Nat, Nat, Nat, List(Nat)) -> List(Nat)
   where Equatable(a)
 matched([], _, _, _, _, _, found) -> found.reverse()
@@ -72,8 +72,8 @@ matched([value, *rest], pattern, borders, length, at, border, found) -> (
   matched(rest, pattern, borders, length, at + 1, next, [at + 1 - length, *found])
 )
 
-# For each place in `values`, how long a run from there matches the list's
-# front; zero at the front itself, as is usual.
+# Returns, for each place in `values`, the length of the longest run from there
+# that matches the start of the list. The first place has zero, as is usual.
 z_function : List(a) -> List(Nat) where Equatable(a)
 z_function([]) -> []
 z_function(values) -> (
@@ -87,25 +87,25 @@ z_function(values) -> (
   z
 )
 
-# How far a match of the front from `at` goes, `length` of it known.
+# Extends a match of the list's start at `at`, of which `length` elements are
+# known, and returns its full length.
 extended : (List(a), Nat, Nat, Nat) -> Nat where Equatable(a)
 extended(values, length, at, n)
   if at + length < n & values.get(length) == values.get(at + length) then
     extended(values, length + 1, at, n)
   else length
 
-# The fewest insertions, deletions and substitutions that make `a` into
-# `b`, Levenshtein's distance, a row of the table at a time.
+# Returns the smallest number of insertions, deletions and substitutions that
+# change `a` into `b`, which is Levenshtein's distance.
 edit_distance : (List(t), List(t)) -> Nat where Equatable(t)
 edit_distance(a, b) -> (
   last = a.fold(List.range(b.size() + 1), |above, x| row_below(above, x, b))
   last.last().ok_or(0)
 )
 
-# The table's next row, `above` the one before it, for `x` against each of
-# `b`: each cell the cheapest of the one above plus one, the one to its left
-# plus one, and the one above to the left plus a substitution where the two
-# differ.
+# Returns the next row of the table, for `x` against each element of `b`. Each
+# cell is the smallest of three: the one above plus one, the one to its left
+# plus one, and the one above to the left plus one if the two elements differ.
 row_below : (List(Nat), a, List(a)) -> List(Nat) where Equatable(a)
 row_below(above, x, b) -> (
   first = above.first().ok_or(0) + 1
@@ -119,16 +119,16 @@ cells([diagonal, *diagonals], [up, *ups], [y, *ys], x, left) -> (
 )
 cells(_, _, _, _, _) -> []
 
-# The edit distance between two texts, counted in characters.
+# Returns the edit distance between two texts, counted in Unicode scalars.
 text_distance : (Str, Str) -> Nat
 text_distance(a, b) -> edit_distance(scalars(a), scalars(b))
 
-# A longest list that is a subsequence of both: elements of each in order,
-# not necessarily neighbours.
+# Returns a longest list that is a subsequence of both. A subsequence has
+# elements in their original order, which need not be neighbours.
 common_subsequence : (List(t), List(t)) -> List(t) where Equatable(t)
 common_subsequence(a, b) -> (
-  # A row for each suffix of `a`, the whole of it first, each saying how
-  # long a common subsequence it has with each suffix of `b`, shortest
+  # A row for each suffix of `a`, the whole of it first. Each cell is the length
+  # of a longest common subsequence with a suffix of `b`, the shortest suffix
   # first.
   rows = a
     .reverse()
@@ -138,10 +138,11 @@ common_subsequence(a, b) -> (
   traced(a, b, rows, [])
 )
 
-# The row for `x` before a suffix of `a` whose row is `below`, over `b`
-# turned round: for each suffix of `b`, one more than `below` has without
-# its first element where that is `x`, or else the longer of `below`'s and
-# the row's for the suffix one shorter.
+# Returns the row for a suffix of `a` that starts with `x`. `below` is the row
+# for the suffix after `x`, and `b` is reversed. When `x` is also the first
+# element of the suffix of `b`, the cell is one more than the cell of `below`
+# for the suffix without it. Otherwise it is the longer of two: that of `below`,
+# and that of the shorter suffix of `b` in this row.
 suffix_row : (List(Nat), a, List(a)) -> List(Nat) where Equatable(a)
 suffix_row(below, x, b) -> [0, *lengths(below, below.drop(1), b, x, 0)]
 
@@ -152,9 +153,10 @@ lengths([diagonal, *diagonals], [down, *downs], [y, *ys], x, left) -> (
 )
 lengths(_, _, _, _, _) -> []
 
-# The table walked from the front of both: an element both begin with is
-# taken, and otherwise the side whose dropping keeps the longer common
-# subsequence is dropped. `rows` begins with the row of `a` as it is.
+# Walks the table from the start of both lists. An element that both begin with
+# is taken. Otherwise the walk drops the first element of the list whose rest
+# keeps the longer common subsequence. `rows` begins with the row for the
+# current `a`.
 traced : (List(a), List(a), List(List(Nat)), List(a)) -> List(a) where Equatable(a)
 traced([x, *xs], [y, *ys], rows, found) if x == y then
   traced(xs, ys, rows.drop(1), [x, *found])
@@ -164,7 +166,7 @@ traced(whole is [_, *xs], bs is [_, *ys], rows is [row, next, *], found)
   else traced(whole, ys, rows, found)
 traced(_, _, _, found) -> found.reverse()
 
-# The Unicode scalars `text` writes, each a number, UTF-8 read back.
+# Returns the Unicode scalars of `text` as numbers.
 scalars : Str -> List(Nat)
 scalars(text) -> decoded(text.to_utf8())
 
@@ -181,7 +183,7 @@ decoded([lead, a, b, c, *rest]) -> [
 ]
 decoded(_) -> []
 
-# A continuation byte's six bits.
+# Returns the six bits of a continuation byte.
 low : U8 -> Nat
 low(byte) -> byte.to_nat() & 0x3f
 
