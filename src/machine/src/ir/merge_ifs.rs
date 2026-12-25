@@ -233,7 +233,7 @@ impl Growing<'_> {
             {
                 break test;
             }
-            reach = reach.checked_sub(self.weight(&op)?)?;
+            reach = self.left_of(reach, &op)?;
             at += 1;
         };
         let mut between = std::mem::take(&mut self.left);
@@ -246,7 +246,7 @@ impl Growing<'_> {
             if results.is_empty() && !matches!(op, Op::If { .. }) {
                 return None;
             }
-            self.budget = self.budget.checked_sub(self.weight(op)?)?;
+            self.budget = self.left_of(self.budget, op)?;
             self.answered += results.len();
         }
         self.answered += self.ops[at].1.len();
@@ -295,9 +295,10 @@ impl Growing<'_> {
         carried
     }
 
-    /// How many operations writing `op` again writes, unless it is one to
-    /// write once.
-    fn weight(&self, op: &Op) -> Option<usize> {
+    /// How many of `most` operations are left once `op` is written again,
+    /// unless it is one to write once or writes more than that. What is
+    /// past the last of them is not counted.
+    fn left_of(&self, most: usize, op: &Op) -> Option<usize> {
         match *op {
             Op::If {
                 then_region,
@@ -306,11 +307,9 @@ impl Growing<'_> {
             } => [then_region, else_region]
                 .iter()
                 .flat_map(|&region| self.source.walk(region))
-                .map(|(op, _)| self.weight(op))
-                .sum::<Option<usize>>()
-                .map(|inner| inner + 1),
+                .try_fold(most.checked_sub(1)?, |left, (op, _)| self.left_of(left, op)),
             Op::Loop { .. } | Op::Frame { .. } => None,
-            _ => Some(1),
+            _ => most.checked_sub(1),
         }
     }
 }
