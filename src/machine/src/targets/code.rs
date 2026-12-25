@@ -312,12 +312,12 @@ impl<I> Code<I> {
             *at = moved[*at];
             keep
         });
-        let mut remaining = kept.iter();
-        self.insts
-            .retain(|_| *remaining.next().expect("a keep for every instruction"));
-        let mut remaining = kept.iter();
-        self.lines
-            .retain(|_| *remaining.next().expect("a keep for every instruction"));
+        for (from, _) in kept.iter().enumerate().filter(|&(_, &retain)| retain) {
+            self.insts.swap(moved[from], from);
+            self.lines.swap(moved[from], from);
+        }
+        self.insts.truncate(at);
+        self.lines.truncate(at);
     }
 }
 
