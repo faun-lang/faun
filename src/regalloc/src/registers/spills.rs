@@ -282,7 +282,7 @@ impl<R: Register> Allocator<'_, R> {
             })
             .collect();
         let written = self.before_loops(blocks, definition, flow, marks);
-        self.first_spilling(value, definition, &written, marks)
+        self.first_spilling(value, definition, &written, flow, marks)
     }
 
     /// `blocks`, with those in loops `definition` is not in replaced by the
@@ -318,6 +318,7 @@ impl<R: Register> Allocator<'_, R> {
         value: VReg,
         definition: BlockId,
         written: &[BlockId],
+        flow: &Flow,
         marks: &mut Marks,
     ) -> Vec<BlockId> {
         let slot = self.value_spills[value.index()].map(Location::Spill);
@@ -327,7 +328,10 @@ impl<R: Register> Allocator<'_, R> {
         };
         let living = self.blocks_living(value, definition, marks);
         let spills = |block| written.contains(&block) || entered_in_memory(block);
-        self.always_spilling(&living, spills, marks);
+        let spilling = (living.iter().copied())
+            .filter(|&block| spills(block))
+            .collect();
+        self.always_spilling(spilling, definition, flow, marks);
         let spilling = |block| marks.has(block);
         if spilling(definition) {
             return vec![definition];
@@ -343,30 +347,29 @@ impl<R: Register> Allocator<'_, R> {
         first
     }
 
-    /// Mark those of `living`, the blocks one value is live in with its
-    /// definition first, from which every path reaches a block that `spills`.
+    /// Mark the blocks from which every path reaches one of `spilling`
+    /// before `definition`, following each back to what leads to it alone.
     fn always_spilling(
         &self,
-        living: &[BlockId],
-        spills: impl Fn(BlockId) -> bool,
+        spilling: Vec<BlockId>,
+        definition: BlockId,
+        flow: &Flow,
         found: &mut Marks,
     ) {
         found.clear();
-        for &block in living.iter().filter(|&&block| spills(block)) {
+        for &block in &spilling {
             found.add(block);
         }
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &block in living.iter().rev() {
-                if found.has(block) {
-                    continue;
-                }
-                let mut targets = self.targets(block).peekable();
-                if targets.peek().is_some()
-                    && targets.all(|target| target != living[0] && found.has(target))
-                {
-                    changed |= found.add(block);
+        let mut pending = spilling;
+        while let Some(block) = pending.pop() {
+            if block == definition {
+                continue;
+            }
+            for edge in &flow.incoming[block.index()] {
+                let always = |target| target != definition && found.has(target);
+                if !found.has(edge.from) && self.targets(edge.from).all(always) {
+                    found.add(edge.from);
+                    pending.push(edge.from);
                 }
             }
         }
