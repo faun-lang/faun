@@ -203,6 +203,13 @@ before trying again.
   length cannot be read back from the buffer, which lists of different lengths
   share.
 
+- **Merging the runs already in order when sorting.** Nearly ordered lists,
+  with 1% of their elements moved, took 32% fewer instructions. But the
+  code that finds the runs and stores where they end added 4% to 17% to the
+  instructions that compile each program that sorts, and up to 7 KB to its
+  image, and no benchmark sorts such a list. Asking only whether the whole
+  list rises or falls adds about half of that.
+
 ### Memory
 
 - **More lists of free blocks past the exact sizes, each for twice the size of
