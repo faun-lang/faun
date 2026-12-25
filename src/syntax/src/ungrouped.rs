@@ -1,38 +1,36 @@
-//! The alternatives of a lambda's parameter, written without parentheses.
+//! Explains `|A(n) | B(n)| n`, which was meant as `|(A(n) | B(n))| n`.
 //!
-//! `|A(n) | B(n)| n` is the parameter `A(n)` and the body `B(n) | n`. That is
-//! a program where the type of `B(n)` has such an `or`, so the parser accepts
-//! it, and what finds an error in one asks here whether the author meant
-//! alternatives.
+//! Its parameter is only `A(n)`, and its body is `B(n) | n`. That is an error
+//! if `n` isn't a `Bool`, or because `A(n)` doesn't match every value. The
+//! frontend then shows this explanation.
 
 use super::ast::{ExprId, ExprKind, Name, Pattern, PatternId, Span, Tree};
 use super::visit::{Visit, walk_expr, walk_module};
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::patterns;
 
-/// A lambda whose last parameter and the start of its body are different
-/// constructors or tags, with a `|` between them.
+/// A lambda such as `|A(n) | B(n) | C(n)| n`.
 #[derive(Debug)]
 pub struct Ungrouped {
     pub lambda: Span,
-    /// Each operand of the body's `|`s.
+    /// `B(n)`, `C(n)` and `n`.
     operands: Vec<Span>,
-    /// The operands that were to be alternatives.
+    /// `B(n)` and `C(n)`.
     pub alternatives: Vec<ExprId>,
-    /// What the error of one is about.
+    /// The place of `B(n) | C(n)`, for the error.
     pub at: Span,
     pub message: Message,
 }
 
 impl Ungrouped {
-    /// Whether an error at `span` is one of the body's `|`s or its operands.
+    /// Whether `span` is one or more operands of the body, such as `C(n) | n`.
     #[must_use]
     pub fn explains(&self, span: Span) -> bool {
         (self.operands.iter()).any(|operand| operand.start == span.start)
             && self.operands.iter().any(|operand| operand.end == span.end)
     }
 
-    /// The lambda `expr`, if it is one.
+    /// Returns `None` if `expr` isn't such a lambda.
     pub(crate) fn of(tree: &Tree, expr: ExprId, source: &str) -> Option<Self> {
         let ExprKind::Lambda(parameters, body) = tree[expr].kind else {
             return None;
@@ -73,8 +71,7 @@ impl Ungrouped {
     }
 }
 
-/// The first lambda in `source` with ungrouped alternatives that `test`
-/// accepts.
+/// Returns the first such lambda in `source` for which `test` is true.
 #[must_use]
 pub fn find(source: &str, test: impl Fn(&Ungrouped) -> bool) -> Option<Ungrouped> {
     struct Search<'a, T> {
@@ -102,7 +99,7 @@ pub fn find(source: &str, test: impl Fn(&Ungrouped) -> bool) -> Option<Ungrouped
     search.found
 }
 
-/// The pattern without a name that it gives the whole.
+/// Returns the `A(n)` of the parameter `x is A(n)`.
 fn unnamed(tree: &Tree, pattern: PatternId) -> PatternId {
     match tree[pattern] {
         Pattern::As { pattern, .. } => pattern,
@@ -110,8 +107,8 @@ fn unnamed(tree: &Tree, pattern: PatternId) -> PatternId {
     }
 }
 
-/// Whether `operand` is a constructor other than `matched`. Returns false for
-/// `(B(n))`, because the parentheses show it belongs to the lambda's body.
+/// Whether `operand` is a constructor other than `matched`. `(B(n))` isn't, as
+/// its parentheses show that it belongs to the body.
 fn is_other(tree: &Tree, operand: ExprId, matched: Name, source: &str) -> bool {
     !matches!(tree[operand].kind, ExprKind::Paren(_))
         && tree

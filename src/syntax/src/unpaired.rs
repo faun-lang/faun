@@ -9,9 +9,12 @@
 //! h(x) -> x
 //! ```
 //!
-//! The parser takes the `)` as the partner of the second `(`, and first fails at
-//! the `->` of `h`. But the `)` is indented like the line of the first `(`, so
-//! the second isn't closed. A correct program can be indented in any way.
+//! The parser takes the `)` as the partner of the second `(`, and first fails
+//! at the `->` of `h`. But the `)` is indented like the line of the first `(`,
+//! so the second isn't closed.
+//!
+//! Indentation has no meaning in Faun, so this runs only after the parser has
+//! found an error.
 
 use super::code::{Code, index};
 use super::error::SyntaxError;
@@ -20,8 +23,8 @@ use super::mistakes::unclosed;
 use faun_diagnostics::syntax::tokens as token_errors;
 use std::ops::RangeInclusive;
 
-/// Replaces the `errors` that unpaired brackets lead to with an error at each of
-/// these brackets. The errors are in the order of the file.
+/// Replaces the `errors` that unpaired brackets lead to with an error at each
+/// of these brackets. The errors are in the order of the file.
 pub(crate) fn correct(errors: &mut Vec<SyntaxError>, tokens: &[Token], source: &str) {
     let mut rest = tokens;
     while let Some(resumed) = correct_first(errors, rest, source) {
@@ -30,8 +33,8 @@ pub(crate) fn correct(errors: &mut Vec<SyntaxError>, tokens: &[Token], source: &
     }
 }
 
-/// Does this for the first unpaired bracket of `tokens`. Returns where the next
-/// definition begins, from which the brackets are counted anew.
+/// Corrects the errors of the first unpaired bracket in `tokens`. Returns where
+/// the next definition begins, and [`correct`] continues there.
 fn correct_first(errors: &mut Vec<SyntaxError>, tokens: &[Token], source: &str) -> Option<usize> {
     let brackets = Brackets::new(tokens, source);
     let Unpaired {
@@ -40,9 +43,10 @@ fn correct_first(errors: &mut Vec<SyntaxError>, tokens: &[Token], source: &str) 
         around,
     } = brackets.unpaired()?;
     let resumed = brackets.definition_after(at);
-    let last = mistake
-        .as_ref()
-        .map_or_else(|| brackets.row_end(at), |mistake| *mistake.explained.end());
+    let last = mistake.as_ref().map_or_else(
+        || brackets.row_end_offset(at),
+        |mistake| *mistake.explained.end(),
+    );
     // The errors before the bracket and after its definition have other causes.
     // One at a bracket around it only says that this one isn't closed either.
     let is_kept = |earlier: &SyntaxError| {
@@ -187,8 +191,8 @@ impl<'a> Brackets<'a> {
         }
     }
 
-    /// Returns the mistake at `closed` if the row that begins at `at` is indented
-    /// as if it were still in the bracket.
+    /// Returns the mistake at `closed` if the row that begins at `at` is
+    /// indented as if it were still in the bracket.
     fn closed_early(
         &self,
         closed: Closed,
@@ -211,7 +215,7 @@ impl<'a> Brackets<'a> {
             at,
             mistake: Some(Mistake {
                 error: unclosed(self.code.tokens[at], self.code.source),
-                explained: self.row_begin(at)..=self.row_end(at),
+                explained: self.row_start_offset(at)..=self.row_end_offset(at),
             }),
             around: self.brackets(open),
         })
@@ -221,15 +225,13 @@ impl<'a> Brackets<'a> {
         open.iter().map(|open| self.code.tokens[open.at]).collect()
     }
 
-    /// Returns where the row of the token at `at` begins in the source.
-    fn row_begin(&self, at: usize) -> usize {
+    fn row_start_offset(&self, at: usize) -> usize {
         self.code.source[..index(self.code.tokens[at].start)]
             .rfind('\n')
             .map_or(0, |newline| newline + 1)
     }
 
-    /// Returns where the row of the token at `at` ends in the source.
-    fn row_end(&self, at: usize) -> usize {
+    fn row_end_offset(&self, at: usize) -> usize {
         let start = index(self.code.tokens[at].start);
         self.code.source[start..]
             .find('\n')
@@ -287,8 +289,9 @@ impl<'a> Brackets<'a> {
         }
     }
 
-    /// Whether the row that begins at `next` is indented like the rows that
-    /// `closed` ends, as in `f(x) -> (`, `  y = 1)`, `  y + 1`.
+    /// Whether the row that begins at `next` is indented as if `closed` were
+    /// still open. After the rows `f(x) -> (` and `  y = 1)`, the row `  y + 1`
+    /// is.
     fn closes_early(&self, closed: Closed, next: usize, indentation: usize, open: usize) -> bool {
         let Closed {
             at,
@@ -341,7 +344,7 @@ impl<'a> Brackets<'a> {
                 at: body - 1,
                 mistake: Some(Mistake {
                     error: SyntaxError::new(last.span(), message),
-                    explained: self.row_begin(body - 1)..=self.row_end(body - 1),
+                    explained: self.row_start_offset(body - 1)..=self.row_end_offset(body - 1),
                 }),
                 around: self.brackets(open),
             }

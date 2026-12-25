@@ -8,14 +8,12 @@ pub struct Arm {
     pub results: Results,
 }
 
-/// The results of a clause or an arm whose patterns match.
-///
-/// Where every guard is false and there is no `otherwise`, matching continues
-/// with the next case.
+/// The results of a clause or an arm, such as `if x > 1 then 2 else 3`. If no
+/// condition holds and there is no `else`, the next clause or arm is tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Results {
     pub guarded: Run<Guarded>,
-    /// The result after `->`, `=`, an unguarded arm's `then`, or `else`.
+    /// The `3` of the `else`, or the only result if there is no condition.
     pub otherwise: Option<ExprId>,
 }
 
@@ -25,7 +23,7 @@ pub struct Guarded {
     pub result: ExprId,
 }
 
-/// One way through a case, with its guard if it has one.
+/// One of the [`Results`]. The one of the `else` has no guard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Branch {
     pub guard: Option<ExprId>,
@@ -50,22 +48,19 @@ impl Results {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Statement {
-    /// On the last line, the value is the block's result; on any other
-    /// line, it is evaluated for its effect.
+    /// The block's result on its last line, and on another line a value with an
+    /// effect, such as `print!(x)`.
     Value(ExprId),
-    Binding {
-        pattern: PatternId,
-        value: ExprId,
-    },
-    /// `condition else return value` returns `early_return` if the condition
-    /// fails; otherwise the later lines run and see what it bound.
+    /// `(a, b) = value`.
+    Binding { pattern: PatternId, value: ExprId },
+    /// `r is Ok(x) else return 0`. The lines below it can use the `x`.
     Else {
         span: Span,
         condition: ExprId,
+        /// An [`ExprKind::Return`].
         early_return: ExprId,
     },
-    /// `if condition return value` returns `early_return`, which sees what
-    /// the condition bound, if it holds; otherwise the later lines run.
+    /// `if r is Error(e) return e`. Only the returned value can use the `e`.
     If {
         span: Span,
         condition: ExprId,
@@ -103,9 +98,7 @@ impl Default for Statement {
     }
 }
 
-/// Parsing deliberately does not decide a numeral's type or magnitude.
-///
-/// `span` keeps every digit and radix marker for later elaboration.
+/// `12`, `0xff`, `1.5` or `'a'`. Its value and type are found later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Numeral {
     pub span: Span,
@@ -116,7 +109,7 @@ pub struct Numeral {
 pub enum NumeralKind {
     Number,
     Character,
-    /// A float has digits on both sides of a point, as in `1.5` or `1.0e-12`.
+    /// `1.5` or `1e-4`.
     Decimal,
 }
 
@@ -149,6 +142,7 @@ impl Numeral {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
+    /// `a.b` for the field of `{a.b: 1, *r}`.
     pub path: Run<Name>,
     pub value: ExprId,
 }
@@ -164,24 +158,25 @@ pub enum ExprKind {
     Name(Name),
     Number(Numeral),
     String(Run<StringPart>),
+    /// `[a, b, *rest]`.
     List(Run<ExprId>, Option<ExprId>),
-    /// A field is parsed as a path, as in an update, and is rejected once
-    /// the path is seen to need a base.
+    /// `{x: 1}`. Each path is one name.
     Record(Run<Field>),
-    /// A field may be a path, as in `{a.b: e, *base}`, which replaces a
-    /// field of a field.
+    /// `{a.b: 1, *r}`, a copy of `r` with another value for `r.a.b`.
     Update(Run<Field>, ExprId),
-    /// A tuple has two or more members.
+    /// `(a, b)`, with at least two members.
     Tuple(Run<ExprId>),
     Lambda(Run<PatternId>, ExprId),
     Call(ExprId, Run<ExprId>),
-    /// `f.{a: x, b: y}` pairs the record's fields with `f`, a field at a
-    /// time in the order written.
+    /// `f.{a: x, b: y}`, which combines the fields with calls of `f`, in the
+    /// order written.
     Build {
         function: ExprId,
         record: ExprId,
     },
+    /// `r.x`.
     Member(ExprId, Name),
+    /// `xs.map(f)`.
     Method {
         receiver: ExprId,
         name: Name,
@@ -193,58 +188,51 @@ pub enum ExprKind {
         left: ExprId,
         right: ExprId,
     },
-    /// `value?` evaluates to the `Ok`'s value, or returns the `Error` at once.
+    /// `r?`, the `x` of an `Ok(x)`. It returns an `Error` early.
     Try(ExprId),
-    /// Only the branch the condition chooses is evaluated.
     If {
         condition: ExprId,
         yes: ExprId,
         no: ExprId,
     },
-    /// `value is pattern` binds the pattern's names where the match is
-    /// known to have succeeded.
+    /// `r is Ok(x)`, a `Bool`.
     Is(ExprId, PatternId),
-    /// The first arm whose pattern matches and whose guard holds gives the
-    /// result, and its body sees what both bind.
+    /// `r is (Ok(x) then x, _ then 0)`.
     Match(ExprId, Run<Arm>),
-    /// Arms are parsed before an `is` consumes them, and the parser rejects
-    /// them wherever no `is` does.
+    /// The `(A then 1)` of `x is (A then 1)`, before the parser combines it
+    /// with the `x` into a [`Self::Match`]. Without an `is` before it, it is an
+    /// error.
     Arms(Run<Arm>),
-    /// `return value` returns from the clause or lambda, and may appear only
-    /// in an `else return` or `if … return` line.
+    /// The `return 0` of a [`Statement::Else`], a [`Statement::If`] or an arm
+    /// such as `None return 0`. The parser rejects it elsewhere.
     Return(ExprId),
-    /// Its names are visible only to its later lines, and its last line is
-    /// its result when that line is a value.
+    /// Lines in parentheses.
     Block(Run<Statement>),
     Paren(ExprId),
-    /// `.trim().len()` as an argument reads members of a one-parameter
-    /// lambda's argument, starting from an [`ExprKind::Name`] spelled by the
-    /// dot itself, which no written name can be.
+    /// The argument `.trim().size()`, short for `|x| x.trim().size()`. In place
+    /// of the `x` is a [`Self::Name`] whose text is the first `.`.
     Section(ExprId),
-    /// `_`, or a rest with nothing after its `*`, is parsed as an expression
-    /// until its line shows it is a pattern; the parser rejects it anywhere
-    /// else, so it never appears in the parser's output.
+    /// `_`, or a `*` without a name. `(a, _) = p` is read as an expression
+    /// first, and becomes a pattern when its block ends. As a value, this and
+    /// the next two are errors.
     Wild,
-    /// `==name` is a pattern form only, as `Wild` is.
+    /// The pattern `==name`.
     Equal(Name),
-    /// `1..9` or `_..-1` is a pattern form only, as `Wild` is, and an end
-    /// written `_` is open.
+    /// The pattern `1..9`. An end is `None` for the `_` of `1.._`.
     Range {
         start: Option<Bound>,
         end: Option<Bound>,
     },
-    /// `*front, a, b` is a list's rest followed by its last elements: a
-    /// pattern matches the list's end, and a value appends them to `front`.
+    /// The `*front, a, b` of `[x, *front, a, b]`. It is the rest of a
+    /// [`Self::List`].
     Ending(ExprId, Run<ExprId>),
-    /// `*list` among a built list's last elements copies another list; a
-    /// pattern rejects it, as it has one rest.
+    /// The `*ys` of `[*xs, a, *ys]`, in [`Self::Ending`].
     Spread(ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StringPart {
-    /// Escapes are not decoded, so parsing a large source does not allocate
-    /// a second copy of every string.
+    /// Text whose escapes, such as `\n`, are still two characters.
     Text(Span),
     Interpolation(ExprId),
 }
@@ -276,6 +264,7 @@ pub enum BinaryOp {
 }
 
 impl Tree {
+    /// Returns `a` for `((a))`.
     #[must_use]
     pub fn bare(&self, mut id: ExprId) -> ExprId {
         while let ExprKind::Paren(inner) = self[id].kind {

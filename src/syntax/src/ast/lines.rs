@@ -1,4 +1,5 @@
-//! Decides which values can be a line of a block that only has an effect.
+//! Finds the values that can be a line of a block, such as `print!(x)`, whose
+//! result nothing uses.
 
 use super::{ExprId, ExprKind, Name, Statement, Tree};
 
@@ -19,8 +20,7 @@ impl Tree {
         name.is_effect(source).then_some(name)
     }
 
-    /// Whether a line may discard this value: an effect call, with or without
-    /// `?`, or a `dbg` call, which may write its output.
+    /// Whether a value is `print!(x)`, `read!(x)?` or `dbg(x)`.
     #[must_use]
     pub fn is_effect_call(&self, value: ExprId, source: &str) -> bool {
         let mut called = self.bare(value);
@@ -32,8 +32,8 @@ impl Tree {
         is_dbg || self.called_effect(called, source).is_some()
     }
 
-    /// Whether a line may be this value alone. A `?` may return early, so its
-    /// line does something.
+    /// Whether a value can be a line that isn't the block's result. `f(x)?`
+    /// can, because it can return early.
     #[must_use]
     pub fn may_stand_alone(&self, value: ExprId, source: &str) -> bool {
         self.is_unit_valued(value, source)
@@ -41,8 +41,8 @@ impl Tree {
             || matches!(self[self.bare(value)].kind, ExprKind::Try(_))
     }
 
-    /// Whether a value on a line of its own continues with `{}` rather than
-    /// being evaluated for its effect.
+    /// Whether a value is an `if` whose branches can be `{}`, or any `is` with
+    /// arms. A later pass rejects `x is (A then 1)` on such a line.
     #[must_use]
     pub fn is_unit_valued(&self, value: ExprId, source: &str) -> bool {
         match self[self.bare(value)].kind {
@@ -54,8 +54,8 @@ impl Tree {
         }
     }
 
-    /// Whether a branch may be `{}`. The checker rejects an effect that returns
-    /// anything else.
+    /// Whether the value of a branch can be `{}`. An effect that returns
+    /// something else is rejected later, when types are known.
     pub(crate) fn is_unit_branch(&self, branch: ExprId, source: &str) -> bool {
         let branch = self.bare(branch);
         match self[branch].kind {

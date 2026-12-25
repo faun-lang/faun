@@ -9,16 +9,16 @@ pub struct TypeField {
     pub ty: TypeId,
 }
 
-/// Which arrow a function's type has: `->` if it is pure, `=>` if it may
-/// perform effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Arrow {
+    /// `->`.
     Pure,
+    /// `=>`, of a function that can have effects.
     Effect,
 }
 
 impl Arrow {
-    /// The arrow a definition of this name has.
+    /// Returns the arrow in the type of a function with this name.
     #[must_use]
     pub fn of_name(name: &str) -> Self {
         if name.ends_with('!') {
@@ -61,14 +61,15 @@ pub struct WrittenArrow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Constraint {
-    /// `a.add : (a, a) -> a` requires a method of every type `a` can be, and
-    /// `a.zero : a` requires a value, read as `a.zero`.
+    /// `a.add : (a, a) -> a`: the type that replaces `a` must have a method
+    /// `add`. `a.zero : a` requires a value.
     Member {
         span: Span,
         variable: Name,
         member: Name,
         ty: SignatureType,
     },
+    /// `Number(a)`, a [`ConstraintAliasDecl`](super::ConstraintAliasDecl).
     Alias {
         span: Span,
         name: Name,
@@ -98,23 +99,23 @@ pub enum Type {
         arrow: Arrow,
         result: TypeId,
     },
-    /// With `*`, as in `[A, *]`, the tag row contains at least these tags,
-    /// and a caller's row may contain others.
+    /// `[A, B(Nat)]`. It is open with a `*`, as in `[A, *]`, which also
+    /// contains other tags.
     Variants {
         span: Span,
         constructors: Run<ConstructorDecl>,
         open: bool,
     },
-    /// With `*`, as in `{x: T, *}`, the record has at least these fields,
-    /// and a caller's record may have others.
+    /// `{x: Nat}`. It is open with a `*`, as in `{x: Nat, *}`, which also has
+    /// other fields.
     Record {
         span: Span,
         fields: Run<TypeField>,
         open: bool,
     },
-    /// A tuple has two or more members.
+    /// `(Nat, Str)`, with at least two members.
     Tuple { span: Span, members: Run<TypeId> },
-    /// In a function's signature, `_` is whatever type its clauses give it.
+    /// The `_` of `f : Nat -> _`, whose type is inferred.
     Hole { span: Span },
 }
 

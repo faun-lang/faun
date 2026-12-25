@@ -18,7 +18,8 @@ pub struct TypeId(u32);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PatternId(u32);
 
-/// A range of one of a [`Tree`]'s vectors, in the order written.
+/// Several nodes that follow each other in a vector of a [`Tree`], such as the
+/// arguments of a call.
 pub struct Run<T> {
     start: u32,
     end: u32,
@@ -100,6 +101,7 @@ pub struct Tree {
     exports: Vec<Export>,
 }
 
+/// A node that a [`Run`] can contain.
 pub trait Pooled: Copy + Sized {
     #[doc(hidden)]
     fn pool(tree: &Tree) -> &Vec<Self>;
@@ -204,7 +206,7 @@ impl Tree {
         }
     }
 
-    /// Each element of the run must then be written with [`Self::set`].
+    /// Returns a run of `count` empty nodes, to fill with [`Self::set`].
     pub(crate) fn reserve<T: Pooled + Default>(&mut self, count: usize) -> Run<T> {
         let pool = T::pool_mut(self);
         let start = place(pool.len());

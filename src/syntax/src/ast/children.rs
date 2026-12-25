@@ -3,7 +3,7 @@
 use super::{Branch, ExprId, ExprKind, Pattern, PatternId, Results, StringPart, Tree};
 
 impl Tree {
-    /// The branches in the order they are tried.
+    /// Returns the branches in the order in which they are tried.
     pub fn branches(&self, results: Results) -> impl Iterator<Item = Branch> {
         let guarded = self[results.guarded].iter().map(|guarded| Branch {
             guard: Some(guarded.condition),
@@ -16,17 +16,16 @@ impl Tree {
         guarded.chain(otherwise)
     }
 
-    /// Visits each expression directly inside `id`, in the order written.
-    ///
-    /// A walk matches the forms it cares about and passes the rest to this.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per expression form, so a new form must say what is inside it"
-    )]
+    /// Visits each expression directly inside `id`, in the order written: `f`,
+    /// `g(x)` and `y` for `f(g(x), y)`.
     ///
     /// # Errors
     ///
     /// Returns the first error `visit` returns.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each kind of expression, so that a new kind can't be forgotten"
+    )]
     pub fn try_for_each_child<E>(
         &self,
         id: ExprId,

@@ -1,66 +1,61 @@
-//! Errors from parsing a source: a [`SyntaxError`] is a [`Message`] at a span.
+//! Syntax errors.
 
 use faun_diagnostics::diagnostic::Message;
 
 use super::ast::Span;
 
 listed! {
-    /// A form the written grammar reads and a check after it rejects, each
-    /// with a message of its own. A pattern is read as an expression, and a
-    /// line's head as a name and a call, before either's role is known.
+    /// The mistakes that `grammar.ebnf` allows and a later check finds. In a
+    /// block, `f(x) + 1 = y` is read as two expressions. After the block's `)`,
+    /// a check finds that the left one can't be a pattern.
     pub enum LateCheck {
-        /// `_`, `==name`, a range, `[*front, last]` or a `*` alone, as a value.
+        /// `_`, `==name`, `1..3`, or a `*` without a name as in `[a, *]`, used
+        /// as a value.
         PatternAsValue,
-        /// An expression that spells no pattern, as a pattern.
+        /// `f(x) + 1 = y`, whose left side can't be a pattern.
         ValueAsPattern,
-        /// A range pattern with no ends, or its larger end first.
+        /// The pattern `_.._` or `9..1`.
         UselessRange,
-        /// Arms that no `is` takes.
+        /// `(A then 1)` without `x is` before it.
         ArmsWithoutIs,
-        /// A binding or an early return as a tuple's member or an arm's
-        /// pattern.
+        /// `(x = 1, 2)`, an early return in a tuple or as an arm's pattern, or
+        /// a line that starts with `return`.
         LineAsMember,
-        /// Operators with no order between them, ungrouped: a comparison
-        /// compared, an `is` tested again or compared, `^` beside `&` or
-        /// `|`, and a shift beside arithmetic, `&`, `|`, `^` or a shift.
+        /// Two operators that need parentheses, such as `a < b < c` or
+        /// `a << b + c`.
         Unordered,
-        /// `(a,)`, as a value or a type.
+        /// The value or type `(x,)`.
         OneMemberTuple,
-        /// A block's line whose value nothing reads.
+        /// A line of a block such as `f(x)`, whose value isn't used.
         DiscardedValue,
-        /// `a is B | C`, where `| C` is outside the test, or `|B | C(_)| 1`,
-        /// where it is outside the lambda's parameter.
+        /// `a is B | C` or `|B | C(_)| 1`, where `B | C` needs parentheses.
         UngroupedAlternative,
-        /// `?` or an effect's call where it might be skipped: on the right
-        /// of `&` or `|`, or in a guard.
+        /// A `?` or an effect that might not run, as in `a & f!(x)` or a guard.
         SkippedStep,
-        /// A line or an arm that returns early where its block or `is` is not
-        /// a line's value.
+        /// An early return in a block that is part of an expression, as in
+        /// `1 + (if a return 2 …)`.
         ReturnInsideExpression,
-        /// A clause or a value whose head cannot be one: `f() -> …`,
-        /// `f(x) = …`, `f! = …`, an effect passed to a pure function.
+        /// A definition that starts wrongly, such as `f() -> 1` or `f(x) = 1`.
         ClauseHead,
-        /// A signature that names parameters or has a method block.
+        /// A signature such as `f(x) : Nat`, or one with methods.
         SignatureHead,
-        /// A type whose head or body cannot be a type's.
+        /// A wrong definition of a type, such as `T(A) : Nat`, whose parameter
+        /// must be a variable such as `a`.
         TypeHead,
-        /// A method block's line that is no method.
+        /// A line among a type's methods that isn't a method.
         MethodBlockLine,
-        /// An escape, a character or an exponent that the lexer reads and
-        /// decoding rejects.
+        /// `"\q"`, `'\u{110000}'` or `1e99999`, whose value can't be decoded.
         Literal,
-        /// An expression, a pattern or a type nested past the depth limit.
+        /// Code that is nested deeper than [`DEEPEST`](crate::DEEPEST).
         Depth,
-        /// A character in a string or a comment that reorders the text shown
-        /// around it.
+        /// A character that makes an editor show the text around it in another
+        /// order.
         ReorderedText,
     }
 }
 
-/// Why a line could not be parsed, or could not be made an item.
-///
-/// It is boxed so that a parser that can fail with it returns a value no
-/// larger than what it returns on success.
+/// A message and its place. It is boxed to keep the results of the parser's
+/// functions small.
 #[derive(Debug)]
 pub struct SyntaxError(Box<ErrorDetails>);
 
@@ -68,7 +63,8 @@ pub struct SyntaxError(Box<ErrorDetails>);
 pub struct ErrorDetails {
     pub span: Span,
     pub message: Message,
-    /// `None` where the written grammar rejects the line too.
+    /// The check that found it, or `None` for an error of the parser itself,
+    /// such as a missing `)`.
     pub late: Option<LateCheck>,
 }
 

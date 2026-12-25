@@ -68,8 +68,8 @@ pub enum Kind {
     KwExport,
     KwWhere,
     KwExpect,
-    /// What isn't a token, such as `;`, `0x` or `'ab`. It is empty at the end of
-    /// a string that is never closed.
+    /// What isn't a token, such as `;`, `0x` or the `'a` of `'ab`. It is empty
+    /// at the end of a string that is never closed.
     Error,
     /// `1e` or `1e+`, which is an error.
     MissingExponentDigits,

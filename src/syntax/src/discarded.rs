@@ -1,4 +1,4 @@
-//! Finds what was meant by a line whose value nothing reads.
+//! Explains a line such as `x == 1`, whose value isn't used.
 
 use super::ast::{BinaryOp, Expr, ExprId, ExprKind, Tree};
 use super::error::{LateCheck, SyntaxError};
@@ -7,8 +7,8 @@ use faun_diagnostics::syntax::fixes::{self, Fix};
 
 pub(crate) struct Discard {
     pub(crate) error: SyntaxError,
-    /// Whether the line is wrong whatever its names and types are, as
-    /// `name == value` and an effect that is not called are.
+    /// Whether the line is wrong whatever its names mean, as `x == 1` is. A
+    /// line `f(x)` might only have the wrong name.
     pub(crate) is_certain: bool,
 }
 
@@ -32,7 +32,7 @@ struct Discarded<'a> {
 }
 
 impl<'a> Discarded<'a> {
-    /// What to write in place of a line that is most likely another mistake.
+    /// Returns what was most likely meant, such as `x = 1` for `x == 1`.
     fn meant(&self, value: ExprId) -> Option<Fix> {
         let Expr { span, kind } = self.tree[value];
         match kind {
@@ -67,7 +67,7 @@ impl<'a> Discarded<'a> {
         }
     }
 
-    /// `name` in `name.method(…)`.
+    /// Returns the `xs` of `xs.append(1)`.
     fn receiver_name(&self, value: ExprId) -> Option<&'a str> {
         match self.tree[value].kind {
             ExprKind::Method { receiver, .. } => self.name(receiver),

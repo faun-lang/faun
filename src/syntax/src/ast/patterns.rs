@@ -1,4 +1,4 @@
-//! Patterns.
+//! Patterns, such as the `Ok(x)` of `r is Ok(x)`.
 
 use super::{Name, Numeral, PatternId, Run, Span, Tree};
 
@@ -20,7 +20,7 @@ pub enum Pattern {
     Bind(Name),
     Constructor {
         span: Span,
-        /// Present for a qualified `Type.Ctor`.
+        /// The `Shape` of `Shape.Circle(r)`.
         qualifier: Option<Name>,
         name: Name,
         fields: Run<PatternId>,
@@ -30,25 +30,27 @@ pub enum Pattern {
         numeral: Numeral,
         negative: bool,
     },
-    /// Either end of `lo..hi` may be `_`, which makes that side open.
+    /// `1..9`. An end is `None` for the `_` of `1.._`.
     Range {
         span: Span,
         start: Option<Bound>,
         end: Option<Bound>,
     },
+    /// `[a, b, *rest]`.
     List {
         span: Span,
         elements: Run<PatternId>,
         rest: Option<PatternId>,
     },
-    /// `*front, a, b` matches a list ending in `a` and `b`, and `front`
-    /// matches what comes before them.
+    /// The `*front, a, b` of `[x, *front, a, b]`. It is the rest of a
+    /// [`Self::List`].
     Ending {
         span: Span,
         front: PatternId,
         last: Run<PatternId>,
     },
-    /// With `*`, as in `{x, *}`, the fields not named are ignored.
+    /// `{x, y: 0}`. It is open with a `*`, as in `{x, *}`, which ignores the
+    /// other fields.
     Record {
         span: Span,
         fields: Run<PatternField>,
@@ -58,23 +60,24 @@ pub enum Pattern {
         span: Span,
         members: Run<PatternId>,
     },
-    /// A string pattern has no interpolation and matches by equality.
+    /// `"text"`, without interpolations.
     String {
         span: Span,
         parts: Run<Span>,
     },
-    /// `==name` matches a value equal to `name` by its type's `equals`.
+    /// `==name`, which matches a value that is equal to `name`.
     Equal {
         span: Span,
         name: Name,
     },
+    /// `all is Some(n)`, which also binds the whole value to `all`.
     As {
         span: Span,
         name: Name,
         pattern: PatternId,
     },
-    /// Each alternative binds the same names, and only a clause's parameters
-    /// may contain an `A | B` pattern.
+    /// `A | B`, as in `x is (A | B)`. Its alternatives must bind the same
+    /// names, which the frontend checks.
     Or {
         span: Span,
         alternatives: Run<PatternId>,

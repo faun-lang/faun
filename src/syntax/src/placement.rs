@@ -14,8 +14,9 @@
 //! It stops at the first error. It checks an expression before the ones inside
 //! it, from left to right, and a type's methods before its `expect` lines.
 //!
-//! [`discarded_values`] finds lines of a block that do nothing, such as `a + 1`.
-//! A misspelled name can cause one, so the compiler reports unknown names first.
+//! [`discarded_values`] finds lines of a block that do nothing, such as
+//! `a + 1`. A misspelled name can cause one, so the compiler reports unknown
+//! names first.
 
 use super::ast::{
     BinaryOp, Bound, Clause, Expr, ExprId, ExprKind, Item, MethodItem, Name, NumeralKind, Results,
@@ -168,9 +169,9 @@ impl<'a> Walk<'a> {
         self.results(clause.results, Skipped::ClauseGuard, Place::BODY)
     }
 
-    /// Checks the guards and results of a clause or an arm. `guard` is the reason
-    /// to give for a `?` or an effect in a guard. Only an arm can have a `return`
-    /// as its result, as in `None return 0`.
+    /// Checks the guards and results of a clause or an arm. `guard` is the
+    /// reason to give for a `?` or an effect in a guard. Only an arm can have a
+    /// `return` as its result, as in `None return 0`.
     fn results(self, results: Results, guard: Skipped, place: Place) -> Checked {
         for branch in self.tree.branches(results) {
             if let Some(condition) = branch.guard {
@@ -335,7 +336,8 @@ impl<'a> Walk<'a> {
         Some(SyntaxError::late(LateCheck::PatternAsValue, at, message))
     }
 
-    /// Returns `List.range(3).map(|x| x + 1)` for `1..3`, to suggest in an error.
+    /// Returns `List.range(3).map(|x| x + 1)` for `1..3`, to suggest in an
+    /// error.
     fn listed_range(self, start: Option<Bound>, end: Option<Bound>) -> Option<String> {
         let natural = |bound: Bound| {
             (!bound.negative && bound.numeral.kind == NumeralKind::Number)
@@ -424,9 +426,9 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `|A(n) | B(n, _)| n` is read as a lambda with the parameter `A(n)` and the
-    /// body `B(n, _) | n`, where `_` is an error. Returns a better error, which
-    /// suggests `|(A(n) | B(n, _))| n`.
+    /// `|A(n) | B(n, _)| n` is read as a lambda with the parameter `A(n)` and
+    /// the body `B(n, _) | n`, where `_` is an error. Returns a better error,
+    /// which suggests `|(A(n) | B(n, _))| n`.
     fn ungrouped_parameter(self, lambda: ExprId, error: &SyntaxError) -> Option<SyntaxError> {
         if error.late != Some(LateCheck::PatternAsValue) {
             return None;

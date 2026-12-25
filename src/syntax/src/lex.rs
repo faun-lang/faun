@@ -429,7 +429,6 @@ const fn offset(at: usize) -> u32 {
     at as u32
 }
 
-/// Whether the byte is on the same row as the one before it.
 const fn is_in_line(byte: u8) -> bool {
     !matches!(byte, b'\n' | b'\r')
 }
@@ -535,8 +534,8 @@ mod tests {
         );
     }
 
-    /// Matches a string with its interpolations. An editor whose expressions have
-    /// look-ahead can use `"(?:[^"\\$]|\\.|\$(?!\{)|\$\{[^"{}]*\})*"`.
+    /// Matches a string with its interpolations. An editor whose expressions
+    /// have look-ahead can use `"(?:[^"\\$]|\\.|\$(?!\{)|\$\{[^"{}]*\})*"`.
     const STRING: &str = r#"^"(?:[^"\\$]|\\[\s\S]|\$+(?:[^"\\${]|\\[\s\S]|\{[^"{}]*\}))*\$*""#;
 
     #[test]

@@ -12,17 +12,14 @@ pub enum Item {
     Constraints(ConstraintAliasDecl),
     Signature(SignatureDecl),
     Clause(Clause),
-    /// `faun test` runs each `expect`, a clause with no parameters that
-    /// returns a `Bool`.
+    /// `expect f(1) == 2`, as a clause without parameters that returns the
+    /// `Bool`.
     Expect(Clause),
-    /// Only a lenient parse returns this.
+    /// A line that couldn't be parsed.
     Error(Span),
 }
 
-/// An alias such as `Name(a) = Type` gives a type another name and creates
-/// no type.
-///
-/// Each use applies it to as many types as it has parameters.
+/// `Pair(a) = (a, a)`, another name for a type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AliasDecl {
     pub span: Span,
@@ -31,8 +28,8 @@ pub struct AliasDecl {
     pub ty: TypeId,
 }
 
-/// `Name(a) = where ...` names requirements that a `where` clause may apply
-/// together, and is not a type.
+/// `Number(a) = where a.add : (a, a) -> a & a.zero : a`, a name for constraints
+/// that a signature can then require with `where Number(a)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConstraintAliasDecl {
     pub span: Span,
@@ -46,10 +43,8 @@ pub enum HeaderKind {
     Package,
 }
 
-/// Only a package root has a header, and the loader decides its fields.
-///
-/// Whether a package builds a binary depends on whether its entry defines
-/// `main!`, not on its header.
+/// `package {…}`, which only the root file of a package has. The frontend
+/// checks its fields when it loads the package.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeaderDecl {
     pub span: Span,
@@ -66,17 +61,18 @@ pub struct HeaderField {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderValue {
-    /// The string as written, with its escapes not decoded.
+    /// The text of a string, in which an escape such as `\n` is still two
+    /// characters.
     Text(Run<Span>),
     Packages(Run<Dependency>),
 }
 
-/// `path` locates the package's root module, relative to the header's file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dependency {
     pub span: Span,
     pub name: Name,
-    /// The path as written, with its escapes not decoded.
+    /// `"../json"`, a path from this file's folder without the `.fn`, or
+    /// `"https://…"`. Its escapes aren't decoded.
     pub path: Run<Span>,
 }
 
@@ -87,11 +83,11 @@ pub struct ImportDecl {
     pub imported: Imported,
 }
 
-/// What an import takes: the module itself, by its last name, or names
-/// the module exports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Imported {
+    /// `import a.b`, which is then used as `b.f(x)`.
     Module,
+    /// `import a.b {f, g}`.
     Names(Run<Exposure>),
 }
 
@@ -125,12 +121,14 @@ pub struct DataDecl {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataRepresentation {
+    /// `Shape : [Circle(Nat), Square(Nat)]`.
     Sum(Run<ConstructorDecl>),
+    /// `Age : Nat`.
     Wrapper(TypeId),
 }
 
 impl DataDecl {
-    /// A wrapper has no constructors.
+    /// Returns an empty run for a wrapper.
     #[must_use]
     pub const fn constructors(&self) -> Run<ConstructorDecl> {
         match self.representation {
@@ -146,13 +144,13 @@ pub struct ConstructorDecl {
     pub fields: Run<TypeId>,
 }
 
-/// Module directives and nested types cannot occur in a method block.
+/// A line of the methods of a type, `T : A.(…)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MethodItem {
     Signature(SignatureDecl),
     Clause(Clause),
     Expect(Clause),
-    /// Only a lenient parse returns this.
+    /// A line that couldn't be parsed.
     Error(Span),
 }
 
@@ -164,7 +162,8 @@ pub struct SignatureDecl {
     pub constraints: Run<Constraint>,
 }
 
-/// Consecutive clauses are grouped later.
+/// `f(0) -> 1`. Clauses of one name that follow each other define one function.
+/// `limit = 5` is a clause without patterns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clause {
     pub span: Span,

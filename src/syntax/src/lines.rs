@@ -84,7 +84,8 @@ pub(crate) struct Typed {
 }
 
 impl Typed {
-    /// Returns the span of `(Nat, Nat) -> Nat`, without any `where` or methods after it.
+    /// Returns the span of `(Nat, Nat) -> Nat`, without any `where` or methods
+    /// after it.
     fn types(&self, tree: &Tree) -> Span {
         self.start.through(tree[self.ty.result].span())
     }
@@ -132,8 +133,8 @@ impl<'s> ItemBuilder<'s> {
         self.kept(item).unwrap_or(Item::Error(read.span))
     }
 
-    /// Returns a [`MethodItem::Error`] if the line has an error or can't be in a
-    /// method block.
+    /// Returns a [`MethodItem::Error`] if the line has an error or can't be in
+    /// a method block.
     fn method(&mut self, tree: &mut Tree, read: Read) -> MethodItem {
         let item = read.line.map(|line| {
             let item = self.build(tree, line)?;
@@ -222,8 +223,8 @@ impl<'s> ItemBuilder<'s> {
         SyntaxError::late(LateCheck::ClauseHead, head.name.0, message)
     }
 
-    /// Returns the body of `f(n) -> n + 1`, to quote in an error, or `None` if it
-    /// is long or has guards.
+    /// Returns the body of `f(n) -> n + 1`, to quote in an error, or `None` if
+    /// it is long or has guards.
     fn only_result(&self, tree: &Tree, results: Results) -> Option<&'s str> {
         let body = results.otherwise.filter(|_| results.guarded.is_empty())?;
         self.short(tree[body].span)
@@ -366,8 +367,8 @@ impl<'s> ItemBuilder<'s> {
         })
     }
 
-    /// Returns the error for `add(x) : Nat -> Nat`, which names a parameter in a
-    /// signature.
+    /// Returns the error for `add(x) : Nat -> Nat`, which names a parameter in
+    /// a signature.
     fn typed_parameters(&self, tree: &Tree, head: Head, typed: &Typed) -> SyntaxError {
         let Head { name, span, .. } = head;
         let whole = self
@@ -447,8 +448,8 @@ fn representation(
     name: &str,
 ) -> Result<DataRepresentation, SyntaxError> {
     match tree[result] {
-        // The `*` in `[A, B, *]` means there can be other tags, but a type has to
-        // declare all of its own.
+        // The `*` in `[A, B, *]` means there can be other tags, but a type has
+        // to declare all of its own.
         Type::Variants {
             span, open: true, ..
         } => Err(SyntaxError::late(
