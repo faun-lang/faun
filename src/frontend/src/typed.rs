@@ -244,6 +244,11 @@ impl Clause {
         self.guard.iter().chain(self.body.exprs())
     }
 
+    /// Whether it is in the source. The compiler writes a derived member's.
+    pub(crate) const fn is_written(&self) -> bool {
+        self.pattern_spans.len() == self.patterns.len()
+    }
+
     pub(crate) const fn parameters_span(&self) -> Span {
         match self.pattern_spans.as_slice() {
             [first, .., last] => first.through(*last),

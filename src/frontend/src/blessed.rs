@@ -36,6 +36,10 @@ pub struct PreludeIds {
     pub bool_and: Symbol,
     pub bool_or: Symbol,
     pub u8_constructor: Symbol,
+    pub nat_zero: Symbol,
+    pub nat_succ: Symbol,
+    pub int_pos: Symbol,
+    pub int_neg_succ: Symbol,
     pub list_nil: Symbol,
     pub list_cons: Symbol,
     /// The methods that split a list for a pattern such as `[*front, last]`.
@@ -117,8 +121,8 @@ impl PreludeIds {
     )]
     pub(crate) fn find_among(program: &Modules<'_>) -> Result<Self, Diagnostic> {
         let bool_ = binding(program, "Bool")?;
-        let nat = binding(program, "Nat")?;
-        let int = binding(program, "Int")?;
+        let nat = binding_with_constructors(program, "Nat")?;
+        let int = binding_with_constructors(program, "Int")?;
         let str_ = binding_with_constructors(program, "Str")?;
         let u8_ = binding_with_constructors(program, "U8")?;
         let list = binding_with_constructors(program, "List")?;
@@ -158,6 +162,10 @@ impl PreludeIds {
             bool_and: method(program, &bool_, "Bool", "and")?,
             bool_or: method(program, &bool_, "Bool", "or")?,
             u8_constructor: constructor(program, &u8_, "U8", "U8")?,
+            nat_zero: constructor(program, &nat, "Nat", "Zero")?,
+            nat_succ: constructor(program, &nat, "Nat", "Succ")?,
+            int_pos: constructor(program, &int, "Int", "Pos")?,
+            int_neg_succ: constructor(program, &int, "Int", "NegSucc")?,
             list_nil: constructor(program, &list, "List", "Nil")?,
             list_cons: constructor(program, &list, "List", "Cons")?,
             list_size: method(program, &list, "List", "size")?,

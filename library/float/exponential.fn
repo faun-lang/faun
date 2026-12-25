@@ -1,0 +1,471 @@
+# `exp` and `tanh`, correctly rounded, for both floats. This is a port of
+# CORE-MATH's functions (https://core-math.gitlabpages.inria.fr/, `exp.c`,
+# `tanh.c`, `expf.c` and `tanhf.c`). For an `F64`, a fast path computes the
+# result with an error bound. When the bound isn't tight enough to round
+# correctly, a second path computes it to about 104 bits, and a few arguments
+# too close to halfway even for that have their results in a table. An `F32`
+# needs only `F64` arithmetic, which was checked on every argument.
+#
+# Copyright (c) 2022-2023 Alexei Sibidanov
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+import float.pair {fast_two_sum, mul_dd, settled, step_towards}
+
+export {exp32, exp64, tanh32, tanh64}
+
+exp32 : F32 -> F32
+exp32(x) -> (
+  word = x.to_bits()
+  size = word & 0x7fffffff
+  if size > 0x7f800000 then x
+  if word < 0x80000000 & size > 0x42b17217 then F32.infinity
+  if size > 0x42d00000 then 0.0
+  else exp_moderate(F64.of_f32(x))
+)
+
+# `e^x` for `-104 <= x < 88.73`, by the nearest 64th of a power of two. It is
+# accurate enough to round every such argument correctly.
+exp_moderate : F64 -> F32
+exp_moderate(x) -> (
+  shifted = x * 1.4426950408889634 + 105553116266496.0
+  whole = shifted - 105553116266496.0
+  scale = scaled(entry(powers, shifted.to_bits() & 0x3f, 0), shifted.to_bits() >> 6)
+  h = (x * 1.442695040255785 - whole) + x * 6.331784189566044e-10
+  h2 = h * h
+  low = 0.6931471805599453 + h * 0.24022650695910072
+  middle = 0.05550410866402609 + h * 0.009618129107500536
+  high = 0.001333362331326638 + h * 0.00015403602972146417
+  F32.round_of_f64(scale + (scale * h) * (low + h2 * (middle + h2 * high)))
+)
+
+# `tanh x` as a ratio of polynomials in `x^2`.
+tanh32 : F32 -> F32
+tanh32(x) -> (
+  size = x.to_bits() & 0x7fffffff
+  if size > 0x7f800000 then x
+  if size > 0x41102cb3 then F32.copy_sign(1.0, x)
+  else (
+    z = F64.of_f32(x)
+    z2 = z * z
+    z4 = z2 * z2
+    z8 = z4 * z4
+    above =
+      ((1.0 + z2 * 0.14869591254532963)
+        + z4 * (0.00551287098907202 + z2 * 7.653349704714027e-5))
+        + z8
+          * ((4.4724281332217524e-7 + z2 * 1.0666590627970085e-9)
+            + z4 * (8.352093632538344e-13 + z2 * 9.376645859884988e-17))
+    below =
+      ((1.0 + z2 * 0.4820292458786627)
+        + z4 * (0.03285595294862704 + z2 * 0.0007262056643542124))
+        + z8
+          * ((6.510296665448557e-6 + z2 * 2.4619801106746077e-8)
+            + z4 * (3.5204157099784045e-11 + z2 * 1.2726168760182741e-14))
+    F32.round_of_f64(z * above / below)
+  )
+)
+
+exp64 : F64 -> F64
+exp64(x) -> (
+  word = x.to_bits()
+  if word < 0x40862e42fefa39f0 then exp_normal(x)
+  if word < 0x8000000000000000 then F64.infinity.max(x)
+  if word <= 0xc086232bdd7abcd2 then exp_normal(x)
+  if word < 0xc0874910d52d3052 then exp_subnormal(x)
+  else 0.0
+)
+
+# `e^x` for a normal result.
+exp_normal : F64 -> F64
+exp_normal(x) -> (
+  r = reduce(x * per_ln2)
+  (high, low) = near_exp(x, r)
+  settled(high, low, False, exp_bound) is Ok(y) else return exp_normal_accurate(x, r)
+  scaled(y, r.exponent)
+)
+
+# `e^x` for a subnormal result. Adding the power of two that puts the last bit
+# of the sum at `2^-1074` rounds to the right place.
+exp_subnormal : F64 -> F64
+exp_subnormal(x) -> (
+  r = reduce(x * per_ln2)
+  (high, low) = near_exp(x, r)
+  (h, l) = fast_two_sum(last_place(r), high)
+  settled(h, low + l, False, exp_bound) is Ok(y) else return (
+    (eh, el) = accurate_exp(x, r)
+    (sum, rest) = fast_two_sum(last_place(r), eh)
+    fraction(sum + (el + rest))
+  )
+  fraction(y)
+)
+
+exp_bound : F64
+exp_bound = 1.64e-19
+
+# `2^-1022` divided by the power of two in `r`.
+last_place : Reduced -> F64
+last_place(r) -> F64.of_bits(0x0010000000000000 - (r.exponent << 52))
+
+# The subnormal number with the fraction bits of `x`.
+fraction : F64 -> F64
+fraction(x) -> F64.of_bits(x.to_bits() & 0xfffffffffffff)
+
+# `x = (turns ln2 / 4096) + rest`, with `|rest| <= ln2 / 8192`, and
+# `2^(turns / 4096)` as `2^exponent` times the sum of `high` and `low`.
+Reduced = {turns: F64, exponent: U64, high: F64, low: F64}
+
+per_ln2 : F64
+per_ln2 = 5909.278887481194
+
+# `ln2 / 4096` as a sum of three. The first has 27 bits, so its product with a
+# number of turns is exact.
+turn_high : F64
+turn_high = 0.00016922538588914904
+
+turn_low : F64
+turn_low = 1.0256140314162804e-14
+
+turn_lowest : F64
+turn_lowest = 3.2042720746546034e-31
+
+# Rounds `scaled_x`, `x` times `4096 / ln2`, to an integer number of turns. The
+# exponent is modulo `2^12`.
+reduce : F64 -> Reduced
+reduce(scaled_x) -> (
+  shifted = scaled_x + 6755399441055744.0
+  j = shifted.to_bits()
+  (high, low) = mul_dd(
+    entry(powers, (j >> 6) & 0x3f, 0),
+    entry(powers, (j >> 6) & 0x3f, 1),
+    entry(fine_powers, j & 0x3f, 0),
+    entry(fine_powers, j & 0x3f, 1),
+  )
+  {turns: shifted - 6755399441055744.0, exponent: (j >> 12) & 0xfff, high, low}
+)
+
+entry : (List(U64), U64, Nat) -> F64
+entry(table, index, part) ->
+  F64.of_bits(table.get(index.to_nat() * 2 + part).ok_or(0))
+
+# `y * 2^exponent`, for a normal `y` and a normal result.
+scaled : (F64, U64) -> F64
+scaled(y, exponent) -> F64.of_bits(y.to_bits() + (exponent << 52))
+
+# `e^x / 2^exponent` to `2^-62.4`.
+near_exp : (F64, Reduced) -> (F64, F64)
+near_exp(x, {turns, high, low, *}) -> (
+  d = (x - turns * turn_high) + turns * turn_low
+  p = (1.0 + d * 0.5) + (d * d) * (0.16666666674124284 + d * 0.04166666665427057)
+  (high, low + (high * d) * p)
+)
+
+exp_normal_accurate : (F64, Reduced) -> F64
+exp_normal_accurate(x, r) -> (
+  (high, low) = accurate_exp(x, r)
+  exp_exception(x.to_bits()).map(F64.of_bits).ok_or(scaled(high + low, r.exponent))
+)
+
+# `e^x / 2^exponent` as a sum that rounds as the exact value does, except for
+# the arguments of `exp_exception`.
+accurate_exp : (F64, Reduced) -> (F64, F64)
+accurate_exp(x, r) -> (
+  (dh, dl) = remainder(x, r.turns)
+  (sh, sl) = horner(dh, dl, 0.0, exp_coefficients)
+  (ph, pl) = mul_sum(dh, dl, sh, sl)
+  if r.high == 1.0 then (
+    (h, e) = fast_two_sum(1.0, ph)
+    (l, rest) = fast_two_sum(e, pl)
+    (h, nudged(l, rest))
+  ) else (
+    (qh, ql) = mul_sum(ph, pl, r.high, r.low)
+    (h, e) = fast_two_sum(r.high, qh)
+    fast_two_sum(h, (r.low + ql) + e)
+  )
+)
+
+# `x - turns ln2 / 4096`, as a sum.
+remainder : (F64, F64) -> (F64, F64)
+remainder(x, turns) -> (
+  d = x - turns * turn_high
+  low = turns * turn_low
+  lowest = turns * turn_lowest + turns.product_error(turn_low)
+  (h, e) = fast_two_sum(d, low)
+  (h, e + lowest)
+)
+
+# Moves `low` off a power of two towards the sign of `rest`, the error left after
+# it. A sum with half a unit in its last place then rounds to the right side.
+nudged : (F64, F64) -> F64
+nudged(low, rest) ->
+  if (low.to_bits() & 0xfffffffffffff) == 0 then step_towards(low, rest) else low
+
+# The product of two sums, as a sum whose low part is below half a unit in the
+# last place of its high part.
+mul_sum : (F64, F64, F64, F64) -> (F64, F64)
+mul_sum(ah, al, bh, bl) -> (
+  (h, l) = mul_dd(ah, al, bh, bl)
+  fast_two_sum(h, l)
+)
+
+# The polynomial in `x = xh + xl` with these coefficients, highest first, and
+# `tail` for the terms above them.
+horner : (F64, F64, F64, List((F64, F64))) -> (F64, F64)
+horner(xh, xl, tail, [(first, first_low), *rest]) -> (
+  (start, start_low) = fast_two_sum(first, tail)
+  rest.fold((start, start_low + first_low), |(h, l), (ch, cl)| (
+    (ph, pl) = mul_sum(xh, xl, h, l)
+    (sum, e) = fast_two_sum(ch, ph)
+    (sum, pl + (e + cl))
+  ))
+)
+horner(_, _, tail, []) -> (tail, 0.0)
+
+# `(e^x - 1) / x` for `|x| <= ln2 / 8192`.
+exp_coefficients : List((F64, F64))
+exp_coefficients = [
+  (0.0001984126983733902, -1.0602991841308864e-20),
+  (0.0013888888892440137, -7.022792706270539e-20),
+  (0.008333333333333333, 1.1645814375470794e-19),
+  (0.041666666666666664, 2.311375602431149e-18),
+  (0.16666666666666666, 9.251858538539695e-18),
+  (0.5, 2.2752803697148587e-30),
+  (1.0, 0.0),
+]
+
+# The arguments whose results are too close to halfway for `accurate_exp`.
+exp_exception : U64 -> Result(U64, [Ordinary])
+exp_exception(0x3f1ba07d73250de7) -> Ok(0x3ff0006e83736f8d)
+exp_exception(0x3f76a4d1af9cc989) -> Ok(0x3ff016b4df3299d7)
+exp_exception(0x3f95a75293a5dcda) -> Ok(0x3ff05789640bc8ad)
+exp_exception(0x3fca065fefae814f) -> Ok(0x3ff39b8021bc065d)
+exp_exception(0x3fdbcab27d05abde) -> Ok(0x3ff8b367381d82f5)
+exp_exception(0x3fe005ae04256bab) -> Ok(0x3ffa65d89abf3d1f)
+exp_exception(0x401273c188aa7b14) -> Ok(0x40593295a96ec6eb)
+exp_exception(0xbf1664716b68a409) -> Ok(0x3fefff4cde6a0bfb)
+exp_exception(0xbf3ceff32831e2c2) -> Ok(0x3feffc6235eee28d)
+exp_exception(0xbf77fb235d76cce7) -> Ok(0x3fefd02d98c24bbb)
+exp_exception(0xbf854511e930898c) -> Ok(0x3fefab5c6e464e0d)
+exp_exception(0xbf9a4187f2ca71f9) -> Ok(0x3fef309f46111221)
+exp_exception(0xbfba8f783d749a8f) -> Ok(0x3fecd8abd4de5c33)
+exp_exception(0xbfcd3f3799439415) -> Ok(0x3fe976a4c9985f5b)
+exp_exception(0xbfe22e24fa3d5cf9) -> Ok(0x3fe2217147b85eaa)
+exp_exception(0xbfe85068c07fbbf6) -> Ok(0x3fddefa8f4a8af21)
+exp_exception(0xc0002393d5976769) -> Ok(0x3fc1064b2c103ddb)
+exp_exception(0xc0559f038076039c) -> Ok(0x3822c0fa76a0e15f)
+exp_exception(_) -> Error(Ordinary)
+
+tanh64 : F64 -> F64
+tanh64(x) -> (
+  size = x.to_bits() & 0x7fffffffffffffff
+  if size < 0x3e10000000000000 then x
+  if size < 0x3fd0000000000000 then tanh_small(x)
+  if size < 0x40330fc1931f09ca then tanh_moderate(x)
+  if x.is_nan() then x
+  else F64.copy_sign(1.0, x)
+)
+
+# `tanh x` for `2^-30 <= |x| < 1/4`.
+tanh_small : F64 -> F64
+tanh_small(x) -> (
+  x2 = x * x
+  x3 = x2 * x
+  x4 = x2 * x2
+  low =
+    (-0.33333333333333326 + x2 * 0.13333333333330713)
+      + x4 * (-0.05396825396393997 + x2 * 0.021869488180209673)
+  high =
+    (-0.008863219010297655 + x2 * 0.0035916766430093795)
+      + x4 * (-0.0014486133204188781 + x2 * 0.0005270337049516028)
+  (h, l) = fast_two_sum(x, (low + (x4 * x4) * high) * x3)
+  settled(h, l, False, x3 * 3.608224830031759e-16) is Ok(y) else return (
+    tanh_small_accurate(x)
+  )
+  y
+)
+
+tanh_small_accurate : F64 -> F64
+tanh_small_accurate(x) -> (
+  x2 = x * x
+  x2_low = x.product_error(x)
+  tail = tanh_tail.fold(0.0, |sum, c| c + x2 * sum)
+  (sh, sl) = horner(x2, x2_low, x2 * tail, tanh_coefficients)
+  (ch, cl) = mul_sum(sh, sl, x, 0.0)
+  (ph, pl) = mul_sum(ch, cl, x2, x2_low)
+  (h, e) = fast_two_sum(x, ph)
+  (l, rest) = fast_two_sum(e, pl)
+  tanh_exception(x).ok_or(h + nudged(l, rest))
+)
+
+# `tanh |x| = 1 - 2q / (1 + q)` with `q = e^(-2|x|)`, for `1/4 <= |x| < 19.07`.
+tanh_moderate : F64 -> F64
+tanh_moderate(x) -> (
+  size = x.abs()
+  r = reduce(size * (per_ln2 * -2.0))
+  scale = F64.of_bits((0x3ff + r.exponent) << 52)
+  high = r.high * scale
+  low = r.low * scale
+  # Half of the rest of `-2|x|`.
+  d = (r.turns * (turn_high * -0.5) - size) + r.turns * (turn_low * 0.5)
+  p =
+    d
+      * ((2.0 + d * 2.0) + (d * d) * (1.3333333339299427 + d * 0.6666666664683292))
+  fast =
+    if size > 3.683 then (
+      q = high + p * high
+      settled(1.0, -(2.0 * q / (1.0 + q)), x.sign_bit(), q * 1.887379141862766e-15)
+    ) else (
+      (qh, ql) = fast_two_sum(high, low + high * p)
+      (h, l) = from_half(qh, ql)
+      settled(2.0 * h, 2.0 * l, x.sign_bit(), qh * 2.168404344971009e-19)
+    )
+  fast is Ok(y) else return tanh_moderate_accurate(x, {high, low, *r})
+  y
+)
+
+tanh_moderate_accurate : (F64, Reduced) -> F64
+tanh_moderate_accurate(x, r) -> (
+  (qh, ql) = accurate_exp(x.abs() * -2.0, r)
+  (h, l) = from_half(qh, ql)
+  tanh_exception(x).ok_or((2.0 * h + 2.0 * l).copy_sign(x))
+)
+
+# `1/2 - q / (1 + q)`, for `0 < q < 1`.
+from_half : (F64, F64) -> (F64, F64)
+from_half(qh, ql) -> (
+  (sum, e) = fast_two_sum(1.0, qh)
+  (dh, dl) = fast_two_sum(sum, ql + e)
+  inverse = 1.0 / dh
+  # `inverse * dh - 1`, exactly.
+  excess = (inverse * dh - 1.0) + inverse.product_error(dh)
+  (ph, pl) = mul_sum(qh, ql, inverse, (dl * inverse + excess) * -inverse)
+  (h, l) = fast_two_sum(0.5, -ph)
+  fast_two_sum(h, l - pl)
+)
+
+# The arguments whose results are too close to halfway for the accurate paths.
+tanh_exception : F64 -> Result(F64, [Ordinary])
+tanh_exception(x) ->
+  tanh_exception_bits(x.abs().to_bits()).map(|y| F64.of_bits(y).copy_sign(x))
+
+tanh_exception_bits : U64 -> Result(U64, [Ordinary])
+tanh_exception_bits(0x3fcac343b179fec4) -> Ok(0x3fca612499c53078)
+tanh_exception_bits(0x3fd291c601a05276) -> Ok(0x3fd210b7d0c03743)
+tanh_exception_bits(0x3fe33dfeb0fa4bfe) -> Ok(0x3fe1372f9ee76e99)
+tanh_exception_bits(_) -> Error(Ordinary)
+
+# `(tanh x - x) / x^3` as a polynomial in `x^2`, for `|x| < 1/4`. The six
+# highest coefficients need only one `F64` each.
+tanh_tail : List(F64)
+tanh_tail = [
+  3.469998657759702e-7,
+  -1.0405193868962636e-6,
+  2.6120183435868116e-6,
+  -6.451421397636847e-6,
+  1.5918886455298098e-5,
+  -3.927832293289446e-5,
+]
+
+tanh_coefficients : List((F64, F64))
+tanh_coefficients = [
+  (9.691537953313986e-5, -3.496547482132502e-21),
+  (-0.0002391291142425236, 1.5687806517559474e-21),
+  (0.0005900274409455642, 1.5926739281357514e-20),
+  (-0.001455834387051318, -3.1383565082755824e-20),
+  (0.003592128036572481, -1.291998724511928e-19),
+  (-0.008863235529902197, 7.633303678128894e-19),
+  (0.021869488536155203, -1.7377844858838262e-19),
+  (-0.05396825396825397, 2.5552752158857555e-18),
+  (0.13333333333333333, 1.8503717077078073e-18),
+  (-0.3333333333333333, -1.850371707708594e-17),
+]
+
+# `2^(i/64)` for `i < 64`, each as a high and a low `F64`.
+powers : List(U64)
+powers = [
+  0x3ff0000000000000, 0x0000000000000000, 0x3ff02c9a3e778061, 0xbc719083535b085e,
+  0x3ff059b0d3158574, 0x3c8d73e2a475b466, 0x3ff0874518759bc8, 0x3c6186be4bb28500,
+  0x3ff0b5586cf9890f, 0x3c98a62e4adc610a, 0x3ff0e3ec32d3d1a2, 0x3c403a1727c57b52,
+  0x3ff11301d0125b51, 0xbc96c51039449b3a, 0x3ff1429aaea92de0, 0xbc932fbf9af1369e,
+  0x3ff172b83c7d517b, 0xbc819041b9d78a76, 0x3ff1a35beb6fcb75, 0x3c8e5b4c7b4968e4,
+  0x3ff1d4873168b9aa, 0x3c9e016e00a2643c, 0x3ff2063b88628cd6, 0x3c8dc775814a8494,
+  0x3ff2387a6e756238, 0x3c99b07eb6c70572, 0x3ff26b4565e27cdd, 0x3c82bd339940e9da,
+  0x3ff29e9df51fdee1, 0x3c8612e8afad1256, 0x3ff2d285a6e4030b, 0x3c90024754db41d4,
+  0x3ff306fe0a31b715, 0x3c86f46ad23182e4, 0x3ff33c08b26416ff, 0x3c932721843659a6,
+  0x3ff371a7373aa9cb, 0xbc963aeabf42eae2, 0x3ff3a7db34e59ff7, 0xbc75e436d661f5e2,
+  0x3ff3dea64c123422, 0x3c8ada0911f09ebc, 0x3ff4160a21f72e2a, 0xbc5ef3691c309278,
+  0x3ff44e086061892d, 0x3c489b7a04ef80d0, 0x3ff486a2b5c13cd0, 0x3c73c1a3b69062f0,
+  0x3ff4bfdad5362a27, 0x3c7d4397afec42e2, 0x3ff4f9b2769d2ca7, 0xbc94b309d25957e4,
+  0x3ff5342b569d4f82, 0xbc807abe1db13cac, 0x3ff56f4736b527da, 0x3c99bb2c011d93ac,
+  0x3ff5ab07dd485429, 0x3c96324c054647ac, 0x3ff5e76f15ad2148, 0x3c9ba6f93080e65e,
+  0x3ff6247eb03a5585, 0xbc9383c17e40b496, 0x3ff6623882552225, 0xbc9bb60987591c34,
+  0x3ff6a09e667f3bcd, 0xbc9bdd3413b26456, 0x3ff6dfb23c651a2f, 0xbc6bbe3a683c88aa,
+  0x3ff71f75e8ec5f74, 0xbc816e4786887a9a, 0x3ff75feb564267c9, 0xbc90245957316dd4,
+  0x3ff7a11473eb0187, 0xbc841577ee049930, 0x3ff7e2f336cf4e62, 0x3c705d02ba15797e,
+  0x3ff82589994cce13, 0xbc9d4c1dd41532d8, 0x3ff868d99b4492ed, 0xbc9fc6f89bd4f6ba,
+  0x3ff8ace5422aa0db, 0x3c96e9f156864b26, 0x3ff8f1ae99157736, 0x3c85cc13a2e3976c,
+  0x3ff93737b0cdc5e5, 0xbc675fc781b57ebc, 0x3ff97d829fde4e50, 0xbc9d185b7c1b85d0,
+  0x3ff9c49182a3f090, 0x3c7c7c46b071f2be, 0x3ffa0c667b5de565, 0xbc9359495d1cd532,
+  0x3ffa5503b23e255d, 0xbc9d2f6edb8d41e2, 0x3ffa9e6b5579fdbf, 0x3c90fac90ef7fd32,
+  0x3ffae89f995ad3ad, 0x3c97a1cd345dcc82, 0x3ffb33a2b84f15fb, 0xbc62805e3084d708,
+  0x3ffb7f76f2fb5e47, 0xbc75584f7e54ac3a, 0x3ffbcc1e904bc1d2, 0x3c823dd07a2d9e84,
+  0x3ffc199bdd85529c, 0x3c811065895048de, 0x3ffc67f12e57d14b, 0x3c92884dff483cac,
+  0x3ffcb720dcef9069, 0x3c7503cbd1e949dc, 0x3ffd072d4a07897c, 0xbc9cbc3743797a9c,
+  0x3ffd5818dcfba487, 0x3c82ed02d75b3706, 0x3ffda9e603db3285, 0x3c9c2300696db532,
+  0x3ffdfc97337b9b5f, 0xbc91a5cd4f184b5c, 0x3ffe502ee78b3ff6, 0x3c839e8980a9cc90,
+  0x3ffea4afa2a490da, 0xbc9e9c23179c2894, 0x3ffefa1bee615a27, 0x3c9dc7f486a4b6b0,
+  0x3fff50765b6e4540, 0x3c99d3e12dd8a18a, 0x3fffa7c1819e90d8, 0x3c874853f3a5931e,
+]
+
+# `2^(i/4096)` for `i < 64`, each as a high and a low `F64`.
+fine_powers : List(U64)
+fine_powers = [
+  0x3ff0000000000000, 0x0000000000000000, 0x3ff000b175effdc7, 0x3c9ae8e38c59c72a,
+  0x3ff00162f3904052, 0xbc57b5d0d58ea8f4, 0x3ff0021478e11ce6, 0x3c94115cb6b16a8e,
+  0x3ff002c605e2e8cf, 0xbc8d7c96f201bb2e, 0x3ff003779a95f959, 0x3c984711d4c35ea0,
+  0x3ff0042936faa3d8, 0xbc80484245243778, 0x3ff004dadb113da0, 0xbc94b237da2025fa,
+  0x3ff0058c86da1c0a, 0xbc75e00e62d6b30e, 0x3ff0063e3a559473, 0x3c9a1d6cedbb9480,
+  0x3ff006eff583fc3d, 0xbc94acf197a00142, 0x3ff007a1b865a8ca, 0xbc6eaf2ea42391a6,
+  0x3ff0085382faef83, 0x3c7da93f90835f76, 0x3ff00905554425d4, 0xbc86a79084ab093c,
+  0x3ff009b72f41a12b, 0x3c986364f8fbe8f8, 0x3ff00a6910f3b6fd, 0xbc882e8e14e3110e,
+  0x3ff00b1afa5abcbf, 0xbc84f6b2a7609f72, 0x3ff00bcceb7707ec, 0xbc7e1a258ea8f71a,
+  0x3ff00c7ee448ee02, 0x3c74362ca5bc26f2, 0x3ff00d30e4d0c483, 0x3c9095a56c919d02,
+  0x3ff00de2ed0ee0f5, 0xbc6406ac4e81a646, 0x3ff00e94fd0398e0, 0x3c9b5a6902767e08,
+  0x3ff00f4714af41d3, 0xbc991b2060859320, 0x3ff00ff93412315c, 0x3c8427068ab22306,
+  0x3ff010ab5b2cbd11, 0x3c9c1d0660524e08, 0x3ff0115d89ff3a8b, 0xbc9e7bdfb3204be8,
+  0x3ff0120fc089ff63, 0x3c8843aa8b9cbbc6, 0x3ff012c1fecd613b, 0xbc734104ee7edae8,
+  0x3ff0137444c9b5b5, 0xbc72b6aeb6176892, 0x3ff01426927f5278, 0x3c7a8cd33b8a1bb2,
+  0x3ff014d8e7ee8d2f, 0x3c72edc08e5da99a, 0x3ff0158b4517bb88, 0x3c857ba2dc7e0c72,
+  0x3ff0163da9fb3335, 0x3c9b61299ab8cdb8, 0x3ff016f0169949ed, 0xbc990565902c5f44,
+  0x3ff017a28af25567, 0x3c870fc41c5c2d54, 0x3ff018550706ab62, 0x3c94b9a6e145d76c,
+  0x3ff019078ad6a19f, 0xbc7008eff5142bfa, 0x3ff019ba16628de2, 0xbc977669f033c7de,
+  0x3ff01a6ca9aac5f3, 0xbc909bb78eeead0a, 0x3ff01b1f44af9f9e, 0x3c9371231477ece6,
+  0x3ff01bd1e77170b4, 0x3c75e7626621eb5a, 0x3ff01c8491f08f08, 0xbc9bc72b100828a4,
+  0x3ff01d37442d5070, 0xbc6ce39cbbab8bbe, 0x3ff01de9fe280ac8, 0x3c816996709da2e2,
+  0x3ff01e9cbfe113ef, 0xbc8c11f5239bf536, 0x3ff01f4f8958c1c6, 0x3c8e1d4eb5edc6b4,
+  0x3ff020025a8f6a35, 0xbc9afb99946ee3f0, 0x3ff020b533856324, 0xbc98f06d8a148a32,
+  0x3ff02168143b0281, 0xbc82bf310fc54eb6, 0x3ff0221afcb09e3e, 0xbc9c95a035eb4176,
+  0x3ff022cdece68c4f, 0xbc9491793e46834c, 0x3ff02380e4dd22ad, 0xbc73e8d0d9c49090,
+  0x3ff02433e494b755, 0xbc9314aa16278aa4, 0x3ff024e6ec0da046, 0x3c848daf888e9650,
+  0x3ff02599fb483385, 0x3c856dc8046821f4, 0x3ff0264d1244c719, 0x3c945b42356b9d46,
+  0x3ff027003103b10e, 0xbc7082ef51b61d7e, 0x3ff027b357854772, 0x3c72106ed0920a34,
+  0x3ff0286685c9e059, 0xbc9fd4cf26ea5d0e, 0x3ff02919bbd1d1d8, 0xbc909f8775e78084,
+  0x3ff029ccf99d720a, 0x3c564cbba902ca28, 0x3ff02a803f2d170d, 0x3c94383ef231d206,
+  0x3ff02b338c811703, 0x3c94a47a505b3a46, 0x3ff02be6e199c811, 0x3c9e471202234680,
+]
