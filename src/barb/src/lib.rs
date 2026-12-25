@@ -147,6 +147,7 @@ pub(crate) use normalize::structural;
 pub(crate) use optimize::schedule;
 pub use optimize::{Optimized, optimize, optimize_watched, pass_names};
 pub use pieces::{ResultField, ReturnedPiece};
+pub use pretty::{Detail, Rendering};
 pub(crate) use program::shape;
 pub use program::{
     ConstructorDeclaration, NamedParameter, Program, constructor, parameter, peeled, type_shape,

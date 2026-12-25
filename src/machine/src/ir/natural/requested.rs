@@ -738,7 +738,7 @@ impl Requested {
             if let Some(mapped) = self.mapped {
                 mapped.fill_fresh(b, page, bytes);
             }
-            b.census_arena(page, bytes);
+            b.census_arena(bytes);
             let grown = add(b, total, bytes);
             self.store(b, TOTAL, grown);
             self.add_arena(b, page, bytes);

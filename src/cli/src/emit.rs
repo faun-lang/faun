@@ -1,8 +1,5 @@
-//! `faun emit`: print a stage of a program, whole or one definition of it.
-//!
-//! Enter through [`emit`]. Machine IR is printed as a reader wants it:
-//! constants where they are read, and no line for a conversion that only
-//! restates a value.
+//! `faun emit`: prints a program, or one of its definitions, as it is after a
+//! stage of the compiler or after one pass of a stage.
 
 mod storage;
 
@@ -36,13 +33,12 @@ impl Stage {
             Self::Machine => faun_machine::pass_names().collect(),
             Self::Claims => vec!["place"],
             Self::Target => targets::pass_names().collect(),
-            // A summary of the whole compilation, with no passes of its own.
             Self::Storage => vec![],
         }
     }
 }
 
-/// A borrowed result. Only the requested snapshots need rendering.
+/// A program after one pass. `emit` renders only the one that it prints.
 enum View<'a> {
     Barb(&'a barb::Program),
     Optimized(&'a barb::Optimized),
@@ -50,17 +46,70 @@ enum View<'a> {
 }
 
 impl View<'_> {
-    fn render(&self, only: Option<&str>) -> Result<String, Diagnostic> {
-        let text = match self {
-            Self::Barb(program) => program.render(),
-            Self::Optimized(program) => program.render(),
-            Self::Machine(program) => return rendered(program, only),
-        };
-        match only {
-            Some(name) => barb_definition(&text, name),
-            None => Ok(text),
+    fn render(&self, command: &EmitCommand) -> Result<String, Diagnostic> {
+        let only = command.only.as_deref();
+        match *self {
+            Self::Barb(program) => render_barb(program, barb::Detail::Code, only),
+            Self::Optimized(optimized) => {
+                let detail = if command.facts {
+                    barb::Detail::Facts(optimized)
+                } else {
+                    barb::Detail::Operations(optimized)
+                };
+                render_barb(optimized.program(), detail, only)
+            }
+            Self::Machine(program) => render_machine(program, only),
         }
     }
+}
+
+fn render_barb(
+    program: &barb::Program,
+    detail: barb::Detail<'_>,
+    only: Option<&str>,
+) -> Result<String, Diagnostic> {
+    let chosen = only.map(|name| {
+        named(name, program.functions_named(name), || {
+            let defined = program.functions().iter();
+            let defined = defined.filter(|function| function.body().is_some());
+            defined
+                .map(|function| program.name(function.name))
+                .collect()
+        })
+    });
+    Ok(program.render_with(barb::Rendering {
+        functions: chosen.transpose()?.as_deref(),
+        detail,
+    }))
+}
+
+fn render_machine(program: &Program, only: Option<&str>) -> Result<String, Diagnostic> {
+    let chosen = only.map(|name| {
+        named(name, program.functions_named(name), || {
+            let defined = program.functions().iter();
+            let defined = defined.filter(|function| function.body().is_some());
+            defined
+                .map(|function| program.name(function.name))
+                .collect()
+        })
+    });
+    Ok(program.render_with(Rendering {
+        functions: chosen.transpose()?.as_deref(),
+        detail: Detail::Compact,
+    }))
+}
+
+/// Returns `found`, the definitions called `name`. If there are none, the error
+/// lists the names in `defined`.
+fn named<'a, Id>(
+    name: &str,
+    found: Vec<Id>,
+    defined: impl FnOnce() -> Vec<&'a str>,
+) -> Result<Vec<Id>, Diagnostic> {
+    if found.is_empty() {
+        return Err(commands::unknown_definition(name, &defined()));
+    }
+    Ok(found)
 }
 
 fn visit(
@@ -106,7 +155,6 @@ fn visit(
 pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
     let stage = command.stage;
     let after = command.after.as_deref();
-    let only = command.only.as_deref();
     if stage == Stage::Storage {
         return emit_storage(command);
     }
@@ -121,16 +169,7 @@ pub(crate) fn emit(command: &EmitCommand) -> Result<(), Diagnostic> {
     let mut output = None;
     visit(stage, &command.source, command.target, |name, view| {
         if name == pass {
-            output = Some(match view {
-                View::Optimized(program) if command.facts => {
-                    let text = program.render_annotated();
-                    match only {
-                        Some(name) => barb_definition(&text, name),
-                        None => Ok(text),
-                    }
-                }
-                _ => view.render(only),
-            });
+            output = Some(view.render(command));
         }
     })?;
     let text =
@@ -157,7 +196,7 @@ fn unknown_storage(command: &EmitCommand) -> Diagnostic {
     commands::unknown_storage(name, &command.source)
 }
 
-/// The compiler's own view: layouts, machine parameters and why.
+/// Prints the layouts and machine parameters that the compiler chose, and why.
 fn emit_storage_facts(command: &EmitCommand) -> Result<(), Diagnostic> {
     let platform = faun_driver::platform(command.target).with_source_locations();
     let packages = resolve_packages(&command.source)?;
@@ -168,54 +207,4 @@ fn emit_storage_facts(command: &EmitCommand) -> Result<(), Diagnostic> {
         report = report.only(name).ok_or_else(|| unknown_storage(command))?;
     }
     print(format_args!("Target {}\n{report}", command.target.name()))
-}
-
-fn rendered(program: &Program, only: Option<&str>) -> Result<String, Diagnostic> {
-    let chosen = match only {
-        Some(name) => {
-            let named = program.functions_named(name);
-            if named.is_empty() {
-                let defined: Vec<&str> = program
-                    .functions()
-                    .iter()
-                    .filter(|function| function.body().is_some())
-                    .map(|function| program.name(function.name))
-                    .collect();
-                return Err(commands::unknown_definition(name, &defined));
-            }
-            Some(named)
-        }
-        None => None,
-    };
-    Ok(program.render_with(Rendering {
-        functions: chosen.as_deref(),
-        detail: Detail::Compact,
-    }))
-}
-
-/// The definitions of Barb's text called `name`. Barb prints a definition
-/// as a block that a blank line ends, its first line starting with its name.
-fn barb_definition(text: &str, name: &str) -> Result<String, Diagnostic> {
-    let blocks: Vec<&str> = text.split("\n\n").collect();
-    let chosen: Vec<&str> = blocks
-        .iter()
-        .filter(|block| definition_name(block) == Some(name))
-        .map(|block| block.trim_end())
-        .collect();
-    if chosen.is_empty() {
-        let names: Vec<&str> = blocks
-            .iter()
-            .filter_map(|block| definition_name(block))
-            .collect();
-        return Err(commands::unknown_definition(name, &names));
-    }
-    Ok(format!("{}\n", chosen.join("\n\n")))
-}
-
-/// The name of the definition a block of Barb's text prints, if it prints
-/// one and not a type.
-fn definition_name(block: &str) -> Option<&str> {
-    let header = block.lines().next().unwrap_or("");
-    let (named, _) = header.split_once('(')?;
-    (!named.contains(" = ")).then(|| named.trim_start_matches("start "))
 }
