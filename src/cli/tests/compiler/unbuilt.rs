@@ -278,12 +278,12 @@ fn compared_literal() {
 
 #[test]
 fn longer_literal_by_element() {
-    // PNG's tRNS for an RGB sample, three elements against three. The match
-    // by hand is taken in `key`'s arms, which decide it, where the
-    // comparison's call is not: some ten fuel a step.
+    // PNG's tRNS for an RGB sample, three elements against three. The literal
+    // is worked out before it is compared, where the comparison by hand stops
+    // at the first element that differs: some three fuel a step.
     assert_as_cheap(
         "unbuilt-literal-rgb",
-        8,
+        12,
         r"
         key : Nat -> List(Nat)
         key(at) -> if at % 4 == 0 then [] else [at % 2, at % 3, at % 5]
