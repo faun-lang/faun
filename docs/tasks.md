@@ -166,7 +166,7 @@ runs in place there, which means the same.
   | Two cores, 64            |         | 237,000 |
 
 - A program with tasks is larger and compiles more slowly. The room is 1.2 MB and takes
-  about 5 seconds.
+  about 7 seconds.
 - `try_every_order!` does not pretend new connections or writes that are cut short.
 - Values are copied about three times on their way between threads. A job could read its
   caller's memory where it lies, as the caller waits for it.

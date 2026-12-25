@@ -206,8 +206,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
   sockets' becomes a source.
 - The value kept with an operation says what to do next. That is what `async`
   generates and Faun writes down. Protocol libraries are pure steps, and
-  runners such as [http](../../examples/libraries/http/README.md) hide the
-  events.
+  runners such as [websocket](../../examples/libraries/websocket/README.md)'s server
+  hide the events. [Tasks](../tasks.md) have the compiler write it down.
 - `StopRequests` is a capability, since keeping a program from stopping is authority
   over it. Once what it returns is closed, the next Ctrl-C ends the program.
 
