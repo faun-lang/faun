@@ -385,3 +385,59 @@ fn head_and_fold_build_no_list() {
     let rendered = barb.program().render();
     assert!(!rendered.contains("-> List<Nat>"), "{rendered}");
 }
+
+/// `package` runs as `cases` say, from input to the line written, and Barb
+/// ends with a definition that `builds` a list, or with none.
+fn check_built(package: &Package, cases: &[(&str, &str)], builds: &str, built: bool) {
+    let program = package.compile();
+    for &(input, said) in cases {
+        assert_eq!(
+            program.run(input.as_bytes()),
+            Exited {
+                status: 0,
+                written: format!("{said}\n")
+            },
+            "{input:?}"
+        );
+    }
+    let barb =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64_LINUX))
+            .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64_LINUX);
+    let rendered = barb.program().render();
+    assert_eq!(rendered.contains(builds), built, "{rendered}");
+}
+
+/// Lists already held, joined by `flat_map` or `flatten` for a fold alone,
+/// are folded one after another where they lie. A search may stop inside
+/// one of them, so it still reads them joined.
+#[test]
+fn a_fold_over_joined_lists_builds_no_list() {
+    let joined = |read: &str| {
+        Package::new(
+            "joined",
+            &format!(
+                "main!(host) -> host.run_stdin!(app)
+
+                 app : {{stdin: List(U8), *}} -> Str
+                 app(input) -> (
+                   rows = input.stdin.map(|b| List.repeat(U16.wrap(b.to_nat()), (b % 4).to_nat()))
+                   order = List.range(rows.size() + 1).map(|i| i * 5 % 7)
+                   picked = order.flat_map(|i| rows.get(i).ok_or([]))
+                   \"${{{read}}}\"
+                 )"
+            ),
+        )
+    };
+    let folded = joined("picked.fold(7, |sum, x| (sum * 31 + x.to_nat()) % 65521)");
+    let cases = [
+        ("", "7"),
+        ("a", "314"),
+        ("abc", "42806"),
+        ("abcdefg", "21579"),
+    ];
+    check_built(&folded, &cases, "flat_map_into(v", false);
+    let searched = joined("picked.find_index(|x| x == 99).ok_or(50)");
+    let cases = [("", "50"), ("abc", "50"), ("abcdefg", "9")];
+    check_built(&searched, &cases, "flat_map_into(v", true);
+}
