@@ -1,20 +1,20 @@
-# A persistent min-heap that merges, after Okasaki's leftist heaps: a tree
-# whose every node costs no more than its children, and whose left child's
-# right spine is at least as long as its right child's. Merging walks two
-# right spines, which are logarithmically short, so two heaps become one in
-# logarithmic time, and a push and a pop are each a merge.
+# A persistent min-heap that can be merged, after Okasaki's leftist heaps. It is
+# a tree in which each node costs no more than its children, and each left
+# child's right spine is at least as long as the right child's. A merge walks
+# the two right spines, whose length is at most logarithmic in the size. A push
+# and a pop are each one merge.
 #
-# Where the `heap` library keeps one list written in place, this one is a
-# tree of cells, and an old version stays whole beside every new one: a
-# heap kept and pushed onto again costs only the path it changes, and two
-# heaps of any size merge without either being copied.
+# The `heap` library updates one list in place. This one is a tree, and a new
+# version shares most of its nodes with the old one, which stays valid. Pushing
+# onto a heap that is kept therefore copies only one path, and two heaps merge
+# without copying either whole.
 
 package {}
 
 export {Leftist}
 
 Leftist(k, v) : [Leaf, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
-  # The heap holding nothing.
+  # The heap with no entries.
   empty : Leftist(k, v)
   empty = Leaf
 
@@ -22,13 +22,12 @@ Leftist(k, v) : [Leaf, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
   is_empty(Leaf) -> True
   is_empty(Node(_, _, _, _, _)) -> False
 
-  # How many entries it holds, counted by walking every node.
+  # Returns the number of entries.
   size : Leftist(k, v) -> Nat
   size(Leaf) -> 0
   size(Node(_, _, _, left, right)) -> 1 + left.size() + right.size()
 
-  # Combines two heaps, preserving all entries, including equal keys.
-  # Walks the two right spines and shares unchanged subtrees.
+  # Merges two heaps, keeping every entry, including those with equal keys.
   merge : (Leftist(k, v), Leftist(k, v)) -> Leftist(k, v) where Ordered(k)
   merge(Leaf, heap) -> heap
   merge(heap, Leaf) -> heap
@@ -36,7 +35,7 @@ Leftist(k, v) : [Leaf, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
     joined(ka, va, left, merge(right, b))
   merge(a, Node(_, kb, vb, left, right)) -> joined(kb, vb, left, merge(a, right))
 
-  # The heap holding `value` too, at `key`.
+  # Returns the heap with `value` added at `key`.
   push : (Leftist(k, v), k, v) -> Leftist(k, v) where Ordered(k)
   push(heap, key, value) -> merge(heap, Node(1, key, value, Leaf, Leaf))
 
@@ -52,29 +51,30 @@ Leftist(k, v) : [Leaf, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
   pop(Leaf) -> Error(Empty)
   pop(Node(_, key, value, left, right)) -> Ok({key, value, rest: merge(left, right)})
 
-  # The heap of `entries`, each `(key, value)`, built by merging pairs of
-  # heaps, each round halving how many there are, so it takes linear time.
+  # Returns a heap of `entries`, each `(key, value)`.
   of_list : List((k, v)) -> Leftist(k, v) where Ordered(k)
   of_list(entries) ->
     merged_all(entries.map(|(key, value)| Node(1, key, value, Leaf, Leaf)))
 
-  # The entries cheapest first: every pop, in turn.
+  # Returns the entries in order, the smallest key first.
   to_list : Leftist(k, v) -> List((k, v)) where Ordered(k)
   to_list(heap) -> drained(heap, []).reverse()
 )
 
-# The right spine's length: how many steps down the right to an empty heap.
+# Returns the length of the right spine: the number of steps to the right to
+# reach an empty heap.
 rank : Leftist(k, v) -> Nat
 rank(Leaf) -> 0
 rank(Node(r, _, _, _, _)) -> r
 
-# A node over two heaps, the one with the longer right spine on the left.
+# Returns a node over two heaps, with the longer right spine on the left.
 joined : (k, v, Leftist(k, v), Leftist(k, v)) -> Leftist(k, v)
 joined(key, value, a, b)
   if rank(a) >= rank(b) then Node(rank(b) + 1, key, value, a, b)
   else Node(rank(a) + 1, key, value, b, a)
 
-# Every heap merged into one, neighbours a pair at a time.
+# Merges the heaps in rounds. Each round merges neighbours in pairs and halves
+# the number of heaps.
 merged_all : List(Leftist(k, v)) -> Leftist(k, v) where Ordered(k)
 merged_all([]) -> Leaf
 merged_all([one]) -> one
@@ -108,7 +108,7 @@ expect (
   Leftist.of_list(keys.map(|key| (key, {}))).to_list().map(|(key, _)| key)
     == keys.sort()
 )
-# Two heaps merge into one holding both, and each is still itself after.
+# A merged heap has the entries of both, and the originals do not change.
 expect (
   odd = Leftist.of_list([(5, 5), (1, 1), (3, 3)])
   even = nothing.push(4, "four").push(2, "two")
@@ -117,8 +117,7 @@ expect (
     & odd.size() == 3
     & even.peek() == Ok((2, "two"))
 )
-# A version kept is a heap of its own: pushing onto a popped heap leaves
-# the heap it came from as it was.
+# Pushing onto a popped heap does not change the heap it came from.
 expect (
   heap = Leftist.of_list([(4, 4), (2, 2), (6, 6)])
   heap
@@ -136,7 +135,7 @@ expect List.range(40)
 expect leftist(List.range(40).fold(nothing, |heap, n| heap.push(n * 37 % 41, "")))
 expect leftist(Leftist.of_list(List.range(33).map(|n| (n * 7 % 33, {}))))
 
-# Whether every node keeps the leftist rule, and costs no more than its
+# Returns whether every node keeps the leftist rule and costs no more than its
 # children.
 leftist : Leftist(Nat, v) -> Bool
 leftist(Leaf) -> True

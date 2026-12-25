@@ -1,11 +1,12 @@
-# A small site, served: files beneath where it runs are read as they are
-# asked for, `/` is `index.html`, `/hello/<name>` greets, by `?greeting=`
-# where it is given, and `/stats` says, as JSON, how many requests have
-# come and for what. `route!` is an effect, reading each file it serves
-# through the `Files` the site holds, and a name reaching above where it
-# runs, by `..`, is rejected as `Escapes`, so it is not found. Ctrl-C stops
-# it cleanly, saying what it served. How it counts and greets is pure, and
-# tested here.
+# Serves the files in the directory where it runs, reading each one when it is
+# requested. `/` is `index.html`, `/hello/<name>` returns a greeting that
+# `?greeting=` can change, and `/stats` returns the number of requests for each
+# path as JSON.
+#
+# `route!` is an effect, and reads files through the `Files` in the site's
+# state. A name that uses `..` to leave the directory fails as `Escapes`, so the
+# response is `404`. Ctrl-C stops the server, which then prints what it served.
+# The functions that count and greet are pure, and are tested here.
 #
 #     cd examples/site && faun run ../site.fn 8080
 
@@ -28,10 +29,10 @@ import faun {close_after!}
 import faun {Ip}
 import faun.host {Host, Files, IoError}
 
-# The site: where its files are, and what has been asked for.
+# The state of the site: its files and the counts of requests.
 Site = {files: Files, counts: Counts}
 
-# How many requests have come, and for which paths.
+# The number of requests, in total and for each path.
 Counts = {requests: Nat, paths: Map(Str, Nat)}
 
 main!(host) -> (
@@ -39,7 +40,7 @@ main!(host) -> (
   host.exit!(started!(host, port))
 )
 
-# Serve on `port`, or say why there is no such port.
+# Serves on `port`, or prints an error when the argument is not a port.
 started! : (Host, Result(U16, [Malformed, TooBig])) => U8
 started!(host, Ok(port)) -> (
   host.println!("serving http://127.0.0.1:${port}")
@@ -57,7 +58,7 @@ started!(host, Error(_)) -> (
   2
 )
 
-# The site after counting `request`, and what it returns.
+# Counts `request` and returns the new state and the response.
 route! : (Site, Request) => (Site, Response)
 route!(site, request) -> (
   now = {files: site.files, counts: counted(site.counts, request)}
@@ -73,7 +74,7 @@ answered!(site, {method: Get, segments: [name], *}) -> served!(site.files, name)
 answered!(_, {method: Get, *}) -> not_found
 answered!(_, _) -> with_header(text(405, "only GET\n"), "Allow", "GET")
 
-# The file `name`, read whole, or not found.
+# Reads the file `name` and returns it, or `not_found` when it cannot be read.
 served! : (Files, Str) => Response
 served!(files, name) -> (
   read = contents!(files, name)
@@ -95,22 +96,22 @@ content_type(name)
   if name.ends_with(".json") then "application/json"
   else "application/octet-stream"
 
-# A greeting for `name`, "Hello" unless the query gives another.
+# Returns a greeting for `name`, "Hello" unless the query gives another.
 greeted : (Request, Str) -> Response
 greeted(request, name) -> (
   greeting = param(request, "greeting").ok_or("Hello")
   text(200, "${greeting}, ${name}!\n")
 )
 
-# `counts` with `request` counted, by its path.
+# Returns `counts` with `request` added under its path.
 counted : (Counts, Request) -> Counts
 counted(counts, request) -> {
   requests: counts.requests + 1,
   paths: counts.paths.update_or(request.path, 0, |n| n + 1),
 }
 
-# What has been counted, as JSON: paths in order, so it reads the same each
-# time.
+# Returns the counts as JSON, with the paths sorted so that the text does not
+# depend on the map's order.
 stats : Counts -> Str
 stats(counts) -> (
   paths = counts.paths

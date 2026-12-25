@@ -1,6 +1,5 @@
-# The cache observed from outside: feed it a line of numbers, report which
-# were still warm when they came round again — every repeat within the last
-# four distinct numbers is a hit, anything older was evicted.
+# Counts how many numbers of a line are still in a cache of four when they come
+# again. A number is a hit when it is one of the last four distinct numbers.
 
 package {uses: {lru: "../src/lru"}}
 

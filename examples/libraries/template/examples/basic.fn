@@ -1,6 +1,6 @@
-# Build-time frontend for the sibling template library. The process boundary
-# supplies a template on stdin and a function name as the first argument.
-# From this library: faun run examples/basic.fn page < examples/basic.html
+# Compiles a template from standard input into Faun source. The first argument
+# is the name of the generated function. From this library's directory, run
+# `faun run examples/basic.fn page < examples/basic.html`.
 
 package {uses: {template: "../src/template"}}
 

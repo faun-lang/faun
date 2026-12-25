@@ -1,7 +1,6 @@
-# Counts the opponent's throws and returns the most frequent one with its
-# counter. Its state is the tally so far, so it is the one bot whose state
-# grows with the match; a tie goes to the earlier throw in Rock, Paper,
-# Scissors order, and the opener, with nothing counted yet, is Rock.
+# Throws whatever beats the opponent's most frequent throw so far, and opens
+# with Rock. Its state is the count of each throw. A tie goes to the earlier
+# throw in the order Rock, Paper, Scissors.
 
 export {Freq}
 

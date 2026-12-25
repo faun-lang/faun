@@ -1,6 +1,7 @@
-# A window that lights up for a second whenever something connects to a port, and
-# prints what it hears: a window, a socket, a timer and Ctrl-C, all waited for at once.
-# It sleeps until one of them has something, and draws only what changed.
+# A window that lights up for a second whenever something connects to a port,
+# and prints each event. It waits for the window, a socket, a timer and Ctrl-C
+# at once, sleeps until one of them is ready, and draws only when the picture
+# changes.
 #
 #     curl localhost:8080
 
@@ -58,8 +59,8 @@ listened!(host, poller, window) -> host.listeners.open!({
   )
 )
 
-# How many connections light the window, the picture it has asked for, and the last
-# one shown.
+# The number of connections that light the window, the picture that the window
+# has asked for, and the last one shown.
 Room = {lit: Nat, asked: Picture, shown: Picture}
 
 Picture : [Unasked, Picture(Nat, Nat, Bool)].(

@@ -3,8 +3,8 @@
 Use a persistent min-heap with a merge operation for combining priority
 queues.
 
-The tree shares unchanged parts with earlier
-versions; merge walks only the right spines. Prefer [heap](../heap/README.md)
+A new version of the tree shares its unchanged parts with the earlier one, and
+a merge walks only the right spines. Prefer [heap](../heap/README.md)
 for a list-backed queue that does not need merging.
 
 ## Examples

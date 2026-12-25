@@ -1,15 +1,14 @@
-# A graph no adjacency list holds: a maze's edges are evaluated from where
-# a cell is, each time they are asked for, and the library's searches walk
-# it all the same, since they ask of it only what `Walkable` asks: how many
-# nodes there are, and the edges leaving each. Returning every edge once as
-# well, which an undirected graph does, lets it be split into components.
+# Searches a maze that computes its edges on demand, without an adjacency list.
+# The library's searches only need the two functions of `Walkable`: the number
+# of nodes, and the edges that leave each. `components` also needs `edges`,
+# which returns every edge once.
 
 package {uses: {graph: "../src/graph"}}
 
 import graph {Edge, bfs, dfs, components, dijkstra, astar}
 
-# Cells numbered along each row, then down; a step between neighbours
-# costs one, and a wall is a cell no step enters or leaves.
+# The cells of a maze, numbered along each row and then down. A step between
+# neighbours costs one. A wall is a cell that no step enters or leaves.
 Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
   node_count : Maze -> Nat
   node_count(Maze({width, height, *})) -> width * height
@@ -30,7 +29,7 @@ Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
     open.map(|(_, next)| {target: next, weight: 1})
   )
 
-  # Every step once, from the earlier cell of the two.
+  # Returns every step once, from the earlier of its two cells.
   edges : Maze -> List((Nat, Nat, Nat))
   edges(maze) -> (
     cells = List.range(node_count(maze))
@@ -38,7 +37,7 @@ Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
   )
 )
 
-# The steps from `cell` to a later one.
+# Returns the steps from `cell` to a later one.
 forward_steps : (Maze, Nat) -> List((Nat, Nat, Nat))
 forward_steps(maze, cell) -> (
   steps = maze.edges_from(cell)
@@ -55,7 +54,7 @@ maze = Maze({width: 4, height: 3, walls: [5, 6, 10]})
 expect maze.edges_from(4) == [{target: 0, weight: 1}, {target: 8, weight: 1}]
 expect bfs(maze, 0) == [0, 1, 4, 2, 8, 3, 9, 7, 11]
 expect dfs(maze, 8) == [8, 9, 4, 0, 1, 2, 3, 7, 11]
-# Round the wall the long way: seven steps from one bottom corner to the
+# The route goes round the wall: seven steps from one bottom corner to the
 # other, along the top.
 expect (
   paths = dijkstra(maze, 8)
@@ -63,17 +62,18 @@ expect (
 )
 # A wall is a cell no step enters.
 expect dijkstra(maze, 0).cost(5) == Error(Unreachable)
-# Every cell but a wall is reached from the first, and each wall, which no
-# step enters, is a group of its own.
+# The first group has every cell except the walls, and each wall is a group of
+# its own.
 expect components(maze) == [[0, 1, 2, 3, 4, 7, 8, 9, 11], [5], [6], [10]]
 expect maze.edges_from(5) == []
 
-# A* guided by the steps a cell is from the goal, walls aside, which never
-# overestimates, finds a route as cheap as Dijkstra's.
+# The guess for A* is the number of steps to the goal if there were no walls. It
+# changes by at most one with each step, so the route costs the same as
+# Dijkstra's.
 expect astar(maze, 8, 11, |cell| manhattan(cell, 11)).map(.cost) == Ok(7)
 expect astar(maze, 0, 5, |cell| manhattan(cell, 5)) == Error(Unreachable)
 
-# How many steps apart two cells are, along rows and columns.
+# Returns the number of steps between two cells, along rows and columns.
 manhattan : (Nat, Nat) -> Nat
 manhattan(a, b) -> (
   (ax, ay) = (a % 4, a / 4)

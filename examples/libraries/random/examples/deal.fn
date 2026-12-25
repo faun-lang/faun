@@ -1,9 +1,6 @@
-# A deck of 52 dealt in an order nobody can predict: the generator is seeded
-# once from the host's entropy, and every draw after that is pure.
-#
-# Only the seed is effectful. The shuffle is the same pure `shuffle` a fixed
-# seed drives, so a run that needs repeating is the same program passed the
-# seed it printed.
+# Deals a deck of 52 in an unpredictable order. Only reading the seed from the
+# host's entropy is an effect. `shuffle` is pure, and gives the same order for
+# the same generator.
 
 package {uses: {random: "../src/random"}}
 

@@ -1,11 +1,11 @@
-# Lines. A line ends where what follows cannot continue it. A `(` continues a
-# line only as a call's, which touches what it calls. Line breaks and
-# indentation carry no meaning.
+# An expression ends where the next token cannot continue it. A `(` continues
+# one only as a call, when it touches the function it calls. Line breaks and
+# indentation have no meaning.
 
 # fmt: off
 
-# A body of several lines is a block: its bindings, one to a line, then its
-# answer, in parentheses.
+# A body of several lines is a block in parentheses: its bindings, one to a
+# line, and then its result.
 area : (Nat, Nat) -> Nat
 area(width, height) -> (
   inner_width = width - 2
@@ -22,7 +22,8 @@ answer =
 
 expect answer == 42
 
-# An operator carries a line on, at its end or at the next one's start.
+# An operator continues an expression, from the end of a line or the start of
+# the next.
 total : (Nat, Nat, Nat) -> Nat
 total(a, b, c) ->
   a +
@@ -40,7 +41,7 @@ difference(a, b) -> (
 
 expect difference(5, 3) == 2
 
-# So a line negating its value begins with `(`.
+# So a line that negates its value begins with `(`.
 negated : Int -> Int
 negated(a) -> (
   b = a * 2
@@ -68,8 +69,8 @@ commented(n) -> n        # a clause
 
 expect commented(1) == 1
 
-# A block stands wherever an expression does, and its names leave with it:
-# `inner` here is the block's, and gone after it.
+# A block can be used wherever an expression can. Its names are local, so
+# `inner` is out of scope after this block.
 scaled : Nat -> List(Nat)
 scaled(n) -> [1, 2, 3].map(|x| (
   inner = x * n
@@ -89,7 +90,7 @@ nested(n) -> (
 
 expect nested(1) == 5
 
-# A guard is an expression, so it may be a block too.
+# A guard is an expression, so it can be a block too.
 large : Nat -> Bool
 large(n)
   if (

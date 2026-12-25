@@ -1,8 +1,6 @@
-# Files opened by one recursion and closed by another, each walking its
-# list a clause at a time. The files opened so far go back up as a list,
-# and a walk over them uses each up. A test destructures what opening
-# returned, and arms say what reading met. Every file opened is closed
-# once, which is checked, not trusted.
+# One recursive function opens the files and returns them in a list. Another
+# writes to each and closes it. The compiler checks that every file is closed
+# exactly once.
 
 import faun {close_after!}
 import faun.host {Host, Files, OutputFile, OutputMode.*}
@@ -14,11 +12,12 @@ main!(host) -> (
   host.exit!(U8.wrap(written))
 )
 
-# Each name that opens, written its own name and closed: how many were.
+# Writes its own name to each file that opens, closes it, and returns how many
+# were written and closed without an error.
 batch! : (Files, List(Str)) => Nat
 batch!(files, names) -> writing!(opening!(files, names))
 
-# Each of `names` that opens for writing, with its file.
+# Returns each of `names` that opens for writing, with its file.
 opening! : (Files, List(Str)) => List((Str, OutputFile))
 opening!(_, []) -> []
 opening!(files, [name, *names]) -> (
@@ -30,8 +29,8 @@ opening!(files, [name, *names]) -> (
   )
 )
 
-# How many of `opened` were written their name and closed well. Each is
-# closed, whatever writing it met.
+# Writes each file's name to it and closes it, even when the write fails.
+# Returns how many were written and closed without an error.
 writing! : List((Str, OutputFile)) => Nat
 writing!([]) -> 0
 writing!([(name, file), *opened]) -> (
@@ -40,7 +39,7 @@ writing!([(name, file), *opened]) -> (
   if wrote.is_ok() then others + 1 else others
 )
 
-# What each of `names` holds, written out in turn.
+# Writes the contents of each of `names` to standard output, in turn.
 echoed! : (Host, List(Str)) => {}
 echoed!(_, []) -> {}
 echoed!(host, [name, *names]) -> (
@@ -48,7 +47,8 @@ echoed!(host, [name, *names]) -> (
   echoed!(host, names)
 )
 
-# What `name` holds, or nothing where it cannot be opened or read.
+# Returns the contents of `name`, or an empty list when it cannot be opened or
+# read.
 read_back! : (Files, Str) => List(U8)
 read_back!(files, name) -> files.open!(name) is (
   Ok(file) then close_after!(file, .read_all!()).ok_or([])

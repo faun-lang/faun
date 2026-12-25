@@ -1,15 +1,15 @@
-# Wayland's wire format: each message is the object it is for, its size and
-# opcode in one word, and its arguments, each in whole little-endian words.
+# Wayland's wire format. A message is the id of its object, a word with its size
+# and opcode, and its arguments, each in whole little-endian words.
 # https://wayland.freedesktop.org/docs/html/ch04.html#sect-Protocol-Wire-Format
 
 export {Message, request, uint, int, string, split, word, signed, fixed, text}
 
-# A message received: the object it is from, which of its events, and the
-# arguments' bytes.
+# A message from the compositor: the object it is from, the number of the event,
+# and the bytes of the arguments.
 Message = {object: Nat, opcode: Nat, arguments: List(U8)}
 
-# A request to an object, with its arguments as `uint`, `int` and `string`
-# write them.
+# Returns the bytes of a request to an object. The arguments are written by
+# `uint`, `int` and `string`.
 request : (Nat, Nat, List(List(U8))) -> List(U8)
 request(object, opcode, arguments) -> (
   body = arguments.flatten()
@@ -28,8 +28,8 @@ expect int(-1) == [255, 255, 255, 255]
 expect int(-2) == [254, 255, 255, 255]
 expect int(258) == [2, 1, 0, 0]
 
-# Text as its length with the zero that ends it, its bytes and that zero, and
-# zeros to the next whole word.
+# Returns text as its length, its bytes and a zero, padded with zeros to a whole
+# word. The length includes the first zero.
 string : Str -> List(U8)
 string(value) -> (
   bytes = value.to_utf8().append(0)
@@ -38,8 +38,8 @@ string(value) -> (
 expect string("wl_shm") == [7, 0, 0, 0, 'w', 'l', '_', 's', 'h', 'm', 0, 0]
 expect string("abc") == [4, 0, 0, 0, 'a', 'b', 'c', 0]
 
-# The whole messages at the start of bytes received, and the bytes of any
-# message not yet whole after them.
+# Returns the whole messages at the start of the bytes received, and the bytes
+# left after them.
 split : List(U8) -> (List(Message), List(U8))
 split(bytes) -> split_from(bytes, [])
 
@@ -63,7 +63,7 @@ expect split(request(1, 2, []).concat(request(4, 1, [uint(9)]))) == (
   [],
 )
 
-# The unsigned word at a place in the arguments, or zero past their end.
+# Returns the unsigned word at a place in the arguments, or zero past their end.
 word : (List(U8), Nat) -> Nat
 word(bytes, at) ->
   [3, 2, 1, 0].fold(0, |value, k| (value << 8) | bytes.get(at + k).ok_or(0).to_nat())
@@ -77,14 +77,15 @@ signed(bytes, at) -> (
 expect signed(int(-5), 0) == -5
 expect signed(int(7), 0) == 7
 
-# A fixed-point number at a place, with eight bits after the point, rounded
-# down to a whole number.
+# Returns the fixed-point number at a place, rounded down to a whole number. It
+# has eight bits after the point.
 fixed : (List(U8), Nat) -> Int
 fixed(bytes, at) -> signed(bytes, at) / 256
 expect fixed(int(640), 0) == 2
 expect fixed(int(-1), 0) == -1
 
-# The text at a place, without the zero that ends it, and the place after it.
+# Returns the text at a place, without the zero that ends it, and the place
+# after it.
 text : (List(U8), Nat) -> (Str, Nat)
 text(bytes, at) -> (
   length = word(bytes, at)

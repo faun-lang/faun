@@ -1,8 +1,8 @@
-# Which nodes belong together. An undirected graph's components need no
-# walk: each edge joins the sets of its two ends. A directed graph's
-# strongly connected components are Kosaraju's: one depth-first walk of
-# every node says the order it leaves them in, and walks of the graph turned
-# round, from the last left first, each enter one component.
+# Groups connected nodes. For an undirected graph, each edge joins the sets of
+# its two ends, without a walk. For a directed graph, Kosaraju's algorithm finds
+# the strongly connected components. A depth-first walk of every node records
+# the order in which it leaves them. Walks of the reversed graph, starting from
+# the last node left, then enter one component each.
 
 import edge {Walkable, targets}
 import walk {groups_from, unseen}
@@ -10,9 +10,9 @@ import unionfind {UnionFind}
 
 export {components, strong_components}
 
-# The nodes grouped by which edges join them, each group in increasing
-# order and the groups by their least node. A node no edge touches is its
-# own group.
+# Groups the nodes that edges connect. Each group is in increasing order, and
+# the groups are in the order of their least nodes. A node without edges is a
+# group of its own.
 components : g -> List(List(Nat))
   where g.node_count : g -> Nat & g.edges : g -> List((Nat, Nat, e))
 components(graph) -> graph
@@ -22,9 +22,9 @@ components(graph) -> graph
   )
   .groups()
 
-# The nodes grouped by which reach which both ways, each group in the order
-# a walk of the graph turned round enters it, and the groups so that every
-# edge between two goes from an earlier group to a later one.
+# Groups the nodes that can reach each other in both directions. An edge between
+# two groups always goes from an earlier group to a later one. The nodes of a
+# group are in the order that a walk of the reversed graph enters them.
 strong_components : g -> List(List(Nat)) where Walkable(g, e) & g.reversed : g -> g
 strong_components(graph) -> (
   left = leaving_order(graph)
@@ -34,8 +34,8 @@ strong_components(graph) -> (
 
 Step = [Enter(Nat), Leave(Nat)]
 
-# Every node in the order a depth-first walk from each node in turn leaves
-# it: after every node it was first to reach.
+# Returns every node in the order that depth-first walks leave them. A walk
+# leaves a node after every node that it first reached from there.
 leaving_order : g -> List(Nat) where Walkable(g, e)
 leaving_order(graph) -> (
   nodes = List.range(graph.node_count())
@@ -43,9 +43,9 @@ leaving_order(graph) -> (
   left
 )
 
-# Every node `steps` leaves after `left`, and what was entered. Entering a
-# node not entered before follows each of its edges and then leaves it;
-# leaving it records it.
+# Returns the nodes that have been entered, and `left` followed by every node
+# that `steps` leaves. Entering a node for the first time follows each of its
+# edges and then leaves it.
 stepping : (g, List(Step), List(Bool), List(Nat)) -> (List(Bool), List(Nat))
   where Walkable(g, e)
 stepping(_, [], seen, left) -> (seen, left)

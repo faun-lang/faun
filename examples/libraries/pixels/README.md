@@ -1,17 +1,17 @@
 # pixels
 
-Run a program in a window, on every target that opens one.
+Run a program in a window, on every target that can open one.
 
-A program is two pure functions: a step from its state and a frame's events
-to its next state, and a colour for each pixel of a state. The library
-passes them a window's frames and presents what they draw, so the program
-never names a target and its steps are tested without a window.
+A program is two pure functions. One takes the state and a frame's events and
+returns the next state. The other returns the colour of each pixel for a state.
+The library passes them the window's frames and shows what they draw, so they
+are the same on every target and are tested without a window.
 
 The library takes any value with a window's `watch_with!`, `events!`, `present!`
-and `close!`. Each target that opens windows makes one in its own way: macOS's
-host opens one over AppKit, and Linux's over Wayland. So a program has an
-entry for each target, named for it, a few lines that open the window and
-pass it here, and its rules in a package every entry uses.
+and `close!`. The host on macOS opens a window over AppKit, and on Linux the
+[wayland](../wayland/README.md) library opens one. So a program has a short
+entry for each target, named after it, which opens the window and passes it to
+this library. The program's rules are in a package that every entry uses.
 
 ## Examples
 

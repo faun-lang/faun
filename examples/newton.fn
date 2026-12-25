@@ -1,8 +1,7 @@
-# Newton's method: from a guess `x`, step to `x - f(x)/f'(x)` until `f(x)`
-# is within tolerance of zero, giving up after `n` steps. The two functions
-# are passed by name, as any function argument is. A root the method never
-# reaches, because the guess was poor or the derivative vanished, returns
-# `NoConvergence` once the steps run out, rather than looping.
+# Newton's method. From a guess `x`, it steps to `x - f(x)/f'(x)` until `f(x)`
+# is within tolerance of zero. The two functions are passed by name, like any
+# function argument. It returns `NoConvergence` when `n` steps do not reach a
+# root, as after a poor guess or where the derivative is zero.
 
 package {}
 
@@ -25,8 +24,8 @@ root_two = newton(f, df, 2.0, 50)
 
 expect root_two.ok_or(0.0).to_fixed(12) == "1.414213562373"
 expect newton(f, df, 2.0, 2).is_error()
-# From zero the derivative vanishes, the first step is infinite, and the
-# iteration never settles: the fuel runs out and the failure is reported.
+# The derivative at zero is zero, so the first step is infinite and the
+# iteration never settles. The steps run out, and the result is an error.
 expect newton(f, df, 0.0, 50) == Error(NoConvergence)
 
 # `faun run examples/newton.fn` prints the square root of two.

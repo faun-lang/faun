@@ -1,9 +1,9 @@
-# Regular expressions by Brzozowski derivatives. The derivative of a regex
-# by a byte is the regex matching what may follow that byte, so a text
-# matches where the derivative by each of its bytes in turn matches the
-# empty text. No backtracking and no automaton: one pass over the text,
-# simplifying as it goes, so `(a*)*b`, which makes a backtracking matcher
-# take exponential time, takes linear time here.
+# Regular expressions by Brzozowski derivatives. The derivative of a regex by a
+# byte is the regex matching what may follow that byte. A text matches when its
+# bytes, taken as derivatives one after another, leave a regex that matches the
+# empty text. Each derivative is simplified, and the text is read once. So
+# `(a*)*b`, which takes a backtracking matcher exponential time, takes linear
+# time here.
 #
 #     faun run regex.fn 'a(b|c)*d' ad abcbd abx
 
@@ -16,14 +16,14 @@ Regex : [
   Alt(Regex, Regex),
   Star(Regex),
 ].(
-  # Whether it matches the empty text.
+  # Returns whether the regex matches the empty text.
   nullable : Regex -> Bool
   nullable(Nothing | Any | Char(_)) -> False
   nullable(Empty | Star(_)) -> True
   nullable(Seq(a, b)) -> a.nullable() & b.nullable()
   nullable(Alt(a, b)) -> a.nullable() | b.nullable()
 
-  # What may follow `byte`.
+  # Returns the regex that matches what may follow `byte`.
   derive : (Regex, U8) -> Regex
   derive(Nothing | Empty, _) -> Nothing
   derive(Any, _) -> Empty
@@ -41,10 +41,10 @@ Regex : [
   compare : (Regex, Regex) -> Order
 )
 
-# A sequence and a choice, simplified as they are built, which keeps every
-# derivative small. A sequence nests to the right, so a derivative rebuilds
-# only its front, and a choice keeps its alternatives in order, each once,
-# so two choices of the same alternatives are the same regex.
+# Builds a sequence or a choice, simplified to keep every derivative small. A
+# sequence nests to the right, so a derivative rebuilds only its front. A choice
+# has its alternatives in order, each once, so two choices of the same
+# alternatives are equal.
 seq : (Regex, Regex) -> Regex
 seq(Nothing, _) -> Nothing
 seq(_, Nothing) -> Nothing
@@ -66,8 +66,8 @@ alt(a, b)
   if a > b then Alt(b, a)
   else Alt(a, b)
 
-# The usual syntax: `|` between alternatives, `*` after what repeats,
-# parentheses, `.` for any byte and `\` before a byte meant as itself.
+# Parses the usual syntax: `|` between alternatives, `*` after a repeated part,
+# parentheses, `.` for any byte and `\` before a byte that stands for itself.
 parse : Str -> Result(Regex, [Malformed])
 parse(text) -> (
   (regex, rest) = alternatives(text.to_utf8())?
@@ -121,8 +121,8 @@ expect parse("(ab") == Error(Malformed)
   & parse("*a") == Error(Malformed)
   & parse("a)") == Error(Malformed)
 
-# The pattern that sends a backtracking matcher exponential, on forty
-# bytes that fail at the end, and on ten thousand.
+# A backtracking matcher takes exponential time on this pattern. Both texts fail
+# at the end, after forty bytes and after ten thousand.
 expect !matching("(a*)*b", "a".repeat(40)) & !matching("(a*)*b", "a".repeat(10000))
 
 app : {args: List(List(U8))} -> Str
