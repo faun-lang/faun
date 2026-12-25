@@ -45,9 +45,12 @@ Stream : [Stream(U32)].(
 )
 
 open! : (List(U8), Nat, Nat) => Nat
-# A name given another, in place of the file there, and a name removed.
+
+# A path renamed to another, and a file removed, both below the first directory
+# the runner passes.
 rename! : (List(U8), List(U8)) => Nat
 remove! : List(U8) => Nat
+
 random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 sleep! : (Nat, U64) => Nat

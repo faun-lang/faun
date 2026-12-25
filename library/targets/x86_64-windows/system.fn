@@ -10,6 +10,7 @@ export {
   Opened.*,
   Stream.*,
   open!,
+  open_with!,
   random!,
   clock!,
   sleep!,
@@ -28,10 +29,10 @@ Opened : [Opened(U32)].(
   write_at! : (Opened, List(U8), U64) => Nat
   size! : Opened => Nat
   sync! : Opened => Nat
-  # What the bytes say changed about the file, in the layout that the class
-  # names.
-  set_information! : (Opened, List(U8), Nat) => Nat
   close! : Opened => Nat
+  # What is open changed by a structure of `NtSetInformationFile`, of the class
+  # with the number. Its bytes must be no more than 65534.
+  set_information! : (Opened, List(U8), Nat) => Nat
 )
 
 # One of the streams a program starts with, which it never closes: 0, 1 and 2.
@@ -42,9 +43,10 @@ Stream : [Stream(U32)].(
   read_console! : (Stream, Nat) => (List(U8), Nat)
 )
 
-# A path opened as the disposition, the options and the access of
-# `NtCreateFile` say.
-open! : (List(U8), Nat, Nat, Nat) => Nat
+open! : (List(U8), Nat, Nat) => Nat
+# What is at a path, a file or not, opened with an access and the options of
+# `NtCreateFile`.
+open_with! : (List(U8), Nat, Nat) => Nat
 random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 sleep! : (Nat, U64) => Nat

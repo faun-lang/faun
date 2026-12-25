@@ -177,6 +177,8 @@ pub(crate) const ROUTINES: Routines = &[
     ("close!", system_call::<3>),
     ("open!", open),
     ("open_in!", open_in),
+    ("rename_in!", rename_in),
+    ("remove_in!", remove_in),
     ("status!", status),
     ("seek!", system_call::<8>),
     ("read_directory!", system_call::<217>),
@@ -232,8 +234,6 @@ pub(crate) const ROUTINES: Routines = &[
     ("write_at!", system_call::<18>),
     ("resize!", system_call::<77>),
     ("sync!", system_call::<74>),
-    ("rename_in!", rename_in),
-    ("remove_in!", remove_in),
     ("send_handle!", send_handle),
     ("memory_file!", memory_file),
     ("open_pipe!", open_pipe),
@@ -477,6 +477,20 @@ fn open_beneath(
     builder.system_call(SYS_OPENAT2, &[directory, path, how, size])
 }
 
+const SYS_RENAMEAT: u16 = 264;
+const SYS_UNLINKAT: u16 = 263;
+
+/// The kernel reads each name to its zero byte, so no length is passed on.
+fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    builder.system_call(SYS_RENAMEAT, &[args[0], args[1], args[3], args[4]])
+}
+
+/// No flags removes only what is not a directory.
+fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let flags = builder.word(0);
+    builder.system_call(SYS_UNLINKAT, &[args[0], args[1], flags])
+}
+
 /// `fstat` fills a `struct stat` in the frame, and the routine returns the
 /// size it holds, or `-errno`.
 fn size(builder: &mut Builder, args: &[VReg]) -> VReg {
@@ -484,24 +498,6 @@ fn size(builder: &mut Builder, args: &[VReg]) -> VReg {
     let answer = builder.system_call(SYS_FSTAT, &[args[0], stat]);
     let size = builder.load(Width::Word, stat, STAT_SIZE);
     builder.select(answer, answer, size)
-}
-
-const SYS_RENAMEAT: u16 = 264;
-const SYS_UNLINKAT: u16 = 263;
-
-/// Gives the path in the first directory the second path in the second one,
-/// in place of the file there.
-fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let &[from, old, _, to, new, _] = args else {
-        unreachable!("two directories, and two paths with their lengths");
-    };
-    builder.system_call(SYS_RENAMEAT, &[from, old, to, new])
-}
-
-/// Removes the path in the directory, unless it is a directory itself.
-fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let no_flags = builder.word(0);
-    builder.system_call(SYS_UNLINKAT, &[args[0], args[1], no_flags])
 }
 
 const SYS_PREAD64: u16 = 17;

@@ -11,8 +11,6 @@ import shared.types {
   WriteError,
   SyncError,
   CloseError,
-  RenameError,
-  RemoveError,
 }
 import shared.streams {
   filled,
@@ -25,6 +23,7 @@ import shared.streams {
 import shared.lines {
   fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
 }
+import paths {rename_beneath!, remove_beneath!}
 import streams {room, without_writing, read_count}
 import calls {
   Handle,
@@ -33,8 +32,6 @@ import calls {
   outcome,
   sized,
   open_file!,
-  rename_file!,
-  remove_file!,
   sync_file!,
   read_error,
   write_error,
@@ -50,9 +47,8 @@ export {Files.*, InputFile.*, OutputFile.*, EditFile}
 # byte returns `Error(Malformed)`.
 #
 # A link that leaves it also returns `Error(Escapes)`, and on Windows every
-# link does. On macOS 15 the error may be `Error(Denied)`. A reserved name on
-# Windows, such as `CON`, returns `Error(Malformed)`. A WebAssembly runner
-# chooses the directory, and may return `Error(Denied)` for a path that leaves it.
+# link does. On macOS 15 and WASI the error may be `Error(Denied)`. A reserved
+# name on Windows, such as `CON`, returns `Error(Malformed)`.
 #
 # On WASI, paths start at the first folder that the runtime gives the program.
 # If it gives none, every open fails.
@@ -90,23 +86,26 @@ Files : [Files].(
   open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
   open_edit!(_, name, mode) -> open_file!(name, Editing(mode)).map(EditFile)
 
-  # Renames a file. Replaces any file that has the new name in one step, so
-  # that another program finds either the old file or the new one. Both names
-  # remain as they were on failure.
+  # Renames the file at the first path to the second, replacing any file there.
+  # The second path can be in another directory.
   #
-  # Moves the file if the new name is in another directory, or returns
-  # `Error(CrossesFileSystems)` if that is on another file system. Renames a
-  # link itself, not the file it leads to.
-  rename! : (Files, Str, Str) => Result({}, RenameError)
-  rename!(_, from, to) -> rename_file!(from, to)
+  # Another program that opens the second path finds the old file or the new
+  # one, never a part of one. To replace a file safely, write a new file beside
+  # it, close it, then rename it.
+  #
+  # Also renames a directory, if nothing is at the second path. Renames a
+  # symbolic link itself. Returns `Error(Missing)` if the first path or the
+  # directory of the second does not exist, and `Error(Unsupported)` if the
+  # paths are on different file systems. After an error, both paths are
+  # unchanged.
+  rename! : (Files, Str, Str) => Result({}, OpenError)
+  rename!(_, from, to) -> rename_beneath!(from, to)
 
-  # Removes a file, or a link without the file it leads to. The contents
-  # remain for whatever has the file open.
+  # Removes a file, or a symbolic link itself.
   #
-  # Returns `Error(IsADirectory)` for a directory. On macOS the error is
-  # `Error(Denied)`.
-  remove! : (Files, Str) => Result({}, RemoveError)
-  remove!(_, name) -> remove_file!(name)
+  # Returns `Error(IsADirectory)` for a directory, or `Error(Denied)` on macOS.
+  remove! : (Files, Str) => Result({}, OpenError)
+  remove!(_, name) -> remove_beneath!(name)
 )
 
 # A file open to be read, from its start on. Call `close!` when finished.

@@ -3,7 +3,6 @@
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use crate::support;
@@ -78,81 +77,6 @@ fn a_directory_opens_but_does_not_read() {
             "Error(IsADirectory)\n",
             "{target}"
         );
-    }
-}
-
-/// Renames and removes each name in turn, and prints what the system said.
-const RENAMES: &str = r#"main!(host) -> (
-  [
-    ("old", "new"), ("new", "taken"), ("taken", "folder/moved"),
-    ("missing", "new"), ("folder/moved", "none/moved"), ("folder/moved", "folder/moved/x"),
-    ("folder/moved", "full"), ("folder/moved", "../out"), ("../out", "in"),
-    ("folder/moved", "above/out"), ("empty", "kept"), ("link", "folder/link"),
-  ].each!(|(from, to)| (
-    renamed = host.files.rename!(from, to)
-    host.println!("${from} ${to}: ${renamed}")
-  ))
-  ["folder/moved", "folder/moved", "folder/link", "full", "../out", "above/out", "none/x", "kept/x", "a\0"].each!(|name| (
-    removed = host.files.remove!(name)
-    host.println!("${name}: ${removed}")
-  ))
-  host.exit!(0)
-)"#;
-
-/// A file under each name in `RENAMES` that has one, a full directory, an
-/// empty one, and links to a file and to outside.
-fn plant(tree: &Path) {
-    for name in ["old", "taken", "kept"] {
-        fs::write(tree.join(name), name).unwrap();
-    }
-    for name in ["folder", "full", "empty"] {
-        fs::create_dir_all(tree.join(name)).unwrap();
-    }
-    fs::write(tree.join("full/inside"), "").unwrap();
-    for (to, link) in [("kept", "link"), ("..", "above")] {
-        let _ = fs::remove_file(tree.join(link));
-        std::os::unix::fs::symlink(to, tree.join(link)).unwrap();
-    }
-}
-
-fn renamed_and_removed(escapes: &str) -> String {
-    format!(
-        "old new: Ok({{}})\n\
-         new taken: Ok({{}})\n\
-         taken folder/moved: Ok({{}})\n\
-         missing new: Error(Missing)\n\
-         folder/moved none/moved: Error(Missing)\n\
-         folder/moved folder/moved/x: Error(NotADirectory)\n\
-         folder/moved full: Error(IsADirectory)\n\
-         folder/moved ../out: Error({escapes})\n\
-         ../out in: Error({escapes})\n\
-         folder/moved above/out: Error({escapes})\n\
-         empty kept: Error(NotADirectory)\n\
-         link folder/link: Ok({{}})\n\
-         folder/moved: Ok({{}})\n\
-         folder/moved: Error(Missing)\n\
-         folder/link: Ok({{}})\n\
-         full: Error(IsADirectory)\n\
-         ../out: Error({escapes})\n\
-         above/out: Error({escapes})\n\
-         none/x: Error(Missing)\n\
-         kept/x: Error(NotADirectory)\n\
-         a\0: Error(Malformed)\n"
-    )
-}
-
-#[test]
-fn files_are_renamed_and_removed() {
-    let package = support::Package::new("renamed-files", RENAMES);
-    let tree = package.root();
-    // Wasmtime says that a name reaching above is one the program may not
-    // use.
-    for (target, escapes) in [("x86_64-linux", "Escapes"), ("wasm32-wasi", "Denied")] {
-        plant(tree);
-        let expected = renamed_and_removed(escapes);
-        assert_eq!(run_within(&package, target), expected, "{target}");
-        assert_eq!(fs::read_to_string(tree.join("kept")).unwrap(), "kept");
-        assert!(!tree.join("old").exists() && !tree.join("taken").exists());
     }
 }
 

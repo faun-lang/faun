@@ -88,7 +88,7 @@ header, above every other line but a comment:
 ```ruby ignore
 package {
   uses: {
-    flate: "../../flate/src/flate",
+    regex: "../../regex/src/regex",
     json: "https://example.org/json/1.2.0/HASH.tar.zst"
   },
   faun: "0.1"

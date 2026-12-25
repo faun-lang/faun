@@ -16,8 +16,6 @@ import faun.host {
   WriteError,
   SyncError,
   CloseError,
-  RenameError,
-  RemoveError,
   Entropy,
   MonotonicClock,
   Instant,
@@ -28,10 +26,10 @@ import faun.host {
 files_open_edit! : (Files, Str, EditMode) => Result(EditFile, OpenError)
 files_open_edit!(files, name, mode) -> files.open_edit!(name, mode)
 
-files_rename! : (Files, Str, Str) => Result({}, RenameError)
+files_rename! : (Files, Str, Str) => Result({}, OpenError)
 files_rename!(files, from, to) -> files.rename!(from, to)
 
-files_remove! : (Files, Str) => Result({}, RemoveError)
+files_remove! : (Files, Str) => Result({}, OpenError)
 files_remove!(files, name) -> files.remove!(name)
 
 output_sync! : OutputFile => Result({}, SyncError)

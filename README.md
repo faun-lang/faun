@@ -171,5 +171,4 @@ With [just](https://just.systems) installed, `just check` runs the lints. `just 
 - [cargo-nextest](https://nexte.st)
 - [Wasmtime](https://wasmtime.dev)
 - `sim65`, from [cc65](https://cc65.github.io)
-- `gzip`
 - `python3` with the package `unicorn`

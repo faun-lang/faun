@@ -9,8 +9,6 @@ import shared.types {
   WriteError,
   SyncError,
   CloseError,
-  RenameError,
-  RemoveError,
 }
 import system {Handle.*, Stream.*, open!, rename!, remove!, sleep!}
 
@@ -28,9 +26,10 @@ export {
   is_passing,
   Access.*,
   open_file!,
-  rename_file!,
-  remove_file!,
   sync_file!,
+  path,
+  open_error,
+  rename_error,
   read_error,
   write_error,
   close_error,
@@ -118,43 +117,6 @@ opening!(path, access, tries) -> opened(open!(path, flags(access), rights(access
   opened then opened
 )
 
-rename_file! : (Str, Str) => Result({}, RenameError)
-rename_file!(from, to) -> (
-  from = path(from)?
-  to = path(to)?
-  outcome(rename!(from, to)).map(|_| {}).map_error(rename_error)
-)
-
-remove_file! : Str => Result({}, RemoveError)
-remove_file!(name) -> outcome(remove!(path(name)?)).map(|_| {}).map_error(remove_error)
-
-rename_error : Nat -> RenameError
-rename_error(2) -> Denied
-rename_error(8) -> Denied
-rename_error(19) -> NoSpace
-rename_error(20) -> NotEmpty
-rename_error(31) -> IsADirectory
-rename_error(44) -> Missing
-rename_error(51) -> NoSpace
-rename_error(54) -> NotADirectory
-rename_error(55) -> NotEmpty
-rename_error(63) -> Denied
-rename_error(75) -> CrossesFileSystems
-rename_error(76) -> Escapes
-rename_error(code) -> Other(code)
-
-remove_error : Nat -> RemoveError
-remove_error(2) -> Denied
-remove_error(8) -> Denied
-remove_error(31) -> IsADirectory
-remove_error(44) -> Missing
-remove_error(54) -> NotADirectory
-remove_error(63) -> Denied
-remove_error(76) -> Escapes
-remove_error(code) -> Other(code)
-
-# A runner that passes no directory has nothing open at its number, which is
-# error 8.
 open_error : Nat -> OpenError
 open_error(2) -> Denied
 open_error(8) -> Denied
@@ -168,6 +130,11 @@ open_error(58) -> Unsupported
 open_error(63) -> Denied
 open_error(76) -> Escapes
 open_error(code) -> Other(code)
+
+rename_error : Nat -> OpenError
+rename_error(55) -> AlreadyExists
+rename_error(75) -> Unsupported
+rename_error(code) -> open_error(code)
 
 # Wasmtime opens a directory to read, and then says of its descriptor that it
 # cannot be read, which is error 8.

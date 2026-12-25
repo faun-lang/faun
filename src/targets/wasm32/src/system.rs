@@ -82,13 +82,13 @@ pub(crate) const ROUTINES: &[(&str, Routine)] = &[
     ("size!", performs(|site| site.size(), &["fd_filestat_get"])),
     // Opens a name below the first directory the runner passes.
     ("open!", performs(|site| site.open(), &["path_open"])),
-    ("close!", performs(|site| site.close(), &["fd_close"])),
-    ("sync!", performs(|site| site.sync(), &["fd_sync"])),
     ("rename!", performs(|site| site.rename(), &["path_rename"])),
     (
         "remove!",
         performs(|site| site.remove(), &["path_unlink_file"]),
     ),
+    ("close!", performs(|site| site.close(), &["fd_close"])),
+    ("sync!", performs(|site| site.sync(), &["fd_sync"])),
     ("random!", performs(|site| site.random(), &["random_get"])),
     ("clock!", performs(|site| site.clock(), &["clock_time_get"])),
     // Waits until a clock reaches a deadline.

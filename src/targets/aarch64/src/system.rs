@@ -717,19 +717,15 @@ fn open(builder: &mut Builder, args: &[VReg]) -> VReg {
 const SYS_RENAMEAT: u64 = 465;
 const SYS_UNLINKAT: u64 = 472;
 
-/// Gives the path in the first directory the second path in the second one,
-/// in place of the file there.
+/// Darwin reads each name to its zero byte, so no length is passed on.
 fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let &[from, old, _, to, new, _] = args else {
-        unreachable!("two directories, and two paths with their lengths");
-    };
-    builder.checked_call(SYS_RENAMEAT, &[from, old, to, new])
+    builder.checked_call(SYS_RENAMEAT, &[args[0], args[1], args[3], args[4]])
 }
 
-/// Removes the path in the directory, unless it is a directory itself.
+/// No flags removes only what is not a directory.
 fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
-    let no_flags = builder.word(0);
-    builder.checked_call(SYS_UNLINKAT, &[args[0], args[1], no_flags])
+    let flags = builder.word(0);
+    builder.checked_call(SYS_UNLINKAT, &[args[0], args[1], flags])
 }
 
 /// The most bytes Darwin writes at once. It rejects a call asking for more,

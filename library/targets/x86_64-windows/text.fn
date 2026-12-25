@@ -2,7 +2,7 @@
 # command line in place of arguments, and which names a file may have. Nothing
 # here asks Windows anything.
 
-export {arguments, located, placed, rename_information, utf8_lossy}
+export {arguments, located, split_last, rename_information, utf8_lossy}
 
 # Text. Each unit of UTF-16 is two bytes, the less significant first.
 
@@ -169,32 +169,22 @@ expect shown("end\\") == "end\\"
 
 # Paths.
 
-# Why a name is no path: it reaches above where the program runs, it is that
-# directory itself, or Windows cannot give a file that name, such as `CON` or
-# `a:b`.
 PathError = [Escapes, IsADirectory, Malformed]
 
 # The path Windows opens for `name`, relative to where the program runs, or
 # why it opens none.
 located : Str -> Result(List(U8), PathError)
-located(name) -> path_of(parts_of(name)?)
-
-# The parts of a name, of which there is at least one, each valid.
-parts_of : Str -> Result(List(Str), PathError)
-parts_of(name) if name.to_utf8().contains(0) then Error(Malformed)
-parts_of(name) if is_rooted(name.to_utf8()) then Error(Escapes)
-parts_of(name) -> (
+located(name)
+  if name.to_utf8().contains(0) then Error(Malformed)
+  if is_rooted(name.to_utf8()) then Error(Escapes)
+located(name) -> (
   parts = descended(name.split("/"), [])?
   if parts.is_empty() return Error(IsADirectory)
   parts.all(is_valid) else return Error(Malformed)
-  Ok(parts)
-)
-
-path_of : List(Str) -> Result(List(U8), PathError)
-path_of(parts) -> (
   path = utf16(parts.join("\\").to_utf8())
-  # Windows counts a path's length in sixteen bits.
-  if path.size() > 65534 then Error(Malformed) else Ok(path)
+  # Windows holds a path's length in sixteen bits.
+  if path.size() > 65534 return Error(Malformed)
+  Ok(path)
 )
 expect located("a.txt") == Ok([97, 0, 46, 0, 116, 0, 120, 0, 116, 0])
 expect located("a/./b//c/../d") == Ok([97, 0, 92, 0, 98, 0, 92, 0, 100, 0])
@@ -205,35 +195,6 @@ expect located("C:/a") == Error(Escapes)
 expect located(".") == Error(IsADirectory)
 expect located("a/nul.txt") == Error(Malformed)
 expect located("bad\0name/../file") == Error(Malformed)
-
-# A name's directory, which is empty for the one where the program runs, and
-# its last part.
-Placed = {directory: List(U8), name: List(U8)}
-
-placed : Str -> Result(Placed, PathError)
-placed(name) -> (
-  parts = parts_of(name)?
-  above = parts.size() - 1
-  Ok({directory: path_of(parts.keep(above))?, name: path_of(parts.drop(above))?})
-)
-expect placed("a/b") == Ok({directory: [97, 0], name: [98, 0]})
-expect placed("b") == Ok({directory: [], name: [98, 0]})
-
-# Windows's `FILE_RENAME_INFORMATION`: how to rename, the handle of the
-# directory that the name is in, the name's length and the name.
-rename_information : (Nat, Nat, List(U8)) -> List(U8)
-rename_information(flags, directory, name) -> (
-  little_endian(flags, 8)
-    .concat(little_endian(directory, 8))
-    .concat(little_endian(name.size(), 4))
-    .concat(name)
-    .concat([0, 0, 0, 0])
-)
-expect rename_information(67, 260, [97, 0])
-  == [67, 0, 0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 97, 0, 0, 0, 0, 0]
-
-little_endian : (Nat, Nat) -> List(U8)
-little_endian(value, count) -> List.range(count).map(|at| U8.wrap(value >> (8 * at)))
 
 # Whether a name starts from a root: of the system, of a server or of a drive.
 is_rooted : List(U8) -> Bool
@@ -287,3 +248,38 @@ is_device([78, 85, 76]) -> True
 is_device([67, 79, 77, digit]) -> digit.is_ascii_digit()
 is_device([76, 80, 84, digit]) -> digit.is_ascii_digit()
 is_device(_) -> False
+
+# A `FILE_RENAME_INFORMATION` with the flags to replace a file, even one that is
+# open: the flags, the directory's number, the size of the name and the name. Windows
+# rejects one of fewer than 24 bytes, so zeros follow the name.
+rename_information : (Nat, List(U8)) -> List(U8)
+rename_information(directory, name) ->
+  [3, 0, 0, 0, 0, 0, 0, 0]
+    .concat(little_endian(directory, 8))
+    .concat(little_endian(name.size(), 4))
+    .concat(name)
+    .concat([0, 0, 0, 0])
+expect rename_information(258, [97, 0])
+  == [
+    3, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 97, 0, 0, 0, 0, 0,
+  ]
+
+little_endian : (Nat, Nat) -> List(U8)
+little_endian(_, 0) -> []
+little_endian(number, count) ->
+  [U8.wrap(number % 256), *little_endian(number / 256, count - 1)]
+
+# The directory of a path in UTF-16, which is empty where the path has one part,
+# and the name in it.
+split_last : List(U8) -> (List(U8), List(U8))
+split_last(path) -> split_from(path, path.size())
+expect split_last([97, 0, 92, 0, 98, 0, 92, 0, 99, 0])
+  == ([97, 0, 92, 0, 98, 0], [99, 0])
+expect split_last([97, 0]) == ([], [97, 0])
+expect split_last([1, 92, 0, 97]) == ([], [1, 92, 0, 97])
+
+split_from : (List(U8), Nat) -> (List(U8), List(U8))
+split_from(path, 0) -> ([], path)
+split_from(path, at)
+  if path.slice(at - 2, 2) == [92, 0] then (path.keep(at - 2), path.drop(at))
+  else split_from(path, at - 2)

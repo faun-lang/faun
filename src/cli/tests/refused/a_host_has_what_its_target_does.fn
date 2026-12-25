@@ -1,0 +1,4 @@
+main!(host) -> (
+  host.led.set!(True)
+  host.exit!(0)
+)

@@ -24,8 +24,6 @@ import shared.types {
   WriteError,
   SyncError,
   CloseError,
-  RenameError,
-  RemoveError,
   EntropyError,
   Instant,
   dbg_hidden,
@@ -74,8 +72,6 @@ export {
   WriteError,
   SyncError,
   CloseError,
-  RenameError,
-  RemoveError,
   EntropyError,
 }
 

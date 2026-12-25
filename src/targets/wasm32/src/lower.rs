@@ -318,10 +318,10 @@ pub(crate) fn lower(program: &Program) -> Code {
         "fd_pread",
         "fd_pwrite",
         "path_open",
-        "fd_close",
-        "fd_sync",
         "path_rename",
         "path_unlink_file",
+        "fd_close",
+        "fd_sync",
         "random_get",
         "fd_filestat_get",
         "clock_time_get",
@@ -1661,18 +1661,17 @@ impl Lowering<'_> {
         self.set_result_from_errno(result);
     }
 
-    /// Calls `import`, which returns only an errno, with a path in the
-    /// runner's first directory for each pair of `args`. The result is
-    /// `-errno`, which is zero for no error.
-    fn change_paths(&mut self, import: &str, args: &[ValueId], result: ValueId) {
+    /// Calls `import` with each path, as its address and length after the
+    /// directory it is beneath. WASI returns zero for no error.
+    fn change_paths(&mut self, import: &str, paths: &[ValueId], result: ValueId) {
         self.constant_i32(0);
-        for &[path, length] in args.as_chunks::<2>().0 {
+        for &[address, length] in paths.as_chunks().0 {
             self.constant_i32(PREOPENED);
-            self.push(path);
+            self.push(address);
             self.push(length);
         }
-        let call = self.import(import).expect("a routine imports its call");
-        self.call(call);
+        let change = self.import(import).expect("a change imports its function");
+        self.call(change);
         self.body.byte(I32_SUB);
         self.set(result);
     }
@@ -2217,16 +2216,6 @@ impl Site<'_, '_> {
         self.lowering.open_at(self.operands, result);
     }
 
-    pub(crate) fn close(&mut self) {
-        let result = self.result();
-        self.lowering.finish("fd_close", self.operands[0], result);
-    }
-
-    pub(crate) fn sync(&mut self) {
-        let result = self.result();
-        self.lowering.finish("fd_sync", self.operands[0], result);
-    }
-
     pub(crate) fn rename(&mut self) {
         let result = self.result();
         self.lowering
@@ -2237,6 +2226,16 @@ impl Site<'_, '_> {
         let result = self.result();
         self.lowering
             .change_paths("path_unlink_file", self.operands, result);
+    }
+
+    pub(crate) fn close(&mut self) {
+        let result = self.result();
+        self.lowering.finish("fd_close", self.operands[0], result);
+    }
+
+    pub(crate) fn sync(&mut self) {
+        let result = self.result();
+        self.lowering.finish("fd_sync", self.operands[0], result);
     }
 
     pub(crate) fn random(&mut self) {

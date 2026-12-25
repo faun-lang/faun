@@ -1,0 +1,15 @@
+# Renaming and removing by path, which WASI keeps beneath the directory the
+# runner passes.
+
+import shared.types {OpenError}
+import system {rename!, remove!}
+import calls {outcome, path, open_error, rename_error}
+
+export {rename_beneath!, remove_beneath!}
+
+rename_beneath! : (Str, Str) => Result({}, OpenError)
+rename_beneath!(from, to) ->
+  outcome(rename!(path(from)?, path(to)?)).map(|_| {}).map_error(rename_error)
+
+remove_beneath! : Str => Result({}, OpenError)
+remove_beneath!(name) -> outcome(remove!(path(name)?)).map(|_| {}).map_error(open_error)

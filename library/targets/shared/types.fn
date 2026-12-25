@@ -19,8 +19,6 @@ export {
   WriteError,
   SyncError,
   CloseError,
-  RenameError,
-  RemoveError,
   EntropyError,
   Instant.*,
   Address,
@@ -69,8 +67,8 @@ Kind = [Regular, Folder, Link, Special]
 # the length of the target path in bytes.
 Info = {kind: Kind, size: Nat}
 
-# A failure to open a file or directory. `Malformed` is a name that no file
-# can have on this system.
+# A failure to open a file or directory, or to rename or remove a file.
+# `Malformed` is a name that no file can have on this system.
 OpenError = [
   Missing,
   Denied,
@@ -110,26 +108,6 @@ SyncError = [NoSpace, Other(Nat)]
 # A failure reported on close, possibly from an earlier write.
 CloseError = [NoSpace, Other(Nat)]
 
-# A failure to rename a file. `CrossesFileSystems` is a new name on another
-# file system, where only a copy can go.
-RenameError = [
-  Missing,
-  Denied,
-  NotADirectory,
-  IsADirectory,
-  NotEmpty,
-  Escapes,
-  Malformed,
-  NoSpace,
-  CrossesFileSystems,
-  Other(Nat),
-]
-
-# A failure to remove a file.
-RemoveError = [
-  Missing, Denied, NotADirectory, IsADirectory, Escapes, Malformed, Other(Nat)
-]
-
 # A failure to obtain random bytes from the system.
 EntropyError = [NoEntropy]
 
@@ -145,7 +123,6 @@ IoError = [
   AlreadyExists,
   NotADirectory,
   IsADirectory,
-  NotEmpty,
   Escapes,
   Malformed,
   NotUtf8,
@@ -154,7 +131,6 @@ IoError = [
   Stalled,
   Stopped,
   Unsupported,
-  CrossesFileSystems,
   Other(Nat),
 ]
 
