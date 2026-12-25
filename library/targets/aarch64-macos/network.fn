@@ -327,6 +327,9 @@ TcpStream : [TcpStream(Handle)].(
   # Waits for bytes and returns up to the requested number of them, or
   # `Ok(End)` when the peer finishes sending. A request for zero returns
   # `Ok(Data([]))`.
+  #
+  # The wait has no time limit. To stop waiting at a deadline, watch the stream
+  # and use `Watcher.wait_until!`.
   read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
   read_some!(_, 0) -> Ok(Data([]))
   read_some!(TcpStream(socket), count) -> (
@@ -610,7 +613,8 @@ Watchers : [Watchers].(
 # Reports changes to many things at once: sockets, standard input, requests to
 # stop and windows, each registered by its own `watch_with!`.
 #
-# Each change is reported once. Use what changed until it returns
+# Each change is reported once, and one change can stand for several events, such
+# as two connections that arrive together. Use what changed until it returns
 # `Error(WouldWait)` before waiting for it again.
 #
 # ```faun
@@ -655,6 +659,10 @@ Watcher : [Watcher(Queue)].(
 StopRequests : [StopRequests].(
   # Has the watcher report each request under the key, in place of stopping the
   # program, until the returned value is closed.
+  #
+  # Only a wait on the watcher sees a request. A program blocked in another call,
+  # such as `TcpListener.accept!`, does not, so watch its sockets too. `Watcher`
+  # has an example.
   watch_with! : (StopRequests, Watcher, U64) => Result(WatchedStopRequests, WatchError)
   watch_with!(_, Watcher(queue), key) -> watch_stops!(queue, key).map_error(Other)
 )

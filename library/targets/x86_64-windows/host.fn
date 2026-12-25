@@ -150,8 +150,9 @@ Host : {
   # Runs the app with the command-line arguments, prints the value in its `Ok`
   # followed by a newline and exits with status 0.
   #
-  # On an `Error`, writes the error to standard error instead. Exits with
-  # status 1 if that write succeeds and 2 if it fails.
+  # On an `Error`, writes `error: ` and the error to standard error instead. The
+  # text of an `Error("no such user")` appears without quotes. Exits with status
+  # 1 if that write succeeds and 2 if it fails.
   try_run! : (Host, {args: List(List(U8))} -> Result(a, e)) => []
     where Printable(a) & Printable(e)
   try_run!(host, app) -> (

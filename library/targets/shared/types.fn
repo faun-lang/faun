@@ -101,6 +101,10 @@ EntropyError = [NoEntropy]
 
 # A common error type for opening, reading, decoding and writing files
 # and streams. Includes `NotUtf8` for text that cannot be decoded.
+#
+# A function that returns an `IoError` can use `?` on any of those operations.
+# `Other` contains the system's own error number, which can mean different
+# things on different targets.
 IoError = [
   Missing,
   Denied,
