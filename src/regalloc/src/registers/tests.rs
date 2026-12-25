@@ -1099,6 +1099,107 @@ fn checker_rejects_a_value_that_nothing_put_in_its_place() {
     assert!(error.contains("rather than"), "{error}");
 }
 
+/// Block 2 follows the loop of blocks 1 and 3, and calls a function that
+/// overwrites both registers. The loop has a register for `v0`.
+#[test]
+fn block_numbered_within_a_loop_is_not_part_of_it() {
+    let mut code = defines_then_reads(0, &[]);
+    code.values = 2;
+    code.blocks = Pool::default();
+    let jump = Terminator::Jump {
+        target: BlockId::at(1),
+        args: Range::EMPTY,
+    };
+    append(&mut code, &[], Some(VReg::at(0)));
+    append(&mut code, &[], Some(VReg::at(1)));
+    close(&mut code, 0, jump);
+    let start = code.order.len();
+    close(&mut code, start, branch_on_v1(3, 2));
+    call(&mut code);
+    append(&mut code, &[VReg::at(0)], None);
+    close(&mut code, start, Terminator::Halt);
+    let end = code.order.len();
+    close(&mut code, end, jump);
+    let Recorded {
+        liveness, states, ..
+    } = allocate_recording(&code).unwrap();
+    let head = states.entering(&liveness, BlockId::at(1));
+    assert!(matches!(head.spot(VReg::at(0)), Some(Spot::Register(_))));
+}
+
+/// `v0` arrives in `A` and becomes the parameter `v1` of the loop in block 1.
+/// The loop reads `v2` in `A`. It reads `v1` after that if `is_live_across`,
+/// and before it otherwise.
+fn loop_reading_in_a(is_live_across: bool) -> Code<Two> {
+    let mut code = defines_then_reads(0, &[]);
+    code.values = 4;
+    code.blocks = Pool::default();
+    let [v0, v1, v2, v3] = [0, 1, 2, 3].map(VReg::at);
+    append(&mut code, &[], Some(v0));
+    code.specs.last_mut().unwrap().constraint = Constraint::Fixed(Two::A);
+    let pass = |code: &mut Code<Two>, value| {
+        code.operands.push(value);
+        Range::of(code.operands.len() - 1, 1)
+    };
+    let args = pass(&mut code, v0);
+    let head = BlockId::at(1);
+    close(&mut code, 0, Terminator::Jump { target: head, args });
+    let start = code.order.len();
+    let (before, after): (&[_], &[_]) = if is_live_across {
+        (&[], &[v1])
+    } else {
+        (&[v1], &[])
+    };
+    append(&mut code, before, Some(v2));
+    append(&mut code, &[v2], None);
+    code.specs.last_mut().unwrap().constraint = Constraint::Fixed(Two::A);
+    append(&mut code, after, Some(v3));
+    let again = pass(&mut code, v3);
+    let repeat = Terminator::Branch {
+        condition: v3,
+        allowed: RegSet::ALL,
+        then_target: head,
+        then_args: again,
+        else_target: BlockId::at(2),
+        else_args: Range::EMPTY,
+    };
+    close(&mut code, start, repeat);
+    let end = code.order.len();
+    close(&mut code, end, Terminator::Halt);
+    code.block_params.push(v1);
+    code.block_param_specs.push(ANY);
+    code.blocks[head].params = Range::of(0, 1);
+    code
+}
+
+#[test]
+fn loop_parameter_leaves_a_register_that_another_value_is_read_in() {
+    for (is_live_across, reg) in [(true, Two::B), (false, Two::A)] {
+        let Recorded {
+            liveness, states, ..
+        } = allocate_recording(&loop_reading_in_a(is_live_across)).unwrap();
+        let head = states.entering(&liveness, BlockId::at(1));
+        assert_eq!(
+            head.spot(VReg::at(1)),
+            Some(Spot::Register(reg)),
+            "{is_live_across}"
+        );
+    }
+}
+
+/// One instruction reads `v0` in any register and `v1` in `A`, so `v0` is
+/// defined in `B`.
+#[test]
+fn operand_avoids_the_fixed_register_of_another() {
+    let mut code = defines_then_reads(2, &[]);
+    append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+    code.specs.last_mut().unwrap().constraint = Constraint::Fixed(Two::A);
+    code.blocks[BlockId::at(0)].instructions = Range::of(0, code.order.len());
+    let (_, allocation) = allocate(&code).unwrap();
+    assert_eq!(allocation.results[0], Some(Location::Register(Two::B)));
+    assert!(allocation.transitions().is_empty());
+}
+
 fn exit_laid_out_first() -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 3;
