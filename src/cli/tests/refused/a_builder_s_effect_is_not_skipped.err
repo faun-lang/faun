@@ -4,5 +4,5 @@ error: effect `pair!` cannot run on the right side of `&` or `|`
 5 | f!(ready) -> ready & pair!.{a: 1, b: 2}
   |                      ^^^^^^^^^^^^^^^^^^
   |
-  = note: on a `Bool`, this side runs only where the left does not decide
+  = note: the rule is one for every type, because a `Bool` on the left can decide alone
   = help: call it on the line above, and use its result here

@@ -110,6 +110,22 @@ pub(crate) fn validate(items: &[Item], tree: &Tree, source: &str) -> Checked {
     })
 }
 
+/// Whether `expr` takes a step, which no guard may. A lambda's steps are its
+/// own, taken where it is called.
+pub(crate) fn takes_step(tree: &Tree, expr: ExprId, source: &str) -> bool {
+    if matches!(tree[expr].kind, ExprKind::Lambda(..) | ExprKind::Section(_)) {
+        return false;
+    }
+    let within = |inner| {
+        if takes_step(tree, inner, source) {
+            Err(())
+        } else {
+            Ok(())
+        }
+    };
+    Walk { tree, source }.step(expr).is_some() || tree.try_for_each_child(expr, within).is_err()
+}
+
 /// The lines of the tree's blocks whose values nothing reads, in source order.
 pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
     let mut discards: Vec<_> = tree

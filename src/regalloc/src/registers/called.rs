@@ -69,7 +69,8 @@ impl Called {
             for &at in &code.order[code.blocks[id].instructions.range()] {
                 let inst = &code.instructions[at];
                 if let Some(callee) = inst.calls {
-                    self.clobbers[at].0 &= self.overwritten(callee).0;
+                    let overwritten = self.overwritten(callee);
+                    self.clobbers[at] &= overwritten;
                 }
             }
         }
@@ -93,14 +94,14 @@ impl Called {
                 ..
             } = block.terminator
             {
-                written = written.union(self.overwritten(next));
+                written |= self.overwritten(next);
             }
         }
         self.writes[function.index()] = Some(written);
     }
 
     fn overwritten(&self, callee: FunctionId) -> RegSet {
-        (self.writes.get(callee.index()).copied().flatten()).unwrap_or(RegSet(!0))
+        (self.writes.get(callee.index()).copied().flatten()).unwrap_or(RegSet::ALL)
     }
 }
 

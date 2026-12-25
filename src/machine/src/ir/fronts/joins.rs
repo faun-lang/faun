@@ -16,7 +16,7 @@ use super::signed::Signed;
 
 /// The fewest pieces a chain has that pays for the routine writing them,
 /// beside the join routine, or for a frame in linear memory.
-const PAYING_PIECES: usize = 8;
+pub(in crate::ir) const PAYING_PIECES: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Joins {
@@ -877,7 +877,7 @@ impl<'a> Fixed<'a> {
     }
 }
 
-fn observable(source: &Program, op: Op) -> bool {
+pub(in crate::ir) fn observable(source: &Program, op: Op) -> bool {
     let reads_effect = |region| {
         source
             .walk_within(region)

@@ -10,7 +10,7 @@ use super::lex::{Kind, Token};
 use super::unexpected::Unexpected;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::definitions::NamedFunction;
-use faun_diagnostics::syntax::{blocks, definitions};
+use faun_diagnostics::syntax::{blocks, conditions, definitions};
 
 /// A help shows no more of a program than this.
 const LONGEST_SHOWN: usize = 60;
@@ -163,7 +163,7 @@ impl<'a> Unexpected<'a> {
     }
 
     /// The last `if` before the token.
-    fn keyword_if(&self) -> Option<usize> {
+    pub(crate) fn keyword_if(&self) -> Option<usize> {
         (self.line..self.at)
             .rev()
             .find(|&at| self.kind_at(at) == Kind::KwIf)
@@ -179,6 +179,31 @@ impl<'a> Unexpected<'a> {
     fn returned_end(&self) -> Option<usize> {
         self.expression_end(self.at + 1)
             .filter(|last| self.kind_at(last + 1) != Kind::KwThen)
+    }
+
+    /// What says that the `return` that is the token follows a `then`.
+    pub(crate) fn return_after_then(&self) -> Option<Message> {
+        let keyword = self.keyword_if()?;
+        let then = self.at.checked_sub(1)?;
+        let condition = self.code(keyword + 1, then.checked_sub(1)?)?;
+        let last = self.expression_end(self.at + 1)?;
+        let value = self.code(self.at + 1, last)?;
+        let has_else = self.kind_at(last + 1) == Kind::KwElse;
+        if has_else && self.kind_at(last + 2) == Kind::KwReturn {
+            let other = last + 3;
+            let written = self
+                .expression_end(other)
+                .and_then(|end| self.code(other, end))
+                .map(|other| format!("if {condition} then {value} else {other}"));
+            return Some(conditions::returns_in_both(written.as_deref()));
+        }
+        // The value of a body's own `if` is the body's.
+        if has_else && self.kind_at(keyword.checked_sub(1)?) == Kind::Arrow {
+            return None;
+        }
+        let written = format!("if {condition} return {value}");
+        let written = is_short(&written).then_some(written);
+        Some(conditions::return_after_then(written.as_deref()))
     }
 
     /// `if a then b` for `if a -> b`, whose `->` is the token.

@@ -38,10 +38,48 @@ impl Checker<'_> {
         {
             return error.rewritten(string);
         }
-        match self.conversion(module, types) {
-            Some(conversion) => error.rewritten(conversion.of(span)),
-            None => error,
+        let Some(conversion) = self.conversion(module, types) else {
+            return error;
+        };
+        // `(n - 1).to_int()` stops at zero, and `n / 2` drops its half, before
+        // the conversion.
+        let loses = |expression: &h::Expr| {
+            expression.span == span
+                && matches!(
+                    expression.kind,
+                    h::ExprKind::Binary(BinaryOp::Subtract | BinaryOp::Divide, ..)
+                )
+        };
+        let is_wider = matches!(
+            conversion,
+            Conversion::Method(_) | Conversion::Rounding { .. }
+        );
+        if let Some(arithmetic) = self.program.find_expression(module, loses)
+            && let h::ExprKind::Binary(operator, left, right) = &arithmetic.kind
+            && is_wider
+        {
+            let symbol = if *operator == BinaryOp::Subtract {
+                "-"
+            } else {
+                "/"
+            };
+            return error
+                .rewritten(conversion.of_operands([operand(left), operand(right)], symbol));
         }
+        error.rewritten(conversion.of(span))
+    }
+
+    /// The arguments of a call as one string.
+    pub(super) fn arguments_as_string(&self, module: ModuleId, arguments: &[Span]) -> Rewrite {
+        let operands: Vec<Operand> = arguments
+            .iter()
+            .filter_map(|&span| {
+                self.program
+                    .find_expression(module, |expression| expression.span == span)
+                    .map(operand)
+            })
+            .collect();
+        conversions::one_string(&operands)
     }
 
     /// The parts of the string written at `at`.
@@ -116,6 +154,18 @@ impl Checker<'_> {
     pub(super) fn meant_as_type(&self, error: PassError, variable: &str) -> Option<PassError> {
         let ty = self.type_spelled(error.at.module, variable)?;
         Some(types::variable_meant_as_type(error, ty))
+    }
+
+    /// A signature's `[Nat]`, where `Nat` is also a type's name.
+    pub(super) fn meant_as_list(&self, error: PassError, ty: Ty) -> Option<PassError> {
+        let View::Variants([(tag, fields)], None) = ty.view() else {
+            return None;
+        };
+        if !fields.is_empty() {
+            return None;
+        }
+        let element = self.type_spelled(error.at.module, self.symbols.spelling(*tag))?;
+        Some(types::tag_meant_as_element(error, element))
     }
 
     fn type_spelled(&self, module: ModuleId, variable: &str) -> Option<&str> {

@@ -104,8 +104,8 @@ fn source_as_command_shows_run() {
     assert!(out.is_empty(), "{out}");
     assert_eq!(
         said,
-        "error: expected `COMMAND ...`, got `hello.fn`. Pass `--help` for usage information\n\n\
-         help: did you mean `faun run hello.fn`?\n"
+        "error: `hello.fn` is a file, not a command\n  \
+         = help: did you mean `faun run hello.fn`?\n"
     );
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
     let Ran { stderr: said, .. } = faun(&[manifest]);
@@ -116,17 +116,61 @@ fn source_as_command_shows_run() {
 }
 
 #[test]
-fn suggests_nearest_command() {
-    let Ran {
-        status,
-        stderr: said,
-        ..
-    } = faun(&["rnu"]);
-    assert_eq!(status, Some(2));
-    assert_eq!(
-        said,
-        "error: no such command or positional: `rnu`, did you mean `run`?\n"
-    );
+fn explains_an_unknown_command() {
+    for (args, help) in [
+        (&["rnu"][..], "did you mean `faun run`?"),
+        (&["compile", "main.fn"], "did you mean `faun build`?"),
+        (&["version"], "did you mean `faun --version`?"),
+        (&["rnu", "--help"], "did you mean `faun run`?"),
+        (&["help", "rnu"], "did you mean `faun run`?"),
+        (&["init"], "see every command with `faun --help`"),
+    ] {
+        let Ran { status, stderr, .. } = faun(args);
+        assert_eq!(status, Some(2), "{args:?}");
+        let written = args.iter().find(|arg| **arg != "help").unwrap();
+        assert_eq!(
+            stderr,
+            format!("error: unknown command `{written}`\n  = help: {help}\n")
+        );
+    }
+}
+
+#[test]
+fn names_the_argument_that_a_command_does_not_take() {
+    for (args, error) in [
+        (
+            &["run", "--relase", "b.fn"][..],
+            "error: `faun run` takes no option `--relase`\n  \
+             = help: see what it takes with `faun run --help`\n",
+        ),
+        (
+            &["check", "a.fn", "b.fn"],
+            "error: `faun check` takes no argument `b.fn`\n  \
+             = help: see what it takes with `faun check --help`\n",
+        ),
+    ] {
+        let Ran { status, stderr, .. } = faun(args);
+        assert_eq!((status, stderr.as_str()), (Some(2), error));
+    }
+}
+
+#[test]
+fn folder_without_a_root_module_names_the_module_like_it() {
+    let package = Package::empty("folder-root");
+    for folder in ["empty", "json"] {
+        std::fs::create_dir(package.root().join(folder)).unwrap();
+    }
+    std::fs::write(package.root().join("json/json.fn"), "x = 1\n").unwrap();
+    for (folder, error) in [
+        ("empty", "error: folder `empty` has no `main.fn`\n"),
+        (
+            "json",
+            "error: folder `json` has no `main.fn`, did you mean `json/json.fn`?\n",
+        ),
+    ] {
+        let Ran { status, stderr, .. } = faun_in(package.root(), &["check", folder]);
+        assert_eq!((status, stderr.as_str()), (Some(2), error));
+    }
 }
 
 #[test]

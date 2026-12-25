@@ -14,8 +14,8 @@ use std::cmp::Reverse;
 
 use super::spills::Words;
 use super::{
-    Allocator, BlockPoints, CopyMove, CopySource, FrameSlot, Location, Place, Point, Register,
-    SpillSlot, Store, VReg, edges, place,
+    Allocator, BlockPoints, FrameSlot, Location, Move, Place, Point, Register, SpillSlot, Store,
+    VReg, edges, place,
 };
 
 impl<R: Register> Allocator<'_, R> {
@@ -243,10 +243,10 @@ impl Renumbering {
     }
 }
 
-fn count_move<R: Register>(uses: &mut [u32], movement: CopyMove<R>) {
-    let CopySource::Place(source) = movement.source();
+fn count_move<R: Register>(uses: &mut [u32], movement: Move<R>) {
+    let source = movement.source;
     count_use(uses, source);
-    count_use(uses, movement.destination());
+    count_use(uses, movement.destination);
 }
 
 fn count_use<R: Register>(uses: &mut [u32], place: Place<R>) {

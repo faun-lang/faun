@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::*;
-use crate::parallel_copy::{Move, plan, temporary};
+use crate::parallel_copy::{plan, temporary};
 
 #[test]
 fn allocated_programs_compute_what_their_values_do() {
@@ -188,8 +188,6 @@ impl Builder {
 
     fn any(&self) -> OperandSpec<Small> {
         OperandSpec {
-            role: Role::Use,
-            timing: Timing::Early,
             constraint: Constraint::Any,
             allowed: RegSet::of(&self.code.registers),
         }
@@ -318,7 +316,7 @@ impl Builder {
         // a tie may copy its operand, so a second operand needs a third
         // register.
         if count < self.code.registers.len() && self.random.chance(30) {
-            specs[1].constraint = Constraint::Tied(0);
+            specs[1].constraint = Constraint::Tied;
         } else if count + 1 < self.code.registers.len() && self.random.chance(20) {
             effects.scratch = RegSet::of(&[self.random.pick(&self.code.registers)]);
         }
@@ -562,7 +560,7 @@ impl Machine<'_> {
             .operands
             .range()
             .map(|at| {
-                ParallelCopy::between(
+                Move::between(
                     place(self.allocation.sources[at]),
                     place(self.allocation.operands[at]),
                 )
@@ -631,11 +629,11 @@ impl Machine<'_> {
     fn transitions(
         &mut self,
         transitions: &[Transition<Small>],
-        operands: &[ParallelCopy<Small>],
+        operands: &[Move<Small>],
         owner: FunctionId,
     ) -> Result<(), String> {
         let mut copies: Vec<_> = (transitions.iter())
-            .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
+            .map(|transition| Move::between(place(transition.from), place(transition.to)))
             .collect();
         for &copy in operands {
             if !copies.contains(&copy) {
@@ -652,9 +650,9 @@ impl Machine<'_> {
 
     fn moves(&mut self, moves: &[Move<Small>]) -> Result<(), String> {
         for movement in moves {
-            let CopySource::Place(source) = movement.source();
+            let source = movement.source;
             let value = self.read(source)?;
-            self.write(movement.destination(), value);
+            self.write(movement.destination, value);
         }
         Ok(())
     }

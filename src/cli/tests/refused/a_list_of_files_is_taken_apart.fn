@@ -1,0 +1,22 @@
+import faun.host {Host, InputFile}
+
+first! : (InputFile) => Nat
+first!(file) -> (
+  files = [file]
+  files.get(0) is Ok(opened) else return 2
+  _ = opened.close!()
+  3
+)
+
+size! : (Host) => Result(Nat, _)
+size!(host) -> (
+  file = host.files.open!("a")?
+  files = [file]
+  Ok(files.size())
+)
+
+main!(host) -> (
+  host.files.open!("a") is Ok(file) else return host.exit!(1)
+  _ = size!(host)
+  host.exit!(U8.wrap(first!(file)))
+)

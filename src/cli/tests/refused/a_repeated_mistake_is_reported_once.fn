@@ -1,0 +1,8 @@
+f : Int32 -> Int32
+f(x) -> x
+
+g : Int32 -> Nat
+g(x) -> 1
+
+h : (Int32, Int32) -> Nat
+h(x, y) -> 1

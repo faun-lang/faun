@@ -6,4 +6,4 @@ error: this `OutputFile` is never closed
 10 |   use!(New(file))
    |   --------------- `with!` returns here
    |
-   = help: name the `OutputFile`, then close it or return it
+   = help: name the `OutputFile`, or take apart the value that contains it, then close or return it

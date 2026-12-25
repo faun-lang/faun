@@ -1,0 +1,19 @@
+error: `f` returns the wrong type
+ --> arithmetic_converts_its_operands.fn:2:9
+  |
+1 | f : Nat -> Int
+  |            --- expected because of this return type
+2 | f(n) -> n - 1
+  |         ^^^^^ expected `Int`, found `Nat`
+  |
+  = help: convert before the arithmetic: `n.to_int() - 1`
+
+error: `g` returns the wrong type
+ --> arithmetic_converts_its_operands.fn:5:9
+  |
+4 | g : Nat -> F64
+  |            --- expected because of this return type
+5 | g(n) -> n / 2
+  |         ^^^^^ expected `F64`, found `Nat`
+  |
+  = help: convert before the arithmetic: `F64.round_of_nat(n) / 2.0`

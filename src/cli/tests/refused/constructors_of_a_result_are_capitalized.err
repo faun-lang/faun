@@ -1,0 +1,15 @@
+error: unknown name `ok`
+ --> constructors_of_a_result_are_capitalized.fn:2:24
+  |
+2 | f(x) -> if x == 1 then ok(1) else error(NotFound)
+  |                        ^^
+  |
+  = help: did you mean `Ok`?
+
+error: unknown name `error`
+ --> constructors_of_a_result_are_capitalized.fn:2:35
+  |
+2 | f(x) -> if x == 1 then ok(1) else error(NotFound)
+  |                                   ^^^^^
+  |
+  = help: did you mean `Error`?

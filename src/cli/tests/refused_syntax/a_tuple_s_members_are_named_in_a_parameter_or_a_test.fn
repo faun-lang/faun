@@ -1,0 +1,9 @@
+f(a) -> (a, 3)
+expect f(1).1 == 3
+expect f(1).1 > 2
+position(pair) -> pair.0
+area(pair, z) -> z + pair.0 * pair.1
+g(pair) -> (
+  x = pair.0
+  x
+)

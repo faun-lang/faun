@@ -1,0 +1,15 @@
+first : &Str -> Nat
+first(text) -> text.size()
+
+started : () -> Nat
+
+ended : Nat -> ()
+
+listed : list(Nat) -> Nat
+listed(xs) -> xs.size()
+
+status : [TimedOut, *Problem] -> Nat
+
+width : {width: Nat, *rest} -> Nat
+
+matched : (Regex List(U8)) -> Bool

@@ -1,0 +1,15 @@
+error: this `?` needs parentheses around the `is` before it
+ --> arms_with_more_after_them.fn:5:4
+  |
+5 |   )?
+  |    ^
+  |
+  = help: group the `is`: `(word is (…))?`
+
+error: this `.` needs parentheses around the `is` before it
+ --> arms_with_more_after_them.fn:9:36
+  |
+9 | next(x) -> x is (1 then 1 _ then 2).add(1)
+  |                                    ^
+  |
+  = help: group the `is`: `(x is (…)).add(1)`

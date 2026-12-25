@@ -4,5 +4,5 @@ error: effect `write!` cannot run on the right side of `&` or `|`
 3 |   done = args.is_empty() | host.stdout.write!("the right side ran\n".to_utf8()).is_ok()
   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: on a `Bool`, this side runs only where the left does not decide
+  = note: the rule is one for every type, because a `Bool` on the left can decide alone
   = help: call it on the line above, and use its result here

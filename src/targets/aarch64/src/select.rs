@@ -23,9 +23,10 @@ use barb::index::{Pool, Range};
 use faun_machine::ir::{DataId, Offset, Program, ValueId};
 use faun_machine::targets::find_routine;
 
+use faun_regalloc::RegSet;
 use faun_regalloc::registers;
-pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
-use faun_regalloc::selection::{self, Immediate, Machine, Selector, append, owner_of};
+pub(crate) use faun_regalloc::registers::{BlockId, InstId, VReg};
+use faun_regalloc::selection::{self, Immediate, Machine, Position, Selector, append, owner_of};
 
 /// What a sign operation does to the sign bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +104,7 @@ impl Foreign {
     /// Where `at`, its operand, may be: a float's pattern moves to its
     /// vector register from either kind, and the address floats are stored
     /// at must survive the call.
-    fn allowed(self, at: usize) -> faun_regalloc::RegSet {
+    fn allowed(self, at: usize) -> RegSet {
         let integers = usize::from(self.integers);
         if at < integers {
             GPRS
@@ -210,8 +211,8 @@ impl Machine for Arm64 {
     const VECTOR_ARGUMENTS: usize = ARG_COUNT;
     const RESULT_REGISTERS: &'static [Reg] = &RESULT_REGISTERS;
     const EXIT_REGISTER: &'static [Reg] = &EXIT_REGISTER;
-    const GPRS: faun_regalloc::RegSet = GPRS;
-    const SCALARS: faun_regalloc::RegSet = SCALARS;
+    const GPRS: RegSet = GPRS;
+    const SCALARS: RegSet = SCALARS;
     const BASE_DISPLACEMENT: bool = true;
 
     fn external(
@@ -274,27 +275,23 @@ const fn result_constraint(opcode: Opcode) -> Constraint {
     }
 }
 
-pub(crate) const GPRS: faun_regalloc::RegSet = faun_regalloc::RegSet(0x7FFF_FFFF);
-const VECTORS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF_0000_0000);
-const SCALARS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF_7FFF_FFFF);
+pub(crate) const GPRS: RegSet = RegSet::numbered(0, 30);
+const VECTORS: RegSet = RegSet::numbered(32, 63);
+const SCALARS: RegSet = GPRS.union(VECTORS);
 /// x19 to x28, which a call preserves for its caller.
-const PRESERVED: faun_regalloc::RegSet = faun_regalloc::RegSet(0x1FF8_0000);
+const PRESERVED: RegSet = RegSet::numbered(19, 28);
 
 /// Every register the allocator assigns except those a function preserves
 /// for its caller.
-pub(crate) fn call_clobbers() -> faun_regalloc::RegSet {
-    let mut set = VECTORS.0;
-    for n in 0..=17 {
-        set |= 1 << n;
-    }
-    faun_regalloc::RegSet(set)
+pub(crate) const fn call_clobbers() -> RegSet {
+    VECTORS.union(RegSet::numbered(0, 17))
 }
 
 /// Where the registers may place an instruction's operands.
 trait Placed {
     fn operand_spec(self, at: usize) -> Option<OperandSpec>;
-    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet;
-    fn clobbers(self) -> faun_regalloc::RegSet;
+    fn allowed(self, position: Position) -> RegSet;
+    fn clobbers(self) -> RegSet;
 }
 
 impl Placed for Inst {
@@ -308,10 +305,8 @@ impl Placed for Inst {
                 _ => result_constraint(self.opcode),
             };
             return Some(OperandSpec {
-                role: Role::Def,
-                timing: Timing::Late,
                 constraint,
-                allowed: self.allowed(Role::Def, 0),
+                allowed: self.allowed(Position::Result),
             });
         }
         let use_at = at.checked_sub(def)?;
@@ -326,28 +321,28 @@ impl Placed for Inst {
         // Every use is early because a result written before every operand
         // is read would overwrite one.
         Some(OperandSpec {
-            role: Role::Use,
-            timing: Timing::Early,
             constraint,
-            allowed: self.allowed(Role::Use, use_at),
+            allowed: self.allowed(Position::Operand(use_at)),
         })
     }
 
-    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet {
+    fn allowed(self, position: Position) -> RegSet {
         match self.opcode {
-            Opcode::Target(Extra::ForeignCall(foreign)) if role == Role::Use => {
-                foreign.allowed(use_at)
+            Opcode::Target(Extra::ForeignCall(foreign)) if let Position::Operand(at) = position => {
+                foreign.allowed(at)
             }
-            Opcode::FloatNotAbove if role == Role::Use => VECTORS,
-            Opcode::Call if role == Role::Use && use_at < self.immediate.float_arguments() => {
+            Opcode::FloatNotAbove if position != Position::Result => VECTORS,
+            Opcode::Call if matches!(position, Position::Operand(at) if at < self.immediate.float_arguments()) => {
                 VECTORS
             }
             Opcode::Float | FLOAT_CONSTANT | Opcode::Target(Extra::FloatSign(_)) => VECTORS,
             Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
             Opcode::Convert if self.immediate == Immediate::None => SCALARS,
-            Opcode::Load if role == Role::Def && self.immediate.fits_either_bank() => SCALARS,
+            Opcode::Load if position == Position::Result && self.immediate.fits_either_bank() => {
+                SCALARS
+            }
             Opcode::Store
-                if role == Role::Use && use_at == 1 && self.immediate.fits_either_bank() =>
+                if position == Position::Operand(1) && self.immediate.fits_either_bank() =>
             {
                 SCALARS
             }
@@ -359,12 +354,12 @@ impl Placed for Inst {
         }
     }
 
-    fn clobbers(self) -> faun_regalloc::RegSet {
+    fn clobbers(self) -> RegSet {
         match self.opcode {
             Opcode::Call | Opcode::Target(Extra::ForeignCall(_)) => call_clobbers(),
-            Opcode::Digits => faun_regalloc::RegSet::of(&(0..8).map(Reg::x).collect::<Vec<_>>()),
-            Opcode::Target(Extra::SystemCall) => faun_regalloc::RegSet::of(&system::KERNEL),
-            _ => faun_regalloc::RegSet::EMPTY,
+            Opcode::Digits => RegSet::numbered(0, 7),
+            Opcode::Target(Extra::SystemCall) => RegSet::of(&system::KERNEL),
+            _ => RegSet::EMPTY,
         }
     }
 }

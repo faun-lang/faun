@@ -20,6 +20,7 @@ use super::nearby::short;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::blocks;
 use faun_diagnostics::syntax::definitions;
+use faun_diagnostics::syntax::foreign;
 use faun_diagnostics::syntax::patterns as errors;
 use num_bigint::BigInt;
 
@@ -204,11 +205,16 @@ impl Patterns<'_> {
                 span,
                 parts: self.texts(parts)?,
             },
-            ExprKind::List(elements, rest) => Pattern::List {
-                span,
-                elements: self.patterns(elements)?,
-                rest: rest.map(|rest| self.pattern(rest)).transpose()?,
-            },
+            ExprKind::List(elements, rest) => {
+                if rest.is_none() {
+                    self.no_bar_before_rest(span, elements)?;
+                }
+                Pattern::List {
+                    span,
+                    elements: self.patterns(elements)?,
+                    rest: rest.map(|rest| self.pattern(rest)).transpose()?,
+                }
+            }
             ExprKind::Ending(front, last) => Pattern::Ending {
                 span,
                 front: self.pattern(front)?,
@@ -344,6 +350,40 @@ impl Patterns<'_> {
                 errors::interpolation_in_pattern(),
             )),
         })
+    }
+
+    /// Rejects `[x | rest]`, whose `rest` its left side does not bind.
+    fn no_bar_before_rest(&self, list: Span, elements: Run<ExprId>) -> Converted<()> {
+        let Some(&ending) = self.tree[elements].last() else {
+            return Ok(());
+        };
+        let Expr { span, kind } = self.tree[ending];
+        let ExprKind::Binary {
+            op: BinaryOp::Or,
+            left,
+            right,
+        } = kind
+        else {
+            return Ok(());
+        };
+        let sides = [left, right].map(|side| self.tree[side].kind);
+        let [ExprKind::Name(first), ExprKind::Name(rest)] = sides else {
+            return Ok(());
+        };
+        if [first, rest].map(|name| name.is_capitalised(self.source)) != [false; 2]
+            || first.text(self.source) == rest.text(self.source)
+        {
+            return Ok(());
+        }
+        let before = Span {
+            end: first.0.end,
+            ..list
+        };
+        let [before, rest] = [before, rest.0].map(|part| part.text(self.source));
+        Err(value_in_pattern(
+            span,
+            foreign::list_rest_with_bar(&format!("{before}, *{rest}]")),
+        ))
     }
 
     /// An element after a list's `*front`, which copies no list of its own.
