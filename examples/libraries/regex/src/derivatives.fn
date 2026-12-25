@@ -1,0 +1,259 @@
+# Patterns and their derivatives. The derivative of a pattern by a byte is
+# the pattern matching whatever may follow that byte.
+#
+# Every pattern met is kept once, in one normal form, and named by a number.
+# So equal patterns have equal numbers, and a derivative is computed once
+# however many patterns it is part of.
+
+import byte_set {ByteSet}
+import node {Node, Look, Kind.*, Around, holds}
+
+export {Patterns, Id, Reading, no_patterns, bottom, intern, derive, nullable, looking}
+
+Id = Nat
+
+# A pattern by its parts. A sequence nests to the right, and a choice or an
+# intersection has its members in order, each once, with its classes merged.
+Shape : [
+  Bottom,
+  Epsilon,
+  Class(ByteSet),
+  Assert(Look),
+  Concat(Id, Id),
+  Or(List(Id)),
+  And(List(Id)),
+  Not(Id),
+  Star(Id),
+].(
+  equals : (Shape, Shape) -> Bool
+  hash_into : (Shape, h) -> h where Hasher(h)
+)
+
+Patterns = {
+  shapes: List(Shape),
+  # Whether each looks at the bytes around it.
+  looking: List(Bool),
+  ids: Map(Shape, Id),
+  derivatives: Map((Id, U8, Kind), Id),
+}
+
+bottom : Id
+bottom = 0
+
+epsilon : Id
+epsilon = 1
+
+# Every text.
+top : Id
+top = 2
+
+no_patterns : Patterns
+no_patterns = (
+  empty = {shapes: [], looking: [], ids: Map.empty, derivatives: Map.empty}
+  [Bottom, Epsilon, Not(bottom)].fold(empty, |patterns, shape| (
+    (more, _) = add(patterns, shape)
+    more
+  ))
+)
+
+shape_of : (Patterns, Id) -> Shape
+shape_of({shapes, *}, id) -> shapes.get(id).ok_or(Bottom)
+
+looking : (Patterns, Id) -> Bool
+looking({looking: all, *}, id) -> all.get(id).ok_or(False)
+
+add : (Patterns, Shape) -> (Patterns, Id)
+add(patterns, shape) -> (
+  if patterns.ids.get(shape) is Ok(id) return (patterns, id)
+  id = patterns.shapes.size()
+  looks = shape is (
+    Assert(_) then True
+    Concat(a, b) then looking(patterns, a) | looking(patterns, b)
+    Or(ids) | And(ids) then ids.any(|part| looking(patterns, part))
+    Not(part) | Star(part) then looking(patterns, part)
+    Bottom | Epsilon | Class(_) then False
+  )
+  (
+    {
+      shapes: patterns.shapes.append(shape),
+      looking: patterns.looking.append(looks),
+      ids: patterns.ids.insert(shape, id),
+      *patterns,
+    },
+    id,
+  )
+)
+
+intern : (Patterns, Node) -> (Patterns, Id)
+intern(patterns, Node.Bottom) -> (patterns, bottom)
+intern(patterns, Node.Epsilon) -> (patterns, epsilon)
+intern(patterns, Node.Class(set)) -> class(patterns, set)
+intern(patterns, Node.Assert(look)) -> add(patterns, Assert(look))
+intern(patterns, Node.Concat(a, b)) -> (
+  (patterns, first) = intern(patterns, a)
+  (patterns, rest) = intern(patterns, b)
+  concat(patterns, first, rest)
+)
+intern(patterns, Node.Or(nodes)) -> (
+  (patterns, ids) = nodes.map_with_state(patterns, intern)
+  or(patterns, ids)
+)
+intern(patterns, Node.And(nodes)) -> (
+  (patterns, ids) = nodes.map_with_state(patterns, intern)
+  and(patterns, ids)
+)
+intern(patterns, Node.Not(node)) -> (
+  (patterns, id) = intern(patterns, node)
+  complement(patterns, id)
+)
+intern(patterns, Node.Star(node)) -> (
+  (patterns, id) = intern(patterns, node)
+  star(patterns, id)
+)
+
+# -- Normal forms ------------------------------------------------------
+
+class : (Patterns, ByteSet) -> (Patterns, Id)
+class(patterns, set) ->
+  if set == ByteSet.empty then (patterns, bottom) else add(patterns, Class(set))
+
+concat : (Patterns, Id, Id) -> (Patterns, Id)
+concat(patterns, a, b)
+  if a == bottom | b == bottom then (patterns, bottom)
+  if a == epsilon then (patterns, b)
+  if b == epsilon then (patterns, a)
+concat(patterns, a, b) -> shape_of(patterns, a) is (
+  Concat(first, middle) then (
+    (more, rest) = concat(patterns, middle, b)
+    add(more, Concat(first, rest))
+  )
+  _ then add(patterns, Concat(a, b))
+)
+
+star : (Patterns, Id) -> (Patterns, Id)
+star(patterns, id)
+  if id == bottom | id == epsilon then (patterns, epsilon)
+  if shape_of(patterns, id) is Star(_) then (patterns, id)
+  else add(patterns, Star(id))
+
+complement : (Patterns, Id) -> (Patterns, Id)
+complement(patterns, id) -> shape_of(patterns, id) is (
+  Not(inner) then (patterns, inner)
+  _ then add(patterns, Not(id))
+)
+
+or : (Patterns, List(Id)) -> (Patterns, Id)
+or(patterns, ids) -> (
+  spread = ids
+    .flat_map(|id| if shape_of(patterns, id) is Or(inner) then inner else [id])
+    .keep_if(|id| id != bottom)
+  if spread.contains(top) return (patterns, top)
+  (patterns, members) = merged(patterns, spread, ByteSet.empty, ByteSet.or)
+  in_order(members) is (
+    [] then (patterns, bottom)
+    [one] then (patterns, one)
+    many then add(patterns, Or(many))
+  )
+)
+
+and : (Patterns, List(Id)) -> (Patterns, Id)
+and(patterns, ids) -> (
+  spread = ids
+    .flat_map(|id| if shape_of(patterns, id) is And(inner) then inner else [id])
+    .keep_if(|id| id != top)
+  (patterns, members) = merged(patterns, spread, ByteSet.full, ByteSet.and)
+  if members.contains(bottom) return (patterns, bottom)
+  in_order(members) is (
+    [] then (patterns, top)
+    [one] then (patterns, one)
+    many then add(patterns, And(many))
+  )
+)
+
+# The patterns with those that are classes made one by `combine`.
+merged : (
+  Patterns, List(Id), ByteSet, (ByteSet, ByteSet) -> ByteSet
+) -> (Patterns, List(Id))
+merged(patterns, ids, start, combine) -> (
+  (classes, others) = ids.partition(|id| shape_of(patterns, id) is Class(_))
+  if classes.size() < 2 return (patterns, ids)
+  set = classes.fold(start, |set, id|
+    if shape_of(patterns, id) is Class(bytes) then combine(set, bytes) else set
+  )
+  (more, one) = class(patterns, set)
+  (more, others.append(one))
+)
+
+# The numbers in order, each once.
+in_order : List(Id) -> List(Id)
+in_order(ids) -> without_repeats(ids.sort())
+expect in_order([3, 1, 3, 2, 1]) == [1, 2, 3]
+
+without_repeats : List(Id) -> List(Id)
+without_repeats([a, b, *rest]) if a == b then without_repeats([b, *rest])
+without_repeats([a, *rest]) -> [a, *without_repeats(rest)]
+without_repeats([]) -> []
+
+# -- Derivatives -------------------------------------------------------
+
+# Whether a pattern matches the empty text at a place.
+nullable : (Patterns, Id, Around) -> Bool
+nullable(patterns, id, around) -> shape_of(patterns, id) is (
+  Bottom | Class(_) then False
+  Epsilon | Star(_) then True
+  Assert(look) then holds(look, around)
+  Concat(a, b) then nullable(patterns, a, around) & nullable(patterns, b, around)
+  Or(ids) then ids.any(|part| nullable(patterns, part, around))
+  And(ids) then ids.all(|part| nullable(patterns, part, around))
+  Not(part) then !nullable(patterns, part, around)
+)
+
+# A byte being read, by its class: a byte of the class, the kind of the byte
+# read before it, and the two in the order the text has them.
+Reading = {class: U8, byte: U8, before: Kind, around: Around}
+
+# What may follow the byte being read.
+derive : (Patterns, Id, Reading) -> (Patterns, Id)
+derive(patterns, id, reading) -> shape_of(patterns, id) is (
+  Bottom | Epsilon | Assert(_) then (patterns, bottom)
+  Class(set) then (patterns, if set.contains(reading.byte) then epsilon else bottom)
+  shape then (
+    before = if looking(patterns, id) then reading.before else Other
+    key = (id, reading.class, before)
+    if patterns.derivatives.get(key) is Ok(known) return (patterns, known)
+    (more, derivative) = derive_shape(patterns, shape, reading)
+    ({derivatives: more.derivatives.insert(key, derivative), *more}, derivative)
+  )
+)
+
+derive_shape : (Patterns, Shape, Reading) -> (Patterns, Id)
+derive_shape(patterns, Concat(a, b), reading) -> (
+  skips = nullable(patterns, a, reading.around)
+  (patterns, first) = derive(patterns, a, reading)
+  (patterns, onward) = concat(patterns, first, b)
+  if !skips return (patterns, onward)
+  (patterns, second) = derive(patterns, b, reading)
+  or(patterns, [onward, second])
+)
+derive_shape(patterns, Or(ids), reading) -> (
+  (patterns, parts) = derive_all(patterns, ids, reading)
+  or(patterns, parts)
+)
+derive_shape(patterns, And(ids), reading) -> (
+  (patterns, parts) = derive_all(patterns, ids, reading)
+  and(patterns, parts)
+)
+derive_shape(patterns, Not(id), reading) -> (
+  (patterns, derivative) = derive(patterns, id, reading)
+  complement(patterns, derivative)
+)
+derive_shape(patterns, Star(id), reading) -> (
+  (patterns, round) = derive(patterns, id, reading)
+  (patterns, more) = star(patterns, id)
+  concat(patterns, round, more)
+)
+derive_shape(patterns, Bottom | Epsilon | Class(_) | Assert(_), _) -> (patterns, bottom)
+
+derive_all : (Patterns, List(Id), Reading) -> (Patterns, List(Id))
+derive_all(patterns, ids, reading) ->
+  ids.map_with_state(patterns, |known, id| derive(known, id, reading))

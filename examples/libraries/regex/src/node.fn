@@ -1,0 +1,97 @@
+# A pattern without its spelling: what it matches, in bytes.
+
+import byte_set {ByteSet}
+
+export {
+  Node.*,
+  Look.*,
+  Kind.*,
+  Around,
+  kind_of,
+  holds,
+  backwards,
+  sets,
+  looks,
+  can_be_empty,
+}
+
+# A condition on a place in the text, which matches no bytes itself.
+Look : [TextStart, TextEnd, LineStart, LineEnd, WordEdge, NotWordEdge, ScalarEdge].(
+  compare : (Look, Look) -> Order
+  hash_into : (Look, h) -> h where Hasher(h)
+)
+
+# What a `Look` can tell about the byte on one side of a place. `Edge` is
+# the end of the text, where there is none.
+Kind : [Other, Word, Newline, Continuation, Edge].(
+  compare : (Kind, Kind) -> Order
+  hash_into : (Kind, h) -> h where Hasher(h)
+)
+
+# The bytes on either side of a place in the text.
+Around = {left: Kind, right: Kind}
+
+Node : [
+  # Matches nothing.
+  Bottom,
+  # Matches the empty text.
+  Epsilon,
+  Class(ByteSet),
+  Assert(Look),
+  Concat(Node, Node),
+  Or(List(Node)),
+  And(List(Node)),
+  Not(Node),
+  Star(Node),
+]
+
+kind_of : U8 -> Kind
+kind_of(byte)
+  if byte == '\n' then Newline
+  if byte.is_ascii_letter() | byte.is_ascii_digit() | byte == '_' then Word
+  if byte is 0x80..0xbf then Continuation
+  else Other
+
+holds : (Look, Around) -> Bool
+holds(TextStart, {left, *}) -> left == Edge
+holds(TextEnd, {right, *}) -> right == Edge
+holds(LineStart, {left, *}) -> left is (Edge | Newline)
+holds(LineEnd, {right, *}) -> right is (Edge | Newline)
+holds(WordEdge, {left, right}) -> (left == Word) != (right == Word)
+holds(NotWordEdge, around) -> !holds(WordEdge, around)
+holds(ScalarEdge, {right, *}) -> right != Continuation
+
+# The node matching each text `node` matches, read back to front. A `Look`
+# still names the sides of a place as the text has them.
+backwards : Node -> Node
+backwards(Concat(a, b)) -> Concat(backwards(b), backwards(a))
+backwards(Or(nodes)) -> Or(nodes.map(backwards))
+backwards(And(nodes)) -> And(nodes.map(backwards))
+backwards(Not(node)) -> Not(backwards(node))
+backwards(Star(node)) -> Star(backwards(node))
+backwards(node) -> node
+
+# Every byte set in `node`, onto `found`.
+sets : (Node, List(ByteSet)) -> List(ByteSet)
+sets(Class(set), found) -> found.append(set)
+sets(Concat(a, b), found) -> sets(b, sets(a, found))
+sets(Or(nodes) | And(nodes), found) ->
+  nodes.fold(found, |so_far, node| sets(node, so_far))
+sets(Not(node) | Star(node), found) -> sets(node, found)
+sets(Bottom | Epsilon | Assert(_), found) -> found
+
+# Whether `node` looks at the bytes around it.
+looks : Node -> Bool
+looks(Assert(_)) -> True
+looks(Concat(a, b)) -> looks(a) | looks(b)
+looks(Or(nodes) | And(nodes)) -> nodes.any(looks)
+looks(Not(node) | Star(node)) -> looks(node)
+looks(Bottom | Epsilon | Class(_)) -> False
+
+# Whether `node` may match the empty text at some place.
+can_be_empty : Node -> Bool
+can_be_empty(Bottom | Class(_)) -> False
+can_be_empty(Epsilon | Assert(_) | Not(_) | Star(_)) -> True
+can_be_empty(Concat(a, b)) -> can_be_empty(a) & can_be_empty(b)
+can_be_empty(Or(nodes)) -> nodes.any(can_be_empty)
+can_be_empty(And(nodes)) -> nodes.all(can_be_empty)

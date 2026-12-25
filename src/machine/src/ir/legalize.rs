@@ -186,6 +186,7 @@ fn prepare_pass<'a>(
         digits: super::fronts::DecimalAppends::plan(source, output, config.word_bits),
         uses: std::cell::OnceCell::new(),
         immortal: std::cell::OnceCell::new(),
+        carried: std::cell::OnceCell::new(),
         kept_claims: std::cell::OnceCell::new(),
         sites: None,
         take_sum: None,
