@@ -65,6 +65,25 @@ fn constants_last_when_a_thread_is_used_again() {
     assert_eq!(ran.stdout, "2100\n", "{}", ran.stderr);
 }
 
+/// Expectations start no thread, so the entry that runs them is an ordinary one.
+#[test]
+fn expectations_run_in_a_package_with_threads() {
+    let source = "names : List(Str)
+        names = [\"a text too long to lie in the list itself\", \"b\"]
+
+        expect names.map(.size()).sum() == 42
+
+        main!(host) -> (
+          _ = host.cores.run!(2, |n| n + 1)
+          started = host.workers.start!(2, |n| n + 1)
+          _ = if started is Ok(worker) then worker.join!() else 0
+          host.exit!(0)
+        )";
+    let package = Package::new("threads-expectations", source);
+    let ran = support::faun(&["test"], &package.entry(), &[], b"");
+    assert_eq!(ran.stdout, "1 expectation passes\n", "{}", ran.stderr);
+}
+
 /// The numbers after `start` on the lines of `output` that begin with it, in order.
 fn numbers_after(start: &str, output: &str) -> Vec<usize> {
     let after = output.lines().filter_map(|line| line.strip_prefix(start));
