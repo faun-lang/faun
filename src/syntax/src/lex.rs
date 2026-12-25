@@ -155,16 +155,12 @@ pub struct Token {
 }
 
 impl Token {
-    /// Returns this token's byte range.
-    ///
-    /// # Panics
-    ///
-    /// Panics only on a target whose address space cannot represent a `u32`.
     #[must_use]
-    pub fn span(self) -> Span {
-        let start = usize::try_from(self.start).expect("u32 fits usize");
-        let end = usize::try_from(self.end).expect("u32 fits usize");
-        Span::new(start, end)
+    pub const fn span(self) -> Span {
+        Span {
+            start: self.start,
+            end: self.end,
+        }
     }
 
     #[must_use]

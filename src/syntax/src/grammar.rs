@@ -2758,11 +2758,11 @@ fn uncapitalised(name: &str) -> String {
     })
 }
 
-fn name(token: Token) -> Name {
+const fn name(token: Token) -> Name {
     Name(token.span())
 }
 
-fn numeral(token: Token) -> Numeral {
+const fn numeral(token: Token) -> Numeral {
     Numeral {
         span: token.span(),
         kind: match token.kind {
