@@ -1,0 +1,1 @@
+x = Nat.from_str("3")?

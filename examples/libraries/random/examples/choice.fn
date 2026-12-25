@@ -1,12 +1,8 @@
-# One element out of many: the seed picks a winner from the words after it.
+# Picks one of the arguments. The first argument is the seed, and the rest are
+# the candidates.
 #
-# The draw costs one generator advance and one bounds-checked read, whatever
-# the candidate count, so the work here is the argument list the host hands
-# over rather than anything the choice does with it. An empty candidate list
-# has no element to name, and that miss travels as `Empty` beside the parse
-# failure the seed can raise.
-#
-# argv[0] is the seed, argv[1..] the candidates.
+# The choice takes one draw and one read, however many candidates there are.
+# With no candidates, the result is `Error(Empty)`.
 
 package {uses: {random: "../src/random"}}
 
@@ -19,7 +15,7 @@ app(input) -> (
   Str.from_utf8(winner).set_error(Malformed)
 )
 
-# The first word `next` yields from seed 42 reduces to index 2 of three.
+# The first draw from seed 42 gives index 2 of three.
 expect app({args: ["42", "rock", "paper", "scissors"].map(Str.to_utf8)})
   == Ok("scissors")
 expect app({args: ["42"].map(Str.to_utf8)}) == Error(Empty)

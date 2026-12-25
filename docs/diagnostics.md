@@ -1,45 +1,50 @@
 # Diagnostics
 
-An error says what is wrong with the reader's code and what to type
-instead. For many readers it is the first page of Faun's manual they see.
+An error message explains what is wrong with the reader's code and what to
+type instead. Many people meet an error before they read any documentation.
 
-Every sentence is written in [`src/diagnostics`](../src/diagnostics),
-a file per topic. The whole output for a program is in
-`src/cli/tests/refused`, `refused_syntax` or `warned`, beside the program.
-Run `just bless` to rewrite them, then read the diff aloud.
+The text of every message is in [`src/diagnostics`](../src/diagnostics),
+with a file for each topic. The test programs in `src/cli/tests/refused`,
+`refused_syntax` and `warned` each have a `.err` file beside them with the
+whole output. Run `just bless` to rewrite these files, then read the diff
+aloud.
 
 ## Error, warning or lint
 
-- **An error:** the program could never be what was meant.
-- **A warning:** code that does nothing or cannot be what was meant: an
+- **An error** rejects a program that can't be what its author meant.
+- **A warning** is for code that does nothing or can't do what was meant: an
   unused name, a dropped `Result`, a `dbg` left in, a test that is always
-  true, a call that never returns. It is fine for the next five minutes, but
-  not in finished code. It states a fact, never a guess, so syntax and types
-  must prove it. There are no levels or settings: each has a spelling that
-  says "I meant this", such as a leading `_`. `--deny-warnings` fails on
-  them. Only the package's own modules get them, since a reader cannot fix a
-  dependency.
-- **A lint:** a better spelling of the same meaning, as `xs.is_empty()` is of
-  `xs.size() == 0`. That is taste, so the compiler says nothing, and the
-  linter in [faun-tools](https://github.com/faun-lang/faun-tools) does.
+  true, a call that never returns. Such code is fine for five minutes while
+  you work, but not in finished code. The syntax and types must prove what a
+  warning says. There are no levels or settings. To show that the code is
+  deliberate, write it another way, such as with a leading `_` on an unused
+  name. `--deny-warnings` makes warnings fail the command. The compiler warns
+  only about the package's own modules, since a reader can't fix a dependency.
+- **A lint** suggests a better spelling of the same meaning, such as
+  `xs.is_empty()` for `xs.size() == 0`. This is a matter of taste, so it
+  belongs in the linter in
+  [faun-tools](https://github.com/faun-lang/faun-tools).
 
 ## Which mistake to report
 
-Before the words comes the choice of what to say. From best to worst:
+Report the first of these that the compiler can determine:
 
-1. **The mistake itself,** where the compiler can tell: "`xs[0]` does not read
-   an element", "constructor `Low` is private to `lights`".
-2. **The place it shows,** where only that is known: "argument 2 of `add` has
-   the wrong type", "this condition is not a `Bool`".
-3. **The rule it breaks,** as a last resort: "mismatched types", "expected
-   `)`, found `x`".
+1. The mistake itself: "`xs[0]` does not read an element", "constructor `Low`
+   is private to `lights`".
+2. The place where the mistake shows: "argument 2 of `add` has the wrong
+   type", "this condition is not a `Bool`".
+3. The rule that the code breaks: "mismatched types", "expected `)`, found
+   `x`".
 
-- **The cause is the message.** A cause written as a note under one of its
-  consequences is an error in the wrong order.
-- **Report one mistake once,** and stop when the reader can act. A name that
-  does not exist is reported before anything that follows from it.
-- **Mark the reader's code,** never a line of the standard library or a
-  dependency first.
+Put the cause in the message. If the message describes a consequence and a
+note gives the cause, swap them.
+
+Report each mistake once, and stop when the reader has enough to act on. For
+example, report a name that doesn't exist before any error that follows from
+it.
+
+The first mark must be on the reader's own code, even if the error also
+involves a line of the standard library or a dependency.
 
 ## The parts
 
@@ -50,15 +55,16 @@ Before the words comes the choice of what to say. From best to worst:
 | note    | the fact that makes it wrong | a statement                 |
 | help    | what to type                 | an instruction, verb first  |
 
-Only the message is required, and must be enough on its own. It says what is
-wrong and leaves the fix to the help. Each other part adds a fact. One that
-repeats the message is left out, since a bare caret says "here" already.
+Only the message is required, and it must make sense on its own. It says what
+is wrong, and the help says how to fix it. Every other part must add a fact.
+Leave out a label that repeats the message, since the caret already shows the
+place.
 
-Quoted code is coloured as in a failed expectation. Only the marks are bold
-and red, so they still stand out most.
+Quoted code has the same colours as in a failed expectation. None of it is
+bold, so the bold red marks stand out.
 
-An error with neither a note nor a help is right only where the message makes
-the fix obvious, as in "this row names `Red` twice".
+Leave out both the note and the help only if the message makes the fix
+obvious, as in "this row names `Red` twice".
 
 | Problem           | Message                                     |
 | ----------------- | ------------------------------------------- |
@@ -76,54 +82,56 @@ the fix obvious, as in "this row names `Red` twice".
 | system failure    | cannot read `main.fn`: _the system's words_ |
 | any other fault   | _subject_ _verb_ …, in the present tense    |
 
-The subject is the reader's code, `` type `Color` `` or "this binding",
-never the language in general: "this `${…}` cannot have a width", not
-"a `${…}` has no width". Where types differ, the message says which value is wrong and its
-label says `` expected `Nat`, found `Str` ``.
+The subject is a piece of the reader's code, such as `` type `Color` `` or
+"this binding". Write "this `${…}` cannot have a width", not the general rule
+"a `${…}` has no width". When types differ, the message names the value that
+is wrong and the label gives the types: `` expected `Nat`, found `Str` ``.
 
 ## A help works
 
-A reader pastes a help before reading the rest, and a help that fails costs
-more trust than none.
+Many readers paste the code from a help before they read the rest. If it
+doesn't work, they stop trusting the others.
 
-- **Typed as written, it fixes the error it is under** and keeps the meaning.
-  It may reveal another mistake, never cause one. Name only definitions that
-  exist, and check that a method belongs to the type.
-- **Use the reader's own code.** `greet!(host)`, not `greet!(…)`. An `…` stands
-  only for code nobody has written yet, or that is too long to repeat.
-- **State a fix only when it is the likely one.** Where two are as likely,
-  write one help that offers both: "return it, or close it".
-- **Say a change in two places at once.** "Rename it to `go!`, here and where
-  it is called" saves a second error.
-- **Where nothing similar exists, name what does:** "its constructors are
-  `Red` and `Green`".
-- **Code of more than one line starts on its own line,** as the program for an
+- Typing the help exactly as written must fix the error and keep the meaning
+  of the program. It may reveal another mistake, but must never cause one.
+  Name only definitions that exist, and check that a method belongs to the
+  type.
+- Use the reader's own code: `greet!(host)`, not `greet!(…)`. Write `…` only
+  for code that hasn't been written yet or is too long to repeat.
+- Offer a fix only if it is the likely one. If two are equally likely, offer
+  both in one help: "close it or return it".
+- If the fix changes two places, mention both. "Rename it to `go!`, here and
+  where it is called" saves the reader a second error.
+- If no name is similar to the unknown one, list the names that exist: "its
+  constructors are `Red` and `Green`".
+- Start code of more than one line on a line of its own, as the help for an
   empty file does.
 
 ## Words
 
-1. **Present tense, third person.** The one question is ``did you mean
-   `x`?``, for a similar name in scope.
-2. **The code acts:** "`f` takes 2 arguments".
-3. **One clause, at most one "but".** A second fact is a note.
-4. **Lowercase first letter, no full stop.** A colon joins a help to code.
-5. **Code in backticks, as the reader wrote it.**
-6. **"Cannot"**, not "may not" or "is not allowed to". Not "illegal",
-   "invalid" or "bad": say what is wrong. "Needs", not "requires" or "must".
-   "Takes", not "expects".
-7. **Mark the least code that is wrong.** A second label marks the code that
-   explains it, such as the first of two definitions.
-8. **Of two large types, name the part that differs** in the label:
-   `` expected `retries: Int`, found `retries: Nat` ``. Where more than one
-   part does, a note shows them all, with `…` for the rest.
-9. **Short.** A message fits in 80 characters and a note or help in 120,
-   without its code. Each word is read by someone who is already stuck.
-10. **"Here", not "the following" or "below",** since an editor shows a
-    message without its surroundings.
+1. Use the present tense and the third person. The only question to ask is
+   ``did you mean `x`?``, which suggests a similar name.
+2. Make the code the subject: "`f` takes 2 arguments".
+3. Write one clause, with at most one "but". Put a second fact in a note.
+4. Start with a lowercase letter and leave out the full stop. Put a colon
+   between a help and its code.
+5. Put code in backticks, as the reader wrote it.
+6. Write "cannot", not "may not" or "is not allowed to". Write "needs", not
+   "requires" or "must", and "takes", not "expects". Instead of "illegal",
+   "invalid" or "bad", say what is wrong.
+7. Mark the smallest piece of code that is wrong. Use a second label for the
+   code that explains the error, such as the first of two definitions.
+8. If two large types differ, name the part that differs in the label:
+   `` expected `retries: Int`, found `retries: Nat` ``. If several parts
+   differ, show them all in a note, with `…` for the rest.
+9. Keep it short. Not counting code, a message has at most 80 characters, and
+   a label, a note or a help has at most 120.
+10. Write "here", not "the following" or "below", since an editor may show a
+    message away from the code around it.
 
-**Write for the first week.** A reader knows the words of any language:
-function, argument, type, field, list. Faun's own words need the code that
-shows them, so the message is clear to someone who has never met the word:
+Write for someone in their first week with Faun. They know the words that all
+languages use: function, argument, type, field, list. When you need one of
+Faun's own words, show the code that it refers to:
 
 | Faun's word            | In a message                                              |
 | ---------------------- | --------------------------------------------------------- |
@@ -137,26 +145,29 @@ shows them, so the message is clear to someone who has never met the word:
 | numeral, interpolation | "number", `${…}`                                          |
 | constraint alias       | "set of bounds"                                           |
 
-Never used: structural tag, receiver, closure, unify, lowering, and any other
-word for how the compiler or its types work.
+Don't use "structural tag", "receiver", "closure", "unify", "lowering" or any
+other word for how the compiler or its types work.
 
 ## What is checked
 
-In a debug build, what makes a message from text stops at one that breaks a
-rule a machine can check: person, capitals, full stops, length and the words
-no message uses. The tests of the programs above run a debug build. The rest
-is for whoever reads the diff. `Diagnostic::new` is public for the tools in
-faun-tools, whose messages are their own. The compiler's crates don't call it.
+A debug build panics when it creates a message that breaks one of the rules a
+program can check: the person, the first letter, the full stop, the length and
+a list of banned words. The tests run a debug build, so they catch these. The
+person who reviews the diff checks the other rules. `Diagnostic::new` is
+public so that the tools in faun-tools can write their own messages. Outside
+`src/diagnostics`, the compiler's crates don't call it.
 
-A broken rule of the compiler's own is reported as "this code triggers a
-compiler bug", with the rule as its note.
+When the compiler finds that it has broken one of its own rules, it reports
+"this code triggers a compiler bug", or "this program" if it has no location,
+with the rule as a note.
 
 ## Considered, and left out
 
-- **Error codes with a longer page for each.** What a reader needs goes in the
-  error. A code sends them elsewhere to find it.
-- **A voice.** "I cannot find" adds a character and no fact.
-- **Messages in files of their own.** rustc moved its messages into
+- **Error codes with a longer page for each.** The reader would have to look
+  up the code to learn what the error could have said directly.
+- **Messages in the first person.** "I cannot find" makes the message longer
+  without adding a fact.
+- **Messages in separate text files.** rustc moved its messages into
   translation files, then
   [moved them back](https://github.com/rust-lang/compiler-team/issues/959):
   each change was three edits in two languages.

@@ -33,8 +33,8 @@ Str : List(U8).(
 
   # Concatenates two texts, this one first.
   #
-  # An interpolation, as `"${a}${b}"`, writes the same. See also `List.join`
-  # for many texts.
+  # The interpolation `"${a}${b}"` gives the same text. See also `List.join` for
+  # many texts.
   concat : (Str, Str) -> Str
   concat(Str(left), Str(right)) -> Str(left.concat(right))
   expect "foot".concat("ball") == "football"
@@ -71,9 +71,9 @@ Str : List(U8).(
 
   expect "🦌".pad_end(2) == "🦌 "
 
-  # Cutting and matching below go byte by byte, and are sound for text
-  # anyway: no byte continuing a character equals a byte beginning one, so
-  # a match never begins inside a character.
+  # The methods below cut and match byte by byte. That is safe in UTF-8, because
+  # no byte that continues a character equals a byte that begins one, so a match
+  # never begins inside a character.
 
   # Returns whether the text begins with the prefix.
   #
@@ -103,7 +103,7 @@ Str : List(U8).(
   # Returns the text without the prefix, or the text unchanged when it does not
   # begin with it.
   #
-  # One prefix is removed, not every repeat of it.
+  # Removes the prefix once, even if it repeats.
   drop_prefix : (Str, Str) -> Str
   drop_prefix(Str(bytes), Str(prefix)) -> Str(strip_prefix(bytes, prefix).ok_or(bytes))
   expect "--verbose".drop_prefix("--") == "verbose"
@@ -113,7 +113,7 @@ Str : List(U8).(
   # Returns the text without the suffix, or the text unchanged when it does not
   # end with it.
   #
-  # One suffix is removed, not every repeat of it.
+  # Removes the suffix once, even if it repeats.
   drop_suffix : (Str, Str) -> Str
   drop_suffix(Str(bytes), suffix) if Str(bytes).ends_with(suffix) then
     Str(bytes.keep(bytes.size() - suffix.size()))
@@ -213,7 +213,7 @@ Str : List(U8).(
 
   # Returns whether every byte is ASCII, below 0x80.
   #
-  # It returns `True` for no bytes. See also `from_ascii`.
+  # Returns `True` for an empty list. See also `from_ascii`.
   is_ascii : List(U8) -> Bool
   is_ascii(bytes) -> bytes.all(|byte| byte.to_nat() < 128)
   expect Str.is_ascii("deer".to_utf8())
@@ -233,19 +233,21 @@ Str : List(U8).(
   # Returns whether the bytes are well-formed UTF-8.
   #
   # Overlong encodings, surrogates, values above U+10FFFF and incomplete
-  # sequences are malformed. No bytes give `True`. See also `from_utf8`, which
-  # accepts the same bytes.
+  # sequences are malformed. An empty list gives `True`. See also `from_utf8`,
+  # which accepts the same bytes.
   is_utf8 : List(U8) -> Bool
   is_utf8(bytes) -> utf8(bytes, 0, 128, 191)
   expect Str.is_utf8([0xc3, 0xa9])
+  expect Str.is_utf8("a café, naïvely".to_utf8())
+  expect !Str.is_utf8("a café".to_utf8().append(0xc3).append('a'))
   expect !Str.is_utf8([0xc3])
   expect !Str.is_utf8([0xc0, 0x80]) & !Str.is_utf8([0xed, 0xa0, 0x80])
 
   # Decodes UTF-8 bytes as text. Returns `Error(NotUtf8)` for malformed
   # input.
   #
-  # No bytes give `""`. See `is_utf8` for what fails, and `to_utf8` for the
-  # conversion back.
+  # An empty list gives `""`. See `is_utf8` for the input that fails, and
+  # `to_utf8` for the conversion back.
   from_utf8 : List(U8) -> Result(Str, [NotUtf8])
   from_utf8(bytes) if Str.is_ascii(bytes) then Ok(Str(bytes))
   from_utf8(bytes) ->
@@ -296,10 +298,11 @@ Str : List(U8).(
     Str.from_scalars([n]).map(|text| Str.is_utf8(text.to_utf8())) == Ok(True)
   )
 
-  # Returns the bytes as hexadecimal text, two lowercase digits to a byte.
+  # Returns the bytes as hexadecimal text, with two lowercase digits for each
+  # byte.
   #
-  # No bytes give `""`. See also `Nat.from_digits`, which reads a number in base
-  # 16.
+  # An empty list gives `""`. See also `Nat.from_digits`, which reads a number
+  # in base 16.
   hex : List(U8) -> Str
   hex(bytes) -> Str(bytes.flat_map(|byte| [hex_digit(byte / 16), hex_digit(byte % 16)]))
   expect Str.hex([0x0f, 0xa0]) == "0fa0"
@@ -309,8 +312,8 @@ Str : List(U8).(
   # scalars.
   #
   # The first differing byte decides, and a prefix comes before every text it
-  # begins. It is not a collation: every capital ASCII letter comes before every
-  # lowercase one, so `"Zebra" < "apple"`.
+  # begins. The order isn't alphabetical: every capital ASCII letter comes
+  # before every lowercase one, so `"Zebra" < "apple"`.
   compare : (Str, Str) -> Order
   compare(Str(left), Str(right)) -> compare_bytes(left, right)
   expect "apple".compare("banana") == Lt
@@ -321,11 +324,11 @@ Str : List(U8).(
   hash_into : (Str, h) -> h where Hasher(h)
   hash_into(Str(bytes), hasher) -> hasher.write_bytes(bytes)
 
-  # Returns the text as a literal writes it, in double quotes.
+  # Returns the text as a string literal, in double quotes.
   #
-  # It escapes `"`, `\`, a `$` opening `${`, and control characters, so a text
-  # among a list's elements or a record's fields reads as one. An
-  # interpolation of a `Str` writes its text, not this.
+  # Escapes `"`, `\`, a `$` that opens `${`, and control characters. The text
+  # inside an inspected list or record has this form. An interpolation of a
+  # `Str` gives the text itself.
   inspect : Str -> Str
   inspect(Str(bytes)) -> (
     after = bytes.drop(1).append(0)
@@ -343,7 +346,8 @@ Str : List(U8).(
 # and code points above U+10FFFF.
 utf8 : (List(U8), Nat, Nat, Nat) -> Bool
 utf8([], 0, _, _) -> True
-utf8([0x00..0x7f, *rest], 0, _, _) -> utf8(rest, 0, 128, 191)
+utf8([0x00..0x7f, *rest], 0, _, _) ->
+  utf8(rest.drop_while(|byte| byte < 0x80), 0, 128, 191)
 utf8([0xc2..0xdf, *rest], 0, _, _) -> utf8(rest, 1, 128, 191)
 utf8([0xe0, *rest], 0, _, _) -> utf8(rest, 2, 160, 191)
 utf8([0xe1..0xec, *rest], 0, _, _) -> utf8(rest, 2, 128, 191)
@@ -400,8 +404,8 @@ trim_end : List(U8) -> List(U8)
 trim_end([*rest, byte]) if space(byte) then trim_end(rest)
 trim_end(bytes) -> bytes
 
-# The current piece and completed pieces are both reversed. A match consumes
-# at least its first byte, which is a parameter of its own so that a run of
+# The current piece and completed pieces are both reversed. A match consumes at
+# least its first byte. That byte is a separate parameter, so that skipping
 # other bytes is a search for it.
 split_into : (List(U8), U8, List(U8), List(U8), List(Str)) -> List(Str)
 split_into([byte, *rest], first, more, piece, pieces) if byte == first then (

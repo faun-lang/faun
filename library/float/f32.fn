@@ -42,8 +42,8 @@ export {F32}
 F32 : U32.(
   # Positive zero.
   #
-  # As a value of the type it satisfies a `where a.zero : a` bound, so a list
-  # of floats sums.
+  # `List.sum` starts from the `zero` of the element type, so it works on a list
+  # of floats.
   zero : F32
   zero = F32(0)
   expect [F32.zero, 1.5, 2.0].sum() == 3.5
@@ -81,16 +81,17 @@ F32 : U32.(
 
   # Positive infinity.
   #
-  # `infinity.neg()` is negative infinity. A finite result too large for the
-  # format rounds to it, as `1.0 / 0.0` does.
+  # `infinity.neg()` is negative infinity. A positive result too large for the
+  # format rounds to infinity, and `1.0 / 0.0` returns it.
   infinity : F32
   infinity = F32(0x7f800000)
   expect F32.div(1.0, 0.0) == F32.infinity
 
   # The NaN, the value that is not a number.
   #
-  # Every invalid operation, such as `0.0 / 0.0`, returns it, and every NaN
-  # pattern reads as it. See also `is_nan`.
+  # Every invalid operation, such as `0.0 / 0.0`, returns this value. The sign
+  # and payload of a NaN bit pattern are ignored, so there is only one NaN. See
+  # also `is_nan`.
   nan : F32
   nan = F32(0x7fc00000)
   expect F32.div(0.0, 0.0) == F32.nan
@@ -98,10 +99,10 @@ F32 : U32.(
   # Parses decimal text, rounding to the nearest `F32` with ties to even.
   # Returns `Error(Malformed)` for invalid text.
   #
-  # Accepts an optional sign, ASCII digits and an optional decimal point.
-  # Digits on either side of the point suffice, as in `.5` and `5.`.
-  # An exponent starts with `e` or `E` followed by an optional sign and
-  # one or more digits. Spaces are invalid.
+  # Accepts an optional sign, ASCII digits and an optional decimal point. There
+  # must be a digit on at least one side of the point, as in `.5` and `5.`. An
+  # exponent starts with `e` or `E` followed by an optional sign and one or more
+  # digits. Spaces are invalid.
   #
   # Also accepts `NaN`, `Infinity`, `+Infinity` and `-Infinity`. Overflow
   # gives an infinity with the sign of the input. See also `from_utf8`.
@@ -229,7 +230,7 @@ F32 : U32.(
 
   # Converts the integer to the nearest value, rounding ties to even.
   #
-  # See also `from_int`, which rejects what it would round.
+  # See also `from_int`, which returns `Error(Inexact)` instead of rounding.
   round_of_int : Int -> F32
   round_of_int(Pos(n)) -> round_of_nat(n)
   round_of_int(NegSucc(n)) -> neg(round_of_nat(n + 1))
@@ -252,8 +253,8 @@ F32 : U32.(
 
   # Converts the `U32` to the nearest `F32`, rounding ties to even.
   #
-  # A value above `2^24` may not be exact. See also `from_nat`, which rejects
-  # what it would round.
+  # A value above `2^24` may not be exact. To get an error instead of a rounded
+  # value, call `to_nat` and then `from_nat`.
   round_of_u32 : U32 -> F32
   round_of_u32(w) -> round_of_nat(U32.to_nat(w))
   expect F32.round_of_u32(7) == 7.0
@@ -261,8 +262,8 @@ F32 : U32.(
 
   # Converts the `U64` to the nearest `F32`, rounding ties to even.
   #
-  # A value above `2^24` may not be exact. See also `from_nat`, which rejects
-  # what it would round.
+  # A value above `2^24` may not be exact. To get an error instead of a rounded
+  # value, call `to_nat` and then `from_nat`.
   round_of_u64 : U64 -> F32
   round_of_u64(w) -> round_of_nat(U64.to_nat(w))
   expect F32.round_of_u64(7) == 7.0
@@ -270,9 +271,9 @@ F32 : U32.(
   # Converts the `F64` exactly, or returns `Error(Inexact)` when no `F32` equals
   # it.
   #
-  # An infinity, either zero and the NaN are exact. A format that stores a
-  # number in four bytes when no precision is lost, such as CBOR, can use this
-  # to choose. See also `round_of_f64`.
+  # The infinities, both zeros and the NaN convert exactly. A CBOR encoder, for
+  # example, can use this to store a number in four bytes when no precision is
+  # lost. See also `round_of_f64`.
   from_f64 : F64 -> Result(F32, [Inexact])
   from_f64(x) -> exact32(round_of_f64(x), x)
   expect F32.from_f64(1.5) == Ok(1.5)
@@ -287,9 +288,10 @@ F32 : U32.(
 
   # Converts the `F64` to the nearest `F32`, rounding ties to even.
   #
-  # A finite value too large becomes an infinity of its sign, and one too small
-  # a zero of its sign. Infinities and the NaN keep their meaning. See also
-  # `from_f64`, which rejects what it would round, and `F64.of_f32`.
+  # A finite value too large for an `F32` becomes an infinity with the same
+  # sign, and one too small becomes a zero with the same sign. An infinity stays
+  # the same infinity, and the NaN stays the NaN. See also `from_f64`, which
+  # returns `Error(Inexact)` instead of rounding, and `F64.of_f32`.
   round_of_f64 : F64 -> F32
   round_of_f64(x) ->
     wrap32(convert(binary64, binary32, unpack(binary64, U64.to_nat(F64.to_bits(x)))))
@@ -339,8 +341,8 @@ F32 : U32.(
 
   # Returns whether the number's sign bit is set.
   #
-  # It is set for `-0.0` and every negative value, and never for the NaN, which
-  # reads as positive.
+  # It is set for `-0.0` and every negative value. It is always clear for the
+  # NaN.
   sign_bit : F32 -> Bool
   sign_bit(F32(word)) -> observe(binary32, U32.to_nat(word)) >= 0x80000000
   expect F32.sign_bit(-0.0)
@@ -349,7 +351,7 @@ F32 : U32.(
   # Returns the number with the opposite sign.
   #
   # A zero changes sign, so `0.0.neg()` is `-0.0`, and each infinity becomes the
-  # other. The NaN negated is the NaN. See also `abs` and `copy_sign`.
+  # other. Negating the NaN gives the NaN. See also `abs` and `copy_sign`.
   neg : F32 -> F32
   neg(F32(word)) -> F32(word ^ 0x80000000)
   expect F32.neg(1.5) < 0.0
@@ -367,7 +369,7 @@ F32 : U32.(
 
   # Returns the first number's magnitude with the second number's sign.
   #
-  # The NaN's sign reads as positive, and `-0.0`'s as negative.
+  # As the second number, `-0.0` counts as negative and the NaN as positive.
   copy_sign : (F32, F32) -> F32
   copy_sign(F32(x), y) -> F32(x.and(0x7fffffff).or(y.sign_bit().select(0x80000000, 0)))
   expect F32.copy_sign(1.5, -2.0) == -1.5
@@ -379,8 +381,8 @@ F32 : U32.(
 
   # Adds the two numbers, rounding to nearest, ties to even.
   #
-  # A result too large rounds to infinity. Infinities of opposite signs return
-  # the NaN, and a NaN operand returns the NaN.
+  # A result too large rounds to an infinity of its sign. Adding infinities of
+  # opposite signs returns the NaN, and so does adding the NaN to any number.
   add : (F32, F32) -> F32
   add(x, y) -> wrap32(add_unpacked(binary32, unpack32(x), unpack32(y)))
   expect F32.add(1.5, 2.0) == 3.5
@@ -388,8 +390,8 @@ F32 : U32.(
   # Subtracts the second number from the first, rounding to nearest, ties to
   # even.
   #
-  # The standard defines it as adding the second number negated, zeros and NaN
-  # included.
+  # The result is always the same as adding the negated second number, including
+  # for zeros and the NaN.
   sub : (F32, F32) -> F32
   sub(x, y) -> add(x, neg(y))
   expect F32.sub(1.5, 2.0) == -0.5
@@ -493,17 +495,17 @@ F32 : U32.(
   # The integer is exact. See also `truncate`, which rounds the same way and
   # returns an `F32`.
   integer_part : F32 -> Result(Int, [NotFinite])
-  # It is a noun rather than `to_int`, since a `to_` conversion cannot fail, and
-  # is here rather than on `Int`, since only this module reads the fields it is
-  # computed from.
+  # This is not called `to_int` because a `to_` conversion can't fail. It is not
+  # on `Int` because it reads the word inside the float, which is private to
+  # this module.
   integer_part(F32(word)) -> integer(binary32, U32.to_nat(word), truncated32(F32(word)))
   expect F32.integer_part(-2.5) == Ok(-2)
   expect F32.nan.integer_part() == Error(NotFinite)
 
   # Rounds the number toward zero, to an integer value.
   #
-  # The result is still an `F32`, and NaN, infinities and zeros return
-  # themselves. See also `floor`, `ceil`, `round` and `integer_part`.
+  # The result is an `F32`, and the NaN, infinities and zeros are returned
+  # unchanged. See also `floor`, `ceil`, `round` and `integer_part`.
   truncate : F32 -> F32
   truncate(x) -> integral32(x, Toward)
   expect F32.truncate(-2.5) == -2.0
@@ -545,8 +547,8 @@ F32 : U32.(
 
   # Returns the float with the given bit pattern.
   #
-  # Every NaN pattern, of any sign or payload, reads as the NaN: no two values
-  # differ only in a NaN's bits. See also `to_bits`.
+  # Every NaN pattern gives the same NaN, whatever its sign or payload. See also
+  # `to_bits`.
   of_bits : U32 -> F32
   of_bits(word) -> F32(word)
   expect F32.of_bits(0x3fc00000) == 1.5
@@ -554,8 +556,8 @@ F32 : U32.(
 
   # Returns the float's bit pattern.
   #
-  # Every NaN gives the same pattern, `0x7fc00000`. Every other value gives its
-  # own pattern, which `of_bits` reads back as the value. See also `of_bits`.
+  # The NaN always gives `0x7fc00000`. See also `of_bits`, which converts the
+  # pattern back to the same number.
   to_bits : F32 -> U32
   to_bits(F32(word)) -> U32.wrap(observe(binary32, U32.to_nat(word)))
   expect F32.to_bits(1.5) == 0x3fc00000
@@ -564,8 +566,8 @@ F32 : U32.(
   # Formats the number with the given number of digits after the point.
   #
   # Rounds once, breaking ties to even. A negative number that rounds to zero
-  # keeps its sign. Zero places omit the point. NaN and infinities have the
-  # same spelling as in `inspect`.
+  # keeps its sign. With zero digits after the point, the point is omitted. NaN
+  # and infinities have the same spelling as in `inspect`.
   to_fixed : (F32, Nat) -> Str
   to_fixed(x, places) -> Str.from_ascii(fixed(binary32, unpack32(x), places)).ok_or("")
   expect F32.to_fixed(1.5, 2) == "1.50"
@@ -599,19 +601,19 @@ F32 : U32.(
 
   # Returns the hasher after writing the number's bit pattern.
   #
-  # All NaNs hash alike. The two zeros have different bit patterns. See also
-  # `to_bits`.
+  # The two zeros have different bit patterns, so they write different values.
+  # See also `to_bits`.
   hash_into : (F32, h) -> h where Hasher(h)
   hash_into(x, hasher) -> hasher.write_u64(U64.of_u32(to_bits(x)))
 
-  # Returns decimal text that `from_str` reads back as the same number.
+  # Returns decimal text that `from_str` parses to the same number.
   #
   # For a finite number, chooses the closest decimal with the fewest
   # significant digits that round back to the number, ties to an even digit.
   # The text always includes a point. Nonzero magnitudes below `0.0001` or at
   # least `1.0e16` use scientific notation.
   #
-  # The other values read as `NaN`, `Infinity` or `-Infinity`. See also
+  # The other values are written as `NaN`, `Infinity` or `-Infinity`. See also
   # `to_fixed`, `to_exponent` and `to_precision`.
   inspect : F32 -> Str
   inspect(x) -> Str.from_ascii(text(binary32, unpack32(x))).ok_or("")
@@ -627,12 +629,13 @@ F32 : U32.(
   expect F32.infinity.neg().inspect() == "-Infinity"
 )
 
-# This is the smallest magnitude with unit spacing.
+# From this magnitude on, neighbouring floats are at least 1 apart.
 two_to_23 : F32
 two_to_23 = F32(0x4b000000)
 
-# The spacing at this magnitude is `2^16`, so a word's high half added to its
-# pattern is exact, as its low half is at `two_to_23`.
+# Neighbouring floats are `2^16` apart at this magnitude. Adding the high half
+# of a word to this pattern is therefore exact, as adding the low half is at
+# `two_to_23`.
 two_to_39 : F32
 two_to_39 = F32(0x53000000)
 
@@ -693,7 +696,7 @@ expect agree32([
 ])
 expect agree32([NotNumber, Infinite(False), Infinite(True)])
 
-# Whether the fast path returns the pattern that the exact rounding does.
+# Returns whether the fast path gives the same patterns as exact rounding.
 agree32 : List(Spelled) -> Bool
 agree32(cases) ->
   cases.all(|spelled| nearest32(spelled).to_bits() == exactly32(spelled).to_bits())
@@ -729,9 +732,9 @@ exact32(y, x) -> if F64.of_f32(y) == x then Ok(y) else Error(Inexact)
 exact_int32 : (F32, Int) -> Result(F32, [Inexact])
 exact_int32(x, i) -> if F32.integer_part(x) == Ok(i) then Ok(x) else Error(Inexact)
 
-# The magnitude of the integer part, and zero for an infinity or the NaN.
-# Barb knows this definition by its code, so a target with the instruction
-# converts in its place.
+# Returns the magnitude of the integer part, or zero for an infinity or the NaN.
+# Barb recognizes this definition, and a target that has a conversion
+# instruction uses it instead.
 truncated32 : F32 -> Nat
 truncated32(F32(word)) -> truncated(binary32, U32.to_nat(word))
 

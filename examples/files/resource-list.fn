@@ -1,9 +1,8 @@
-# Files held in a list are split, merged, and closed by functions that each
-# take some of them and hand the rest on, as Ori's `resource-list` does:
-# every one closed once, however it travelled. `inspect_all!` only looks at
-# the files it is passed; `close_head!` closes one and returns the rest;
-# `close_all!` closes every one. Nothing says which: each is found from
-# what the function does.
+# Splits, merges and closes files stored in a list, as Ori's `resource-list`
+# does. Each file is closed exactly once. `inspect_all!` leaves the files open
+# for its caller, `close_head!` closes the first and returns the rest, and
+# `close_all!` closes them all. The signatures do not state this, so the
+# compiler infers it from the bodies.
 
 import faun.host {OutputFile, Files, IoError, OutputMode.*}
 

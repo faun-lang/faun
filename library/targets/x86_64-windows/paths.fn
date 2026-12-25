@@ -1,0 +1,62 @@
+# Renaming and removing by path. Both open the file and then change it with a
+# structure for `NtSetInformationFile`.
+
+import shared.types {OpenError}
+import system {Opened.*, open_with!}
+import text {located, split_last, rename_information}
+import calls {outcome, open_error}
+
+export {rename_beneath!, remove_beneath!}
+
+rename_beneath! : (Str, Str) => Result({}, OpenError)
+rename_beneath!(from, to) -> (
+  source = located(from)?
+  (folder, name) = split_last(located(to)?)
+  if name.size() > 65510 return Error(Malformed)
+  # `DELETE | SYNCHRONIZE`, and the options for a synchronous handle of a link
+  # itself.
+  with_opened!(source, 0x110000, 0x200020, |file|
+    # `FILE_TRAVERSE | SYNCHRONIZE`, and the options for a directory.
+    with_opened!(folder, 0x100020, 0x21, |destination|
+      changed!(file, rename_information(number(destination), name), 65, 10)))
+)
+
+number : Opened -> Nat
+number(Opened(number)) -> number.to_nat()
+
+remove_beneath! : Str => Result({}, OpenError)
+remove_beneath!(name) ->
+  # The same access and options as for a rename, and one that rejects a
+  # directory.
+  with_opened!(located(name)?, 0x110000, 0x200060, |file|
+    changed!(file, [3, 0, 0, 0], 64, 13))
+
+with_opened! :
+  (List(U8), Nat, Nat, Opened => Result({}, OpenError)) => Result({}, OpenError)
+with_opened!(path, access, options, use!) -> (
+  number = outcome(open_with!(path, access, options)).map_error(change_error)?
+  file = Opened(U32.wrap(number))
+  used = use!(file)
+  file.close!()
+  used
+)
+
+# Changes the file by `information`, of the class `class` or, on a file system
+# without that, of the older class that has the same layout.
+changed! : (Opened, List(U8), Nat, Nat) => Result({}, OpenError)
+changed!(file, information, class, older) ->
+  outcome(file.set_information!(information, class)) is (
+    Ok(_) then Ok({})
+    Error(3 | 13 | 187) then
+      outcome(file.set_information!(information, older))
+        .map(|_| {})
+        .map_error(change_error)
+    Error(code) then Error(change_error(code))
+  )
+
+# A file that is read-only, or that is running, cannot be deleted.
+change_error : Nat -> OpenError
+change_error(212) -> Unsupported
+change_error(257) -> AlreadyExists
+change_error(289) -> Denied
+change_error(code) -> open_error(code)

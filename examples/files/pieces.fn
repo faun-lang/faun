@@ -1,6 +1,6 @@
-# Joining reads and writing pieces. Three reads are each joined to the same
-# first bytes, so no join may change what another holds. The file's size and
-# the three are then written as pieces.
+# Joins parts of a file and writes the results as pieces. Three reads are each
+# appended to the same first bytes, so no join may change those bytes for the
+# others. The file's size and the three joined lists are then written in order.
 
 import faun {close_after!}
 import faun.host {Files, InputFile, IoError, OutputMode.*}

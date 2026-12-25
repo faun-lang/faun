@@ -40,7 +40,8 @@ types, and a bound becomes a direct call.
 A record's fields and a tag's cases form a row, which may be open: `{name:
 Str, *}` is any record with a `name`, and the failures of two `?`s join into
 one row. `*` is the part only the caller knows, so it may be written only
-where a value comes in from the caller, never in a result.
+where a value comes in from the caller: in a parameter, or in the result of a
+callback or of a bound's member.
 
 **A value returned may have fewer tags than the signature's result.** Each
 value a signed definition returns is checked against the signature on its
@@ -52,8 +53,9 @@ or_empty : (Result(Nat, [Missing]), Bool) -> Result(Nat, [Missing, Empty])
 or_empty(found, any) -> if any then found else Error(Empty)
 ```
 
-A name has one row, so the branches of `r = if …` must agree. An unsigned
-definition's must too.
+In `r = if …` and in an unsigned definition, the branches join into one row
+instead. A parameter that its signature says is an `[A]` cannot join a wider
+one there.
 
 ## `[]` never returns
 

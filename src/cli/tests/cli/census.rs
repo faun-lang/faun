@@ -317,3 +317,15 @@ fn a_search_and_a_sum_still_share_their_producer() {
     // Even a byte per element would need the whole length.
     assert!(report["peak_live"]["live"].as_u64().unwrap() < 8192);
 }
+
+#[test]
+fn a_program_that_fails_is_counted() {
+    let package = Package::new("census-status", "main!(host) -> host.exit!(1)");
+    let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .arg("census")
+        .arg(package.entry())
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(report["end"]["live"], 0);
+}

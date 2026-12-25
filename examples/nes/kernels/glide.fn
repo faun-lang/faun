@@ -1,4 +1,5 @@
-# Eight things gliding, each sixteen bits of place stepped by sixteen of speed, for many frames.
+# Move eight objects, each with a 16-bit position and a 16-bit speed, for many
+# frames.
 frames(things, 0) -> things
 frames(things, left) ->
   frames(things.map(|thing| {at: thing.at + thing.by, *thing}), left - 1)

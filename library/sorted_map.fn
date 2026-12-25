@@ -4,8 +4,8 @@
 # insertion order.
 
 # An AVL tree. Its constructors are private, so another ordered tree could
-# replace it. Insertion order decides its shape, so `equals` compares the
-# entries rather than the trees.
+# replace it. The same entries can form different trees, depending on the order
+# of insertion, so `equals` compares lists of the entries.
 
 import bounds {Equatable, Ordered, Printable}
 
@@ -120,7 +120,7 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), U8)].(
     .update(2, |n| n + 1)
     .to_list()
     == [(1, 11)]
-  # A map kept from before a change still has what it had.
+  # An update leaves the earlier map unchanged.
   expect (
     before = SortedMap.of_list([(2, [2]), (1, [1]), (3, [3])])
     after = before.update(1, .append(0)).update(3, .append(0))
@@ -236,7 +236,8 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), U8)].(
     == "SortedMap.of_list([(\"a\", 1), (\"b\", 2)])"
 )
 
-# An AVL tree of every entry memory could hold is far less than 256 high.
+# The height fits in a `U8`, because an AVL tree of as many entries as memory
+# can store has far fewer than 256 levels.
 height : SortedMap(k, v) -> U8
 height(Tip) -> 0
 height(Bin(_, _, _, _, depth)) -> depth
@@ -245,8 +246,9 @@ node : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
 node(left, key, value, right) ->
   Bin(left, key, value, right, height(left).max(height(right)) + 1)
 
-# The node of `left`, `key`, `value` and `right`, where `left` may be up to two
-# higher than `right`: a single or double rotation restores the balance.
+# Builds a balanced node from `left`, `key`, `value` and `right`, where `left`
+# may be up to two levels higher than `right`. A single or double rotation
+# restores the balance.
 lean_left : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
 lean_left(Bin(outer, pivot, held, inner, depth), key, value, right)
   if depth > height(right) + 1 then (
@@ -256,7 +258,7 @@ lean_left(Bin(outer, pivot, held, inner, depth), key, value, right)
   )
 lean_left(left, key, value, right) -> node(left, key, value, right)
 
-# The mirror image: `right` may be up to two higher than `left`.
+# Does the same as `lean_left` when `right` may be up to two levels higher.
 lean_right : (SortedMap(k, v), k, v, SortedMap(k, v)) -> SortedMap(k, v)
 lean_right(left, key, value, Bin(inner, pivot, held, outer, depth))
   if depth > height(left) + 1 then (
@@ -266,15 +268,16 @@ lean_right(left, key, value, Bin(inner, pivot, held, outer, depth))
   )
 lean_right(left, key, value, right) -> node(left, key, value, right)
 
-# The comparison's verdict walks left, stops, or walks right. The
-# children arrive straight from `get`'s pattern, so each walk descends.
+# Continues `get` in the left child, returns this node's value, or continues in
+# the right child, depending on how `key` compares with the node's key.
 got : (Order, SortedMap(k, v), v, SortedMap(k, v), k) -> Result(v, [Missing])
   where Ordered(k)
 got(Lt, left, _, _, key) -> SortedMap.get(left, key)
 got(Eq, _, value, _, _) -> Ok(value)
 got(Gt, _, _, right, key) -> SortedMap.get(right, key)
 
-# The map with `key` bound to what `value` returns for the value it has.
+# Returns the map with `key` bound to the result of `value`. The function is
+# called with the value already bound to the key, or with `Error(Missing)`.
 bound : (SortedMap(k, v), k, Result(v, [Missing]) -> v) -> SortedMap(k, v)
   where Ordered(k)
 bound(Tip, key, value) -> Bin(Tip, key, value(Error(Missing)), Tip, 1)
@@ -284,9 +287,8 @@ bound(Bin(left, found, existing, right, depth), key, value) -> key.compare(found
   Gt then lean_right(left, found, existing, bound(right, key, value))
 )
 
-# The comparison's verdict removes here or descends, rebalancing the side
-# that did not shrink. The node arrives as its pieces, and the recursion goes
-# into a child.
+# Removes the node when its key compares `Eq`. Otherwise removes the key from a
+# child and rebalances, because the other child may now be too high.
 removed_at : (Order, SortedMap(k, v), k, v, SortedMap(k, v), k) -> SortedMap(k, v)
   where Ordered(k)
 removed_at(Lt, left, found, value, right, key) ->
@@ -295,10 +297,9 @@ removed_at(Gt, left, found, value, right, key) ->
   lean_left(left, found, value, SortedMap.remove(right, key))
 removed_at(Eq, left, _, _, right, _) -> joined(left, right)
 
-# The two children of a removed node as one tree. Every key on the left is
-# below every key on the right, so the right child's smallest entry can take
-# the removed node's place and the rest of the right child rebalances beside
-# it.
+# Joins the two children of a removed node into one tree. Every key on the left
+# is below every key on the right, so the smallest entry on the right can take
+# the place of the removed node.
 joined : (SortedMap(k, v), SortedMap(k, v)) -> SortedMap(k, v)
 joined(left, Tip) -> left
 joined(left, Bin(inner_left, key, value, inner_right, _)) -> (
@@ -306,9 +307,8 @@ joined(left, Bin(inner_left, key, value, inner_right, _)) -> (
   lean_left(left, least, least_value, rest)
 )
 
-# The smallest entry of the node `(left, key, value, right)` and that node
-# without it: the entry itself when nothing lies to its left, otherwise the
-# one found further left, with the path back up rebalanced.
+# Returns the smallest entry of the node `(left, key, value, right)` and the
+# rest of the node, rebalanced.
 split_smallest : (SortedMap(k, v), k, v, SortedMap(k, v)) -> ((k, v), SortedMap(k, v))
 split_smallest(Tip, key, value, right) -> ((key, value), right)
 split_smallest(
@@ -318,22 +318,22 @@ split_smallest(
   (least, lean_right(rest, key, value, right))
 )
 
-# Every entry of `map`, in ascending order, before `after`: the walk goes
-# right to left, so each entry is put on the front of what follows it.
+# Returns the entries of the map in ascending order, followed by `after`. It
+# visits them from right to left, so it can add each one to the front.
 all_onto : (SortedMap(k, v), List((k, v))) -> List((k, v))
 all_onto(Tip, after) -> after
 all_onto(Bin(left, key, value, right, _), after) ->
   all_onto(left, [(key, value), *all_onto(right, after)])
 
-# The entries whose keys are at least `low`, before `after`.
+# Returns the entries whose keys are at least `low`, followed by `after`.
 range_from_onto : (SortedMap(k, v), k, List((k, v))) -> List((k, v)) where Ordered(k)
 range_from_onto(Tip, _, after) -> after
 range_from_onto(Bin(left, key, value, right, _), low, after)
   if key < low then range_from_onto(right, low, after)
   else range_from_onto(left, low, [(key, value), *all_onto(right, after)])
 
-# The entries whose keys are at least `low` and below `high`, before
-# `after`.
+# Returns the entries whose keys are at least `low` and below `high`, followed
+# by `after`.
 range_onto : (SortedMap(k, v), k, k, List((k, v))) -> List((k, v)) where Ordered(k)
 range_onto(Tip, _, _, after) -> after
 range_onto(Bin(left, key, value, right, _), low, high, after)

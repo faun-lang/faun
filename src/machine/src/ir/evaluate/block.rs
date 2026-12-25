@@ -74,6 +74,7 @@ impl<H: Host> Machine<'_, H> {
         let at = run.iter().position(|&b| match matching {
             Match::Equal => u64::from(b) == byte,
             Match::Above => u64::from(b) > byte,
+            Match::Among(set) => set.contains(b),
         });
         Ok(index(at, bytes))
     }

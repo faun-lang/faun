@@ -3,9 +3,9 @@ error: this callback takes 2 parameters, but the call passes 1 argument
    |
 4  | expect [(1, "a")].map(f) == [1]
    |                       ^
-  ::: faun/list.fn:89:3
+  ::: faun/list.fn:90:3
    |
-89 |   map : (List(a), a -> b) -> List(b)
+90 |   map : (List(a), a -> b) -> List(b)
    |   ---------------------------------- method defined here
    |
    = help: take the tuple apart: `|(a, b)| f(a, b)`

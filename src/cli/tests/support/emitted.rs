@@ -51,6 +51,8 @@ pub(crate) enum Pattern {
     BufferExtend,
     BlockEqual,
     Find(faun_machine::ir::block::Match),
+    /// A search for any byte.
+    Search,
 }
 
 impl Pattern {
@@ -265,6 +267,9 @@ impl<'a> Function<'a> {
             ) => (at, number(value)) == (wanted, Some(n)),
             (Op::Frame { bytes, align }, Pattern::Frame(n, a)) => bytes == n && align.bytes() == a,
             (Op::Block { block, .. }, Pattern::BlockEqual) => block.kind == BlockKind::Equal,
+            (Op::Block { block, .. }, Pattern::Search) => {
+                matches!(block.kind, BlockKind::Find(_))
+            }
             (Op::Block { block, .. }, Pattern::Find(kind)) => block.kind == BlockKind::Find(kind),
             (op, kind) => kind.matches_kind(op),
         }

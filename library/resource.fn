@@ -1,4 +1,4 @@
-# Using what must be closed.
+# Functions for resources that must be closed.
 
 export {close_after!}
 

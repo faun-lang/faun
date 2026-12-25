@@ -1,6 +1,6 @@
-# What a program can do outside itself. `main!` is passed a `Host`, whose
-# fields are capabilities: a function can open a file or read the time only
-# if it is passed the capability to.
+# A program's access to everything outside it. `main!` is passed a `Host`, and
+# each of its fields is a capability. A function can open a file or read the
+# time only if you pass it that capability.
 #
 # To name a type from here in a signature, import it from `faun.host`.
 #
@@ -144,7 +144,8 @@ export {
   PresentError,
 }
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here.
+# A program runs as `start!(main!)`, so this signature gives the type of
+# `main!`.
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
   stdin: Stdin,
@@ -163,7 +164,7 @@ start!(main!) -> main!(Host({
   display: Display,
 }))
 
-# What `main!` is passed: the capabilities a program has on its target.
+# The capabilities that `main!` is passed, which depend on the target.
 #
 # ```faun
 # main!(host) -> (
@@ -176,9 +177,9 @@ Host : {
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
-  # The files beneath where the program runs.
+  # The files under the working directory.
   files: Files,
-  # The directories beneath where the program runs, to list and inspect.
+  # The directories under the working directory, to list and inspect.
   directories: Directories,
   # Cryptographically secure random bytes.
   entropy: Entropy,
@@ -192,7 +193,7 @@ Host : {
   watchers: Watchers,
   # Requests to stop the program, for a watcher.
   stop_requests: StopRequests,
-  # The monotonic clock: moments to measure between, never the time of day.
+  # The clock for measuring elapsed time.
   monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,

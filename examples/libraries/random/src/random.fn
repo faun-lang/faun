@@ -9,17 +9,16 @@ package {}
 export {Pcg32}
 
 Pcg32 : U64.(
-  # One advance of `increment + value`: advancing from zero is `0·m + i = i`,
-  # so PCG's usual seed-then-advance-twice collapses to the constant already
-  # written below. `*` and `+` on a `U64` wrap modulo 2^64 and are evaluated
-  # in machine words wherever they appear, as the 64-bit state is held in
-  # them, across calls too.
+  # Creates a generator from a seed.
+  #
+  # PCG starts from zero, advances, adds the seed and advances again. The first
+  # advance gives a constant, which is written below, so one advance is left.
   seed : U64 -> Pcg32
   seed(value) ->
     Pcg32((value + 0x14057b7ef767814f) * 0x5851f42d4c957f2d + 0x14057b7ef767814f)
 
-  # A generator seeded from 8 bytes `entropy` draws, its whole state, so no
-  # two runs are alike: `Pcg32.from_entropy!(host.entropy)`.
+  # Creates a generator from 8 bytes of entropy, so that each run is different:
+  # `Pcg32.from_entropy!(host.entropy)`.
   from_entropy! : e => Result(Pcg32, error)
     where e.bytes! : (e, Nat) => Result(List(U8), error)
   from_entropy!(entropy) -> (
@@ -27,8 +26,7 @@ Pcg32 : U64.(
     Ok(seed(bytes.fold(0, |value, byte| (value << 8) | U64.of_u8(byte))))
   )
 
-  # One draw: the output is the state's high bits xor-shifted and rotated by
-  # its top five, and the new state is one more multiply-and-add.
+  # Draws a 32-bit number, and returns it with the next state.
   next : Pcg32 -> (U32, Pcg32)
   next(Pcg32(state)) -> (
     xorshifted = ((state >> 18) ^ state) >> 27
@@ -37,15 +35,11 @@ Pcg32 : U64.(
     (value, Pcg32(state * 0x5851f42d4c957f2d + 0x14057b7ef767814f))
   )
 
-  # An element chosen from `xs`, paired with the state after the draw
-  # that chose it, or `Error(Empty)` when `xs` holds no element to choose. The
-  # draw is one `next` reduced `mod xs.size()`, sharing the bias `shuffle`
-  # documents, followed by one indexed read. No permutation stands behind
-  # it: one element out of `n` costs one draw, not `n`.
+  # Returns an element chosen from `xs` and the state after the draw, or
+  # `Error(Empty)` when the list is empty.
   #
-  # An empty list has no index at all, so what the reduction returns at a
-  # zero length never reaches the caller: every index misses, and that miss
-  # names the empty list.
+  # The index is one draw modulo the size of the list, so some elements can be
+  # slightly more likely than others, as in `shuffle`.
   choice : (Pcg32, List(a)) -> Result((a, Pcg32), [Empty])
   choice(state, xs) -> (
     (value, after) = next(state)
@@ -53,18 +47,17 @@ Pcg32 : U64.(
     Ok((picked, after))
   )
 
-  # A Fisher–Yates permutation of `xs`, and the generator state
-  # after the draws that chose it. The walk runs from the end: with `n`
-  # elements still unplaced, the last of them swaps with a position
-  # in `0..n`, and the walk continues on the `n - 1` before it. The draw is
-  # `mod n` of a 32-bit word. If `n` does not divide 2^32, some indices
-  # are more likely than others.
+  # Returns a random permutation of `xs`, and the state after the draws.
+  #
+  # It is a Fisher–Yates shuffle, which swaps each element from the end with one
+  # at or before it. The position is a 32-bit draw modulo the number of elements
+  # left. When that number does not divide 2^32, some positions are slightly
+  # more likely than others.
   shuffle : (Pcg32, List(a)) -> (List(a), Pcg32)
   shuffle(state, xs) -> walk(xs, xs.size(), state)
 )
 
-# The swaps land in place on the list threaded through the recursion; the
-# count of unplaced elements is the descent.
+# Shuffles the first `count` elements, swapping them in place.
 walk : (List(a), Nat, Pcg32) -> (List(a), Pcg32)
 walk(xs, 0, state) -> (xs, state)
 walk(xs, count, state) -> (
@@ -72,9 +65,8 @@ walk(xs, count, state) -> (
   walk(xs.swap(count - 1, value.to_nat() % count), count - 1, next)
 )
 
-# Drawing with replacement: `count` choices from `xs`, each from the state
-# the one before it left. A miss reports the empty list once for the whole
-# run, since a list with nothing to choose has nothing to choose twice.
+# Draws `count` elements from `xs` with replacement, each from the state after
+# the one before. An empty list is `Error(Empty)`.
 draws : (Pcg32, List(a), Nat) -> Result(List(a), [Empty])
 draws(_, _, 0) -> Ok([])
 draws(state, xs, count) -> (
@@ -89,36 +81,32 @@ random_take(state, count) -> (
   random_take(next_state, count - 1).prepend(value)
 )
 
-# A permutation this short is still sensitive to every draw before it, so a
-# fixed vector pins the placement order and the `mod i+1` convention together.
+# A fixed result, which depends on every draw and on the order of the swaps.
 expect (
   (shuffled, _) = Pcg32.seed(42).shuffle([1, 2, 3, 4, 5, 6, 7, 8])
   shuffled == [3, 5, 6, 2, 1, 8, 4, 7]
 )
 
-# A single element still draws once — `mod 1` places it at zero — so the
-# returned state has advanced.
+# A list of one element still takes a draw.
 expect (
   (shuffled, _) = Pcg32.seed(7).shuffle([9])
   shuffled == [9]
 )
 
-# A fixed vector pins the state transition, output permutation, and seeding
-# convention rather than merely checking that two runs happen to agree.
+# Fixed results, which test the seeding, the state and the output.
 expect random_take(Pcg32.seed(42), 6)
   == [0xc2f57bd6, 0x6b07c4a9, 0x72b7b29b, 0x44215383, 0xf5af5ead, 0x68beb632]
 
-# The same three words `random_take` pins, reduced `mod 5`: 3270867926,
-# 1795671209, and 1924641435 land on indices 1, 4, and 0.
+# The first three of those draws modulo 5: 3270867926, 1795671209 and 1924641435
+# give the indices 1, 4 and 0.
 expect draws(Pcg32.seed(42), [10, 20, 30, 40, 50], 3) == Ok([20, 50, 10])
 
-# A one-element list returns with that element at every draw, and an empty
-# one returns with the miss instead of a value.
+# Every draw from a list of one element returns that element, and a draw from an
+# empty list is an error.
 expect draws(Pcg32.seed(7), [9], 4) == Ok([9, 9, 9, 9])
 expect Pcg32.seed(7).choice(List.range(0)).is_error()
 
-# A choice is always a member: 64 draws over a four-element list stay inside
-# it, whatever the reduction does to the word.
+# Every element drawn is in the list.
 expect draws(Pcg32.seed(3), [2, 4, 6, 8], 64)
   .ok_or([])
   .all(|x| [2, 4, 6, 8].contains(x))

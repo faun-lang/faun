@@ -1,5 +1,5 @@
-# A uniform-ish throw from a seeded PCG stream; the generator state is the
-# bot's state, so a match replays exactly from the same seed.
+# Makes nearly uniform throws from a seeded PCG generator. The generator is the
+# bot's state, so the same seed replays the same throws.
 
 export {RandomBot}
 

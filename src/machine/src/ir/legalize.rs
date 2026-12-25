@@ -27,7 +27,7 @@ use super::natural::{self, Config, Helper, Inline, Library, Needs};
 use super::ownership::managed;
 use super::packing::{Packed, Unit};
 use super::region::{self, Chunks, Plan};
-use super::reuse::{Maps, Reuse};
+use super::reuse::{Maps, Reuse, Rules};
 use super::sequence::{self, ByteConcat, Growth, Library as SequenceLibrary};
 use super::words::{Word, word_values};
 use super::{
@@ -143,6 +143,7 @@ fn legalize_objects(
     if let Some(report) = report.as_deref_mut() {
         report.note_unshared(source, &pass.unique);
     }
+    pass.define_copies(&mut output);
     pass.define_bodies(&mut output, report.as_deref_mut());
     if let Some(report) = report {
         report.stored_accesses(source, &pass.byte_borrows);
@@ -194,6 +195,7 @@ fn prepare_pass<'a>(
         reuse: reuse(source, &library, &shapes, &plan, maps),
         agreed_fields: super::agreed::agreed_fields(source),
         reserved: super::reserved::reserved(source, |s| shapes.plain(s)),
+        copies: rustc_hash::FxHashMap::default(),
         blocks: RefCell::default(),
         tags: RefCell::default(),
         constants: constants(source, output, config)?,
@@ -229,15 +231,21 @@ fn reuse(source: &Program, library: &Library, shapes: &Shapes, plan: &Plan, maps
             ..Reuse::default()
         };
     }
-    let mut reuse = Reuse::of(
-        source,
-        &|given, built| {
+    let rules = Rules {
+        fits: &|given, built| {
             !shapes.packed(given).has_stored()
                 && !shapes.packed(built).has_stored()
                 && shapes.words(given) == shapes.words(built)
         },
-        &|function| plan.constructors.contains(&function),
-    );
+        copies: &|shape, left| {
+            let units = &shapes.packed(shape).units;
+            let left = units.iter().filter(|unit| unit.all(left)).count();
+            left * 2 >= units.len()
+        },
+    };
+    let mut reuse = Reuse::of(source, &rules, &|function| {
+        plan.constructors.contains(&function)
+    });
     reuse.maps = maps;
     for &(region, at) in reuse.kept.keys() {
         let released = source.walk(region).nth(at).map(|(op, _)| *op);

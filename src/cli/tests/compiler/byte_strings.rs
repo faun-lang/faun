@@ -251,6 +251,72 @@ fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
     }
 }
 
+/// However a test says which few bytes stop a walk, it skips to the first
+/// of them, and a walk that counts them skips to the next. One that stops
+/// at many bytes is a plain loop, since its runs are short.
+#[test]
+fn a_walk_skips_to_the_first_of_a_few_bytes() {
+    let is_mark = |byte: u8| b",;\n".contains(&byte);
+    let is_space = |byte: u8| byte == b' ' || (9..=13).contains(&byte);
+    let is_special = |byte: u8| byte < 32 || byte == b'"' || byte > 127;
+    let tests: [(&str, ByteTest); 7] = [
+        ("byte == ',' | byte == ';' | byte == '\\n'", is_mark),
+        ("byte is (';' | '\\n' | ',')", is_mark),
+        ("!(byte != ',' & (byte != ';' & byte != '\\n'))", is_mark),
+        ("byte < 60 & byte is (',' | ';' | '\\n')", is_mark),
+        ("byte == ' ' | byte >= 9 & byte <= 13", is_space),
+        ("byte < 32 | byte == '\"' | byte > 127", is_special),
+        ("byte > 127", |byte| byte > 127),
+    ];
+    let inputs = [
+        b"".to_vec(),
+        b",".to_vec(),
+        b"one two; three\n".to_vec(),
+        [&[b'x'; 40], "é \t\"".as_bytes()].concat(),
+        [&[b'x'; 63], b"\x7f;,".as_slice()].concat(),
+    ];
+    let searches = |test: &str| {
+        let source = SKIPPING.replace("TEST", test);
+        Emitted::of(Stage::Claims, &source).count(Pattern::Search)
+    };
+    let plain = searches("byte.is_ascii_letter()");
+    assert_eq!(searches("byte is ('a' | 'c' | 'e' | 'g' | 'i')"), plain);
+    for (test, stops) in tests {
+        assert_eq!(searches(test), plain + 3, "{test}");
+        let program = Package::new("search", &SKIPPING.replace("TEST", test)).compile();
+        for input in &inputs {
+            let at = input.iter().position(|&byte| stops(byte));
+            let at = at.unwrap_or(input.len());
+            let count = input.iter().filter(|&&byte| stops(byte)).count();
+            assert_eq!(
+                program.run(input).written,
+                format!("{at} {} {count}\n", input.len() - at),
+                "{test} {input:?}"
+            );
+        }
+    }
+}
+
+type ByteTest = fn(u8) -> bool;
+
+const SKIPPING: &str = r#"
+    stops : U8 -> Bool
+    stops(byte) -> TEST
+
+    stop_count : (List(U8), Nat) -> Nat
+    stop_count([], count) -> count
+    stop_count([byte, *rest], count) if stops(byte) then stop_count(rest, count + 1)
+    stop_count([_, *rest], count) -> stop_count(rest, count)
+
+    main!(host) -> (
+      bytes = host.stdin.read_all!().ok_or([])
+      at = bytes.find_index(stops).ok_or(bytes.size())
+      left = bytes.drop_while(|byte| !stops(byte)).size()
+      host.println!("${at} ${left} ${stop_count(bytes, 0)}")
+      host.exit!(0)
+    )
+"#;
+
 /// Runs `after`, whose miss calls `after(miss)`, on runs of misses of every
 /// length a vector meets, alone and followed by a match, and checks where
 /// each stops and what its arguments add up to.

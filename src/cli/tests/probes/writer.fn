@@ -1,5 +1,5 @@
 # Writes `n` 9-bit codes, least significant bit first, through a bit writer
-# holding fewer than 8 bits in a natural, as deflate.fn's does.
+# holding fewer than 8 bits in a natural, as a DEFLATE writer's does.
 
 package {}
 

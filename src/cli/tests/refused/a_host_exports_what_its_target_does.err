@@ -1,0 +1,7 @@
+error: `faun.host` does not export `Led`
+ --> a_host_exports_what_its_target_does.fn:1:19
+  |
+1 | import faun.host {Led}
+  |                   ^^^
+  |
+  = note: what the host has depends on the program's target

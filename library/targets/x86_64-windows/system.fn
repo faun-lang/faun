@@ -1,22 +1,24 @@
-# What Windows provides on x86-64: the routines the target performs, each a
-# definition without a body. What their numbers mean, and what is made of
-# them, is Faun, in `calls`.
+# The routines that the target implements for Windows on x86-64, each declared
+# without a body. `calls` interprets their results and builds on them in Faun.
 #
-# Most answer a number: how many bytes moved, a handle or an error, as
-# `calls` reads it. Bytes are passed where they lie, and a read fills the
-# room after the list it is passed, returned beside its number.
+# Most return a number: a count of bytes, a handle or an error. Bytes are passed
+# by their address, without a copy. A read fills the room after the list it is
+# passed, and returns that list beside the number.
 
-export {Opened.*, Stream.*, open!, random!, clock!, sleep!, exit!, command_unit!}
+export {Opened.*, Stream.*, open!, open_with!, random!, clock!, sleep!, exit!, command_unit!}
 
-# Something open, by Windows's number for it, until it is closed.
+# An open handle on Windows, which can be used until it is closed.
 Opened : [Opened(U32)].(
   read! : (Opened, List(U8), Nat) => (List(U8), Nat)
   write! : (Opened, List(U8)) => Nat
-  # The same at a place in a file, counted in bytes from its start.
+  # Reads or writes at an offset in the file, in bytes from its start.
   read_at! : (Opened, U64, List(U8), Nat) => (List(U8), Nat)
   write_at! : (Opened, List(U8), U64) => Nat
   size! : Opened => Nat
   close! : Opened => Nat
+  # Changes the open file with a structure for `NtSetInformationFile`, of the
+  # class with the number. The structure can have at most 65534 bytes.
+  set_information! : (Opened, List(U8), Nat) => Nat
 )
 
 # One of the streams a program starts with, which it never closes: 0, 1 and 2.
@@ -28,12 +30,15 @@ Stream : [Stream(U32)].(
 )
 
 open! : (List(U8), Nat, Nat) => Nat
+# Opens the file, directory or link at a path, with an access and the options of
+# `NtCreateFile`.
+open_with! : (List(U8), Nat, Nat) => Nat
 random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 sleep! : (Nat, U64) => Nat
 exit! : U8 => []
 
-# The unit at a place in the program's command line, which is in UTF-16 and ends
-# with a zero. Nothing checks the place. The command line comes from outside
-# the program, so reading it is an effect.
+# Returns the UTF-16 unit at a position in the program's command line, which
+# ends with a zero unit. The position isn't checked. The command line comes from
+# outside the program, so reading it is an effect.
 command_unit! : Nat => U16

@@ -1,18 +1,18 @@
-# Values by small numbers, each of which can be taken out whole. A poller keeps its
-# sockets here: a socket is used up exactly once, so it cannot be read out and left
-# behind, as `List.get` would.
+# Values stored by small numbers. A poller stores its sockets here. A socket
+# must be used exactly once, so `take` removes a value from the list as it
+# returns it, where `List.get` would leave it there.
 
 export {Held, take, put!, close_all!}
 
 Held(a) = List(Result(a, [Missing]))
 
-# The value at `key`, where there is one, and the rest.
+# Returns the value at `key`, or `Error(Missing)`, and the other values.
 take : (Held(a), Nat) -> (Result(a, [Missing]), Held(a))
 take(values, key) -> values.replace(key, Error(Missing))
 expect take([Ok("a"), Ok("b")], 1) == (Ok("b"), [Ok("a"), Error(Missing)])
 expect take([Ok("a")], 5) == (Error(Missing), [Ok("a")])
 
-# `values` with `value` at `key`. Anything there before it is closed.
+# Stores `value` at `key`, and closes any value that was there.
 put! : (Held(a), Nat, a) => Held(a) where a.close! : a => {}
 put!(values, key, value) -> (
   (earlier, kept) = with_room(values, key + 1).replace(key, Ok(value))
@@ -20,7 +20,7 @@ put!(values, key, value) -> (
   kept
 )
 
-# `values` with room for `count`.
+# Returns `values` with places for at least `count`.
 with_room : (Held(a), Nat) -> Held(a)
 with_room(values, count)
   if count <= values.size() then values
