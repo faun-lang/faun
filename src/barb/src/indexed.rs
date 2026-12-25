@@ -8,6 +8,7 @@
 mod overwrite;
 
 use rustc_hash::FxHashMap as HashMap;
+use std::rc::Rc;
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
@@ -227,7 +228,7 @@ struct Site {
 
 struct Indexed<'a> {
     program: &'a mut Program,
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     pure: Vec<bool>,
     producers: HashMap<FnId, Option<Producer>>,
     readers: HashMap<(FnId, usize), Option<Reader>>,

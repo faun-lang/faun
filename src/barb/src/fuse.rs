@@ -11,6 +11,7 @@ mod together;
 
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
+use std::rc::Rc;
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
@@ -180,7 +181,7 @@ impl Deferred {
 struct Fusion<'a> {
     runs: Option<&'a [FnId]>,
     program: &'a mut Program,
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     pure: Vec<bool>,
     producers: HashMap<FnId, Option<Producer>>,
     consumers: HashMap<FnId, Option<Consumer>>,

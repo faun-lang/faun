@@ -31,6 +31,7 @@
 
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
+use std::rc::Rc;
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
@@ -288,7 +289,7 @@ struct Helpers {
 
 struct Writer<'a> {
     program: &'a mut Program,
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     helpers: HashMap<TypeId, Helpers>,
 }
 

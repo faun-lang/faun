@@ -15,6 +15,7 @@ use self::locals::{Locals, Mark};
 use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHasher};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow, Xor};
 use super::budget::{Budget, FoldLimits, outgrows};
@@ -389,7 +390,7 @@ impl Rewrite<'_> {
 struct Rewrite<'a> {
     program: &'a mut Program,
     /// Preserve recognized equations so later passes can still recognize them.
-    recognised: Recognised,
+    recognised: Rc<Recognised>,
     inlining: Option<Inlining>,
     rules: Rules,
     budget: Budget,
@@ -510,7 +511,7 @@ impl<'a> Rewrite<'a> {
         only: Option<&[FnId]>,
     ) -> (Self, Vec<FnId>) {
         let recognised = if matches!(rules, Rules::Recognition) {
-            Recognised::none(program.functions().len())
+            Rc::new(Recognised::none(program.functions().len()))
         } else {
             program.recognised().clone()
         };

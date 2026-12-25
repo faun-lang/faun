@@ -70,7 +70,7 @@ pub struct Program {
     spelled: Derived<HashMap<Box<str>, Symbol>>,
     pub(super) entry: Option<FnId>,
     /// Equivalent body rewrites preserve recognition results.
-    recognised: Derived<Recognised>,
+    recognised: Derived<OnceCell<Rc<Recognised>>>,
     graph: Derived<OnceCell<Rc<Graph>>>,
     floats_walked: bool,
     /// See [`super::Target::floats`].
@@ -271,24 +271,18 @@ impl Program {
         Rc::clone(self.graph.0.get_or_init(|| Rc::new(Graph::of(self))))
     }
 
-    pub(super) fn recognised(&mut self) -> &Recognised {
-        if !self.has_cached_recognition() {
-            self.recognised.0 = self.recognise();
+    /// What each definition is recognized as, found again only once one is
+    /// declared or redefined, to hold while the program changes.
+    pub(super) fn recognised(&mut self) -> &Rc<Recognised> {
+        if self.recognised.0.get().is_none() {
+            self.recognised.0 = Rc::new(self.recognise()).into();
         }
-        &self.recognised.0
+        self.recognised.0.get().expect("just recognized")
     }
 
+    /// See [`Self::recognised`], for a pass that only reads the program.
     pub(super) fn recognition(&self) -> Cow<'_, Recognised> {
-        if self.has_cached_recognition() {
-            Cow::Borrowed(&self.recognised.0)
-        } else {
-            Cow::Owned(self.recognise())
-        }
-    }
-
-    /// Redefinition clears recognition even if the function count stays fixed.
-    const fn has_cached_recognition(&self) -> bool {
-        self.recognised.0.operations.len() == self.functions.len()
+        Cow::Borrowed(self.recognised.0.get_or_init(|| Rc::new(self.recognise())))
     }
 
     fn recognise(&self) -> Recognised {
@@ -347,7 +341,7 @@ impl Program {
     }
 
     pub(super) fn redefined(&mut self) {
-        self.recognised.0 = Recognised::default();
+        self.recognised.0.take();
         self.graph.0.take();
     }
 
