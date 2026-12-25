@@ -30,7 +30,6 @@ import shared.types {
   EntropyError,
   Instant,
   Change,
-  Ip.*,
   Address,
   Datagram,
   BindError,
@@ -110,7 +109,6 @@ export {
   WatchedUdpSocket,
   Datagram,
   Address,
-  Ip.*,
   # Watching
   Watchers,
   Watcher,

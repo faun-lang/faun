@@ -1,0 +1,75 @@
+warning: both branches of this `if` are the same
+ --> a_branch_that_repeats_another.fn:4:10
+  |
+4 | width(n) if n > 9 then 2 else 2
+  |          ^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: write the code once, without the `if`
+
+warning: both branches of this `if` are the same
+ --> a_branch_that_repeats_another.fn:8:10
+  |
+8 |   text = if wide then "${n} " else "${n} "
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: write the code once, without the `if`
+
+warning: this line returns what the lines after it return
+  --> a_branch_that_repeats_another.fn:10:3
+   |
+10 |   if text == "" return "none"
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: remove it
+
+warning: this test is always false here
+  --> a_branch_that_repeats_another.fn:18:8
+   |
+17 |     if n > 3 then "many"
+   |        ----- first tested here
+18 |     if n > 3 then "few"
+   |        ^^^^^ tested again here
+
+warning: both branches of this `if` are the same
+  --> a_branch_that_repeats_another.fn:20:15
+   |
+20 |   Error(text) if text == "" then "error" else "error"
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: write the code once, without the `if`
+
+warning: this test is always false here
+  --> a_branch_that_repeats_another.fn:27:6
+   |
+25 |   if n > 90 | n < 3 then "a"
+   |               ----- first tested here
+...
+27 |   if n < 3 & n != 2 then "c"
+   |      ^^^^^ tested again here
+
+warning: this test is always false here
+  --> a_branch_that_repeats_another.fn:28:6
+   |
+26 |   if n > 80 then "b"
+   |      ------ first tested here
+...
+28 |   if n > 80 then "d"
+   |      ^^^^^^ tested again here
+
+warning: this test is always false here
+  --> a_branch_that_repeats_another.fn:35:29
+   |
+33 |   if a == b return 0
+   |      ------ first tested here
+...
+35 |   if c == 3 then 1 else (if a == b then 2 else 3)
+   |                             ^^^^^^ tested again here
+
+warning: both branches of this `if` are the same
+  --> a_branch_that_repeats_another.fn:40:3
+   |
+40 |   if is_first then xs.map(|x| x * 2) else xs.map(|y| y * 2)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: write the code once, without the `if`
+

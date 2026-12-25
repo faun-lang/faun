@@ -1,7 +1,7 @@
 # DNS messages, as RFC 1035 lays them out. Parsing takes any bytes at all, since
 # anyone can send a program a datagram.
 
-import faun.host {Ip.*}
+import faun {Ip.*}
 import name {Name, encode_name, name_at}
 
 export {

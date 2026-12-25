@@ -1,7 +1,8 @@
 # Hands each connection to the next of four workers, which returns every line
 # it receives. Stops after as many connections as its second argument says.
 
-import faun.host {Ip, TcpListener, TcpStream, Workers, Worker, Sender, Receiver}
+import faun {Ip}
+import faun.host {TcpListener, TcpStream, Workers, Worker, Sender, Receiver}
 
 main!(host) -> (
   arguments = host.args!()

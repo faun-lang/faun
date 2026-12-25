@@ -87,7 +87,7 @@ decode_onto(pieces, Chunked(ChunkData(left), room, limits), bytes, _)
     pieces: add_piece(pieces, bytes),
     state: Continues(Chunked(ChunkData(left - bytes.size()), room, limits), []),
   }
-decode_onto(pieces, Chunked(ChunkEnd, room, limits), bytes, searched) -> bytes is (
+decode_onto(pieces, Chunked(ChunkEnd, room, limits), bytes, _) -> bytes is (
   ['\r', '\n', *rest] then decode_onto(pieces, Chunked(SizeLine, room, limits), rest, 0)
   ([] | ['\r']) then {pieces, state: Continues(Chunked(ChunkEnd, room, limits), bytes)}
   _ then {pieces, state: Broken(MalformedChunk)}

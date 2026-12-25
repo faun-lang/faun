@@ -4,9 +4,8 @@
 #
 #     faun run examples/tasks/relay.fn -- 8080 9090
 
-import faun.host {
-  Host, Address, Ip, TcpStream, Shared, both!, first!, each_at_once!, with_shared!
-}
+import faun {Ip}
+import faun.host {Host, Address, TcpStream, Shared, both!, first!, each_at_once!, with_shared!}
 import news {News}
 
 main!(host) -> (

@@ -1,7 +1,8 @@
 # Has the server ask itself for a page every two seconds, and notes how long that took.
 
 import http {Request, Method.*, request_to, ClientConnection, default_limits}
-import faun.host {Host, Address, Ip, TcpStream, Shared}
+import faun {Ip}
+import faun.host {Host, Address, TcpStream, Shared}
 import room {Room}
 
 export {watch_pulse!}

@@ -1389,7 +1389,7 @@ fn keeps_a_difference_where_its_number_does_not_fit() {
     // `held - 2 == 254` asks whether `held` is 256, which 0..255 never is.
     let class = Class::fixed(8);
     let held = settled(&twice_less(class, 255, 254));
-    assert_eq!(count(&held, is_sub), 2);
+    assert_eq!(count(&held, is_sub), 1);
     assert_eq!(returns(&held), BigUint::from(0u8));
 }
 
@@ -3690,8 +3690,8 @@ fn a_length_less_a_number_is_below_the_length() {
 }
 
 /// Under `at + by < 10`, whether a sum worked out there is below ten too:
-/// `at + by` again where `repeated`, and `at + 6` where not.
-fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
+/// `at + by` again where `repeated`, and `at + 6` where not, held at `again`.
+fn sum_worked_out_again(at: u64, by: u64, repeated: bool, again: Class) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let [at, by, six, len] = [at, by, 6, 10].map(|number| unknown(b, SMALL, number));
@@ -3702,7 +3702,7 @@ fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
             &[Class::Word],
             |b| {
                 let more = if repeated { by } else { six };
-                let reach = b.binary_at(SUMMED, Binary::Add, at, more);
+                let reach = b.binary_at(again, Binary::Add, at, more);
                 let within = b.compare(Relation::Less, reach, len);
                 let within = b.convert(Class::Word, within);
                 b.yield_(&[within]);
@@ -3717,17 +3717,62 @@ fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
     p
 }
 
+/// How many comparisons [`sum_worked_out_again`] is left without.
+fn answered(at: u64, by: u64, repeated: bool, again: Class) -> usize {
+    let source = sum_worked_out_again(at, by, repeated, again);
+    let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+    let held = super::prune::prune(held);
+    assert_eq!(returns(&held), returns(&source), "{at} {by}");
+    count(&source, |op| matches!(op, Op::Compare { .. }))
+        - count(&held, |op| matches!(op, Op::Compare { .. }))
+}
+
 #[test]
 fn a_sum_worked_out_again_is_the_sum_a_guard_compared() {
-    for (at, by) in [(3, 4), (6, 2), (6, 4), (50, 50)] {
-        let answered = |repeated| {
-            let source = sum_worked_out_again(at, by, repeated);
-            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
-            let held = super::prune::prune(held);
-            assert_eq!(returns(&held), returns(&source), "{at} {by}");
-            count(&source, |op| matches!(op, Op::Compare { .. }))
-                - count(&held, |op| matches!(op, Op::Compare { .. }))
+    // The second class is a bit wider than the first.
+    for again in [SUMMED, Class::fixed(11)] {
+        for (at, by) in [(3, 4), (6, 2), (6, 4), (50, 50)] {
+            let [other, same] = [false, true].map(|repeated| answered(at, by, repeated, again));
+            assert_eq!(same, other + 1, "{at} {by}");
+        }
+    }
+}
+
+/// A sum held as a word may have wrapped, so it is not the sum compared.
+#[test]
+fn a_sum_that_may_wrap_is_not_the_sum_a_guard_compared() {
+    let [other, same] = [false, true].map(|repeated| answered(3, 4, repeated, Class::Word));
+    assert_eq!(same, other);
+}
+
+/// Three numbers taken from `from` one after another. Where `read`, what is
+/// left after the first is returned too.
+fn taken_in_turn(class: Class, from: u64, read: bool) -> Program {
+    let (mut p, main) = test_support::program("main");
+    p.define(main, |b, _| {
+        let from = unknown(b, class, from);
+        let [one, two, three] = [1, 2, 3].map(|number| b.constant(class, number));
+        let first = b.binary_at(class, Binary::Sub, from, one);
+        let second = b.binary_at(class, Binary::Sub, first, two);
+        let last = b.binary_at(class, Binary::Sub, second, three);
+        let result = if read {
+            b.binary_at(class, Binary::Xor, first, last)
+        } else {
+            last
         };
-        assert_eq!(answered(true), answered(false) + 1, "{at} {by}");
+        let result = b.convert(Class::Word, result);
+        b.ret(&[result]);
+    });
+    p
+}
+
+#[test]
+fn takes_numbers_at_once_where_nothing_reads_what_is_left_between() {
+    let differences =
+        |class, from, read| count(&settled(&taken_in_turn(class, from, read)), is_sub);
+    // From four, a word wraps.
+    for (class, from) in [(Class::Word, 40), (Class::Word, 4), (SMALL, 40)] {
+        assert_eq!(differences(class, from, false), 1, "{class:?} {from}");
+        assert_eq!(differences(class, from, true), 2, "{class:?} {from}");
     }
 }

@@ -2,7 +2,8 @@
 //!
 //! Keep eager calls that reach external routines even when their values are
 //! unused. Move sequence reads before writes when dependencies permit, so the
-//! write can be the last use and reuse the buffer.
+//! write can be the last use and reuse the buffer. An element read before a
+//! write is not sunk past it, since the write would then copy the sequence.
 //!
 //! Clearing a slot before updating its element can also let the element reuse
 //! its buffer. The rewrite requires that no remaining view retain the slot.
@@ -254,24 +255,23 @@ fn plan_body(program: &Program, inert: &mut Inert, body: Body, reads: &mut Reads
     let mut tail = plan_expr(program, inert, body.tail, reads, bindings.len(), None);
     let mut retained: Vec<Option<PlannedExpr>> = (0..bindings.len()).map(|_| None).collect();
     let mut sites = vec![None; bindings.len()];
+    let mut writes = Writes::new(program, bindings, base);
     for (index, &id) in bindings.iter().enumerate().rev() {
-        let read = reads.pop();
+        let read = match reads.pop() {
+            Read::InArm { site, .. } if writes.follow(inert, id, site) => Read::Here,
+            read => read,
+        };
         match (read, inert.is(program, id)) {
             (Read::Unread, true) => {}
             (Read::InArm { site, arm }, true) => {
                 sites[index] = Some(site);
                 let planned = plan_expr(program, inert, id, reads, index, Some((site, arm)));
-                let target = if site == bindings.len() {
-                    &mut tail
-                } else {
-                    retained[site]
-                        .as_mut()
-                        .expect("a binding read in an arm is kept")
-                };
-                target.arms[arm].sunk.push((base + index, planned));
+                let reader = reader(&mut retained, &mut tail, site);
+                reader.arms[arm].sunk.push((base + index, planned));
             }
             _ => {
                 sites[index] = Some(index);
+                writes.add(inert, index);
                 retained[index] = Some(plan_expr(program, inert, id, reads, index, None));
             }
         }
@@ -287,6 +287,89 @@ fn plan_body(program: &Program, inert: &mut Inert, body: Body, reads: &mut Reads
     planned.emptying(emptying)
 }
 
+/// The binding kept at `site`, or the tail after them all.
+fn reader<'a>(
+    retained: &'a mut [Option<PlannedExpr>],
+    tail: &'a mut PlannedExpr,
+    site: usize,
+) -> &'a mut PlannedExpr {
+    retained.get_mut(site).map_or(tail, |binding| {
+        binding.as_mut().expect("a binding with arms is kept")
+    })
+}
+
+/// The writes that a body keeps, found from the last to the first.
+struct Writes<'a> {
+    program: &'a Program,
+    bindings: &'a [ExprId],
+    base: usize,
+    /// The index of each, and a sequence passed to it.
+    found: Vec<(usize, Local)>,
+}
+
+impl<'a> Writes<'a> {
+    const fn new(program: &'a Program, bindings: &'a [ExprId], base: usize) -> Self {
+        Self {
+            program,
+            bindings,
+            base,
+            found: vec![],
+        }
+    }
+
+    fn add(&mut self, inert: &Inert, index: usize) {
+        if let Expr::Call(called, args) = self.program.expr(self.bindings[index])
+            && inert.writes(called)
+        {
+            for &Atom(passed) in self.program.atoms(args) {
+                self.found.push((index, self.viewed(inert, passed)));
+            }
+        }
+    }
+
+    /// Whether `id` reads an element of a sequence that is written after it
+    /// and before `site`.
+    fn follow(&self, inert: &Inert, id: ExprId, site: usize) -> bool {
+        let read = match self.program.expr(id) {
+            Expr::Call(called, args) if inert.views(called) => self.program.atoms(args)[0],
+            Expr::Match(value, _) if selects(self.program, id) => value,
+            _ => return false,
+        };
+        let sequence = self.viewed(inert, read.0);
+        self.found
+            .iter()
+            .any(|&(write, written)| write < site && written == sequence)
+    }
+
+    /// The sequence that `local` is a view of, or itself.
+    fn viewed(&self, inert: &Inert, local: Local) -> Local {
+        let binding = local
+            .index()
+            .checked_sub(self.base)
+            .and_then(|at| self.bindings.get(at));
+        match binding.map(|&id| self.program.expr(id)) {
+            Some(Expr::Call(called, args)) if inert.views(called) => {
+                self.viewed(inert, self.program.atoms(args)[0].0)
+            }
+            _ => local,
+        }
+    }
+}
+
+/// Whether evaluating `id` only selects among values and builds small ones.
+fn selects(program: &Program, id: ExprId) -> bool {
+    match program.expr(id) {
+        Expr::Atom(..) | Expr::Static(..) | Expr::Con(..) => true,
+        Expr::Call(..) => false,
+        Expr::Match(_, arms) => program.arms(arms).iter().all(|arm| {
+            let bindings = program.bindings(arm.body.bindings).iter();
+            bindings
+                .chain([&arm.body.tail])
+                .all(|&inner| selects(program, inner))
+        }),
+    }
+}
+
 impl PlannedBody {
     fn emptying(mut self, emptying: Emptying) -> Self {
         for (within, empty) in emptying {
@@ -294,13 +377,8 @@ impl PlannedBody {
                 self.emptied.push(empty);
                 continue;
             };
-            let target = self
-                .bindings
-                .get_mut(site)
-                .map_or(&mut self.tail, |retained| {
-                    retained.as_mut().expect("a write's match is kept")
-                });
-            target.arms[arm].emptied.push(empty);
+            let writer = reader(&mut self.bindings, &mut self.tail, site);
+            writer.arms[arm].emptied.push(empty);
         }
         self
     }

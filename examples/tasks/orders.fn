@@ -3,8 +3,9 @@
 #
 #     faun run examples/tasks/orders.fn
 
+import faun {Ip}
 import faun.host {
-  Host, Address, Ip, Shared, both!, first!, with_shared!, try_every_order!, Tried
+  Host, Address, Shared, both!, first!, with_shared!, try_every_order!, Tried
 }
 
 main!(host) -> (

@@ -457,7 +457,8 @@ fn masked(text: &str) -> Vec<u8> {
 #[expect(clippy::too_many_lines, reason = "the program it checks")]
 fn check(name: &str, body: &str) -> support::Ran {
     let source = format!(
-        "import faun.host {{Ip, TcpListener, TcpStream, all!, both!, each_at_once!}}
+        "import faun {{Ip}}
+import faun.host {{TcpListener, TcpStream, all!, both!, each_at_once!}}
 
         Two = {{one: TcpStream, two: TcpStream}}
 

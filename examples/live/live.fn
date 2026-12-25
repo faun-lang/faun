@@ -13,16 +13,8 @@ package {
   },
 }
 
-import faun.host {
-  Host,
-  Ip,
-  TcpListener,
-  Shared,
-  both!,
-  first!,
-  each_at_once!,
-  with_shared!,
-}
+import faun {Ip}
+import faun.host {Host, TcpListener, Shared, both!, first!, each_at_once!, with_shared!}
 import room {Room}
 import web {serve_web!}
 import lines {serve_terminal!, relay_typed!, print_events!}

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 44 44">
+  <title>Faun</title>
+  <g transform="translate(22 1)">
+    <path fill="#318E78" d="M0 19Q2 4 10 4Q18 4 20 13Q7 5 7 16L7 20 6 22 0 26L-6 22 -7 20 -7 16Q-7 5 -20 13Q-18 4 -10 4Q-2 4 0 19Z"/>
+    <path fill="#54C5A2" d="M7 20 19 18.4 14.2 24.8 6 24.8 5 23Z"/>
+    <path fill="#99EAC6" d="M-7 20 -19 18.4 -14.2 24.8 -6 24.8 -5 23Z"/>
+    <path fill="#54C5A2" d="M-7 20 0 25 7 20 7 31 0 38 -7 31Z"/>
+    <path fill="#99EAC6" d="M7 20 0 25 0 38 7 31Z"/>
+  </g>
+</svg>

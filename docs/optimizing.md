@@ -70,6 +70,10 @@ chain.
   of a tree, but only where one path makes two of the calls or a loop makes
   them. A walk that returns the type it takes apart must keep its calls, or a
   sorted map copies each node it updates.
+- **Look at the rare path when a hot function counts references.** A function
+  owns a list that any of its paths consumes, so every call claims and releases
+  it. A `fold_right` that copied the list, run 21 times in 166,526 calls, cost
+  zstd's decoder 13% of its instructions.
 
 ## Rejected, and what each would need
 

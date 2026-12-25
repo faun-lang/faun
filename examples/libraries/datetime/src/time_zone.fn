@@ -281,17 +281,17 @@ rule_change_after({dst: NoDst, *}, _) -> Error(None)
 rule_change_after(tz, at) -> (
   now = local_type_at(tz, at)
   week = 7 * seconds_per_day
-  probe = earliest_change(tz, now, at, at + week, 54)?
+  probe = earliest_change(tz, now, at + week, 54)?
   Ok(first_change(tz, now, probe - week, probe))
 )
 
 # The first probe a week apart from `probe` whose clocks read otherwise
 # than `now`, within `weeks` of them.
-earliest_change : (PosixTz, LocalType, Int, Int, Nat) -> Result(Int, [None])
-earliest_change(_, _, _, _, 0) -> Error(None)
-earliest_change(tz, now, from, probe, weeks)
+earliest_change : (PosixTz, LocalType, Int, Nat) -> Result(Int, [None])
+earliest_change(_, _, _, 0) -> Error(None)
+earliest_change(tz, now, probe, weeks)
   if local_type_at(tz, probe) == now then
-    earliest_change(tz, now, probe, probe + 7 * seconds_per_day, weeks - 1)
+    earliest_change(tz, now, probe + 7 * seconds_per_day, weeks - 1)
   else Ok(probe)
 
 # The first second in `(low, high]` whose clocks read otherwise than

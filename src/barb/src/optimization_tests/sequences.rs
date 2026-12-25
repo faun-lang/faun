@@ -862,6 +862,36 @@ fn walks_a_list_reversed_onto_nothing_from_its_end() {
     }
 }
 
+/// Each arm of a match may walk a reversal of its own, though both name it by
+/// one number.
+#[test]
+fn walks_a_reversal_in_each_arm_from_its_end() {
+    let (mut p, w) = walks();
+    let outer = p.declare("outer", &[w.list, w.bool_], w.nat);
+    p.define(outer, |b, args| {
+        b.match_(args[1], w.bool_, |b, ctor, _| {
+            let nothing = b.con(w.nil, &[]);
+            let reversed = b.call(w.reverse, &[args[0], nothing]);
+            let mut start = b.con(w.zero, &[]);
+            if ctor == w.true_ {
+                start = b.con(w.succ, &[start]);
+            }
+            b.call(w.total, &[reversed, start])
+        })
+    });
+    crate::fixture::enter(&mut p, &[outer]);
+    validate(&p).unwrap();
+    crate::from_end::from_end(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(
+        named_calls(&p, outer, "total.from_end"),
+        2,
+        "{}",
+        p.render()
+    );
+    assert!(!callees(&p, outer).contains(&w.reverse));
+}
+
 /// A reversal read twice, or onto a list, is left for each walk to read.
 #[test]
 fn keeps_a_reversal_read_twice_or_onto_a_list() {

@@ -167,18 +167,23 @@ impl ClauseResolver<'_> {
         ))
     }
 
-    /// A parameter or a name in a test documents a shape, so only the names of
-    /// a line's `=` are recorded. A leading `_` marks a name as unused.
+    /// A name in a test or a lambda's parameter documents a shape, so only the
+    /// names of a line's `=` and of a clause's parameters are recorded. A
+    /// leading `_` marks a name as unused.
     pub(super) fn record_binding(&mut self, binding: WrittenBinding) {
         self.scope
             .record(|recorder| recorder.bind(binding.local, binding.span));
-        let Some(line) = &self.line else { return };
-        // Each alternative binds the same names.
-        let is_recorded = (self.bound.iter().rev())
-            .take_while(|other| other.local >= line.first)
-            .any(|other| other.local == binding.local);
-        if !is_recorded && !self.symbols.text(binding.name).starts_with('_') {
-            self.bound.push(binding);
+        let is_recorded = self.in_parameters || self.line.is_some();
+        if !is_recorded || self.symbols.text(binding.name).starts_with('_') {
+            return;
+        }
+        let first_of_line = self.line.as_ref().map_or(h::LocalId(0), |line| line.first);
+        let earlier = (self.bound.iter_mut().rev())
+            .take_while(|other| other.local >= first_of_line)
+            .find(|other| other.local == binding.local);
+        match earlier {
+            Some(earlier) => earlier.kind = UnusedBinding::InAlternatives,
+            None => self.bound.push(binding),
         }
     }
 
@@ -236,6 +241,25 @@ impl ClauseResolver<'_> {
             };
             self.warnings.add(at, Warning::UnusedBinding { name, kind });
         }
+    }
+
+    /// The clause's parameters that neither its guard nor its body reads.
+    pub(super) fn unread_parameters(
+        &self,
+        mut parameters: Vec<WrittenBinding>,
+        body: s::ExprId,
+    ) -> Vec<WrittenBinding> {
+        parameters.retain(|parameter| !self.read.contains(&parameter.local));
+        if parameters.is_empty() {
+            return parameters;
+        }
+        let in_braces = self.names_in_braces(body);
+        for parameter in &mut parameters {
+            if in_braces.contains(&parameter.name) {
+                parameter.kind = UnusedBinding::InBraces;
+            }
+        }
+        parameters
     }
 
     /// Every `name` that a string in `body` contains as `{name}`, which is

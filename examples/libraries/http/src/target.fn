@@ -108,7 +108,7 @@ expect query_pairs("q=a?b=c&&=x&flag&empty=")
 # The text with each `%XX` replaced by the byte it stands for. A `%` without two
 # digits stays, and so does the whole text where the bytes are not UTF-8.
 unescape : (Str, [KeepPlus, PlusIsSpace]) -> Str
-unescape(text, plus) if !text.to_utf8().any(|byte| byte == '%' | byte == '+') then text
+unescape(text, _) if !text.to_utf8().any(|byte| byte == '%' | byte == '+') then text
 unescape(text, plus) ->
   Str.from_utf8(unescape_onto([], text.to_utf8(), plus)).ok_or(text)
 expect unescape("a%2Fb+c", KeepPlus) == "a/b+c"

@@ -8,7 +8,7 @@ package {
   },
 }
 
-import faun.host {Ip}
+import faun {Ip}
 import server {serve!, ClientEvent.*, Action}
 
 main!(host) -> (

@@ -182,7 +182,7 @@ ready(Error(code)) -> Error(read_error(code))?
 # Standard input, as `read_everything!` reads it.
 WaitingInput : [WaitingInput].(
   read! : (WaitingInput, List(U8), Nat) => (List(U8), Nat)
-  read!(waiting, bytes, count) -> take_turn!({}) is (
+  read!(_, bytes, count) -> take_turn!({}) is (
     Error(Stopped) then (bytes, was_stopped)
     Ok(_) then read_in_turn!(bytes, count)
     Error(Alone) then (
@@ -190,7 +190,7 @@ WaitingInput : [WaitingInput].(
       outcome(result) is (
         Error(code) if is_waiting(code) then (
           input.poll!(to_read, forever)
-          waiting.read!(read, count)
+          WaitingInput.read!(WaitingInput, read, count)
         )
         _ then (read, result)
       )

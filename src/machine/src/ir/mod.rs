@@ -137,6 +137,7 @@ mod uniqueness;
 mod unread_params;
 mod unroll;
 mod validate;
+mod whole_rounds;
 pub mod word_rotates;
 mod word_sums;
 mod words;
@@ -305,6 +306,8 @@ mod unread_params_tests;
 mod unroll_tests;
 #[cfg(test)]
 mod validation_tests;
+#[cfg(test)]
+mod whole_rounds_tests;
 #[cfg(test)]
 mod zero_width_tests;
 

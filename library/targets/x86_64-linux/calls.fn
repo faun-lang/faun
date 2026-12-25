@@ -1,10 +1,10 @@
 # What Linux's results mean, and functions over the calls `system` declares:
 # everything here is Faun.
 
+import faun {Ip.*}
 import shared.types {
   OutputMode.*,
   EditMode.*,
-  Ip.*,
   Address,
   Change,
   OpenError,

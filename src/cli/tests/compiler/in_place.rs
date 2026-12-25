@@ -167,6 +167,45 @@ fn reads_before_write() {
 }
 
 #[test]
+fn reads_for_one_branch_before_write() {
+    // A match finder's table: only some steps use the position that the write
+    // replaces, and it is still read first.
+    let package = Package::new(
+        "in-place-branch",
+        r#"
+        search : (List(Nat), Nat, Nat, Nat) -> Nat
+        search(table, at, end, sum) -> (
+          if at >= end return sum
+          key = at * 7 % 1024
+          from = table.get(key).ok_or(0)
+          table = table.set(key, at)
+          if at % 5 == 0 return search(table, at + 1, end, sum + 1)
+          if at % 3 == 0 return search(table, at + 1, end, sum + from)
+          search(table, at + 1, end, sum)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> "${search(List.repeat(9, 1024), 0, input.stdin.size(), 0)}"
+
+        main!(host) -> host.run_stdin!(app)
+    "#,
+    );
+    let expected = |steps: usize| {
+        let sum: usize = (0..steps)
+            .map(|at| match at {
+                _ if at % 5 == 0 => 1,
+                _ if at % 3 == 0 => 9,
+                _ => 0,
+            })
+            .sum();
+        sum.to_string()
+    };
+    let Stepped { few, many } = measure_step_cost(&package, 1024);
+    assert_eq!(few, expected(100));
+    assert_eq!(many, expected(200));
+}
+
+#[test]
 fn element_write_back_in_place() {
     // Radix sort's buckets. Every bucket starts as one list shared four
     // times, so its first append copies it and later appends grow it in place.

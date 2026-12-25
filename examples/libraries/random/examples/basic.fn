@@ -8,7 +8,7 @@ package {uses: {random: "../src/random"}}
 import random {Pcg32}
 
 draw : (Pcg32, Nat) -> List(U32)
-draw(state, 0) -> []
+draw(_, 0) -> []
 draw(state, count) -> (
   (value, next_state) = state.next()
   draw(next_state, count - 1).prepend(value)

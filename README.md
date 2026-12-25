@@ -1,4 +1,4 @@
-# Faun
+# <picture><source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg"><img src="docs/logo.svg" alt="" width="48" align="top"></picture> Faun
 
 [![Website](https://img.shields.io/badge/website-faun--lang.org-2f6f5e)](https://faun-lang.org)
 [![Tutorial](https://img.shields.io/badge/docs-tutorial-35577d)](https://faun-lang.org/tutorial/)

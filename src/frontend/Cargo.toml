@@ -5,14 +5,6 @@ edition.workspace = true
 license.workspace = true
 description = "The primary Faun source frontend"
 
-[[bench]]
-name = "check"
-harness = false
-
-[[bench]]
-name = "barb"
-harness = false
-
 [dependencies]
 faun-barb.workspace = true
 faun-diagnostics.workspace = true
@@ -26,7 +18,6 @@ unicode-width = "0.2"
 
 [dev-dependencies]
 faun-barb = { workspace = true, features = ["test-support"] }
-mimalloc.workspace = true
 
 [lints]
 workspace = true

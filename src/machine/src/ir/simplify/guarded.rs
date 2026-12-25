@@ -65,8 +65,9 @@ struct Found {
     holds: bool,
 }
 
-/// A calculation of one width, by the operands it reads.
-type Calculation = (Class, Binary, ValueId, ValueId);
+/// A calculation, by the operands it reads, and by its class where that wraps:
+/// at any other it is the number itself, however wide.
+type Calculation = (Option<Class>, Binary, ValueId, ValueId);
 
 /// What the branches above each comparison answered of it, by the value it
 /// writes.
@@ -155,7 +156,8 @@ impl Walk<'_> {
             return;
         }
         let [left, right] = [left, right].map(|value| self.same[value.index()]);
-        let key = (class.whole_width(), op, left, right);
+        let is_exact = matches!(class, Class::Bounded(_)) && !class.wraps();
+        let key = ((!is_exact).then(|| class.whole_width()), op, left, right);
         if let Some(&before) = self.calculated.get(&key) {
             self.same[result.index()] = before;
         } else {

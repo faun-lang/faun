@@ -1,7 +1,8 @@
 # Look up what the domain name system has for a name. `Lookup` says what to send
 # and what has come back means, and the program sends and waits.
 
-import faun.host {Address, Ip.*}
+import faun {Ip.*}
+import faun.host {Address}
 import name {Name}
 import message {
   Kind.*, Data.*, Record, Response, Status, addresses, encode_query, parse_response

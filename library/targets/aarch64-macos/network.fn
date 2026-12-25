@@ -141,8 +141,8 @@ registering!(socket, queue, key) -> register!(queue, socket, key) is (
 # A socket that accepts connections. Call `close!` when finished.
 #
 # ```faun
-# import faun {close_after!}
-# import faun.host {Ip, TcpListener, TcpStream}
+# import faun {Ip, close_after!}
+# import faun.host {TcpListener, TcpStream}
 #
 # answer! : TcpStream => Result({}, _)
 # answer!(stream) -> (
@@ -318,8 +318,8 @@ longest_wait = 86400000000000
 # finished.
 #
 # ```faun
-# import faun {close_after!}
-# import faun.host {Address, Connections, Ip}
+# import faun {Ip, close_after!}
+# import faun.host {Address, Connections}
 #
 # ask! : (Connections, Address, Str) => Result(Str, _)
 # ask!(connections, address, question) -> (

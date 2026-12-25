@@ -7,7 +7,8 @@
 package {uses: {dns: "../libraries/dns/src/dns"}}
 
 import dns {Kind.*, Lookup, Name, Record, Step.*, addresses, longest_response}
-import faun.host {Address, Host, Ip.*, UdpSocket, all!}
+import faun {Ip.*}
+import faun.host {Address, Host, UdpSocket, all!}
 
 # How long to wait for each server.
 patience : Duration

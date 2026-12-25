@@ -196,12 +196,6 @@ impl Program {
         Ok(())
     }
 
-    /// Targets may need to distinguish natural object addresses from scalars.
-    #[must_use]
-    pub const fn has_runtime_naturals(&self) -> bool {
-        self.runtime_naturals
-    }
-
     /// Whether the program lays out objects of the runtime in its data or
     /// its globals: naturals, whose handles set bit 0 of their addresses,
     /// and cells, whose addresses may hold their tags in their low bits.
@@ -339,17 +333,6 @@ impl Program {
         self.parameters[self.functions[function].parameters.range()]
             .iter()
             .map(|parameter| self.name(parameter.name))
-    }
-
-    /// Look up a parameter by its signature position.
-    ///
-    /// # Panics
-    /// If `function` is invalid or `at` is outside its signature.
-    #[must_use]
-    pub fn parameter_name(&self, function: FunctionId, at: usize) -> &str {
-        self.parameter_names(function)
-            .nth(at)
-            .expect("a parameter in the function signature")
     }
 
     /// Look up a symbol in this program.

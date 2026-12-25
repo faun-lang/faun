@@ -42,6 +42,21 @@ main!(host) -> (
 )
 "#;
 
+/// Two words matched at once, the first of them read whole before the second.
+const PAIRS: &str = r#"
+hashed : (List(U8), U32) -> U32
+hashed([a, b, c, d, e, f, g, h, *rest], sum) ->
+  hashed(rest, (sum * 31 + U32.of_le_bytes(a, b, c, d)) * 31 + U32.of_le_bytes(e, f, g, h))
+hashed(short, sum) -> sum + U32.wrap(short.size())
+
+main!(host) -> (
+  n = host.args!().size()
+  bytes = List.range(301 + n).map(|i| U8.wrap(i * 7 + i / 3))
+  host.println!("${hashed(bytes, 0)}")
+  host.exit!(0)
+)
+"#;
+
 /// [`WORDS`] at positions up to five apart. The next position can be more
 /// than a list is long, so only the guard bounds the sums from it.
 fn striding() -> String {
@@ -69,6 +84,11 @@ fn reads_bytes_matched_one_after_another_as_a_word() {
 }
 
 #[test]
+fn reads_every_word_of_a_longer_pattern_as_a_word() {
+    assert_eq!(word_reads(PAIRS), 2);
+}
+
+#[test]
 fn reads_bytes_joined_out_of_order_one_by_one() {
     let swapped = WORDS.replace(
         "byte(bytes, at), byte(bytes, at + 1)",
@@ -87,6 +107,7 @@ fn joined_words_print_alike_on_every_target() {
     for (source, expected) in [
         (WORDS, "8113235"),
         (MATCHED, "717357234"),
+        (PAIRS, "2400750532"),
         (&striding(), "2704786"),
         (&unguarded(), "2738678"),
     ] {

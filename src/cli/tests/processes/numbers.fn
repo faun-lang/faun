@@ -1,7 +1,8 @@
 # Opens one of each thing, and writes the numbers of what is open to the file
 # `result` each time, since this program may have no streams of its own.
 
-import faun.host {Host, Ip, OutputMode.*, Watcher, shell}
+import faun {Ip}
+import faun.host {Host, OutputMode.*, Watcher, shell}
 
 main!(host) -> (
   host.directories.open!(".") is (

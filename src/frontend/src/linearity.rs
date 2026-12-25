@@ -42,6 +42,7 @@ fn consumes(name: &str) -> bool {
 }
 
 mod closing;
+mod settling;
 mod shapes;
 mod sharing;
 
@@ -64,7 +65,7 @@ pub(crate) fn check(
     }
     facts.reject_captured_by_worker(package)?;
     facts.reject_state_that_leaves(package)?;
-    let settled = settle(&facts);
+    let settled = settling::settle(&facts);
     // A lambda is blamed before the definition that calls it again.
     let (lambdas, written): (Vec<_>, Vec<_>) =
         (0..program.functions.len()).partition(|&at| program.functions[at].captured > 0);
@@ -76,41 +77,6 @@ pub(crate) fn check(
         }
     }
     facts.reject_shared_by_tasks(package)
-}
-
-/// Join each round's information with the previous contracts. The finite
-/// lattice guarantees a fixed point.
-fn settle(facts: &Facts<'_>) -> Vec<Vec<Contract>> {
-    let mut contracts = facts.given();
-    loop {
-        let learned: Vec<Vec<Contract>> = facts
-            .contracts(&contracts)
-            .into_iter()
-            .zip(&contracts)
-            .map(|(learned, known)| {
-                learned
-                    .into_iter()
-                    .zip(known)
-                    .map(|(learned, known)| known.and(learned))
-                    .collect()
-            })
-            .collect();
-        if learned == contracts {
-            break;
-        }
-        contracts = learned;
-    }
-    contracts
-        .into_iter()
-        .map(|each| {
-            each.into_iter()
-                .map(|contract| match contract {
-                    Contract::Unknown => Contract::Lent,
-                    known => known,
-                })
-                .collect()
-        })
-        .collect()
 }
 
 /// Include resource declarations even when no call reaches them.

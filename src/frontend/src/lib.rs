@@ -51,6 +51,7 @@ pub mod packages;
 mod parse;
 mod pattern_compile;
 pub mod platform;
+mod pointless;
 pub mod resolve;
 #[cfg(test)]
 mod scratch;
