@@ -3690,8 +3690,8 @@ fn a_length_less_a_number_is_below_the_length() {
 }
 
 /// Under `at + by < 10`, whether a sum worked out there is below ten too:
-/// `at + by` again where `repeated`, and `at + 6` where not.
-fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
+/// `at + by` again where `repeated`, and `at + 6` where not, held at `again`.
+fn sum_worked_out_again(at: u64, by: u64, repeated: bool, again: Class) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let [at, by, six, len] = [at, by, 6, 10].map(|number| unknown(b, SMALL, number));
@@ -3702,7 +3702,7 @@ fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
             &[Class::Word],
             |b| {
                 let more = if repeated { by } else { six };
-                let reach = b.binary_at(SUMMED, Binary::Add, at, more);
+                let reach = b.binary_at(again, Binary::Add, at, more);
                 let within = b.compare(Relation::Less, reach, len);
                 let within = b.convert(Class::Word, within);
                 b.yield_(&[within]);
@@ -3717,17 +3717,30 @@ fn sum_worked_out_again(at: u64, by: u64, repeated: bool) -> Program {
     p
 }
 
+/// How many comparisons [`sum_worked_out_again`] is left without.
+fn answered(at: u64, by: u64, repeated: bool, again: Class) -> usize {
+    let source = sum_worked_out_again(at, by, repeated, again);
+    let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+    let held = super::prune::prune(held);
+    assert_eq!(returns(&held), returns(&source), "{at} {by}");
+    count(&source, |op| matches!(op, Op::Compare { .. }))
+        - count(&held, |op| matches!(op, Op::Compare { .. }))
+}
+
 #[test]
 fn a_sum_worked_out_again_is_the_sum_a_guard_compared() {
-    for (at, by) in [(3, 4), (6, 2), (6, 4), (50, 50)] {
-        let answered = |repeated| {
-            let source = sum_worked_out_again(at, by, repeated);
-            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
-            let held = super::prune::prune(held);
-            assert_eq!(returns(&held), returns(&source), "{at} {by}");
-            count(&source, |op| matches!(op, Op::Compare { .. }))
-                - count(&held, |op| matches!(op, Op::Compare { .. }))
-        };
-        assert_eq!(answered(true), answered(false) + 1, "{at} {by}");
+    // The second class is a bit wider than the first.
+    for again in [SUMMED, Class::fixed(11)] {
+        for (at, by) in [(3, 4), (6, 2), (6, 4), (50, 50)] {
+            let [other, same] = [false, true].map(|repeated| answered(at, by, repeated, again));
+            assert_eq!(same, other + 1, "{at} {by}");
+        }
     }
+}
+
+/// A sum held as a word may have wrapped, so it is not the sum compared.
+#[test]
+fn a_sum_that_may_wrap_is_not_the_sum_a_guard_compared() {
+    let [other, same] = [false, true].map(|repeated| answered(3, 4, repeated, Class::Word));
+    assert_eq!(same, other);
 }
