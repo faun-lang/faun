@@ -1,260 +1,366 @@
-//! Gives spilled values that are never live at once the same slot.
+//! Gives the values that go to memory their slots.
 //!
-//! Allocation gives each spilled value a slot of its own. Values share one
-//! where neither is live at a point where the other is, which is where it
-//! is defined: within a block a value is live from its definition, or the
-//! block's start, to its last read. A block parameter takes the slot of an
-//! argument passed to it where it can, so the edge moves nothing. Edges are
-//! planned after this, so their moves see the shared slots.
+//! [`share`] gives values that are never live at once the same slot: where
+//! neither is live at a point where the other is defined. Within a block a
+//! value is live from its definition, or the block's start, to its last
+//! read. A block parameter takes the slot of an argument passed to it where
+//! it can, so the edge moves nothing. Edges are planned after this, so their
+//! moves see the shared slots.
 //!
-//! Once every move is known, the slots are numbered again from the one
-//! read and written most, which is what decides how long its offsets are.
+//! Once every move is known, [`put_busiest_first`] numbers the slots again
+//! from the one read and written most, because a slot's number decides how
+//! long its offset is.
 
 use std::cmp::Reverse;
 
-use super::spills::Words;
-use super::{
-    Allocator, BlockPoints, FrameSlot, Location, Move, Place, Point, Register, SpillSlot, Store,
-    VReg, edges, place,
-};
+use barb::index::{BitSet, index};
 
-impl<R: Register> Allocator<'_, R> {
-    pub(super) fn share_slots(&mut self) {
-        // The blocks of one function are consecutive.
-        let blocks = &self.liveness.blocks;
-        let mut numbers = vec![Vec::new(); self.frames.len()];
-        let mut first = 0;
-        while first < blocks.len() {
-            let owner = self.code.blocks[blocks[first].block].owner;
-            let end = blocks[first..]
-                .iter()
-                .position(|layout| self.code.blocks[layout.block].owner != owner)
-                .map_or(blocks.len(), |run| first + run);
-            numbers[owner.index()] = self.shared(&blocks[first..end]);
-            first = end;
-        }
-        self.renumber(&Renumbering(numbers));
+use super::code::Edge;
+use super::edges::EdgeMoves;
+use super::scan::Scanned;
+use super::spills::Stores;
+use super::states::Spot;
+use super::{BlockId, Input, InstId, Location, SpillSlot, VReg, place};
+use crate::parallel_copy::{Distinct, Move, Place, PlanError};
+use crate::{FrameSlot, Register};
+
+/// The slot of each value that is ever in memory, numbered within its
+/// function. Slot zero is kept for breaking cycles of copies.
+pub(super) struct Slots {
+    of: Vec<Option<SpillSlot>>,
+    /// How many slots each function has beside slot zero.
+    counts: Vec<usize>,
+}
+
+impl Slots {
+    /// # Panics
+    ///
+    /// Panics if `value` is never in memory.
+    pub(super) fn of(&self, value: VReg) -> SpillSlot {
+        self.of[value.index()].expect("a value in memory has a slot")
     }
 
-    /// Returns how often each function's slots are used, in their new order.
-    pub(super) fn order_slots(&mut self, stores: &mut [Store<R>]) -> Vec<Vec<u32>> {
-        let uses = self.slot_uses(stores);
-        let mut numbers = Vec::with_capacity(uses.len());
-        let mut ordered = Vec::with_capacity(uses.len());
-        for uses in &uses {
-            let mut order: Vec<_> = (1..uses.len()).collect();
-            order.sort_by_key(|&slot| Reverse(uses[slot]));
-            let mut renumbered = vec![0; uses.len()];
-            for (at, &slot) in (1..).zip(&order) {
-                renumbered[slot] = at;
-            }
-            numbers.push(renumbered);
-            ordered.push(order.iter().map(|&slot| uses[slot]).collect());
+    pub(super) fn locate<R>(&self, value: VReg, spot: Spot<R>) -> Location<R> {
+        match spot {
+            Spot::Register(reg) => Location::Register(reg),
+            Spot::Memory => Location::Spill(self.of(value)),
         }
-        let numbers = Renumbering(numbers);
-        self.renumber(&numbers);
-        for store in stores {
-            let owner = self.owner_of(store.at);
-            store.slot = SpillSlot(numbers.slot(owner, store.slot.0));
-        }
-        for edge in &mut self.edge_moves {
-            let owner = self.code.blocks[edge.from].owner.index();
-            for movement in &mut edge.moves {
-                *movement = movement.with_frame_slots(|slot| numbers.frame_slot(owner, slot));
-            }
-        }
-        ordered
     }
 
-    fn owner_of(&self, point: Point) -> usize {
-        self.code.blocks[self.liveness.block_at(point)]
-            .owner
-            .index()
+    pub(super) fn place<R: Register>(&self, value: VReg, spot: Spot<R>) -> Place<R> {
+        place(self.locate(value, spot))
     }
+}
 
-    /// How many moves and stores read or write each slot of each function.
-    fn slot_uses(&self, stores: &[Store<R>]) -> Vec<Vec<u32>> {
-        let mut uses: Vec<_> = self
-            .frames
-            .iter()
-            .map(|frame| {
-                let mut uses = vec![0; frame.slots()];
-                for slot in &frame.accesses {
-                    uses[index(slot.number())] += 1;
+// A value that goes to memory, by its place among those of its function.
+index!(Spilled);
+
+// A slot of a function that is not slot zero, which comes before the first.
+index!(Shared);
+
+impl Shared {
+    const fn slot(self) -> SpillSlot {
+        SpillSlot(self.0 + 1)
+    }
+}
+
+/// `spilled` lists the values of each function that are ever in memory.
+pub(super) fn share<R: Register>(input: Input<'_, R>, spilled: &[Vec<VReg>]) -> Slots {
+    let mut numbers = vec![None; input.code.values];
+    for values in spilled {
+        for (at, value) in values.iter().enumerate() {
+            numbers[value.index()] = Some(Spilled::at(at));
+        }
+    }
+    let mut slots = Slots {
+        of: vec![None; input.code.values],
+        counts: Vec::with_capacity(spilled.len()),
+    };
+    for (values, blocks) in spilled.iter().zip(&input.flow.functions) {
+        let sharing = Sharing {
+            input,
+            numbers: &numbers,
+            count: values.len(),
+            blocks,
+        };
+        let shared = sharing.shared();
+        for (value, shared) in values.iter().zip(&shared) {
+            slots.of[value.index()] = Some(shared.slot());
+        }
+        let count = shared.iter().map(|shared| shared.index() + 1).max();
+        slots.counts.push(count.unwrap_or(0));
+    }
+    slots
+}
+
+/// One function, whose spilled values are to share slots.
+struct Sharing<'a, R: 'static> {
+    input: Input<'a, R>,
+    numbers: &'a [Option<Spilled>],
+    count: usize,
+    blocks: &'a [BlockId],
+}
+
+impl<R: Register> Sharing<'_, R> {
+    /// The slot of each value, the first that is free of those related to it
+    /// or else of all.
+    fn shared(&self) -> Vec<Shared> {
+        if self.count <= 1 {
+            return (0..self.count).map(Shared::at).collect();
+        }
+        let conflicts = self.conflicts();
+        let related = self.related();
+        let mut shared: Vec<Shared> = Vec::with_capacity(self.count);
+        for (conflicts, related) in conflicts.iter().zip(&related) {
+            let mut taken = BitSet::new(self.count);
+            for other in conflicts.iter() {
+                if let Some(&slot) = shared.get(other.index()) {
+                    taken.insert(slot);
                 }
-                uses
-            })
-            .collect();
-        let at_stores = stores
-            .iter()
-            .map(|store| (store.at, Place::Frame(FrameSlot::at(store.slot.0))));
-        let at_transitions = (self.transitions.iter()).flat_map(|transition| {
-            [transition.from, transition.to].map(|to| (transition.at, place(to)))
-        });
-        for (at, used) in at_stores.chain(at_transitions) {
-            count_use(&mut uses[self.owner_of(at)], used);
-        }
-        for edge in &self.edge_moves {
-            for &movement in &edge.moves {
-                count_move(
-                    &mut uses[self.code.blocks[edge.from].owner.index()],
-                    movement,
-                );
             }
-        }
-        uses
-    }
-
-    /// Returns each old slot's new number, slot zero staying where it is.
-    fn shared(&self, function: &[BlockPoints]) -> Vec<u32> {
-        let owner = self.code.blocks[function[0].block].owner;
-        let count = self.frames[owner.index()].slots();
-        // Slot zero is reserved, so sharing needs at least three slots.
-        if count <= 2 {
-            return (0..u32::try_from(count).expect("at most two slots")).collect();
-        }
-        let conflicts = self.conflicts(function, count);
-        let related = self.related(function, count);
-        let mut renamed = vec![0; count];
-        for slot in 1..count {
-            let mut taken = Words::empty(count);
-            taken.add(0);
-            for other in (1..slot).filter(|&other| conflicts[slot].has(other)) {
-                taken.add(index(renamed[other]));
-            }
-            let mut preferred = related[slot].iter().map(|&other| index(renamed[other]));
-            let shared = preferred
-                .find(|&shared| !taken.has(shared))
-                .or_else(|| (1..count).find(|&shared| !taken.has(shared)))
-                .expect("fewer slots are taken than there are");
-            renamed[slot] = u32::try_from(shared).expect("fewer slots than before");
-        }
-        renamed
-    }
-
-    /// Which slots hold values live at once.
-    fn conflicts(&self, function: &[BlockPoints], count: usize) -> Vec<Words> {
-        let mut conflicts = vec![Words::empty(count); count];
-        let slot_of =
-            |value: VReg| self.value_spills[value.index()].map(|SpillSlot(slot)| index(slot));
-        for layout in function {
-            let mut live = Words::empty(count);
-            let slots: Vec<_> = self
-                .liveness
-                .live(layout.entry)
+            let chosen = (related
                 .iter()
-                .filter_map(slot_of)
-                .collect();
-            for &slot in &slots {
-                live.add(slot);
+                .filter_map(|other| shared.get(other.index()).copied()))
+            .chain((0..self.count).map(Shared::at))
+            .find(|&slot| !taken.contains(slot))
+            .expect("fewer slots are taken than there are values");
+            shared.push(chosen);
+        }
+        shared
+    }
+
+    fn number(&self, value: VReg) -> Option<Spilled> {
+        self.numbers[value.index()]
+    }
+
+    /// The values each value is live at once with.
+    fn conflicts(&self) -> Vec<BitSet<Spilled>> {
+        let Input { code, liveness, .. } = self.input;
+        let mut conflicts = vec![BitSet::new(self.count); self.count];
+        for &block in self.blocks {
+            let layout = &liveness.blocks[block.index()];
+            let mut entering = BitSet::new(self.count);
+            for value in liveness.live(layout.entry).iter() {
+                if let Some(value) = self.number(value) {
+                    entering.insert(value);
+                }
             }
-            for &slot in &slots {
-                conflicts[slot].join(&live);
+            for value in entering.iter() {
+                conflicts[value.index()].union_with(&entering);
             }
             for points in &layout.instructions {
-                let result = self.code.instructions[points.instruction].result;
-                let Some(slot) = result.and_then(slot_of) else {
+                let result = code.instructions[points.instruction].result;
+                let Some(result) = result.and_then(|value| self.number(value)) else {
                     continue;
                 };
-                for other in self.liveness.live(points.late).iter().filter_map(slot_of) {
-                    conflicts[slot].add(other);
-                    conflicts[other].add(slot);
+                for other in liveness.live(points.late).iter() {
+                    if let Some(other) = self.number(other) {
+                        conflicts[result.index()].insert(other);
+                        conflicts[other.index()].insert(result);
+                    }
                 }
             }
         }
         conflicts
     }
 
-    /// The slots of the arguments passed to each spilled parameter, and of
-    /// the parameters each spilled argument is passed to.
-    fn related(&self, function: &[BlockPoints], count: usize) -> Vec<Vec<usize>> {
-        let mut related = vec![Vec::new(); count];
-        let slot_of =
-            |value: VReg| self.value_spills[value.index()].map(|SpillSlot(slot)| index(slot));
-        for layout in function {
-            for (target, args) in edges(self.code.blocks[layout.block].terminator) {
-                let params = &self.code.block_params[self.code.blocks[target].params.range()];
-                for (&arg, &param) in self.code.operands[args.range()].iter().zip(params) {
-                    if let (Some(arg), Some(param)) = (slot_of(arg), slot_of(param)) {
-                        related[arg].push(param);
-                        related[param].push(arg);
+    /// The arguments passed to each parameter, and the parameters each
+    /// argument is passed to.
+    fn related(&self) -> Vec<Vec<Spilled>> {
+        let code = self.input.code;
+        let mut related = vec![Vec::new(); self.count];
+        for &block in self.blocks {
+            for Edge { target, args } in code.blocks[block].terminator.edges() {
+                for (&arg, &param) in code.args(args).iter().zip(code.params(target)) {
+                    if let (Some(arg), Some(param)) = (self.number(arg), self.number(param)) {
+                        related[arg.index()].push(param);
+                        related[param.index()].push(arg);
                     }
                 }
             }
         }
         related
     }
+}
 
-    fn renumber(&mut self, numbers: &Renumbering) {
-        for (owner, frame) in self.frames.iter_mut().enumerate() {
-            for value in &frame.values {
-                let slot = self.value_spills[value.index()]
-                    .as_mut()
-                    .expect("a spilled value");
-                slot.0 = numbers.slot(owner, slot.0);
-            }
-            for &at in &frame.sources {
-                let location = &mut self.placed.sources[at];
-                *location = numbers.location(owner, *location);
-            }
-            for slot in &mut frame.accesses {
-                *slot = numbers.frame_slot(owner, *slot);
-            }
+/// The slots one function needs in its frame.
+#[derive(Clone, Debug)]
+pub(crate) struct Frame {
+    /// How many there are, counting slot zero.
+    pub(crate) slots: u32,
+    /// How often each is read and written, from slot one, most first.
+    pub(super) uses: Vec<u32>,
+}
+
+/// Numbers the slots again from the one used most, and returns what each
+/// function's frame needs.
+pub(super) fn put_busiest_first<R: Register>(
+    input: Input<'_, R>,
+    scanned: &Scanned<R>,
+    stores: &Stores<R>,
+    slots: &mut Slots,
+    edges: &mut [EdgeMoves<R>],
+) -> Result<Vec<Frame>, PlanError<R>> {
+    let orders: Vec<_> = count_uses(input, scanned, stores, slots, edges)?
+        .into_iter()
+        .map(Uses::busiest_first)
+        .collect();
+    for (values, order) in scanned.spilled.iter().zip(&orders) {
+        for &value in values {
+            slots.of[value.index()] = Some(order.renumber(slots.of(value)));
         }
-        for layout in &self.liveness.blocks {
-            let owner = self.code.blocks[layout.block].owner.index();
-            if numbers.0[owner].len() <= 2 {
-                continue;
-            }
-            let start = self.states.starts[layout.entry.index()].expect("allocated entry");
-            let last = self.states.starts[layout.terminator.index()].expect("allocated terminator");
-            let end = index(last) + self.liveness.live(layout.terminator).len();
-            for location in &mut self.states.locations[index(start)..end] {
-                *location = numbers.location(owner, *location);
-            }
+    }
+    for edge in edges {
+        let order = &orders[input.code.blocks[edge.from].owner.index()];
+        for movement in &mut edge.moves {
+            *movement = movement.with_frame_slots(|slot| {
+                let SpillSlot(slot) = order.renumber(SpillSlot(slot.number()));
+                FrameSlot::at(slot)
+            });
         }
-        for transition in &mut self.transitions {
-            let owner = self.code.blocks[self.liveness.block_at(transition.at)]
-                .owner
-                .index();
-            transition.from = numbers.location(owner, transition.from);
-            transition.to = numbers.location(owner, transition.to);
-        }
+    }
+    Ok(orders.into_iter().map(|order| order.frame).collect())
+}
+
+/// The slots of one function from the one used most.
+struct Order {
+    /// Each slot's new number.
+    numbers: Vec<Shared>,
+    frame: Frame,
+}
+
+impl Order {
+    fn renumber(&self, SpillSlot(slot): SpillSlot) -> SpillSlot {
+        (slot.checked_sub(1)).map_or(SpillSlot(0), |at| self.numbers[Shared(at).index()].slot())
     }
 }
 
-/// Each function's new number for each of its slots.
-struct Renumbering(Vec<Vec<u32>>);
+/// How many moves and stores read or write each slot of a function.
+struct Uses {
+    zero: u32,
+    shared: Vec<u32>,
+}
 
-impl Renumbering {
-    fn slot(&self, owner: usize, slot: u32) -> u32 {
-        self.0[owner].get(index(slot)).copied().unwrap_or(slot)
-    }
-
-    fn frame_slot(&self, owner: usize, slot: FrameSlot) -> FrameSlot {
-        FrameSlot::at(self.slot(owner, slot.number()))
-    }
-
-    fn location<R: Register>(&self, owner: usize, location: Location<R>) -> Location<R> {
-        match location {
-            Location::Spill(SpillSlot(slot)) => Location::Spill(SpillSlot(self.slot(owner, slot))),
-            Location::Register(_) => location,
+impl Uses {
+    /// A slot that nothing reads or writes, because its stores proved
+    /// needless, is left out of the frame.
+    fn busiest_first(self) -> Order {
+        let mut order: Vec<_> = (0..self.shared.len()).map(Shared::at).collect();
+        order.sort_by_key(|slot| Reverse(self.shared[slot.index()]));
+        let mut numbers = vec![Shared::at(0); order.len()];
+        for (at, slot) in order.iter().enumerate() {
+            numbers[slot.index()] = Shared::at(at);
+        }
+        let uses: Vec<_> = (order.iter().map(|slot| self.shared[slot.index()]))
+            .take_while(|&uses| uses > 0)
+            .collect();
+        let slots = match u32::try_from(uses.len()).expect("no more slots than values") {
+            0 => u32::from(self.zero > 0),
+            shared => shared + 1,
+        };
+        Order {
+            numbers,
+            frame: Frame { slots, uses },
         }
     }
-}
 
-fn count_move<R: Register>(uses: &mut [u32], movement: Move<R>) {
-    let source = movement.source;
-    count_use(uses, source);
-    count_use(uses, movement.destination);
-}
+    fn count<R: Copy>(&mut self, place: Place<R>) {
+        if let Place::Frame(slot) = place {
+            match slot.number().checked_sub(1) {
+                Some(at) => self.shared[Shared(at).index()] += 1,
+                None => self.zero += 1,
+            }
+        }
+    }
 
-fn count_use<R: Register>(uses: &mut [u32], place: Place<R>) {
-    if let Place::Frame(slot) = place {
-        uses[index(slot.number())] += 1;
+    fn count_moves<R: Copy>(&mut self, moves: &[Move<R>]) {
+        for movement in moves {
+            self.count(movement.source);
+            self.count(movement.destination);
+        }
+    }
+
+    /// Counts the moves that make `copies`, no two of which are alike, at
+    /// once. Where the target has a register to break a cycle with, they are
+    /// the copies themselves.
+    fn count_copies<R: Register>(
+        &mut self,
+        input: Input<'_, R>,
+        copies: &[Move<R>],
+    ) -> Result<(), PlanError<R>> {
+        if input.code.copy_scratch.is_some() {
+            self.count_moves(copies);
+        } else {
+            self.count_moves(input.code.plan(copies)?.moves());
+        }
+        Ok(())
     }
 }
 
-fn index(slot: u32) -> usize {
-    usize::try_from(slot).expect("u32 fits usize")
+/// Counts the uses of each function's slots.
+fn count_uses<R: Register>(
+    input: Input<'_, R>,
+    scanned: &Scanned<R>,
+    stores: &Stores<R>,
+    slots: &Slots,
+    edges: &[EdgeMoves<R>],
+) -> Result<Vec<Uses>, PlanError<R>> {
+    let Input { code, liveness, .. } = input;
+    let owner_at = |point| code.blocks[liveness.block_at(point)].owner.index();
+    let mut uses: Vec<_> = (slots.counts.iter())
+        .map(|&count| Uses {
+            zero: 0,
+            shared: vec![0; count],
+        })
+        .collect();
+    for block in &code.blocks {
+        for &id in &code.order[block.instructions.range()] {
+            let copies = operand_copies(input, scanned, slots, id);
+            uses[block.owner.index()].count_copies(input, &copies)?;
+        }
+    }
+    let mut together = Vec::new();
+    let kept = (scanned.shifts.iter().zip(&stores.redundant)).filter(|&(_, &redundant)| !redundant);
+    let kept: Vec<_> = kept.map(|(shift, _)| shift).collect();
+    for shifts in kept.chunk_by(|left, right| left.at == right.at) {
+        together.clear();
+        together.extend(shifts.iter().map(|shift| {
+            let at = |spot| slots.place(shift.value, spot);
+            Move::between(at(shift.from), at(shift.to))
+        }));
+        uses[owner_at(shifts[0].at)].count_copies(input, &together)?;
+    }
+    for write in &stores.writes {
+        let slot: Place<R> = slots.place(write.value, Spot::Memory);
+        uses[owner_at(write.at)].count(slot);
+    }
+    for edge in edges {
+        uses[code.blocks[edge.from].owner.index()].count_moves(&edge.moves);
+    }
+    Ok(uses)
+}
+
+/// The copies that bring the operands of an instruction from where they are
+/// before it to where it reads them.
+fn operand_copies<R: Register>(
+    input: Input<'_, R>,
+    scanned: &Scanned<R>,
+    slots: &Slots,
+    id: InstId,
+) -> Vec<Move<R>> {
+    let operands = input.code.instructions[id].operands.range();
+    let mut copies = Vec::new();
+    let mut distinct = Distinct::default();
+    for at in operands {
+        if let (Some(source), Some(read)) = (scanned.sources[at], scanned.operands[at])
+            && source != read
+        {
+            let value = input.code.operands[at];
+            let copy = Move::between(slots.place(value, source), slots.place(value, read));
+            if distinct.new_copy(&copies, copy) {
+                copies.push(copy);
+            }
+        }
+    }
+    copies
 }

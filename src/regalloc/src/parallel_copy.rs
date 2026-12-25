@@ -68,6 +68,12 @@ pub enum PlanError<R> {
     TemporaryInUse(Place<R>),
 }
 
+impl<R: Register> From<PlanError<R>> for String {
+    fn from(error: PlanError<R>) -> Self {
+        format!("copies cannot be planned: {error:?}")
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct MovePlan<R> {
     moves: Vec<Move<R>>,

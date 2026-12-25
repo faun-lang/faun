@@ -1,7 +1,16 @@
+use barb::index::{Pool, Range};
+
+use super::called::Called;
+use super::distance::{self, Distances};
+use super::order::allocation_order;
+use super::preferences::{Preferences, find_hazards};
+use super::scan::Shift;
+use super::states::{Spot, States};
 use super::*;
+use crate::{FunctionId, RegSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Two {
+pub(super) enum Two {
     A,
     B,
 }
@@ -20,63 +29,39 @@ const ANY: OperandSpec<Two> = OperandSpec {
     allowed: RegSet::ALL,
 };
 
-#[test]
-fn only_simultaneous_moves_form_a_cycle() {
+/// How many slots the function's frame has where the walk moves these values
+/// between A and B, each at a point.
+fn slots_for_moves(at: [u32; 2]) -> u32 {
     let code = defines_then_reads(2, &[0, 1]);
-    let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
-    let movement = |at, value, from, to| Transition {
-        at: Point(at),
-        value: VReg::at(value),
-        from: Location::Register(from),
-        to: Location::Register(to),
+    let flow = Flow::new(&code);
+    let liveness = Liveness::build(&code, &flow).unwrap();
+    let input = Input {
+        code: &code,
+        flow: &flow,
+        liveness: &liveness,
     };
-    let first = movement(4, 0, Two::A, Two::B);
-    let reverse = |at| movement(at, 1, Two::B, Two::A);
-    let mut frame = [None];
-    note_transitions(&code, &live, &[first, reverse(5)], &mut frame).unwrap();
-    assert_eq!(frame, [None]);
-    note_transitions(&code, &live, &[first, reverse(4)], &mut frame).unwrap();
-    assert_eq!(frame, [Some(0)]);
+    let mut scanned = scan::scan(input).unwrap();
+    let (a, b) = (Spot::Register(Two::A), Spot::Register(Two::B));
+    let shift = |value, at, from, to| Shift {
+        value: VReg::at(value),
+        at: Point(at),
+        from,
+        to,
+    };
+    scanned.shifts = vec![shift(0, at[0], a, b), shift(1, at[1], b, a)];
+    frame_slots(input, &scanned)
+}
+
+fn frame_slots(input: Input<'_, Two>, scanned: &Scanned<Two>) -> u32 {
+    let stores = spills::place_stores(input, scanned);
+    let mut slots = slots::share(input, &scanned.spilled);
+    slots::put_busiest_first(input, scanned, &stores, &mut slots, &mut []).unwrap()[0].slots
 }
 
 #[test]
-fn moves_at_one_point_use_only_the_first_source_and_final_destination() {
-    let mut placement = Placement::new(2);
-    let a = Location::Register(Two::A);
-    let b = Location::Register(Two::B);
-    let x = VReg::at(0);
-    let y = VReg::at(1);
-    let slot = Location::Spill(SpillSlot(1));
-    placement.set(x, a);
-    placement.set(y, b);
-    placement.set(y, slot);
-    placement.set(x, b);
-    placement.set(y, a);
-    let mut moves = Vec::new();
-    let at = Point(1);
-    placement.transitions(at, &mut moves);
-    assert_eq!(
-        moves,
-        [
-            Transition {
-                value: x,
-                at,
-                from: a,
-                to: b
-            },
-            Transition {
-                value: y,
-                at,
-                from: b,
-                to: a
-            },
-        ]
-    );
-    placement.set(x, slot);
-    placement.set(x, b);
-    moves.clear();
-    placement.transitions(Point(2), &mut moves);
-    assert!(moves.is_empty());
+fn only_simultaneous_moves_form_a_cycle() {
+    assert_eq!(slots_for_moves([4, 5]), 0);
+    assert_eq!(slots_for_moves([4, 4]), 1);
 }
 
 #[test]
@@ -91,39 +76,14 @@ fn last_use_of_repeated_operand_frees_register_for_result() {
     append(&mut code, &[], Some(VReg::at(2)));
     close(&mut code, 0, Terminator::Halt);
     let (_, allocation) = allocate(&code).unwrap();
-    assert!(allocation.transitions.is_empty());
+    assert!(allocation.transitions().is_empty());
     assert_eq!(
         allocation.results,
         vec![Some(Location::Register(Two::A)); 3]
     );
 }
 
-#[test]
-fn unchanged_live_values_share_storage_until_a_definition_or_last_use() {
-    let code = defines_then_reads(1, &[0, 0]);
-    let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
-    let points = &live.blocks[0].instructions;
-    let span = |point: Point| live.at[point.index()];
-    let defined = span(points[0].late);
-    assert_eq!(defined.start, span(points[1].early).start);
-    assert_eq!(defined.start, span(points[2].early).start);
-    assert_eq!(live.live(points[2].late).len(), 0);
-    assert_eq!(live.live, [VReg::at(0)]);
-}
-
-#[test]
-fn values_defined_in_order_share_one_slice() {
-    let code = under_pressure(8);
-    let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
-    // Each of the eight reads ends one value. The definitions add none.
-    assert_eq!(live.live.len(), (1..=8).sum());
-    for (at, points) in live.blocks[0].instructions[..8].iter().enumerate() {
-        let defined: Vec<_> = live.live(points.late).iter().collect();
-        assert_eq!(defined, (0..=at).map(VReg::at).collect::<Vec<_>>());
-    }
-}
-
-fn under_pressure(count: usize) -> Code<Two> {
+pub(super) fn under_pressure(count: usize) -> Code<Two> {
     let reads: Vec<_> = (0..count).rev().collect();
     defines_then_reads(count, &reads)
 }
@@ -132,7 +92,7 @@ fn under_pressure(count: usize) -> Code<Two> {
     clippy::too_many_lines,
     reason = "one straight-line function built by hand"
 )]
-fn defines_then_reads(count: usize, reads: &[usize]) -> Code<Two> {
+pub(super) fn defines_then_reads(count: usize, reads: &[usize]) -> Code<Two> {
     let mut code = Code {
         values: count,
         operands: Vec::new(),
@@ -211,32 +171,40 @@ fn only_a_last_read_passes_the_results_clobbers_back() {
         code.specs.last_mut().unwrap().constraint = Constraint::Fixed(Two::B);
         code.blocks[BlockId::at(0)].instructions = Range::of(0, code.order.len());
 
-        let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
-        let hints = preferences::Preferences::new(&code);
+        let flow = Flow::new(&code);
+        let live = Liveness::build(&code, &flow).unwrap();
+        let input = Input {
+            code: &code,
+            flow: &flow,
+            liveness: &live,
+        };
+        let hints = Preferences::new(&code);
         assert_eq!(hints.registers[x.index()], Some(Two::B));
         let mut hazards = [RegSet::EMPTY; 2];
         let owner = FunctionId::at(0);
-        preferences::find_hazards(&code, &live, &Called::new(&code), owner, &mut hazards);
+        find_hazards(input, Called::new(&code).clobbers(), owner, &mut hazards);
         assert_eq!(hazards[x.index()].contains(Two::A), !read_again);
     }
 }
 
 #[test]
 fn operand_cycle_uses_the_temporary_slot() {
-    let code = defines_then_reads(2, &[0, 1]);
+    let mut code = defines_then_reads(2, &[]);
+    code.blocks = Pool::default();
+    append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+    close(&mut code, 0, Terminator::Halt);
     let flow = Flow::new(&code);
-    let live = Liveness::build(&code, &flow).unwrap();
-    let banks = preferred_banks(&code);
-    let mut allocator = Allocator::new(&code, &live, &banks, &flow).unwrap();
-    let a = Location::Register(Two::A);
-    let b = Location::Register(Two::B);
-    allocator.placed.sources.copy_from_slice(&[a, b]);
-    allocator.placed.operands.copy_from_slice(&[a, b]);
-    allocator.plan_operand_moves(Range::of(0, 2)).unwrap();
-    assert!(allocator.frames[0].accesses.is_empty());
-    allocator.placed.operands.swap(0, 1);
-    allocator.plan_operand_moves(Range::of(0, 2)).unwrap();
-    assert_eq!(allocator.frames[0].accesses, [FrameSlot::at(0); 2]);
+    let liveness = Liveness::build(&code, &flow).unwrap();
+    let input = Input {
+        code: &code,
+        flow: &flow,
+        liveness: &liveness,
+    };
+    let mut scanned = scan::scan(input).unwrap();
+    assert_eq!(scanned.operands, scanned.sources);
+    assert_eq!(frame_slots(input, &scanned), 0);
+    scanned.operands.swap(0, 1);
+    assert_eq!(frame_slots(input, &scanned), 1);
 }
 
 #[test]
@@ -321,7 +289,7 @@ fn spilled(liveness: &Liveness, states: &States<Two>, value: usize) -> bool {
     (0..liveness.points()).any(|at| {
         matches!(
             states.location(liveness, Point(u32::try_from(at).unwrap()), VReg::at(value)),
-            Some(Location::Spill(_))
+            Some(Spot::Memory)
         )
     })
 }
@@ -357,9 +325,13 @@ fn single_spill_stores_at_eviction() {
         states,
     } = allocate_recording(&code).unwrap();
     assert!(spilled(&liveness, &states, 0));
-    assert!(allocation.stores.is_empty(), "{:?}", allocation.stores);
+    assert!(
+        allocation.stores.all().is_empty(),
+        "{:?}",
+        allocation.stores.all()
+    );
     let written = allocation
-        .transitions
+        .transitions()
         .iter()
         .filter(|transition| {
             transition.value == VReg::at(0)
@@ -367,7 +339,7 @@ fn single_spill_stores_at_eviction() {
                 && matches!(transition.to, Location::Spill(_))
         })
         .count();
-    assert_eq!(written, 1, "{:?}", allocation.transitions);
+    assert_eq!(written, 1, "{:?}", allocation.transitions());
 }
 
 fn append(code: &mut Code<Two>, operands: &[VReg], result: Option<VReg>) {
@@ -422,7 +394,7 @@ fn values_spilled_apart_share_a_slot() {
     // One slot breaks cycles of copies.
     for (again, slots) in [(false, 2), (true, 3)] {
         let (_, allocation) = allocate(&two_rounds(again)).unwrap();
-        assert_eq!(allocation.spill_slots, [slots], "{again}");
+        assert_eq!(allocation.slots(FunctionId::at(0)), slots, "{again}");
     }
 }
 
@@ -454,7 +426,7 @@ fn read_late_and_often() -> Code<Two> {
 fn slot_used_most_is_numbered_first() {
     let (_, allocation) = allocate(&read_late_and_often()).unwrap();
     let slot = |value: usize| {
-        let transitions = allocation.transitions.iter();
+        let transitions = allocation.transitions().iter();
         let mut moved = transitions.filter(|transition| transition.value == VReg::at(value));
         moved.find_map(|transition| match (transition.from, transition.to) {
             (Location::Spill(SpillSlot(slot)), _) | (_, Location::Spill(SpillSlot(slot))) => {
@@ -467,7 +439,7 @@ fn slot_used_most_is_numbered_first() {
         [slot(3), slot(0)],
         [Some(1), Some(2)],
         "{:?}",
-        allocation.transitions
+        allocation.transitions()
     );
 }
 
@@ -552,11 +524,11 @@ fn loop_head_spills_values_unread_in_loop() {
     let head = liveness.blocks[1].entry;
     assert!(matches!(
         states.location(&liveness, head, VReg::at(0)),
-        Some(Location::Spill(_))
+        Some(Spot::Memory)
     ));
     assert!(matches!(
         states.location(&liveness, head, VReg::at(1)),
-        Some(Location::Register(_))
+        Some(Spot::Register(_))
     ));
 }
 
@@ -605,12 +577,12 @@ fn value_read_in_loop_from_memory_needs_room() {
     let head = liveness.blocks[1].entry;
     assert!(matches!(
         states.location(&liveness, head, VReg::at(0)),
-        Some(Location::Spill(_))
+        Some(Spot::Memory)
     ));
-    let reloaded_in_loop = allocation.transitions.iter().any(|transition| {
+    let reloaded_in_loop = allocation.transitions().iter().any(|transition| {
         transition.value == VReg::at(0) && liveness.block_at(transition.at).index() == 1
     });
-    assert!(!reloaded_in_loop, "{:?}", allocation.transitions);
+    assert!(!reloaded_in_loop, "{:?}", allocation.transitions());
 }
 
 /// `v0` waits in memory past a call, and the loop, block 1, reads it
@@ -652,7 +624,7 @@ fn loop_of_many_rounds_loads_on_entry() {
         let head = liveness.blocks[1].entry;
         let at_head = states.location(&liveness, head, VReg::at(0));
         assert_eq!(
-            matches!(at_head, Some(Location::Register(_))),
+            matches!(at_head, Some(Spot::Register(_))),
             loaded,
             "{rounds:?}"
         );
@@ -733,7 +705,7 @@ fn parameter_starts_in_the_register_it_is_returned_in() {
         } = allocate_recording(&parameter_returned(returned)).unwrap();
         let entry = liveness.blocks[0].entry;
         let location = states.location(&liveness, entry, VReg::at(0));
-        assert_eq!(location, Some(Location::Register(expected)), "{returned}");
+        assert_eq!(location, Some(Spot::Register(expected)), "{returned}");
     }
 }
 
@@ -789,7 +761,7 @@ fn value_spilled_after_a_loop_is_stored_where_spilled() {
             states,
         } = allocate_recording(&spilled_after_loop(exit)).unwrap();
         assert!(spilled(&liveness, &states, 0), "{exit:?}");
-        assert!(allocation.stores.is_empty(), "{exit:?}");
+        assert!(allocation.stores.all().is_empty(), "{exit:?}");
     }
 }
 
@@ -822,7 +794,13 @@ fn value_spilled_in_a_loop_is_stored_where_defined() {
         ..
     } = allocate_recording(&code).unwrap();
     let defined = liveness.blocks[0].instructions[0].late;
-    assert!(allocation.stores.iter().any(|store| store.at == defined));
+    assert!(
+        allocation
+            .stores
+            .all()
+            .iter()
+            .any(|store| store.at == defined)
+    );
 }
 
 fn call(code: &mut Code<Two>) {
@@ -870,7 +848,7 @@ fn value_waits_in_a_register_its_callee_never_writes() {
         let code = call_of_another(values, calls_back);
         let (_, allocation) = allocate(&code).unwrap();
         assert_eq!(
-            allocation.spill_slots[0] == 0,
+            allocation.slots(FunctionId::at(0)) == 0,
             waits,
             "{values} {calls_back}"
         );
@@ -917,7 +895,7 @@ fn two_calls_on_arms(rare: &[usize], crowded: bool) -> Code<Two> {
 
 /// The blocks that store `value` ahead of its spills.
 fn blocks_storing(recorded: &Recorded<Two>, value: usize) -> Vec<usize> {
-    (recorded.allocation.stores.iter())
+    (recorded.allocation.stores.all().iter())
         .filter(|store| store.value == VReg::at(value))
         .map(|store| recorded.liveness.block_at(store.at).index())
         .collect()
@@ -1011,13 +989,21 @@ fn slot_read_without_its_store_is_rejected() {
     let code = two_calls_on_arms(&[], true);
     let flow = Flow::new(&code);
     let liveness = Liveness::build(&code, &flow).unwrap();
-    let banks = preferred_banks(&code);
-    let mut allocator = Allocator::new(&code, &liveness, &banks, &flow).unwrap();
-    allocator.allocate_blocks(&flow).unwrap();
-    let spills = allocator.place_spills(&flow);
-    allocator.plan_edges(&spills).unwrap();
-    allocator.stores(&spills).unwrap();
-    let error = allocator.verify_slots_written(&[]).unwrap_err();
+    let input = Input {
+        code: &code,
+        flow: &flow,
+        liveness: &liveness,
+    };
+    let scanned = scan::scan(input).unwrap();
+    let mut stores = spills::place_stores(input, &scanned);
+    assert!(!stores.writes.is_empty());
+    stores.writes.clear();
+    let mut slots = slots::share(input, &scanned.spilled);
+    let mut edges = edges::plan(input, &scanned.states, &stores, &slots).unwrap();
+    let frames =
+        slots::put_busiest_first(input, &scanned, &stores, &mut slots, &mut edges).unwrap();
+    let allocation = allocation::assemble(input, &scanned, &stores, &slots, edges, frames);
+    let error = verify::verify(input, &scanned, &slots, &allocation).unwrap_err();
     assert!(error.contains("did not leave it in"), "{error}");
 }
 
@@ -1057,9 +1043,8 @@ fn exit_laid_out_first() -> Code<Two> {
 fn exit_before_loop_allocated_after_predecessor() {
     let code = exit_laid_out_first();
     let flow = Flow::new(&code);
-    let liveness = Liveness::build(&code, &flow).unwrap();
-    let order = allocation_order(&liveness, &flow, &code.deferred);
-    assert_eq!(order, [0, 2, 3, 1]);
+    let order = allocation_order(&code, &flow, &[false; 4]);
+    assert_eq!(order, [0, 2, 3, 1].map(BlockId::at));
     let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
     let out = allocation
         .edge_moves
@@ -1125,15 +1110,10 @@ fn join_allocated_after_frequent_predecessor() {
     for shape in [Shape::Straight, Shape::Loop] {
         let code = rare_arm_first(shape);
         let flow = Flow::new(&code);
-        let liveness = Liveness::build(&code, &flow).unwrap();
-        let order = allocation_order(&liveness, &flow, &code.deferred);
-        assert_eq!(order, [0, 1, 2, 4, 3, 5], "{shape:?}");
-        let mut common = code.clone();
-        common.deferred = Vec::new();
-        let flow = Flow::new(&common);
-        let liveness = Liveness::build(&common, &flow).unwrap();
-        let order = allocation_order(&liveness, &flow, &common.deferred);
-        assert_eq!(order, [0, 1, 2, 3, 4, 5], "{shape:?}");
+        let order = allocation_order(&code, &flow, &code.deferred);
+        assert_eq!(order, [0, 1, 2, 4, 3, 5].map(BlockId::at), "{shape:?}");
+        let order = allocation_order(&code, &flow, &[false; 6]);
+        assert_eq!(order, [0, 1, 2, 3, 4, 5].map(BlockId::at), "{shape:?}");
         allocate_recording(&code).unwrap();
     }
 }
@@ -1198,7 +1178,7 @@ fn evicted_value_avoids_clobbered_register() {
     let overwritten = liveness.blocks[0].instructions[2].late.index();
     let in_b = (0..=overwritten).any(|at| {
         states.location(&liveness, Point(u32::try_from(at).unwrap()), VReg::at(0))
-            == Some(Location::Register(Two::B))
+            == Some(Spot::Register(Two::B))
     });
     assert!(!in_b);
 }
@@ -1237,9 +1217,9 @@ fn commutative_result_overwrites_the_operand_that_dies() {
     let (allocation, written, read) = commuted(false);
     assert_eq!(written, read);
     assert!(
-        allocation.transitions.is_empty(),
+        allocation.transitions().is_empty(),
         "{:?}",
-        allocation.transitions
+        allocation.transitions()
     );
     let (_, written, read) = commuted(true);
     assert_ne!(written, read);
@@ -1261,10 +1241,10 @@ fn tied_operand_leaves_live_value_in_place() {
     let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
     assert!(
         allocation
-            .transitions
+            .transitions()
             .iter()
             .all(|transition| transition.value != VReg::at(0)),
         "{:?}",
-        allocation.transitions
+        allocation.transitions()
     );
 }

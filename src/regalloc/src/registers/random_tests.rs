@@ -4,8 +4,11 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
+use barb::index::{Pool, Range};
+
 use super::*;
-use crate::parallel_copy::{plan, temporary};
+use crate::parallel_copy::{Move, Place, plan, temporary};
+use crate::{FrameSlot, FunctionId, RegSet};
 
 #[test]
 fn allocated_programs_compute_what_their_values_do() {
@@ -641,7 +644,7 @@ impl Machine<'_> {
             }
         }
         let temporary = match temporary(&copies, self.code.copy_scratch) {
-            Place::Frame(_) if self.allocation.spill_slots[owner.index()] == 0 => None,
+            Place::Frame(_) if self.allocation.slots(owner) == 0 => None,
             temporary => Some(temporary),
         };
         let plan = plan(&copies, temporary).map_err(|error| format!("{error:?}"))?;

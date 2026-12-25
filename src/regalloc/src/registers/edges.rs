@@ -1,63 +1,78 @@
-use super::*;
+//! Plans the moves on each edge between blocks.
+//!
+//! Blocks are allocated one at a time, so a block may start with a value in
+//! another place than the one before it left it in, even a value that is not
+//! a parameter. All of an edge's transfers happen at once.
 
-impl<R: Register> Allocator<'_, R> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "parameter and live-through transfers form one edge copy set"
-    )]
-    pub(super) fn plan_edges(&mut self, spills: &spills::Spills) -> Result<(), String> {
-        for layout in &self.liveness.blocks {
-            let terminator = self.code.blocks[layout.block].terminator;
-            for (target, args) in edges(terminator) {
-                let target_layout = &self.liveness.blocks[target.index()];
-                let params = self.code.blocks[target].params;
-                let parameters = &self.code.block_params[params.range()];
-                let mut copies: Vec<_> = self.code.operands[args.range()]
-                    .iter()
-                    .zip(parameters)
-                    .map(|(&source, &destination)| {
-                        Ok(Move::between(
-                            place(self.location(layout.terminator, source)?),
-                            place(self.location(target_layout.entry, destination)?),
-                        ))
-                    })
-                    .collect::<Result<_, String>>()?;
-                let mut distinct = parallel_copy::Distinct::default();
-                // Blocks are allocated independently, so they may place a
-                // dominating value differently although it is not a parameter.
-                let leaving = self.state(layout.terminator).expect("allocated exit");
-                let entering = self.state(target_layout.entry).expect("allocated entry");
-                for (value, to) in entering.values() {
-                    if parameters.contains(&value) {
-                        continue;
-                    }
-                    let from = leaving.location(value).ok_or_else(|| {
-                        format!("edge does not carry live-through v{}", value.index())
-                    })?;
-                    if from == to {
-                        continue;
-                    }
-                    // No move is needed into a slot that already contains the
-                    // value.
-                    if matches!(from, Location::Register(_))
-                        && matches!(to, Location::Spill(slot) if self.value_spills[value.index()] == Some(slot))
-                        && spills.is_already_stored(layout.block, value)
-                    {
-                        continue;
-                    }
-                    let copy = Move::between(place(from), place(to));
-                    if distinct.new_copy(&copies, copy) {
-                        copies.push(copy);
-                    }
-                }
-                let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
-                self.edge_moves.push(EdgeMoves {
-                    from: layout.block,
-                    target,
-                    moves: plan.into_moves(),
-                });
-            }
+use super::code::Edge;
+use super::slots::Slots;
+use super::spills::Stores;
+use super::states::States;
+use super::{BlockId, Input};
+use crate::Register;
+use crate::parallel_copy::{Distinct, Move, PlanError};
+
+#[derive(Debug)]
+pub struct EdgeMoves<R> {
+    pub from: BlockId,
+    pub target: BlockId,
+    pub moves: Vec<Move<R>>,
+}
+
+/// Returns the moves in order of the blocks they come from.
+pub(super) fn plan<R: Register>(
+    input: Input<'_, R>,
+    states: &States<R>,
+    stores: &Stores<R>,
+    slots: &Slots,
+) -> Result<Vec<EdgeMoves<R>>, PlanError<R>> {
+    let mut planned = Vec::new();
+    for (from, block) in input.code.blocks.iter_enumerated() {
+        for edge in block.terminator.edges() {
+            let copies = copies(input, states, stores, slots, from, edge);
+            planned.push(EdgeMoves {
+                from,
+                target: edge.target,
+                moves: input.code.plan(&copies)?.into_moves(),
+            });
         }
-        Ok(())
     }
+    Ok(planned)
+}
+
+fn copies<R: Register>(
+    input: Input<'_, R>,
+    states: &States<R>,
+    stores: &Stores<R>,
+    slots: &Slots,
+    from: BlockId,
+    Edge { target, args }: Edge,
+) -> Vec<Move<R>> {
+    let Input { code, liveness, .. } = input;
+    let leaving = states.leaving(liveness, from);
+    let entering = states.entering(liveness, target);
+    let mut copies: Vec<_> = (code.args(args).iter().zip(code.params(target)))
+        .map(|(&arg, &param)| {
+            let source = leaving.spot(arg).expect("an argument is live");
+            let destination = entering.spot(param).expect("a parameter has a place");
+            Move::between(slots.place(arg, source), slots.place(param, destination))
+        })
+        .collect();
+    let mut distinct = Distinct::default();
+    for carried in states.carried(input, from, target) {
+        // A slot that already contains the value needs no move into it.
+        let is_there = carried.from == carried.to
+            || carried.is_to_memory() && stores.is_written(from, carried.value);
+        if is_there {
+            continue;
+        }
+        let copy = Move::between(
+            slots.place(carried.value, carried.from),
+            slots.place(carried.value, carried.to),
+        );
+        if distinct.new_copy(&copies, copy) {
+            copies.push(copy);
+        }
+    }
+    copies
 }

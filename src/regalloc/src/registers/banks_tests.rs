@@ -1,4 +1,8 @@
+use barb::index::{Pool, Range};
+
+use super::states::Spot;
 use super::*;
+use crate::{FunctionId, RegSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reg {
@@ -156,7 +160,7 @@ fn tied_cross_bank_input_survives_overwrite() {
     );
     let points = &live.blocks[0].instructions[2];
     assert_eq!(
-        states.location(&live, points.late, VReg::at(2)),
+        allocation.results[float.index()],
         Some(allocation.operands[code.instructions[float].operands.range()][0])
     );
     assert_ne!(
@@ -236,9 +240,10 @@ fn fixed_duplicate_copies_are_not_shared() {
 fn written_from(allocation: &Allocation<Reg>) -> Vec<Reg> {
     allocation
         .stores
+        .all()
         .iter()
         .map(|store| store.register)
-        .chain(allocation.transitions.iter().filter_map(|transition| {
+        .chain(allocation.transitions().iter().filter_map(|transition| {
             match (transition.from, transition.to) {
                 (Location::Register(reg), Location::Spill(_)) => Some(reg),
                 _ => None,
@@ -282,10 +287,10 @@ fn call_clobber_spills_and_reloads_floats() {
     for at in 0..5 {
         assert!(matches!(
             states.location(&live, after_call, VReg::at(at)),
-            Some(Location::Spill(_))
+            Some(Spot::Memory)
         ));
     }
-    assert!(allocation.transitions.iter().any(|t| matches!((t.from, t.to), (Location::Spill(_), Location::Register(reg)) if FP.contains(reg))));
+    assert!(allocation.transitions().iter().any(|t| matches!((t.from, t.to), (Location::Spill(_), Location::Register(reg)) if FP.contains(reg))));
 }
 
 #[test]
@@ -342,7 +347,7 @@ fn back_edge_and_condition_cross_banks() {
         states,
     } = allocate_recording(&code).unwrap();
     assert!(
-        matches!(states.location(&live, live.blocks[1].terminator, VReg::at(3)), Some(Location::Register(reg)) if GP.contains(reg))
+        matches!(states.location(&live, live.blocks[1].terminator, VReg::at(3)), Some(Spot::Register(reg)) if GP.contains(reg))
     );
     assert!(
         allocation
@@ -427,7 +432,7 @@ fn tied_chain_takes_consumer_bank() {
     } = allocate_recording(&code).unwrap();
     for (at, value) in [0, 1, 2].into_iter().enumerate() {
         assert!(
-            matches!(states.location(&live, live.blocks[0].instructions[at].late, VReg::at(value)), Some(Location::Register(reg)) if FP.contains(reg))
+            matches!(states.location(&live, live.blocks[0].instructions[at].late, VReg::at(value)), Some(Spot::Register(reg)) if FP.contains(reg))
         );
     }
 }
@@ -438,7 +443,7 @@ fn tied_chain_takes_consumer_bank() {
     clippy::too_many_lines,
     reason = "one two-block fixture, its jump argument and its location"
 )]
-fn passed_to_a_float_parameter(read_as_integer: bool) -> Option<Location<Reg>> {
+fn passed_to_a_float_parameter(read_as_integer: bool) -> Option<Spot<Reg>> {
     let mut code = code(2);
     let both = GP.union(FP);
     inst(
@@ -491,16 +496,16 @@ fn passed_to_a_float_parameter(read_as_integer: bool) -> Option<Location<Reg>> {
 fn an_argument_takes_its_parameter_bank() {
     assert!(matches!(
         passed_to_a_float_parameter(false),
-        Some(Location::Register(reg)) if FP.contains(reg)
+        Some(Spot::Register(reg)) if FP.contains(reg)
     ));
     assert!(matches!(
         passed_to_a_float_parameter(true),
-        Some(Location::Register(reg)) if GP.contains(reg)
+        Some(Spot::Register(reg)) if GP.contains(reg)
     ));
 }
 
 /// The place of a value made in `made` that `reads` read in turn.
-fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Location<Reg>> {
+fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Spot<Reg>> {
     let mut code = code(1);
     let made = [spec(made, Constraint::Any)];
     inst(&mut code, Some(0), &[], &made, RegSet::EMPTY);
@@ -531,7 +536,7 @@ fn a_value_is_made_in_the_bank_its_first_read_takes() {
     ] {
         let place = made_and_read(made, reads);
         assert!(
-            matches!(place, Some(Location::Register(reg)) if kept.contains(reg)),
+            matches!(place, Some(Spot::Register(reg)) if kept.contains(reg)),
             "{made:?} {reads:?}: {place:?}"
         );
     }
@@ -604,7 +609,7 @@ fn loop_head_spills_unread_mixed_bank_value() {
     } = allocate_recording(&code).unwrap();
     let head = states.location(&live, live.blocks[1].entry, VReg::at(0));
     assert!(
-        !matches!(head, Some(Location::Register(reg)) if GP.contains(reg)),
+        !matches!(head, Some(Spot::Register(reg)) if GP.contains(reg)),
         "{head:?}"
     );
     assert_eq!(
@@ -647,7 +652,7 @@ fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
     inst(&mut code, None, &[], &[], GP.union(FP));
     block(&mut code, &[], 2, 3, jump(3, Range::EMPTY));
     if read_in_loop {
-        for _ in 0..ENTRY_RELOAD_DISTANCE {
+        for _ in 0..scan::SOON {
             inst(&mut code, None, &[], &[], RegSet::EMPTY);
         }
         inst(&mut code, None, &[0], &read[..1], RegSet::EMPTY);
@@ -662,7 +667,7 @@ fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
 }
 
 /// Where `value` is as `block` starts.
-fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Location<Reg>> {
+fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Spot<Reg>> {
     let Recorded {
         liveness, states, ..
     } = allocate_recording(code).unwrap();
@@ -672,13 +677,13 @@ fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Location<Reg
 #[test]
 fn loop_keeps_register_past_rare_spill() {
     let kept = at_entry(&loop_calling_on_rare_arm(GP.union(FP), true), 3, 0);
-    assert!(matches!(kept, Some(Location::Register(_))), "{kept:?}");
+    assert!(matches!(kept, Some(Spot::Register(_))), "{kept:?}");
 }
 
 #[test]
 fn rare_spill_stays_in_memory_without_a_spare_register() {
     let left = at_entry(&loop_calling_on_rare_arm(GP, true), 3, 0);
-    assert!(matches!(left, Some(Location::Spill(_))), "{left:?}");
+    assert!(matches!(left, Some(Spot::Memory)), "{left:?}");
 }
 
 /// Every register is overwritten in the loop. A value it reads starts in
@@ -689,8 +694,8 @@ fn value_unread_in_a_loop_overwriting_its_register_starts_in_memory() {
         let code = loop_calling_on_rare_arm(GP.union(FP), read_in_loop);
         at_entry(&code, 1, 0)
     };
-    assert!(matches!(head(false), Some(Location::Spill(_))));
-    assert!(matches!(head(true), Some(Location::Register(_))));
+    assert!(matches!(head(false), Some(Spot::Memory)));
+    assert!(matches!(head(true), Some(Spot::Register(_))));
 }
 
 /// Loop head 1 takes `v2`. Block 2 passes on another value, made in `made`,
@@ -744,7 +749,7 @@ fn what_goes_round_a_loop_joins_in_the_register_an_edge_has_it_in() {
         let passed = loop_joining_what_goes_round(made, false);
         assert_eq!(at_entry(&passed, 4, 5), at_entry(&passed, 1, 2));
         let made_anew = loop_joining_what_goes_round(made, true);
-        assert_eq!(at_entry(&made_anew, 4, 5), Some(Location::Register(made)));
+        assert_eq!(at_entry(&made_anew, 4, 5), Some(Spot::Register(made)));
     }
 }
 
@@ -782,7 +787,7 @@ fn loop_reading_an_integer(reads: &[RegSet], after: &[RegSet], calls: bool) -> C
 fn a_loop_starts_with_a_value_in_the_bank_that_reads_it() {
     let bank = |reads: &[RegSet], after: &[RegSet], calls| {
         let kept = at_entry(&loop_reading_an_integer(reads, after, calls), 1, 0);
-        let Some(Location::Register(reg)) = kept else {
+        let Some(Spot::Register(reg)) = kept else {
             panic!("{kept:?}");
         };
         if FP.contains(reg) { FP } else { GP }

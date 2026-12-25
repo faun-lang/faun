@@ -102,7 +102,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     /// If the allocation has more points than a [`Point`] numbers.
     #[must_use]
     pub fn kept_for_callers(&self, entry: FunctionId) -> Vec<Vec<R>> {
-        let functions = self.allocation.spill_slots.len();
+        let functions = self.allocation.frames.len();
         let mut used = vec![RegSet::EMPTY; functions];
         for layout in &self.liveness.blocks {
             let owner = self.selected.blocks[layout.block].owner.index();
@@ -150,7 +150,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     /// # Errors
     /// Where an area has more slots than can be counted.
     pub fn call_areas(&self) -> Result<Vec<CallAreas>, String> {
-        let mut areas = vec![CallAreas::default(); self.allocation.spill_slots.len()];
+        let mut areas = vec![CallAreas::default(); self.allocation.frames.len()];
         for block in &self.selected.blocks {
             for &id in &self.selected.order[block.instructions.range()] {
                 let inst = self.selected.instructions[id];
@@ -178,7 +178,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     /// How many bytes each function's locals take, by function.
     #[must_use]
     pub fn locals(&self) -> Vec<u32> {
-        let mut locals = vec![0; self.allocation.spill_slots.len()];
+        let mut locals = vec![0; self.allocation.frames.len()];
         for function in &self.selected.functions {
             locals[function.source.index()] = function.locals;
         }
@@ -287,20 +287,14 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
     /// # Errors
     /// Where the allocation planned none for that edge.
     pub fn edge_moves(&self, from: BlockId, target: BlockId) -> Result<&'a [Move<R>], String> {
-        let edges = &self.allocation.edge_moves;
-        edges[edges.partition_point(|edge| edge.from < from)..]
-            .iter()
-            .take_while(|edge| edge.from == from)
-            .find(|edge| edge.target == target)
-            .map(|edge| edge.moves.as_slice())
-            .ok_or_else(|| {
-                format!(
-                    "{} b{} has no move plan to b{}",
-                    self.target,
-                    from.index(),
-                    target.index()
-                )
-            })
+        (self.allocation.moves_on(from, target)).ok_or_else(|| {
+            format!(
+                "{} b{} has no move plan to b{}",
+                self.target,
+                from.index(),
+                target.index()
+            )
+        })
     }
 
     /// The blocks in which a function's frame is open, indexed by block.
@@ -423,7 +417,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         for at in 0..points {
             let point = Point::at(at).expect("a point");
             let occupied = self.allocation.occupied(point);
-            let live = self.allocation.has_spill_at(point)
+            let live = self.allocation.has_spill_at(self.liveness, point)
                 || self.callee_saved.iter().any(|&reg| occupied.contains(reg));
             let stored = self.allocation.stores_at(point).next().is_some();
             before[at + 1] = before[at] + u32::from(live || stored);
@@ -442,7 +436,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
 
     fn plan(&self, copies: &[Move<R>], at: Point) -> Result<MovePlan<R>, String> {
         let temporary = match parallel_copy::temporary(copies, Some(self.copy_scratch)) {
-            Place::Frame(_) if self.allocation.spill_slots[self.owner_at(at).index()] == 0 => None,
+            Place::Frame(_) if self.allocation.slots(self.owner_at(at)) == 0 => None,
             temporary => Some(temporary),
         };
         Ok(parallel_copy::plan(copies, temporary)?)

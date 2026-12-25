@@ -2,15 +2,24 @@
 //! its parameter's. Collect these links once, before propagating requests
 //! and the registers that would be clobbered along the way.
 
-use super::called::Called;
-use super::{
-    BlockId, Code, Constraint, Inst, Liveness, PassedAs, RegSet, Register, Terminator, VReg, edges,
-};
-use crate::FunctionId;
+use super::called::Clobbers;
+use super::code::Edge;
+use super::{BlockId, Code, Constraint, Input, Inst, Liveness, Terminator, VReg};
+use crate::{FunctionId, RegSet, Register};
 
+/// Where each value would best be, as the code around it asks.
 pub(super) struct Preferences<R> {
+    /// A value has one only when every fixed use of it agrees on one
+    /// register.
     pub(super) registers: Vec<Option<R>>,
+    /// The parameters each value is passed to.
     pub(super) passed: Vec<Vec<PassedAs>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PassedAs {
+    pub(super) target: BlockId,
+    pub(super) param: VReg,
 }
 
 #[derive(Clone, Copy)]
@@ -24,9 +33,8 @@ impl<R: Register> Preferences<R> {
         let mut passed = vec![Vec::new(); code.values];
         let mut preferences = Vec::new();
         for block in &code.blocks {
-            for (target, args) in edges(block.terminator) {
-                let params = &code.block_params[code.blocks[target].params.range()];
-                for (&arg, &param) in code.operands[args.range()].iter().zip(params) {
+            for Edge { target, args } in block.terminator.edges() {
+                for (&arg, &param) in code.args(args).iter().zip(code.params(target)) {
                     passed[arg.index()].push(PassedAs { target, param });
                     preferences.push(Link {
                         input: arg,
@@ -58,8 +66,9 @@ fn propagate(links: &[Link], mut learn: impl FnMut(usize, usize) -> bool) {
 
 fn first_tie<R: Register>(code: &Code<R>, inst: &Inst) -> Option<Link> {
     let result = inst.result?;
-    let &input = code.operands[inst.operands.range()].first()?;
-    (code.spec(inst, 1)?.constraint == Constraint::Tied).then_some(Link { input, result })
+    let &input = code.reads(inst).first()?;
+    (code.read_specs(inst).first()?.constraint == Constraint::Tied)
+        .then_some(Link { input, result })
 }
 
 fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec<Option<R>> {
@@ -75,8 +84,7 @@ fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec
     };
     for inst in code.instructions.iter().rev() {
         links.extend(first_tie(code, inst));
-        let uses = &code.specs[inst.specs.range()][usize::from(inst.result.is_some())..];
-        for (&value, spec) in code.operands[inst.operands.range()].iter().zip(uses) {
+        for (&value, spec) in code.reads(inst).iter().zip(code.read_specs(inst)) {
             if let Constraint::Fixed(reg) = spec.constraint {
                 request(value, reg);
             }
@@ -108,10 +116,9 @@ fn preferred_registers<R: Register>(code: &Code<R>, mut links: Vec<Link>) -> Vec
 fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -> Vec<Link> {
     let mut links = Vec::new();
     for &id in blocks {
-        for (target, args) in edges(code.blocks[id].terminator) {
-            let params = &code.block_params[code.blocks[target].params.range()];
+        for Edge { target, args } in code.blocks[id].terminator.edges() {
             let entering = live.live(live.blocks[target.index()].entry);
-            for (&input, &result) in code.operands[args.range()].iter().zip(params) {
+            for (&input, &result) in code.args(args).iter().zip(code.params(target)) {
                 if input != result && !entering.contains(input) {
                     links.push(Link { input, result });
                 }
@@ -124,14 +131,19 @@ fn passed_on<R: Register>(code: &Code<R>, live: &Liveness, blocks: &[BlockId]) -
 /// The registers overwritten while each value of `function`, or what it is
 /// passed on as, is live.
 pub(super) fn find_hazards<R: Register>(
-    code: &Code<R>,
-    live: &Liveness,
-    called: &Called,
+    input: Input<'_, R>,
+    clobbers: &Clobbers,
     function: FunctionId,
     hazards: &mut [RegSet],
 ) {
-    let mut links = passed_on(code, live, called.blocks(function));
-    for id in called.blocks(function).iter().rev() {
+    let Input {
+        code,
+        liveness: live,
+        flow,
+    } = input;
+    let blocks = &flow.functions[function.index()];
+    let mut links = passed_on(code, live, blocks);
+    for id in blocks.iter().rev() {
         let layout = &live.blocks[id.index()];
         for points in layout.instructions.iter().rev() {
             let inst = &code.instructions[points.instruction];
@@ -141,7 +153,7 @@ pub(super) fn find_hazards<R: Register>(
             {
                 links.push(link);
             }
-            let mut disturbed = called.clobbers(points.instruction).union(inst.scratch);
+            let mut disturbed = clobbers[points.instruction].union(inst.scratch);
             for spec in &code.specs[inst.specs.range()] {
                 if let Constraint::Fixed(reg) = spec.constraint {
                     disturbed.insert(reg);
@@ -191,11 +203,10 @@ pub(super) fn preferred_banks<R: Register>(code: &Code<R>) -> Banks {
         homes[value.index()] &= spec.allowed;
     }
     for inst in code.instructions.iter().rev() {
-        let mut specs = code.specs[inst.specs.range()].iter();
-        if let Some(value) = inst.result {
-            homes[value.index()] &= specs.next().expect("result spec").allowed;
+        if let (Some(value), Some(spec)) = (inst.result, code.result_spec(inst)) {
+            homes[value.index()] &= spec.allowed;
         }
-        for (&input, spec) in code.operands[inst.operands.range()].iter().zip(specs) {
+        for (&input, spec) in code.reads(inst).iter().zip(code.read_specs(inst)) {
             uses[input.index()] &= spec.allowed;
             agreed[input.index()] = narrowed(spec.allowed, agreed[input.index()]);
             if spec.constraint == Constraint::Tied {
@@ -238,9 +249,8 @@ fn narrow_ties<R: Register>(code: &Code<R>, ties: &mut Vec<Link>, homes: &mut [R
     }
     ties.retain(|link| reads[link.input.index()] == 1);
     for block in &code.blocks {
-        for (target, args) in edges(block.terminator) {
-            let params = &code.block_params[code.blocks[target].params.range()];
-            for (&input, &result) in code.operands[args.range()].iter().zip(params) {
+        for Edge { target, args } in block.terminator.edges() {
+            for (&input, &result) in code.args(args).iter().zip(code.params(target)) {
                 ties.push(Link { input, result });
             }
         }

@@ -160,7 +160,7 @@ fn frames(
         frame.locals = (program.functions()[at].body()).map_or(0, |body| {
             FrameLayout::of(program, body).bytes().div_ceil(WORD_BYTES)
         });
-        frame.slots = allocation.spill_slots.get(at).copied().unwrap_or(0);
+        frame.slots = allocation.slots(Owner::at(at));
         frame.order = allocation.frame_order(Owner::at(at), 0, 0);
         if !frame.is_entry {
             frame.saved = CALLEE_SAVED
@@ -822,12 +822,7 @@ impl Lowering<'_> {
     }
 
     fn edge(&self, from: BlockId, target: BlockId) -> Result<&[Move<Reg>], String> {
-        let edges = &self.allocation.edge_moves;
-        edges[edges.partition_point(|edge| edge.from < from)..]
-            .iter()
-            .take_while(|edge| edge.from == from)
-            .find(|edge| edge.target == target)
-            .map(|edge| edge.moves.as_slice())
+        (self.allocation.moves_on(from, target))
             .ok_or_else(|| "an edge has no moves planned".to_owned())
     }
 }

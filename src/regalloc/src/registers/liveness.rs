@@ -1,4 +1,11 @@
-use super::*;
+//! Which values are live at each point of the code.
+//!
+//! An instruction has an early point, where it reads its operands, and a
+//! late one, where its result is there. A block has a point for its start
+//! and one for its terminator.
+
+use super::{BlockId, Code, Flow, InstId, VReg};
+use crate::Register;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Point(pub(super) u32);
@@ -43,16 +50,16 @@ pub struct BlockPoints {
 /// value at every point.
 #[derive(Debug)]
 pub struct Liveness {
-    pub(super) live: Vec<VReg>,
-    pub(super) at: Vec<LiveSpan>,
-    pub(super) point_blocks: Vec<BlockId>,
+    live: Vec<VReg>,
+    at: Vec<LiveSpan>,
+    point_blocks: Vec<BlockId>,
     pub blocks: Vec<BlockPoints>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct LiveSpan {
-    pub(super) start: u32,
-    pub(super) end: u32,
+struct LiveSpan {
+    start: u32,
+    end: u32,
 }
 
 pub(super) fn span(start: u32, end: u32) -> std::ops::Range<usize> {
@@ -63,8 +70,8 @@ pub(super) fn span(start: u32, end: u32) -> std::ops::Range<usize> {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LiveSet<'a>(pub(super) &'a [VReg]);
 
-impl LiveSet<'_> {
-    pub(super) fn iter(&self) -> impl Iterator<Item = VReg> + '_ {
+impl<'a> LiveSet<'a> {
+    pub(super) fn iter(self) -> impl Iterator<Item = VReg> + use<'a> {
         self.0.iter().copied()
     }
 
@@ -119,21 +126,20 @@ impl Liveness {
         let live_out = flow.live_out(code);
         let mut live = LiveValues::default();
         for (layout, values) in liveness.blocks.iter().zip(live_out) {
-            let block = code.blocks[layout.block];
-            live.start(values.into_iter());
-            visit_terminator_values(code, block.terminator, |value| {
+            live.start(values);
+            for value in code.read_at_end(layout.block) {
                 live.insert(value);
-            });
+            }
             liveness.at[layout.terminator.index()] = live.save(&mut liveness.live);
             for points in layout.instructions.iter().rev() {
                 let inst = code.instructions[points.instruction];
                 liveness.at[points.late.index()] = live.define(inst.result, &mut liveness.live);
-                for &operand in &code.operands[inst.operands.range()] {
+                for &operand in code.reads(&inst) {
                     live.insert(operand);
                 }
                 liveness.at[points.early.index()] = live.save(&mut liveness.live);
             }
-            for &param in &code.block_params[block.params.range()] {
+            for &param in code.params(layout.block) {
                 live.insert(param);
             }
             liveness.at[layout.entry.index()] = live.save(&mut liveness.live);
@@ -145,19 +151,18 @@ impl Liveness {
 /// The backward walk often crosses a point without changing the live
 /// values. Such points share one slice, already in program value order.
 #[derive(Default)]
-pub(super) struct LiveValues {
-    pub(super) values: Vec<VReg>,
-    pub(super) saved: Option<LiveSpan>,
+struct LiveValues {
+    values: Vec<VReg>,
+    saved: Option<LiveSpan>,
 }
 
 impl LiveValues {
-    pub(super) fn start(&mut self, values: impl Iterator<Item = VReg>) {
-        self.values.clear();
-        self.values.extend(values);
+    fn start(&mut self, values: Vec<VReg>) {
+        self.values = values;
         self.saved = None;
     }
 
-    pub(super) fn insert(&mut self, value: VReg) -> usize {
+    fn insert(&mut self, value: VReg) -> usize {
         match self.values.binary_search(&value) {
             Ok(at) => at,
             Err(at) => {
@@ -168,7 +173,7 @@ impl LiveValues {
         }
     }
 
-    pub(super) fn save(&mut self, entries: &mut Vec<VReg>) -> LiveSpan {
+    fn save(&mut self, entries: &mut Vec<VReg>) -> LiveSpan {
         *self.saved.get_or_insert_with(|| {
             let start = u32::try_from(entries.len()).expect("fewer than 4G live entries");
             entries.extend_from_slice(&self.values);
@@ -177,7 +182,7 @@ impl LiveValues {
         })
     }
 
-    pub(super) fn define(&mut self, result: Option<VReg>, entries: &mut Vec<VReg>) -> LiveSpan {
+    fn define(&mut self, result: Option<VReg>, entries: &mut Vec<VReg>) -> LiveSpan {
         let Some(result) = result else {
             return self.save(entries);
         };
@@ -193,20 +198,21 @@ impl LiveValues {
     }
 }
 
-pub(super) struct NumberedPoints {
-    pub(super) blocks: Vec<BlockPoints>,
-    pub(super) points: usize,
+struct NumberedPoints {
+    blocks: Vec<BlockPoints>,
+    points: usize,
 }
 
-pub(super) fn number_points<R: Register>(code: &Code<R>) -> Result<NumberedPoints, String> {
+fn number_points<R: Register>(code: &Code<R>) -> Result<NumberedPoints, String> {
     let mut seen = vec![false; code.instructions.len()];
     let mut cursor = 0;
     let mut blocks = Vec::with_capacity(code.blocks.len());
-    for (id, block) in code.blocks.iter_enumerated() {
+    for id in code.blocks.ids() {
+        let instructions_in = code.instructions_in(id);
         let entry = Point::at(cursor)?;
         cursor += 1;
-        let mut instructions = Vec::with_capacity(block.instructions.len());
-        for &instruction in &code.order[block.instructions.range()] {
+        let mut instructions = Vec::with_capacity(instructions_in.len());
+        for &instruction in instructions_in {
             seen[instruction.index()] = true;
             let early = Point::at(cursor)?;
             let late = Point::at(cursor + 1)?;
@@ -233,4 +239,35 @@ pub(super) fn number_points<R: Register>(code: &Code<R>) -> Result<NumberedPoint
         blocks,
         points: cursor,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{defines_then_reads, under_pressure};
+    use super::*;
+
+    #[test]
+    fn unchanged_live_values_share_storage_until_a_definition_or_last_use() {
+        let code = defines_then_reads(1, &[0, 0]);
+        let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
+        let points = &live.blocks[0].instructions;
+        let span = |point: Point| live.at[point.index()];
+        let defined = span(points[0].late);
+        assert_eq!(defined.start, span(points[1].early).start);
+        assert_eq!(defined.start, span(points[2].early).start);
+        assert_eq!(live.live(points[2].late).len(), 0);
+        assert_eq!(live.live, [VReg::at(0)]);
+    }
+
+    #[test]
+    fn values_defined_in_order_share_one_slice() {
+        let code = under_pressure(8);
+        let live = Liveness::build(&code, &Flow::new(&code)).unwrap();
+        // Each of the eight reads ends one value. The definitions add none.
+        assert_eq!(live.live.len(), (1..=8).sum());
+        for (at, points) in live.blocks[0].instructions[..8].iter().enumerate() {
+            let defined: Vec<_> = live.live(points.late).iter().collect();
+            assert_eq!(defined, (0..=at).map(VReg::at).collect::<Vec<_>>());
+        }
+    }
 }

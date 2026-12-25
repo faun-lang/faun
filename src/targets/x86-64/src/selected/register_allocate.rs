@@ -192,7 +192,8 @@ mod tests {
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
         assert!(allocation.results.iter().any(Option::is_some));
-        assert!(!allocation.edge_moves.is_empty());
+        let blocks = || selected.blocks.ids();
+        assert!(blocks().any(|from| blocks().any(|to| allocation.moves_on(from, to).is_some())));
     }
 
     #[test]
@@ -252,7 +253,7 @@ mod tests {
         let selected = select(&program).unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
-        assert!(allocation.spill_slots.iter().any(|&slots| slots > 0));
+        assert!(allocation.slots(faun_regalloc::FunctionId::at(0)) > 0);
     }
 
     /// Seven values live across a call to `helper`, more than the registers
@@ -305,7 +306,7 @@ mod tests {
             let selected = select(&values_across_call(recursive)).unwrap();
             let (_, allocation) =
                 registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
-            let spilled = allocation.transitions.iter().any(|transition| {
+            let spilled = allocation.transitions().iter().any(|transition| {
                 matches!(transition.from, Location::Register(_))
                     && matches!(transition.to, Location::Spill(_))
             });

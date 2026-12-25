@@ -10,328 +10,318 @@
 //! which every path spills it or enters a loop that does: a path that spills
 //! it mostly runs one store, and a path that does not mostly runs none. Where
 //! that block is the one defining it, it is written at its definition.
+//!
+//! [`choose_sites`] decides that. A store is then left out where every path
+//! to it has written the value already ([`Unwritten`]).
 
-use rustc_hash::FxHashSet as HashSet;
+use barb::index::{BitSet, index};
 
-use super::{
-    Allocator, BlockId, Flow, Location, Predecessor, Register, Transition, VReg, edges,
-    function_count, successors,
-};
+use super::scan::{Scanned, Shift};
+use super::states::{Carried, Spot, States};
+use super::{BlockId, BlockPoints, Input, Point, VReg, successors};
+use crate::Register;
 
-type Predecessors = [Vec<Predecessor>];
-
-pub(super) struct Spills {
-    pub(super) at_definition: Vec<bool>,
-    /// The values written on entry to each block.
-    pub(super) at_entry: Vec<Vec<VReg>>,
-    /// Only a value written where it is spilled has a number.
-    spill_numbers: Vec<Option<usize>>,
-    /// The numbered values written along every path to each block's end.
-    written: Vec<Words>,
+/// Where values are written to their slots. The shifts and edges that take a
+/// value to memory write it where none of `writes` has.
+pub(super) struct Stores<R> {
+    /// In order of point.
+    pub(super) writes: Vec<Write<R>>,
+    /// Whether each of the walk's shifts is to be left out, because it takes
+    /// a value to a slot that already contains it.
+    pub(super) redundant: Vec<bool>,
+    at_definition: Vec<bool>,
+    unwritten: Unwritten,
 }
 
-impl Spills {
-    pub(super) fn is_already_stored(&self, from: BlockId, value: VReg) -> bool {
-        self.at_definition[value.index()]
-            || self.spill_numbers[value.index()]
-                .is_some_and(|at| self.written[from.index()].has(at))
+/// A value is written to its slot from the register it is in at a point.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Write<R> {
+    pub(super) at: Point,
+    pub(super) value: VReg,
+    pub(super) register: R,
+}
+
+impl<R> Stores<R> {
+    /// Whether the slot of `value` contains it at the end of `from`.
+    pub(super) fn is_written(&self, from: BlockId, value: VReg) -> bool {
+        self.at_definition[value.index()] || self.unwritten.is_written(from, value)
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Words(Vec<u64>);
-
-impl Words {
-    pub(super) fn empty(count: usize) -> Self {
-        Self(vec![0; count.div_ceil(64)])
+pub(super) fn place_stores<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> Stores<R> {
+    let mut sites = choose_sites(input, scanned);
+    let numbers = Numbers::new(input, scanned, &sites.at_definition);
+    let unwritten = Unwritten::solve(input, scanned, numbers, &sites.at_entry);
+    let redundant = unwritten.leave_out_repeats(input, scanned, &mut sites.at_entry);
+    Stores {
+        writes: sites.writes(input, scanned),
+        redundant,
+        at_definition: sites.at_definition,
+        unwritten,
     }
+}
 
-    pub(super) fn full(count: usize) -> Self {
-        Self(vec![u64::MAX; count.div_ceil(64)])
+/// The shifts made within a block, as indices of [`Scanned::shifts`].
+fn shifts_in<R>(shifts: &[Shift<R>], block: &BlockPoints) -> std::ops::Range<usize> {
+    let start = shifts.partition_point(|shift| shift.at.index() < block.entry.index());
+    let end = shifts.partition_point(|shift| shift.at.index() <= block.terminator.index());
+    start..end
+}
+
+impl<R: Register> Shift<R> {
+    const fn is_to_memory(&self) -> bool {
+        matches!((self.from, self.to), (Spot::Register(_), Spot::Memory))
     }
+}
 
-    pub(super) fn has(&self, at: usize) -> bool {
-        self.0[at / 64] & (1 << (at % 64)) != 0
-    }
+struct Sites {
+    at_definition: Vec<bool>,
+    at_entry: Vec<Vec<VReg>>,
+}
 
-    pub(super) fn add(&mut self, at: usize) {
-        self.0[at / 64] |= 1 << (at % 64);
-    }
-
-    pub(super) fn meet(&mut self, other: &Self) {
-        for (word, other) in self.0.iter_mut().zip(&other.0) {
-            *word &= other;
+impl Sites {
+    fn writes<R: Register>(&self, input: Input<'_, R>, scanned: &Scanned<R>) -> Vec<Write<R>> {
+        let Input { code, liveness, .. } = input;
+        let mut writes = Vec::new();
+        let mut write = |at, value, spot| {
+            if let Some(Spot::Register(register)) = spot {
+                writes.push(Write {
+                    at,
+                    value,
+                    register,
+                });
+            }
+        };
+        let is_written_defined = |value: VReg| self.at_definition[value.index()];
+        for block in &liveness.blocks {
+            let entering = scanned.states.entering(liveness, block.block);
+            let params = code.params(block.block).iter();
+            let defined = params.filter(|&&param| is_written_defined(param));
+            for &value in defined.chain(&self.at_entry[block.block.index()]) {
+                write(block.entry, value, entering.spot(value));
+            }
+            for points in &block.instructions {
+                if let Some(result) = code.instructions[points.instruction].result
+                    && is_written_defined(result)
+                {
+                    let spot = scanned.results[points.instruction.index()];
+                    write(points.late, result, spot);
+                }
+            }
         }
-    }
-
-    pub(super) fn join(&mut self, other: &Self) {
-        for (word, other) in self.0.iter_mut().zip(&other.0) {
-            *word |= other;
-        }
+        writes
     }
 }
 
-/// Where one value goes from a register into its slot.
+/// Where a value goes from a register to memory.
 #[derive(Clone, Copy)]
-enum Site {
+enum Spill {
     Within(BlockId),
     /// On the edge from one block to another.
     Between(BlockId, BlockId),
 }
 
-/// Where values go from registers into their slots, by block.
-struct Writes<'a> {
-    entry: Vec<Vec<VReg>>,
-    transitions: Vec<Vec<SpillWrite>>,
-    numbers: &'a [Option<usize>],
+struct Spilled {
+    value: VReg,
+    at: Spill,
 }
 
-impl Writes<'_> {
-    fn at_entry(&self, block: usize) -> impl Iterator<Item = (VReg, usize)> + '_ {
-        (self.entry[block].iter()).filter_map(|&value| Some((value, self.numbers[value.index()]?)))
+/// Chooses the stores that are worth making before the value is spilled.
+fn choose_sites<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> Sites {
+    let mut sites = Sites {
+        at_definition: vec![false; input.code.values],
+        at_entry: vec![Vec::new(); input.code.blocks.len()],
+    };
+    let mut spills = spills(input, scanned);
+    spills.sort_by_key(|spill| spill.value);
+    let mut search = Search::new(input, &scanned.states);
+    for spills in spills.chunk_by(|left, right| left.value == right.value) {
+        let value = spills[0].value;
+        let definition = input.flow.definitions[value.index()].expect("a live value is defined");
+        for block in search.written_ahead(value, definition, spills) {
+            if block == definition {
+                sites.at_definition[value.index()] = true;
+            } else {
+                sites.at_entry[block.index()].push(value);
+            }
+        }
     }
+    sites
 }
 
-#[derive(Clone, Copy, Debug)]
-struct SpillWrite {
-    transition: usize,
-    number: Option<usize>,
+fn spills<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>) -> Vec<Spilled> {
+    let mut spills: Vec<_> = (scanned.shifts.iter())
+        .filter(|shift| shift.is_to_memory())
+        .map(|shift| Spilled {
+            value: shift.value,
+            at: Spill::Within(input.liveness.block_at(shift.at)),
+        })
+        .collect();
+    for (from, block) in input.code.blocks.iter_enumerated() {
+        for target in successors(block.terminator).into_iter().flatten() {
+            let carried = scanned.states.carried(input, from, target);
+            spills.extend(
+                carried
+                    .filter(Carried::is_to_memory)
+                    .map(|carried| Spilled {
+                        value: carried.value,
+                        at: Spill::Between(from, target),
+                    }),
+            );
+        }
+    }
+    spills
 }
 
-impl<R: Register> Allocator<'_, R> {
-    pub(super) fn place_spills(&mut self, flow: &Flow) -> Spills {
-        let definition_blocks = &flow.definitions;
-        let (at_definition, at_entry) = self.choose_sites(flow);
-        // Numbers are per function, so a block's set is only as wide as the
-        // set for its own function.
-        let owners = function_count(self.code);
-        let mut spill_numbers = vec![None; self.code.values];
-        let mut counts = vec![0; owners];
-        for (value, slot) in self.value_spills.iter().enumerate() {
-            if let (Some(_), false, Some(block)) =
-                (slot, at_definition[value], definition_blocks[value])
-            {
-                let count = &mut counts[self.code.blocks[block].owner.index()];
-                spill_numbers[value] = Some(*count);
-                *count += 1;
-            }
-        }
-        let count = |block: BlockId| counts[self.code.blocks[block].owner.index()];
-        let starts = self.starting_in_memory(&spill_numbers, &count);
-        let writes = Writes {
-            entry: at_entry,
-            transitions: self.writes_by_block(&spill_numbers),
-            numbers: &spill_numbers,
-        };
-        let written = self.written_at_ends(flow, &count, &starts, &writes);
-        let (redundant, at_entry) =
-            self.redundant_writes(&flow.incoming, &starts, &writes, &written);
-        let mut at = 0;
-        self.transitions.retain(|_| {
-            at += 1;
-            !redundant[at - 1]
-        });
-        Spills {
-            at_definition,
-            at_entry,
-            spill_numbers,
-            written,
-        }
-    }
+/// Looks for the blocks to write one value in, reusing its memory for the
+/// next.
+struct Search<'a, R: 'static> {
+    input: Input<'a, R>,
+    states: &'a States<R>,
+    /// The blocks the value is live in, its definition first and then each
+    /// after one before it.
+    living: Vec<BlockId>,
+    seen: Marks,
+    /// The blocks that start with the value in memory.
+    entered_in_memory: Marks,
+    /// The blocks from which every path spills the value.
+    spilling: Marks,
+}
 
-    fn writes_by_block(&self, spill_numbers: &[Option<usize>]) -> Vec<Vec<SpillWrite>> {
-        let mut writes = vec![Vec::new(); self.code.blocks.len()];
-        for (at, &transition) in self.transitions.iter().enumerate() {
-            if let Some(value) = self.written_into_slot(transition) {
-                let block = self.liveness.block_at(transition.at).index();
-                writes[block].push(SpillWrite {
-                    transition: at,
-                    number: spill_numbers[value.index()],
-                });
-            }
+impl<'a, R: Register> Search<'a, R> {
+    fn new(input: Input<'a, R>, states: &'a States<R>) -> Self {
+        let marks = || Marks::new(input.code.blocks.len());
+        Self {
+            input,
+            states,
+            living: Vec::new(),
+            seen: marks(),
+            entered_in_memory: marks(),
+            spilling: marks(),
         }
-        writes
-    }
-
-    fn redundant_writes(
-        &self,
-        predecessors: &Predecessors,
-        starts: &[Vec<usize>],
-        writes: &Writes<'_>,
-        written: &[Words],
-    ) -> (Vec<bool>, Vec<Vec<VReg>>) {
-        let mut redundant = vec![false; self.transitions.len()];
-        let mut at_entry = vec![Vec::new(); writes.entry.len()];
-        let mut stored = Words::empty(0);
-        for layout in &self.liveness.blocks {
-            let block = layout.block.index();
-            if writes.transitions[block].is_empty() && writes.entry[block].is_empty() {
-                continue;
-            }
-            stored.read_entry(predecessors, layout.block, written);
-            for &at in &starts[block] {
-                stored.add(at);
-            }
-            for (value, number) in writes.at_entry(block) {
-                if !stored.has(number) {
-                    stored.add(number);
-                    at_entry[block].push(value);
-                }
-            }
-            for &SpillWrite { transition, number } in &writes.transitions[block] {
-                redundant[transition] = number.is_none_or(|number| {
-                    let already = stored.has(number);
-                    stored.add(number);
-                    already
-                });
-            }
-        }
-        (redundant, at_entry)
-    }
-
-    /// A value written where it is spilled is in memory only because it was
-    /// written.
-    fn starting_in_memory(
-        &self,
-        spill_numbers: &[Option<usize>],
-        count: &impl Fn(BlockId) -> usize,
-    ) -> Vec<Vec<usize>> {
-        let mut starts = vec![Vec::new(); self.code.blocks.len()];
-        for layout in &self.liveness.blocks {
-            if count(layout.block) == 0 {
-                continue;
-            }
-            if let Some(state) = self.state(layout.entry) {
-                starts[layout.block.index()] = self
-                    .liveness
-                    .live(layout.entry)
-                    .iter()
-                    .filter(|&value| matches!(state.location(value), Some(Location::Spill(_))))
-                    .filter_map(|value| spill_numbers[value.index()])
-                    .collect();
-            }
-        }
-        starts
-    }
-
-    fn written_into_slot(&self, transition: Transition<R>) -> Option<VReg> {
-        match (transition.from, transition.to) {
-            (Location::Register(_), Location::Spill(slot))
-                if self.value_spills[transition.value.index()] == Some(slot) =>
-            {
-                Some(transition.value)
-            }
-            _ => None,
-        }
-    }
-
-    /// Which values are written where they are defined, and which on entry to
-    /// each block.
-    fn choose_sites(&self, flow: &Flow) -> (Vec<bool>, Vec<Vec<VReg>>) {
-        let mut sites: Vec<Vec<Site>> = vec![Vec::new(); self.code.values];
-        for &transition in &self.transitions {
-            if let Some(value) = self.written_into_slot(transition) {
-                let block = self.liveness.block_at(transition.at);
-                sites[value.index()].push(Site::Within(block));
-            }
-        }
-        for layout in &self.liveness.blocks {
-            for (target, _) in edges(self.code.blocks[layout.block].terminator) {
-                for value in self.stored_on_edge(layout.block, target) {
-                    sites[value.index()].push(Site::Between(layout.block, target));
-                }
-            }
-        }
-        let mut at_definition = vec![true; self.code.values];
-        let mut at_entry = vec![Vec::new(); self.code.blocks.len()];
-        for (at, sites) in sites.iter().enumerate() {
-            let Some(definition) = flow.definitions[at] else {
-                continue;
-            };
-            let value = VReg::at(at);
-            let blocks = self.written_ahead(value, sites, definition, flow);
-            at_definition[at] = blocks.contains(&definition);
-            for block in blocks.into_iter().filter(|&block| block != definition) {
-                at_entry[block.index()].push(value);
-            }
-        }
-        (at_definition, at_entry)
     }
 
     /// The blocks that write `value` before it is spilled: none where writing
-    /// it at `sites` is as good.
+    /// it where it is spilled is as good.
     fn written_ahead(
-        &self,
+        &mut self,
         value: VReg,
-        sites: &[Site],
         definition: BlockId,
-        flow: &Flow,
+        spills: &[Spilled],
     ) -> Vec<BlockId> {
-        let deeper = |block| self.distances.is_in_deeper_loop(block, definition);
-        let repeats = |site: &Site| match *site {
-            Site::Within(block) => deeper(block),
-            Site::Between(from, target) => deeper(from) && deeper(target),
+        let loops = &self.input.flow.loops;
+        let deeper = |block| loops.is_in_deeper_loop(block, definition);
+        let repeats = |spill: &Spilled| match spill.at {
+            Spill::Within(block) => deeper(block),
+            Spill::Between(from, target) => deeper(from) && deeper(target),
         };
-        if sites.len() < 2 && !sites.iter().any(repeats) {
+        if spills.len() < 2 && !spills.iter().any(repeats) {
             return Vec::new();
         }
         // The block after an edge starts with the value in memory, which says
         // enough unless the edge is in a loop.
-        let blocks = (sites.iter())
-            .filter_map(|site| match *site {
-                Site::Within(block) => Some(block),
-                Site::Between(from, _) => repeats(site).then_some(from),
+        let blocks = (spills.iter())
+            .filter_map(|spill| match spill.at {
+                Spill::Within(block) => Some(block),
+                Spill::Between(from, _) => repeats(spill).then_some(from),
             })
             .collect();
-        self.first_spilling(
-            value,
-            definition,
-            &self.before_loops(blocks, definition, flow),
-        )
+        self.find_living(value, definition);
+        self.spilling.clear();
+        self.mark_before_loops(blocks, definition);
+        self.find_always_spilling();
+        self.first_spilling(definition)
     }
 
-    /// `blocks`, with those in loops `definition` is not in replaced by the
-    /// blocks that enter the loops.
-    fn before_loops(&self, blocks: Vec<BlockId>, definition: BlockId, flow: &Flow) -> Vec<BlockId> {
-        let mut pending = blocks;
-        let mut seen: HashSet<BlockId> = pending.iter().copied().collect();
-        let mut outside = Vec::new();
-        while let Some(block) = pending.pop() {
-            if self.distances.is_in_deeper_loop(block, definition) {
-                let before = flow.incoming[block.index()].iter().map(|edge| edge.from);
-                pending.extend(before.filter(|&from| seen.insert(from)));
-            } else {
-                outside.push(block);
+    /// Finds the blocks `definition` reaches with `value` live.
+    fn find_living(&mut self, value: VReg, definition: BlockId) {
+        let Input { code, liveness, .. } = self.input;
+        self.living.clear();
+        self.living.push(definition);
+        self.seen.clear();
+        self.seen.insert(definition);
+        self.entered_in_memory.clear();
+        let mut at = 0;
+        while let Some(&block) = self.living.get(at) {
+            at += 1;
+            for target in successors(code.blocks[block].terminator)
+                .into_iter()
+                .flatten()
+            {
+                if self.seen.contains(target) {
+                    continue;
+                }
+                if let Some(spot) = self.states.entering(liveness, target).spot(value) {
+                    self.seen.insert(target);
+                    self.living.push(target);
+                    if spot == Spot::Memory {
+                        self.entered_in_memory.insert(target);
+                    }
+                }
             }
         }
-        outside
     }
 
-    /// The first blocks from which every path spills `value`: in one of
-    /// `written`, or on an edge into a block that starts with it in memory.
-    fn first_spilling(
-        &self,
-        value: VReg,
-        definition: BlockId,
-        written: &[BlockId],
-    ) -> Vec<BlockId> {
-        let slot = self.value_spills[value.index()].map(Location::Spill);
-        let entered_in_memory = |block: BlockId| {
-            let entry = self.liveness.blocks[block.index()].entry;
-            block != definition && self.state(entry).and_then(|state| state.location(value)) == slot
-        };
-        let living = self.blocks_living(value, definition);
-        let spilling = self.always_spilling(&living, |block| {
-            written.contains(&block) || entered_in_memory(block)
-        });
-        if spilling.contains(&definition) {
+    /// Marks `blocks` as spilling the value, but for those in loops that
+    /// `definition` is not in, the blocks that enter the loops.
+    fn mark_before_loops(&mut self, blocks: Vec<BlockId>, definition: BlockId) {
+        let flow = self.input.flow;
+        self.seen.clear();
+        let mut pending = blocks;
+        while let Some(block) = pending.pop() {
+            if !self.seen.insert(block) {
+                continue;
+            }
+            if flow.loops.is_in_deeper_loop(block, definition) {
+                pending.extend(flow.incoming[block.index()].iter().map(|edge| edge.from));
+            } else {
+                self.spilling.insert(block);
+            }
+        }
+    }
+
+    /// Marks the blocks from which every path reaches one that spills the
+    /// value or starts with it in memory.
+    fn find_always_spilling(&mut self) {
+        let code = self.input.code;
+        for &block in &self.living {
+            if self.entered_in_memory.contains(block) {
+                self.spilling.insert(block);
+            }
+        }
+        let definition = self.living[0];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &block in self.living.iter().rev() {
+                let mut targets = successors(code.blocks[block].terminator)
+                    .into_iter()
+                    .flatten()
+                    .peekable();
+                if targets.peek().is_some()
+                    && targets.all(|target| target != definition && self.spilling.contains(target))
+                {
+                    changed |= self.spilling.insert(block);
+                }
+            }
+        }
+    }
+
+    /// The first blocks on each path from which every path spills the value.
+    /// One that starts with it in memory was written before.
+    fn first_spilling(&self, definition: BlockId) -> Vec<BlockId> {
+        if self.spilling.contains(definition) {
             return vec![definition];
         }
         let mut first = Vec::new();
-        for &block in living.iter().filter(|block| !spilling.contains(block)) {
-            for target in self.targets(block) {
-                if spilling.contains(&target)
-                    && !entered_in_memory(target)
+        for &block in &self.living {
+            if self.spilling.contains(block) {
+                continue;
+            }
+            let terminator = self.input.code.blocks[block].terminator;
+            for target in successors(terminator).into_iter().flatten() {
+                if self.spilling.contains(target)
+                    && !self.entered_in_memory.contains(target)
                     && !first.contains(&target)
                 {
                     first.push(target);
@@ -340,141 +330,210 @@ impl<R: Register> Allocator<'_, R> {
         }
         first
     }
+}
 
-    /// Those of `living`, the blocks one value is live in with its definition
-    /// first, from which every path reaches a block that `spills`.
-    fn always_spilling(
-        &self,
-        living: &[BlockId],
-        spills: impl Fn(BlockId) -> bool,
-    ) -> HashSet<BlockId> {
-        let mut found: HashSet<BlockId> = (living.iter().copied())
-            .filter(|&block| spills(block))
-            .collect();
-        loop {
-            let before = found.len();
-            for &block in living.iter().rev() {
-                let mut targets = self.targets(block).peekable();
-                if targets.peek().is_some()
-                    && targets.all(|target| target != living[0] && found.contains(&target))
-                {
-                    found.insert(block);
-                }
-            }
-            if found.len() == before {
-                return found;
-            }
+/// A set of blocks that is emptied without visiting them.
+struct Marks {
+    /// The round each block was last added in.
+    rounds: Vec<u32>,
+    round: u32,
+}
+
+impl Marks {
+    fn new(blocks: usize) -> Self {
+        Self {
+            rounds: vec![0; blocks],
+            round: 1,
         }
     }
 
-    fn targets(&self, block: BlockId) -> impl Iterator<Item = BlockId> + use<R> {
-        successors(self.code.blocks[block].terminator)
-            .into_iter()
-            .flatten()
+    const fn clear(&mut self) {
+        self.round += 1;
     }
 
-    /// `definition` first, then every block it reaches with `value` live.
-    fn blocks_living(&self, value: VReg, definition: BlockId) -> Vec<BlockId> {
-        let mut order = vec![definition];
-        let mut seen = HashSet::from_iter([definition]);
-        let mut at = 0;
-        while let Some(&block) = order.get(at) {
-            at += 1;
-            for target in self.targets(block) {
-                let entry = self.liveness.blocks[target.index()].entry;
-                if self.liveness.live(entry).contains(value) && seen.insert(target) {
-                    order.push(target);
-                }
+    fn contains(&self, block: BlockId) -> bool {
+        self.rounds[block.index()] == self.round
+    }
+
+    /// Returns whether `block` was not there yet.
+    fn insert(&mut self, block: BlockId) -> bool {
+        std::mem::replace(&mut self.rounds[block.index()], self.round) != self.round
+    }
+}
+
+// A value that is not written at its definition, by its place among those of
+// its function.
+index!(Late);
+
+/// The [`Late`] values of every function.
+struct Numbers {
+    of: Vec<Option<Late>>,
+    /// How many each function has.
+    counts: Vec<usize>,
+}
+
+impl Numbers {
+    /// A set of them is only as wide as its own function needs.
+    fn new<R: Register>(input: Input<'_, R>, scanned: &Scanned<R>, at_definition: &[bool]) -> Self {
+        let mut of = vec![None; input.code.values];
+        let number = |values: &Vec<VReg>| {
+            let late = values.iter().filter(|value| !at_definition[value.index()]);
+            let mut count = 0;
+            for value in late {
+                of[value.index()] = Some(Late::at(count));
+                count += 1;
             }
-        }
-        order
-    }
-
-    fn stored_on_edge(&self, from: BlockId, target: BlockId) -> Vec<VReg> {
-        let (Some(end), Some(start)) = (
-            self.state(self.liveness.blocks[from.index()].terminator),
-            self.state(self.liveness.blocks[target.index()].entry),
-        ) else {
-            return Vec::new();
+            count
         };
-        let block = self.code.blocks[target];
-        let params = &self.code.block_params[block.params.range()];
-        self.liveness
-            .live(self.liveness.blocks[target.index()].entry)
-            .iter()
-            .filter(|&value| {
-                let Some(slot) = self.value_spills[value.index()] else {
-                    return false;
-                };
-                start.location(value) == Some(Location::Spill(slot))
-                    && matches!(end.location(value), Some(Location::Register(_)))
-                    && !params.contains(&value)
-            })
-            .collect()
+        let counts = scanned.spilled.iter().map(number).collect();
+        Self { of, counts }
     }
+}
 
-    /// Every block's set starts full and only shrinks. So a loop's head
-    /// contains what both its entry and the path around the loop have written.
-    fn written_at_ends(
-        &self,
-        flow: &Flow,
-        count: &impl Fn(BlockId) -> usize,
-        starts: &[Vec<usize>],
-        writes: &Writes<'_>,
-    ) -> Vec<Words> {
-        let mut written: Vec<Words> = self
-            .code
-            .blocks
-            .ids()
-            .map(|block| Words::full(count(block)))
+/// The values that some path to the end of each block leaves unwritten.
+struct Unwritten {
+    numbers: Numbers,
+    at_end: Vec<BitSet<Late>>,
+}
+
+impl Unwritten {
+    /// Every block's set starts empty and only grows. So a loop's head has
+    /// what either its entry or the path around the loop leaves unwritten.
+    fn solve<R: Register>(
+        input: Input<'_, R>,
+        scanned: &Scanned<R>,
+        numbers: Numbers,
+        at_entry: &[Vec<VReg>],
+    ) -> Self {
+        let Input {
+            code,
+            flow,
+            liveness,
+        } = input;
+        let count = |block: BlockId| numbers.counts[code.blocks[block].owner.index()];
+        let empty = code.blocks.ids().map(|block| BitSet::new(count(block)));
+        let mut solved = Self {
+            at_end: empty.collect(),
+            numbers,
+        };
+        let written: Vec<Vec<Late>> = (liveness.blocks.iter())
+            .map(|block| solved.written_in(input, scanned, at_entry, block))
             .collect();
-        // Reverse finish order visits each predecessor first except on back edges.
-        let mut pending = flow.traversal.finished.clone();
-        let mut queued = vec![true; written.len()];
-        let mut stored = Words::empty(0);
-        while let Some(id) = pending.pop() {
-            let block = id.index();
-            queued[block] = false;
-            if written[block].0.is_empty() {
+        // Reverse finish order visits each predecessor first except on back
+        // edges.
+        let mut pending = flow.finished.clone();
+        let mut queued = vec![true; code.blocks.len()];
+        while let Some(block) = pending.pop() {
+            queued[block.index()] = false;
+            if solved.numbers.counts[code.blocks[block].owner.index()] == 0 {
                 continue;
             }
-            stored.read_entry(&flow.incoming, id, &written);
-            for &at in &starts[block] {
-                stored.add(at);
+            let mut unwritten = solved.entering(input, block);
+            for &late in &written[block.index()] {
+                unwritten.remove(late);
             }
-            let transitions = writes.transitions[block].iter();
-            for number in (writes.at_entry(block).map(|(_, number)| number))
-                .chain(transitions.filter_map(|write| write.number))
-            {
-                stored.add(number);
-            }
-            if stored != written[block] {
-                std::mem::swap(&mut stored, &mut written[block]);
-                for next in successors(self.code.blocks[id].terminator)
+            if unwritten != solved.at_end[block.index()] {
+                solved.at_end[block.index()] = unwritten;
+                for next in successors(code.blocks[block].terminator)
                     .into_iter()
                     .flatten()
                 {
-                    if !queued[next.index()] {
+                    if !std::mem::replace(&mut queued[next.index()], true) {
                         pending.push(next);
-                        queued[next.index()] = true;
                     }
                 }
             }
         }
-        written
+        solved
+    }
+
+    /// The late values in their slots at the end of `block` whatever came
+    /// before it.
+    fn written_in<R: Register>(
+        &self,
+        input: Input<'_, R>,
+        scanned: &Scanned<R>,
+        at_entry: &[Vec<VReg>],
+        block: &BlockPoints,
+    ) -> Vec<Late> {
+        if self.numbers.counts[input.code.blocks[block.block].owner.index()] == 0 {
+            return Vec::new();
+        }
+        let entering = in_memory(input, &scanned.states, block.block);
+        let shifts = &scanned.shifts[shifts_in(&scanned.shifts, block)];
+        let shifted = (shifts.iter().filter(|shift| shift.is_to_memory())).map(|shift| shift.value);
+        (entering.chain(at_entry[block.block.index()].iter().copied()))
+            .chain(shifted)
+            .filter_map(|value| self.numbers.of[value.index()])
+            .collect()
+    }
+
+    /// What some path to the start of `block` leaves unwritten.
+    fn entering<R: Register>(&self, input: Input<'_, R>, block: BlockId) -> BitSet<Late> {
+        let count = self.numbers.counts[input.code.blocks[block].owner.index()];
+        let mut unwritten = BitSet::new(count);
+        let incoming = &input.flow.incoming[block.index()];
+        for edge in incoming {
+            unwritten.union_with(&self.at_end[edge.from.index()]);
+        }
+        if incoming.is_empty() {
+            for late in (0..count).map(Late::at) {
+                unwritten.insert(late);
+            }
+        }
+        unwritten
+    }
+
+    fn is_written(&self, from: BlockId, value: VReg) -> bool {
+        self.numbers.of[value.index()].is_some_and(|late| !self.at_end[from.index()].contains(late))
+    }
+
+    /// Leaves out the stores of values that every path has written before:
+    /// removes them from `at_entry`, and returns which shifts are.
+    fn leave_out_repeats<R: Register>(
+        &self,
+        input: Input<'_, R>,
+        scanned: &Scanned<R>,
+        at_entry: &mut [Vec<VReg>],
+    ) -> Vec<bool> {
+        let mut redundant = vec![false; scanned.shifts.len()];
+        for block in &input.liveness.blocks {
+            let shifts = shifts_in(&scanned.shifts, block);
+            let entry = &mut at_entry[block.block.index()];
+            let to_memory = |&at: &usize| scanned.shifts[at].is_to_memory();
+            if entry.is_empty() && !shifts.clone().any(|at| to_memory(&at)) {
+                continue;
+            }
+            let mut unwritten = self.entering(input, block.block);
+            for value in in_memory(input, &scanned.states, block.block) {
+                if let Some(late) = self.numbers.of[value.index()] {
+                    unwritten.remove(late);
+                }
+            }
+            // Whether nothing had written the value, which something now does.
+            let mut write = |value: VReg| {
+                self.numbers.of[value.index()].is_some_and(|late| {
+                    let is_first = unwritten.contains(late);
+                    unwritten.remove(late);
+                    is_first
+                })
+            };
+            entry.retain(|&value| write(value));
+            for at in shifts.filter(to_memory) {
+                redundant[at] = !write(scanned.shifts[at].value);
+            }
+        }
+        redundant
     }
 }
 
-impl Words {
-    fn read_entry(&mut self, predecessors: &Predecessors, block: BlockId, written: &[Self]) {
-        let Some((first, rest)) = predecessors[block.index()].split_first() else {
-            self.0.clear();
-            self.0.resize(written[block.index()].0.len(), 0);
-            return;
-        };
-        self.0.clone_from(&written[first.from.index()].0);
-        for edge in rest {
-            self.meet(&written[edge.from.index()]);
-        }
-    }
+/// The values in memory as `block` starts.
+fn in_memory<'a, R: Register>(
+    input: Input<'a, R>,
+    states: &'a States<R>,
+    block: BlockId,
+) -> impl Iterator<Item = VReg> + 'a {
+    (states.entering(input.liveness, block).values())
+        .filter(|&(_, spot)| spot == Spot::Memory)
+        .map(|(value, _)| value)
 }
