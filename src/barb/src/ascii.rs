@@ -181,6 +181,10 @@ impl Step {
 /// again after a few bytes costs more than testing each.
 const MOST_STOPS: usize = 40;
 
+/// The most of all 256 bytes a search stops at where a stop costs a few
+/// operations too, as in a count or a sum.
+const MOST_CHEAP_STOPS: usize = 4;
+
 struct Ascii<'a> {
     program: &'a Program,
     operations: &'a [Option<Operation>],
@@ -226,10 +230,40 @@ impl Ascii<'_> {
             .map(|&step| (count(step), step))
             .max_by_key(|&(misses, _)| misses)?;
         let keys = ByteSet::of(|byte| steps[usize::from(byte)] != Some(miss))?;
-        (ascii.len() - misses <= MOST_STOPS).then_some(Search {
+        let found = (0..=u8::MAX).filter(|&byte| keys.contains(byte)).count();
+        let seldom = ascii.len() - misses <= MOST_STOPS
+            && (found <= MOST_CHEAP_STOPS || !self.only_computes(function, cons));
+        seldom.then_some(Search {
             key: SearchKey::Among(keys),
             counter: miss.counter,
         })
+    }
+
+    /// Whether every path through `body` computes with numbers and goes on to
+    /// the next element.
+    fn only_computes(&self, function: FnId, body: Body) -> bool {
+        let p = self.program;
+        (p.bindings(body.bindings).iter()).all(|&expr| self.computes(expr))
+            && match p.expr(body.tail) {
+                Expr::Call(callee, _) => callee == function,
+                Expr::Match(_, arms) => {
+                    (p.arms(arms).iter()).all(|arm| self.only_computes(function, arm.body))
+                }
+                _ => false,
+            }
+    }
+
+    /// Whether `expr` calls nothing but arithmetic.
+    fn computes(&self, expr: ExprId) -> bool {
+        let p = self.program;
+        match p.expr(expr) {
+            Expr::Atom(_) | Expr::Static(_) | Expr::Con(..) => true,
+            Expr::Call(callee, _) => self.operations[callee.index()].is_some(),
+            Expr::Match(_, arms) => p.arms(arms).iter().all(|arm| {
+                let bindings = p.bindings(arm.body.bindings);
+                bindings.iter().all(|&expr| self.computes(expr)) && self.computes(arm.body.tail)
+            }),
+        }
     }
 
     /// The step a walk that tests each element for equality takes where one

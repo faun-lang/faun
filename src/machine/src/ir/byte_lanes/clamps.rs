@@ -14,7 +14,7 @@ pub(super) enum Limit {
 }
 
 type Kinds = HashMap<ValueId, Kind>;
-fn kind(k: &Kinds, v: ValueId) -> Kind {
+pub(super) fn kind(k: &Kinds, v: ValueId) -> Kind {
     k.get(&v).copied().unwrap_or(Kind::Scalar)
 }
 
@@ -44,6 +44,7 @@ impl Map {
                 if matches!(kind(k, left), Kind::Scalar) && matches!(kind(k, right), Kind::Scalar) {
                     self.addresses.push((op, out));
                 }
+                self.wrap_past(p, k, relation, [left, right])?;
                 Kind::Test(relation, left, right)
             }
             Op::Binary {
@@ -62,6 +63,29 @@ impl Map {
             _ => return self.chosen_limit(p, k, op, out),
         };
         k.insert(out, result);
+        Some(())
+    }
+
+    /// Gives lanes to a byte less a number, where the test of it answers the
+    /// same modulo 2^8 as modulo 2^64.
+    fn wrap_past(
+        &mut self,
+        p: &Program,
+        k: &Kinds,
+        relation: Relation,
+        [left, right]: [ValueId; 2],
+    ) -> Option<()> {
+        if matches!(kind(k, right), Kind::Past(..)) {
+            return None;
+        }
+        if let Kind::Past(byte, by) = kind(k, left) {
+            // From 256 less the number up, a byte may have wrapped.
+            let below = p.constant_value(right)?;
+            if relation != Relation::Less || below > 256 - by {
+                return None;
+            }
+            self.lanes.push((Lane::Past(byte, by), left));
+        }
         Some(())
     }
 
