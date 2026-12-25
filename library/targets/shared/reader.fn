@@ -33,7 +33,8 @@ Reader(r) : {input: r, unread: Unread}.(
   new : r -> Reader(r)
   new(input) -> Reader({input, unread: {bytes: [], ended: False}})
 
-  # Returns the stream, and the bytes read from it and not yet returned.
+  # Returns the stream, and the bytes that were read from it but not yet
+  # returned.
   to_parts : Reader(r) -> (r, List(U8))
   to_parts(Reader({input, unread})) -> (input, unread.bytes)
 
@@ -77,17 +78,19 @@ Reader(r) : {input: r, unread: Unread}.(
   )
 )
 
-# The bytes read from a stream and not yet returned, and whether it has
-# ended.
+# The bytes that were read from a stream but not yet returned, and whether the
+# stream has ended.
 Unread = {bytes: List(U8), ended: Bool}
 
-# The next line of `input` after `unread`, and what is unread after it. This
-# only lends `input`, for a reader of a stream it does not hold.
+# Returns the next line of `input` after `unread`, and the bytes that are then
+# unread. This only borrows `input`, so the caller doesn't have to own the
+# stream.
 line_of! : (r, Unread) => (Unread, Result(Line, e))
   where r.read_some! : (r, Nat) => Result(Chunk, e)
 line_of!(input, unread) -> line_after!(input, unread, 0)
 
-# The next line, where the first `searched` unread bytes hold no line's end.
+# Returns the next line. The first `searched` unread bytes contain no line
+# ending.
 line_after! : (r, Unread, Nat) => (Unread, Result(Line, e))
   where r.read_some! : (r, Nat) => Result(Chunk, e)
 line_after!(input, {bytes, ended}, searched) -> part_line(bytes, searched) is (
@@ -95,16 +98,16 @@ line_after!(input, {bytes, ended}, searched) -> part_line(bytes, searched) is (
   Error(_) then refilled!(input, {bytes, ended})
 )
 
-# The first line of `bytes`, without its ending, and what follows it, where
-# the first `searched` bytes contain no line's end.
+# Returns the first line of `bytes`, without its ending, and the bytes after it.
+# The first `searched` bytes contain no line ending.
 part_line : (List(U8), Nat) -> Result((List(U8), List(U8)), [Missing])
 part_line(bytes, searched) -> (
   end = searched + bytes.drop(searched).find_index(|byte| byte == '\n')?
   Ok((without_return(bytes.keep(end)), bytes.drop(end + 1)))
 )
 
-# The next line, where the unread bytes hold no line's end, after reading
-# more onto them.
+# Reads more bytes and returns the next line, when the unread bytes contain no
+# line ending.
 refilled! : (r, Unread) => (Unread, Result(Line, e))
   where r.read_some! : (r, Nat) => Result(Chunk, e)
 refilled!(_, {bytes, ended: True}) -> last(bytes)
@@ -118,8 +121,8 @@ refilled!(input, {bytes, ended: False}) -> (
   )
 )
 
-# The unread bytes of a stream that has ended as its last line, which has no
-# ending, or `End`.
+# Returns the unread bytes of a stream that has ended as its last line, or `End`
+# if there are none.
 last : List(U8) -> (Unread, Result(Line, e))
 last([]) -> ({bytes: [], ended: True}, Ok(End))
 last(bytes) -> ({bytes: [], ended: True}, Ok(Line(bytes)))

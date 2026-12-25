@@ -10,7 +10,7 @@ use crate::lex::{Kind, lex};
 use super::{
     Diagnostic, ImportItem, ImportPath, ImportSource, ImportedModule, Interface, LinkedImport,
     LoadError, LoadedModule, Loader, Loading, Module, ModuleFileError, ModuleId, Root, Source,
-    cannot_read, declarations, exports, expose_import, import_cycle, import_paths,
+    cannot_read, declarations, existing_folder, exports, expose_import, import_cycle, import_paths,
     module_name_clash, module_path, name_clash, read_source, similar,
 };
 
@@ -82,7 +82,7 @@ fn module_hidden_by_dependency(
     let dependency = dependency.canonicalize().ok()?;
     // A dependency in a folder of this package keeps its own modules there.
     let folder = dependency.parent()?;
-    let directory = root.directory.canonicalize().ok()?;
+    let directory = existing_folder(&root.directory).canonicalize().ok()?;
     let has_folder = folder != directory && folder.starts_with(directory);
     let is_dependency = module == dependency || has_folder && module.starts_with(folder);
     let is_own = !is_dependency && !visiting.contains(&module) && !has_header(&module);

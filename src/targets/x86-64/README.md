@@ -37,9 +37,9 @@ without it writes none of this, and `strip` removes it from an image.
 ## How a Windows program differs from Linux's
 
 - **Its calls** are to functions of Windows's libraries, as Windows does not
-  number its system calls permanently. The target's standard module splits the
+  number its system calls permanently. The target's Faun package splits the
   command line and turns a name into a path, in Faun.
-- **No sockets, poller or signals** yet.
+- **No sockets, watcher or stop requests** yet.
 - **Files** are opened beneath the working directory by `NtCreateFile`. A path
   through any link is `Escapes`, where Linux follows one that stays beneath.
 - **Names** Windows cannot give a file, such as `nul.txt` or `a:b`, are

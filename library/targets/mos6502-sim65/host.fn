@@ -57,7 +57,8 @@ export {
   CloseError,
 }
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here.
+# A program runs as `start!(main!)`, so this signature gives the type of
+# `main!`.
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
   stdin: Stdin,
@@ -79,7 +80,7 @@ Host : {
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
-  # The files beneath where the program runs.
+  # The files under the working directory.
   files: Files,
 }.(
   # Exits the program with the given status. Zero indicates success.

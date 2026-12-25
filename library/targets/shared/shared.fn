@@ -1,5 +1,5 @@
-# What the targets' packages share: the types a program sees on every target,
-# and code that needs nothing of any system.
+# The code that the targets' packages share: the types that a program sees on
+# every target, and functions that don't depend on a system.
 
 package {}
 

@@ -94,9 +94,9 @@ number in its test together. The tests are in `src/ebnf.rs` and `src/lex.rs`.
   call or a member is one above the operand before it, so a chain of them
   counts each. A list's elements and a block's lines are side by side.
   (`rejects_what_nests_too_deeply`)
-- **Every token is a regular expression,** a string with interpolations included. A
-  interpolation that could contain a string would make strings nest.
-  (`one_regular_expression_reads_every_string`)
+- **Every token is a regular expression,** a string with interpolations
+  included. An interpolation that could contain a string would make strings
+  nest. (`one_regular_expression_reads_every_string`)
 - **Size:** 10 keywords, 30 spellings of punctuation, 17 infix operators on 7
   levels, 2 prefix operators, and 58 productions with 146 alternatives.
   (`keywords_are_the_listed_ten`, `operators_and_their_levels_are_counted`,
