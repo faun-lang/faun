@@ -262,9 +262,9 @@ fn only_a_cycle_of_tail_calls_passes_on_claims_to_what_is_read() {
             let result = b.call(there, &[cell, steps]);
             b.ret(&result);
         });
-        let owned = super::ownership::owned_parameters(&p);
+        let owned = super::test_support::owned_parameters(&p);
         for function in [there, back] {
-            assert_eq!(owned[function.index()], [!adds, false], "adds: {adds}");
+            assert_eq!(owned[function], [!adds, false], "adds: {adds}");
         }
         let (result, _) = jumped(&p);
         assert_eq!(result, [BigUint::from(if adds { 6u8 } else { 1 })]);

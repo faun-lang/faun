@@ -7,3 +7,5 @@ g(pair) -> (
   x = pair.0
   x
 )
+
+field(pair, r) -> r.pair.0 + pair.1

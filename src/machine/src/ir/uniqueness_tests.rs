@@ -123,7 +123,9 @@ fn keeps_fields_only_in_the_unmodified_destination() {
             .walk_within(body)
             .find_map(|(op, results)| matches!(op, Op::BufferReplace { .. }).then(|| results[0]))
             .unwrap();
-        let unique = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        let unique = unique(&program, &test_support::owned_parameters(&program), &|_| {
+            true
+        });
         assert_eq!(
             unique.replaced.get(&result).map(Vec::as_slice),
             expected,
@@ -155,7 +157,9 @@ fn keeps_fields_read_from_the_element_replaced() {
             .find_map(|(op, results)| matches!(op, Op::BufferReplace { .. }).then(|| results[0]))
             .unwrap();
         for plain in [true, false] {
-            let unique = unique(&program, &ownership::owned_parameters(&program), &|_| plain);
+            let unique = unique(&program, &test_support::owned_parameters(&program), &|_| {
+                plain
+            });
             assert_eq!(
                 unique.kept.get(&result).map(Vec::as_slice),
                 expected,
@@ -207,7 +211,7 @@ fn skipping_a_write_preserves_only_an_exclusive_transfer() {
     for alias in [false, true] {
         let p = optional_append(alias);
         validate(&p).unwrap();
-        let found = unique(&p, &ownership::owned_parameters(&p), &|_| true);
+        let found = unique(&p, &test_support::owned_parameters(&p), &|_| true);
         assert_eq!(found.grown.len(), usize::from(!alias));
         assert!(found.owned.is_empty());
     }
@@ -355,7 +359,9 @@ fn owns_on_entry_only_a_buffer_written_in_place() {
                 _ => None,
             })
             .unwrap();
-        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        let found = unique(&program, &test_support::owned_parameters(&program), &|_| {
+            true
+        });
         assert_eq!(found.replaced.len(), in_place + 1, "{case:?}");
         assert!(found.grown.is_empty(), "{case:?}");
         let owned: Vec<_> = found
@@ -435,7 +441,9 @@ fn keeps_the_claim_taken_for_a_replacement() {
             found.expect("an instruction of the kind")
         };
         let result = ops[place(|op| matches!(op, Op::BufferReplace { .. }))].1[0];
-        let unique = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        let unique = unique(&program, &test_support::owned_parameters(&program), &|_| {
+            false
+        });
         assert_eq!(unique.kept.get(&result).map(Vec::as_slice), Some(&[0][..]));
         let claims = unique
             .kept_claims
@@ -505,7 +513,9 @@ fn keeps_what_a_refill_leaves_as_it_was() {
             .filter(|(op, _)| matches!(op, Op::BufferReplace { .. }))
             .map(|(_, results)| results[0])
             .collect();
-        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        let found = unique(&program, &test_support::owned_parameters(&program), &|_| {
+            false
+        });
         assert_eq!(found.cleared.contains(&writes[0]), clears, "{case:?}");
         assert_eq!(
             found
@@ -571,7 +581,9 @@ fn keeps_what_only_another_arm_writes_over() {
     for (past, kept) in [(false, &[vec![0]][..]), (true, &[])] {
         let program = put_back_in_an_arm(past);
         validate(&program).unwrap();
-        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        let found = unique(&program, &test_support::owned_parameters(&program), &|_| {
+            false
+        });
         let found: Vec<_> = found.kept.into_values().collect();
         assert_eq!(found, kept, "{past}");
     }
@@ -644,7 +656,9 @@ fn skips_emptying_an_element_nothing_sees_before_its_refill() {
             .filter(|(op, _)| matches!(op, Op::BufferReplace { .. }))
             .map(|(_, results)| results[0])
             .collect();
-        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        let found = unique(&program, &test_support::owned_parameters(&program), &|_| {
+            false
+        });
         assert_eq!(found.cleared.contains(&writes[0]), clears, "{case:?}");
         let left = found.replaced.get(&writes[1]);
         assert_eq!(
@@ -705,7 +719,9 @@ fn managed_loop_replacement_requires_private_entry_and_back_edge() {
             b.ret(&[sum]);
         });
         validate(&program).unwrap();
-        let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
+        let found = unique(&program, &test_support::owned_parameters(&program), &|_| {
+            false
+        });
         assert_eq!(
             found.replaced.len(),
             usize::from(!shared_entry && !shared_round)
@@ -787,7 +803,9 @@ fn grown_twice_through_a_tail_call() -> Program {
 fn list_passed_by_a_tail_call_may_not_be_empty() {
     let program = grown_twice_through_a_tail_call();
     validate(&program).unwrap();
-    let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+    let found = unique(&program, &test_support::owned_parameters(&program), &|_| {
+        true
+    });
     assert_eq!(found.owned.len(), 1, "the loop copies a list it may share");
 }
 
@@ -855,7 +873,9 @@ fn unshared_only_where_every_caller_gives_its_list_up() {
         for end in [End::Front, End::Back] {
             let program = grown_by(caller, end);
             validate(&program).unwrap();
-            let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+            let found = unique(&program, &test_support::owned_parameters(&program), &|_| {
+                true
+            });
             // A loop that appends copies a list that may be shared before it
             // starts. A push tests this itself.
             let (grown, owned) = match end {
@@ -905,7 +925,9 @@ fn follows_a_list_through_a_chain_of_calls() {
     for is_read_after in [false, true] {
         let program = passed_down(100, is_read_after);
         validate(&program).unwrap();
-        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        let found = unique(&program, &test_support::owned_parameters(&program), &|_| {
+            true
+        });
         assert_eq!(found.owned.is_empty(), !is_read_after);
     }
 }

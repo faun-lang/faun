@@ -152,7 +152,7 @@ fn multiply_by_two_becomes_addition() {
             }
             b.ret(&[passed]);
         });
-        let optimized = faun_machine::ir::optimize(&program);
+        let optimized = faun_machine::ir::optimize(&program, 64);
         let body = optimized.function(twice).body().unwrap();
         assert!(
             !optimized

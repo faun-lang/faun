@@ -5,7 +5,10 @@ use num_bigint::BigUint;
 use barb::Bounds;
 
 use super::test_support::returned;
-use super::{Binary, Class, Op, Program, Relation, Returns, ValueId, evaluate, optimize, validate};
+use super::{
+    Binary, Class, Offset, Op, Program, Relation, Returns, ValueId, Width, WordWidth, evaluate,
+    optimize, validate,
+};
 use crate::ir::test_support::{self, CELLS};
 
 const BIT: Class = Class::fixed(1);
@@ -16,10 +19,19 @@ fn returns(p: &Program) -> BigUint {
 }
 
 fn settled(p: &Program) -> Program {
-    let before = returns(p);
-    let held = optimize(p);
+    let mut p = p.clone();
+    p.bind_word(WordWidth::new(64)).unwrap();
+    let before = returns(&p);
+    let held = optimize(&p, 64);
     assert_eq!(returns(&held), before, "a pass changed what it answers");
     held
+}
+
+/// `p` simplified for a word of 64 bits.
+fn simplified(p: &Program) -> Program {
+    let mut p = p.clone();
+    p.bind_word(WordWidth::new(64)).unwrap();
+    super::simplify::simplify(&p, super::Optimization::Lowered)
 }
 
 fn count(p: &Program, expected: impl Fn(&Op) -> bool) -> usize {
@@ -45,7 +57,7 @@ const fn is_if(op: &Op) -> bool {
 fn tagged([then_tag, else_tag]: [u64; 2]) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let three = opaque(b, 3);
+        let three = unknown(b, Class::Word, 3);
         let five = b.constant(Class::Word, 5);
         let test = b.compare(Relation::Less, three, five);
         let tag = b.if_(
@@ -115,7 +127,7 @@ fn preserves_tag_arm_order_when_fusing() {
 fn fuses_a_test_of_the_second_branch_result() {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let three = opaque(b, 3);
+        let three = unknown(b, Class::Word, 3);
         let five = b.constant(Class::Word, 5);
         let test = b.compare(Relation::Less, three, five);
         let zero = b.constant(BIT, 0);
@@ -150,7 +162,7 @@ fn answers_a_tag_both_arms_agree_on() {
 fn ruled_out(ruled: u64) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let count = opaque(b, 3);
+        let count = unknown(b, Class::Word, 3);
         let ruled = b.constant(Class::Word, ruled);
         let is_ruled = b.compare(Relation::Equal, count, ruled);
         let zero = b.constant(Class::Word, 0);
@@ -191,7 +203,7 @@ fn answers(b: &mut super::Builder, number: u64) {
 fn counted_chain(count: u64, failed: [u64; 2]) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let count = opaque(b, count);
+        let count = unknown(b, Class::Word, count);
         let ask = |b: &mut super::Builder, number: u64| {
             let number = b.constant(Class::Word, number);
             b.compare(Relation::Equal, count, number)
@@ -268,7 +280,7 @@ fn counted_while(questions: Questions, most: u64) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
-        let most = opaque(b, most);
+        let most = unknown(b, Class::Word, most);
         let first = b.loop_(&[zero], &[Class::Word], |b, state| {
             let nine = b.constant(Class::Word, 9);
             let below = b.compare(Relation::Less, state[0], nine);
@@ -347,7 +359,7 @@ fn leaves_a_loop_where_the_first_of_several_tests_fails() {
 fn asks_a_loop_once_whether_its_count_is_in_a_range() {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let start = opaque(b, 3);
+        let start = unknown(b, Class::Word, 3);
         let first = b.loop_(&[start], &[Class::Word], |b, state| {
             let two = b.constant(Class::Word, 2);
             let below = b.compare(Relation::Less, state[0], two);
@@ -386,7 +398,7 @@ fn keeps_what_is_asked_where_two_answers_go_on() {
 fn keeps_comparison_tag_with_other_uses() {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let three = opaque(b, 3);
+        let three = unknown(b, Class::Word, 3);
         let five = b.constant(Class::Word, 5);
         let test = b.compare(Relation::Less, three, five);
         let tag = b.if_(
@@ -409,7 +421,11 @@ fn keeps_comparison_tag_with_other_uses() {
         b.ret(&[total]);
     });
     let held = settled(&p);
-    assert_eq!(count(&held, is_if), 2, "the tag is still worked out");
+    assert_eq!(
+        count(&held, is_if),
+        1,
+        "each arm of the first branch takes one of the second"
+    );
     assert_eq!(returns(&held), BigUint::from(21u8), "20, and the tag");
 }
 
@@ -481,7 +497,7 @@ fn preserves_effectful_branch_without_results() {
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
         let one = b.constant(Class::Word, 1);
-        let unknown_zero = opaque(b, 0);
+        let unknown_zero = unknown(b, Class::Word, 0);
         let test = b.compare(Relation::Less, unknown_zero, one);
         b.if_(
             test,
@@ -496,7 +512,7 @@ fn preserves_effectful_branch_without_results() {
         b.ret(&[zero]);
     });
     validate(&p).expect("a sound program");
-    let held = optimize(&p);
+    let held = optimize(&p, 64);
     validate(&held).expect("a sound program");
     assert_eq!(count(&held, is_if), 1, "the branch stays");
     assert_eq!(count(&held, |op| matches!(*op, Op::Call { .. })), 1);
@@ -630,7 +646,7 @@ fn a_call_that_returns_its_arguments_is_those_read() {
 #[test]
 fn runs_optimization_stages_independently() {
     let p = tagged([1, 0]);
-    let fused = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let fused = simplified(&p);
     assert_eq!(count(&fused, is_if), 2, "the tag is written and unread");
     let swept = super::prune::prune(p);
     assert_eq!(count(&swept, is_if), 2, "nothing recognised it");
@@ -691,7 +707,7 @@ fn combines_consecutive_constant_offsets() {
 #[test]
 fn skips_out_of_range_offset_combination() {
     let narrow = Class::fixed(3);
-    let held = optimize(&stepped(narrow, &[4, 4]));
+    let held = optimize(&stepped(narrow, &[4, 4]), 64);
     validate(&held).expect("a sound program");
     assert_eq!(count(&held, is_add), 2, "eight would not fit three bits");
 }
@@ -703,7 +719,7 @@ fn skips_offset_combination_past_the_word() {
     let mut p = stepped(Class::Word, &[1, 65535]);
     p.bind_layout(super::Layout { word_bits: 16 })
         .expect("a layout the program allows");
-    let held = optimize(&p);
+    let held = optimize(&p, 16);
     validate(&held).expect("a sound program");
     assert_eq!(count(&held, is_add), 2, "65536 would not fit the word");
 }
@@ -967,7 +983,7 @@ const WIDE: Class = Class::fixed(9);
 fn read_match(known_second: bool) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let count = opaque(b, 2);
+        let count = unknown(b, Class::Word, 2);
         let second = second_tag(b, known_second);
         let [failed, low] = [1, 9].map(|limit| {
             let limit = b.constant(Class::Word, limit);
@@ -1009,7 +1025,7 @@ fn second_tag(b: &mut super::Builder, known: bool) -> ValueId {
     if known {
         return b.constant(BIT, 1);
     }
-    let one = opaque(b, 1);
+    let one = unknown(b, Class::Word, 1);
     b.convert(BIT, one)
 }
 
@@ -1073,11 +1089,6 @@ fn answers_the_tags_every_arm_knows() {
     assert_eq!(count(&held, is_if), 5, "each tag asked where it was");
 }
 
-fn opaque(b: &mut super::Builder, value: u64) -> ValueId {
-    let held = b.constant(Class::Word, value);
-    b.loop_(&[held], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
-}
-
 /// Whether nothing of `len` is left past `index`, whose low byte alone is
 /// compared where `byte`.
 fn emptied(index: u64, len: u64, byte: bool) -> Program {
@@ -1130,22 +1141,18 @@ fn asks_once_whether_an_index_is_within_a_length() {
     }
 }
 
-/// `value` as the last round of a loop leaves it, after one with another
-/// number of `class` where it has one.
+/// `value`, read from memory so that no pass knows what it is.
 fn unknown(b: &mut super::Builder, class: Class, value: u64) -> ValueId {
-    let bounds = class.facts().unwrap_or(Bounds::new(0, Some(1)));
-    let other = [Some(bounds.low), bounds.high]
-        .into_iter()
-        .flatten()
-        .find(|&other| other != value)
-        .unwrap_or(value);
-    let (first, held) = (b.constant(class, other), b.constant(class, value));
-    let start = b.constant(Class::fixed(1), 0);
-    b.loop_(&[first, start], &[class], |b, state| {
-        b.exit_if(state[1], |b| b.break_(&[state[0]]));
-        let last = b.constant(Class::fixed(1), 1);
-        b.continue_(&[held, last]);
-    })[0]
+    let width = match class.width() {
+        None => Width::Word,
+        Some(0..=8) => Width::Byte,
+        Some(9..=16) => Width::Bits16,
+        Some(17..=32) => Width::Bits32,
+        Some(_) => Width::Bits64,
+    };
+    let data = b.data(&value.to_le_bytes());
+    let address = b.address_of(data);
+    b.load_as(width, address, Offset::Bytes(0), class)
 }
 
 #[test]
@@ -1222,7 +1229,7 @@ fn skips_folding_out_of_range_sum() {
         let answer = b.convert(Class::Word, held);
         b.ret(&[answer]);
     });
-    let held = optimize(&p);
+    let held = optimize(&p, 64);
     validate(&held).expect("a sound program");
     assert_eq!(count(&held, is_add), 1);
 }
@@ -1419,7 +1426,7 @@ fn counted_to(high: u64, count: u64) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let class = Class::Bounded(Bounds::new(0, Some(high)));
-        let count = opaque(b, count);
+        let count = unknown(b, Class::Word, count);
         let count = b.convert(class, count);
         let answer = asked_from(b, count, 0);
         b.ret(&[answer]);
@@ -1734,7 +1741,7 @@ fn preserves_eager_calls_when_forwarding_field() {
         let field = b.cell_field(Class::Word, shape, cell, 0);
         b.ret(&[field]);
     });
-    let held = optimize(&p);
+    let held = optimize(&p, 64);
     assert_eq!(count(&held, |op| matches!(op, Op::Cell { .. })), 0);
     for program in [&p, &held] {
         validate(program).unwrap();
@@ -1812,7 +1819,7 @@ fn folds_low_bits_and_inverse_of_left_shift() {
         p.bind_layout(super::Layout { word_bits: 64 })
             .expect("a layout the program allows");
         p.define(main, |b, _| {
-            let word = opaque(b, 200);
+            let word = unknown(b, Class::Word, 200);
             let number = if class == Class::Word {
                 word
             } else {
@@ -1864,11 +1871,11 @@ fn folds_constant_address_offset() {
         let past = b.binary(Binary::Add, header, args[1]);
         let sum = b.binary(Binary::Add, args[0], past);
         let address = b.convert(Class::Address, sum);
-        let byte = b.load(super::Width::Byte, address, super::Offset::Bytes(0));
+        let byte = b.load(Width::Byte, address, Offset::Bytes(0));
         b.ret(&[byte]);
     });
     validate(&p).unwrap();
-    let held = optimize(&p);
+    let held = optimize(&p, 64);
     validate(&held).unwrap();
     let body = held.function(held.entry()).body().unwrap();
     let offsets: Vec<_> = held
@@ -1878,7 +1885,7 @@ fn folds_constant_address_offset() {
             _ => None,
         })
         .collect();
-    assert_eq!(offsets, [super::Offset::Bytes(56)]);
+    assert_eq!(offsets, [Offset::Bytes(56)]);
     assert_eq!(
         count(&held, |op| matches!(
             op,
@@ -1903,17 +1910,17 @@ fn folds_an_offset_beside_a_bounded_index_at_a_word() {
         let table = b.binary(Binary::Add, args[0], header);
         let sum = b.binary_at(Class::Word, Binary::Add, args[1], table);
         let address = b.convert(Class::Address, sum);
-        let byte = b.load(super::Width::Byte, address, super::Offset::Bytes(24));
+        let byte = b.load(Width::Byte, address, Offset::Bytes(24));
         b.ret(&[byte]);
     });
     validate(&p).unwrap();
-    let held = optimize(&p);
+    let held = optimize(&p, 64);
     validate(&held).expect("a sum of a word's class");
     assert_eq!(
         count(&held, |op| matches!(
             op,
             Op::Load {
-                offset: super::Offset::Bytes(376),
+                offset: Offset::Bytes(376),
                 ..
             }
         )),
@@ -1924,7 +1931,7 @@ fn folds_an_offset_beside_a_bounded_index_at_a_word() {
 /// The offsets a program reads at, from the element `past` an index of a
 /// list of four-byte elements that start 24 bytes on. Where the program
 /// reads `again`, it adds up the places beside their elements.
-fn element_offsets(past: &[i64], again: bool) -> (Vec<super::Offset>, usize) {
+fn element_offsets(past: &[i64], again: bool) -> (Vec<Offset>, usize) {
     let (mut p, main) =
         test_support::program_with_params("main", &[("list", Class::Word), ("start", Class::Word)]);
     p.bind_layout(super::Layout { word_bits: 64 })
@@ -1941,7 +1948,7 @@ fn element_offsets(past: &[i64], again: bool) -> (Vec<super::Offset>, usize) {
             let within = b.binary(Binary::Add, header, bytes);
             let place = b.binary(Binary::Add, args[0], within);
             let address = b.convert(Class::Address, place);
-            let element = b.load(super::Width::Bits32, address, super::Offset::Bytes(0));
+            let element = b.load(Width::Bits32, address, Offset::Bytes(0));
             sum = b.binary_at(Class::Word, Binary::Add, sum, element);
             if again {
                 sum = b.binary_at(Class::Word, Binary::Add, sum, index);
@@ -1950,7 +1957,7 @@ fn element_offsets(past: &[i64], again: bool) -> (Vec<super::Offset>, usize) {
         b.ret(&[sum]);
     });
     validate(&p).unwrap();
-    let held = optimize(&p);
+    let held = optimize(&p, 64);
     validate(&held).unwrap();
     let body = held.function(held.entry()).body().unwrap();
     let offsets = held
@@ -1969,7 +1976,7 @@ fn element_offsets(past: &[i64], again: bool) -> (Vec<super::Offset>, usize) {
 #[test]
 fn folds_a_number_past_an_index_into_the_offset_of_its_element() {
     let (offsets, addresses) = element_offsets(&[3, 5, -2], false);
-    let bytes = |at| super::Offset::Bytes(at);
+    let bytes = |at| Offset::Bytes(at);
     assert_eq!(offsets, [bytes(36), bytes(44), bytes(16)]);
     assert_eq!(addresses, 1);
 }
@@ -1990,13 +1997,13 @@ fn reads_past_a_narrow_index_from_its_own_address() {
             let bytes = b.shift(Class::Word, super::Direction::Up, index, 2);
             let place = b.binary(Binary::Add, args[0], bytes);
             let address = b.convert(Class::Address, place);
-            b.load(super::Width::Bits32, address, super::Offset::Bytes(24))
+            b.load(Width::Bits32, address, Offset::Bytes(24))
         });
         let sum = b.binary_at(Class::Word, Binary::Add, elements[0], elements[1]);
         b.ret(&[sum]);
     });
     validate(&p).unwrap();
-    let held = optimize(&p);
+    let held = optimize(&p, 64);
     validate(&held).unwrap();
     assert_eq!(count(&held, |op| matches!(op, Op::Shift { .. })), 1);
 }
@@ -2004,7 +2011,7 @@ fn reads_past_a_narrow_index_from_its_own_address() {
 #[test]
 fn keeps_an_index_whose_element_is_before_the_address() {
     let (offsets, _) = element_offsets(&[-7], false);
-    assert_eq!(offsets, [super::Offset::Bytes(24)]);
+    assert_eq!(offsets, [Offset::Bytes(24)]);
 }
 
 /// A place the program reads as a number is worked out all the same, so
@@ -2012,7 +2019,7 @@ fn keeps_an_index_whose_element_is_before_the_address() {
 #[test]
 fn keeps_an_index_the_program_reads_again() {
     let (offsets, _) = element_offsets(&[3], true);
-    assert_eq!(offsets, [super::Offset::Bytes(24)]);
+    assert_eq!(offsets, [Offset::Bytes(24)]);
 }
 
 #[test]
@@ -2028,7 +2035,7 @@ fn shifts_word_for_proven_power_of_two_divisor() {
         b.ret(&[quotient]);
     });
     validate(&p).unwrap();
-    let held = optimize(&p);
+    let held = optimize(&p, 64);
     assert_eq!(
         count(&held, |op| matches!(
             op,
@@ -2046,7 +2053,7 @@ fn shifts_word_for_proven_power_of_two_divisor() {
 fn reuses_comparison_from_enclosing_branch() {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let (a, len) = (opaque(b, 3), opaque(b, 5));
+        let (a, len) = (unknown(b, Class::Word, 3), unknown(b, Class::Word, 5));
         let within = b.compare(Relation::Less, a, len);
         let answer = b.if_(
             within,
@@ -2083,8 +2090,8 @@ fn index_from_remaining_uses_the_read_guard_for_the_write() {
     for (remaining, expected) in [(3, 7u8), (0, 0)] {
         let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
-            let len = opaque(b, 10);
-            let left = opaque(b, remaining);
+            let len = unknown(b, Class::Word, 10);
+            let left = unknown(b, Class::Word, remaining);
             let at = b.binary(Binary::Monus, len, left);
             let in_range = b.compare(Relation::Less, at, len);
             let answer = b.if_(
@@ -2111,7 +2118,7 @@ fn index_from_remaining_uses_the_read_guard_for_the_write() {
             )[0];
             b.ret(&[answer]);
         });
-        let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let held = simplified(&p);
         let held = super::prune::prune(held);
         validate(&held).expect("a sound program");
         assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
@@ -2123,9 +2130,9 @@ fn index_from_remaining_uses_the_read_guard_for_the_write() {
 fn a_difference_can_exceed_an_independent_limit() {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let len = opaque(b, 10);
-        let left = opaque(b, 3);
-        let limit = opaque(b, 6);
+        let len = unknown(b, Class::Word, 10);
+        let left = unknown(b, Class::Word, 3);
+        let limit = unknown(b, Class::Word, 6);
         let at = b.binary(Binary::Monus, len, left);
         let beyond = b.compare(Relation::Less, limit, at);
         b.ret(&[beyond]);
@@ -2151,7 +2158,7 @@ fn a_positive_difference_keeps_its_bounded_subtraction() {
         let result = b.convert(Class::Word, result);
         b.ret(&[result]);
     });
-    let held = super::optimize_lowered(&p, 64);
+    let held = optimize(&p, 64);
     assert_eq!(
         count_at(&held, |op, result| matches!(
             op,
@@ -2196,7 +2203,7 @@ fn folds_zero_width_arithmetic() {
 fn reads_no_guard_through_a_conversion_that_drops_bits() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
-        let two = opaque(b, 2);
+        let two = unknown(b, Class::Word, 2);
         let bit = b.convert(BIT, two);
         let zero = b.constant(BIT, 0);
         let low_clear = b.compare(Relation::Equal, bit, zero);
@@ -2214,7 +2221,7 @@ fn reads_no_guard_through_a_conversion_that_drops_bits() {
         )[0];
         b.ret(&[answer]);
     });
-    let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let simplified = simplified(&p);
     validate(&simplified).expect("a sound program");
     assert_eq!(returns(&simplified), BigUint::ZERO);
 }
@@ -2226,14 +2233,14 @@ fn decides_a_comparison_by_what_its_operands_can_be() {
     for (limit, compared) in [(16, 0), (15, 1)] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
-            let word = opaque(b, 200);
+            let word = unknown(b, Class::Word, 200);
             let byte = b.convert(Class::fixed(8), word);
             let high = b.shift(Class::Word, super::Direction::Down, byte, 4);
             let limit = b.constant(Class::Word, limit);
             let below = b.compare(Relation::Less, high, limit);
             b.ret(&[below]);
         });
-        let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let simplified = simplified(&p);
         assert_eq!(
             count(&simplified, |op| matches!(*op, Op::Compare { .. })),
             compared,
@@ -2251,7 +2258,7 @@ fn bounds_a_clamp_chosen_by_a_refuted_comparison() {
     for (most, tested) in [(255, 0), (2000, 1)] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
-            let x = opaque(b, 300);
+            let x = unknown(b, Class::Word, 300);
             let limit = b.constant(Class::Word, 256);
             let zero = b.constant(Class::Word, 0);
             let below = b.compare(Relation::Less, x, limit);
@@ -2270,7 +2277,7 @@ fn bounds_a_clamp_chosen_by_a_refuted_comparison() {
             let answer = b.binary(Binary::Add, small, clamped);
             b.ret(&[answer]);
         });
-        let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let simplified = simplified(&p);
         let simplified = super::prune::prune(simplified);
         assert_eq!(
             count(&simplified, |op| matches!(
@@ -2296,7 +2303,7 @@ fn reads_a_guard_through_an_address_read_as_a_word() {
     p.define(main, |b, _| {
         let at = b.address_of(datum);
         let at = b.loop_(&[at], &[Class::Address], |b, state| b.break_(&[state[0]]))[0];
-        let limit = opaque(b, 1 << 40);
+        let limit = unknown(b, Class::Word, 1 << 40);
         let word = b.convert(Class::Word, at);
         let below = b.compare(Relation::Less, word, limit);
         let answer = b.if_(
@@ -2314,7 +2321,7 @@ fn reads_a_guard_through_an_address_read_as_a_word() {
         )[0];
         b.ret(&[answer]);
     });
-    let simplified = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let simplified = simplified(&p);
     validate(&simplified).expect("a sound program");
     assert_eq!(
         count(&simplified, |op| matches!(*op, Op::Compare { .. })),
@@ -2326,7 +2333,6 @@ fn reads_a_guard_through_an_address_read_as_a_word() {
 
 /// Reads a word from each of a zeroed global, a written one and a constant.
 fn reads_globals(zeroed: &[u8], written: &[u8]) -> (Program, [super::DataId; 3]) {
-    use super::{Offset, Width};
     let (mut p, main) = Program::new("main");
     let first = p.global(zeroed);
     let second = p.global(written);
@@ -2435,8 +2441,8 @@ fn nonempty_suffix_proves_the_write_index_is_in_bounds() {
     for index in [2, 5, 8] {
         let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
-            let len = opaque(b, 5);
-            let at = opaque(b, index);
+            let len = unknown(b, Class::Word, 5);
+            let at = unknown(b, Class::Word, index);
             let remaining = b.binary(Binary::Monus, len, at);
             let zero = b.constant(Class::Word, 0);
             let empty = b.compare(Relation::Equal, remaining, zero);
@@ -2452,7 +2458,7 @@ fn nonempty_suffix_proves_the_write_index_is_in_bounds() {
             )[0];
             b.ret(&[result]);
         });
-        let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+        let held = simplified(&p);
         let held = super::prune::prune(held);
         assert_eq!(returns(&held), returns(&p));
         assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
@@ -2463,7 +2469,7 @@ fn between(x: u64, trace: bool, ask: Option<u64>) -> Program {
     let (mut p, main) = test_support::program("main");
     let note = p.external("note", &[Class::Word], Returns::Values(&[]));
     p.define(main, |b, _| {
-        let value = opaque(b, x);
+        let value = unknown(b, Class::Word, x);
         let first = b.constant(Class::Word, 48);
         let below = b.compare(Relation::Less, value, first);
         let no = b.constant(BIT, 0);
@@ -2504,7 +2510,7 @@ fn interval_keeps_endpoints_and_guarded_effects() {
             BigUint::from(u8::from((48..=57).contains(&n)))
         );
     }
-    let kept = optimize(&between(49, true, None));
+    let kept = optimize(&between(49, true, None), 64);
     assert_eq!(count(&kept, |op| matches!(op, Op::Call { .. })), 1);
     assert!(count(&kept, is_if) > 0);
 }
@@ -2514,7 +2520,7 @@ fn branches_on_the_new_interval_in_one_pass() {
     for n in [47, 48, 57, 58] {
         for tag in [0, 1] {
             let p = between(n, false, Some(tag));
-            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = simplified(&p);
             let held = super::prune::prune(held);
             assert_eq!(returns(&held), returns(&p));
             assert_eq!(count(&held, |op| matches!(op, Op::Compare { .. })), 1);
@@ -2537,7 +2543,7 @@ fn of_two_bits(x: u64, y: u64, answers: [Answers; 2]) -> Program {
     let note = p.external("note", &[], Returns::Values(&[]));
     p.define(main, |b, _| {
         let [x, y] = [x, y].map(|bit| {
-            let bit = opaque(b, bit);
+            let bit = unknown(b, Class::Word, bit);
             b.convert(BIT, bit)
         });
         let [no, yes] = [0, 1].map(|bit| b.constant(BIT, bit));
@@ -2575,7 +2581,7 @@ fn compares_two_bits_without_asking_either() {
     ] {
         for (x, y) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             let p = of_two_bits(x, y, answers);
-            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = simplified(&p);
             let held = super::prune::prune(held);
             assert_eq!(count(&held, is_if) > 0, branches, "{answers:?}");
             if !answers.contains(&Traced) {
@@ -2605,9 +2611,9 @@ fn counting(bit: u64, counts: Counts) -> Program {
     let (mut p, main) = test_support::program("main");
     let note = p.external("note", &[], Returns::Values(&[]));
     p.define(main, |b, _| {
-        let bit = opaque(b, bit);
+        let bit = unknown(b, Class::Word, bit);
         let bit = b.convert(BIT, bit);
-        let [total, other] = [5, 9].map(|number| opaque(b, number));
+        let [total, other] = [5, 9].map(|number| unknown(b, Class::Word, number));
         let asked = b.constant(BIT, u64::from(counts != Counts::Clear));
         let test = b.compare(Relation::Equal, bit, asked);
         let after = b.if_(
@@ -2640,7 +2646,7 @@ fn adds_a_bit_that_a_branch_counts() {
     for counts in [Set, Clear, Pairs, Traced, Another] {
         for bit in [0, 1] {
             let p = counting(bit, counts);
-            let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+            let held = simplified(&p);
             let held = super::prune::prune(held);
             assert_eq!(count(&held, is_if) > 0, counts != Set, "{counts:?}");
             if counts != Traced {
@@ -2664,7 +2670,7 @@ fn adds_a_bit_that_a_loop_counts() {
             b.if_(done, &[], |b| b.break_(&args[1..]), |b| b.yield_(&[]));
             let at = b.binary(Binary::Add, flags, args[0]);
             let at = b.convert(Class::Address, at);
-            let flag = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), BIT);
+            let flag = b.load_as(Width::Byte, at, Offset::Bytes(0), BIT);
             let next = b.binary(Binary::Add, args[0], one);
             let clear = b.compare(Relation::Equal, flag, zero);
             b.if_(
@@ -2679,7 +2685,7 @@ fn adds_a_bit_that_a_loop_counts() {
         });
         b.ret(&total);
     });
-    let held = super::simplify::simplify(&p, super::Optimization::Unspecified);
+    let held = simplified(&p);
     assert_eq!(count(&held, is_if), 1);
     assert_eq!(returns(&held), 3_u8.into());
 }
@@ -2689,7 +2695,7 @@ fn choice(index: u64, width: u16, traced: bool) -> Program {
     let note = p.external("note", &[], Returns::Values(&[]));
     p.define(main, |b, _| {
         let ty = Class::fixed(width);
-        let held = opaque(b, index);
+        let held = unknown(b, Class::Word, index);
         let key = b.convert(Class::fixed(2), held);
         let answers = [11, 4, 0, 9].map(|x| b.constant(ty, x));
         let [zero, one, two] = [0, 1, 2].map(|n| b.constant(Class::Word, n));
@@ -2735,9 +2741,9 @@ fn packs_only_pure_choices_that_fit_a_word() {
             assert_eq!(count(&held, is_if), 0);
         }
     }
-    let wide = settled(&choice(1, 8, false));
+    let wide = settled(&choice(1, 32, false));
     assert!(count(&wide, is_if) > 0);
-    let traced = optimize(&choice(0, 4, true));
+    let traced = optimize(&choice(0, 4, true), 64);
     assert_eq!(count(&traced, |op| matches!(op, Op::Call { .. })), 1);
 }
 
@@ -2782,8 +2788,8 @@ fn legalized(p: &Program, constant_division_bits: u16, software_division: bool) 
 fn unchanged_loop_inputs_expose_a_shared_product() {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let x = opaque(b, 3);
-        let y = opaque(b, 5);
+        let x = unknown(b, Class::Word, 3);
+        let y = unknown(b, Class::Word, 5);
         let initial = b.binary(Binary::Mul, x, y);
         let zero = b.constant(Class::Word, 0);
         let sum = b.loop_(&[zero, x, initial], &[Class::Word], |b, state| {
@@ -2942,7 +2948,7 @@ fn cancels_matching_offsets_only_when_both_sums_fit() {
 fn held_under(other: impl Fn(&mut super::Builder, ValueId) -> ValueId) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let x = opaque(b, 3);
+        let x = unknown(b, Class::Word, 3);
         let ten = b.constant(Class::Word, 10);
         let test = b.compare(Relation::Less, x, ten);
         let held = b.if_(
@@ -2971,7 +2977,7 @@ fn branch_classes(p: &Program) -> Vec<Class> {
 #[test]
 fn narrows_a_branch_result_to_what_its_arms_answer() {
     let p = held_under(|b, _| b.constant(Class::Word, 3));
-    let narrowed = super::branch_bounds::narrow_branches(&p, None).expect("a narrower result");
+    let narrowed = super::branch_bounds::narrow_branches(&p, 16).expect("a narrower result");
     assert_eq!(returns(&narrowed), returns(&p));
     let bounds = Bounds::new(0, Some(9));
     assert_eq!(branch_classes(&narrowed), [Class::Bounded(bounds)]);
@@ -2984,7 +2990,7 @@ fn narrows_under_a_test_found_not_to_hold() {
     for (bounded, classes) in [(true, vec![up_to(9)]), (false, vec![])] {
         let (mut p, main) = test_support::program("main");
         p.define(main, |b, _| {
-            let x = opaque(b, 3);
+            let x = unknown(b, Class::Word, 3);
             let [zero, three, ten] = [0, 3, 10].map(|value| b.constant(Class::Word, value));
             let under = b.compare(Relation::Less, x, ten);
             let past = b.compare(Relation::Equal, under, zero);
@@ -2998,7 +3004,7 @@ fn narrows_under_a_test_found_not_to_hold() {
             );
             b.ret(&held);
         });
-        let narrowed = super::branch_bounds::narrow_branches(&p, None);
+        let narrowed = super::branch_bounds::narrow_branches(&p, 16);
         let found = narrowed.map_or(vec![], |narrowed| branch_classes(&narrowed));
         assert_eq!(found, classes);
     }
@@ -3009,7 +3015,7 @@ fn narrows_under_a_test_found_not_to_hold() {
 #[test]
 fn keeps_a_branch_result_an_arm_does_not_bound() {
     let p = held_under(|_, x| x);
-    assert!(super::branch_bounds::narrow_branches(&p, None).is_none());
+    assert!(super::branch_bounds::narrow_branches(&p, 16).is_none());
 }
 
 /// An arm answering a constant past what a 32-bit word holds bounds the
@@ -3019,8 +3025,8 @@ fn keeps_a_branch_result_an_arm_does_not_bound() {
 fn keeps_a_branch_result_a_word_past_the_word() {
     let past = 5_000_000_000;
     let p = held_under(|b, _| b.constant(Class::Word, past));
-    assert!(super::branch_bounds::narrow_branches(&p, Some(32)).is_none());
-    let narrowed = super::branch_bounds::narrow_branches(&p, Some(64)).expect("a narrower result");
+    assert!(super::branch_bounds::narrow_branches(&p, 32).is_none());
+    let narrowed = super::branch_bounds::narrow_branches(&p, 64).expect("a narrower result");
     assert_eq!(branch_classes(&narrowed), [up_to(past)]);
 }
 
@@ -3090,7 +3096,7 @@ fn below(limit: u64) -> impl Fn(&mut super::Builder, ValueId) -> (ValueId, bool)
 }
 
 fn narrowed_loop(p: &Program) -> Vec<Class> {
-    let narrowed = super::branch_bounds::narrow_branches(p, None).expect("a narrower loop");
+    let narrowed = super::branch_bounds::narrow_branches(p, 16).expect("a narrower loop");
     assert_eq!(returns(&narrowed), returns(p));
     loop_classes(&narrowed)
 }
@@ -3143,7 +3149,7 @@ fn narrows_a_count_up_beside_one_down_to_their_sum() {
         })[0];
         b.ret(&[ended]);
     });
-    let narrowed = super::branch_bounds::narrow_branches(&p, None).expect("a narrower loop");
+    let narrowed = super::branch_bounds::narrow_branches(&p, 16).expect("a narrower loop");
     assert_eq!(returns(&narrowed), returns(&p));
     assert_eq!(loop_classes(&narrowed), [up_to(200), up_to(205)]);
     let starts_converted = narrowed
@@ -3195,7 +3201,7 @@ fn narrows_a_value_a_loop_passes_on_unchanged() {
         })[0];
         b.ret(&[ended]);
     });
-    let narrowed = super::branch_bounds::narrow_branches(&p, None).expect("a narrower loop");
+    let narrowed = super::branch_bounds::narrow_branches(&p, 16).expect("a narrower loop");
     assert_eq!(returns(&narrowed), returns(&p));
     assert_eq!(loop_classes(&narrowed), [up_to(200), up_to(7)]);
 }
@@ -3204,7 +3210,7 @@ fn narrows_a_value_a_loop_passes_on_unchanged() {
 #[test]
 fn keeps_a_count_by_two_a_word() {
     let p = counted(200, not_zero, by(Binary::Sub, 2));
-    assert!(super::branch_bounds::narrow_branches(&p, None).is_none());
+    assert!(super::branch_bounds::narrow_branches(&p, 16).is_none());
 }
 
 /// Bytes `0x34, 0x12` read one at a time and joined little-endian, with a
@@ -3215,12 +3221,12 @@ fn joined_bytes(stored: Option<u64>) -> Program {
         let byte = Class::fixed(8);
         let table = b.data(&[0x34, 0x12]);
         let at = b.address_of(table);
-        let low = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), byte);
+        let low = b.load_as(Width::Byte, at, Offset::Bytes(0), byte);
         if let Some(stored) = stored {
             let value = b.constant(byte, stored);
-            b.store(super::Width::Byte, at, super::Offset::Bytes(1), value);
+            b.store(Width::Byte, at, Offset::Bytes(1), value);
         }
-        let high = b.load_as(super::Width::Byte, at, super::Offset::Bytes(1), byte);
+        let high = b.load_as(Width::Byte, at, Offset::Bytes(1), byte);
         let wide = Class::Bounded(Bounds::new(0, Some(0xFF00)));
         let shifted = b.shift(wide, super::Direction::Up, high, 8);
         let word = Class::Bounded(Bounds::new(0, Some(0xFFFF)));
@@ -3245,14 +3251,14 @@ fn reads_two_joined_bytes_as_a_word() {
     let joined = super::join_loads(&p, little_endian(16)).expect("a joined read");
     assert_eq!(returns(&joined), BigUint::from(0x1234_u32));
     let joined = super::prune::prune(joined);
-    let reads: Vec<super::Width> = joined
+    let reads: Vec<Width> = joined
         .walk(joined.function(joined.entry()).body().expect("a body"))
         .filter_map(|(op, _)| match *op {
             Op::Load { width, .. } => Some(width),
             _ => None,
         })
         .collect();
-    assert_eq!(reads, [super::Width::Bits16]);
+    assert_eq!(reads, [Width::Bits16]);
 }
 
 /// A store between the two reads may change the second byte, so they stay
@@ -3279,7 +3285,7 @@ fn joined_word(order: [u64; 4]) -> Program {
             let index = b.binary(Binary::Add, one, past);
             let address = b.binary(Binary::Add, start, index);
             let address = b.convert(Class::Address, address);
-            let read = b.load_as(super::Width::Byte, address, super::Offset::Bytes(0), byte);
+            let read = b.load_as(Width::Byte, address, Offset::Bytes(0), byte);
             let shifted = if k == 0 {
                 b.convert(Class::Word, read)
             } else {
@@ -3290,13 +3296,12 @@ fn joined_word(order: [u64; 4]) -> Program {
         }
         b.ret(&[joined.expect("four bytes")]);
     });
-    p.bind_word(super::WordWidth::new(64))
-        .expect("an unbound word");
+    p.bind_word(WordWidth::new(64)).expect("an unbound word");
     p
 }
 
 /// The widths of the reads left in `p`'s entry.
-fn reads(p: &Program) -> Vec<super::Width> {
+fn reads(p: &Program) -> Vec<Width> {
     p.walk(p.function(p.entry()).body().expect("a body"))
         .filter_map(|(op, _)| match *op {
             Op::Load { width, .. } => Some(width),
@@ -3313,7 +3318,7 @@ fn reads_four_adjacent_bytes_as_a_word() {
     assert_eq!(returns(&p), BigUint::from(0x1234_5678_u32));
     let joined = super::join_loads(&p, little_endian(64)).expect("a joined read");
     assert_eq!(returns(&joined), returns(&p));
-    assert_eq!(reads(&super::prune::prune(joined)), [super::Width::Bits32]);
+    assert_eq!(reads(&super::prune::prune(joined)), [Width::Bits32]);
     let halves = super::join_loads(&p, little_endian(16)).expect("a joined read");
     assert_eq!(returns(&halves), returns(&p));
     assert_eq!(reads(&super::prune::prune(halves)).len(), 3);
@@ -3344,7 +3349,7 @@ fn keeps_bytes_read_out_of_order() {
     assert_eq!(returns(&p), BigUint::from(0x3412_5678_u32));
     let joined = super::join_loads(&p, little_endian(64)).map_or(p, super::prune::prune);
     assert_eq!(returns(&joined), BigUint::from(0x3412_5678_u32));
-    assert!(!reads(&joined).contains(&super::Width::Bits32));
+    assert!(!reads(&joined).contains(&Width::Bits32));
 }
 
 /// Two bytes read from a table, the table released, and the bytes then
@@ -3357,8 +3362,8 @@ fn read_then_released(op: Binary) -> Program {
         let byte = Class::fixed(8);
         let table = b.data(&[40, 21]);
         let at = b.address_of(table);
-        let left = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), byte);
-        let right = b.load_as(super::Width::Byte, at, super::Offset::Bytes(1), byte);
+        let left = b.load_as(Width::Byte, at, Offset::Bytes(0), byte);
+        let right = b.load_as(Width::Byte, at, Offset::Bytes(1), byte);
         b.call(release, &[at]);
         let combined = b.binary_at(Class::Word, op, left, right);
         b.ret(&[combined]);
@@ -3403,9 +3408,9 @@ fn releases_after_a_difference_and_what_follows_it() {
         let byte = Class::fixed(8);
         let table = b.data(&[40, 21, 7]);
         let at = b.address_of(table);
-        let left = b.load_as(super::Width::Byte, at, super::Offset::Bytes(0), byte);
-        let right = b.load_as(super::Width::Byte, at, super::Offset::Bytes(1), byte);
-        let other = b.load_as(super::Width::Byte, at, super::Offset::Bytes(2), byte);
+        let left = b.load_as(Width::Byte, at, Offset::Bytes(0), byte);
+        let right = b.load_as(Width::Byte, at, Offset::Bytes(1), byte);
+        let other = b.load_as(Width::Byte, at, Offset::Bytes(2), byte);
         b.call(release, &[at]);
         let above = Class::Bounded(Bounds::new(256, Some(511)));
         let high = b.constant(Class::fixed(9), 256);
@@ -3427,7 +3432,7 @@ fn releases_after_a_difference_and_what_follows_it() {
 fn clamped(count: u64, asked: u64, also: bool) -> Program {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
-        let count = opaque(b, count);
+        let count = unknown(b, Class::Word, count);
         let four = b.constant(Class::Word, 4);
         let over = b.compare(Relation::Less, four, count);
         let range = Class::Bounded(Bounds::new(0, Some(4)));
@@ -3568,7 +3573,7 @@ fn a_sum_guarded_by_a_larger_sum_reads_within_the_window() {
     for (len, at) in [(10, 3), (10, 6), (10, 7), (3, 0), (100, 60)] {
         let compares = |read| {
             let source = window(len, at, read);
-            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = simplified(&source);
             let held = super::prune::prune(held);
             assert_eq!(returns(&held), returns(&source), "{len} {at} {read}");
             count(&held, |op| matches!(op, Op::Compare { .. }))
@@ -3622,7 +3627,7 @@ fn a_guard_of_a_narrowed_length_bounds_the_length() {
     for (len, at) in [(10, 3), (10, 6), (10, 7), (3, 0), (100, 60)] {
         let compares = |read, narrowed| {
             let source = window_of_a_word(len, at, read, narrowed);
-            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = simplified(&source);
             let held = super::prune::prune(held);
             assert_eq!(returns(&held), returns(&source), "{len} {at} {read}");
             count(&held, |op| matches!(op, Op::Compare { .. }))
@@ -3660,7 +3665,7 @@ fn a_length_less_a_number_is_below_the_length() {
     for (len, taken) in [(10, 1), (10, 7), (3, 3)] {
         for other in [false, true] {
             let source = less_a_number(len, taken, other);
-            let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+            let held = simplified(&source);
             let held = super::prune::prune(held);
             assert_eq!(returns(&held), returns(&source), "{len} {taken}");
             let compares = count(&held, |op| matches!(op, Op::Compare { .. }));
@@ -3700,7 +3705,7 @@ fn sum_worked_out_again(at: u64, by: u64, repeated: bool, again: Class) -> Progr
 /// How many comparisons [`sum_worked_out_again`] is left without.
 fn answered(at: u64, by: u64, repeated: bool, again: Class) -> usize {
     let source = sum_worked_out_again(at, by, repeated, again);
-    let held = super::simplify::simplify(&source, super::Optimization::Unspecified);
+    let held = simplified(&source);
     let held = super::prune::prune(held);
     assert_eq!(returns(&held), returns(&source), "{at} {by}");
     count(&source, |op| matches!(op, Op::Compare { .. }))

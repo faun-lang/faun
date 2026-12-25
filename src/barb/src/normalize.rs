@@ -19,7 +19,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow, Xor};
 use super::budget::{Budget, FoldLimits, outgrows};
-use super::constant::OwnedConstant;
+use super::constant::{DecodedConstructor, OwnedConstant};
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::inline::{InlineLimits, Inlining};
 use super::recognised::Recognised;
@@ -869,39 +869,22 @@ impl Rewrite<'_> {
         Some((ctor, atoms))
     }
 
-    /// A known value's constructor and its fields, each a known value.
+    /// Returns the constructor and fields of a known value. A long list isn't
+    /// split, because each of its fields would be a copy.
     fn known_fields(
         &mut self,
         value: super::ConstId,
     ) -> Option<(super::CtorId, Vec<super::ConstId>)> {
         let constant = self.program.constant(value);
-        let ctor = constant.constructor();
-        let owner = constant.owner();
-        let fields: Vec<_> = match constant.view() {
-            super::ConstantView::Constructor(view) => {
-                let mut budget = Budget::new(FoldLimits::default());
-                let fields = view.fields_within(&mut budget).ok()?;
-                fields
-                    .into_iter()
-                    .map(|field| field.to_owned(&mut budget))
-                    .collect::<Result<Vec<_>, _>>()
-                    .ok()?
-                    .into_iter()
-                    .map(|value| self.program.intern_owned(&value))
-                    .collect()
-            }
-            super::ConstantView::Natural(number) => {
-                let number = number.to_biguint();
-                if number == num_bigint::BigUint::default() {
-                    Vec::new()
-                } else {
-                    let before = number - 1u8;
-                    vec![self.program.intern_natural(owner, &before).ok()?]
-                }
-            }
-            super::ConstantView::Spine(_) => return None,
-        };
-        Some((ctor, fields))
+        if matches!(constant.view(), super::ConstantView::Spine(_))
+            && constant.encoded_len() > LONG_REST
+        {
+            return None;
+        }
+        let mut budget = Budget::new(FoldLimits::default());
+        let DecodedConstructor { ctor, fields } = constant.parts(&mut budget).ok()?;
+        let fields = fields.iter().map(|field| self.program.intern_owned(field));
+        Some((ctor, fields.collect()))
     }
 
     /// The arm binds no fields, so its local levels already match the insertion

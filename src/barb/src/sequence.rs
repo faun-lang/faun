@@ -2,7 +2,7 @@
 //! buffer implementations. Recognition does not depend on function names.
 
 use super::recognised::Recognised;
-use super::walk::{bound, split_arms, top_match};
+use super::walk::{bound, only_builds_values, split_arms, top_match};
 use super::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, TypeId, TypeShape};
 use super::{Builder, SequenceOperation, type_shape};
 
@@ -96,9 +96,6 @@ pub(super) fn reverses(program: &Program, id: FnId) -> bool {
     let &[Atom(first), Atom(second)] = program.atoms(args) else {
         return false;
     };
-    if again != id || first.index() != 2 + shape.recursive {
-        return false;
-    }
     let Some(pushed) = bound(program, push_arm.body, 4, second.index()) else {
         return false;
     };
@@ -106,7 +103,10 @@ pub(super) fn reverses(program: &Program, id: FnId) -> bool {
         return false;
     };
     let fields = program.atoms(fields);
-    ctor == shape.push
+    again == id
+        && first.index() == 2 + shape.recursive
+        && only_builds_values(program, push_arm.body)
+        && ctor == shape.push
         && fields[shape.recursive].0.index() == 1
         && fields[1 - shape.recursive].0.index() == 3 - shape.recursive
 }

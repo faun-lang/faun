@@ -1864,3 +1864,29 @@ fn joins_before_list_are_linear() {
     );
     assert_eq!(package.run(), 400_000 % 256);
 }
+
+/// The compiler replaces a function that only reverses a list with a routine of
+/// its own. This one also writes a line for each element.
+#[test]
+fn reversal_with_an_effect_keeps_it() {
+    let package = support::Package::new(
+        "reversal-with-an-effect",
+        r#"reverse!(hosts, onto) -> hosts is (
+             [] then onto
+             [host, *rest] then (
+               host.print!("seen\n")
+               reverse!(rest, [host, *onto])
+             )
+           )
+
+           main!(host) -> (
+             reversed = reverse!([host, host], [])
+             host.print!("${reversed.size()}\n")
+             host.exit!(0)
+           )"#,
+    );
+    for target in support::MACHINES {
+        let ran = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(ran.stdout, "seen\nseen\n2\n", "{target}");
+    }
+}

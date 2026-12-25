@@ -13,6 +13,7 @@
 //! that are known at compile time.
 
 use super::{Program, Watch, common, prune, simplify};
+use crate::platform::Routines;
 
 /// The most times the `thread` pass runs.
 const THREADS: usize = 4;
@@ -55,34 +56,26 @@ pub(crate) fn swept(
     rewrite(&program).map_or(program, prune)
 }
 
-/// The facts about the target that the passes after lowering use.
-#[derive(Clone, Copy, Debug, Default)]
+/// The facts about the target that the passes after lowering use. The program
+/// itself has the size of a word.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Lowered {
-    /// The width of the target's word. The program has no layout yet to give
-    /// it.
-    pub(crate) word: Option<u16>,
-    pub(crate) longest_list: Option<u64>,
+    /// The most elements that a list can have.
+    pub(crate) longest_list: u64,
 }
 
-impl Lowered {
-    /// Returns the word's width if the machine has room for larger, faster
-    /// code.
-    fn ample(&self) -> Option<u16> {
-        self.word.filter(|&word_bits| word_bits >= UNROLLING_WORD)
-    }
-
-    fn optimization(&self) -> Optimization {
-        self.word.map_or(Optimization::Unspecified, |word_bits| {
-            Optimization::Lowered { word_bits }
-        })
-    }
+/// The size of a word in bits, if the target has room to trade code size for
+/// speed.
+fn ample_word(program: &Program) -> Option<u16> {
+    let word = program.word().bits();
+    (word >= UNROLLING_WORD).then_some(word)
 }
 
 /// Runs only for 64-bit words. The pieces are added one at a time, and there
 /// the total length of several lists always fits in a word.
-fn unnest_joins(program: Program, machine: &Lowered) -> Program {
+fn unnest_joins(program: Program) -> Program {
     rewritten(program, |p| {
-        let is_wide = machine.word == Some(64);
+        let is_wide = p.word().bits() == 64;
         is_wide.then(|| super::unnest_joins::unnest_joins(p))?
     })
 }
@@ -90,13 +83,13 @@ fn unnest_joins(program: Program, machine: &Lowered) -> Program {
 const SHAPES: &[Pass<Lowered>] = &[
     ("unbuilt-joins", |program, machine| {
         rewritten(program, |p| {
-            super::unbuilt_joins::limit_lengths(p, machine.longest_list?)
+            super::unbuilt_joins::limit_lengths(p, machine.longest_list)
         })
     }),
-    ("unnest-joins", unnest_joins),
+    ("unnest-joins", |program, _| unnest_joins(program)),
     ("fronts", |program, machine| {
         rewritten(program, |p| {
-            super::fronts::fronts(p, machine.word, machine.longest_list)
+            super::fronts::fronts(p, p.word().bits(), machine.longest_list)
         })
     }),
 ];
@@ -105,35 +98,37 @@ const SHAPES: &[Pass<Lowered>] = &[
 /// Then they resolve branches that an earlier branch decides, and narrow values
 /// to the ranges that branches prove.
 const REDUCTION: &[Pass<Lowered>] = &[
-    ("simplify", |program, machine| {
-        simplify(&program, machine.optimization())
+    ("simplify", |program, _| {
+        simplify(&program, Optimization::Lowered)
     }),
     // If every arm of a branch computes the same sum or product, it is computed
     // before the branch.
-    ("arm-sums", |program, machine| {
-        rewritten(program, |p| super::arm_sums::arm_sums(p, machine.word?))
+    ("arm-sums", |program, _| {
+        rewritten(program, |p| super::arm_sums::arm_sums(p, p.word().bits()))
     }),
     // A natural that a loop doesn't change is converted to a word before the
     // loop.
-    ("steady-words", |program, machine| {
+    ("steady-words", |program, _| {
         rewritten(program, |p| {
-            super::steady_words::steady_words(p, machine.word?)
+            super::steady_words::steady_words(p, p.word().bits())
         })
     }),
     // A sum only compared with a number is not added.
-    ("word-sums", |program, machine| {
-        swept(program, |p| super::word_sums::word_sums(p, machine.word?))
+    ("word-sums", |program, _| {
+        swept(program, |p| super::word_sums::word_sums(p, p.word().bits()))
     }),
     // A sum of naturals that is only compared with small numbers is computed in
     // a word.
-    ("index-sums", |program, machine| {
-        rewritten(program, |p| super::index_sums::index_sums(p, machine.word?))
+    ("index-sums", |program, _| {
+        rewritten(program, |p| {
+            super::index_sums::index_sums(p, p.word().bits())
+        })
     }),
     ("common", |program, _| common(program)),
     // Work that is the same in every round of a loop moves before the loop.
-    ("hoist", |program, machine| {
+    ("hoist", |program, _| {
         rewritten(program, |p| {
-            super::hoist::hoist(p, machine.ample()?).map(|hoisted| common(prune(hoisted)))
+            super::hoist::hoist(p, ample_word(p)?).map(|hoisted| common(prune(hoisted)))
         })
     }),
     ("prefixes", |program, _| {
@@ -157,20 +152,18 @@ const REDUCTION: &[Pass<Lowered>] = &[
     // This simplifies first, which exposes how float comparisons order their
     // operands. The thresholds that it finds then bound the results of
     // branches.
-    ("orders", |program, machine| {
+    ("orders", |program, _| {
         swept(program, |p| {
-            simplify::simplify_orders(p, machine.optimization())
+            simplify::simplify_orders(p, Optimization::Lowered)
         })
     }),
     // Consecutive branches on the same condition become one branch, and results
     // passed between them are no longer read. Values that only one arm reads
     // are first moved into that arm, so that they don't separate two branches.
-    ("join-ifs", |mut program, machine| match machine.word {
-        Some(word_bits) => {
-            super::sink::sink(&mut program);
-            prune(super::merge_ifs(&program, usize::MAX, word_bits))
-        }
-        None => program,
+    ("join-ifs", |mut program, _| {
+        super::sink::sink(&mut program);
+        let word = program.word().bits();
+        prune(super::merge_ifs(&program, usize::MAX, word))
     }),
     // Resolving one branch can put another right after the branch that decides
     // it, so this pass repeats a few times.
@@ -184,24 +177,24 @@ const REDUCTION: &[Pass<Lowered>] = &[
         program
     }),
     // A natural that a branch found to be small is a plain number in that arm.
-    ("guarded-naturals", |program, machine| {
+    ("guarded-naturals", |program, _| {
         swept(program, |p| {
-            super::guarded_naturals::guarded_naturals(p, machine.word?)
+            super::guarded_naturals::guarded_naturals(p, p.word().bits())
         })
     }),
     // A branch's results get the narrowest class that fits what its arms yield.
-    ("branch-bounds", |program, machine| {
+    ("branch-bounds", |program, _| {
         swept(program, |p| {
-            super::branch_bounds::narrow_branches(p, machine.word)
+            super::branch_bounds::narrow_branches(p, p.word().bits())
         })
     }),
     // A chain of tests of one value becomes a single test.
     ("chains", |program, _| swept(program, super::chain::chains)),
     // Code that tests a count once for each of several elements first tests
     // whether the count is enough for all of them.
-    ("whole-rounds", |program, machine| {
+    ("whole-rounds", |program, _| {
         swept(program, |p| {
-            machine.ample()?;
+            ample_word(p)?;
             super::whole_rounds::ask_totals(p)
         })
     }),
@@ -251,28 +244,24 @@ pub(crate) fn pass_names() -> impl Iterator<Item = &'static str> {
 /// They renumber values, instructions and regions, so an ID of one of those is
 /// not valid afterwards. The IDs of data, globals, names and functions stay the
 /// same.
+///
+/// # Panics
+/// If the program was lowered for a word of another size.
 #[must_use]
-pub fn optimize(program: &Program) -> Program {
-    reduced(program.clone(), Lowered::default(), &mut |_, _| {})
-}
-
-/// Does the same as [`optimize`] for a program that was just lowered for a
-/// target with words of `word_bits` bits.
-#[must_use]
-pub fn optimize_lowered(program: &Program, word_bits: u16) -> Program {
+pub fn optimize(program: &Program, word_bits: u16) -> Program {
     let machine = Lowered {
-        word: Some(word_bits),
-        longest_list: None,
+        longest_list: Routines::default().with_word(word_bits).longest_list(),
     };
-    reduced(program.clone(), machine, &mut |_, _| {})
+    let mut program = program.clone();
+    program
+        .bind_word(super::WordWidth::new(word_bits))
+        .unwrap_or_else(|error| panic!("optimized for another target: {error}"));
+    reduced(program, machine, &mut |_, _| {})
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Optimization {
-    Unspecified,
-    Lowered {
-        word_bits: u16,
-    },
+    Lowered,
     Legalized {
         constant_division_bits: u16,
         software_division: bool,
@@ -285,7 +274,7 @@ pub(crate) fn optimize_lowering(program: Program, machine: Lowered, watch: Watch
     watch("accumulate", &accumulated);
     // This comes last because it writes each branch it finds twice.
     let in_words = rewritten(accumulated, |p| {
-        let fits = machine.word == Some(64);
+        let fits = p.word().bits() == 64;
         let mut written = prune(fits.then(|| super::signed_words::signed_words(p))??);
         super::drop_unwritten(&mut written);
         Some(written)
@@ -299,7 +288,7 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
     let mut program = run(shaped, &machine, REDUCTION, &mut *watch);
     let mut is_written_out = false;
     for (name, write_out) in ROUNDS {
-        if machine.ample().is_some()
+        if ample_word(&program).is_some()
             && let Some(written) = write_out(&program)
         {
             program = written;
@@ -314,7 +303,7 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
             }
         }
         // Unrolling a loop over a few pieces leaves one join for each piece.
-        program = prune(unnest_joins(program, &machine));
+        program = prune(unnest_joins(program));
     }
     super::drop_unwritten(&mut program);
     watch("reduce", &program);

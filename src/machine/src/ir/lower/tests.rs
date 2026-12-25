@@ -978,7 +978,7 @@ fn passes_wrapped_string_as_bytes() {
 
     // Lowering also writes the `Str` itself. Nothing reads that once the call
     // takes the bytes, so only the bytes are left.
-    let machine = crate::ir::optimize(&lower_built(&source, &Routines::builtin()).unwrap());
+    let machine = crate::ir::optimize(&lower_built(&source, &Routines::builtin()).unwrap(), 64);
     assert_eq!(machine.data(), b"hi\n");
 }
 

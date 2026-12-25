@@ -16,7 +16,7 @@ use std::rc::Rc;
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
-use super::copy::{self, Scope};
+use super::copy::{self, Scope, UNREAD};
 use super::recognised::Recognised;
 use super::walk;
 use super::{
@@ -200,9 +200,6 @@ struct Fusion<'a> {
     within: FnId,
     reading: Vec<FnId>,
 }
-
-/// An invalid local makes any accidental read fail validation.
-const UNREAD: Atom = Atom(Local(u32::MAX));
 
 /// Stands for the rest of the list. A consumer only passes it to another call
 /// of a consumer, and fusion replaces that call.
@@ -486,43 +483,10 @@ impl Fusion<'_> {
         let walk::TopMatch {
             subject: list,
             arms,
-        } = self.consumer_match(body, arity)?;
+        } = walk::top_match(self.program, body)?;
         let ty = self.program.params(id)[list];
         let step = self.consumes(arms, ty, arity, list, Some(id))?;
         Some(Consumer { list, step })
-    }
-
-    // Specialization can leave unused constants before the match, which this
-    // ignores. They are only removed from the copy, because removing them from
-    // the definition here would change when later cleanup schedules other work.
-    fn consumer_match(&mut self, body: Body, arity: usize) -> Option<walk::TopMatch> {
-        if body.bindings.is_empty() || self.runs.is_none() {
-            return walk::top_match(self.program, body);
-        }
-        let Expr::Match(on, _) = self.program.expr(body.tail) else {
-            return None;
-        };
-        let bindings = self.program.bindings(body.bindings);
-        if on.0.index() >= arity
-            || bindings
-                .iter()
-                .any(|&id| !matches!(self.program.expr(id), Expr::Static(_)))
-        {
-            return None;
-        }
-        let limit = arity + bindings.len();
-        if walk::within(self.program, body)
-            .flat_map(|id| walk::operands(self.program, id))
-            .any(|a| (arity..limit).contains(&a.0.index()))
-        {
-            return None;
-        }
-        let mut locals: Vec<_> = (0..arity).map(|i| Atom(Local::at(i))).collect();
-        locals.resize(limit, UNREAD);
-        let mut scope = Scope::at(arity);
-        let result = copy::expr(self.program, body.tail, &locals, &mut scope, None);
-        let body = copy::close(self.program, scope, result);
-        walk::top_match(self.program, body)
     }
 
     fn consumes(

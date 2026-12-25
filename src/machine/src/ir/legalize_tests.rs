@@ -399,7 +399,7 @@ fn tests_that_two_naturals_are_small_at_once() {
         });
         let config = fixed_heap(64, 512);
         let scalar = legalize(&p, config).unwrap();
-        let scalar = simplify(&scalar, Optimization::Unspecified);
+        let scalar = simplify(&scalar, Optimization::Lowered);
         let scalar = prune(scalar);
         validate(&scalar).unwrap();
         let body = scalar.function(main).body().unwrap();
@@ -713,14 +713,11 @@ fn counts_cell_fields_that_need_their_own_claim() {
     use FieldUse::{AfterRelease, AfterReuse, Read, Return, StoreInList};
     for usage in [Read, AfterRelease, AfterReuse, Return, StoreInList] {
         let (source, read) = read_natural_field(usage);
-        let owned = ownership::owned_parameters(&source);
-        assert_eq!(
-            ownership::taken(&owned, read),
-            [matches!(usage, AfterRelease | AfterReuse)]
-        );
+        let owned = test_support::owned_parameters(&source);
+        assert_eq!(owned[read], [matches!(usage, AfterRelease | AfterReuse)]);
         for bits in [16, 32, 64] {
             let config = fixed_heap(bits, 512);
-            let placed = claims::place(&source, bits, config.heap);
+            let placed = insert_claims(&source, &config);
             check_field_claim(&placed, read, usage);
             let legalized = legalize(&source, config).unwrap();
             let number = BigUint::from((1u64 << (bits - 1)) + 23);

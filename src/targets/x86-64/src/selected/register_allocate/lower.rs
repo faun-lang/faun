@@ -19,7 +19,7 @@ use crate::selected::{
 use crate::system::ProgramUses;
 use crate::system::{FMA, Raw, System};
 use faun_machine::ir::byte_lanes::{Chunk, Goal, Step};
-use faun_machine::ir::{Direction, Line, Offset, Program, Width};
+use faun_machine::ir::{Direction, Line, Offset, Program, ValueFacts, ValueId, Width};
 use faun_regalloc::lowering::{Assigned, Side, Uses};
 use faun_regalloc::parallel_copy::{self, MovePlan};
 use faun_regalloc::registers::SpillSlot;
@@ -100,9 +100,7 @@ struct Compared {
 pub(super) struct Assignment<'a> {
     pub(super) chunks: &'a [Chunk],
     pub(super) source: &'a Program,
-    /// Whether each division of the source divides by a number that cannot
-    /// be zero there, indexed by the value it writes.
-    pub(super) nonzero_divisors: &'a [bool],
+    pub(super) facts: &'a ValueFacts,
     pub(super) selected: &'a Selected,
     pub(super) liveness: &'a Liveness,
     pub(super) allocation: &'a Allocation,
@@ -123,9 +121,9 @@ pub(super) fn lower(
 
 struct Lowering<'a> {
     chunks: &'a [Chunk],
-    nonzero_divisors: &'a [bool],
     source: &'a Program,
     entry: FunctionId,
+    facts: &'a ValueFacts,
     selected: &'a Selected,
     liveness: &'a Liveness,
     allocation: &'a Allocation,
@@ -175,9 +173,9 @@ impl<'a> Lowering<'a> {
         Self {
             selected,
             chunks: assignment.chunks,
-            nonzero_divisors: assignment.nonzero_divisors,
             source: assignment.source,
             entry,
+            facts: assignment.facts,
             liveness: assignment.liveness,
             allocation: assignment.allocation,
             order: assignment.order,
@@ -979,10 +977,9 @@ impl<'a> Lowering<'a> {
                 } else {
                     Division::Quotient
                 };
+                // Selection numbers a register as the value it holds.
                 let nonzero = inst.result.is_some_and(|result| {
-                    self.nonzero_divisors
-                        .get(result.index())
-                        .is_some_and(|&nonzero| nonzero)
+                    self.facts.divides_by_nonzero(ValueId::at(result.index()))
                 });
                 self.emit_division(division, operands[0], operands[1], reg(1)?, nonzero);
             }

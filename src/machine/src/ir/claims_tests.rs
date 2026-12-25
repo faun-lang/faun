@@ -1,5 +1,5 @@
 use super::test_support::returned;
-use super::{Binary, Class, Op, Program, Relation, claims::place, validate};
+use super::{Binary, Class, Op, Program, Relation, validate};
 use super::{BufferPosition, BufferSlice};
 use crate::ir::test_support::{self, BUFFERS};
 
@@ -40,12 +40,7 @@ fn moves_claim_only_at_last_use() {
         b.ret(&[sum]);
     });
     validate(&p).unwrap();
-    let placed = place(
-        &p,
-        64,
-        super::natural::Heap::Requested { first_bytes: 1024 },
-    );
-    validate(&placed).unwrap();
+    let placed = test_support::placed(&p);
     assert_eq!(counted(&p), (0, 0));
     assert_eq!(counted(&placed), (1, 2));
     assert_eq!(returned(&placed, placed.entry()), returned(&p, p.entry()));
@@ -72,12 +67,7 @@ fn skips_claim_for_word_sized_natural() {
         b.ret(&result);
     });
     validate(&p).unwrap();
-    let placed = place(
-        &p,
-        64,
-        super::natural::Heap::Requested { first_bytes: 1024 },
-    );
-    validate(&placed).unwrap();
+    let placed = test_support::placed(&p);
     assert_eq!(counted(&placed), (0, 0));
     assert_eq!(returned(&placed, placed.entry()), returned(&p, p.entry()));
 }
@@ -89,16 +79,10 @@ fn skips_claim_for_word_sized_natural() {
 /// the function borrows the buffer from its caller.
 #[test]
 fn borrows_unchanged_loop_state() {
-    use super::ownership::owned_parameters;
     let (p, sum) = summed();
     validate(&p).unwrap();
-    assert!(!owned_parameters(&p)[sum.index()][0]);
-    let placed = place(
-        &p,
-        64,
-        super::natural::Heap::Requested { first_bytes: 1024 },
-    );
-    validate(&placed).unwrap();
+    assert!(!test_support::owned_parameters(&p)[sum][0]);
+    let placed = test_support::placed(&p);
     let body = placed.function(sum).body().unwrap();
     assert_eq!(
         placed
@@ -175,12 +159,7 @@ fn assert_self_join_shares_claim(
         b.ret(&[first]);
     });
     validate(&p).unwrap();
-    let placed = place(
-        &p,
-        64,
-        super::natural::Heap::Requested { first_bytes: 1024 },
-    );
-    validate(&placed).unwrap();
+    let placed = test_support::placed(&p);
     assert_eq!(counted(&placed).0, 0);
     assert_eq!(returned(&placed, placed.entry()), [expected.into()]);
 }
@@ -258,12 +237,7 @@ fn borrows_element_of_borrowed_buffer() {
     for (grown, claims) in [(false, 0), (true, 1)] {
         let (p, read) = row_read(grown);
         validate(&p).unwrap();
-        let placed = place(
-            &p,
-            64,
-            super::natural::Heap::Requested { first_bytes: 1024 },
-        );
-        validate(&placed).unwrap();
+        let placed = test_support::placed(&p);
         let body = placed.function(read).body().unwrap();
         let count = |claim: bool| {
             placed
@@ -287,12 +261,7 @@ fn borrows_element_of_borrowed_buffer() {
 fn keeps_buffer_whose_address_a_nonreturning_call_reads() {
     let (p, stop) = stopped_with_a_message();
     validate(&p).unwrap();
-    let placed = place(
-        &p,
-        64,
-        super::natural::Heap::Requested { first_bytes: 1024 },
-    );
-    validate(&placed).unwrap();
+    let placed = test_support::placed(&p);
     let body = placed.function(placed.entry()).body().unwrap();
     let ops = placed.ops(body);
     let pushed: Vec<_> = placed
@@ -353,11 +322,7 @@ fn counts_a_remainder_by_a_divisor_that_may_be_zero() {
             let word = b.convert(Class::Word, remainder);
             b.ret(&[word]);
         });
-        let placed = place(
-            &p,
-            64,
-            super::natural::Heap::Requested { first_bytes: 1024 },
-        );
+        let placed = test_support::placed(&p);
         counted(&placed).1
     };
     assert_eq!(releases(None), releases(Some(3)) + 1);
@@ -432,12 +397,7 @@ fn picked(filled: bool) -> Program {
 #[test]
 fn leaves_inactive_slot_unreleased() {
     let p = picked(false);
-    let placed = place(
-        &p,
-        64,
-        super::natural::Heap::Requested { first_bytes: 1024 },
-    );
-    validate(&placed).unwrap();
+    let placed = test_support::placed(&p);
     assert_eq!(counted(&placed), (0, 1));
     assert_eq!(returned(&placed, placed.entry()), [7u8.into()]);
 }
@@ -447,12 +407,7 @@ fn leaves_inactive_slot_unreleased() {
 #[test]
 fn releases_slot_another_return_fills() {
     let p = picked(true);
-    let placed = place(
-        &p,
-        64,
-        super::natural::Heap::Requested { first_bytes: 1024 },
-    );
-    validate(&placed).unwrap();
+    let placed = test_support::placed(&p);
     assert_eq!(counted(&placed), (0, 2));
     assert_eq!(returned(&placed, placed.entry()), [7u8.into()]);
 }
@@ -481,12 +436,7 @@ fn a_repeated_loop_result_moves_one_claim_and_acquires_the_other() {
         let sum = b.binary(Binary::Add, left, right);
         b.ret(&[sum]);
     });
-    let placed = place(
-        &p,
-        64,
-        super::natural::Heap::Requested { first_bytes: 1024 },
-    );
-    validate(&placed).unwrap();
+    let placed = test_support::placed(&p);
     assert_eq!(counted(&placed), (1, 2));
     assert_eq!(returned(&placed, placed.entry()), [14u8.into()]);
 }
@@ -541,9 +491,7 @@ fn natural_read(kept: bool) -> (usize, usize) {
         b.ret(&[same]);
     });
     validate(&p).unwrap();
-    let heap = super::natural::Heap::Requested { first_bytes: 1024 };
-    let placed = place(&p, 64, heap);
-    validate(&placed).unwrap();
+    let placed = test_support::placed(&p);
     assert_eq!(returned(&placed, placed.entry()), [1u8.into()]);
     let body = placed.function(read).body().unwrap();
     let count = |wanted: fn(&Op) -> bool| placed.every(body).filter(|op| wanted(op)).count();

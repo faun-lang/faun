@@ -42,7 +42,7 @@ impl<'a> Walk<'a> {
 impl Pass<'_> {
     pub(super) fn reusable_map(&self, id: FunctionId) -> Option<&Map> {
         let map = self.reuse.maps.get(&id)?;
-        self.owned[id.index()][0].then_some(map)
+        self.owned[id][0].then_some(map)
     }
 
     pub(super) fn map(&self, b: &mut Builder, body: RegionId, params: &[ValueId], map: &Map) {
