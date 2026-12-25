@@ -488,10 +488,7 @@ fn retains_constructor_payload() {
         program.signature(unwrap.params),
         [
             Class::fixed(1),
-            Class::Bounded(barb::Bounds {
-                low: 0,
-                high: Some(511)
-            })
+            Class::Bounded(barb::Bounds::new(0, Some(511)))
         ],
         "{}",
         program.render()

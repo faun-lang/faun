@@ -222,10 +222,7 @@ pub fn odd_conversion() -> Program {
 #[must_use]
 pub fn narrows_before_a_conversion_that_keeps() -> Program {
     let nine = Class::fixed(9);
-    let top = Class::Bounded(barb::Bounds {
-        low: 511,
-        high: Some(511),
-    });
+    let top = Class::Bounded(barb::Bounds::new(511, Some(511)));
     let (mut program, main) = Program::new("main");
     let check = program.declare("convert", &[Class::Word], &[Class::Word]);
     program.define(check, |b, args| {

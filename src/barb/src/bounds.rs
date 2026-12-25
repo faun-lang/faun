@@ -28,17 +28,19 @@ pub enum BitwiseMerge {
 }
 
 impl Bounds {
+    #[must_use]
+    pub const fn new(low: u64, high: Option<u64>) -> Self {
+        Self { low, high }
+    }
+
     /// Nothing is known, so anything is possible.
-    pub const ANY: Self = Self { low: 0, high: None };
+    pub const ANY: Self = Self::new(0, None);
 
     /// And no number at all, which is where a walk starts: a name nothing
     /// has reached yet holds nothing, rather than holding anything. Starting
     /// at anything would be sound and would stay there, since what is known
     /// only ever grows.
-    pub const NOTHING: Self = Self {
-        low: 1,
-        high: Some(0),
-    };
+    pub const NOTHING: Self = Self::new(1, Some(0));
 
     #[must_use]
     pub const fn is_nothing(self) -> bool {
@@ -48,10 +50,7 @@ impl Bounds {
     /// Exactly this.
     #[must_use]
     pub const fn at(value: u64) -> Self {
-        Self {
-            low: value,
-            high: Some(value),
-        }
+        Self::new(value, Some(value))
     }
 
     /// Either of two, which is what a match holds where its arms disagree.
@@ -63,10 +62,10 @@ impl Bounds {
         if other.is_nothing() {
             return self;
         }
-        Self {
-            low: self.low.min(other.low),
-            high: self.high.zip(other.high).map(|(a, b)| a.max(b)),
-        }
+        Self::new(
+            self.low.min(other.low),
+            self.high.zip(other.high).map(|(a, b)| a.max(b)),
+        )
     }
 
     /// One more, which is what a constructor of a number answers.
@@ -75,10 +74,10 @@ impl Bounds {
         if self.is_nothing() {
             return self;
         }
-        Self {
-            low: self.low.saturating_add(1),
-            high: self.high.and_then(|high| high.checked_add(1)),
-        }
+        Self::new(
+            self.low.saturating_add(1),
+            self.high.and_then(|high| high.checked_add(1)),
+        )
     }
 
     /// One less, stopping at zero, which is what taking one apart holds.
@@ -87,10 +86,10 @@ impl Bounds {
         if self.is_nothing() {
             return self;
         }
-        Self {
-            low: self.low.saturating_sub(1),
-            high: self.high.map(|high| high.saturating_sub(1)),
-        }
+        Self::new(
+            self.low.saturating_sub(1),
+            self.high.map(|high| high.saturating_sub(1)),
+        )
     }
 
     /// Both together, which is what adding them answers.
@@ -99,25 +98,24 @@ impl Bounds {
         if self.is_nothing() || other.is_nothing() {
             return Self::NOTHING;
         }
-        Self {
-            low: self.low.saturating_add(other.low),
-            high: self
-                .high
+        Self::new(
+            self.low.saturating_add(other.low),
+            self.high
                 .zip(other.high)
                 .and_then(|(a, b)| a.checked_add(b)),
-        }
+        )
     }
 
     /// The intersection is what a branch establishes in addition to its input.
     #[must_use]
     pub fn and(self, other: Self) -> Self {
-        let both = Self {
-            low: self.low.max(other.low),
-            high: match (self.high, other.high) {
+        let both = Self::new(
+            self.low.max(other.low),
+            match (self.high, other.high) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             },
-        };
+        );
         if both.is_nothing() {
             Self::NOTHING
         } else {
@@ -130,10 +128,10 @@ impl Bounds {
         if self.is_nothing() || other.is_nothing() {
             return Self::NOTHING;
         }
-        Self {
-            low: other.high.map_or(0, |b| self.low.saturating_sub(b)),
-            high: self.high.map(|a| a.saturating_sub(other.low)),
-        }
+        Self::new(
+            other.high.map_or(0, |b| self.low.saturating_sub(b)),
+            self.high.map(|a| a.saturating_sub(other.low)),
+        )
     }
 
     #[must_use]
@@ -144,13 +142,12 @@ impl Bounds {
         if self.high == Some(0) || other.high == Some(0) {
             return Self::at(0);
         }
-        Self {
-            low: self.low.saturating_mul(other.low),
-            high: self
-                .high
+        Self::new(
+            self.low.saturating_mul(other.low),
+            self.high
                 .zip(other.high)
                 .and_then(|(a, b)| a.checked_mul(b)),
-        }
+        )
     }
 
     #[must_use]
@@ -161,14 +158,14 @@ impl Bounds {
         if other.high == Some(0) {
             return Self::at(0);
         }
-        Self {
-            low: if other.low == 0 {
+        Self::new(
+            if other.low == 0 {
                 0
             } else {
                 other.high.map_or(0, |b| self.low / b)
             },
-            high: self.high.map(|a| a / other.low.max(1)),
-        }
+            self.high.map(|a| a / other.low.max(1)),
+        )
     }
 
     #[must_use]
@@ -187,7 +184,7 @@ impl Bounds {
                 (a, b) => a.or(b),
             }
         };
-        Self { low: 0, high }
+        Self::new(0, high)
     }
 
     /// What a bitwise and of the two can be: no bit either lacks, so no
@@ -197,13 +194,13 @@ impl Bounds {
         if self.is_nothing() || other.is_nothing() {
             return Self::NOTHING;
         }
-        Self {
-            low: 0,
-            high: match (self.high, other.high) {
+        Self::new(
+            0,
+            match (self.high, other.high) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             },
-        }
+        )
     }
 
     /// What a bitwise or, or exclusive or, of the two can be: no bit above
@@ -217,13 +214,13 @@ impl Bounds {
             let widest = a.max(b);
             u64::MAX.checked_shr(widest.leading_zeros()).unwrap_or(0)
         });
-        Self {
-            low: match operation {
+        Self::new(
+            match operation {
                 BitwiseMerge::Or => self.low.max(other.low),
                 BitwiseMerge::Xor => 0,
             },
             high,
-        }
+        )
     }
 
     /// Powers are monotone in both operands for positive bases. If the
@@ -243,15 +240,15 @@ impl Bounds {
                 .and_then(|exponent| base.checked_pow(exponent)),
             None => None,
         };
-        Self {
-            low: if self.low == 0 {
+        Self::new(
+            if self.low == 0 {
                 0
             } else {
                 self.low
                     .saturating_pow(u32::try_from(exponent.low).unwrap_or(u32::MAX))
             },
             high,
-        }
+        )
     }
 
     /// How many bits hold every number this could be, where anything does.
@@ -289,10 +286,7 @@ mod tests {
     #[test]
     fn spells_empty_intersection_one_way() {
         let above = Bounds::at(9);
-        let below = Bounds {
-            low: 0,
-            high: Some(3),
-        };
+        let below = Bounds::new(0, Some(3));
         assert_eq!(above.and(below), Bounds::NOTHING);
         assert_eq!(below.and(above), Bounds::NOTHING);
         assert_eq!(below.and(Bounds::at(3)), Bounds::at(3));

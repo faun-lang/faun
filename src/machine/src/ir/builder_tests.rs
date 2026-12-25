@@ -113,10 +113,7 @@ fn written(build: impl FnOnce(&mut Builder) -> ValueId) -> (Op, Class) {
 
 #[test]
 fn writes_converted_constant_as_constant() {
-    let digit = Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(9),
-    });
+    let digit = Class::Bounded(barb::Bounds::new(0, Some(9)));
     for (from, number, to) in [
         (Class::fixed(1), 1, Class::Word),
         (Class::Word, 7, digit),
@@ -132,10 +129,7 @@ fn writes_converted_constant_as_constant() {
 
 #[test]
 fn converts_constant_its_class_does_not_hold() {
-    let digit = Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(9),
-    });
+    let digit = Class::Bounded(barb::Bounds::new(0, Some(9)));
     for (from, number, to) in [
         (Class::Word, 12, digit),
         (Class::Word, 300, Class::fixed(8)),

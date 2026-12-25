@@ -7,10 +7,7 @@ use super::{Binary, Builder, Class, Direction, Op, Program, Relation, ValueId, p
 const W: Class = Class::Word;
 
 /// The class of a magnitude, which leaves room for a sum of a few.
-const MAGNITUDE: Class = Class::Bounded(Bounds {
-    low: 0,
-    high: Some(1 << 40),
-});
+const MAGNITUDE: Class = Class::Bounded(Bounds::new(0, Some(1 << 40)));
 
 fn complement(b: &mut Builder, value: ValueId) -> ValueId {
     let ones = b.constant(W, u64::MAX);

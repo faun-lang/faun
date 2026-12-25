@@ -20,10 +20,10 @@ use crate::Bounds;
 /// The naturals from `low` to `high`, a greatest past `u64` being no
 /// bound; nothing where the least is past the greatest.
 fn between(low: u128, high: Option<u128>) -> Bounds {
-    let bounds = Bounds {
-        low: u64::try_from(low).unwrap_or(u64::MAX),
-        high: high.and_then(|high| u64::try_from(high).ok()),
-    };
+    let bounds = Bounds::new(
+        u64::try_from(low).unwrap_or(u64::MAX),
+        high.and_then(|high| u64::try_from(high).ok()),
+    );
     if bounds.is_nothing() || high.is_some_and(|high| high < low) {
         Bounds::NOTHING
     } else {
@@ -102,10 +102,10 @@ const fn log_ceiling(base: u128, n: u128) -> u128 {
 /// both endpoints. Equal intervals alone do not imply equal factors.
 pub(super) fn square_root(square: Bounds) -> Bounds {
     let floor = square.low.isqrt();
-    Bounds {
-        low: floor + u64::from(floor * floor < square.low),
-        high: square.high.map(u64::isqrt),
-    }
+    Bounds::new(
+        floor + u64::from(floor * floor < square.low),
+        square.high.map(u64::isqrt),
+    )
 }
 
 pub(super) struct OperandBounds {
@@ -308,10 +308,7 @@ mod tests {
         } else {
             Some(as_u64(high))
         };
-        Bounds {
-            low: as_u64(low).min(high.unwrap_or(u64::MAX)),
-            high,
-        }
+        Bounds::new(as_u64(low).min(high.unwrap_or(u64::MAX)), high)
     }
 
     /// For every operation, operands drawn from the edges and intervals
@@ -390,19 +387,13 @@ mod tests {
     #[test]
     fn bounds_exponent_from_power() {
         let two = Bounds::at(2);
-        let result_bounds = Bounds {
-            low: 0,
-            high: Some(1 << 20),
-        };
+        let result_bounds = Bounds::new(0, Some(1 << 20));
         let OperandBounds {
             second: exponent, ..
         } = operands(Operation::Pow, result_bounds, two, Bounds::ANY).unwrap();
         assert_eq!(exponent.high, Some(20));
         // A base of zero or one says nothing of its exponent.
-        let small = Bounds {
-            low: 0,
-            high: Some(1),
-        };
+        let small = Bounds::new(0, Some(1));
         let OperandBounds {
             second: exponent, ..
         } = operands(Operation::Pow, result_bounds, small, Bounds::ANY).unwrap();
@@ -417,24 +408,15 @@ mod tests {
         let large = u64::from(u32::MAX);
         assert_eq!(square_root(Bounds::at(large * large)), Bounds::at(large));
         assert_eq!(
-            square_root(Bounds {
-                low: 2,
-                high: Some(u64::MAX)
-            }),
-            Bounds {
-                low: 2,
-                high: Some(large)
-            }
+            square_root(Bounds::new(2, Some(u64::MAX))),
+            Bounds::new(2, Some(large))
         );
         assert_eq!(square_root(Bounds::ANY), Bounds::ANY);
     }
 
     #[test]
     fn bounds_factors_from_product() {
-        let result_bounds = Bounds {
-            low: 0,
-            high: Some(99),
-        };
+        let result_bounds = Bounds::new(0, Some(99));
         let OperandBounds { first: x, .. } =
             operands(Operation::Mul, result_bounds, Bounds::ANY, Bounds::at(8)).unwrap();
         assert_eq!(x.high, Some(12));
@@ -443,10 +425,7 @@ mod tests {
             Operation::Mul,
             result_bounds,
             Bounds::ANY,
-            Bounds {
-                low: 0,
-                high: Some(8),
-            },
+            Bounds::new(0, Some(8)),
         )
         .unwrap();
         assert_eq!(x.high, None);
@@ -454,10 +433,7 @@ mod tests {
 
     #[test]
     fn bounds_dividend_from_quotient() {
-        let result_bounds = Bounds {
-            low: 0,
-            high: Some(9),
-        };
+        let result_bounds = Bounds::new(0, Some(9));
         let OperandBounds { first: x, .. } =
             operands(Operation::Div, result_bounds, Bounds::ANY, Bounds::at(8)).unwrap();
         assert_eq!(x.high, Some(79));
@@ -469,10 +445,7 @@ mod tests {
             Operation::Monus,
             Bounds::at(0),
             Bounds::ANY,
-            Bounds {
-                low: 0,
-                high: Some(40),
-            },
+            Bounds::new(0, Some(40)),
         )
         .unwrap();
         assert_eq!(a.high, Some(40));
@@ -481,12 +454,9 @@ mod tests {
             second: b,
         } = operands(
             Operation::Monus,
-            Bounds { low: 3, high: None },
+            Bounds::new(3, None),
             Bounds::ANY,
-            Bounds {
-                low: 5,
-                high: Some(40),
-            },
+            Bounds::new(5, Some(40)),
         )
         .unwrap();
         assert_eq!((a.low, b.low), (8, 0));

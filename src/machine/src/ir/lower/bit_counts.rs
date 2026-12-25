@@ -66,10 +66,7 @@ const fn mask(bits: u16) -> u64 {
 }
 
 fn counted_class(bits: u16) -> Class {
-    Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(u64::from(bits)),
-    })
+    Class::Bounded(barb::Bounds::new(0, Some(u64::from(bits))))
 }
 
 /// Population count from Hacker’s Delight.
@@ -156,10 +153,7 @@ pub(super) fn bits_counted(
     if count.bits <= word {
         return bits_of(b, count, value, plan);
     }
-    let most = Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(u64::from(count.bits)),
-    });
+    let most = Class::Bounded(barb::Bounds::new(0, Some(u64::from(count.bits))));
     let counts = word_counts(b, count, value, plan);
     let onward = |b: &mut Builder, here: ValueId, after: ValueId| {
         let class = b.class(here);

@@ -168,13 +168,7 @@ fn counting(most: u64) -> Numeric {
         functions: vec![
             Function {
                 counts: vec![true, true],
-                entry_inputs: Some(vec![
-                    Bounds {
-                        low: 0,
-                        high: Some(most),
-                    },
-                    Bounds::at(0),
-                ]),
+                entry_inputs: Some(vec![Bounds::new(0, Some(most)), Bounds::at(0)]),
                 evaluation: Evaluation::Body(walk),
             },
             operation(Operation::Add),
@@ -195,13 +189,7 @@ fn bounds_count_beside_list_without_climbing() {
     let parameters = solution.parameter_bounds[0]
         .clone()
         .expect("parameter bounds must be available");
-    assert_eq!(
-        parameters,
-        [Bounds {
-            low: 0,
-            high: Some(1000)
-        }; 2]
-    );
+    assert_eq!(parameters, [Bounds::new(0, Some(1000)); 2]);
 }
 
 /// The walk from the entry says the call to itself can pass the count
@@ -299,13 +287,7 @@ fn bounds_operands_from_sum_guards() {
         functions: vec![
             Function {
                 counts: vec![true, true],
-                entry_inputs: Some(vec![
-                    Bounds::at(0),
-                    Bounds {
-                        low: 0,
-                        high: Some(4096),
-                    },
-                ]),
+                entry_inputs: Some(vec![Bounds::at(0), Bounds::new(0, Some(4096))]),
                 evaluation: Evaluation::Body(body),
             },
             operation(Operation::Add),
@@ -418,14 +400,7 @@ fn climbing() -> Numeric {
         evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
     };
     let functions = vec![
-        body(
-            1,
-            Some(vec![Bounds {
-                low: 0,
-                high: Some(1000),
-            }]),
-            main,
-        ),
+        body(1, Some(vec![Bounds::new(0, Some(1000))]), main),
         body(2, None, count),
         operation(Operation::Add),
         operation(less()),
@@ -757,10 +732,7 @@ fn reading_slot(tail: Term) -> Arm {
 fn rebuilding_nothing() -> Numeric {
     let mut terms = Terms(0);
     // Values: 0 record, 1 and 2 nothing, 3 and 4 records, 5 the field.
-    let capped = Bounds {
-        low: 9,
-        high: Some(3),
-    };
+    let capped = Bounds::new(9, Some(3));
     let records = vec![
         holding(&mut terms, capped),
         holding(&mut terms, Bounds::NOTHING),
@@ -892,10 +864,7 @@ fn holds_calls_the_last_walk_joins() {
         functions: vec![
             Function {
                 counts: vec![true],
-                entry_inputs: Some(vec![Bounds {
-                    low: 0,
-                    high: Some(1 << 40),
-                }]),
+                entry_inputs: Some(vec![Bounds::new(0, Some(1 << 40))]),
                 evaluation: Evaluation::Body(main),
             },
             first,
@@ -1082,10 +1051,7 @@ fn reversing_lists_never_built() -> Numeric {
     };
     let main = Function {
         counts: vec![true],
-        entry_inputs: Some(vec![Bounds {
-            low: 0,
-            high: Some(3),
-        }]),
+        entry_inputs: Some(vec![Bounds::new(0, Some(3))]),
         evaluation: Evaluation::Body(main),
     };
     let reverse_all = Function {
@@ -1101,10 +1067,7 @@ fn reversing_lists_never_built() -> Numeric {
     Numeric {
         functions: vec![main, reverse_all, reverse_onto],
         slots: 1,
-        length: Some(Bounds {
-            low: 0,
-            high: Some(100),
-        }),
+        length: Some(Bounds::new(0, Some(100))),
         terms: terms.0,
         ..Numeric::default()
     }
@@ -1127,13 +1090,7 @@ fn relates_nothing_by_a_list_that_holds_nothing() {
 fn counted_returns_follow_every_push() {
     let mut program = counting(16);
     let result = solve(&program);
-    assert_eq!(
-        result.result_bounds[0],
-        Some(Bounds {
-            low: 0,
-            high: Some(16)
-        })
-    );
+    assert_eq!(result.result_bounds[0], Some(Bounds::new(0, Some(16))));
     let Evaluation::Body(body) = &mut program.functions[0].evaluation else {
         panic!("the counted function has a body");
     };
@@ -1225,7 +1182,7 @@ fn carries_parameter_order_through_copies() {
 
 #[test]
 fn the_remainder_is_below_a_positive_divisor() {
-    let positive = remainder_check(Bounds { low: 1, high: None });
+    let positive = remainder_check(Bounds::new(1, None));
     let possibly_zero = remainder_check(Bounds::ANY);
     let result = solve(&positive);
     assert_eq!(result.result_bounds[0], Some(Bounds::at(1)));
@@ -1363,10 +1320,7 @@ fn field_layout_agrees_with_recording_every_term() {
 
 #[test]
 fn bounds_primitive_result_fields_from_the_contract() {
-    let word = Bounds {
-        low: 0,
-        high: Some(u64::MAX),
-    };
+    let word = Bounds::new(0, Some(u64::MAX));
     for (contract, expected) in [(Some(word), word), (None, Bounds::ANY)] {
         let result = solve(&external_record(contract));
         assert_eq!(result.result_bounds[0], Some(expected));
@@ -1416,13 +1370,7 @@ fn offset_example(amount: Option<u64>) -> Numeric {
 #[test]
 fn guarded_source_bounds_an_earlier_shift_by_a_constant() {
     let bounded = solve(&offset_example(Some(20)));
-    assert_eq!(
-        bounded.result_bounds[0],
-        Some(Bounds {
-            low: 10,
-            high: Some(14)
-        })
-    );
+    assert_eq!(bounded.result_bounds[0], Some(Bounds::new(10, Some(14))));
     let variable = solve(&offset_example(None));
     assert_eq!(variable.result_bounds[0], Some(Bounds::ANY));
 }
@@ -1433,10 +1381,7 @@ fn only_lists_inherit_the_target_length_limit() {
     program.declare("list", &[nat, list], list);
     program.declare("count", &[], nat);
     let mut numeric = Numeric {
-        length: Some(Bounds {
-            low: 0,
-            high: Some(255),
-        }),
+        length: Some(Bounds::new(0, Some(255))),
         ..Numeric::default()
     };
     numeric.limit_sequences(&program);
@@ -1476,10 +1421,7 @@ fn only_returning_arms_can_discard_their_state() {
     let nested = choose(&mut terms, 1, answers);
     let tails = [nested, terms.constant(7), terms.constant(101)];
     let tail = choose(&mut terms, 1, tails);
-    let bit = Bounds {
-        low: 0,
-        high: Some(1),
-    };
+    let bit = Bounds::new(0, Some(1));
     let mut program = remainder_check(bit);
     let matched = tail.expr;
     program.functions[0].evaluation = Evaluation::Body(Block {
@@ -1490,13 +1432,7 @@ fn only_returning_arms_can_discard_their_state() {
 
     let result = solve(&program);
     assert_eq!(result.matched[matched], bit);
-    assert_eq!(
-        result.terms[matched],
-        Bounds {
-            low: 5,
-            high: Some(7)
-        }
-    );
+    assert_eq!(result.terms[matched], Bounds::new(5, Some(7)));
 }
 
 #[test]
@@ -1641,10 +1577,7 @@ fn narrowing_revisits_unreached_sequence_operands() {
 #[test]
 fn a_list_limits_the_walk_even_when_the_caller_lost_its_length() {
     let mut program = counting(1000);
-    program.length = Some(Bounds {
-        low: 0,
-        high: Some(255),
-    });
+    program.length = Some(Bounds::new(0, Some(255)));
     let most = |program: &Numeric| solve(program).parameter_bounds[0].as_ref().unwrap()[1].high;
     assert_eq!(most(&program), Some(1000));
     program.sequence_params.push((0, 0));
@@ -1657,10 +1590,7 @@ fn a_list_limits_the_walk_even_when_the_caller_lost_its_length() {
 #[test]
 fn a_list_passed_with_no_known_length_fits_in_memory() {
     let mut program = counting(1000);
-    program.length = Some(Bounds {
-        low: 0,
-        high: Some(255),
-    });
+    program.length = Some(Bounds::new(0, Some(255)));
     program.functions[0].entry_inputs.as_mut().unwrap()[0] = Bounds::ANY;
     let longest = |program: &Numeric| solve(program).parameter_bounds[0].as_ref().unwrap()[0].high;
     assert_eq!(longest(&program), None);
@@ -1679,13 +1609,7 @@ fn multiplying_a_quotient_back_is_bounded_by_the_dividend() {
         let quotient = terms.call(1, vec![0, 1], Some(Operation::Div));
         let product = terms.call(2, args, Some(Operation::Mul));
         let mut program = remainder_check(Bounds::ANY);
-        program.functions[0].entry_inputs = Some(vec![
-            Bounds {
-                low: 0,
-                high: Some(100),
-            },
-            Bounds::ANY,
-        ]);
+        program.functions[0].entry_inputs = Some(vec![Bounds::new(0, Some(100)), Bounds::ANY]);
         program.functions[0].evaluation = Evaluation::Body(Block {
             statements: statements(vec![quotient, product], 2),
             tail: terms.term(Kind::Copy(3)),
@@ -1708,10 +1632,7 @@ fn scaled_remainder(denominator: Bounds) -> Bounds {
     let product = terms.call(2, vec![4, 0], Some(Operation::Mul));
     let quotient = terms.call(3, vec![5, 1], Some(Operation::Div));
     let mut program = remainder_check(denominator);
-    let word = Bounds {
-        low: 0,
-        high: Some(u64::MAX),
-    };
+    let word = Bounds::new(0, Some(u64::MAX));
     program.functions[0].entry_inputs = Some(vec![word, denominator]);
     program.functions[0].evaluation = Evaluation::Body(Block {
         statements: statements(vec![width, divisor, remainder, product, quotient], 2),
@@ -1730,10 +1651,7 @@ fn scaled_remainder(denominator: Bounds) -> Bounds {
 
 #[test]
 fn scaling_by_a_remainder_needs_the_same_divisor() {
-    let small = Bounds {
-        low: 0,
-        high: Some(255),
-    };
+    let small = Bounds::new(0, Some(255));
     assert_eq!(scaled_remainder(small).high, Some(u64::MAX));
     // When d wraps to zero, x % 0 gives x, so the product may
     // still be wider than one word after division by d.
@@ -1795,13 +1713,7 @@ fn joins_nested_fields_only_for_matching_constructors() {
     shape.take(Some(&wrapped(1, 0)), None);
     shape.take(Some(&wrapped(1, 15)), None);
     let inner = shape.record().unwrap().payload(0).unwrap();
-    assert_eq!(
-        inner.fields(1).unwrap(),
-        &[Bounds {
-            low: 0,
-            high: Some(15)
-        }]
-    );
+    assert_eq!(inner.fields(1).unwrap(), &[Bounds::new(0, Some(15))]);
     shape.take(Some(&wrapped(2, 99)), None);
     assert!(shape.record().unwrap().payload(0).is_none());
 }

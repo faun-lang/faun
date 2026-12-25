@@ -75,10 +75,10 @@ impl BitCount {
         if self.count != Count::LeadingZeros || input.is_nothing() || input.width()? > self.bits {
             return None;
         }
-        Some(crate::Bounds {
-            low: self.calculate(input.high?),
-            high: Some(self.calculate(input.low)),
-        })
+        Some(crate::Bounds::new(
+            self.calculate(input.high?),
+            Some(self.calculate(input.low)),
+        ))
     }
 
     /// What it answers for `value`, read at its width.

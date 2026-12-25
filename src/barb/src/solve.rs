@@ -2032,19 +2032,21 @@ fn settle_stopping(
         return false;
     }
     let after = before.or(found);
-    *stored = Some(widen.map_or(after, |thresholds| Bounds {
-        low: if after.low < before.low {
-            0
-        } else {
-            before.low
-        },
-        high: if after.high == before.high {
-            before.high
-        } else {
-            after
-                .high
-                .and_then(|high| widened(thresholds, Bound::from(high), stops))
-        },
+    *stored = Some(widen.map_or(after, |thresholds| {
+        Bounds::new(
+            if after.low < before.low {
+                0
+            } else {
+                before.low
+            },
+            if after.high == before.high {
+                before.high
+            } else {
+                after
+                    .high
+                    .and_then(|high| widened(thresholds, Bound::from(high), stops))
+            },
+        )
     }));
     *stored != Some(before)
 }

@@ -419,10 +419,10 @@ fn ending(b: &mut Builder, done: ValueId, left: ValueId) -> ValueId {
 fn ending_class(b: &Builder, done: ValueId, left: ValueId) -> Class {
     let facts = |value: ValueId| b.class(value).facts().filter(|_| !b.class(value).wraps());
     let exact = facts(done).zip(facts(left)).and_then(|(done, left)| {
-        Some(Bounds {
-            low: done.low.checked_add(left.low)?,
-            high: Some(done.high?.checked_add(left.high?)?),
-        })
+        Some(Bounds::new(
+            done.low.checked_add(left.low)?,
+            Some(done.high?.checked_add(left.high?)?),
+        ))
     });
     exact
         .map(Class::Bounded)

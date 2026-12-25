@@ -304,10 +304,7 @@ enum Remainder {
     ByASum,
 }
 
-const SMALL: Class = Class::Bounded(Bounds {
-    low: 0,
-    high: Some(1 << 20),
-});
+const SMALL: Class = Class::Bounded(Bounds::new(0, Some(1 << 20)));
 
 /// A round of a loop writing out the remainders of what is three past its
 /// count, a decimal digit to each.

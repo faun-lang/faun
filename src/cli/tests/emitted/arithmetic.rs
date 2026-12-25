@@ -933,10 +933,7 @@ fn divides_past_nought(count: &str) -> bool {
         ),
     );
     let walk = emitted.function("range_from.forward+List.fold.counted.asked");
-    let positive = Class::Bounded(barb::Bounds {
-        low: 1,
-        high: Some(49),
-    });
+    let positive = Class::Bounded(barb::Bounds::new(1, Some(49)));
     walk.params().contains(&positive)
 }
 
@@ -977,10 +974,7 @@ fn narrow_walk(count: &str) -> Emitted {
 #[test]
 fn checked_count_bounds_its_factor_on_a_narrow_machine() {
     let emitted = narrow_walk("n * 8");
-    let bounded = Class::Bounded(barb::Bounds {
-        low: 1,
-        high: Some(8191),
-    });
+    let bounded = Class::Bounded(barb::Bounds::new(1, Some(8191)));
     let walk = emitted.function("range_from.forward+List.fold.counted.asked");
     assert!(walk.params().contains(&bounded), "{walk:?}");
     assert!(emitted.calls("seq.too_long") > 0);

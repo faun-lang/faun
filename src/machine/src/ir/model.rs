@@ -184,14 +184,14 @@ impl Class {
 
     #[must_use]
     pub const fn fixed(bits: u16) -> Self {
-        Self::Bounded(Bounds {
-            low: 0,
-            high: Some(if bits >= 64 {
+        Self::Bounded(Bounds::new(
+            0,
+            Some(if bits >= 64 {
                 u64::MAX
             } else {
                 (1u64 << bits) - 1
             }),
-        })
+        ))
     }
 
     /// Every number this class has and every one below them: what a value

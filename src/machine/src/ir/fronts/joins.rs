@@ -462,13 +462,7 @@ impl Short {
         let skip = b.compare(Relation::Less, n, ten);
         let start = b.binary(Binary::Add, offset, skip);
         let len = b.binary(Binary::Sub, two, skip);
-        let len = b.convert(
-            Class::Bounded(barb::Bounds {
-                low: 1,
-                high: Some(2),
-            }),
-            len,
-        );
+        let len = b.convert(Class::Bounded(barb::Bounds::new(1, Some(2))), len);
         BufferSlice::new(table.buffer, start, len)
     }
 }

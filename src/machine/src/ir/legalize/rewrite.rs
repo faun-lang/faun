@@ -2688,12 +2688,7 @@ impl Pass<'_> {
                         };
                         let small = most
                             .filter(|&most| op == Binary::Mod && most < self.library.half)
-                            .map(|most| {
-                                Class::Bounded(barb::Bounds {
-                                    low: 0,
-                                    high: Some(most),
-                                })
-                            });
+                            .map(|most| Class::Bounded(barb::Bounds::new(0, Some(most))));
                         self.library
                             .by_word(b, op, function, v(left), divisor, small)
                     } else {

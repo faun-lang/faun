@@ -193,13 +193,7 @@ fn refines_bounds_after_early_exit() {
     let sum = program.bindings(body.bindings).iter().copied().find(|expr| {
         matches!(program.expr(*expr), barb::Expr::Call(called, _) if facts.operation(called) == Some(barb::Operation::Add))
     }).expect("runtime addition");
-    assert_eq!(
-        facts.expression_bounds(sum),
-        barb::Bounds {
-            low: 0,
-            high: Some(2)
-        }
-    );
+    assert_eq!(facts.expression_bounds(sum), barb::Bounds::new(0, Some(2)));
     let machine = lower_built(&program, &routines).unwrap();
     assert!((0..machine.values_count()).all(|at| machine.class(ValueId::at(at)) != Class::Natural));
 }
@@ -275,10 +269,10 @@ fn divides_by_a_word_below_the_quotients_least() {
     let wide = Class::Bounded(barb::Bounds::at(dividend));
     for word_bits in [16, 32] {
         let arithmetic = WordWidth::new(word_bits);
-        let quotient = Class::Bounded(barb::Bounds {
-            low: dividend / ((1u64 << word_bits) - 1),
-            high: Some(dividend),
-        });
+        let quotient = Class::Bounded(barb::Bounds::new(
+            dividend / ((1u64 << word_bits) - 1),
+            Some(dividend),
+        ));
         let params = [wide, Class::Word];
         let (p, test) = program(&params, &[quotient], |b, args| {
             vec![arithmetic.lower(b, barb::Operation::Div, quotient, args[0], args[1])]
@@ -394,15 +388,9 @@ fn keeps_wider_number_joined_or_compared_with_word() {
 /// below the least of either: three or two to an exponent of three to nine.
 #[test]
 fn powers_pass_below_their_least() {
-    let exponent = Class::Bounded(barb::Bounds {
-        low: 3,
-        high: Some(9),
-    });
+    let exponent = Class::Bounded(barb::Bounds::new(3, Some(9)));
     for base in [2u64, 3] {
-        let power = Class::Bounded(barb::Bounds {
-            low: base.pow(3),
-            high: Some(base.pow(9)),
-        });
+        let power = Class::Bounded(barb::Bounds::new(base.pow(3), Some(base.pow(9))));
         let (p, test) = split_tests::program(&[exponent], &[power], |b, args| {
             let base = b.constant(Class::Bounded(barb::Bounds::at(base)), base);
             vec![WordWidth::new(64).lower(b, barb::Operation::Pow, power, base, args[0])]

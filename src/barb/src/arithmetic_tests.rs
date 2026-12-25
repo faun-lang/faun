@@ -435,14 +435,8 @@ fn intervals_cover_small_arithmetic_results() {
         for a1 in a0..6 {
             for b0 in 0..5 {
                 for b1 in b0..6 {
-                    let a = Bounds {
-                        low: a0,
-                        high: Some(a1),
-                    };
-                    let b = Bounds {
-                        low: b0,
-                        high: Some(b1),
-                    };
+                    let a = Bounds::new(a0, Some(a1));
+                    let b = Bounds::new(b0, Some(b1));
                     for (op, bounds) in [
                         (Operation::Add, a.plus(b)),
                         (Operation::Monus, a.monus(b)),
@@ -472,10 +466,7 @@ fn intervals_cover_small_arithmetic_results() {
     assert_eq!(Bounds::at(u64::MAX).plus(Bounds::at(1)).high, None);
     assert_eq!(Bounds::ANY.times(Bounds::at(0)), Bounds::at(0));
     assert_eq!(Bounds::ANY.remainder(Bounds::at(0)), Bounds::ANY);
-    let positive = Bounds {
-        low: 1,
-        high: Some(49),
-    };
+    let positive = Bounds::new(1, Some(49));
     assert_eq!(positive.remainder(Bounds::at(50)), positive);
     assert_eq!(positive.remainder(Bounds::at(49)).low, 0);
     assert_eq!(Bounds::ANY.quotient(Bounds::at(0)), Bounds::at(0));
@@ -491,20 +482,11 @@ fn intervals_cover_small_arithmetic_results() {
     );
     assert_eq!(
         Bounds::at(2).power(Bounds::at(64)),
-        Bounds {
-            low: u64::MAX,
-            high: None
-        }
+        Bounds::new(u64::MAX, None)
     );
     assert_eq!(
-        Bounds::at(2).power(Bounds {
-            low: 20,
-            high: Some(23)
-        }),
-        Bounds {
-            low: 1 << 20,
-            high: Some(1 << 23)
-        }
+        Bounds::at(2).power(Bounds::new(20, Some(23))),
+        Bounds::new(1 << 20, Some(1 << 23))
     );
     assert_eq!(Bounds::at(0).power(Bounds::ANY).low, 0);
     assert_eq!(Bounds::ANY.power(Bounds::at(0)).high, None);
@@ -802,13 +784,7 @@ fn bounds_external_fields_by_type() {
     });
     program.set_entry(main);
     let facts = program.analyze();
-    assert_eq!(
-        facts.result_bounds(main),
-        Bounds {
-            low: 0,
-            high: Some(2)
-        }
-    );
+    assert_eq!(facts.result_bounds(main), Bounds::new(0, Some(2)));
     assert_eq!(facts.field_bounds(&program, pair_ctor, 1), Bounds::ANY);
 }
 
@@ -842,13 +818,7 @@ fn keeps_zero_as_countdown_lower_bound() {
     });
     program.set_entry(main);
     let facts = program.analyze();
-    assert_eq!(
-        facts.parameter_bounds(down),
-        [Bounds {
-            low: 0,
-            high: Some(300)
-        }]
-    );
+    assert_eq!(facts.parameter_bounds(down), [Bounds::new(0, Some(300))]);
     assert_eq!(facts.result_bounds(main), Bounds::at(0));
 }
 
@@ -1032,10 +1002,7 @@ fn bounds_widened_remainder_by_divisor() {
     });
     program.set_entry(main);
     let facts = program.analyze();
-    let below = Bounds {
-        low: 0,
-        high: Some(255),
-    };
+    let below = Bounds::new(0, Some(255));
     assert_eq!(facts.result_bounds(count), Bounds::ANY);
     assert_eq!(facts.result_bounds(library.modulo), below);
     assert_eq!(facts.parameter_bounds(sink), [below]);
@@ -1305,7 +1272,7 @@ fn keeps_operand_bounds_on_their_branch() {
         (lib.add, 100, None),
         (lib.sub, 0, None),
     ] {
-        assert!(calls.contains(&(callee, Bounds { low, high })));
+        assert!(calls.contains(&(callee, Bounds::new(low, high))));
     }
 }
 
@@ -1410,15 +1377,9 @@ fn bounds_dynamic_list_count_by_target() {
     });
     p.set_entry(entry);
     let assumed = Assumed {
-        length: Some(Bounds {
-            low: 0,
-            high: Some(1000),
-        }),
+        length: Some(Bounds::new(0, Some(1000))),
         // A word holds what is evaluated of such a length.
-        forwarded_length_bound: Some(Bounds {
-            low: 0,
-            high: Some(1000),
-        }),
+        forwarded_length_bound: Some(Bounds::new(0, Some(1000))),
         ..Assumed::default()
     };
     let facts = library.program.assuming(&assumed);
@@ -1442,10 +1403,7 @@ fn a_checked_length_bounds_earlier_factors_only_on_return() {
     p.set_entry(entry);
     validate(p).unwrap();
     let assumed = Assumed {
-        forwarded_length_bound: Some(Bounds {
-            low: 0,
-            high: Some(100),
-        }),
+        forwarded_length_bound: Some(Bounds::new(0, Some(100))),
         ..Assumed::default()
     };
     let facts = p.assuming(&assumed);
@@ -1494,10 +1452,7 @@ fn checking_a_rectangle_leaves_each_side_unbounded_when_the_other_can_be_zero() 
     p.set_entry(entry);
     validate(p).unwrap();
     let assumed = Assumed {
-        forwarded_length_bound: Some(Bounds {
-            low: 0,
-            high: Some(100),
-        }),
+        forwarded_length_bound: Some(Bounds::new(0, Some(100))),
         ..Assumed::default()
     };
     let facts = p.assuming(&assumed);

@@ -172,7 +172,7 @@ fn natural_bounds(class: Class) -> barb::Bounds {
         // Non-numeric or unknown-width values supply no useful bound.
         _ => None,
     };
-    barb::Bounds { low: 0, high }
+    barb::Bounds::new(0, high)
 }
 
 /// How a target computes a recognized `fma`.

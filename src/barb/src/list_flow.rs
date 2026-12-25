@@ -199,10 +199,10 @@ impl Flow<'_> {
         let ConstantView::Spine(spine) = bare.view() else {
             return Bounds::ANY;
         };
-        spine.length().to_u64().map_or(Bounds::ANY, |size| Bounds {
-            low: size,
-            high: Some(size),
-        })
+        spine
+            .length()
+            .to_u64()
+            .map_or(Bounds::ANY, |size| Bounds::new(size, Some(size)))
     }
 
     fn constant_fields(&mut self, value: Constant<'_>, at: At) {

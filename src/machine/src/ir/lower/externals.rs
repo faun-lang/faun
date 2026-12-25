@@ -152,10 +152,7 @@ fn returned(program: &barb::Program, routines: &Routines, ty: barb::TypeId) -> O
 /// below its modulus by its private wrapper, whatever the ranges prove.
 pub(super) fn declared_bounds(program: &barb::Program, ty: barb::TypeId) -> barb::Bounds {
     match number(program, ty) {
-        Some(Some(bits)) => barb::Bounds {
-            low: 0,
-            high: Some(u64::MAX >> (u64::BITS - u32::from(bits))),
-        },
+        Some(Some(bits)) => barb::Bounds::new(0, Some(u64::MAX >> (u64::BITS - u32::from(bits)))),
         _ => barb::Bounds::ANY,
     }
 }
@@ -228,10 +225,7 @@ fn external_result_bounds(
 }
 
 /// What a byte can be.
-const BYTE: barb::Bounds = barb::Bounds {
-    low: 0,
-    high: Some(255),
-};
+const BYTE: barb::Bounds = barb::Bounds::new(0, Some(255));
 
 /// Each leaf's name, for a value of `ty` held as `carried`: the name of the
 /// field it is held in, reading through wrappers and flat products, where a

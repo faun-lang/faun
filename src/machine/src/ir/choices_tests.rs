@@ -372,10 +372,7 @@ fn assert_chosen(p: &Program, choices: usize) {
 #[test]
 fn chooses_between_differences_only_one_of_which_fits() {
     let byte = Class::fixed(8);
-    let above_zero = Class::Bounded(barb::Bounds {
-        low: 1,
-        high: Some(127),
-    });
+    let above_zero = Class::Bounded(barb::Bounds::new(1, Some(127)));
     for (op, class) in [
         (Binary::Sub, byte),
         (Binary::Monus, byte),
@@ -408,10 +405,7 @@ fn chooses_a_number_the_test_narrowed() {
     let p = of_a_byte(|b, x| {
         let limit = b.constant(byte, 128);
         let below = b.compare(Relation::Less, x, limit);
-        let low = Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(127),
-        });
+        let low = Class::Bounded(barb::Bounds::new(0, Some(127)));
         b.if_(
             below,
             &[low],

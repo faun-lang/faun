@@ -15,10 +15,7 @@ impl WordWidth {
             (Class::Word, Class::Bounded(wide)) | (Class::Bounded(wide), Class::Word)
                 if self.is_wider(wide) =>
             {
-                Class::Bounded(barb::Bounds {
-                    low: 0,
-                    high: wide.high,
-                })
+                Class::Bounded(barb::Bounds::new(0, wide.high))
             }
             (Class::Word, _) | (_, Class::Word) => Class::Word,
             // What either can be, which is narrower than the wider of the two
@@ -39,16 +36,13 @@ impl WordWidth {
             (Class::Word, Class::Bounded(wide)) | (Class::Bounded(wide), Class::Word)
                 if self.is_wider(wide) =>
             {
-                Class::Bounded(barb::Bounds {
-                    low: 0,
-                    high: wide.high,
-                })
+                Class::Bounded(barb::Bounds::new(0, wide.high))
             }
             (Class::Word, _) | (_, Class::Word) => Class::Word,
-            (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(barb::Bounds {
-                low: 0,
-                high: a.high.zip(b.high).map(|(a, b)| a.max(b)),
-            }),
+            (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(barb::Bounds::new(
+                0,
+                a.high.zip(b.high).map(|(a, b)| a.max(b)),
+            )),
             _ => a,
         }
     }

@@ -226,10 +226,7 @@ pub mod test_support {
     #[must_use]
     pub fn unheld_call(optimized: &Optimized, target: &Target) -> Option<String> {
         let (program, facts) = (optimized.program(), optimized.facts());
-        let longest = super::Bounds {
-            low: 0,
-            high: Some(target.longest),
-        };
+        let longest = super::Bounds::new(0, Some(target.longest));
         (0..program.exprs_count()).find_map(|at| {
             let id = super::ExprId::at(at);
             let super::Expr::Call(callee, _) = program.expr(id) else {

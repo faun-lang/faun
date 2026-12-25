@@ -615,14 +615,8 @@ mod tests {
     fn packs_small_tag_with_fields() {
         let symbol = [
             Class::fixed(1),
-            Class::Bounded(barb::Bounds {
-                low: 0,
-                high: Some(258),
-            }),
-            Class::Bounded(barb::Bounds {
-                low: 1,
-                high: Some(32768),
-            }),
+            Class::Bounded(barb::Bounds::new(0, Some(258))),
+            Class::Bounded(barb::Bounds::new(1, Some(32768))),
         ];
         assert_eq!(Packed::plain(&symbol, 64).size, 6);
         let packed = Packed::of(&symbol, 64);

@@ -400,13 +400,7 @@ impl Simplify<'_> {
         {
             return false;
         }
-        let equal = b.constant(
-            Class::Bounded(Bounds {
-                low: equal,
-                high: Some(equal),
-            }),
-            equal,
-        );
+        let equal = b.constant(Class::Bounded(Bounds::new(equal, Some(equal))), equal);
         let compared = b.compare(Relation::Equal, rebuild.value(value), equal);
         rebuild.stands_for(result, compared);
         true
@@ -1378,10 +1372,7 @@ fn narrow(b: &mut Builder, op: Binary, p: ValueId, q: ValueId) -> Option<ValueId
     if most >= 1 << 62 {
         return None;
     }
-    let bounded = Class::Bounded(Bounds {
-        low: 0,
-        high: Some(most),
-    });
+    let bounded = Class::Bounded(Bounds::new(0, Some(most)));
     let [p, q] = [p, q].map(|value| {
         if b.class(value) == bounded {
             value

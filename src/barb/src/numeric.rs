@@ -723,10 +723,7 @@ impl Reading<'_> {
         let function = self.program.function(called);
         function.float.and_then(|float| {
             let (wrappers, _) = super::floats::wrapped(self.program, function.result)?;
-            let pattern = Bounds {
-                low: 0,
-                high: Some(float.format.greatest()),
-            };
+            let pattern = Bounds::new(0, Some(float.format.greatest()));
             let slots = wrappers
                 .into_iter()
                 .map(|wrapper| super::ranges::slot(self.program, wrapper, 0))
@@ -797,10 +794,7 @@ impl Elements {
         if let Some(bytes) = spine.to_bytes() {
             let element = usize::from(recursive == 0);
             let (low, high) = (bytes.iter().min()?, bytes.iter().max()?);
-            fields[element] = Some(Bounds {
-                low: u64::from(*low),
-                high: Some(u64::from(*high)),
-            });
+            fields[element] = Some(Bounds::new(u64::from(*low), Some(u64::from(*high))));
             return Some(Self { cons, fields });
         }
         for each in spine.elements() {
@@ -868,10 +862,7 @@ impl Constants<'_> {
         let element = usize::from(recursive == 0);
         self.stores.push(SlotBounds {
             slot: super::ranges::slot(self.program, cons, element),
-            bounds: Bounds {
-                low: u64::from(low),
-                high: Some(u64::from(high)),
-            },
+            bounds: Bounds::new(u64::from(low), Some(u64::from(high))),
         });
     }
 

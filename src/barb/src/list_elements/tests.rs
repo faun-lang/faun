@@ -133,9 +133,6 @@ fn bounds_each_element_across_a_walk_and_an_appended_outlier() {
     program.set_entry(main);
     assert_eq!(
         program.analyze().parameter_bounds(walk)[1],
-        Bounds {
-            low: 97,
-            high: Some(128)
-        }
+        Bounds::new(97, Some(128))
     );
 }

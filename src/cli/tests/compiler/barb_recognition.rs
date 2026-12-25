@@ -1133,10 +1133,7 @@ fn recursive_children_keep_their_own_count() {
     let ctor = program.ctor_at(<barb::TypeId as barb::index::Id>::at(tree), 0);
     assert_eq!(
         facts.field_bounds(program, ctor, 0),
-        barb::Bounds {
-            low: 0,
-            high: Some(3)
-        }
+        barb::Bounds::new(0, Some(3))
     );
     assert!(
         program

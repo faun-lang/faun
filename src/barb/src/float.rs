@@ -121,10 +121,10 @@ impl Format {
         {
             return None;
         }
-        Some(crate::Bounds {
-            low: self.truncated(patterns.low).unwrap_or(u64::MAX),
-            high: self.truncated(high),
-        })
+        Some(crate::Bounds::new(
+            self.truncated(patterns.low).unwrap_or(u64::MAX),
+            self.truncated(high),
+        ))
     }
 }
 
@@ -246,10 +246,7 @@ impl Float {
             (Sqrt | Integral(_), [a]) => (self.calculate(&[a.low]), self.calculate(&[a.high?])),
             _ => return None,
         };
-        (high < infinity).then_some(crate::Bounds {
-            low,
-            high: Some(high),
-        })
+        (high < infinity).then_some(crate::Bounds::new(low, Some(high)))
     }
 
     /// The pattern it answers for these, each taken as a pattern of the
@@ -527,29 +524,22 @@ mod tests {
     #[test]
     fn bounds_truncations_of_one_sign() {
         let narrow = Format::Binary32;
-        let within = |low: f32, high: f32| crate::Bounds {
-            low: u64::from(low.to_bits()),
-            high: Some(u64::from(high.to_bits())),
+        let within = |low: f32, high: f32| {
+            crate::Bounds::new(u64::from(low.to_bits()), Some(u64::from(high.to_bits())))
         };
         assert_eq!(
             narrow.truncated_bounds(within(0.0, 255.0)),
-            Some(crate::Bounds {
-                low: 0,
-                high: Some(255)
-            })
+            Some(crate::Bounds::new(0, Some(255)))
         );
         assert_eq!(
             narrow.truncated_bounds(within(-1.5, -300.25)),
-            Some(crate::Bounds {
-                low: 1,
-                high: Some(300)
-            })
+            Some(crate::Bounds::new(1, Some(300)))
         );
         assert_eq!(narrow.truncated_bounds(within(0.0, -1.0)), None);
         assert_eq!(narrow.truncated_bounds(within(1.0, f32::INFINITY)), None);
         assert_eq!(
             narrow.truncated_bounds(within(1.0, 1.0e30)),
-            Some(crate::Bounds { low: 1, high: None })
+            Some(crate::Bounds::new(1, None))
         );
     }
 }

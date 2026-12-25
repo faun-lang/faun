@@ -136,10 +136,7 @@ fn guard(
     let most = bound.checked_sub(1)?;
     (most < super::natural::half(word_bits)).then_some(Guard {
         value: left,
-        class: Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(most),
-        }),
+        class: Class::Bounded(barb::Bounds::new(0, Some(most))),
     })
 }
 
