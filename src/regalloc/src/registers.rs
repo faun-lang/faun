@@ -511,6 +511,32 @@ impl<R: Copy> PointState<'_, R> {
     }
 }
 
+/// Looks up values in ascending order, each lookup going on from the last.
+/// What enters a block is most of what leaves the block before it, so one
+/// walk of both is less work than a search for each value.
+#[derive(Clone, Copy, Debug)]
+struct InOrder<'a, R> {
+    state: PointState<'a, R>,
+    at: usize,
+}
+
+impl<'a, R: Copy> InOrder<'a, R> {
+    const fn of(state: PointState<'a, R>) -> Self {
+        Self { state, at: 0 }
+    }
+
+    fn location(&mut self, value: VReg) -> Option<Location<R>> {
+        let PointState {
+            live: LiveSet(live),
+            locations,
+        } = self.state;
+        while live.get(self.at).is_some_and(|&passed| passed < value) {
+            self.at += 1;
+        }
+        (live.get(self.at) == Some(&value)).then(|| locations[self.at])
+    }
+}
+
 impl Liveness {
     fn live(&self, point: Point) -> LiveSet<'_> {
         self.live_at(point.index())
@@ -846,6 +872,8 @@ struct Predecessor {
 #[derive(Clone, Copy, Debug)]
 struct Incoming<'a, R> {
     state: PointState<'a, R>,
+    /// Where each value live into the block is, asked in order.
+    leaving: InOrder<'a, R>,
     args: Range,
     heavy: bool,
 }
@@ -1538,25 +1566,29 @@ impl<'a, R: Register> Allocator<'a, R> {
         // A predecessor that is neither rare nor makes a call comes first, so
         // that a value that lived across a call is brought back on the call's
         // path, where the call costs far more than the reload.
-        let incoming: Vec<_> = predecessors
+        let mut incoming: Vec<_> = predecessors
             .iter()
             .filter_map(|&Predecessor { from, args }| {
                 let exit = self.liveness.blocks[from.index()].terminator;
+                let state = self.state(exit)?;
                 Some(Incoming {
-                    state: self.state(exit)?,
+                    state,
+                    leaving: InOrder::of(state),
                     args,
                     heavy: self.is_heavy(from),
                 })
             })
             .collect();
-        let Some(first) = incoming
-            .iter()
-            .find(|edge| !edge.heavy)
-            .or_else(|| incoming.first())
+        let light = incoming.iter().find(|edge| !edge.heavy);
+        let Some(&Incoming {
+            state: first,
+            mut leaving,
+            args,
+            ..
+        }) = light.or_else(|| incoming.first())
         else {
             return Vec::new();
         };
-        let location_of = |value: VReg| first.state.location(value);
         let block = self.code.blocks[layout.block];
         let params = &self.code.block_params[block.params.range()];
         let mut locations: Vec<_> = self
@@ -1565,12 +1597,13 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .filter(|value| !params.contains(value))
             .filter_map(|value| {
-                let from = location_of(value)?;
-                let location = self.entry_location(layout, &incoming, value, from);
+                let from = leaving.location(value)?;
+                let location = self.entry_location(layout, &mut incoming, value, from);
                 Some(EntryLocation { value, location })
             })
             .collect();
-        let args = &self.code.operands[first.args.range()];
+        let args = &self.code.operands[args.range()];
+        let location_of = |value: VReg| first.location(value);
         locations.extend(self.parameter_locations(layout.block, args, location_of, &incoming));
         locations
     }
@@ -1646,7 +1679,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     fn entry_location(
         &self,
         layout: &BlockPoints,
-        incoming: &[Incoming<'_, R>],
+        incoming: &mut [Incoming<'_, R>],
         value: VReg,
         inherited: Location<R>,
     ) -> Location<R> {
@@ -1657,9 +1690,9 @@ impl<'a, R: Register> Allocator<'a, R> {
         let spare = self.distances.is_in_loop(layout.block)
             && self.pressure[layout.block.index()] < self.registers_for(value);
         incoming
-            .iter()
+            .iter_mut()
             .filter(|edge| !(edge.heavy && spare))
-            .find_map(|edge| match edge.state.location(value) {
+            .find_map(|edge| match edge.leaving.location(value) {
                 Some(slot @ Location::Spill(_)) => Some(slot),
                 _ => None,
             })
@@ -2371,7 +2404,8 @@ impl<'a, R: Register> Allocator<'a, R> {
                 let mut distinct = parallel_copy::Distinct::default();
                 // Blocks are allocated independently, so they may place a
                 // dominating value differently although it is not a parameter.
-                let leaving = self.state(layout.terminator).expect("allocated exit");
+                let mut leaving =
+                    InOrder::of(self.state(layout.terminator).expect("allocated exit"));
                 let entering = self.state(target_layout.entry).expect("allocated entry");
                 for (value, to) in entering.values() {
                     if parameters.contains(&value) {
@@ -2858,10 +2892,7 @@ fn allocation_order(liveness: &Liveness, flow: &Flow, heavy: &[bool]) -> Vec<usi
         deferred: vec![Vec::new(); count],
         deferred_for_light: vec![false; count],
         released: vec![false; count],
-        marks: Marks {
-            seen: vec![0; flow.forward.len()],
-            search: 0,
-        },
+        marks: Marks::new(flow.forward.len()),
         order: Vec::with_capacity(count),
     };
     for next in 0..count {
@@ -2893,10 +2924,34 @@ struct Ordering<'a> {
     order: Vec<usize>,
 }
 
+/// The blocks one search has found, cleared for the next without a walk of
+/// every block.
 #[derive(Debug)]
 struct Marks {
     seen: Vec<u32>,
     search: u32,
+}
+
+impl Marks {
+    fn new(blocks: usize) -> Self {
+        Self {
+            seen: vec![0; blocks],
+            search: 0,
+        }
+    }
+
+    const fn clear(&mut self) {
+        self.search += 1;
+    }
+
+    fn has(&self, block: BlockId) -> bool {
+        self.seen[block.index()] == self.search
+    }
+
+    /// Whether `block` was not marked yet.
+    fn add(&mut self, block: BlockId) -> bool {
+        std::mem::replace(&mut self.seen[block.index()], self.search) != self.search
+    }
 }
 
 impl Ordering<'_> {
@@ -2973,10 +3028,9 @@ impl Ordering<'_> {
             self.successors,
             &mut self.marks,
         );
-        let Marks { seen, search } = &self.marks;
         often
             .into_iter()
-            .filter(|from| seen[from.index()] != *search)
+            .filter(|&from| !self.marks.has(from))
             .map(|from| self.position[from.index()])
             .collect()
     }
@@ -2994,15 +3048,12 @@ impl Ordering<'_> {
 }
 
 fn reach_from(block: BlockId, successors: &[[Option<BlockId>; 2]], marks: &mut Marks) {
-    let Marks { seen, search } = marks;
-    *search += 1;
+    marks.clear();
     let mut stack: Vec<_> = successors[block.index()].into_iter().flatten().collect();
     while let Some(next) = stack.pop() {
-        if seen[next.index()] == *search {
-            continue;
+        if marks.add(next) {
+            stack.extend(successors[next.index()].into_iter().flatten());
         }
-        seen[next.index()] = *search;
-        stack.extend(successors[next.index()].into_iter().flatten());
     }
 }
 
