@@ -187,13 +187,13 @@ mod tests {
     use faun_machine::ir::{Binary, Builder, Class, FunctionId, Program, Relation, ValueId};
 
     #[test]
-    fn loops_record_results_and_edge_costs() {
+    fn loops_record_results_and_edge_moves() {
         let program = faun_machine::programs::carries_a_total_into_an_arm(3);
         let selected = select(&program).unwrap();
         let (_, allocation) =
             registers::allocate(&code(&selected, FramePointers::Omitted)).unwrap();
         assert!(allocation.results.iter().any(Option::is_some));
-        assert!(allocation.edges > 0);
+        assert!(!allocation.edge_moves.is_empty());
     }
 
     #[test]

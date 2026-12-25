@@ -44,7 +44,6 @@ fn collect_programs() -> Vec<Program> {
         ("crc32", Input::Bytes(16)),
         ("gzip", Input::Bytes(256)),
         ("inflate", Input::Argument("200")),
-        ("png", Input::Argument("8")),
         ("perft", Input::Argument("2")),
         ("queens", Input::Argument("6")),
         ("sieve", Input::Argument("1000")),

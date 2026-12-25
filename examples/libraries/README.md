@@ -12,8 +12,7 @@ in its source are its examples and tests.
   [select](select/README.md) (ranked elements, and sorts),
   [strings](strings/README.md) (searching)
 - **Formats:** [crc](crc/README.md), [flate](flate/README.md) (DEFLATE),
-  [gzip](gzip/README.md), [png](png/README.md), [roman](roman/README.md),
-  [sha1](sha1/README.md)
+  [gzip](gzip/README.md), [roman](roman/README.md), [sha1](sha1/README.md)
 - **Text:** [html](html/README.md), [regex](regex/README.md),
   [template](template/README.md)
 - **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
@@ -32,5 +31,6 @@ Some libraries have repositories of their own:
 [json](https://github.com/faun-lang/json),
 [md5](https://github.com/faun-lang/md5),
 [numbers](https://github.com/faun-lang/numbers),
-[parser](https://github.com/faun-lang/parser) and
+[parser](https://github.com/faun-lang/parser),
+[png](https://github.com/faun-lang/png) and
 [sha256](https://github.com/faun-lang/sha256). Nothing here depends on them.

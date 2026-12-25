@@ -24,9 +24,7 @@ use called::Called;
 use distance::Distances;
 use preferences::{Banks, preferred_banks};
 
-use super::parallel_copy::{
-    self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place, TransitionCost,
-};
+use super::parallel_copy::{self, Move, Place};
 use super::{FrameOrder, FrameSlot, FunctionId, RegSet, Register};
 use barb::index::{Pool, Range, index};
 
@@ -36,8 +34,8 @@ index!(pub VReg, BlockId, InstId);
 pub enum Constraint<R> {
     Any,
     Fixed(R),
-    /// Only the first position is supported.
-    Tied(u8),
+    /// The first operand, which the result is written over.
+    Tied,
     /// The second operand of a commutative instruction whose first is tied
     /// to its result. The allocator ties this one instead where it is read
     /// for the last time and the first is read again, so the result is
@@ -47,21 +45,7 @@ pub enum Constraint<R> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    Def,
-    Use,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Timing {
-    Early,
-    Late,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperandSpec<R> {
-    pub role: Role,
-    pub timing: Timing,
     pub constraint: Constraint<R>,
     /// This set is independent of fixed and tied location constraints.
     pub allowed: RegSet,
@@ -155,7 +139,7 @@ pub enum Rounds {
 impl<R: Register> Code<R> {
     /// Returns where a cycle among `copies` is broken.
     #[must_use]
-    pub fn temporary(&self, copies: &[ParallelCopy<R>]) -> Place<R> {
+    pub fn temporary(&self, copies: &[Move<R>]) -> Place<R> {
         parallel_copy::temporary(copies, self.copy_scratch)
     }
 
@@ -275,7 +259,7 @@ pub struct Store<R> {
 pub struct EdgeMoves<R> {
     pub from: BlockId,
     pub target: BlockId,
-    pub moves: Vec<CopyMove<R>>,
+    pub moves: Vec<Move<R>>,
 }
 
 #[derive(Debug)]
@@ -286,15 +270,10 @@ pub struct Allocation<R> {
     /// [`Code::operands`]. A terminator's operand is where it is read.
     pub sources: Vec<Location<R>>,
     pub results: Vec<Option<Location<R>>>,
-    /// Where each block parameter is on entry, indexed as in
-    /// [`Code::block_params`].
-    pub params: Vec<Location<R>>,
     pub conditions: Vec<Option<Location<R>>>,
     /// The transitions are ordered by point.
     pub transitions: Vec<Transition<R>>,
     pub edge_moves: Vec<EdgeMoves<R>>,
-    pub edge_cost: TransitionCost,
-    pub edges: u32,
     pub spill_slots: Vec<u32>,
     /// The stores are ordered by point. A value never changes, so its slot
     /// contains it from then on. Every other value is written where it goes
@@ -680,7 +659,7 @@ impl<R: Register> Placement<R> {
     fn remove(&mut self, value: VReg) {
         if let Some(Location::Register(reg)) = self.locations[value.index()].take() {
             self.occupants[usize::from(reg.number())] = None;
-            self.occupied.0 &= !RegSet::of(&[reg]).0;
+            self.occupied.remove(reg);
         }
     }
 
@@ -697,9 +676,9 @@ impl<R: Register> Placement<R> {
             debug_assert!(self.occupant(reg).is_none());
             let at = usize::from(reg.number());
             self.occupants[at] = Some(value);
-            self.occupied.0 |= RegSet::of(&[reg]).0;
+            self.occupied.insert(reg);
             if self.arrived[at] != Some(value) {
-                self.written.0 |= RegSet::of(&[reg]).0;
+                self.written.insert(reg);
             }
         }
         self.locations[value.index()] = Some(location);
@@ -732,7 +711,6 @@ struct Placed<R> {
     operands: Vec<Location<R>>,
     sources: Vec<Location<R>>,
     results: Vec<Option<Location<R>>>,
-    params: Vec<Location<R>>,
     conditions: Vec<Option<Location<R>>>,
 }
 
@@ -743,7 +721,6 @@ impl<R: Register> Placed<R> {
             operands: vec![unset; code.operands.len()],
             sources: vec![unset; code.operands.len()],
             results: vec![None; code.instructions.len()],
-            params: vec![unset; code.block_params.len()],
             conditions: vec![None; code.blocks.len()],
         }
     }
@@ -790,8 +767,6 @@ struct Allocator<'a, R: 'static> {
     transitions: Vec<Transition<R>>,
     occupancy: Vec<Occupancy>,
     edge_moves: Vec<EdgeMoves<R>>,
-    edge_cost: TransitionCost,
-    edges: u32,
     value_spills: Vec<Option<SpillSlot>>,
     owner: FunctionId,
     /// Slots are numbered within a function, so its frame contains only the
@@ -868,9 +843,8 @@ struct LoopClobbers<R> {
 }
 
 fn narrowest(homes: &[RegSet], registers: RegSet) -> usize {
-    let room = |home: &RegSet| (home.0 & registers.0).count_ones();
-    let fewest = homes.iter().map(room).min().unwrap_or(0);
-    usize::try_from(fewest).expect("a count of registers")
+    let room = |home: &RegSet| home.intersection(registers).len();
+    homes.iter().map(room).min().unwrap_or(0)
 }
 
 struct UsedBanks {
@@ -909,8 +883,6 @@ impl<'a, R: Register> Allocator<'a, R> {
             transitions: Vec::new(),
             occupancy: vec![Occupancy::default(); liveness.points()],
             edge_moves: Vec::new(),
-            edge_cost: TransitionCost::default(),
-            edges: 0,
             value_spills: vec![None; code.values],
             // Set as each block is allocated.
             owner: FunctionId::at(0),
@@ -946,13 +918,10 @@ impl<'a, R: Register> Allocator<'a, R> {
             operands: self.placed.operands,
             sources: self.placed.sources,
             results: self.placed.results,
-            params: self.placed.params,
             conditions: self.placed.conditions,
             transitions: self.transitions,
             occupancy: self.occupancy,
             edge_moves: self.edge_moves,
-            edge_cost: self.edge_cost,
-            edges: self.edges,
             spill_slots,
             stores,
             slot_uses,
@@ -1218,7 +1187,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .liveness
             .live(layout.entry)
             .iter()
-            .all(|value| self.homes[value.index()].0.count_ones() >= bank.0.count_ones());
+            .all(|value| self.homes[value.index()].len() >= bank.len());
         let shared = candidates
             .iter()
             .all(|value| self.homes[value.index()] == bank);
@@ -1246,11 +1215,11 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// A value in memory is reloaded into a register of `bank` only when it
     /// can go nowhere else.
     fn takes_room_in(&self, value: VReg, bank: RegSet) -> bool {
-        let home = self.homes[value.index()].0;
+        let home = self.homes[value.index()];
         match self.placement.get(value) {
             Some(Location::Register(reg)) => bank.contains(reg),
-            Some(Location::Spill(_)) => home & !bank.0 == 0,
-            None => home & bank.0 != 0,
+            Some(Location::Spill(_)) => home.is_subset(bank),
+            None => home.intersects(bank),
         }
     }
 
@@ -1278,8 +1247,8 @@ impl<'a, R: Register> Allocator<'a, R> {
         read.sort_by_cached_key(|&value| next(value));
         let disturbed = self.disturbed_in_loop(layout, last).disturbed;
         for value in read {
-            let reserved = RegSet(!self.homes[value.index()].0 | disturbed.0);
-            if let Some(free) = self.free_register(reserved) {
+            let undisturbed = self.homes[value.index()].without(disturbed);
+            if let Some(free) = self.free_register(undisturbed) {
                 self.placement.set(value, Location::Register(free));
             }
         }
@@ -1311,7 +1280,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             if crossing.contains(&value)
                 && let uses = self.loop_uses[value.index()]
                 && !uses.contains(current)
-                && let Some(free) = self.free_register(RegSet(!uses.0 | disturbed.0))
+                && let Some(free) = self.free_register(uses.without(disturbed))
             {
                 self.placement.set(value, Location::Register(free));
                 continue;
@@ -1324,8 +1293,8 @@ impl<'a, R: Register> Allocator<'a, R> {
             {
                 continue;
             }
-            let reserved = RegSet(!self.homes[value.index()].0 | disturbed.0);
-            if let Some(free) = self.free_register(reserved) {
+            let undisturbed = self.homes[value.index()].without(disturbed);
+            if let Some(free) = self.free_register(undisturbed) {
                 self.placement.set(value, Location::Register(free));
             } else if self.is_unread_in_loop(layout, value) {
                 let slot = self.spill(value)?;
@@ -1376,7 +1345,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 && let Some(Constraint::Fixed(reg)) =
                     self.code.spec(&inst, 0).map(|spec| spec.constraint)
             {
-                disturbed = disturbed.union(RegSet::of(&[reg]));
+                disturbed.insert(reg);
             }
             for (at, &operand) in self.code.operands[inst.operands.range()].iter().enumerate() {
                 if let Some(Constraint::Fixed(reg)) = self
@@ -1422,12 +1391,12 @@ impl<'a, R: Register> Allocator<'a, R> {
         // Where reads disagree, those in the loop may not. An inner loop
         // settles its own, so each instruction is looked at once.
         let disagreed: Vec<_> = (values.iter().map(|value| value.index()))
-            .filter(|&value| uses[value].0 == 0)
+            .filter(|&value| uses[value].is_empty())
             .collect();
         let innermost = !self.loop_heads[layout.block.index() + 1..=last].contains(&true);
         if innermost && !disagreed.is_empty() {
             for value in disagreed {
-                uses[value] = RegSet(!0);
+                uses[value] = RegSet::ALL;
             }
             for id in self.instructions_in_loop(layout, last) {
                 let inst = &self.code.instructions[id];
@@ -1435,7 +1404,8 @@ impl<'a, R: Register> Allocator<'a, R> {
                 let specs = &specs[usize::from(inst.result.is_some())..];
                 let operands = &self.code.operands[inst.operands.range()];
                 for (operand, spec) in operands.iter().zip(specs) {
-                    uses[operand.index()].0 &= spec.allowed.0;
+                    let uses = &mut uses[operand.index()];
+                    *uses = uses.intersection(spec.allowed);
                 }
             }
         }
@@ -1518,7 +1488,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
             }
         }
-        pressures.sort_by_key(|pressure| pressure.bank.0.count_ones());
+        pressures.sort_by_key(|pressure| pressure.bank.len());
         pressures.truncate(64);
         for &value in &seen {
             value_banks[value.index()] = pressures
@@ -1692,11 +1662,11 @@ impl<'a, R: Register> Allocator<'a, R> {
         }
         for (&value, spec) in params.iter().zip(specs) {
             if self.placement.get(value).is_none() {
-                self.put_anywhere(value, &protected, RegSet(!spec.allowed.0))?;
+                self.put_anywhere(value, &protected, spec.allowed)?;
                 protected.push(value);
             }
         }
-        self.fill_live(layout.entry, &protected, RegSet::EMPTY)?;
+        self.fill_live(layout.entry, &protected)?;
         self.placement.changes.clear();
         self.record(layout.entry);
         Ok(())
@@ -1716,7 +1686,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         let clobbers = self.called.clobbers(points.instruction);
         // A value that waits in a register the instruction clobbers would
         // only wait there to be moved again.
-        self.busy = RegSet(inst.scratch.0 | clobbers.0);
+        self.busy = inst.scratch.union(clobbers);
         self.now = Position {
             block,
             point: points.early,
@@ -1737,7 +1707,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         assigned.clear();
         assigned.resize(operands.len(), None);
         let mut tied = None;
-        let mut read = 0;
+        let mut read = RegSet::EMPTY;
         let commuted = self.commutes(&inst, operands, points.late);
 
         for (at, &value) in operands.iter().enumerate() {
@@ -1753,8 +1723,8 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
                 self.put_in_register(value, reg, protected)?;
                 assigned[at] = Some(Location::Register(reg));
-                read |= RegSet::of(&[reg]).0;
-                self.busy.0 |= RegSet::of(&[reg]).0;
+                read.insert(reg);
+                self.busy.insert(reg);
                 protected.push(value);
             }
         }
@@ -1767,29 +1737,27 @@ impl<'a, R: Register> Allocator<'a, R> {
                 continue;
             }
             let constraint = match spec.constraint {
-                Constraint::Commutes if commuted => Constraint::Tied(0),
-                Constraint::Tied(0) if commuted => Constraint::Any,
+                Constraint::Commutes if commuted => Constraint::Tied,
+                Constraint::Tied if commuted => Constraint::Any,
                 Constraint::Commutes => Constraint::Any,
                 constraint => constraint,
             };
             let mut allowed = spec.allowed;
             let mut fixed = None;
             match constraint {
-                Constraint::Tied(0) => {
+                Constraint::Tied => {
                     let def = self.code.spec(&inst, 0).expect("verified tied result");
-                    allowed.0 &= def.allowed.0;
+                    allowed &= def.allowed;
                     if let Constraint::Fixed(reg) = def.constraint {
                         fixed = Some(reg);
                     }
                 }
                 Constraint::Any => {}
-                Constraint::Tied(other) => {
-                    return Err(format!("allocator does not support tie to operand {other}"));
-                }
                 Constraint::Fixed(_) | Constraint::Commutes => unreachable!(),
             }
-            let reserved = read | inst.scratch.0;
-            self.busy.0 |= reserved;
+            let reserved = read.union(inst.scratch);
+            self.busy |= reserved;
+            let free = allowed.without(reserved);
             // Repeated operands may need several physical copies, even in
             // different banks.
             let reused = assigned
@@ -1809,32 +1777,27 @@ impl<'a, R: Register> Allocator<'a, R> {
             let reg = if let Some(reg) = reused {
                 reg
             } else if let Some(reg) = fixed {
-                if reserved & RegSet::of(&[reg]).0 != 0 {
+                if reserved.contains(reg) {
                     return Err("tied result conflicts with an assigned operand".to_owned());
                 }
                 self.put_in_register(value, reg, protected)?;
                 reg
-            } else if constraint == Constraint::Tied(0)
-                && let Some(reg) = self.copy_for_result(
-                    value,
-                    inst.result,
-                    points.late,
-                    RegSet(reserved | !allowed.0),
-                )
+            } else if constraint == Constraint::Tied
+                && let Some(reg) = self.copy_for_result(value, inst.result, points.late, free)
             {
                 reg
             } else {
-                self.put_in_some_register(value, protected, RegSet(reserved | !allowed.0))?
+                self.put_in_some_register(value, protected, free)?
             };
-            if constraint == Constraint::Tied(0) {
+            if constraint == Constraint::Tied {
                 if tied.is_some_and(|before| before != reg) {
                     return Err("tied operands require different registers".to_owned());
                 }
                 tied = Some(reg);
             }
             assigned[at] = Some(Location::Register(reg));
-            read |= RegSet::of(&[reg]).0;
-            self.busy.0 |= RegSet::of(&[reg]).0;
+            read.insert(reg);
+            self.busy.insert(reg);
             protected.push(value);
         }
         for (at, &location) in inst.operands.range().zip(assigned.iter()) {
@@ -1842,7 +1805,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 location.ok_or_else(|| "use has no allocated location".to_owned())?;
         }
         self.plan_operand_moves(inst.operands)?;
-        self.evict_reserved(inst.scratch, protected)?;
+        self.evict_scratch(inst.scratch, protected)?;
         self.record(points.early);
         self.distances.consumed(operands);
 
@@ -1856,14 +1819,12 @@ impl<'a, R: Register> Allocator<'a, R> {
             Some(Constraint::Fixed(reg)) if result.is_some() => Some(reg),
             _ => tied,
         };
-        let written = RegSet(
-            read | clobbers.0
-                | inst.scratch.0
-                | result_register.map_or(0, |reg| RegSet::of(&[reg]).0),
-        );
-        self.busy = written;
         let disturbed = clobbers.union(inst.scratch);
-        if disturbed.0 & self.placement.occupied.0 != 0 {
+        self.busy = read.union(disturbed);
+        if let Some(reg) = result_register {
+            self.busy.insert(reg);
+        }
+        if disturbed.intersects(self.placement.occupied) {
             for &reg in &self.code.registers {
                 if disturbed.contains(reg) {
                     self.evacuate(reg, result)?;
@@ -1893,12 +1854,12 @@ impl<'a, R: Register> Allocator<'a, R> {
                             self.put_in_some_register(
                                 value,
                                 &[],
-                                RegSet(inst.scratch.0 | !spec.allowed.0),
+                                spec.allowed.without(inst.scratch),
                             )?;
                         }
                     }
-                    Constraint::Tied(other) => {
-                        return Err(format!("allocator does not support result tie {other}"));
+                    Constraint::Tied => {
+                        return Err("a result cannot be tied".to_owned());
                     }
                     Constraint::Commutes => {
                         return Err("a result cannot commute".to_owned());
@@ -1925,7 +1886,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             Terminator::Branch {
                 condition, allowed, ..
             } => {
-                self.put_in_some_register(condition, &protected, RegSet(!allowed.0))?;
+                self.put_in_some_register(condition, &protected, allowed)?;
                 protected.push(condition);
             }
             Terminator::Return {
@@ -1942,12 +1903,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
-    fn fill_live(
-        &mut self,
-        point: Point,
-        protected: &[VReg],
-        reserved: RegSet,
-    ) -> Result<(), String> {
+    fn fill_live(&mut self, point: Point, protected: &[VReg]) -> Result<(), String> {
         let live = &self.liveness.live(point);
         if live.iter().all(|value| self.placement.get(value).is_some()) {
             return Ok(());
@@ -1958,7 +1914,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .collect();
         unplaced.sort_by_cached_key(|&value| self.ahead(value));
         for value in unplaced {
-            self.put_anywhere(value, protected, reserved)?;
+            self.put_anywhere(value, protected, RegSet::ALL)?;
         }
         Ok(())
     }
@@ -1975,20 +1931,20 @@ impl<'a, R: Register> Allocator<'a, R> {
         &mut self,
         value: VReg,
         protected: &[VReg],
-        reserved: RegSet,
+        allowed: RegSet,
     ) -> Result<(), String> {
-        let reserved = RegSet(reserved.0 | !self.homes[value.index()].0);
+        let allowed = allowed.intersection(self.homes[value.index()]);
         // A value placed with no use yet made of it goes where it is read.
         if let Some(reg) = self.preferred[value.index()]
-            && !reserved.contains(reg)
+            && allowed.contains(reg)
             && self.register_occupant(reg).is_none()
         {
             return self.put_in_register(value, reg, protected);
         }
-        if let Some(reg) = self.free_register_for(value, reserved) {
+        if let Some(reg) = self.free_register_for(value, allowed) {
             return self.put_in_register(value, reg, protected);
         }
-        if let Some(reg) = self.furthest(protected, reserved)
+        if let Some(reg) = self.furthest(protected, allowed)
             && self
                 .register_occupant(reg)
                 .is_some_and(|occupant| self.ahead(occupant) > self.ahead(value))
@@ -2064,7 +2020,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         };
         let preferred = self.preferred_register(result);
         def.constraint == Constraint::Any
-            && tied.constraint == Constraint::Tied(0)
+            && tied.constraint == Constraint::Tied
             && other.constraint == Constraint::Commutes
             && left != right
             && !live.contains(right)
@@ -2085,7 +2041,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         value: VReg,
         result: Option<VReg>,
         late: Point,
-        reserved: RegSet,
+        allowed: RegSet,
     ) -> Option<R> {
         let result = result?;
         let Some(Location::Register(current)) = self.placement.get(value) else {
@@ -2102,25 +2058,25 @@ impl<'a, R: Register> Allocator<'a, R> {
         {
             return None;
         }
-        let reserved = RegSet(reserved.0 | self.busy.0);
+        let allowed = allowed.without(self.busy);
         loop_head
             .or(preferred)
             .or(first_destination)
-            .filter(|&reg| !reserved.contains(reg) && self.register_occupant(reg).is_none())
-            .or_else(|| self.free_register_for(result, reserved))
+            .filter(|&reg| allowed.contains(reg) && self.register_occupant(reg).is_none())
+            .or_else(|| self.free_register_for(result, allowed))
     }
 
     fn ahead(&self, value: VReg) -> u32 {
         self.distances.next(self.now.point, value)
     }
 
-    fn furthest(&self, protected: &[VReg], reserved: RegSet) -> Option<R> {
+    fn furthest(&self, protected: &[VReg], allowed: RegSet) -> Option<R> {
         self.code
             .registers
             .iter()
             .copied()
             .filter(|&candidate| {
-                !reserved.contains(candidate)
+                allowed.contains(candidate)
                     && self
                         .register_occupant(candidate)
                         .is_none_or(|occupant| !protected.contains(&occupant))
@@ -2135,16 +2091,16 @@ impl<'a, R: Register> Allocator<'a, R> {
         &mut self,
         value: VReg,
         protected: &[VReg],
-        reserved: RegSet,
+        allowed: RegSet,
     ) -> Result<R, String> {
         if let Some(Location::Register(reg)) = self.placement.get(value)
-            && !reserved.contains(reg)
+            && allowed.contains(reg)
         {
             return Ok(reg);
         }
         let reg = self
-            .free_register_for(value, reserved)
-            .or_else(|| self.furthest(protected, reserved));
+            .free_register_for(value, allowed)
+            .or_else(|| self.furthest(protected, allowed));
         let reg = reg.ok_or_else(|| "instruction needs more registers than exist".to_owned())?;
         self.put_in_register(value, reg, protected)?;
         Ok(reg)
@@ -2162,7 +2118,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             // `value` is taking `reg`, so the displaced value must not go
             // there.
             let busy = self.busy;
-            self.busy = RegSet(busy.0 | RegSet::of(&[reg]).0);
+            self.busy.insert(reg);
             self.displace(occupant)?;
             self.busy = busy;
         }
@@ -2199,8 +2155,9 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// moved out again. Each move there and back costs as much as one move to
     /// memory.
     fn displace(&mut self, value: VReg) -> Result<(), String> {
-        let home = RegSet(self.busy.0 | !self.homes[value.index()].0);
-        let undisturbed = RegSet(home.0 | self.hazards[value.index()].0);
+        let undisturbed = (self.homes[value.index()])
+            .without(self.busy)
+            .without(self.hazards[value.index()]);
         let moved = match self.free_register(undisturbed) {
             Some(free) => Location::Register(free),
             None => self.spill(value)?,
@@ -2209,12 +2166,12 @@ impl<'a, R: Register> Allocator<'a, R> {
         Ok(())
     }
 
-    fn evict_reserved(&mut self, reserved: RegSet, protected: &[VReg]) -> Result<(), String> {
-        if reserved.0 & self.placement.occupied.0 == 0 {
+    fn evict_scratch(&mut self, scratch: RegSet, protected: &[VReg]) -> Result<(), String> {
+        if !scratch.intersects(self.placement.occupied) {
             return Ok(());
         }
         for &reg in &self.code.registers {
-            if reserved.contains(reg)
+            if scratch.contains(reg)
                 && let Some(value) = self.register_occupant(reg)
             {
                 if protected.contains(&value) {
@@ -2232,28 +2189,26 @@ impl<'a, R: Register> Allocator<'a, R> {
         self.placement.occupant(reg)
     }
 
-    fn free_register(&self, reserved: RegSet) -> Option<R> {
-        let outside = reserved.union(self.placement.occupied);
+    fn free_register(&self, allowed: RegSet) -> Option<R> {
+        let free = allowed.without(self.placement.occupied);
         self.code
             .registers
             .iter()
             .copied()
-            .find(|&reg| !outside.contains(reg))
+            .find(|&reg| free.contains(reg))
     }
 
-    fn free_register_for(&self, value: VReg, reserved: RegSet) -> Option<R> {
-        let home = RegSet(reserved.0 | !self.homes[value.index()].0);
-        let undisturbed = RegSet(home.0 | self.hazards[value.index()].0);
-        self.free_register(undisturbed)
+    fn free_register_for(&self, value: VReg, allowed: RegSet) -> Option<R> {
+        let home = allowed.intersection(self.homes[value.index()]);
+        self.free_register(home.without(self.hazards[value.index()]))
             .or_else(|| self.free_register(home))
-            .or_else(|| self.free_register(reserved))
+            .or_else(|| self.free_register(allowed))
     }
 
     fn record(&mut self, point: Point) {
         let live = self.liveness.live(point);
         let occupied = self.placement.occupied;
-        let spilled =
-            live.len() > usize::try_from(occupied.0.count_ones()).expect("at most 64 registers");
+        let spilled = live.len() > occupied.len();
         self.occupancy[point.index()] = Occupancy { occupied, spilled };
         if !self.placement.changes.is_empty() {
             self.placement.transitions(point, &mut self.transitions);
@@ -2275,14 +2230,6 @@ impl<'a, R: Register> Allocator<'a, R> {
 
     fn place_boundaries(&mut self) -> Result<(), String> {
         for layout in &self.liveness.blocks {
-            let block = self.code.blocks[layout.block];
-            for (at, &param) in block
-                .params
-                .range()
-                .zip(&self.code.block_params[block.params.range()])
-            {
-                self.placed.params[at] = self.location(layout.entry, param)?;
-            }
             self.place_terminator(layout)?;
         }
         Ok(())
@@ -2330,15 +2277,15 @@ impl<'a, R: Register> Allocator<'a, R> {
             if matches!(source, Location::Spill(_)) {
                 frame.sources.push(at);
             }
-            let copy = ParallelCopy::between(place(source), place(destination));
+            let copy = Move::between(place(source), place(destination));
             if distinct.new_copy(&copies, copy) {
                 copies.push(copy);
             }
         }
         let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
         for movement in plan.moves() {
-            let CopySource::Place(source) = movement.source();
-            for place in [source, movement.destination()] {
+            let source = movement.source;
+            for place in [source, movement.destination] {
                 if let Place::Frame(slot) = place {
                     frame.accesses.push(slot);
                 }
@@ -2362,7 +2309,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     .iter()
                     .zip(parameters)
                     .map(|(&source, &destination)| {
-                        Ok(ParallelCopy::between(
+                        Ok(Move::between(
                             place(self.location(layout.terminator, source)?),
                             place(self.location(target_layout.entry, destination)?),
                         ))
@@ -2391,32 +2338,17 @@ impl<'a, R: Register> Allocator<'a, R> {
                     {
                         continue;
                     }
-                    let copy = ParallelCopy::between(place(from), place(to));
+                    let copy = Move::between(place(from), place(to));
                     if distinct.new_copy(&copies, copy) {
                         copies.push(copy);
                     }
                 }
                 let plan = parallel_copy::plan(&copies, Some(self.code.temporary(&copies)))?;
-                let cost = plan.cost();
                 self.edge_moves.push(EdgeMoves {
                     from: layout.block,
                     target,
                     moves: plan.into_moves(),
                 });
-                self.edges = self
-                    .edges
-                    .checked_add(1)
-                    .ok_or_else(|| "edge count overflow".to_owned())?;
-                self.edge_cost.instructions = self
-                    .edge_cost
-                    .instructions
-                    .checked_add(cost.instructions)
-                    .ok_or_else(|| "edge-copy instruction cost overflow".to_owned())?;
-                self.edge_cost.memory_accesses = self
-                    .edge_cost
-                    .memory_accesses
-                    .checked_add(cost.memory_accesses)
-                    .ok_or_else(|| "edge-copy memory cost overflow".to_owned())?;
             }
         }
         Ok(())
@@ -2438,7 +2370,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     if assigned.contains(reg) {
                         return Err(format!("allocation assigns {reg:?} twice at p{at}"));
                     }
-                    assigned = assigned.union(RegSet::of(&[reg]));
+                    assigned.insert(reg);
                 }
             }
         }
@@ -2460,7 +2392,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         None,
                     )?,
                     Constraint::Any => {}
-                    Constraint::Tied(_) | Constraint::Commutes => {
+                    Constraint::Tied | Constraint::Commutes => {
                         return Err("block parameter has a tied constraint".to_owned());
                     }
                 }
@@ -2479,7 +2411,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     let constraint = spec.constraint;
                     verify_allowed(location, spec.allowed)?;
                     verify_constraint(location, constraint, tied)?;
-                    if constraint == Constraint::Tied(0) {
+                    if constraint == Constraint::Tied {
                         tied = Some(location);
                     }
                     if constraint == Constraint::Commutes {
@@ -2492,10 +2424,10 @@ impl<'a, R: Register> Allocator<'a, R> {
                     allocated
                         .iter()
                         .fold(RegSet::EMPTY, |registers, &location| match location {
-                            Location::Register(reg) => registers.union(RegSet::of(&[reg])),
+                            Location::Register(reg) => registers.union(RegSet::just(reg)),
                             Location::Spill(_) => registers,
                         });
-                if inst.scratch.0 & (operand_registers.0 | occupied.0) != 0 {
+                if inst.scratch.intersects(operand_registers.union(occupied)) {
                     for &reg in &self.code.registers {
                         if inst.scratch.contains(reg) && operand_registers.contains(reg) {
                             return Err(format!(
@@ -2587,10 +2519,10 @@ fn pressures(liveness: &Liveness) -> Vec<usize> {
 
 fn heavy_blocks<R: Register>(code: &Code<R>) -> Vec<bool> {
     let file = RegSet::of(&code.registers);
-    let half = file.0.count_ones() / 2;
+    let half = file.len() / 2;
     let overwrites_most = |id: &InstId| {
         let clobbers = code.instructions[*id].clobbers;
-        (clobbers.0 & file.0).count_ones() > half
+        clobbers.intersection(file).len() > half
     };
     (code.blocks.iter_enumerated())
         .map(|(id, block)| {
@@ -2606,7 +2538,7 @@ fn occupied_registers<R: Register>(locations: &[Location<R>]) -> RegSet {
     locations
         .iter()
         .fold(RegSet::EMPTY, |registers, &location| match location {
-            Location::Register(reg) => registers.union(RegSet::of(&[reg])),
+            Location::Register(reg) => registers.union(RegSet::just(reg)),
             Location::Spill(_) => registers,
         })
 }
@@ -2621,7 +2553,7 @@ fn verify_register_sets<R: Register>(code: &Code<R>) -> Result<(), String> {
         if reg.number() >= 64 || file.contains(reg) {
             return Err("register file has duplicate or out-of-range numbers".to_owned());
         }
-        file.0 |= RegSet::of(&[reg]).0;
+        file.insert(reg);
     }
     if let Some(reg) = code.copy_scratch
         && (reg.number() >= 64 || file.contains(reg))
@@ -2629,7 +2561,7 @@ fn verify_register_sets<R: Register>(code: &Code<R>) -> Result<(), String> {
         return Err("copy scratch must be outside the allocatable register file".to_owned());
     }
     let check = |spec: OperandSpec<R>| -> Result<(), String> {
-        if spec.allowed.0 & file.0 == 0 {
+        if !spec.allowed.intersects(file) {
             return Err("operand has no allowed allocatable register".to_owned());
         }
         if let Constraint::Fixed(reg) = spec.constraint
@@ -2653,9 +2585,10 @@ fn verify_register_sets<R: Register>(code: &Code<R>) -> Result<(), String> {
         }
         for at in usize::from(inst.result.is_some())..inst.specs.len() {
             let spec = code.spec(inst, at).expect("operand spec");
-            if let Constraint::Tied(_) = spec.constraint {
+            if spec.constraint == Constraint::Tied {
                 let def = code.spec(inst, 0).ok_or("tie has no result")?;
-                if inst.result.is_none() || spec.allowed.0 & def.allowed.0 & file.0 == 0 {
+                if inst.result.is_none() || !spec.allowed.intersection(def.allowed).intersects(file)
+                {
                     return Err("tied operand and result have no common register".to_owned());
                 }
                 if let Constraint::Fixed(reg) = def.constraint
@@ -2668,7 +2601,7 @@ fn verify_register_sets<R: Register>(code: &Code<R>) -> Result<(), String> {
     }
     for block in &code.blocks {
         if let Terminator::Branch { allowed, .. } = block.terminator
-            && allowed.0 & file.0 == 0
+            && !allowed.intersects(file)
         {
             return Err("branch has no allowed condition register".to_owned());
         }
@@ -2775,7 +2708,7 @@ fn note_transitions<R: Register>(
         if code.copy_scratch.is_none() && frame[owner.index()].is_none() && group.len() > 1 {
             let copies: Vec<_> = group
                 .iter()
-                .map(|t| ParallelCopy::between(place(t.from), place(t.to)))
+                .map(|t| Move::between(place(t.from), place(t.to)))
                 .collect();
             let plan = parallel_copy::plan(&copies, Some(code.temporary(&copies)))?;
             note_moves(frame, owner, plan.moves());
@@ -2802,11 +2735,11 @@ fn note_points<R: Register>(
     }
 }
 
-fn note_moves<R: Register>(frame: &mut [Option<u32>], owner: FunctionId, moves: &[CopyMove<R>]) {
+fn note_moves<R: Register>(frame: &mut [Option<u32>], owner: FunctionId, moves: &[Move<R>]) {
     for movement in moves {
-        let CopySource::Place(source) = movement.source();
+        let source = movement.source;
         frame_note(frame, owner, source);
-        frame_note(frame, owner, movement.destination());
+        frame_note(frame, owner, movement.destination);
     }
 }
 
@@ -2825,10 +2758,9 @@ fn verify_constraint<R: Register>(
     let valid = match constraint {
         Constraint::Any | Constraint::Commutes => matches!(location, Location::Register(_)),
         Constraint::Fixed(reg) => location == Location::Register(reg),
-        Constraint::Tied(0) => {
+        Constraint::Tied => {
             matches!(location, Location::Register(_)) && tied.is_none_or(|tied| tied == location)
         }
-        Constraint::Tied(_) => false,
     };
     if valid {
         Ok(())
@@ -3171,14 +3103,9 @@ impl<R: Register> Allocation<R> {
         self.occupancy[point.index()].spilled
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the allocation boundary verifies ranges, transitions, moves, and costs"
-    )]
     fn verify(&self, code: &Code<R>, liveness: &Liveness) -> Result<(), String> {
         if [self.operands.len(), self.sources.len()] != [code.operands.len(); 2]
             || self.results.len() != code.instructions.len()
-            || self.params.len() != code.block_params.len()
             || self.conditions.len() != code.blocks.len()
             || self.occupancy.len() != liveness.points()
         {
@@ -3216,29 +3143,6 @@ impl<R: Register> Allocation<R> {
                 return Err("allocation contains an invalid split transition".to_owned());
             }
         }
-        if usize::try_from(self.edges).expect("edge count fits") != self.edge_moves.len() {
-            return Err("allocation omitted edge move plans".to_owned());
-        }
-        let mut cost = TransitionCost::default();
-        for movement in self.edge_moves.iter().flat_map(|edge| &edge.moves) {
-            let requirements = movement.requirements();
-            cost.instructions = cost
-                .instructions
-                .checked_add(u32::from(requirements.instructions))
-                .ok_or_else(|| "verified edge instruction cost overflow".to_owned())?;
-            cost.memory_accesses = cost
-                .memory_accesses
-                .checked_add(
-                    u32::from(requirements.memory_reads) + u32::from(requirements.memory_writes),
-                )
-                .ok_or_else(|| "verified edge memory cost overflow".to_owned())?;
-        }
-        if cost != self.edge_cost {
-            return Err("allocation edge cost disagrees with its moves".to_owned());
-        }
-        if self.edges > u32::try_from(liveness.blocks.len().saturating_mul(2)).unwrap_or(u32::MAX) {
-            return Err("allocation has too many CFG edges".to_owned());
-        }
         Ok(())
     }
 }
@@ -3269,10 +3173,8 @@ mod tests {
     }
 
     const ANY: OperandSpec<Two> = OperandSpec {
-        role: Role::Use,
-        timing: Timing::Early,
         constraint: Constraint::Any,
-        allowed: RegSet(u64::MAX),
+        allowed: RegSet::ALL,
     };
 
     #[test]
@@ -3456,12 +3358,12 @@ mod tests {
             let x = VReg::at(0);
             let y = VReg::at(1);
             append(&mut code, &[x], Some(y));
-            code.specs.last_mut().unwrap().constraint = Constraint::Tied(0);
+            code.specs.last_mut().unwrap().constraint = Constraint::Tied;
             if read_again {
                 append(&mut code, &[x], None);
             }
             append(&mut code, &[], None);
-            code.instructions[*code.order.last().unwrap()].clobbers = RegSet::of(&[Two::A]);
+            code.instructions[*code.order.last().unwrap()].clobbers = RegSet::just(Two::A);
             append(&mut code, &[y], None);
             code.specs.last_mut().unwrap().constraint = Constraint::Fixed(Two::B);
             code.blocks[BlockId::at(0)].instructions = Range::of(0, code.order.len());
@@ -3742,7 +3644,7 @@ mod tests {
         append(&mut code, &[VReg::at(2), VReg::at(1)], Some(VReg::at(3)));
         let loop_back = Terminator::Branch {
             condition: VReg::at(3),
-            allowed: RegSet(u64::MAX),
+            allowed: RegSet::ALL,
             then_target: BlockId::at(1),
             then_args: Range::EMPTY,
             else_target: BlockId::at(2),
@@ -3836,7 +3738,7 @@ mod tests {
         append(&mut code, &[VReg::at(2), VReg::at(1)], Some(VReg::at(3)));
         let loop_back = Terminator::Branch {
             condition: VReg::at(3),
-            allowed: RegSet(u64::MAX),
+            allowed: RegSet::ALL,
             then_target: BlockId::at(1),
             then_args: Range::EMPTY,
             else_target: BlockId::at(2),
@@ -3886,7 +3788,7 @@ mod tests {
         append(&mut code, &[VReg::at(0)], Some(VReg::at(1)));
         let loop_back = Terminator::Branch {
             condition: VReg::at(1),
-            allowed: RegSet(u64::MAX),
+            allowed: RegSet::ALL,
             then_target: BlockId::at(1),
             then_args: Range::EMPTY,
             else_target: BlockId::at(2),
@@ -3932,7 +3834,7 @@ mod tests {
         close(&mut code, start, jump(2));
         append(&mut code, &[VReg::at(0)], None);
         let id = *code.order.last().expect("the call");
-        code.instructions[id].clobbers = RegSet::of(&[Two::B]);
+        code.instructions[id].clobbers = RegSet::just(Two::B);
         if read_again {
             append(&mut code, &[VReg::at(0)], None);
         }
@@ -4296,7 +4198,7 @@ mod tests {
         close(&mut code, head, into(3));
         let loop_back = Terminator::Branch {
             condition: VReg::at(2),
-            allowed: RegSet(u64::MAX),
+            allowed: RegSet::ALL,
             then_target: BlockId::at(2),
             then_args: Range::EMPTY,
             else_target: BlockId::at(1),
@@ -4366,7 +4268,7 @@ mod tests {
     fn branch_on_v1(then_target: usize, else_target: usize) -> Terminator<Two> {
         Terminator::Branch {
             condition: VReg::at(1),
-            allowed: RegSet(u64::MAX),
+            allowed: RegSet::ALL,
             then_target: BlockId::at(then_target),
             then_args: Range::EMPTY,
             else_target: BlockId::at(else_target),
@@ -4444,7 +4346,7 @@ mod tests {
         code.specs[fixed].constraint = Constraint::Fixed(Two::A);
         append(&mut code, &[], None);
         let clobbering = code.order[code.order.len() - 1];
-        code.instructions[clobbering].clobbers = RegSet::of(&[Two::B]);
+        code.instructions[clobbering].clobbers = RegSet::just(Two::B);
         append(&mut code, &[VReg::at(0), VReg::at(1)], None);
         close(&mut code, 0, Terminator::Halt);
         let Recorded {
@@ -4469,7 +4371,7 @@ mod tests {
         let [left, right, result] = [VReg::at(0), VReg::at(1), VReg::at(2)];
         append(&mut code, &[left, right], Some(result));
         let tied = code.specs.len() - 2;
-        code.specs[tied].constraint = Constraint::Tied(0);
+        code.specs[tied].constraint = Constraint::Tied;
         code.specs[tied + 1].constraint = Constraint::Commutes;
         let operation = code.order.len() - 1;
         append(&mut code, &[left], None);
@@ -4510,7 +4412,7 @@ mod tests {
         code.blocks = Pool::default();
         append(&mut code, &[VReg::at(0)], Some(VReg::at(1)));
         let tied = code.specs.len() - 1;
-        code.specs[tied].constraint = Constraint::Tied(0);
+        code.specs[tied].constraint = Constraint::Tied;
         append(&mut code, &[VReg::at(0)], None);
         append(&mut code, &[VReg::at(1)], None);
         close(&mut code, 0, Terminator::Halt);

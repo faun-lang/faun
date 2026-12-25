@@ -14,20 +14,20 @@ source ─ syntax ──── tokens and a tree, as written
          targets/* ─ registers, calls, instructions, the executable
 ```
 
-| Crate         | Owns                                                                                           |
-| ------------- | ---------------------------------------------------------------------------------------------- |
-| `diagnostics` | every sentence the compiler says, and how it is shown ([README](../src/diagnostics/README.md)) |
-| `syntax`      | the lexer, the parser and the [grammar](../src/syntax/README.md)                               |
-| `frontend`    | names, types, coverage, resources, packages ([README](../src/frontend/README.md))              |
-| `barb`        | the core language and its optimizer ([README](../src/barb/README.md))                          |
-| `machine`     | machine IR, [memory](memory.md), the runtime, and the `Target` trait                           |
-| `regalloc`    | a register allocator and selector a target may use                                             |
-| `targets`     | [a crate per machine](targets.md): x86-64, AArch64, wasm32, Armv6-M, the 6502                  |
-| `driver`      | runs the line, and holds the standard library, checked in advance                              |
-| `fetch`       | downloads the packages a program names by URL into the user's cache                            |
-| `cli`         | the `faun` command, and the tests of whole programs                                            |
-| `playground`  | the compiler for [a web page](https://faun-lang.org/play/), as WebAssembly                     |
-| `fuzz`        | random programs, run every way the compiler can ([README](../src/fuzz/README.md))              |
+| Crate         | Owns                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------ |
+| `diagnostics` | every message the compiler prints, and its layout ([README](../src/diagnostics/README.md)) |
+| `syntax`      | the lexer, the parser and the [grammar](../src/syntax/README.md)                           |
+| `frontend`    | names, types, coverage, resources, packages ([README](../src/frontend/README.md))          |
+| `barb`        | the core language and its optimizer ([README](../src/barb/README.md))                      |
+| `machine`     | machine IR, [memory](memory.md), the runtime, and the `Target` trait                       |
+| `regalloc`    | a register allocator and selector a target may use                                         |
+| `targets`     | [a crate per machine](targets.md): x86-64, AArch64, wasm32, Armv6-M, the 6502              |
+| `driver`      | runs the stages in order, and stores the checked standard library                          |
+| `fetch`       | downloads the packages a program names by URL into the user's cache                        |
+| `cli`         | the `faun` command, and the tests of whole programs                                        |
+| `playground`  | the compiler for [a web page](https://faun-lang.org/play/), as WebAssembly                 |
+| `fuzz`        | random programs, run every way the compiler can ([README](../src/fuzz/README.md))          |
 
 | Folder     | Holds                                                                |
 | ---------- | -------------------------------------------------------------------- |
@@ -35,27 +35,35 @@ source ─ syntax ──── tokens and a tree, as written
 | `examples` | programs, and libraries that are packages of their own               |
 | `docs`     | [the notes](README.md)                                               |
 
-Four ideas explain most of the design:
+A Faun program can't choose a value's layout, ask where it is stored, or ask
+whether two values are the same object. That leaves the compiler free to choose
+each value's layout, and to copy, share or overwrite it.
 
-- **Values, not places.** A program cannot name a layout, an address or an
-  identity, so each tier below is free to choose one.
-- **Shape, not name.** Numbers, lists and strings are ordinary Faun in
-  `faun`. The compiler recognizes what a definition computes from its code. A
-  miss costs speed, never meaning.
-- **The whole program.** Every type, callback and call is known, so generic
-  code becomes direct calls and nothing unused is built.
-- **Facts derived, not declared.** A pass computes what it needs from the
-  program as it stands, since a rewrite can make an older fact false.
+Numbers, lists and strings are defined in ordinary Faun code, in the `faun`
+package. For example, `+` on `Nat` is a recursive function. The compiler can
+tell from the body that it's addition, and uses the processor's add instruction
+when the numbers fit in a machine word. If you write your own number type, the
+compiler can recognize its arithmetic too. When it misses an operation, the
+program still gives the right answer but may run slower. Floats work
+[differently](#why-are-floats-recognized-by-a-fingerprint).
 
-With `--symbols`, each tier also carries the source line of every expression
-to the debugger's tables, and `emit storage` carries its whole place: the
-expression, and the calls it was inlined at. A pass writes at the place of what
-it replaces, and a place decides nothing.
+The compiler reads the whole program at once, so it knows every type, callback
+and call. It turns generic code into direct calls, and builds only the functions
+the program uses.
+
+Each pass computes the facts it needs from the current program, because an
+earlier pass may have changed it.
+
+With `--symbols`, each tier passes on the source line of every expression, and
+the debugger's tables are built from those. For `emit storage`, they also pass
+on the expression itself and the calls it was inlined through. When a pass
+replaces an expression, the new code gets the location of the old one.
+Locations don't affect the code that is generated.
 
 ## Where a pass belongs
 
-List the facts that prove the change safe, and those that decide whether it
-pays. Make the decision at the first tier that has them.
+List the facts that prove the change safe, and the facts that tell you whether
+it's worth doing. Make the decision at the first tier that has them all.
 
 | Facts the decision needs                                            | Owner      | Example                                                 |
 | ------------------------------------------------------------------- | ---------- | ------------------------------------------------------- |
@@ -64,17 +72,19 @@ pays. Make the decision at the first tier that has them.
 | Layouts, aliases, capacity, claims, last uses of storage            | Machine IR | Decide whether an append can reuse the allocation       |
 | Calling convention, registers, instruction costs                    | Target     | Fit a loop's arguments to the registers a call can pass |
 
-- A list with one reader may still share its buffer. Barb can remove the
-  list, and machine IR still protects the buffer's other owners.
-- If a pass has to recognize a fold from loads and branches, Barb had the
-  equation. Move the decision up.
-- Barb splits what waits in a task into states, as only it has effects, recursion and
-  the locals that are read later ([tasks](tasks.md)).
-  The library decides everything else about tasks.
-- When a decision spans tiers, record the proof in Barb and lower it once.
-  Pass a target's limit explicitly to whoever needs it.
-- If a later pass exposes another case, reuse the rule at a named point in
-  the schedule.
+- A list with one reader may still share its buffer with other lists. Barb can
+  remove the list, and machine IR keeps the buffer safe for the other lists.
+- If a later pass has to work out from loads and branches that a loop is a
+  fold, move the decision to Barb, where you can still see the recursive
+  definition.
+- Splitting a task where it waits belongs to Barb, which can see effects,
+  recursion and the locals that are read afterwards. The library implements the
+  rest of [tasks](tasks.md).
+- When a decision needs facts from several tiers, record the proof in Barb and
+  lower it once. If it depends on a target's limit, pass the limit as an
+  argument.
+- If a later pass exposes another case, run the same rule again at a named point
+  in the schedule.
 
 Test the rewrite, a case it must decline, and the result on the targets it
 affects.
@@ -92,43 +102,60 @@ faun build --symbols -o f f.fn          # names and frames for `perf`
 faun census f.fn ARGS                   # heap blocks, as JSON; --code counts instructions
 ```
 
-Use one `--target` throughout, since it decides ranges and what survives.
+Use the same `--target` for every command. The target affects number ranges and
+which code is left after optimization.
 
 - **`emit storage`** answers "does this function allocate?" for the
   definitions of the source, in [tags](memory.md#seeing-what-a-program-does).
-  With `--facts` it describes each machine function instead. That summary
-  covers every branch and callee, and `via` names one callee to look at
-  next. A borrowed parameter is copied by address alone. `Host reads` says
-  where each read puts its bytes: after a list it is passed, or in a new
-  buffer and why.
-- **`census`** runs on x86-64 Linux. A block is one grant from the heap, so
-  a run of cells or a region's chunk counts once. `peak_live` and
-  `peak_extent` are snapshots by request site. Measure time and memory in an
-  ordinary build.
+  With `--facts` it describes each machine function instead, including all its
+  branches and the functions it calls. `via` names one of those functions to
+  look at next. For a borrowed parameter, only the address is copied.
+  `Host reads` shows whether each read adds its bytes to a list it was passed or
+  to a new buffer, and gives the reason for a new buffer.
+- **`census`** runs on x86-64 Linux. It counts each block the heap
+  hands out, so a run of cells or a region's chunk counts once. `peak_live` and
+  `peak_extent` show the heap at its peak, grouped by the place that asked for
+  the memory. Use an ordinary build to measure time and memory.
 
 ## Why this shape
 
-- **Why a first-order core?** Every call names its callee, so inlining,
-  recognition and range analysis see the whole call graph, and every
-  intermediate value has a name to attach a fact to. The frontend pays by
-  removing everything higher-level first.
-- **Why a copy per type and callback?** Representation can follow the
-  concrete type: `List(U8)` is bytes. No dictionaries, no closures. The cost
-  is code size, and two kinds of program that would need endless copies are
-  rejected: recursion at a growing type, and recursion wrapping its callback
-  again.
-- **Why no LLVM or libc?** To make good code for awkward machines in a
-  fraction of the size. LLVM's allocator fits the 6502 badly, its flow graph
-  loses the structure WebAssembly needs, and it would need Faun's rules
-  about effects and hangs expressed as attributes. The cost is that
-  vectorization, debug information and each new target are ours to write.
-- **Why does a target own everything below machine IR?** WebAssembly has no
-  registers, and the 6502 has three with fixed jobs. One instruction form
-  would fit neither. Machine IR in and an image out is the whole contract.
-- **Why compile the whole program each time?** Specialization needs every
-  call. The standard library and each target's host packages are checked when
-  the compiler is built and stored in it, one snapshot for each target.
-  `FAUN_LIBRARY` names a directory to read them from instead.
-- **Why are floats recognized by a fingerprint?** No equation shows that
-  code rounds as IEEE 754 does. So Barb knows the exact code of the library's
-  float routines ([floats](ranges.md#floats)).
+### Why is the core language first-order?
+
+Every call in Barb names the function it calls, so inlining, recognition and
+range analysis can see the whole call graph. Every intermediate value also has a
+name, so a pass can record facts about it. The cost is that the frontend has to
+remove callbacks and other higher-level features first.
+
+### Why compile a copy for each type and callback?
+
+Each copy can use the best layout for its type. A `List(U8)` is stored as plain
+bytes, for example. The cost is larger binaries. Two kinds of program would need
+endless copies, so the compiler rejects them: recursion where the type grows at
+each call, and recursion that wraps its callback in another one each time.
+
+### Why no LLVM or libc?
+
+Faun targets machines that LLVM handles poorly, and its own backend is much
+smaller. LLVM's register allocator doesn't suit the 6502, and its control flow
+graph loses the structure that WebAssembly needs. We would also have to express
+Faun's rules about effects and infinite loops as LLVM attributes. The cost is
+that we write vectorization, debug information and each new target ourselves.
+
+### Why does each target do everything after machine IR?
+
+WebAssembly has no registers, and the 6502 has three with fixed uses, so one
+shared instruction format would suit neither. A target receives machine IR and
+returns an executable image.
+
+### Why compile the whole program each time?
+
+The compiler has to see every call to make the specialized copies. The standard
+library and each target's host packages are checked when the compiler is built,
+and stored in it as one snapshot per target. Set `FAUN_LIBRARY` to a directory
+to read them from there instead.
+
+### Why are floats recognized by a fingerprint?
+
+The compiler can't work out from the code that a routine rounds the way
+IEEE 754 requires. Instead, Barb has a hash of each float routine in the library
+([floats](ranges.md#floats)).
