@@ -26,12 +26,13 @@ import calls {
   is_waiting,
   would_wait,
   was_stopped,
+  is_tried!,
   read_error,
   write_error,
   register_input!,
 }
 import network {Watcher.*}
-import tasks {take_turn!, wait_for_input!, is_tried!, performed!, returned!, Call.*}
+import tasks {take_turn!, wait_for_input!, performed!, returned!, Call.*}
 
 export {
   Stdin.*,

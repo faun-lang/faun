@@ -5,7 +5,8 @@ import shared.types {WatchError}
 import system {processors!}
 import calls {outcome}
 import network {Watcher.*}
-import tasks {others_go_on!, is_tried!}
+import calls {is_tried!}
+import tasks {others_go_on!}
 import threads {Running.*, run_apart!}
 
 export {Cores.*, Job}

@@ -34,7 +34,6 @@ import tasks {
   wait_for_stop!,
   sleep_for!,
   within!,
-  is_tried!,
   first_pretended,
   performed!,
   returned!,
@@ -51,6 +50,7 @@ import calls {
   number,
   outcome,
   opened!,
+  is_tried!,
   is_passing,
   Transport.*,
   open_socket!,
@@ -737,11 +737,13 @@ WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
   # One longer than `longest` bytes is lost, as `Error(TooLong)`.
   receive! :
     (WatchedUdpSocket, Nat) => Result(Datagram, [WouldWait, TooLong, Other(Nat)])
-  receive!(WatchedUdpSocket(socket), longest) -> datagram!(socket, longest, waiting) is (
-    Ok(datagram) then Ok(datagram)
-    Error(TooLong) then Error(TooLong)
-    Error(Other(code)) if is_waiting(code) then Error(WouldWait) else Error(Other(code))
-  )
+  receive!(WatchedUdpSocket(socket), longest) ->
+    datagram!(socket, longest, waiting) is (
+      Ok(datagram) then Ok(datagram)
+      Error(TooLong) then Error(TooLong)
+      Error(Other(code)) if is_waiting(code) then Error(WouldWait)
+        else Error(Other(code))
+    )
 
   # Sends the bytes to the address as one datagram, or returns
   # `Error(WouldWait)` where there is no room.

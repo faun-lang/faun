@@ -7,7 +7,7 @@
 
 import shared.types {WatchError}
 import system {End.*, unmap_memory!, map_memory!, load!, store!, exchange!, copy_out!}
-import calls {Queue, outcome, register_event!}
+import calls {Queue, outcome, register_event!, is_tried!}
 import packing {packed, unpacked}
 import threads {
   Running.*,
@@ -25,7 +25,6 @@ import tasks {
   wait_for_number!,
   forget_number!,
   others_go_on!,
-  is_tried!,
   run_until!,
   pair!,
   each_at_once!,

@@ -17,8 +17,6 @@ import system {
   wrap,
   unwrap,
   clock!,
-  load!,
-  shared_words!,
   exit!: system_exit!,
 }
 import calls {
@@ -27,6 +25,7 @@ import calls {
   number,
   input,
   errors,
+  is_tried!,
   watch_number!,
   open_watcher!,
   changes!,
@@ -61,12 +60,10 @@ export {
   wait_for_input!,
   wait_for_stop!,
   # For the system calls that wait, which a test answers in the system's place.
-  is_tried!,
   first_pretended,
   performed!,
   returned!,
   # For `orders`.
-  is_testing,
   Path,
   Wait.*,
   Note.*,
@@ -894,14 +891,6 @@ wait_for_input!(_) -> or_alone!(wait_for!(Ready(0, 1)), |_| (
 
 # ---- What a test answers in the system's place
 
-# Whether a test tries every order of what this does.
-is_tried! : {} => Bool
-is_tried!(_) -> load!(shared_words!({}) + is_testing) != 0
-
-# Where the word is that says that there is a test, after those of the idle threads.
-is_testing : U64
-is_testing = 256
-
 # What is open in a test has a number from this on. The system's are smaller.
 first_pretended : Nat
 first_pretended = 2147483648
@@ -1002,7 +991,7 @@ until_told!(child, notes) -> (
   until_told!(child, notes)
 )
 
-running! : (Handle, Asking, World) => Wrapped
+running! : (Queue, Asking, World) => Wrapped
 running!(_, Done(_, result), world) -> (
   unwatched!(world.signals)
   result
@@ -1024,7 +1013,7 @@ running!(queue, Paused(ask, task), world) -> ask is (
 )
 
 # Does what was noted, the first first.
-noted! : (Handle, World, Notes, Above) => World
+noted! : (Queue, World, Notes, Above) => World
 noted!(_, world, Nothing, _) -> world
 noted!(queue, world, Under(at, more, before), above) ->
   noted!(queue, noted!(queue, world, before, above), more, Below(at, above))
@@ -1050,7 +1039,7 @@ fresh = {
   is_known: False, is_empty: False, is_ending: False, reader: Nobody, writer: Nobody
 }
 
-awaited! : (Handle, World, Path, Wait) => World
+awaited! : (Queue, World, Path, Wait) => World
 awaited!(queue, world, path, wait) -> wait is (
   Ready(number, way) then (
     slots = sized(world.slots, number)
@@ -1083,7 +1072,7 @@ awaited!(queue, world, path, wait) -> wait is (
 signals_out : World -> (Signals, World)
 signals_out(world) -> (world.signals, {signals: Unwatched, *world})
 
-watching! : (Handle, Signals) => Signals
+watching! : (Queue, Signals) => Signals
 watching!(queue, Unwatched) -> watch_stop_number!(queue, stops_key) is (
   Ok(watched) then Watched(watched)
   Error(_) then Unwatched
@@ -1125,7 +1114,7 @@ forgotten(world, path, wait) -> wait is (
 
 # Everything the system has to say, which it says 64 at a time. What was ready longest is
 # in what is left out otherwise, behind the turns of those that are quick to be ready.
-every_change! : (Handle, List(Change), Nat) => List(Change)
+every_change! : (Queue, List(Change), Nat) => List(Change)
 every_change!(queue, known, longest) -> (
   more = changes!(queue, longest.min(86400000000000))
   if more.size() < 64 then known.concat(more)
@@ -1133,7 +1122,7 @@ every_change!(queue, known, longest) -> (
 )
 
 # Whose turn is next.
-event! : (Handle, World) => (Path, World)
+event! : (Queue, World) => (Path, World)
 event!(queue, world) -> world.changes.get(world.told / 2) is (
   Ok(change) then
     told!(queue, {told: world.told + 1, *world}, change, world.told % 2 == 0)
@@ -1142,7 +1131,7 @@ event!(queue, world) -> world.changes.get(world.told / 2) is (
 
 # Tells of a change to what waits to read, or to what waits to write. Each is told once,
 # as it may wait again before anything else has changed.
-told! : (Handle, World, Change, Bool) => (Path, World)
+told! : (Queue, World, Change, Bool) => (Path, World)
 told!(queue, world, change, is_read)
   if change.key == stops_key then
     (if is_read then stop_told!(queue, world) else event!(queue, world))
@@ -1163,7 +1152,7 @@ told!(queue, world, change, is_read)
     )
   )
 
-stop_told! : (Handle, World) => (Path, World)
+stop_told! : (Queue, World) => (Path, World)
 stop_told!(queue, world) -> world.stops.first() is (
   # The rest are told next.
   Ok((path, _)) then
@@ -1176,7 +1165,7 @@ stop_told!(queue, world) -> world.stops.first() is (
   )
 )
 
-timed! : (Handle, World) => (Path, World)
+timed! : (Queue, World) => (Path, World)
 timed!(queue, world) -> world.timers.first() is (
   Ok(((time, path), _)) if time <= world.time then
     (path, {timers: world.timers.remove((time, path)), *world})

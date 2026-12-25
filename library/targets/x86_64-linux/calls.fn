@@ -39,11 +39,19 @@ import system {
   signal_fd!,
   sleep!,
   open_pipe!,
+  load!,
+  store!,
+  shared_words!,
 }
 
 export {
   Handle,
   Stream,
+  is_tried!,
+  set_tried!,
+  still_connecting,
+  was_refused,
+  was_reset,
   watch_number!,
   leave_stops_to_others!,
   watch_stop_number!,
@@ -405,9 +413,32 @@ was_stopped : Nat
 was_stopped = 18446744073709551491
 expect outcome(was_stopped) == Error(125)
 
-# Whether to accept again: a signal came first, or a client left before it was
-# accepted.
-# A signal, or the end of the one connection that would have been next, for which Linux
+# What connecting and reading return where a test pretends them: `-EINPROGRESS`,
+# `-ECONNREFUSED` and `-ECONNRESET`.
+still_connecting : Nat
+still_connecting = 18446744073709551501
+
+was_refused : Nat
+was_refused = 18446744073709551505
+expect outcome(was_refused).map_error(connect_error) == Error(Refused)
+
+was_reset : Nat
+was_reset = 18446744073709551512
+expect outcome(was_reset).map_error(receive_error) == Error(Reset)
+
+# Whether a test tries every order of what this does, and so answers in the system's place.
+is_tried! : {} => Bool
+is_tried!(_) -> load!(shared_words!({}) + is_testing) != 0
+
+set_tried! : Bool => {}
+set_tried!(is_tried) ->
+  store!(shared_words!({}) + is_testing, if is_tried then 1 else 0)
+
+# Where the word is that says so, after those of the idle threads.
+is_testing : U64
+is_testing = 256
+
+# Whether to accept again. A signal, or the end of the one connection that would have been next, for which Linux
 # may return any network error (`man 2 accept`).
 accepts_again : Nat -> Bool
 accepts_again(code) -> [4, 64, 71, 92, 95, 100, 101, 103, 112, 113].contains(code)
