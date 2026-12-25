@@ -18,7 +18,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
-use super::sequence::SequenceConstructors;
+use super::sequence::{APPEND, SequenceConstructors, find_or_write, sequence};
 use super::terms::TermArena;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, SequenceOperation};
 
@@ -65,20 +65,14 @@ fn append(program: &mut Program, recognised: &Recognised, walk: &Walk) -> Option
     let list = program.params(walk.id)[walk.accumulator];
     let SequenceConstructors {
         push, recursive, ..
-    } = super::sequence::sequence(program, list)?;
+    } = sequence(program, list)?;
     let element = program.fields(push)[1 - recursive];
-    let found = recognised.sequence_over(program, SequenceOperation::Append, &[list, element]);
-    found.or_else(|| {
-        let joins = recognised.sequence_over(program, SequenceOperation::Prepend, &[list, list]);
-        let prepend = joins.or_else(|| {
-            let reverse =
-                recognised.sequence_over(program, SequenceOperation::ReverseOnto, &[list, list])?;
-            Some(super::sequence::write_prepend(program, list, reverse))
-        })?;
-        Some(super::sequence::write_append(
-            program, list, element, prepend,
-        ))
-    })
+    Some(find_or_write(
+        program,
+        recognised,
+        &APPEND,
+        &[list, element],
+    ))
 }
 
 /// The replacement for one expression of the walk.
@@ -135,7 +129,7 @@ impl Walk {
     ) -> Option<Self> {
         let body = program.function(id).body()?;
         let params = program.params(id);
-        let shape = super::sequence::sequence(program, params[accumulator])?;
+        let shape = sequence(program, params[accumulator])?;
         let mut yielded = HashSet::default();
         yields(program, body, &mut yielded);
         let mut reader = Reader {
