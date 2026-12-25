@@ -2068,7 +2068,7 @@ fn define_growth(
         }
         (ListForm::Slice, Growth::Replace) => {
             let id = program.declare(&format!("seq.own.{n}"), &[A, W, W, W], &[A]);
-            define_own(program, id, layout, grow);
+            define_own(program, id, layout, runtime, grow);
             id
         }
         (ListForm::Slice, Growth::Join) => {

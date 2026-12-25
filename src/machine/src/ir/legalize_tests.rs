@@ -2908,6 +2908,64 @@ fn replacing_in_a_shared_byte_slice_needs_no_spare_room() {
     }
 }
 
+/// Builds sixteen rows sharing a child buffer, then replaces the first row
+/// of a suffix. Read the old and new values and a child kept by the copy.
+fn replace_in_shared_suffix(b: &mut Builder) {
+    let word = Class::Word;
+    let item = b.shape(&[word]);
+    let rows = b.shape(&[Class::Buffer(BUFFERS), word]);
+    let [zero, one, len, nine] = [0, 1, 15, 9].map(|n| b.constant(word, n));
+    let empty = b.buffer_empty(BUFFERS, item);
+    let [value, _] = b.buffer_append(BufferSlice::new(empty, zero, zero), item, &[one]);
+    let mut buffer = b.buffer_empty(BUFFERS, rows);
+    let mut start = zero;
+    for i in 0..16 {
+        let at = b.constant(word, i);
+        [buffer, start] = b.buffer_append(BufferSlice::new(buffer, start, at), rows, &[value, at]);
+    }
+    let from = b.binary(Binary::Add, start, one);
+    let slice = BufferSlice::new(buffer, from, len);
+    let written = b.buffer_replace(slice, zero, rows, &[empty, nine]);
+    let new = b.buffer_field(word, rows, written.into(), 1);
+    let old = b.buffer_field(word, rows, BufferPosition::new(buffer, from), 1);
+    let sum = b.binary(Binary::Add, new, old);
+    let at = b.binary(Binary::Add, written[1], one);
+    let child = b.buffer_field(
+        Class::Buffer(BUFFERS),
+        rows,
+        BufferPosition::new(written[0], at),
+        0,
+    );
+    let kept = b.buffer_field(word, item, BufferPosition::new(child, zero), 0);
+    let result = b.binary(Binary::Add, sum, kept);
+    b.ret(&[result]);
+}
+
+/// Replacing in a shared suffix copies just the visible elements. The original
+/// keeps its claims, and the copy releases its claims when it goes away.
+#[test]
+fn replacing_in_a_shared_list_of_buffers() {
+    let (mut source, main) = test_support::program("main");
+    source.define(main, |b, _| replace_in_shared_suffix(b));
+    for inline_small in [true, false] {
+        let config = Config {
+            inline_small,
+            ..fixed_heap(64, if inline_small { 1024 } else { 2048 })
+        };
+        let program = legalize(&source, config).unwrap();
+        let evaluation = run(&program, main, &[], 64);
+        assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(11_u8)]);
+        // Building the two lists takes three growth calls. Only targets
+        // that share the append routine need another for the replacement.
+        assert_eq!(calls_to(&program, &evaluation, "seq.own"), 1);
+        assert_eq!(
+            calls_to(&program, &evaluation, "seq.grow"),
+            3 + u64::from(!inline_small)
+        );
+        no_live_objects(&program, &evaluation, config);
+    }
+}
+
 /// A wide replacement goes through the shared routine. Two stores still
 /// use the start returned by the inline ownership check.
 #[test]

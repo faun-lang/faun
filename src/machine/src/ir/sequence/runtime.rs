@@ -1164,6 +1164,7 @@ pub(super) fn define_own(
     program: &mut Program,
     id: FunctionId,
     layout: ElementLayout<'_>,
+    runtime: Runtime,
     grow: FunctionId,
 ) {
     program.define(id, |b, args| {
@@ -1177,7 +1178,25 @@ pub(super) fn define_own(
                 &[A, W],
                 |b| b.yield_(&[object, start]),
                 |b| {
-                    let fresh = b.call_one(grow, &[object, start, len, len]);
+                    // A replacement needs no extra slots. For elements with
+                    // claims, keep the full length in the header so each
+                    // copied claim is released. Small targets share the
+                    // append routine to save code.
+                    let fresh = if layout.walkers.is_some() && runtime.inline_small {
+                        let room = Room {
+                            total: len,
+                            capacity: least_room(b, len, layout.element.packed),
+                        };
+                        runtime.grown(
+                            b,
+                            BufferSlice::new(object, start, len),
+                            room,
+                            layout,
+                            Placed::AtStart,
+                        )
+                    } else {
+                        b.call_one(grow, &[object, start, len, len])
+                    };
                     let first = number(b, 0);
                     b.yield_(&[fresh, first]);
                 },
