@@ -1,8 +1,12 @@
 //! What each instruction reads and changes.
 //!
-//! These facts show whether an instruction can move past the ones around it.
-//! For example, `mov ecx, 5` can become part of a later `add rax, rcx` if no
-//! instruction between them reads or writes `rcx`.
+//! The folds use this to find the instruction that set a register, and to check
+//! that nothing since has changed what it read. For example, `mov ecx, 5` can
+//! become part of a later `add rax, rcx` if no instruction between them reads
+//! or writes `rcx`.
+//!
+//! This doesn't list which instructions read the flags or memory, so it does
+//! not show that two instructions can change places.
 
 use faun_regalloc::RegSet;
 
@@ -56,7 +60,7 @@ impl Effects {
 }
 
 impl Address {
-    fn registers(self) -> RegSet {
+    pub(super) fn registers(self) -> RegSet {
         let Self { base, index, .. } = self;
         std::iter::once(base).chain(index).collect()
     }

@@ -38,6 +38,9 @@ const REACH: usize = 16;
 impl Assembler {
     /// Writes `dst = dst op constant`, if `src` holds a constant.
     pub(crate) fn fold_alu_immediate(&mut self, op: Alu, dst: Reg, src: Reg, bits: u16) -> bool {
+        if dst == src {
+            return false;
+        }
         let Some(immediate) = self.take_constant(src, bits) else {
             return false;
         };
@@ -64,6 +67,9 @@ impl Assembler {
 
     /// Writes `dst = dst * constant`, if `src` holds a constant.
     pub(crate) fn fold_multiply_immediate(&mut self, dst: Reg, src: Reg, bits: u16) -> bool {
+        if dst == src {
+            return false;
+        }
         let Some(immediate) = self.take_constant(src, bits) else {
             return false;
         };
@@ -94,6 +100,9 @@ impl Assembler {
         address: Address,
         displacement: i32,
     ) -> bool {
+        if address.registers().contains(src) {
+            return false;
+        }
         let bits = match width {
             MemoryWidth::Word => 64,
             _ => 32,
@@ -273,6 +282,7 @@ impl Assembler {
     pub(crate) fn narrow(&mut self, target: Reg, bits: u16) {
         // An instruction on the low 32 bits clears the rest.
         if bits == 32 {
+            self.contents.forget(RegSet::just(target));
             match self.last_mut() {
                 Some(
                     Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. },
@@ -406,7 +416,8 @@ impl Assembler {
     }
 
     /// Removes a test of `reg` against itself if the flags already show
-    /// whether `reg` is zero. The carry flag can be different afterwards.
+    /// whether `reg` is zero. Only `Equal` and `NotEqual` can be used afterwards,
+    /// because the other flags can be different.
     pub(crate) fn drop_zero_test(&mut self, reg: Reg, bits: u16) -> bool {
         let Some((&last, before)) = self.code.since_label().split_last() else {
             return false;
@@ -486,7 +497,7 @@ impl Assembler {
     }
 
     /// The last instruction, unless a label follows it. `contents` is not
-    /// updated, so a caller must not change which register it writes.
+    /// updated, so a caller that changes the result must forget its register.
     fn last_mut(&mut self) -> Option<&mut Inst> {
         if self.code.since_label().is_empty() {
             return None;
@@ -772,10 +783,32 @@ mod tests {
     }
 
     #[test]
-    fn a_constant_added_to_itself_stays() {
+    fn a_constant_whose_register_is_read_twice_stays() {
+        let rcx = Reg::Rcx;
         let mut builder = Assembler::default();
-        builder.mov_imm32(Reg::Rcx, 5);
-        assert!(!builder.fold_sum(Reg::Rax, Reg::Rcx, Reg::Rcx, 64));
+        builder.mov_imm32(rcx, 5);
+        assert!(!builder.fold_sum(Reg::Rax, rcx, rcx, 64));
+        assert!(!builder.fold_alu_immediate(Alu::Add, rcx, rcx, 64));
+        assert!(!builder.fold_multiply_immediate(rcx, rcx, 64));
+        for (base, index) in [(rcx, None), (Reg::Rax, Some(rcx))] {
+            let scale = 0;
+            let address = Address { base, index, scale };
+            assert!(!builder.fold_store_immediate(MemoryWidth::Word, rcx, address, 0));
+        }
+        assert_eq!(builder.finish().unwrap().instructions().len(), 1);
+    }
+
+    #[test]
+    fn a_narrowed_address_is_no_longer_known() {
+        let mut builder = Assembler::default();
+        let data = faun_machine::ir::DataId(0);
+        let load = |b: &mut Assembler| b.load_thread_data_address(Reg::Rax, data, 8);
+        load(&mut builder);
+        load(&mut builder);
+        assert_eq!(builder.code.insts().len(), 2);
+        builder.narrow(Reg::Rax, 32);
+        load(&mut builder);
+        assert_eq!(builder.code.insts().len(), 4);
     }
 
     #[test]
@@ -1144,8 +1177,9 @@ mod tests {
     }
 
     /// Narrowing to 8, 16 or 32 bits is a move, which leaves the flags alone,
-    /// so the test after it stays. Narrowing to most other widths is an `and`,
-    /// which sets them.
+    /// so the test after it stays. Narrowing to another width below 32 is an
+    /// `and`, which sets them. Above 32 it is two shifts, whose flags the folds
+    /// don't use.
     #[test]
     fn keeps_test_after_narrowing_that_leaves_flags() {
         for bits in 0..=64 {
