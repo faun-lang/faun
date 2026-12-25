@@ -1944,6 +1944,8 @@ impl FunctionWalk<'_> {
             let mut narrowed = std::mem::take(&mut self.state.narrowed);
             narrowed.retain(|&at| self.defined.get(at).copied().flatten().is_some());
             if narrowed.is_empty() {
+                // Keep the buffer for what is narrowed next.
+                self.state.narrowed = narrowed;
                 break;
             }
             narrowed.sort_unstable_by(|a, b| b.cmp(a));
