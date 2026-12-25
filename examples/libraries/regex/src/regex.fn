@@ -7,37 +7,53 @@ package {}
 
 import node {can_be_empty}
 import tree {Problem, parse, tree_node, between_scalars}
-import search {Search, Match, search, first, fold_matches: fold_matches_of, matches_whole}
+import search {Search, Match, search, first, fold_matches, matches_whole}
 import groups {Groups, groups, group_matches}
 
 export {
-  Regex, Match, Found, matches, is_match, find, find_all, capture, count, replace_all, split
+  Regex,
+  Found,
+  Match,
+  InvalidPattern,
+  Problem,
+  is_match,
+  is_full_match,
+  find,
+  find_all,
+  capture,
+  count,
+  replace_all,
+  split,
 }
 
 # A match in a `Str`: its byte offsets, `end` past its last, and its text.
 Found = {start: Nat, end: Nat, text: Str}
 
-# The failure of a pattern that cannot be read: the byte offset where reading
-# stopped, and the cause.
-BadPattern = [BadPattern({at: Nat, problem: Problem})]
+# Why a pattern could not be read, and the byte offset where reading stopped.
+InvalidPattern = [InvalidPattern({at: Nat, problem: Problem})]
 
+# A pattern that is ready to match.
+#
+# The functions of this module take the pattern as text and are enough for one
+# that is written in the program. Compile a pattern to a `Regex` when it is
+# known only as the program runs.
 Regex : {source: Str, search: Search, groups: Groups}.(
-  # Compiles the pattern, or returns `Error(BadPattern(_))` with the place and
-  # the cause where the text is not a pattern.
-  compile : Str -> Result(Regex, BadPattern)
+  # Compiles the pattern, or returns `Error(InvalidPattern(_))` with the place
+  # and the cause where the text is not a pattern.
+  compile : Str -> Result(Regex, InvalidPattern)
   compile(source) -> (
-    tree = parse(source.to_utf8()).map_error(BadPattern)?
+    tree = parse(source.to_utf8()).map_error(InvalidPattern)?
     node = tree_node(tree)
     whole = if can_be_empty(node) then between_scalars(node) else node
     Ok(Regex({source, search: search(whole), groups: groups(tree)}))
   )
   expect Regex.compile("a(b|c)*d").is_ok()
-  expect Regex.compile("(ab").map(|_| 0)
-    == Error(BadPattern({at: 0, problem: Unbalanced}))
-  expect Regex.compile("a**").map(|_| 0)
-    == Error(BadPattern({at: 2, problem: RepeatedRepeat}))
-  expect Regex.compile("[a-").map(|_| 0)
-    == Error(BadPattern({at: 0, problem: UnclosedClass}))
+  expect Regex.compile("(ab")
+    == Error(InvalidPattern({at: 0, problem: Unbalanced}))
+  expect Regex.compile("a**")
+    == Error(InvalidPattern({at: 2, problem: RepeatedRepeat}))
+  expect Regex.compile("[a-")
+    == Error(InvalidPattern({at: 0, problem: UnclosedClass}))
 
   # Returns a pattern that matches only `text`, to put in a larger pattern.
   escape : Str -> Str
@@ -49,34 +65,35 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   # Returns the pattern as written.
   source : Regex -> Str
   source(Regex(regex)) -> regex.source
-  expect checked("a+", |regex| regex.source()) == Ok("a+")
+  expect Regex.compile("a+").map(.source()) == Ok("a+")
 
   # Returns whether the pattern matches the whole of `text`.
-  matches : (Regex, Str) -> Bool
-  matches(Regex({search, *}), text) -> matches_whole(search, text.to_utf8())
+  is_full_match : (Regex, Str) -> Bool
+  is_full_match(Regex({search, *}), text) -> matches_whole(search, text.to_utf8())
+  expect Regex.compile("[0-9]{3}-[0-9]{4}").map(.is_full_match("555-0199")) == Ok(True)
+  expect Regex.compile("[0-9]{3}-[0-9]{4}").map(.is_full_match("555-01999")) == Ok(False)
+
   expect matching("a(b|c)*d", "abcbd") & !matching("a(b|c)*d", "abcb")
-  expect matching("[0-9]{3}-[0-9]{4}", "555-0199")
-    & !matching("[0-9]{3}-[0-9]{4}", "555-01999")
   expect matching(".*", "") & matching("é.", "éa") & !matching(".", "\n")
 
   # Returns whether the pattern matches anywhere in `text`.
   is_match : (Regex, Str) -> Bool
-  is_match(regex, text) -> regex.is_match_in(text.to_utf8())
-  expect checked("[0-9]+", |regex| regex.is_match("route 66")) == Ok(True)
-  expect checked("^[0-9]+", |regex| regex.is_match("route 66")) == Ok(False)
+  is_match(regex, text) -> regex.is_match_utf8(text.to_utf8())
+  expect Regex.compile("[0-9]+").map(.is_match("route 66")) == Ok(True)
+  expect Regex.compile("^[0-9]+").map(.is_match("route 66")) == Ok(False)
 
   # Returns the leftmost-longest match in `text`, or `Error(Missing)` where
   # there is none.
   find : (Regex, Str) -> Result(Found, [Missing])
   find(regex, text) -> (
     bytes = text.to_utf8()
-    regex.find_in(bytes).map(|place| found(bytes, place))
+    regex.find_utf8(bytes).map(|place| found(bytes, place))
   )
-  expect checked("[a-z]+", |regex| regex.find("42 apples"))
+  expect Regex.compile("[a-z]+").map(.find("42 apples"))
     == Ok(Ok({start: 3, end: 9, text: "apples"}))
-  expect checked("a|ab", |regex| regex.find("xab"))
+  expect Regex.compile("a|ab").map(.find("xab"))
     == Ok(Ok({start: 1, end: 3, text: "ab"}))
-  expect checked("z", |regex| regex.find("abc")) == Ok(Error(Missing))
+  expect Regex.compile("z").map(.find("abc")) == Ok(Error(Missing))
 
   # Returns every match in `text`, from left to right without overlap.
   #
@@ -84,22 +101,11 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   find_all : (Regex, Str) -> List(Found)
   find_all(regex, text) -> (
     bytes = text.to_utf8()
-    regex.fold_matches(bytes, [], |all, place| all.append(found(bytes, place)))
+    regex.fold_matches_utf8(bytes, [], |all, place| all.append(found(bytes, place)))
   )
-  expect checked("o+", |regex| regex.find_all("foo bo"))
+  expect Regex.compile("o+").map(.find_all("foo bo"))
     == Ok([{start: 1, end: 3, text: "oo"}, {start: 5, end: 6, text: "o"}])
-  expect checked("a*", |regex| regex.find_all("baab").map(.end)) == Ok([0, 3, 4])
-
-  # Returns the text of every match that `find_all` finds.
-  matched : (Regex, Str) -> List(Str)
-  matched(regex, text) -> (
-    bytes = text.to_utf8()
-    regex.fold_matches(bytes, [], |all, place| all.append(text_at(bytes, place)))
-  )
-  expect checked("[A-Z][a-z]+", |regex| regex.matched("Ada met Grace"))
-    == Ok(["Ada", "Grace"])
-  expect checked("[^ ]+", |regex| regex.matched("été à Paris"))
-    == Ok(["été", "à", "Paris"])
+  expect Regex.compile("a*").map(.find_all("baab").map(.end)) == Ok([0, 3, 4])
 
   # Returns the text that each group matched in the first match, or
   # `Error(Missing)` when the pattern has no match.
@@ -110,37 +116,37 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   capture : (Regex, Str) -> Result(List(Str), [Missing])
   capture(regex, text) -> (
     bytes = text.to_utf8()
-    regex.find_in(bytes).map(|place| group_texts(regex, bytes, place))
+    regex.find_utf8(bytes).map(|place| group_texts(regex, bytes, place))
   )
-  expect checked("(\\w+)@(\\w+)", |regex| regex.capture("to ada@site"))
+  expect Regex.compile("(\\w+)@(\\w+)").map(.capture("to ada@site"))
     == Ok(Ok(["ada", "site"]))
-  expect checked("(a)|(b)", |regex| regex.capture("b")) == Ok(Ok(["", "b"]))
-  expect checked("(a)", |regex| regex.capture("b")) == Ok(Error(Missing))
+  expect Regex.compile("(a)|(b)").map(.capture("b")) == Ok(Ok(["", "b"]))
+  expect Regex.compile("(a)").map(.capture("b")) == Ok(Error(Missing))
 
   # Returns the text that each group matched, for every match in `text`.
   capture_all : (Regex, Str) -> List(List(Str))
   capture_all(regex, text) -> (
     bytes = text.to_utf8()
-    regex.fold_matches(bytes, [], |all, place|
+    regex.fold_matches_utf8(bytes, [], |all, place|
       all.append(group_texts(regex, bytes, place))
     )
   )
-  expect checked("(\\w+)=(\\d+)", |regex| regex.capture_all("a=1, b=22"))
+  expect Regex.compile("(\\w+)=(\\d+)").map(.capture_all("a=1, b=22"))
     == Ok([["a", "1"], ["b", "22"]])
 
   # Returns how many matches `find_all` finds.
   count : (Regex, Str) -> Nat
-  count(regex, text) -> regex.count_in(text.to_utf8())
-  expect checked("agggtaaa|tttaccct", |regex| regex.count("agggtaaatttaccctagggtaa"))
+  count(regex, text) -> regex.count_utf8(text.to_utf8())
+  expect Regex.compile("agggtaaa|tttaccct").map(.count("agggtaaatttaccctagggtaa"))
     == Ok(2)
 
   # Returns `text` with every match replaced by `with`, in which no character
   # is special. See also `map_matches`.
   replace_all : (Regex, Str, Str) -> Str
   replace_all(regex, text, with) ->
-    Str.from_utf8(regex.replace_all_in(text.to_utf8(), with.to_utf8())).ok_or(text)
-  expect checked(" +", |regex| regex.replace_all("a  b   c", " ")) == Ok("a b c")
-  expect checked("<[^>]*>", |regex| regex.replace_all("<b>bold</b> text", ""))
+    Str.from_utf8(regex.replace_all_utf8(text.to_utf8(), with.to_utf8())).ok_or(text)
+  expect Regex.compile(" +").map(.replace_all("a  b   c", " ")) == Ok("a b c")
+  expect Regex.compile("<[^>]*>").map(.replace_all("<b>bold</b> text", ""))
     == Ok("bold text")
 
   # Returns `text` with every match replaced by what `change` returns for it.
@@ -155,9 +161,9 @@ Regex : {source: Str, search: Search, groups: Groups}.(
     )
     Str.from_utf8(changed).ok_or(text)
   )
-  expect checked("[a-z]+", |regex| regex.map_matches("ab, c", |word, _| "<${word}>"))
+  expect Regex.compile("[a-z]+").map(.map_matches("ab, c", |word, _| "<${word}>"))
     == Ok("<ab>, <c>")
-  expect checked("(\\d+)/(\\d+)", |regex| regex.map_matches("on 25/12", |date, groups|
+  expect Regex.compile("(\\d+)/(\\d+)").map(.map_matches("on 25/12", |date, groups|
     if groups is [day, month] then "${month}-${day}" else date
   )) == Ok("on 12-25")
 
@@ -165,60 +171,68 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   split : (Regex, Str) -> List(Str)
   split(regex, text) -> (
     bytes = text.to_utf8()
-    (pieces, from) = regex.fold_matches(bytes, ([], 0), |(pieces, from), {start, end}|
+    (pieces, from) = regex.fold_matches_utf8(bytes, ([], 0), |(pieces, from), {start, end}|
       (pieces.append(text_at(bytes, {start: from, end: start})), end)
     )
     pieces.append(text_at(bytes, {start: from, end: bytes.size()}))
   )
-  expect checked(", *", |regex| regex.split("a,b,  c")) == Ok(["a", "b", "c"])
-  expect checked(",", |regex| regex.split("")) == Ok([""])
+  expect Regex.compile(", *").map(.split("a,b,  c")) == Ok(["a", "b", "c"])
+  expect Regex.compile(",").map(.split("")) == Ok([""])
 
   # Returns whether the pattern matches anywhere in the UTF-8 `bytes`.
-  is_match_in : (Regex, List(U8)) -> Bool
-  is_match_in(regex, bytes) -> regex.find_in(bytes).is_ok()
-  expect checked("b", |regex| regex.is_match_in("abba".to_utf8())) == Ok(True)
+  is_match_utf8 : (Regex, List(U8)) -> Bool
+  is_match_utf8(regex, bytes) -> regex.find_utf8(bytes).is_ok()
+  expect Regex.compile("b").map(.is_match_utf8("abba".to_utf8())) == Ok(True)
 
   # Returns the place of the leftmost-longest match in the UTF-8 `bytes`, or
   # `Error(Missing)` when there is none.
-  find_in : (Regex, List(U8)) -> Result(Match, [Missing])
-  find_in(Regex({search, *}), bytes) -> first(search, bytes)
-  expect checked("b+", |regex| regex.find_in("abba".to_utf8()))
+  find_utf8 : (Regex, List(U8)) -> Result(Match, [Missing])
+  find_utf8(Regex({search, *}), bytes) -> first(search, bytes)
+  expect Regex.compile("b+").map(.find_utf8("abba".to_utf8()))
     == Ok(Ok({start: 1, end: 3}))
 
   # Returns the place of every match in the UTF-8 `bytes`, as `find_all` finds
   # them.
-  find_all_in : (Regex, List(U8)) -> List(Match)
-  find_all_in(regex, bytes) ->
-    regex.fold_matches(bytes, [], |all, place| all.append(place))
-  expect checked("b", |regex| regex.find_all_in("abba".to_utf8()).size()) == Ok(2)
+  find_all_utf8 : (Regex, List(U8)) -> List(Match)
+  find_all_utf8(regex, bytes) ->
+    regex.fold_matches_utf8(bytes, [], |all, place| all.append(place))
+  expect Regex.compile("b").map(.find_all_utf8("abba".to_utf8()).size()) == Ok(2)
 
   # Returns how many matches the UTF-8 `bytes` have, as `count` counts them.
-  count_in : (Regex, List(U8)) -> Nat
-  count_in(regex, bytes) -> regex.fold_matches(bytes, 0, |count, _| count + 1)
-  expect checked("\\n", |regex| regex.count_in("a\nb\nc".to_utf8())) == Ok(2)
+  count_utf8 : (Regex, List(U8)) -> Nat
+  count_utf8(regex, bytes) -> regex.fold_matches_utf8(bytes, 0, |count, _| count + 1)
+  expect Regex.compile("\\n").map(.count_utf8("a\nb\nc".to_utf8())) == Ok(2)
 
   # Returns the UTF-8 `bytes` with every match replaced by `with`.
-  replace_all_in : (Regex, List(U8), List(U8)) -> List(U8)
-  replace_all_in(regex, bytes, with) -> replaced(regex, bytes, |_| with)
-  expect checked(">.*\n|\n", |regex|
-    regex.replace_all_in(">ONE\nACG\nTT\n".to_utf8(), [])
-  ) == Ok("ACGTT".to_utf8())
+  replace_all_utf8 : (Regex, List(U8), List(U8)) -> List(U8)
+  replace_all_utf8(regex, bytes, with) -> replaced(regex, bytes, |_| with)
+  expect Regex.compile("\n").map(.replace_all_utf8("ACG\nTT\n".to_utf8(), []))
+    == Ok("ACGTT".to_utf8())
 
-  # Returns the state after calling `f` with it and each match in the UTF-8
-  # `bytes`, from left to right.
-  fold_matches : (Regex, List(U8), s, (s, Match) -> s) -> s
-  fold_matches(Regex({search, *}), bytes, state, f) ->
-    fold_matches_of(search, bytes, state, f)
-  expect checked("[0-9]+", |regex|
-    regex.fold_matches("a1b22c333".to_utf8(), 0, |longest, {start, end}|
+  # Calls `step` with the state and each match in the UTF-8 `bytes`, from left
+  # to right, and returns the final state.
+  fold_matches_utf8 : (Regex, List(U8), s, (s, Match) -> s) -> s
+  fold_matches_utf8(Regex({search, *}), bytes, state, step) ->
+    fold_matches(search, bytes, state, step)
+  expect Regex.compile("[0-9]+").map(
+    .fold_matches_utf8("a1b22c333".to_utf8(), 0, |longest, {start, end}|
       longest.max(end - start)
     )
   ) == Ok(3)
+
+  # Returns whether two patterns are written the same.
+  equals : (Regex, Regex) -> Bool
+  equals(left, right) -> left.source() == right.source()
+
+  # Returns the `Regex.compile` call that compiles the pattern.
+  inspect : Regex -> Str
+  inspect(regex) -> "Regex.compile(${regex.source().inspect()})"
+  expect Regex.compile("a+").map(.inspect()) == Ok("Regex.compile(\"a+\")")
 )
 
 replaced : (Regex, List(U8), Match -> List(U8)) -> List(U8)
 replaced(regex, bytes, change) -> (
-  (out, from) = regex.fold_matches(bytes, ([], 0), |(out, from), {start, end}| (
+  (out, from) = regex.fold_matches_utf8(bytes, ([], 0), |(out, from), {start, end}| (
     out.concat(bytes.slice(from, start - from)).concat(change({start, end})), end
   ))
   out.concat(bytes.drop(from))
@@ -243,60 +257,62 @@ is_special(byte) -> "\\.+*?()|[]{}^$&~".to_utf8().contains(byte)
 #
 # Each of these compiles `pattern` and calls the method of its name. A
 # pattern written as a literal is compiled once, however often the call runs.
-# One that is not a pattern fails with `BadPattern`.
+# One that is not a pattern fails with `InvalidPattern`.
 
 # Returns whether `pattern` matches the whole of `text`, or
-# `Error(BadPattern(_))`.
-matches : (Str, Str) -> Result(Bool, BadPattern)
-matches(pattern, text) -> Regex.compile(pattern).map(.matches(text))
-expect matches("[0-9]+", "2026") == Ok(True) & matches("[0-9]+", "x1") == Ok(False)
+# `Error(InvalidPattern(_))`.
+is_full_match : (Str, Str) -> Result(Bool, InvalidPattern)
+is_full_match(pattern, text) -> Regex.compile(pattern).map(.is_full_match(text))
+expect is_full_match("[0-9]+", "2026") == Ok(True)
+expect is_full_match("[0-9]+", "x2026") == Ok(False)
 
 # Returns whether `pattern` matches anywhere in `text`, or
-# `Error(BadPattern(_))`.
-is_match : (Str, Str) -> Result(Bool, BadPattern)
+# `Error(InvalidPattern(_))`.
+is_match : (Str, Str) -> Result(Bool, InvalidPattern)
 is_match(pattern, text) -> Regex.compile(pattern).map(.is_match(text))
 expect is_match("err(or)?", "an error here") == Ok(True)
-expect is_match("(ab", "ab").map(|_| 0)
-  == Error(BadPattern({at: 0, problem: Unbalanced}))
+expect is_match("(ab", "ab")
+  == Error(InvalidPattern({at: 0, problem: Unbalanced}))
 
 # Returns the leftmost-longest match of `pattern` in `text`, or
 # `Error(Missing)` when there is none.
-find : (Str, Str) -> Result(Found, _)
+find :
+  (Str, Str) ->
+    Result(Found, [Missing, InvalidPattern({at: Nat, problem: Problem})])
 find(pattern, text) -> Regex.compile(pattern)?.find(text)
 expect find("[0-9]+\\.[0-9]+", "faun 0.4 ok") == Ok({start: 5, end: 8, text: "0.4"})
 expect find("z", "abc") == Error(Missing)
 
 # Returns every match of `pattern` in `text`, from left to right.
-find_all : (Str, Str) -> Result(List(Found), BadPattern)
+find_all : (Str, Str) -> Result(List(Found), InvalidPattern)
 find_all(pattern, text) -> Regex.compile(pattern).map(.find_all(text))
 expect find_all("o+", "foo bo").map(|all| all.map(.text)) == Ok(["oo", "o"])
 
 # Returns the text that each group of `pattern` matched in its first match in
 # `text`, or `Error(Missing)` when there is none.
-capture : (Str, Str) -> Result(List(Str), _)
+capture :
+  (Str, Str) ->
+    Result(List(Str), [Missing, InvalidPattern({at: Nat, problem: Problem})])
 capture(pattern, text) -> Regex.compile(pattern)?.capture(text)
 expect capture("(\\d+)-(\\d+)", "in 2026-12") == Ok(["2026", "12"])
 
 # Returns how many matches of `pattern` are in `text`.
-count : (Str, Str) -> Result(Nat, BadPattern)
+count : (Str, Str) -> Result(Nat, InvalidPattern)
 count(pattern, text) -> Regex.compile(pattern).map(.count(text))
 expect count("a[NSt]|BY", "aNaStBYx") == Ok(3)
 
 # Returns `text` with every match of `pattern` replaced by `with`.
-replace_all : (Str, Str, Str) -> Result(Str, BadPattern)
+replace_all : (Str, Str, Str) -> Result(Str, InvalidPattern)
 replace_all(pattern, text, with) -> Regex.compile(pattern).map(.replace_all(text, with))
 expect replace_all(" +", "a  b   c", " ") == Ok("a b c")
 
 # Splits `text` at each match of `pattern`, keeping empty pieces.
-split : (Str, Str) -> Result(List(Str), BadPattern)
+split : (Str, Str) -> Result(List(Str), InvalidPattern)
 split(pattern, text) -> Regex.compile(pattern).map(.split(text))
 expect split(", *", "a,b,  c") == Ok(["a", "b", "c"])
 
-checked : (Str, Regex -> a) -> Result(a, BadPattern)
-checked(pattern, use) -> Regex.compile(pattern).map(use)
-
 matching : (Str, Str) -> Bool
-matching(pattern, text) -> Regex.compile(pattern).map(.matches(text)).ok_or(False)
+matching(pattern, text) -> Regex.compile(pattern).map(.is_full_match(text)).ok_or(False)
 
 # These would take exponential time with backtracking.
 expect !matching("(a*)*b", "a".repeat(40)) & !matching("(a*)*b", "a".repeat(10000))
@@ -324,24 +340,24 @@ expect matching("\\x{e9}", "é") & Regex.compile("\\x{110000}").is_error()
 # A scalar of several bytes is one character: repeated whole, and one
 # member of a class.
 expect matching("é+", "ééé") & !matching("é+", "é\u{301}") & matching("[éa]{2}", "aé")
-expect checked("[^é]", |regex| regex.matched("aéb€")) == Ok(["a", "b", "€"])
+expect Regex.compile("[^é]").map(.find_all("aéb€").map(.text)) == Ok(["a", "b", "€"])
 
 # Anchors hold the whole pattern to an end of the text.
-expect checked("^ab", |regex| regex.matched("abab")) == Ok(["ab"])
-expect checked("ab$", |regex| regex.find_all("abab"))
+expect Regex.compile("^ab").map(.find_all("abab").map(.text)) == Ok(["ab"])
+expect Regex.compile("ab$").map(.find_all("abab"))
   == Ok([{start: 2, end: 4, text: "ab"}])
-expect checked("^a*$", |regex| regex.is_match("aab")) == Ok(False)
+expect Regex.compile("^a*$").map(.is_match("aab")) == Ok(False)
 
 # A place inside a pattern, by the bytes around it.
-expect checked("^a|b$", |regex| regex.find_all("ab ab").map(.start)) == Ok([0, 4])
-expect checked("\\bcat\\b", |regex| regex.find_all("cat concat cat").map(.start))
+expect Regex.compile("^a|b$").map(.find_all("ab ab").map(.start)) == Ok([0, 4])
+expect Regex.compile("\\bcat\\b").map(.find_all("cat concat cat").map(.start))
   == Ok([0, 11])
-expect checked("\\Bcat", |regex| regex.find_all("cat concat cat").map(.start)) == Ok([7])
-expect checked("(?m)^\\w+$", |regex| regex.matched("one\ntwo 2\nthree"))
+expect Regex.compile("\\Bcat").map(.find_all("cat concat cat").map(.start)) == Ok([7])
+expect Regex.compile("(?m)^\\w+$").map(.find_all("one\ntwo 2\nthree").map(.text))
   == Ok(["one", "three"])
-expect checked("^", |regex| regex.replace_all("ab", ">")) == Ok(">ab")
-expect checked("(?m)^", |regex| regex.replace_all("a\nb", "> ")) == Ok("> a\n> b")
-expect checked("$", |regex| regex.find_all("aé").map(.start)) == Ok([3])
+expect Regex.compile("^").map(.replace_all("ab", ">")) == Ok(">ab")
+expect Regex.compile("(?m)^").map(.replace_all("a\nb", "> ")) == Ok("> a\n> b")
+expect Regex.compile("$").map(.find_all("aé").map(.start)) == Ok([3])
 
 # Flags.
 expect matching("(?i)[a-c]x\\x41é", "BXaé") & !matching("(?i)[^a]", "A")

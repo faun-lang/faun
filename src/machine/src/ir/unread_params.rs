@@ -325,29 +325,13 @@ impl Unread {
         classes: &[Class],
     ) -> Vec<ValueId> {
         let kept = self.loops.get(&body).cloned();
-        let initial: Vec<_> = rebuild
-            .args(initial)
-            .into_iter()
-            .zip(
-                rebuild
-                    .source()
-                    .values(rebuild.source().region(body).params),
-            )
-            .map(|(value, &param)| {
-                let class = rebuild.source().class(param);
-                if b.class(value) == class {
-                    value
-                } else {
-                    b.convert(class, value)
-                }
-            })
-            .collect();
-        let initial = match &kept {
-            Some(kept) => cut(&initial, kept),
-            None => initial,
-        };
+        let (mut held, mut initial) = (rebuild.held(body), rebuild.args(initial));
+        if let Some(kept) = &kept {
+            held = cut(&held, kept);
+            initial = cut(&initial, kept);
+        }
         self.continues.push(kept.clone());
-        let fresh = b.loop_(&initial, classes, |b, params| {
+        let fresh = b.loop_at(&held, &initial, classes, |b, params| {
             let params = kept
                 .as_ref()
                 .map_or_else(|| params.to_vec(), |kept| placed(b, kept, params));
