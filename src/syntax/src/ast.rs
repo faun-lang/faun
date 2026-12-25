@@ -673,6 +673,23 @@ impl Tree {
         id
     }
 
+    /// The operands of the `|`s that `expr` is, in the order written.
+    pub(crate) fn alternatives(&self, mut expr: ExprId) -> Vec<ExprId> {
+        let mut operands = Vec::new();
+        while let ExprKind::Binary {
+            op: BinaryOp::Or,
+            left,
+            right,
+        } = self[expr].kind
+        {
+            operands.push(right);
+            expr = left;
+        }
+        operands.push(expr);
+        operands.reverse();
+        operands
+    }
+
     /// The constructor or tag that `expr` is, or is a call of.
     pub(crate) fn constructor(&self, expr: ExprId, source: &str) -> Option<Name> {
         match self[self.bare(expr)].kind {

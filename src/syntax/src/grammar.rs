@@ -1,8 +1,10 @@
 //! A recursive-descent parser for the grammar in `grammar.ebnf`.
 //!
 //! A file is a sequence of lines, and each line is one item. The token after
-//! a line's leading expression decides what the line is, and
-//! [`lines`](super::lines) turns the heads that are patterns into patterns. A
+//! a line's leading name and arguments decides what the line is.
+//! [`lines`](super::lines) makes an item of each, and
+//! [`patterns`](super::patterns) makes patterns of the expressions that turn
+//! out to be some. A
 //! body of several lines is a block, `(` … `)`, parsed as an expression. The
 //! next token decides every choice, and the `ebnf` tests check that the
 //! grammar is LL(1). Each grammar rule is a method here.
@@ -20,9 +22,9 @@ use super::block_line::{BlockLine, arrow_parameters};
 use super::discarded::discarded;
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
-use super::lines::{Items, Line, MethodBlock, Read, Typed, WhereList, Written};
+use super::lines::{ItemBuilder, Line, MethodBlock, Read, Typed, WhereList};
 use super::nearby::{is_short, short};
-use super::patterns::Patterns;
+use super::patterns::{Patterns, Taker, Written};
 use super::unexpected::Unexpected;
 use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::diagnostic::Message;
@@ -55,9 +57,9 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         depth: Depth::default(),
     };
     let mut items = Vec::new();
-    let mut built = Items::new(source);
+    let mut builder = ItemBuilder::new(source);
     parser.lines(Enclosing::File, |parser, read| {
-        items.push(built.item(&mut parser.tree, read));
+        items.push(builder.item(&mut parser.tree, read));
     });
     if parser.errors.len() >= ERRORS_SHOWN {
         parser.errors.truncate(ERRORS_SHOWN);
@@ -68,7 +70,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
             items,
             tree: parser.tree,
         },
-        first_error: built.first_error(),
+        first_item_error: builder.into_first_error(),
         errors: parser.errors,
         joints: parser.joints,
     }
@@ -76,8 +78,11 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
 
 pub(crate) struct File {
     pub(crate) module: Module,
-    pub(crate) first_error: Option<SyntaxError>,
+    /// Lines that could not be read.
     pub(crate) errors: Vec<SyntaxError>,
+    /// The first line that was read and is no item, which matters only where
+    /// `errors` is empty.
+    pub(crate) first_item_error: Option<SyntaxError>,
     pub(crate) joints: Vec<Joint>,
 }
 
@@ -2076,7 +2081,7 @@ impl Parser<'_> {
             .items;
         self.expect(Kind::Bar, "`|`")?;
         let body = self.expr()?;
-        let patterns = self.patterns().parameters(None, parameters)?;
+        let patterns = self.patterns().parameters(Taker::Lambda, parameters)?;
         let span = open.span().through(self.tree[body].span);
         Ok(self.add(span, ExprKind::Lambda(patterns, body)))
     }

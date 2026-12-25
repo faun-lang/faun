@@ -5,7 +5,7 @@
 //! it, and what finds an error in one asks here whether the author meant
 //! alternatives.
 
-use super::ast::{BinaryOp, ExprId, ExprKind, Pattern, PatternId, Span, Tree};
+use super::ast::{ExprId, ExprKind, Pattern, PatternId, Span, Tree};
 use super::visit::{Visit, walk_expr, walk_module};
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::patterns;
@@ -42,7 +42,7 @@ impl Ungrouped {
         let Pattern::Constructor { name: matched, .. } = tree[pattern] else {
             return None;
         };
-        let operands = operands(tree, body);
+        let operands = tree.alternatives(body);
         let (_, before_last) = operands.split_last()?;
         let alternatives: Vec<ExprId> = before_last
             .iter()
@@ -111,22 +111,4 @@ fn unnamed(tree: &Tree, pattern: PatternId) -> PatternId {
         Pattern::As { pattern, .. } => pattern,
         _ => pattern,
     }
-}
-
-/// The operands of the `|`s that `expr` is, from the left.
-fn operands(tree: &Tree, expr: ExprId) -> Vec<ExprId> {
-    let mut first = expr;
-    let mut operands = Vec::new();
-    while let ExprKind::Binary {
-        op: BinaryOp::Or,
-        left,
-        right,
-    } = tree[first].kind
-    {
-        operands.push(right);
-        first = left;
-    }
-    operands.push(first);
-    operands.reverse();
-    operands
 }

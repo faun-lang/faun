@@ -159,13 +159,13 @@ pub fn parse_file(source: &str) -> Result<ParsedFile<'_>, lex::SourceTooLarge> {
 fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> ParsedFile<'_> {
     let grammar::File {
         module,
-        first_error,
+        first_item_error,
         mut errors,
         joints,
     } = file;
     // Broken lines take precedence over errors that need a complete tree.
     if errors.is_empty() {
-        errors.extend(first_error.or_else(|| validate_module(&module, &tokens, source).err()));
+        errors.extend(first_item_error.or_else(|| validate_module(&module, &tokens, source).err()));
     }
     let mut discarded = Vec::new();
     if errors.is_empty() {

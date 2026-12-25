@@ -1,12 +1,13 @@
 //! Builds a file's items from its lines, one item per line.
 //!
-//! The token after a line's name and arguments decides what the line is:
-//! `: type` declares, `= value` names a value, and `-> value` is a clause.
-//! A body of several lines is a block, and commas separate a `where` list's
-//! constraints, so each line is a whole item. The parser reads a [`Line`]
-//! with its head still an expression, `f(Some(n))`. [`Items`] finds the name
-//! in the head, and what is a parameter's [pattern](super::patterns) or a
-//! type's variable.
+//! A keyword begins a directive or an example. On any other line, the token
+//! after the name and its arguments decides: `:` declares a type or a
+//! signature, `=` names a value, a type or bounds, and `->` or `if` begins a
+//! clause's results. A body of several lines is a block, and `&` joins a
+//! `where` list's constraints, so each line is a whole item. The parser reads
+//! a [`Line`] with its head still an expression, `f(Some(n))`. [`ItemBuilder`]
+//! finds the name in the head, and what is a parameter's
+//! [pattern](super::patterns) or a type's variable.
 //!
 //! A line that is no item is an error in its place, and the lines after it
 //! are still read.
@@ -18,7 +19,7 @@ use super::ast::{
 };
 use super::error::{LateCheck, SyntaxError};
 use super::nearby::short;
-use super::patterns::Patterns;
+use super::patterns::{Patterns, Taker};
 use faun_diagnostics::syntax::definitions::{self, FileItem};
 
 #[derive(Debug)]
@@ -92,38 +93,9 @@ impl Typed {
     }
 }
 
-/// A binding's head stays an expression until the whole block is parsed.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Written {
-    Value(ExprId),
-    Binding {
-        pattern: ExprId,
-        value: ExprId,
-    },
-    Else {
-        span: Span,
-        condition: ExprId,
-        early_return: ExprId,
-    },
-    If {
-        span: Span,
-        condition: ExprId,
-        early_return: ExprId,
-    },
-}
-
-impl Written {
-    pub(crate) fn span(self, tree: &Tree) -> Span {
-        match self {
-            Self::Value(value) => tree[value].span,
-            Self::Binding { pattern, value } => tree[pattern].span.through(tree[value].span),
-            Self::Else { span, .. } | Self::If { span, .. } => span,
-        }
-    }
-}
-
-/// Builds items from lines, and keeps the first error in one.
-pub(crate) struct Items<'s> {
+/// Builds items from lines, and keeps the first error in the lines that were
+/// read and are no item.
+pub(crate) struct ItemBuilder<'s> {
     source: &'s str,
     first_error: Option<SyntaxError>,
 }
@@ -144,7 +116,7 @@ struct TypeHead {
     params: Option<Vec<Name>>,
 }
 
-impl<'s> Items<'s> {
+impl<'s> ItemBuilder<'s> {
     pub(crate) const fn new(source: &'s str) -> Self {
         Self {
             source,
@@ -152,7 +124,7 @@ impl<'s> Items<'s> {
         }
     }
 
-    pub(crate) fn first_error(self) -> Option<SyntaxError> {
+    pub(crate) fn into_first_error(self) -> Option<SyntaxError> {
         self.first_error
     }
 
@@ -233,7 +205,7 @@ impl<'s> Items<'s> {
             tree,
             source: self.source,
         }
-        .parameters(Some(name), arguments)?;
+        .parameters(Taker::Clause(name), arguments)?;
         Ok(Clause {
             span: name.0.through(end),
             name,
@@ -488,10 +460,10 @@ impl<'s> Items<'s> {
                 definitions::type_with_bounds(name.text(self.source)),
             ));
         }
+        let representation = representation(tree, typed.result, name.text(self.source))?;
         let methods = typed
             .methods
             .map_or_else(Run::empty, |methods| self.methods(tree, methods.lines));
-        let representation = representation(tree, typed.result, name.text(self.source))?;
         Ok(DataDecl {
             span,
             name,

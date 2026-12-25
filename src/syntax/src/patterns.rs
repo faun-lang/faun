@@ -1,20 +1,20 @@
 //! Reads an expression as the pattern it spells.
 //!
-//! A pattern is written as the expression that would build what it matches,
-//! and `Some(n)` in `Some(n) = x` is read before the `=` that makes it a
-//! pattern. So the parser reads every pattern as an expression, and once it
-//! knows the expression's role, asks here for the pattern. `Some(n)` gives a
-//! constructor's pattern that binds `n`, and `n + 1` an error, since it
-//! matches nothing.
+//! Most patterns are written as the expression that would build what they
+//! match, and `Some(n)` in `Some(n) = x` is read before the `=` that makes it
+//! a pattern. So the parser reads every pattern as an expression, with a few
+//! forms that only a pattern may have (`_`, `==name`, `1..9`), and asks here
+//! for the pattern once it knows the expression's role. `Some(n)` gives a
+//! constructor's pattern that binds `n`. `n + 1` is an error: a pattern takes
+//! a value apart or compares it, and never computes.
 //!
 //! The expression stays in the tree, where nothing refers to it.
 
 use super::ast::{
     BinaryOp, Bound, Expr, ExprId, ExprKind, Field, Name, NumeralKind, Pattern, PatternField,
-    PatternId, Run, Span, Statement, StringPart, Tree, UnaryOp,
+    PatternId, Pooled, Run, Span, Statement, StringPart, Tree, UnaryOp,
 };
 use super::error::{LateCheck, SyntaxError};
-use super::lines::Written;
 use super::literal;
 use super::nearby::short;
 use faun_diagnostics::diagnostic::Message;
@@ -25,6 +25,44 @@ use num_bigint::BigInt;
 
 type Converted<T> = Result<T, SyntaxError>;
 
+/// A block's line as read. What a binding binds stays an expression until the
+/// whole block is read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Written {
+    Value(ExprId),
+    Binding {
+        pattern: ExprId,
+        value: ExprId,
+    },
+    Else {
+        span: Span,
+        condition: ExprId,
+        early_return: ExprId,
+    },
+    If {
+        span: Span,
+        condition: ExprId,
+        early_return: ExprId,
+    },
+}
+
+impl Written {
+    pub(crate) fn span(self, tree: &Tree) -> Span {
+        match self {
+            Self::Value(value) => tree[value].span,
+            Self::Binding { pattern, value } => tree[pattern].span.through(tree[value].span),
+            Self::Else { span, .. } | Self::If { span, .. } => span,
+        }
+    }
+}
+
+/// What takes parameters.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Taker {
+    Clause(Name),
+    Lambda,
+}
+
 /// Adds to `tree` the patterns that its expressions spell.
 pub(crate) struct Patterns<'a> {
     pub(crate) tree: &'a mut Tree,
@@ -32,34 +70,33 @@ pub(crate) struct Patterns<'a> {
 }
 
 impl Patterns<'_> {
-    /// The parameters of the clause `clause`, or of a lambda where it is
-    /// `None`.
-    ///
     /// Only an effect or a lambda may take a callback named with `!`, since
     /// calling the callback is an effect. Such a parameter is a whole
     /// parameter, never part of a pattern.
     pub(crate) fn parameters(
         &mut self,
-        clause: Option<Name>,
+        taker: Taker,
         exprs: Run<ExprId>,
     ) -> Converted<Run<PatternId>> {
         self.each(exprs, |patterns, expr| {
             let Expr { span, kind } = patterns.tree[expr];
             let source = patterns.source;
-            let ExprKind::Name(name) = kind else {
-                return patterns.pattern(expr);
-            };
-            if !name.is_effect(source) {
-                return patterns.pattern(expr);
+            match (kind, taker) {
+                (ExprKind::Name(name), Taker::Clause(clause))
+                    if name.is_effect(source) && !clause.is_effect(source) =>
+                {
+                    let [clause, name] = [clause, name].map(|name| name.text(source));
+                    Err(SyntaxError::late(
+                        LateCheck::ClauseHead,
+                        span,
+                        definitions::effect_passed_to_pure(clause, name),
+                    ))
+                }
+                (ExprKind::Name(name), _) if name.is_effect(source) => {
+                    Ok(patterns.tree.add_pattern(Pattern::Bind(name)))
+                }
+                _ => patterns.pattern(expr),
             }
-            if let Some(clause) = clause.filter(|clause| !clause.is_effect(source)) {
-                return Err(SyntaxError::late(
-                    LateCheck::ClauseHead,
-                    span,
-                    definitions::effect_passed_to_pure(clause.text(source), name.text(source)),
-                ));
-            }
-            Ok(patterns.tree.add_pattern(Pattern::Bind(name)))
         })
     }
 
@@ -108,23 +145,23 @@ impl Patterns<'_> {
     /// languages.
     fn no_field_bound(&self, bound: ExprId, value: ExprId) -> Converted<()> {
         let mut record = bound;
+        let mut first_field = None;
         while let ExprKind::Member(inner, field) = self.tree[record].kind
             && !field.is_capitalised(self.source)
         {
             record = inner;
+            first_field = Some(field);
         }
-        let is_changed = record != bound
-            && matches!(self.tree[record].kind, ExprKind::Name(name) if !name.is_capitalised(self.source));
-        if !is_changed {
+        let (Some(first), ExprKind::Name(record)) = (first_field, self.tree[record].kind) else {
+            return Ok(());
+        };
+        if record.is_capitalised(self.source) {
             return Ok(());
         }
-        let [record, span, value] = [record, bound, value].map(|expr| self.tree[expr].span);
-        let path = Span {
-            start: record.end + 1,
-            end: span.end,
-        };
-        Err(SyntaxError::late(
-            LateCheck::ValueAsPattern,
+        let span = self.tree[bound].span;
+        let path = first.0.through(span);
+        let value = self.tree[value].span;
+        Err(value_in_pattern(
             span,
             blocks::field_bound_again(
                 record.text(self.source),
@@ -146,7 +183,7 @@ impl Patterns<'_> {
             ExprKind::Name(name) if name.is_capitalised(self.source) => {
                 self.constructor(expr, None, name, Run::empty())?
             }
-            ExprKind::Name(name) if !name.is_effect(self.source) => Pattern::Bind(name),
+            ExprKind::Name(name) if self.is_bindable(name) => Pattern::Bind(name),
             ExprKind::Number(numeral) if numeral.kind != NumeralKind::Decimal => Pattern::Number {
                 span,
                 numeral,
@@ -172,24 +209,22 @@ impl Patterns<'_> {
                 elements: self.patterns(elements)?,
                 rest: rest.map(|rest| self.pattern(rest)).transpose()?,
             },
-            ExprKind::Ending(front, last) => {
-                self.no_second_star(last)?;
-                Pattern::Ending {
-                    span,
-                    front: self.pattern(front)?,
-                    last: self.patterns(last)?,
-                }
-            }
+            ExprKind::Ending(front, last) => Pattern::Ending {
+                span,
+                front: self.pattern(front)?,
+                last: self.each(last, Self::ending_element)?,
+            },
             ExprKind::Record(fields) => Pattern::Record {
                 span,
                 fields: self.fields(fields)?,
                 open: false,
             },
             ExprKind::Update(fields, rest) => {
+                let fields = self.fields(fields)?;
                 self.no_named_rest(span, rest)?;
                 Pattern::Record {
                     span,
-                    fields: self.fields(fields)?,
+                    fields,
                     open: true,
                 }
             }
@@ -217,12 +252,10 @@ impl Patterns<'_> {
                 pattern,
             },
             ExprKind::Binary {
-                op: BinaryOp::Or,
-                left,
-                right,
+                op: BinaryOp::Or, ..
             } => Pattern::Or {
                 span,
-                alternatives: self.alternatives([left, right])?,
+                alternatives: self.alternatives(expr)?,
             },
             _ => return Err(self.not_a_pattern(expr)),
         };
@@ -233,17 +266,18 @@ impl Patterns<'_> {
         self.each(exprs, Self::pattern)
     }
 
-    fn each(
+    /// Converts each of `written`, in order, into a run of its own.
+    fn each<T: Pooled, U: Pooled + Default>(
         &mut self,
-        exprs: Run<ExprId>,
-        mut convert: impl FnMut(&mut Self, ExprId) -> Converted<PatternId>,
-    ) -> Converted<Run<PatternId>> {
-        let patterns = self.tree.reserve(exprs.len());
-        for at in 0..exprs.len() {
-            let pattern = convert(self, self.tree.get(exprs, at))?;
-            self.tree.set(patterns, at, pattern);
+        written: Run<T>,
+        mut convert: impl FnMut(&mut Self, T) -> Converted<U>,
+    ) -> Converted<Run<U>> {
+        let converted = self.tree.reserve(written.len());
+        for at in 0..written.len() {
+            let one = convert(self, self.tree.get(written, at))?;
+            self.tree.set(converted, at, one);
         }
-        Ok(patterns)
+        Ok(converted)
     }
 
     /// The pattern `expr`, which is `name(fields)` or `ty.name(fields)`, or
@@ -303,32 +337,22 @@ impl Patterns<'_> {
     }
 
     fn texts(&mut self, parts: Run<StringPart>) -> Converted<Run<Span>> {
-        let texts = self.tree.reserve(parts.len());
-        for at in 0..parts.len() {
-            match self.tree.get(parts, at) {
-                StringPart::Text(text) => self.tree.set(texts, at, text),
-                StringPart::Interpolation(value) => {
-                    return Err(value_in_pattern(
-                        self.tree[value].span,
-                        errors::interpolation_in_pattern(),
-                    ));
-                }
-            }
-        }
-        Ok(texts)
+        self.each(parts, |patterns, part| match part {
+            StringPart::Text(text) => Ok(text),
+            StringPart::Interpolation(value) => Err(value_in_pattern(
+                patterns.tree[value].span,
+                errors::interpolation_in_pattern(),
+            )),
+        })
     }
 
-    fn no_second_star(&self, last: Run<ExprId>) -> Converted<()> {
-        let second = self.tree[last]
-            .iter()
-            .map(|&element| self.tree[element])
-            .find(|element| matches!(element.kind, ExprKind::Spread(_)));
-        second.map_or(Ok(()), |second| {
-            Err(value_in_pattern(
-                second.span,
-                errors::second_star_in_pattern(),
-            ))
-        })
+    /// An element after a list's `*front`, which copies no list of its own.
+    fn ending_element(&mut self, element: ExprId) -> Converted<PatternId> {
+        let Expr { span, kind } = self.tree[element];
+        if matches!(kind, ExprKind::Spread(_)) {
+            return Err(value_in_pattern(span, errors::second_star_in_pattern()));
+        }
+        self.pattern(element)
     }
 
     /// Rejects `{x, *r}`: only a `*` alone stands for a record's other fields.
@@ -355,65 +379,55 @@ impl Patterns<'_> {
     }
 
     fn fields(&mut self, fields: Run<Field>) -> Converted<Run<PatternField>> {
-        self.no_nested_field(fields)?;
-        self.no_wild_field(fields)?;
-        let patterns = self.tree.reserve(fields.len());
-        for at in 0..fields.len() {
-            let Field { path, value } = self.tree.get(fields, at);
-            let name = self.tree.get(path, 0);
-            let pattern = self.pattern(value)?;
-            self.tree.set(patterns, at, PatternField { name, pattern });
-        }
-        Ok(patterns)
-    }
-
-    /// Rejects `{a.b: x}`, whose path only an update has.
-    fn no_nested_field(&self, fields: Run<Field>) -> Converted<()> {
-        let nested = self.tree[fields].iter().find(|field| field.path.len() != 1);
-        let Some(&Field { path, value }) = nested else {
-            return Ok(());
-        };
-        let path = &self.tree[path];
-        let names: Vec<&str> = path.iter().map(|name| name.text(self.source)).collect();
-        let value = short(self.tree[value].span, self.source);
-        let last = path.last().expect("a field has a name");
-        Err(value_in_pattern(
-            path[0].0.through(last.0),
-            errors::nested_field_in_pattern(&names, value),
-        ))
-    }
-
-    /// Rejects `{_: x}`, which only a builder's record has.
-    fn no_wild_field(&self, fields: Run<Field>) -> Converted<()> {
-        let wild = self.tree[fields]
-            .iter()
-            .map(|field| self.tree.get(field.path, 0))
-            .find(|name| name.text(self.source) == "_");
-        wild.map_or(Ok(()), |wild| {
-            Err(value_in_pattern(wild.0, errors::wild_field_in_pattern()))
+        self.each(fields, |patterns, field| {
+            Ok(PatternField {
+                name: patterns.field_name(field)?,
+                pattern: patterns.pattern(field.value)?,
+            })
         })
+    }
+
+    /// The name of a pattern's field. A path, `a.b`, is only an update's, and
+    /// `_` only a builder's.
+    fn field_name(&self, Field { path, value }: Field) -> Converted<Name> {
+        let path = &self.tree[path];
+        let &[name] = path else {
+            let names: Vec<&str> = path.iter().map(|name| name.text(self.source)).collect();
+            let value = short(self.tree[value].span, self.source);
+            let last = path.last().expect("a field has a name");
+            return Err(value_in_pattern(
+                path[0].0.through(last.0),
+                errors::nested_field_in_pattern(&names, value),
+            ));
+        };
+        if name.text(self.source) == "_" {
+            return Err(value_in_pattern(name.0, errors::wild_field_in_pattern()));
+        }
+        Ok(name)
     }
 
     /// The name before an `is` in a pattern, which binds the whole value.
     fn whole_name(&self, value: ExprId) -> Converted<Name> {
         let Expr { span, kind } = self.tree[value];
         match kind {
-            ExprKind::Name(name) if !name.is_capitalised(self.source) => Ok(name),
+            ExprKind::Name(name) if self.is_bindable(name) => Ok(name),
+            ExprKind::Name(name) if name.is_effect(self.source) => Err(self.not_a_pattern(value)),
             _ => Err(value_in_pattern(span, errors::is_needs_name())),
         }
     }
 
-    /// `A | B | C` is `A | B` or `C`, and one pattern of three alternatives.
-    fn alternatives(&mut self, sides: [ExprId; 2]) -> Converted<Run<PatternId>> {
+    /// Whether a pattern may bind `name`, which is no constructor's and no
+    /// effect's.
+    fn is_bindable(&self, name: Name) -> bool {
+        !name.is_capitalised(self.source) && !name.is_effect(self.source)
+    }
+
+    /// `A | B | C` is read as `(A | B) | C`, and is one pattern of three
+    /// alternatives. Those in parentheses stay a pattern of their own.
+    fn alternatives(&mut self, expr: ExprId) -> Converted<Run<PatternId>> {
         let mut alternatives = Vec::new();
-        for side in sides {
-            let side = self.pattern(side)?;
-            match self.tree[side] {
-                Pattern::Or {
-                    alternatives: more, ..
-                } => alternatives.extend_from_slice(&self.tree[more]),
-                _ => alternatives.push(side),
-            }
+        for side in self.tree.alternatives(expr) {
+            alternatives.push(self.pattern(side)?);
         }
         Ok(self.tree.run(&alternatives))
     }
@@ -421,16 +435,33 @@ impl Patterns<'_> {
     fn not_a_pattern(&self, expr: ExprId) -> SyntaxError {
         let Expr { span, kind } = self.tree[expr];
         let text = span.text(self.source);
-        let message = match kind {
-            ExprKind::Number(_) => errors::decimal_as_pattern(text),
-            ExprKind::Call(_, arguments)
-                if arguments.is_empty() && text.starts_with(char::is_uppercase) =>
-            {
-                errors::empty_call_as_pattern(text)
+        let is_empty_call = match kind {
+            ExprKind::Call(_, arguments) => {
+                arguments.is_empty() && self.tree.constructor(expr, self.source).is_some()
             }
-            _ => errors::value_as_pattern(text),
+            ExprKind::Method {
+                name, arguments, ..
+            } => arguments.is_empty() && name.is_capitalised(self.source),
+            _ => false,
         };
-        value_in_pattern(span, message)
+        value_in_pattern(
+            span,
+            if is_empty_call {
+                errors::empty_call_as_pattern(text)
+            } else if self.is_decimal(expr) {
+                errors::decimal_as_pattern(text)
+            } else {
+                errors::value_as_pattern(text)
+            },
+        )
+    }
+
+    fn is_decimal(&self, expr: ExprId) -> bool {
+        match self.tree[expr].kind {
+            ExprKind::Number(numeral) => numeral.kind == NumeralKind::Decimal,
+            ExprKind::Unary(UnaryOp::Negate, value) => self.is_decimal(value),
+            _ => false,
+        }
     }
 }
 
