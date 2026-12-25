@@ -33,6 +33,7 @@ fn run_both(code: &Code<Small>, ops: &[Op]) -> Result<(), String> {
             liveness: &liveness,
             allocation: &allocation,
             registers: [None; 64],
+            written: RegSet::EMPTY,
             frame: HashMap::default(),
             trace: Vec::new(),
         };
@@ -508,6 +509,8 @@ struct Machine<'a> {
     liveness: &'a Liveness,
     allocation: &'a Allocation<Small>,
     registers: [Option<u64>; 64],
+    /// The registers written or clobbered so far.
+    written: RegSet,
     frame: HashMap<u32, u64>,
     trace: Vec<u64>,
 }
@@ -589,11 +592,7 @@ impl Machine<'_> {
         if let Some(callee) = inst.calls {
             overwritten.0 &= self.call(callee)?.0;
         }
-        for (number, register) in self.registers.iter_mut().enumerate() {
-            if overwritten.0 & (1 << number) != 0 {
-                *register = None;
-            }
-        }
+        self.clobber(overwritten);
         if let Some(location) = self.allocation.results[points.instruction.index()] {
             let result = compute(op, &args);
             self.write(place(location), result);
@@ -603,6 +602,15 @@ impl Machine<'_> {
         self.store(points.late)
     }
 
+    fn clobber(&mut self, overwritten: RegSet) {
+        self.written |= overwritten;
+        for (number, register) in self.registers.iter_mut().enumerate() {
+            if overwritten.0 & (1 << number) != 0 {
+                *register = None;
+            }
+        }
+    }
+
     /// The registers that a call of `callee` writes when it runs.
     fn call(&self, callee: FunctionId) -> Result<RegSet, String> {
         let function = (self.code.functions.iter())
@@ -610,16 +618,13 @@ impl Machine<'_> {
             .ok_or("no such function")?;
         let mut machine = Machine {
             registers: [None; 64],
+            written: RegSet::EMPTY,
             frame: HashMap::default(),
             trace: Vec::new(),
             ..*self
         };
         machine.run(*function)?;
-        let written = |&reg: &Small| machine.registers[usize::from(reg.0)].is_some();
-        let written: Vec<_> = (self.code.registers.iter().copied())
-            .filter(written)
-            .collect();
-        Ok(RegSet::of(&written))
+        Ok(machine.written)
     }
 
     fn store(&mut self, point: Point) -> Result<(), String> {
@@ -668,7 +673,10 @@ impl Machine<'_> {
 
     fn write(&mut self, to: Place<Small>, value: u64) {
         match to {
-            Place::Register(reg) => self.registers[usize::from(reg.0)] = Some(value),
+            Place::Register(reg) => {
+                self.written.insert(reg);
+                self.registers[usize::from(reg.0)] = Some(value);
+            }
             Place::Frame(slot) => {
                 self.frame.insert(slot.number(), value);
             }
