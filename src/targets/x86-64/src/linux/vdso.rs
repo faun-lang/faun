@@ -1,5 +1,6 @@
-//! Finds the vDSO's `clock_gettime`, which reads a clock without entering the
-//! kernel, for the clock routine to call.
+//! Finds the `clock_gettime` that Linux puts in each program's memory (the
+//! vDSO). Calling it is faster than a system call, since it doesn't enter the
+//! kernel.
 
 use crate::machine::Assembler;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth, ShiftDirection};
@@ -20,15 +21,17 @@ const DT_SYMTAB: i32 = 6;
 const SYM_BYTES: i32 = 24;
 const SYM_SHNDX: i32 = 6;
 const SYM_VALUE: i32 = 8;
-/// The name leaves out the zero byte that ends it.
+/// The name without its final zero byte.
 const VDSO_CLOCK_GETTIME: &[u8; 20] = b"__vdso_clock_gettime";
 
-/// The vDSO's `clock_gettime` reads a clock without entering the kernel.
+/// Writes code that stores the function's address at `slot`, if it finds it.
 ///
-/// This runs before anything moves the stack, while nothing is live.
+/// This has to run while `rsp` still points to the argument count that Linux
+/// left there. It may overwrite any register.
 pub(crate) fn find_vdso_clock(asm: &mut Assembler, slot: DataId) {
     let done = asm.label();
-    // The environment follows the count, the arguments and their zero.
+    // The stack holds the argument count, the arguments, a zero, the
+    // environment, a zero and then the auxiliary vector.
     asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 0);
     asm.shift(ShiftDirection::Left, Reg::Rax, 3, 64);
     asm.add3(Reg::Rcx, Reg::Rsp, Some(Reg::Rax), 16);
@@ -55,8 +58,9 @@ pub(crate) fn find_vdso_clock(asm: &mut Assembler, slot: DataId) {
     asm.bind(done);
 }
 
-/// This needs the ELF header in `rdi`, leaves the load bias in `r8` and
-/// the dynamic segment in `r9`, and jumps to `done` where there is none.
+/// Reads the ELF header at `rdi`. Leaves the address of the dynamic segment in
+/// `r9`, and in `r8` what to add to an address in the file to get the one in
+/// memory. Jumps to `done` if there is no dynamic segment.
 fn find_vdso_dynamic(asm: &mut Assembler, done: Label) {
     asm.load(MemoryWidth::Word, Reg::Rsi, Reg::Rdi, ELF_PHOFF);
     asm.alu(Alu::Add, Reg::Rsi, Reg::Rdi, 64);
@@ -73,8 +77,7 @@ fn find_vdso_dynamic(asm: &mut Assembler, done: Label) {
     asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rsi, 0);
     asm.alu_immediate(Alu::Compare, Reg::Rax, PT_LOAD, 64);
     asm.jump_if(Condition::NotEqual, not_loaded);
-    // Every loadable segment keeps to the first one's offset less its
-    // address.
+    // The difference is the same for every loaded segment.
     asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
     asm.load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_OFFSET);
     asm.alu(Alu::Add, Reg::R8, Reg::R10, 64);
@@ -95,8 +98,9 @@ fn find_vdso_dynamic(asm: &mut Assembler, done: Label) {
     asm.alu(Alu::Add, Reg::R9, Reg::R8, 64);
 }
 
-/// This needs the dynamic segment in `r9` and the load bias in `r8`, and
-/// jumps to `done` where `__vdso_clock_gettime` is missing.
+/// Looks up `__vdso_clock_gettime` and stores its address at `slot`. Takes the
+/// results of [`find_vdso_dynamic`] in `r8` and `r9`. Jumps to `done` if there
+/// is no such function.
 #[expect(
     clippy::too_many_lines,
     reason = "the dynamic segment's tables, then the symbols, step by step"
@@ -130,7 +134,7 @@ fn find_vdso_symbol(asm: &mut Assembler, slot: DataId, done: Label) {
         asm.jump_if(Condition::Equal, done);
         asm.alu(Alu::Add, reg, Reg::R8, 64);
     }
-    // The hash table's count of chains is the number of symbols.
+    // The second number in the hash table is the number of symbols.
     asm.load(MemoryWidth::Bits32, Reg::Rdx, Reg::Rdx, 4);
     let [first, second, third] = vdso_clock_name();
     asm.mov_imm64(Reg::R12, first);

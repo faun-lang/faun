@@ -1,35 +1,43 @@
 //! Copies, fills and searches of a run of bytes on x86-64.
 //!
-//! A run of at most 16 bytes is two loads and two stores of the widest
-//! piece that fits, overlapping in the middle, or three bytes below four.
-//! A run below 256 bytes is a loop of 16-byte vectors, its last vector read
-//! before the loop and written after it. Anything longer is `rep movsb` or
-//! `rep stosb`, which on processors with fast short strings moves a cache
-//! line a cycle but costs some 35 cycles to start.
+//! # Copies and fills
 //!
-//! Every load of a copy comes before the stores it feeds, and the loop
-//! moves up, so a copy to an address at or below its source is right. The
-//! direction flag is never set.
+//! The code depends on the length:
 //!
-//! A copy takes its source in `rsi`, its destination in `rdi` and its count
-//! in `rcx`; a fill its destination in `rdi`, its count in `rcx` and its
-//! byte in `rax`. Both write those, `r8` to `r11` and, for more than 16
-//! bytes, `xmm14` and `xmm15`, as selection declares.
+//! - Up to 16 bytes, it writes the first and the last 8 bytes, or 4 for a run
+//!   of 4 to 7. The two can overlap. Below 4 it writes three single bytes.
+//! - Below 256 bytes, it loops over vectors of 16 bytes. The last vector can
+//!   overlap the one before it.
+//! - For longer runs it uses `rep movsb` or `rep stosb`. They write up to a
+//!   cache line in a cycle, but take about 35 cycles to start.
 //!
-//! A search compares a vector of bytes at a time, 32 from x86-64-v3 and 16
-//! below. It reads no page the run does not touch, however close to an
-//! unmapped one the run ends. Its first vector starts at the run's start
-//! where that vector ends in the same page, and otherwise at the multiple of
-//! its width below, with the bits of the bytes before the run shifted out of
-//! its mask. Every later vector is at a multiple of its width, so in one
-//! page, and starts within the run. An index past the run's end is clamped
-//! to it. Starting from the run's start spares a short run a second vector:
-//! in the column-sum benchmark, whose searches stop 5 to 12 bytes on, always
-//! starting aligned took a sixth longer than words did, and this a tenth less.
+//! The destination of a copy may overlap its source if it starts at or below
+//! it.
+//!
+//! A copy takes its source in `rsi`, its destination in `rdi` and its count in
+//! `rcx`. A fill takes its destination in `rdi`, its count in `rcx` and its
+//! byte in `rax`. Both overwrite those and `r8` to `r11`, and above 16 bytes
+//! also `xmm14` and `xmm15`.
+//!
+//! # Searches
+//!
+//! A search compares 32 bytes at a time from x86-64-v3 on, and 16 below. It
+//! can read past the end of the run, but never from a page that has no byte of
+//! the run, since that page might not be mapped.
+//!
+//! The first vector starts where the run does, unless it would reach into the
+//! next page. Then it starts at the multiple of its width below, and the
+//! matches before the run are shifted out. Every later vector starts at a
+//! multiple of its width, so it stays in one page. A match past the end of the
+//! run counts as none.
+//!
+//! The first vector could always start at a multiple of its width. But then a
+//! short search often needs a second vector. The column-sum benchmark, whose
+//! searches stop after 5 to 12 bytes, took about 30% longer that way.
 //!
 //! A search takes its start in `rdi`, its count in `rsi` and its byte in
-//! `rdx`, returns in `rax`, and writes `rcx`, `r8` and `xmm0` to `xmm2`. A
-//! search among runs of bytes writes `xmm3` to `xmm10` too.
+//! `rdx`, and returns in `rax`. It overwrites `rcx`, `r8` and `xmm0` to
+//! `xmm2`. A search for a set of bytes also overwrites `xmm3` to `xmm10`.
 
 use super::machine::{
     Alu, Assembler, ByteVector, Condition, IndexedAddress, Label, Lanes, MemoryWidth, Reg,
@@ -39,11 +47,11 @@ use crate::features::Level;
 use barb::{ByteRun, ByteSet};
 use faun_machine::ir::block::{Block, BlockKind, Match, Overlap};
 
-/// Below this, a run is copied by vectors rather than by `rep movsb`.
+/// The shortest run that uses `rep movsb` or `rep stosb`.
 const STRING_BYTES: i32 = 256;
 
-/// The two pieces of a short run, reading `rsi` for a copy and the
-/// repeated byte in `r8` for a fill.
+/// Where the written bytes come from: `rsi` for a copy, and `r8` for a fill,
+/// which holds the byte repeated eight times.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Copied,
@@ -87,7 +95,7 @@ pub(crate) fn emit(asm: &mut Assembler, block: Block, level: Level) {
     asm.bind(done);
 }
 
-/// At most 16 bytes.
+/// Writes at most 16 bytes.
 fn short(asm: &mut Assembler, source: Source, done: Label) {
     let (below_eight, below_four) = (asm.label(), asm.label());
     asm.alu_immediate(Alu::Compare, Reg::Rcx, 8, 64);
@@ -102,7 +110,7 @@ fn short(asm: &mut Assembler, source: Source, done: Label) {
     asm.bind(below_four);
     asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
     asm.jump_if(Condition::Equal, done);
-    // One, two or three bytes: the first, the middle and the last cover them.
+    // The first, the middle and the last byte cover one, two or three bytes.
     asm.mov_reg(Reg::R10, Reg::Rcx, RegisterWidth::Word);
     asm.shift(ShiftDirection::Right, Reg::R10, 1, 64);
     let byte = MemoryWidth::Byte;
@@ -121,7 +129,8 @@ fn short(asm: &mut Assembler, source: Source, done: Label) {
     asm.jump(done);
 }
 
-/// The first and the last `bytes` of a run between `bytes` and twice that.
+/// Writes the first and the last `bytes` of a run that has at most twice as
+/// many.
 fn ends(asm: &mut Assembler, source: Source, width: MemoryWidth, bytes: i32) {
     let (first, last) = match source {
         Source::Copied => {
@@ -135,11 +144,11 @@ fn ends(asm: &mut Assembler, source: Source, width: MemoryWidth, bytes: i32) {
     asm.store_indexed(width, last, at(Reg::Rdi, Reg::Rcx), -bytes);
 }
 
-/// The vectors a run of more than 16 bytes goes through: a piece of it, and
-/// its last piece.
+/// The vector registers for a run of more than 16 bytes. The second holds the
+/// run's last 16 bytes.
 pub(crate) const RUN_VECTORS: [Reg; 2] = [Reg::Xmm14, Reg::Xmm15];
 
-/// More than 16 bytes.
+/// Writes more than 16 bytes.
 fn long(asm: &mut Assembler, source: Source, done: Label) {
     let string = asm.label();
     asm.alu_immediate(Alu::Compare, Reg::Rcx, STRING_BYTES, 64);
@@ -153,7 +162,7 @@ fn long(asm: &mut Assembler, source: Source, done: Label) {
     });
 }
 
-/// A run of more than 16 bytes, a vector at a time and then its last one.
+/// Writes more than 16 bytes, a vector at a time and then the last vector.
 fn vectors(asm: &mut Assembler, source: Source) {
     let next = asm.label();
     let lanes = Lanes::Sixteen;
@@ -190,10 +199,10 @@ fn vectors(asm: &mut Assembler, source: Source) {
     store(asm, last, Reg::R9);
 }
 
-/// The bytes of the smallest page an x86-64 system maps.
+/// The size of the smallest page on x86-64.
 const PAGE: i32 = 4096;
 
-/// The registers of a search, besides its operands and its result.
+/// The registers that a search overwrites besides its operands and its result.
 pub(crate) const fn find_scratch(matching: Match) -> &'static [Reg] {
     const SCRATCH: [Reg; 13] = [
         Reg::Rcx,
@@ -216,8 +225,8 @@ pub(crate) const fn find_scratch(matching: Match) -> &'static [Reg] {
     }
 }
 
-/// The bounds a search among runs of bytes compares with, each in every
-/// byte of a register: one of a run that is one byte or ends the range.
+/// The registers for the bounds of a search for a set of bytes. Each holds one
+/// bound, repeated in every byte.
 const BOUNDS: [Reg; 8] = [
     Reg::Xmm3,
     Reg::Xmm4,
@@ -229,9 +238,11 @@ const BOUNDS: [Reg; 8] = [
     Reg::Xmm10,
 ];
 
-/// The index in `rax` of the first byte from `rdi` that matches `dl`, or
-/// `rsi` where none of the `rsi` bytes does. `rcx` holds the index of the
-/// vector after the one at `r8`.
+/// Finds the first of the `rsi` bytes at `rdi` that matches `dl`. Leaves its
+/// index in `rax`, or `rsi` if there is none.
+///
+/// Between vectors, `r8` is the address of the one just compared and `rcx` the
+/// index of the next.
 fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     let [
         empty,
@@ -262,10 +273,11 @@ fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     asm.bind(empty);
 }
 
-/// Every byte of `xmm1` set to the byte a search's bytes are compared
-/// with: `dl` itself, or for [`Match::Above`] `dl + 1`, since a byte is
-/// above `dl` where it is at least `dl + 1`: where the larger of the two is
-/// the byte itself.
+/// Sets every byte of `xmm1` to the byte to compare with. This is `dl`, or
+/// `dl + 1` for [`Match::Above`].
+///
+/// There is no instruction for "above" on unsigned bytes. A byte is above `dl`
+/// if the larger of it and `dl + 1` is the byte itself.
 fn broadcast_key(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     let key = match matching {
         Match::Among(set) => {
@@ -291,12 +303,12 @@ fn broadcast_key(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     );
 }
 
-/// The search's first vector: from the run's start where that vector ends
-/// in the start's page, reading no other page, and otherwise from the
-/// multiple of its width below, with the bytes before the run shifted out
-/// of its mask. Goes to `first` with the mask in `eax` on a match, and
-/// otherwise to `next` with `r8` at the vector's aligned start. Its bytes
-/// past the run are clamped away later.
+/// Compares the first vector, which starts where the run does or at the
+/// multiple of its width below, as the module's header describes.
+///
+/// On a match, jumps to `first` with the mask of matches in `eax`. Otherwise
+/// continues at `next` with `r8` at the multiple of the vector's width at or below
+/// its start. A match can be past the end of the run.
 fn first_vector(
     asm: &mut Assembler,
     matching: Match,
@@ -327,9 +339,10 @@ fn first_vector(
     asm.jump_if(Condition::NotEqual, first);
 }
 
-/// The aligned vectors after the one at `r8` that start within the run,
-/// going to `found` with the mask in `eax` and the vector's index in `rcx`
-/// on a match, and to `missed` when none matches.
+/// Compares the vectors after the one at `r8`, up to the end of the run.
+///
+/// On a match, jumps to `found` with the mask of matches in `eax` and the
+/// vector's index in `rcx`. If there is none, jumps to `missed`.
 fn later_vectors(
     asm: &mut Assembler,
     matching: Match,
@@ -353,9 +366,11 @@ fn later_vectors(
     asm.jump_if(Condition::Below, scan);
 }
 
-/// The index in `rax` of the lowest match in the mask in `eax`: from
-/// `found`, one of a later vector, which adds its index in `rcx`, and
-/// from `first`, one of the first. Either is clamped to the run's length.
+/// Sets `rax` to the index of the first match in the mask in `eax`, but at most
+/// to the length of the run.
+///
+/// Code at `found` has a match in a later vector and adds the vector's index
+/// in `rcx`. Code at `first` has one in the first vector.
 fn match_index(asm: &mut Assembler, found: Label, first: Label, clamp: Label) {
     asm.bind(found);
     asm.bit_scan(
@@ -378,7 +393,8 @@ fn match_index(asm: &mut Assembler, found: Label, first: Label, clamp: Label) {
     asm.move_if(Condition::Above, Reg::Rax, Reg::Rsi);
 }
 
-/// The mask in `eax` of the bytes at `base` that match the key in `xmm1`.
+/// Compares the vector at `base` with the byte in `xmm1`. Sets a bit of `eax`
+/// for each byte that matches.
 fn matches(asm: &mut Assembler, matching: Match, lanes: Lanes, base: Reg, aligned: bool) {
     let (loaded, key) = (Reg::Xmm0, Reg::Xmm1);
     asm.bytes(
@@ -405,7 +421,8 @@ fn matches(asm: &mut Assembler, matching: Match, lanes: Lanes, base: Reg, aligne
     asm.bytes(ByteVector::MoveMask { dst, src }, lanes);
 }
 
-/// The bounds of each run in turn, as [`within`] reads them.
+/// The bounds of each run of bytes in `set`, in the order in which [`within`]
+/// takes them.
 fn bounds(set: &ByteSet) -> impl Iterator<Item = u8> + '_ {
     set.runs().iter().flat_map(|run| {
         let is_one = run.low == run.high;
@@ -415,7 +432,8 @@ fn bounds(set: &ByteSet) -> impl Iterator<Item = u8> + '_ {
     })
 }
 
-/// `xmm1`, each byte all ones where `loaded` has one of `set`.
+/// Sets the bits of each byte of `xmm1` whose byte in `loaded` is in `set`, and
+/// clears the others. Returns `xmm1`.
 fn among(asm: &mut Assembler, set: &ByteSet, lanes: Lanes, loaded: Reg) -> Reg {
     let (found, next) = (Reg::Xmm1, Reg::Xmm2);
     let mut bounds = BOUNDS.into_iter();
@@ -430,8 +448,11 @@ fn among(asm: &mut Assembler, set: &ByteSet, lanes: Lanes, loaded: Reg) -> Reg {
     found
 }
 
-/// `dst`, each byte all ones where `loaded` has one of `run`: where holding
-/// it to the run's bounds, the next of `bounds`, leaves it as it is.
+/// Sets the bits of each byte of `dst` whose byte in `loaded` is in `run`, and
+/// clears the others.
+///
+/// A byte is in the run if limiting it to the run's bounds doesn't change it.
+/// Those are the next in `bounds`.
 fn within(
     asm: &mut Assembler,
     run: ByteRun,
@@ -472,8 +493,8 @@ const fn equal_bytes(dst: Reg, left: Reg, right: Reg) -> ByteVector {
     ByteVector::Equal { dst, left, right }
 }
 
-/// `xmm2`, set to the larger of each byte of `loaded` and of the key in
-/// `xmm1`. Without three operands, the key is copied there first.
+/// Sets each byte of `xmm2` to the larger of those in `loaded` and `xmm1`.
+/// Returns `xmm2`.
 fn larger(asm: &mut Assembler, lanes: Lanes, loaded: Reg) -> Reg {
     let (key, larger) = (Reg::Xmm1, Reg::Xmm2);
     let left = if lanes == Lanes::Sixteen {
