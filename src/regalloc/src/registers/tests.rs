@@ -1099,6 +1099,34 @@ fn checker_rejects_a_value_that_nothing_put_in_its_place() {
     assert!(error.contains("rather than"), "{error}");
 }
 
+/// Block 2 follows the loop of blocks 1 and 3, and calls a function that
+/// overwrites both registers. The loop has a register for `v0`.
+#[test]
+fn block_numbered_within_a_loop_is_not_part_of_it() {
+    let mut code = defines_then_reads(0, &[]);
+    code.values = 2;
+    code.blocks = Pool::default();
+    let jump = Terminator::Jump {
+        target: BlockId::at(1),
+        args: Range::EMPTY,
+    };
+    append(&mut code, &[], Some(VReg::at(0)));
+    append(&mut code, &[], Some(VReg::at(1)));
+    close(&mut code, 0, jump);
+    let start = code.order.len();
+    close(&mut code, start, branch_on_v1(3, 2));
+    call(&mut code);
+    append(&mut code, &[VReg::at(0)], None);
+    close(&mut code, start, Terminator::Halt);
+    let end = code.order.len();
+    close(&mut code, end, jump);
+    let Recorded {
+        liveness, states, ..
+    } = allocate_recording(&code).unwrap();
+    let head = states.entering(&liveness, BlockId::at(1));
+    assert!(matches!(head.spot(VReg::at(0)), Some(Spot::Register(_))));
+}
+
 fn exit_laid_out_first() -> Code<Two> {
     let mut code = defines_then_reads(0, &[]);
     code.values = 3;
