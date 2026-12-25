@@ -2225,7 +2225,7 @@ fn exclude(stored: Bounds, other: Bounds) -> Bounds {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, Constraint, Said, both_said};
+    use super::{Bounds, Constraint, SCANNED, Said, both_said};
 
     #[test]
     fn says_both_once_of_each_subject() {
@@ -2256,5 +2256,25 @@ mod tests {
         ];
         assert_eq!(both_said(&first, second.into_iter()), both);
         assert_eq!(both_said(&both, first.into_iter()), both);
+    }
+
+    #[test]
+    fn says_both_once_of_more_subjects_than_are_scanned() {
+        let within = |level, high| {
+            Said::Within(
+                level,
+                Bounds {
+                    low: 0,
+                    high: Some(high),
+                },
+            )
+        };
+        let count = SCANNED + 4;
+        let highs = (0..).map(|at| 100 - at);
+        let twice = (0..count).chain(0..count).zip(highs.clone());
+        let both = both_said(&[within(0, 200)], twice.map(|(at, high)| within(at, high)));
+        let least = (0..count).zip(highs.skip(count));
+        let least = least.map(|(at, high)| within(at, high));
+        assert_eq!(both, least.collect::<Vec<_>>());
     }
 }
