@@ -1,6 +1,6 @@
 //! The items of a file, such as imports, types and functions.
 
-use super::{Constraint, Name, PatternId, Results, Run, Span, TypeId, WrittenArrow};
+use super::{Constraint, Name, PatternId, Results, Run, SignatureType, Span, TypeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -160,10 +160,7 @@ pub enum MethodItem {
 pub struct SignatureDecl {
     pub span: Span,
     pub name: Name,
-    pub parameters: Run<TypeId>,
-    /// None where nothing is before the result.
-    pub arrow: Option<WrittenArrow>,
-    pub result: TypeId,
+    pub ty: SignatureType,
     pub constraints: Run<Constraint>,
 }
 

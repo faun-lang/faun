@@ -37,6 +37,22 @@ impl Arrow {
     }
 }
 
+/// `(Nat, Nat) -> Nat`, or only `Nat`, which has no parameters and no arrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignatureType {
+    pub parameters: Run<TypeId>,
+    pub arrow: Option<WrittenArrow>,
+    pub result: TypeId,
+}
+
+impl SignatureType {
+    /// Returns [`Arrow::Pure`] if no arrow is written.
+    #[must_use]
+    pub fn arrow(&self) -> Arrow {
+        self.arrow.map_or(Arrow::Pure, |written| written.arrow)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WrittenArrow {
     pub span: Span,
@@ -51,9 +67,7 @@ pub enum Constraint {
         span: Span,
         variable: Name,
         member: Name,
-        parameters: Run<TypeId>,
-        arrow: Option<WrittenArrow>,
-        result: TypeId,
+        ty: SignatureType,
     },
     Alias {
         span: Span,

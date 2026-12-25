@@ -11,7 +11,7 @@
 use super::ast::{
     AliasDecl, Clause, Constraint, ConstraintAliasDecl, DataDecl, DataRepresentation, ExportsDecl,
     Expr, ExprId, ExprKind, HeaderDecl, ImportDecl, Item, MethodItem, Name, Results, Run,
-    SignatureDecl, Span, Tree, Type, TypeId, WrittenArrow,
+    SignatureDecl, SignatureType, Span, Tree, Type, TypeId,
 };
 use super::code::short;
 use super::error::{LateCheck, SyntaxError};
@@ -78,25 +78,24 @@ pub(crate) struct MethodBlock {
 pub(crate) struct Typed {
     /// The first token after the `:`.
     pub(crate) start: Span,
-    pub(crate) parameters: Run<TypeId>,
-    pub(crate) arrow: Option<WrittenArrow>,
-    pub(crate) result: TypeId,
+    pub(crate) ty: SignatureType,
     pub(crate) constraints: Option<WhereList>,
     pub(crate) methods: Option<MethodBlock>,
 }
 
 impl Typed {
-    /// The span of `(Nat, Nat) -> Nat`, without any `where` or methods after it.
+    /// Returns the span of `(Nat, Nat) -> Nat`, without any `where` or methods after it.
     fn types(&self, tree: &Tree) -> Span {
-        self.start.through(tree[self.result].span())
+        self.start.through(tree[self.ty.result].span())
     }
 
     fn end(&self, tree: &Tree) -> Span {
         self.methods.as_ref().map_or_else(
             || {
-                self.constraints
-                    .as_ref()
-                    .map_or_else(|| tree[self.result].span(), |constraints| constraints.end)
+                self.constraints.as_ref().map_or_else(
+                    || tree[self.ty.result].span(),
+                    |constraints| constraints.end,
+                )
             },
             |methods| methods.end,
         )
@@ -360,9 +359,7 @@ impl<'s> ItemBuilder<'s> {
         Ok(SignatureDecl {
             span: span.through(typed.end(tree)),
             name,
-            parameters: typed.parameters,
-            arrow: typed.arrow,
-            result: typed.result,
+            ty: typed.ty,
             constraints: typed
                 .constraints
                 .map_or_else(Run::empty, |constraints| constraints.constraints),
@@ -375,8 +372,8 @@ impl<'s> ItemBuilder<'s> {
         let Head { name, span, .. } = head;
         let whole = self
             .short(typed.types(tree))
-            .filter(|_| typed.arrow.is_some());
-        let result = self.short(tree[typed.result].span());
+            .filter(|_| typed.ty.arrow.is_some());
+        let result = self.short(tree[typed.ty.result].span());
         SyntaxError::late(
             LateCheck::SignatureHead,
             Span {
@@ -391,7 +388,7 @@ impl<'s> ItemBuilder<'s> {
         let Head { name, span, .. } = head;
         let span = span.through(typed.end(tree));
         let params = self.declared_parameters(tree, head)?;
-        if !typed.parameters.is_empty() {
+        if !typed.ty.parameters.is_empty() {
             let function = typed.types(tree);
             return Err(SyntaxError::late(
                 LateCheck::TypeHead,
@@ -406,7 +403,7 @@ impl<'s> ItemBuilder<'s> {
                 definitions::type_with_bounds(name.text(self.source)),
             ));
         }
-        let representation = representation(tree, typed.result, name.text(self.source))?;
+        let representation = representation(tree, typed.ty.result, name.text(self.source))?;
         let methods = typed
             .methods
             .map_or_else(Run::empty, |methods| self.methods(tree, methods.lines));
