@@ -404,13 +404,16 @@ impl Program {
     #[must_use]
     pub fn use_counts(&self) -> Vec<usize> {
         let mut counts = vec![0; self.values_count()];
-        let operands = self.ops.iter().flat_map(|op| self.operands(op));
-        let exits = self
-            .regions
-            .ids()
-            .flat_map(|r| self.outgoing(r).iter().copied());
-        for value in operands.chain(exits) {
-            counts[value.index()] += 1;
+        let mut count = |value: ValueId| counts[value.index()] += 1;
+        for region in self.regions.ids() {
+            self.outgoing(region).iter().copied().for_each(&mut count);
+        }
+        // This runs before most passes, so it does without the iterator.
+        for mut op in self.ops.iter().copied() {
+            match op.reads() {
+                Reads::Inline(few) => few.into_iter().flatten().for_each(|value| count(*value)),
+                Reads::Run(run) => self.values(*run).iter().copied().for_each(&mut count),
+            }
         }
         counts
     }

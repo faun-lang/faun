@@ -34,8 +34,8 @@ impl Program {
 
     pub(super) fn definitions(&self) -> Definitions<'_> {
         let mut definitions = Definitions::empty(self);
-        for i in 0..self.ops.len() {
-            definitions.record(InstructionId::at(i));
+        for (at, &results) in self.results.iter().enumerate() {
+            definitions.write(InstructionId::at(at), results);
         }
         definitions
     }
@@ -70,10 +70,14 @@ impl<'a> Definitions<'a> {
 
     pub(super) fn record(&mut self, id: InstructionId) -> (Op, Range) {
         let results = self.source.results[id.index()];
+        self.write(id, results);
+        (self.source.ops[id.index()], results)
+    }
+
+    fn write(&mut self, id: InstructionId, results: Range) {
         for value in self.source.values(results) {
             self.writers[value.index()] = Some(id);
         }
-        (self.source.ops[id.index()], results)
     }
 
     pub(super) fn op(&self, value: ValueId) -> Option<Op> {
