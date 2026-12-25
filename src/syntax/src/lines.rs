@@ -1116,14 +1116,11 @@ fn expression(
             span,
             pattern_errors::wild_as_value(),
         )),
-        ExprKind::Equal(_) => {
-            let text = span.text(source);
-            Err(SyntaxError::late(
-                LateCheck::PatternAsValue,
-                span,
-                pattern_errors::comparison_without_left(text, text.trim_start_matches("==")),
-            ))
-        }
+        ExprKind::Equal(name) => Err(SyntaxError::late(
+            LateCheck::PatternAsValue,
+            span,
+            pattern_errors::comparison_without_left(span.text(source), name.text(source)),
+        )),
         ExprKind::Range { start, end } => Err(SyntaxError::late(
             LateCheck::PatternAsValue,
             span,
