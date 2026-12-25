@@ -1,0 +1,9 @@
+error: this clause cannot run
+ --> a_number_spelled_with_a_constructor_covers_its_numeral.fn:5:6
+  |
+4 | name(Succ(2)) -> "three"
+  |      ------- this matches them
+5 | name(3) -> "3"
+  |      ^ earlier clauses match all of these values
+  |
+  = help: remove one of the two clauses

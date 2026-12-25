@@ -167,9 +167,10 @@ no values to match.
 
 - A clause or an arm with a guard counts as covering nothing, and so does a
   range, a string or `==name`. Add an `else` or a last `_`.
-- A number, a string or a range is compared with the patterns above it one at a
-  time. `5` or `3..7` below `0..9` cannot run. `3..7` below `0..4` and `5..9`
-  is accepted, and so is a number below `Succ(n)`, and a repeated `==name` or
+- The numbers and ranges above a clause are taken together. `5` or `3..7` below
+  `0..9` cannot run, and neither can `3..7` below `0..4` and `5..9`, or `3`
+  below `Succ(n)`. A clause that is needed to cover its values is accepted
+  even if a range above it already matches them. So is a repeated `==name` or
   alternative.
 - A tag row destructured with no catch-all is closed, so a caller cannot
   pass a tag that no pattern matches.

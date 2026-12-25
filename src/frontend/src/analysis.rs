@@ -3,15 +3,17 @@
 use std::path::Path;
 
 use faun_diagnostics::PassErrors;
+use faun_diagnostics::warnings::Warning;
 
 use crate::context::Context;
+use crate::coverage::{CertainTest, Declared};
 use crate::host::Main;
 use crate::library::{LoadedWithLibrary, Types};
 use crate::packages::Packages;
 use crate::platform::DebugMode;
 use crate::{Diagnostic, Platform, ResolvedProgram, WithWarnings};
 use crate::{
-    check, circular_values, declarations, derive, exhaustive, hir, host, pointless, typed,
+    check, circular_values, coverage, declarations, derive, hir, host, pointless, typed,
     unused_definitions,
 };
 
@@ -151,8 +153,15 @@ pub(crate) fn check_program(
     let inferred = check::type_check_after(derived, cx, environment, &typed.data)?;
     let from = typed.functions.len();
     typed.extend(inferred.program);
-    let coverage = exhaustive::check(&typed, from, &inferred.visible_constructors, cx);
-    cx.report(coverage)?;
+    let declared = Declared {
+        data: &typed.data,
+        environment: &inferred.environment,
+        visible_constructors: &inferred.visible_constructors,
+    };
+    let certain = cx.report(coverage::check(&typed.functions[from..], &declared, cx))?;
+    for CertainTest { at, instead } in certain {
+        cx.warnings.add(at, Warning::CertainTest { instead });
+    }
     let discarded = std::mem::take(&mut cx.discarded);
     cx.report(PassErrors::from(discarded).finish())?;
     pointless::warn(&typed.functions[from..], cx);

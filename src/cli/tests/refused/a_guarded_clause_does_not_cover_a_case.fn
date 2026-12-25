@@ -1,0 +1,6 @@
+N : [N(Nat)]
+
+f : (Bool, N, Bool) -> Nat
+f(True, _, True) -> 0
+f(_, N(_), True) if 1 < 2 then 1
+f(True, _, _) if 1 < 2 then 2
