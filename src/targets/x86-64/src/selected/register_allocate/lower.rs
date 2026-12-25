@@ -1706,8 +1706,7 @@ mod tests {
             .iter()
             .map(|&(from, to)| Move::between(from, to))
             .collect();
-        let temporary = parallel_copy::temporary(&copies, Some(COPY_SCRATCH));
-        parallel_copy::plan(&copies, Some(temporary))
+        parallel_copy::plan(&copies, COPY_SCRATCH)
             .unwrap()
             .moves()
             .to_vec()

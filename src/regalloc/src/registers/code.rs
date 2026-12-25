@@ -3,7 +3,6 @@
 use barb::index::{Pool, Range};
 
 use super::{BlockId, InstId, VReg};
-use crate::parallel_copy::{self, Move, MovePlan, PlanError};
 use crate::{FunctionId, RegSet, Register};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +22,7 @@ pub enum Constraint<R> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperandSpec<R> {
     pub constraint: Constraint<R>,
-    /// This set is independent of fixed and tied location constraints.
+    /// A fixed or tied register must be in this set too.
     pub allowed: RegSet,
 }
 
@@ -96,7 +95,7 @@ pub struct Code<R: 'static> {
     /// It must lie outside `registers`. The target's lowering must transfer a
     /// complete scalar bit pattern between any allocatable register, this
     /// scratch register, and a frame slot.
-    pub copy_scratch: Option<R>,
+    pub copy_scratch: R,
     /// Blocks to allocate later, including direct calls even on targets
     /// where calls overwrite at most half the registers.
     pub deferred: Vec<bool>,
@@ -182,12 +181,6 @@ pub const fn successors<R: Copy>(terminator: Terminator<R>) -> [Option<BlockId>;
 }
 
 impl<R: Register> Code<R> {
-    /// Orders `copies`, which happen at once.
-    pub(super) fn plan(&self, copies: &[Move<R>]) -> Result<MovePlan<R>, PlanError<R>> {
-        let temporary = parallel_copy::temporary(copies, self.copy_scratch);
-        parallel_copy::plan(copies, Some(temporary))
-    }
-
     pub(super) fn params(&self, block: BlockId) -> &[VReg] {
         &self.block_params[self.blocks[block].params.range()]
     }
@@ -320,9 +313,8 @@ impl<R: Register> Code<R> {
             }
             file.insert(reg);
         }
-        if let Some(reg) = self.copy_scratch
-            && (reg.number() >= 64 || file.contains(reg))
-        {
+        let reg = self.copy_scratch;
+        if reg.number() >= 64 || file.contains(reg) {
             return Err("copy scratch must be outside the allocatable register file".to_owned());
         }
         Ok(file)

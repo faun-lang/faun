@@ -10,7 +10,7 @@ use super::spills::Stores;
 use super::states::States;
 use super::{BlockId, Input};
 use crate::Register;
-use crate::parallel_copy::{Distinct, Move, PlanError};
+use crate::parallel_copy::{self, Distinct, Move, PlanError};
 
 #[derive(Debug)]
 pub struct EdgeMoves<R> {
@@ -33,7 +33,7 @@ pub(super) fn plan<R: Register>(
             planned.push(EdgeMoves {
                 from,
                 target: edge.target,
-                moves: input.code.plan(&copies)?.into_moves(),
+                moves: parallel_copy::plan(&copies, input.code.copy_scratch)?.into_moves(),
             });
         }
     }

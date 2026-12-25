@@ -50,7 +50,7 @@ fn code(values: usize) -> Code<Reg> {
             entry: BlockId::at(0),
         }],
         registers: vec![Reg::G0, Reg::G1, Reg::F0, Reg::F1],
-        copy_scratch: Some(Reg::Copy),
+        copy_scratch: Reg::Copy,
         deferred: Vec::new(),
         rounds: Vec::new(),
     }

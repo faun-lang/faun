@@ -243,7 +243,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                 copies.push(copy);
             }
         }
-        self.plan(&copies, points.early)
+        Ok(parallel_copy::plan(&copies, self.copy_scratch)?)
     }
 
     /// The moves at an instruction's late point that go on `side` of it.
@@ -263,7 +263,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             })
             .map(|&transition| copy_of(transition))
             .collect();
-        self.plan(&copies, points.late)
+        Ok(parallel_copy::plan(&copies, self.copy_scratch)?)
     }
 
     /// The moves at a point that no instruction sits at.
@@ -279,7 +279,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             .iter()
             .map(|&transition| copy_of(transition))
             .collect();
-        self.plan(&copies, point)
+        Ok(parallel_copy::plan(&copies, self.copy_scratch)?)
     }
 
     /// The moves on the edge from `from` to `target`.
@@ -432,14 +432,6 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                 matches!(source, Place::Frame(_)) || matches!(movement.destination, Place::Frame(_))
             })
         })
-    }
-
-    fn plan(&self, copies: &[Move<R>], at: Point) -> Result<MovePlan<R>, String> {
-        let temporary = match parallel_copy::temporary(copies, Some(self.copy_scratch)) {
-            Place::Frame(_) if self.allocation.slots(self.owner_at(at)) == 0 => None,
-            temporary => Some(temporary),
-        };
-        Ok(parallel_copy::plan(copies, temporary)?)
     }
 }
 

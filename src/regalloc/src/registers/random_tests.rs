@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap as HashMap;
 use barb::index::{Pool, Range};
 
 use super::*;
-use crate::parallel_copy::{Move, Place, plan, temporary};
+use crate::parallel_copy::{Move, Place, plan};
 use crate::{FrameSlot, FunctionId, RegSet};
 
 #[test]
@@ -138,7 +138,7 @@ fn program(seed: u64, size: usize) -> Program {
             blocks: Pool::default(),
             functions: Vec::new(),
             registers: (0..registers).map(Small).collect(),
-            copy_scratch: Some(Small(registers)),
+            copy_scratch: Small(registers),
             deferred: Vec::new(),
             rounds: Vec::new(),
         },
@@ -516,10 +516,10 @@ impl Machine<'_> {
             let layout = &self.liveness.blocks[block.index()];
             self.store(layout.entry)?;
             for points in &layout.instructions {
-                self.instruction(points, function.source)?;
+                self.instruction(points)?;
             }
             let moves = self.allocation.transitions_at(layout.terminator).to_vec();
-            self.transitions(&moves, &[], function.source)?;
+            self.transitions(&moves, &[])?;
             let target = match self.code.blocks[block].terminator {
                 Terminator::Jump { target, .. } => target,
                 Terminator::Branch {
@@ -557,7 +557,7 @@ impl Machine<'_> {
         Ok(std::mem::take(&mut self.trace))
     }
 
-    fn instruction(&mut self, points: &InstPoints, owner: FunctionId) -> Result<(), String> {
+    fn instruction(&mut self, points: &InstPoints) -> Result<(), String> {
         let inst = self.code.instructions[points.instruction];
         let operands: Vec<_> = inst
             .operands
@@ -570,11 +570,11 @@ impl Machine<'_> {
             })
             .collect();
         let early = self.allocation.transitions_at(points.early).to_vec();
-        self.transitions(&early, &operands, owner)?;
+        self.transitions(&early, &operands)?;
         let (leaving, entering): (Vec<_>, Vec<_>) =
             (self.allocation.transitions_at(points.late).iter())
                 .partition(|transition| matches!(transition.from, Location::Register(_)));
-        self.transitions(&leaving, &[], owner)?;
+        self.transitions(&leaving, &[])?;
         let args = (inst.operands.range())
             .map(|at| self.read(place(self.allocation.operands[at])))
             .collect::<Result<Vec<_>, _>>()?;
@@ -596,7 +596,7 @@ impl Machine<'_> {
             self.write(place(location), result);
             self.trace.push(result);
         }
-        self.transitions(&entering, &[], owner)?;
+        self.transitions(&entering, &[])?;
         self.store(points.late)
     }
 
@@ -633,7 +633,6 @@ impl Machine<'_> {
         &mut self,
         transitions: &[Transition<Small>],
         operands: &[Move<Small>],
-        owner: FunctionId,
     ) -> Result<(), String> {
         let mut copies: Vec<_> = (transitions.iter())
             .map(|transition| Move::between(place(transition.from), place(transition.to)))
@@ -643,11 +642,7 @@ impl Machine<'_> {
                 copies.push(copy);
             }
         }
-        let temporary = match temporary(&copies, self.code.copy_scratch) {
-            Place::Frame(_) if self.allocation.slots(owner) == 0 => None,
-            temporary => Some(temporary),
-        };
-        let plan = plan(&copies, temporary).map_err(|error| format!("{error:?}"))?;
+        let plan = plan(&copies, self.code.copy_scratch).map_err(|error| format!("{error:?}"))?;
         self.moves(plan.moves())
     }
 

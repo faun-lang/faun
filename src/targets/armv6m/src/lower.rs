@@ -422,12 +422,7 @@ impl Lowering<'_> {
     }
 
     fn copies(&mut self, copies: &[Move<Reg>], owner: Owner) -> Result<(), String> {
-        let has_slot = self.frames[owner.index()].slots > 0;
-        let temporary = match parallel_copy::temporary(copies, Some(SCRATCH)) {
-            Place::Frame(_) if !has_slot => None,
-            temporary => Some(temporary),
-        };
-        let plan = parallel_copy::plan(copies, temporary)?;
+        let plan = parallel_copy::plan(copies, SCRATCH)?;
         self.moves(plan.moves(), owner);
         Ok(())
     }

@@ -873,7 +873,7 @@ fn xmm_memory_and_narrowing_keep_widths() {
     reason = "one simultaneous cycle across both banks and two spill slots"
 )]
 fn mixed_copy_cycles_preserve_nan_payloads() {
-    use faun_regalloc::parallel_copy::{Move, Place, plan, temporary};
+    use faun_regalloc::parallel_copy::{Move, Place, plan};
     let mut b = Assembler::default();
     b.open_frame(6);
     let places = [
@@ -902,7 +902,7 @@ fn mixed_copy_cycles_preserve_nan_payloads() {
     let copies: Vec<_> = (0..places.len())
         .map(|at| Move::between(places[at], places[(at + 1) % places.len()]))
         .collect();
-    let moves = plan(&copies, Some(temporary(&copies, Some(Reg::R11)))).unwrap();
+    let moves = plan(&copies, Reg::R11).unwrap();
     for movement in moves.moves() {
         match (movement.source, movement.destination) {
             (Place::Register(src), Place::Register(dst)) => {

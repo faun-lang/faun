@@ -62,7 +62,7 @@ impl Selected {
             blocks: self.blocks.clone(),
             functions,
             registers: allocatable_registers(),
-            copy_scratch: Some(COPY),
+            copy_scratch: COPY,
             deferred: self.call_blocks(),
             rounds: self.rounds.clone(),
         }

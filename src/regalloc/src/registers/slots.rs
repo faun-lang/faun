@@ -21,7 +21,7 @@ use super::scan::Scanned;
 use super::spills::Stores;
 use super::states::Spot;
 use super::{BlockId, Input, InstId, Location, SpillSlot, VReg, place};
-use crate::parallel_copy::{Distinct, Move, Place, PlanError};
+use crate::parallel_copy::{Distinct, Move, Place};
 use crate::{FrameSlot, Register};
 
 /// The slot of each value that is ever in memory, numbered within its
@@ -200,8 +200,8 @@ pub(super) fn put_busiest_first<R: Register>(
     stores: &Stores<R>,
     slots: &mut Slots,
     edges: &mut [EdgeMoves<R>],
-) -> Result<Vec<Frame>, PlanError<R>> {
-    let orders: Vec<_> = count_uses(input, scanned, stores, slots, edges)?
+) -> Vec<Frame> {
+    let orders: Vec<_> = count_uses(input, scanned, stores, slots, edges)
         .into_iter()
         .map(Uses::busiest_first)
         .collect();
@@ -219,7 +219,7 @@ pub(super) fn put_busiest_first<R: Register>(
             });
         }
     }
-    Ok(orders.into_iter().map(|order| order.frame).collect())
+    orders.into_iter().map(|order| order.frame).collect()
 }
 
 /// The slots of one function from the one used most.
@@ -279,22 +279,6 @@ impl Uses {
             self.count(movement.destination);
         }
     }
-
-    /// Counts the moves that make `copies`, no two of which are alike, at
-    /// once. Where the target has a register to break a cycle with, they are
-    /// the copies themselves.
-    fn count_copies<R: Register>(
-        &mut self,
-        input: Input<'_, R>,
-        copies: &[Move<R>],
-    ) -> Result<(), PlanError<R>> {
-        if input.code.copy_scratch.is_some() {
-            self.count_moves(copies);
-        } else {
-            self.count_moves(input.code.plan(copies)?.moves());
-        }
-        Ok(())
-    }
 }
 
 /// Counts the uses of each function's slots.
@@ -304,7 +288,7 @@ fn count_uses<R: Register>(
     stores: &Stores<R>,
     slots: &Slots,
     edges: &[EdgeMoves<R>],
-) -> Result<Vec<Uses>, PlanError<R>> {
+) -> Vec<Uses> {
     let Input { code, liveness, .. } = input;
     let owner_at = |point| code.blocks[liveness.block_at(point)].owner.index();
     let mut uses: Vec<_> = (slots.counts.iter())
@@ -316,7 +300,7 @@ fn count_uses<R: Register>(
     for block in &code.blocks {
         for &id in &code.order[block.instructions.range()] {
             let copies = operand_copies(input, scanned, slots, id);
-            uses[block.owner.index()].count_copies(input, &copies)?;
+            uses[block.owner.index()].count_moves(&copies);
         }
     }
     let mut together = Vec::new();
@@ -328,7 +312,7 @@ fn count_uses<R: Register>(
             let at = |spot| slots.place(shift.value, spot);
             Move::between(at(shift.from), at(shift.to))
         }));
-        uses[owner_at(shifts[0].at)].count_copies(input, &together)?;
+        uses[owner_at(shifts[0].at)].count_moves(&together);
     }
     for write in &stores.writes {
         let slot: Place<R> = slots.place(write.value, Spot::Memory);
@@ -337,7 +321,7 @@ fn count_uses<R: Register>(
     for edge in edges {
         uses[code.blocks[edge.from].owner.index()].count_moves(&edge.moves);
     }
-    Ok(uses)
+    uses
 }
 
 /// The copies that bring the operands of an instruction from where they are

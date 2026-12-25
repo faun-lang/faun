@@ -4,7 +4,6 @@ use super::called::Called;
 use super::distance::{self, Distances};
 use super::order::allocation_order;
 use super::preferences::{Preferences, find_hazards};
-use super::scan::Shift;
 use super::states::{Spot, States};
 use super::*;
 use crate::{FunctionId, RegSet};
@@ -13,6 +12,7 @@ use crate::{FunctionId, RegSet};
 pub(super) enum Two {
     A,
     B,
+    Scratch,
 }
 
 impl Register for Two {
@@ -20,6 +20,7 @@ impl Register for Two {
         match self {
             Self::A => 0,
             Self::B => 1,
+            Self::Scratch => 2,
         }
     }
 }
@@ -28,41 +29,6 @@ const ANY: OperandSpec<Two> = OperandSpec {
     constraint: Constraint::Any,
     allowed: RegSet::ALL,
 };
-
-/// How many slots the function's frame has where the walk moves these values
-/// between A and B, each at a point.
-fn slots_for_moves(at: [u32; 2]) -> u32 {
-    let code = defines_then_reads(2, &[0, 1]);
-    let flow = Flow::new(&code);
-    let liveness = Liveness::build(&code, &flow).unwrap();
-    let input = Input {
-        code: &code,
-        flow: &flow,
-        liveness: &liveness,
-    };
-    let mut scanned = scan::scan(input).unwrap();
-    let (a, b) = (Spot::Register(Two::A), Spot::Register(Two::B));
-    let shift = |value, at, from, to| Shift {
-        value: VReg::at(value),
-        at: Point(at),
-        from,
-        to,
-    };
-    scanned.shifts = vec![shift(0, at[0], a, b), shift(1, at[1], b, a)];
-    frame_slots(input, &scanned)
-}
-
-fn frame_slots(input: Input<'_, Two>, scanned: &Scanned<Two>) -> u32 {
-    let stores = spills::place_stores(input, scanned);
-    let mut slots = slots::share(input, &scanned.spilled);
-    slots::put_busiest_first(input, scanned, &stores, &mut slots, &mut []).unwrap()[0].slots
-}
-
-#[test]
-fn only_simultaneous_moves_form_a_cycle() {
-    assert_eq!(slots_for_moves([4, 5]), 0);
-    assert_eq!(slots_for_moves([4, 4]), 1);
-}
 
 #[test]
 fn last_use_of_repeated_operand_frees_register_for_result() {
@@ -107,7 +73,7 @@ pub(super) fn defines_then_reads(count: usize, reads: &[usize]) -> Code<Two> {
             entry: BlockId::at(0),
         }],
         registers: vec![Two::A, Two::B],
-        copy_scratch: None,
+        copy_scratch: Two::Scratch,
         deferred: Vec::new(),
         rounds: Vec::new(),
     };
@@ -302,26 +268,6 @@ fn only_a_last_read_passes_the_results_clobbers_back() {
         find_hazards(input, Called::new(&code).clobbers(), owner, &mut hazards);
         assert_eq!(hazards[x.index()].contains(Two::A), !read_again);
     }
-}
-
-#[test]
-fn operand_cycle_uses_the_temporary_slot() {
-    let mut code = defines_then_reads(2, &[]);
-    code.blocks = Pool::default();
-    append(&mut code, &[VReg::at(0), VReg::at(1)], None);
-    close(&mut code, 0, Terminator::Halt);
-    let flow = Flow::new(&code);
-    let liveness = Liveness::build(&code, &flow).unwrap();
-    let input = Input {
-        code: &code,
-        flow: &flow,
-        liveness: &liveness,
-    };
-    let mut scanned = scan::scan(input).unwrap();
-    assert_eq!(scanned.operands, scanned.sources);
-    assert_eq!(frame_slots(input, &scanned), 0);
-    scanned.operands.swap(0, 1);
-    assert_eq!(frame_slots(input, &scanned), 1);
 }
 
 #[test]
@@ -1117,8 +1063,7 @@ fn slot_read_without_its_store_is_rejected() {
     stores.writes.clear();
     let mut slots = slots::share(input, &scanned.spilled);
     let mut edges = edges::plan(input, &scanned.states, &stores, &slots).unwrap();
-    let frames =
-        slots::put_busiest_first(input, &scanned, &stores, &mut slots, &mut edges).unwrap();
+    let frames = slots::put_busiest_first(input, &scanned, &stores, &mut slots, &mut edges);
     let allocation = allocation::assemble(input, &scanned, &stores, &slots, edges, frames);
     let error = verify::verify(input, &scanned, &slots, &allocation).unwrap_err();
     assert!(error.contains("did not leave it in"), "{error}");

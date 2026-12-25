@@ -119,7 +119,7 @@ fn code(selected: &Selected, frame_pointers: FramePointers) -> Code<Reg> {
             .into_iter()
             .filter(|&reg| !(frame_pointers == FramePointers::Kept && reg == Reg::Rbp))
             .collect(),
-        copy_scratch: Some(COPY_SCRATCH),
+        copy_scratch: COPY_SCRATCH,
         deferred: selected.call_blocks(),
         rounds: selected.rounds.clone(),
     }

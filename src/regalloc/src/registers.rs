@@ -114,7 +114,7 @@ fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String
     let stores = spills::place_stores(input, &scanned);
     let mut slots = slots::share(input, &scanned.spilled);
     let mut edges = edges::plan(input, &scanned.states, &stores, &slots)?;
-    let frames = slots::put_busiest_first(input, &scanned, &stores, &mut slots, &mut edges)?;
+    let frames = slots::put_busiest_first(input, &scanned, &stores, &mut slots, &mut edges);
     let allocation = allocation::assemble(input, &scanned, &stores, &slots, edges, frames);
     if cfg!(debug_assertions) {
         verify::verify(input, &scanned, &slots, &allocation)?;
