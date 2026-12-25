@@ -5,7 +5,6 @@
 //! or is long is not shown at all, and a message then writes a stand-in.
 
 use super::ast::Span;
-use super::grammar::can_begin_expr;
 use super::lex::{Kind, Token};
 use super::unexpected::Unexpected;
 use faun_diagnostics::diagnostic::Message;
@@ -407,7 +406,7 @@ impl<'a> Unexpected<'a> {
             _ => None,
         };
         if let Some(operator) = word {
-            let joins = after_operand && can_begin_expr(self.kind_at(at + 1));
+            let joins = after_operand && self.kind_at(at + 1).begins_expression();
             return joins.then_some((operator, 1));
         }
         let span = self.span_of(at, at + 1)?;

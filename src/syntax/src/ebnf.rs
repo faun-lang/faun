@@ -1052,7 +1052,7 @@ fn operands_stand_side_by_side_only_in_an_import() {
     }
     let grammar = Grammar::read(&parted);
     let begins_operand = |kind: Kind| {
-        super::grammar::can_begin_expr(kind)
+        kind.begins_expression()
             && !matches!(kind, Kind::Minus | Kind::Bang | Kind::EqEq | Kind::KwIf)
     };
     let mut pairs = Vec::new();

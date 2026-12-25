@@ -5,7 +5,6 @@
 
 use super::ast::Span;
 use super::error::SyntaxError;
-use super::grammar::{can_begin_expr, is_name};
 use super::lex::{BYTE_ORDER_MARK, Kind, Token};
 use super::literal::decode_text;
 use super::nearby::is_short;
@@ -64,7 +63,7 @@ impl Unexpected<'_> {
         };
         let last = *self.tokens.get(name.checked_sub(1)?)?;
         let begins_definition = name > self.line
-            && is_name(self.tokens[name].kind)
+            && self.tokens[name].kind.is_name()
             && self.is_first_on_line(self.tokens[name])
             && self.column(name) <= self.column(self.line);
         let is_unfinished =
@@ -464,7 +463,7 @@ impl Unexpected<'_> {
             ));
         }
         self.kind(1)
-            .is_some_and(is_name)
+            .is_some_and(Kind::is_name)
             .then(|| self.misplaced_section())
     }
 
@@ -476,7 +475,7 @@ impl Unexpected<'_> {
         if self.kind(-1) != Some(Kind::Dot)
             || self.kind(-2) != Some(Kind::Number)
             || !self.touches(-2)
-            || !ends_line && is_name(token.kind)
+            || !ends_line && token.kind.is_name()
         {
             return None;
         }
@@ -570,7 +569,7 @@ impl Unexpected<'_> {
     }
 
     pub(crate) fn begins_operand(&self, offset: isize) -> bool {
-        self.kind(offset).is_some_and(can_begin_expr)
+        self.kind(offset).is_some_and(Kind::begins_expression)
     }
 
     pub(crate) fn is_first_on_line(&self, token: Token) -> bool {

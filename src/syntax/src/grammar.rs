@@ -134,27 +134,6 @@ struct Signature {
     result: TypeId,
 }
 
-pub(crate) const fn can_begin_expr(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Minus
-            | Kind::Bang
-            | Kind::EqEq
-            | Kind::Number
-            | Kind::Char
-            | Kind::Decimal
-            | Kind::Wild
-            | Kind::StrStart
-            | Kind::LBracket
-            | Kind::LBrace
-            | Kind::LParen
-            | Kind::TypeIdent
-            | Kind::Ident
-            | Kind::EffectIdent
-            | Kind::KwIf
-    )
-}
-
 struct Row {
     kind: RowKind,
     begins: fn(Kind) -> bool,
@@ -193,17 +172,6 @@ const FIELDS: Row = Row {
     closing: "`}`",
 };
 
-const fn can_begin_type(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::TypeIdent | Kind::Ident | Kind::Wild | Kind::LParen | Kind::LBracket | Kind::LBrace
-    )
-}
-
-pub(crate) const fn is_name(kind: Kind) -> bool {
-    matches!(kind, Kind::Ident | Kind::EffectIdent | Kind::TypeIdent)
-}
-
 impl Parser<'_> {
     const fn peek(&self) -> Kind {
         self.current.kind
@@ -225,7 +193,7 @@ impl Parser<'_> {
         if self.breaks_line() {
             return !matches!(self.peek(), Kind::RParen | Kind::Eof);
         }
-        let follows = can_begin_expr(self.peek());
+        let follows = self.peek().begins_expression();
         if follows {
             self.join_lines();
         }
@@ -486,7 +454,7 @@ impl Parser<'_> {
             Kind::Eof => Ok(()),
             Kind::RParen if enclosing == Enclosing::MethodBlock => Ok(()),
             _ if self.breaks_line() => Ok(()),
-            kind if begins_item(kind) && kind != Kind::LParen => {
+            kind if kind.begins_item() && kind != Kind::LParen => {
                 self.join_lines();
                 Ok(())
             }
@@ -507,7 +475,7 @@ impl Parser<'_> {
         let mut depth = 0_usize;
         let mut first_break = None;
         loop {
-            if self.at > start && self.breaks_line() && begins_item(self.peek()) {
+            if self.at > start && self.breaks_line() && self.peek().begins_item() {
                 if depth == 0 {
                     return;
                 }
@@ -678,7 +646,7 @@ impl Parser<'_> {
     fn no_head(&self) -> SyntaxError {
         let token = self.current;
         let error = self.unexpected();
-        if !can_begin_expr(token.kind) {
+        if !token.kind.begins_expression() {
             return error.binding_after_where().unwrap_or_else(|| error.error());
         }
         error
@@ -1062,7 +1030,7 @@ impl Parser<'_> {
             });
         }
         if self.eat(Kind::KwElse).is_some() {
-            if can_begin_expr(self.peek()) {
+            if self.peek().begins_expression() {
                 let written = match self.peek() {
                     Kind::LParen => Some("return ( … )".to_owned()),
                     _ => (self.unexpected().operand_from(self.at))
@@ -1185,7 +1153,7 @@ impl Parser<'_> {
             });
         };
         let exposures = self
-            .separated(Empty::Allowed, is_name, "a name", |parser| {
+            .separated(Empty::Allowed, Kind::is_name, "a name", |parser| {
                 let exported = parser.bump();
                 let constructors = parser.constructors()?;
                 let local = match parser.eat(Kind::Colon) {
@@ -1211,7 +1179,7 @@ impl Parser<'_> {
         let start = self.bump();
         self.expect(Kind::LBrace, "`{`")?;
         let exports = self
-            .separated(Empty::Allowed, is_name, "a name", |parser| {
+            .separated(Empty::Allowed, Kind::is_name, "a name", |parser| {
                 let exported = parser.bump();
                 Ok(Export {
                     name: name(exported),
@@ -1236,7 +1204,7 @@ impl Parser<'_> {
     }
 
     fn any_name(&mut self) -> Parsed<Token> {
-        if is_name(self.peek()) {
+        if self.peek().is_name() {
             Ok(self.bump())
         } else {
             self.note("a name");
@@ -1287,7 +1255,7 @@ impl Parser<'_> {
     fn listed_types(&mut self) -> Parsed<Listed<Run<TypeId>>> {
         let mark = self.stacks.types.len();
         let Listed { trailing, .. } =
-            self.listed(Empty::Refused, can_begin_type, "a type", |parser| {
+            self.listed(Empty::Refused, Kind::begins_type, "a type", |parser| {
                 let ty = parser.ty()?;
                 parser.stacks.types.push(ty);
                 Ok(())
@@ -1574,7 +1542,7 @@ impl Parser<'_> {
         written: &[Span],
     ) -> Option<SyntaxError> {
         let here = self.current;
-        if star.is_some() && self.tokens[self.at - 1].kind == Kind::Star && is_name(here.kind) {
+        if star.is_some() && self.tokens[self.at - 1].kind == Kind::Star && here.kind.is_name() {
             return Some(self.here(foreign::row_with_named_rest(
                 row.kind,
                 here.text(self.source),
@@ -1967,7 +1935,7 @@ impl Parser<'_> {
         let arguments = self
             .exprs(
                 Empty::Allowed,
-                |kind| matches!(kind, Kind::Bar | Kind::Dot) || can_begin_expr(kind),
+                |kind| matches!(kind, Kind::Bar | Kind::Dot) || kind.begins_expression(),
                 "an expression",
                 |parser| match parser.peek() {
                     Kind::Bar => parser.nested(Self::lambda),
@@ -2039,7 +2007,7 @@ impl Parser<'_> {
         let parameters = self
             .exprs(
                 Empty::Refused,
-                can_begin_expr,
+                Kind::begins_expression,
                 "a pattern",
                 Self::lambda_parameter,
             )?
@@ -2345,7 +2313,7 @@ impl Parser<'_> {
         let mark = self.stacks.exprs.len();
         self.stacks.exprs.push(first);
         while self.eat(Kind::Comma).is_some() {
-            if !can_begin_expr(self.peek()) {
+            if !self.peek().begins_expression() {
                 self.note("an expression");
                 break;
             }
@@ -2471,7 +2439,12 @@ impl Parser<'_> {
         let Listed {
             items: elements,
             trailing,
-        } = self.exprs(Empty::Allowed, can_begin_expr, "an expression", Self::expr)?;
+        } = self.exprs(
+            Empty::Allowed,
+            Kind::begins_expression,
+            "an expression",
+            Self::expr,
+        )?;
         let rest = if elements.is_empty() || trailing {
             self.rest()?
         } else {
@@ -2563,7 +2536,7 @@ impl Parser<'_> {
         let Some(star) = self.eat(Kind::Star) else {
             return Ok(None);
         };
-        let rest = if can_begin_expr(self.peek()) {
+        let rest = if self.peek().begins_expression() {
             self.expr()?
         } else {
             self.atom(star, ExprKind::Wild)
@@ -2577,7 +2550,7 @@ impl Parser<'_> {
         let last = self
             .exprs(
                 Empty::Allowed,
-                |kind| kind == Kind::Star || can_begin_expr(kind),
+                |kind| kind == Kind::Star || kind.begins_expression(),
                 "an expression",
                 Self::ending_element,
             )?
@@ -2757,20 +2730,6 @@ fn value_of(
         line.span(tree),
         refused(found),
     ))
-}
-
-const fn begins_item(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Ident
-            | Kind::EffectIdent
-            | Kind::TypeIdent
-            | Kind::KwPackage
-            | Kind::KwImport
-            | Kind::KwExport
-            | Kind::KwExpect
-            | Kind::LParen
-    )
 }
 
 fn one_tuple(span: Span, member: Option<&str>) -> SyntaxError {

@@ -3,7 +3,6 @@
 use super::ast::Span;
 use super::error::SyntaxError;
 use super::foreign::{C_TYPES, PRINTERS};
-use super::grammar::is_name;
 use super::lex::Kind;
 use super::nearby::is_short;
 use super::unexpected::Unexpected;
@@ -40,7 +39,7 @@ impl Unexpected<'_> {
     /// `f"text"`, `import "module"` or code against a string's closing quote.
     fn string_mistake(&self, kind: Kind) -> Option<SyntaxError> {
         if self.touches(-1) && self.kind(-1) == Some(Kind::StrEnd) {
-            let is_code = is_name(kind) || matches!(kind, Kind::Number | Kind::StrStart);
+            let is_code = kind.is_name() || matches!(kind, Kind::Number | Kind::StrStart);
             return is_code.then(|| {
                 self.unclosed_above().unwrap_or_else(|| {
                     SyntaxError::new(
@@ -123,13 +122,16 @@ impl Unexpected<'_> {
                 foreign::import_in_parentheses(module(self.at - 1), names(self.at).as_deref())
             }
             Kind::KwImport if kind == Kind::Ident && self.text(0) == "as" => {
-                let alias = self.kind(1).is_some_and(is_name).then(|| self.text(1))?;
+                let alias = self
+                    .kind(1)
+                    .is_some_and(Kind::is_name)
+                    .then(|| self.text(1))?;
                 match self.opener() {
                     Some(_) => foreign::imported_name_with_as(self.text(-1), alias),
                     None => foreign::import_with_as(module(self.at - 1)),
                 }
             }
-            Kind::KwExport if begins && is_name(kind) => {
+            Kind::KwExport if begins && kind.is_name() => {
                 let names = self.names_from(self.at, self.row_end(self.at));
                 match names {
                     Some(names) => foreign::export_without_braces(Some(&names)),
@@ -1197,7 +1199,7 @@ impl Unexpected<'_> {
 
     /// `f (x)`.
     fn spaced_call(&self) -> Option<Message> {
-        let follows_name = self.kind(-1).is_some_and(is_name) && !self.ends_line_after(-1);
+        let follows_name = self.kind(-1).is_some_and(Kind::is_name) && !self.ends_line_after(-1);
         let arguments = self
             .closing_of(self.at)
             .and_then(|close| self.code(self.at, close));

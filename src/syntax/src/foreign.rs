@@ -4,7 +4,7 @@
 //! since a wrong one costs the reader more than none.
 
 use super::error::SyntaxError;
-use super::grammar::{is_name, snake_case};
+use super::grammar::snake_case;
 use super::lex::Kind;
 use super::nearby::is_short;
 use super::unexpected::Unexpected;
@@ -273,7 +273,7 @@ impl Unexpected<'_> {
     pub(crate) fn names_from(&self, first: usize, end: usize) -> Option<String> {
         let is_list = first < end
             && (first..end)
-                .all(|at| is_name(self.kind_at(at)) != (self.kind_at(at) == Kind::Comma));
+                .all(|at| self.kind_at(at).is_name() != (self.kind_at(at) == Kind::Comma));
         is_list
             .then(|| self.code(first, end - 1))
             .flatten()
@@ -861,7 +861,7 @@ impl Unexpected<'_> {
                     self.code(open + 1, end - 1)?
                 ),
                 Some(open) => format!("{}({value})", self.code(name, open - 1)?),
-                None if is_name(self.kind_at(end)) => {
+                None if self.kind_at(end).is_name() => {
                     format!("{}({value})", self.code(name, end)?)
                 }
                 None => return None,
@@ -880,7 +880,7 @@ impl Unexpected<'_> {
         }
         let joins_names = [at - 1, at + 2]
             .into_iter()
-            .all(|side| self.kind(side).is_some_and(is_name));
+            .all(|side| self.kind(side).is_some_and(Kind::is_name));
         if joins_names && self.touches(at - 1) && self.touches(at + 1) {
             return Some(fixes::write_dot(before, after));
         }
