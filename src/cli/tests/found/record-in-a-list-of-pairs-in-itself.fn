@@ -1,0 +1,28 @@
+Trie : {value: Nat, children: List((U8, Trie))}
+
+inserted : (Trie, List(U8), Nat) -> Trie
+inserted(Trie({children, *}), [], value) -> Trie({value, children})
+inserted(Trie({value: here, children}), [byte, *rest], value) -> (
+  empty = Trie({value: 0, children: []})
+  at = children.find_index(|(found, _)| found == byte).ok_or(children.size())
+  (_, child) = children.get(at).ok_or((byte, empty))
+  Trie({
+    value: here,
+    children: children.keep(at)
+      .append((byte, inserted(child, rest, value)))
+      .concat(children.drop(at + 1)),
+  })
+)
+
+total : Trie -> Nat
+total(Trie({value, children})) -> children.fold(value, |sum, (_, child)| sum + total(child))
+
+main!(host) -> (
+  words = ["tea", "ten", "to", "tea"].drop(host.args!().size() - 1)
+  trie = words.with_index().fold(Trie({value: 0, children: []}), |trie, (at, word)|
+    inserted(trie, word.to_utf8(), at + 1)
+  )
+  Trie({children, *}) = trie
+  host.println!("${children.size()} ${total(trie)}")
+  host.exit!(0)
+)
