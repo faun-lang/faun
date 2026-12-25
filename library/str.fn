@@ -232,9 +232,9 @@ Str : List(U8).(
 
   # Returns whether the bytes are well-formed UTF-8.
   #
-  # Checks the same rules as `from_utf8` without building a string. Rejects
-  # overlong encodings, surrogates, values above U+10FFFF and incomplete
-  # sequences.
+  # Overlong encodings, surrogates, values above U+10FFFF and incomplete
+  # sequences are malformed. No bytes give `True`. See also `from_utf8`, which
+  # accepts the same bytes.
   is_utf8 : List(U8) -> Bool
   is_utf8(bytes) -> utf8(bytes, 0, 128, 191)
   expect Str.is_utf8([0xc3, 0xa9])
