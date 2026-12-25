@@ -1,11 +1,11 @@
-use barb::{CtorId, Expr, ExprId, FnId, Range, Search, SearchKey};
+use barb::{ByteKey, CtorId, Expr, ExprId, FnId, Range, Search, SearchKey};
 
 use super::{
     Binary, BufferPosition, BufferSlice, Class, Fact, Locals, LoweredValue, Lowering, Relation,
     ValueId,
 };
 use crate::ir::{
-    Builder,
+    Builder, Direction,
     block::{Block, BlockKind, Match},
 };
 
@@ -165,12 +165,31 @@ fn search_operands(
             let (matching, byte) = Match::among(set);
             (matching, b.constant(Class::fixed(8), u64::from(byte)))
         }
-        SearchKey::Parameter(at) => match locals[at] {
-            Some(LoweredValue::One(key)) if b.class(key).fits(Class::fixed(8), b.word()) => {
-                (Match::Equal, key)
-            }
-            _ => return None,
-        },
+        SearchKey::Parameter(at) => {
+            let key = byte_key(b, ByteKey::Parameter(at), locals)?;
+            (Match::Equal, key)
+        }
+        SearchKey::Pair([first, second]) => {
+            let first = byte_key(b, first, locals)?;
+            let second = byte_key(b, second, locals)?;
+            let second = b.convert(Class::Word, second);
+            let second = b.shift(Class::Word, Direction::Up, second, 8);
+            let both = b.binary(Binary::Or, second, first);
+            (Match::Pair, b.convert(Class::fixed(16), both))
+        }
     };
     Some((matching, key, count))
+}
+
+/// A byte a search compares with, where its parameter is held as one.
+fn byte_key(b: &mut Builder, key: ByteKey, locals: &[Option<LoweredValue>]) -> Option<ValueId> {
+    match key {
+        ByteKey::Literal(byte) => Some(b.constant(Class::fixed(8), u64::from(byte))),
+        ByteKey::Parameter(at) => match locals[at] {
+            Some(LoweredValue::One(key)) if b.class(key).fits(Class::fixed(8), b.word()) => {
+                Some(key)
+            }
+            _ => None,
+        },
+    }
 }

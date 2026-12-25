@@ -1,5 +1,7 @@
 //! Recognise scans that compare each item of a list with a constant.
 
+use std::cell::Cell;
+
 use crate::{Atom, Body, ByteSet, CtorId, Expr, ExprId, FnId, Local, Operation, Range, TypeShape};
 
 use crate::{Facts, Program, scoped};
@@ -42,6 +44,9 @@ impl Facts {
             program,
             operations: &self.recognised().operations,
         };
+        if let Some(pair) = analysis.search_pair(function) {
+            return Some(pair);
+        }
         if let Some(scan) = analysis.scan(function)
             && let Key::Parameter(at) = scan.key
         {
@@ -126,6 +131,17 @@ pub enum SearchKey {
     /// The byte the walk's parameter at this position holds, which every
     /// miss passes on unchanged.
     Parameter(usize),
+    /// Two bytes side by side.
+    Pair([ByteKey; 2]),
+}
+
+/// A byte that a walk compares its elements with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByteKey {
+    Literal(u8),
+    /// The byte the walk's parameter at this position holds, which every
+    /// miss passes on unchanged.
+    Parameter(usize),
 }
 
 /// What each element is compared with: a constant, or a parameter of the
@@ -148,6 +164,12 @@ enum Passed {
     /// The element, in its wrapper: this number.
     Wrapped(u64),
     Number(u64),
+    /// The next element of a [`Pair`], or the one after it, in its wrapper.
+    Element(usize),
+    /// The number in one of them.
+    Item(usize),
+    /// The number in the walk's parameter at this position.
+    Unwrapped(usize),
     /// A constructor without fields.
     Constructor(CtorId),
     Other,
@@ -204,6 +226,52 @@ struct Scan {
 struct Round<'a> {
     ascii: &'a Ascii<'a>,
     function: FnId,
+    pair: Option<&'a Pair<'a>>,
+}
+
+/// Whether the next two elements of a walk are the bytes it looks for.
+struct Pair<'a> {
+    list: &'a List,
+    wrapper: Option<CtorId>,
+    first: bool,
+    /// `None` where there is no second.
+    second: Option<bool>,
+    /// What each element is compared with, once it has been.
+    keys: &'a [Cell<Option<ByteKey>>; 2],
+}
+
+impl Pair<'_> {
+    /// The fields of the list's cell that holds the element at `item`.
+    const fn fields(&self, item: usize, rest: Passed) -> [Passed; 2] {
+        let element = if self.wrapper.is_some() {
+            Passed::Element(item)
+        } else {
+            Passed::Item(item)
+        };
+        let mut fields = [element; 2];
+        fields[self.list.recursive] = rest;
+        fields
+    }
+
+    /// Whether the element at `item` is `key`, which is the only one it may
+    /// be compared with.
+    fn item_is(&self, item: usize, key: Passed) -> Option<bool> {
+        let key = match key {
+            Passed::Number(number) => ByteKey::Literal(u8::try_from(number).ok()?),
+            Passed::Unwrapped(at) | Passed::Param(at) => ByteKey::Parameter(at),
+            _ => return None,
+        };
+        let known = &self.keys[item];
+        if known.get().is_some_and(|other| other != key) {
+            return None;
+        }
+        known.set(Some(key));
+        if item == 0 {
+            Some(self.first)
+        } else {
+            self.second
+        }
+    }
 }
 
 impl Round<'_> {
@@ -290,12 +358,16 @@ impl Round<'_> {
             | (Operation::Add, same, Passed::Number(0)) => Some(same),
             (Operation::Add, Passed::Param(at), Passed::Number(1))
             | (Operation::Add, Passed::Number(1), Passed::Param(at)) => Some(Passed::Next(at)),
+            (Operation::Equals { yes, no }, Passed::Item(item), key)
+            | (Operation::Equals { yes, no }, key, Passed::Item(item)) => {
+                answer(self.pair?.item_is(item, key)?, yes, no)
+            }
             _ => None,
         }
     }
 
-    /// The arm that a constructor without fields or the element takes, whose
-    /// field `known` gains.
+    /// The arm that a constructor without fields, an element or the rest of
+    /// the list takes, whose fields `known` gains.
     fn chosen(&self, on: Atom, arms: Range, known: &mut Vec<Passed>) -> Option<Body> {
         let arms = self.ascii.program.arms(arms);
         match known[on.0.index()] {
@@ -307,12 +379,88 @@ impl Round<'_> {
                 known.push(Passed::Number(number));
                 Some(arm.body)
             }
+            Passed::Element(item) => {
+                let &[arm] = arms else { return None };
+                known.push(Passed::Item(item));
+                Some(arm.body)
+            }
+            Passed::Param(at) => {
+                let &[arm] = arms else { return None };
+                (Some(arm.ctor) == self.pair?.wrapper).then(|| {
+                    known.push(Passed::Unwrapped(at));
+                    arm.body
+                })
+            }
+            Passed::Rest => {
+                let pair = self.pair?;
+                let ctor = if pair.second.is_some() {
+                    known.extend(pair.fields(1, Passed::Other));
+                    pair.list.push
+                } else {
+                    pair.list.empty
+                };
+                arms.iter().find(|arm| arm.ctor == ctor).map(|arm| arm.body)
+            }
             _ => None,
         }
     }
 }
 
 impl Ascii<'_> {
+    /// The search a walk is that takes one same step unless the next two
+    /// elements are one byte and then another.
+    fn search_pair(&self, function: FnId) -> Option<Search> {
+        let p = self.program;
+        let params = p.params(function);
+        let (list, wrapper) = self.number_list(*params.first()?)?;
+        let top = p.function(function).body()?;
+        let [_, cons] = self.ascii_arms(top, local(0), [list.empty, list.push])?;
+        let keys = [Cell::new(None), Cell::new(None)];
+        let step = |(first, second)| {
+            let (list, keys) = (&list, &keys);
+            let pair = Pair {
+                list,
+                wrapper,
+                first,
+                second,
+                keys,
+            };
+            self.pair_step(function, cons, &pair)
+        };
+        let miss = step((false, None))?;
+        let misses = [
+            (false, Some(false)),
+            (false, Some(true)),
+            (true, None),
+            (true, Some(false)),
+        ];
+        if !misses.into_iter().all(|next| step(next) == Some(miss)) {
+            return None;
+        }
+        let keys = [keys[0].get()?, keys[1].get()?];
+        let counts_key = |&key: &ByteKey| match key {
+            ByteKey::Parameter(at) => miss.counter == Some(at),
+            ByteKey::Literal(_) => false,
+        };
+        (!keys.iter().any(counts_key)).then_some(Search {
+            key: SearchKey::Pair(keys),
+            counter: miss.counter,
+        })
+    }
+
+    /// The step a walk takes for the next two elements.
+    fn pair_step(&self, function: FnId, cons: Body, pair: &Pair<'_>) -> Option<Step> {
+        let params = self.program.params(function).len();
+        let mut known: Vec<_> = (0..params).map(Passed::Param).collect();
+        known.extend(pair.fields(0, Passed::Rest));
+        let round = Round {
+            ascii: self,
+            function,
+            pair: Some(pair),
+        };
+        Step::of(&round.call_reached(cons, &mut known)?)
+    }
+
     /// The search a walk is that takes one same step for most of ASCII: what
     /// it does for each byte says which, however its tests are written.
     fn search_among(&self, function: FnId) -> Option<Search> {
@@ -355,6 +503,7 @@ impl Ascii<'_> {
         Round {
             ascii: self,
             function,
+            pair: None,
         }
     }
 

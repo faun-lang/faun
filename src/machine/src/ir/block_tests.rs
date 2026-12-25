@@ -257,12 +257,14 @@ fn search_result(
         let args = match kind {
             BlockKind::Difference => [start, b.address_of(other), count],
             BlockKind::Find(matching) => {
-                let bound = match matching {
+                let key = match matching {
                     Match::Above => 127,
                     Match::Equal => 255,
                     Match::Among(_) => 0,
+                    Match::Pair => 0xffff,
                 };
-                [start, count, b.constant(Class::fixed(8), bound)]
+                let [_, _, class] = Block::new(kind).operand_classes();
+                [start, count, b.constant(class, key)]
             }
             _ => unreachable!(),
         };

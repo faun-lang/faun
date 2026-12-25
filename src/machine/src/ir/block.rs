@@ -212,6 +212,9 @@ pub enum Match {
     Above,
     /// Any of a set. The operand is not read.
     Among(barb::ByteSet),
+    /// Equal to the operand's low byte, where the next byte of the run is
+    /// its high byte.
+    Pair,
 }
 
 impl Match {
@@ -247,6 +250,7 @@ impl std::fmt::Display for Block {
             BlockKind::Equal => "equal",
             BlockKind::Find(Match::Equal) => "find",
             BlockKind::Find(Match::Above) => "find_above",
+            BlockKind::Find(Match::Pair) => "find_pair",
             BlockKind::Find(Match::Among(set)) => {
                 formatter.write_str("find_among")?;
                 for run in set.runs() {
@@ -279,6 +283,7 @@ impl Block {
             BlockKind::Copy(_) | BlockKind::Difference | BlockKind::Equal => {
                 [Class::Address, Class::Address, Class::Word]
             }
+            BlockKind::Find(Match::Pair) => [Class::Address, Class::Word, Class::fixed(16)],
             BlockKind::Fill | BlockKind::Find(_) => [Class::Address, Class::Word, BYTE],
         }
     }
@@ -330,6 +335,7 @@ fn write_out(
             counts,
         )),
         BlockKind::Equal => Some(equal(b, [first, second], third, words)),
+        BlockKind::Find(Match::Pair) => Some(find_pair(b, first, second, third, words, counts)),
         BlockKind::Find(matching) => Some(search(
             b,
             Scan::Find(first, third, matching),
@@ -579,6 +585,41 @@ fn whole_words(b: &mut Builder<'_>, bytes: ValueId, step: u64) -> ValueId {
 enum Scan {
     Difference(ValueId, ValueId),
     Find(ValueId, ValueId, Match),
+    /// Where the byte of each run is the byte beside it.
+    Pair([(ValueId, ValueId); 2]),
+}
+
+/// A pair ends at some byte after the run's first, so the search is one of
+/// the bytes from there on, each beside the byte before it.
+fn find_pair(
+    b: &mut Builder<'_>,
+    start: ValueId,
+    bytes: ValueId,
+    keys: ValueId,
+    words: Words,
+    counts: barb::Counts,
+) -> ValueId {
+    let two = b.constant(Class::Word, 2);
+    let short = b.compare(Relation::Less, bytes, two);
+    b.if_(
+        short,
+        &[Class::Word],
+        |b| b.yield_(&[bytes]),
+        |b| {
+            let one = b.constant(Class::Word, 1);
+            let next = offset(b, start, one);
+            let ends = b.binary_at(Class::Word, Binary::Sub, bytes, one);
+            let first = b.convert(Class::fixed(8), keys);
+            let second = b.shift(Class::Word, super::Direction::Down, keys, 8);
+            let second = b.convert(Class::fixed(8), second);
+            let pair = Scan::Pair([(start, first), (next, second)]);
+            let found = search(b, pair, ends, words, counts);
+            let none = b.compare(Relation::Equal, found, ends);
+            let none = b.convert(Class::fixed(1), none);
+            let index = b.select_at(Class::Word, none, bytes, found);
+            b.yield_(&[index]);
+        },
+    )[0]
 }
 
 /// The first index below `bytes` where the scan stops, or `bytes`: whole
@@ -606,8 +647,17 @@ fn scan(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, words: Words) -> ValueI
                     Match::Equal => b.compare(Relation::Equal, byte, key),
                     Match::Above => b.compare(Relation::Less, key, byte),
                     Match::Among(set) => is_among(b, byte, set),
+                    Match::Pair => unreachable!("a pair has a scan of its own"),
                 };
                 b.exit_if(stop, found);
+            }
+            Scan::Pair(runs) => {
+                let [first, second] = runs.map(|(start, key)| {
+                    let byte = byte_at(b, start, at);
+                    b.compare(Relation::Equal, byte, key)
+                });
+                let both = b.binary(Binary::And, first, second);
+                b.exit_if(both, found);
             }
         }
         let one = b.constant(Class::Word, 1);
@@ -647,7 +697,7 @@ fn search_words(b: &mut Builder<'_>, search: Scan, bytes: ValueId, bits: u16) ->
         |b| {
             let ones = (u64::MAX / 255) >> (64 - bits);
             let pattern = Pattern {
-                word: repeated(b, search, ones),
+                words: repeated(b, search, ones),
                 ones,
             };
             let last = b.binary_at(Class::Word, Binary::Sub, bytes, step);
@@ -704,7 +754,7 @@ fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -
             scan,
             at,
             Pattern {
-                word: pattern,
+                words: pattern,
                 ones,
             },
         );
@@ -718,30 +768,35 @@ fn scan_words(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, word_bits: u16) -
 
 #[derive(Clone, Copy)]
 struct Pattern {
-    /// The search's operand in every byte of a word, where there is one.
-    word: Option<ValueId>,
+    /// The search's operands, each in every byte of a word, where there are
+    /// any.
+    words: [Option<ValueId>; 2],
     /// A one in every byte of a word.
     ones: u64,
 }
 
-fn repeated(b: &mut Builder<'_>, scan: Scan, ones: u64) -> Option<ValueId> {
-    let byte = match scan {
-        Scan::Find(_, byte, Match::Equal) => b.convert(Class::Word, byte),
+fn repeated(b: &mut Builder<'_>, scan: Scan, ones: u64) -> [Option<ValueId>; 2] {
+    let bytes = match scan {
+        Scan::Find(_, byte, Match::Equal) => [Some(byte), None],
+        Scan::Pair([(_, first), (_, second)]) => [Some(first), Some(second)],
         // Each byte's low seven bits plus `127 - bound` carry into its high
         // bit exactly where the byte is above the bound.
         Scan::Find(_, bound, Match::Above) => {
             let bound = b.convert(Class::Word, bound);
             let most = b.constant(Class::Word, 0x7f);
-            b.binary(Binary::Sub, most, bound)
+            [Some(b.binary(Binary::Sub, most, bound)), None]
         }
-        Scan::Find(_, _, Match::Among(_)) | Scan::Difference(..) => return None,
+        Scan::Find(..) | Scan::Difference(..) => [None; 2],
     };
-    let ones = b.constant(Class::Word, ones);
-    Some(b.binary(Binary::Mul, byte, ones))
+    bytes.map(|byte| {
+        let byte = b.convert(Class::Word, byte?);
+        let ones = b.constant(Class::Word, ones);
+        Some(b.binary(Binary::Mul, byte, ones))
+    })
 }
 
 fn stop_mask(b: &mut Builder<'_>, scan: Scan, at: ValueId, pattern: Pattern) -> ValueId {
-    match (scan, pattern.word) {
+    match (scan, pattern.words) {
         (Scan::Difference(left, right), _) => {
             let left = word_at(b, left, at);
             let right = word_at(b, right, at);
@@ -753,13 +808,24 @@ fn stop_mask(b: &mut Builder<'_>, scan: Scan, at: ValueId, pattern: Pattern) -> 
             let highs = b.constant(Class::Word, pattern.ones * 128);
             b.binary(Binary::And, mask, highs)
         }
-        (Scan::Find(start, _, kind), Some(key)) => {
+        (Scan::Find(start, _, kind), [Some(key), _]) => {
             let x = word_at(b, start, at);
             let mask = matching_bytes(b, x, kind, key, pattern.ones);
             let highs = b.constant(Class::Word, pattern.ones * 128);
             b.binary(Binary::And, mask, highs)
         }
-        (Scan::Find(..), None) => unreachable!("a search has a pattern"),
+        (Scan::Pair([(start, _), (next, _)]), [Some(first), Some(second)]) => {
+            let [first, second] = [(start, first), (next, second)].map(|(start, key)| {
+                let x = word_at(b, start, at);
+                b.binary(Binary::Xor, x, key)
+            });
+            let x = b.binary(Binary::Or, first, second);
+            let zero = b.constant(Class::Word, 0);
+            let mask = matching_bytes(b, x, Match::Equal, zero, pattern.ones);
+            let highs = b.constant(Class::Word, pattern.ones * 128);
+            b.binary(Binary::And, mask, highs)
+        }
+        (Scan::Find(..) | Scan::Pair(..), _) => unreachable!("a search has a pattern"),
     }
 }
 
@@ -845,7 +911,7 @@ fn matching_bytes(
             b.binary(Binary::Xor, marked, highs)
         }
         Match::Above => raised(b, x, pat, ones),
-        Match::Among(_) => unreachable!("a set is tested a run at a time"),
+        Match::Among(_) | Match::Pair => unreachable!("tested a run or a byte at a time"),
     }
 }
 
