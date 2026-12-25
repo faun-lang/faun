@@ -1405,10 +1405,9 @@ impl Storage {
         if !shifts.iter().any(|&(helper, _)| needs.contains(helper)) {
             return;
         }
-        let digit = digit_reader(p, self.word);
         for (helper, direction) in shifts {
             if needs.contains(helper) {
-                let objects = shifting_digits(p, self, digit, direction);
+                let objects = shifting_digits(p, self, direction);
                 lib.insert(helper, self.shift(p, objects, direction));
             }
         }

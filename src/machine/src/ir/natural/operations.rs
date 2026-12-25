@@ -742,7 +742,6 @@ fn distance_class(bits: u16) -> Class {
 pub(super) fn shifting_digits(
     p: &mut Program,
     storage: Storage,
-    digit: FunctionId,
     direction: Direction,
 ) -> FunctionId {
     let bits = word_bits(storage.word);
@@ -755,7 +754,6 @@ pub(super) fn shifting_digits(
     p.define(f, |b, args| {
         let moved = Moved {
             storage,
-            digit,
             a: args[0],
             whole: args[1],
             part: args[2],
@@ -773,7 +771,6 @@ pub(super) fn shifting_digits(
 #[derive(Clone, Copy)]
 struct Moved {
     storage: Storage,
-    digit: FunctionId,
     a: ValueId,
     whole: ValueId,
     part: ValueId,
@@ -801,7 +798,6 @@ impl Moved {
     pub(super) fn up(self, b: &mut Builder<'_>) -> ValueId {
         let Self {
             storage,
-            digit,
             a,
             whole,
             part,
@@ -820,7 +816,7 @@ impl Moved {
             let (i, carry) = (state[0], state[1]);
             let done = eq(b, i, la);
             b.exit_if(done, |b| b.break_(&[carry]));
-            let x = b.call_one(digit, &[a, i]);
+            let x = read_digit(b, a, i, word);
             let kept = b.binary(Binary::And, x, low);
             let moved = b.binary(Binary::ShiftUp, kept, part);
             let result = b.binary(Binary::Or, moved, carry);
@@ -839,7 +835,6 @@ impl Moved {
     pub(super) fn down(self, b: &mut Builder<'_>) -> ValueId {
         let Self {
             storage,
-            digit,
             a,
             whole,
             part,
@@ -854,28 +849,25 @@ impl Moved {
             b.ret(&[zero]);
         });
         let len = sub(b, la, whole);
-        let cap = add(b, len, one);
-        let out = b.call_one(storage.alloc, &[cap]);
+        let out = b.call_one(storage.alloc, &[len]);
         let power = b.binary(Binary::ShiftUp, one, part);
         let below = sub(b, power, one);
-        b.loop_(&[zero], &[], |b, state| {
-            let i = state[0];
-            let done = eq(b, i, len);
+        // From the top down, so that each digit is read once.
+        b.loop_(&[len, zero], &[], |b, state| {
+            let (n, above) = (state[0], state[1]);
+            let done = eq(b, n, zero);
             b.exit_if(done, |b| b.break_(&[]));
+            let i = sub(b, n, one);
             let at = add(b, i, whole);
-            let x = b.call_one(digit, &[a, at]);
+            let x = read_digit(b, a, at, word);
             let moved = b.binary(Binary::ShiftDown, x, part);
-            let above = add(b, at, one);
-            let y = b.call_one(digit, &[a, above]);
-            let kept = b.binary(Binary::And, y, below);
+            let kept = b.binary(Binary::And, above, below);
             let lifted = b.binary(Binary::ShiftUp, kept, single);
             let lifted = b.binary(Binary::ShiftUp, lifted, rest);
             let result = b.binary(Binary::Or, moved, lifted);
             write_digit(b, out, i, result, word);
-            let next = add(b, i, one);
-            b.continue_(&[next]);
+            b.continue_(&[i, x]);
         });
-        write_digit(b, out, len, zero, word);
         out
     }
 }
