@@ -11,7 +11,6 @@ use num_traits::{One, Zero};
 use super::constant::{ConstantView, Shape};
 use super::recognised::{Meaning, Recognised};
 use super::shape;
-use super::walk::within;
 use super::{Body, CtorId, Expr, FnId, Operation, Program, TypeId, TypeShape, type_shape};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,39 +55,45 @@ pub(super) fn natural(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId)>
 
 /// Find the functions that compute an [`Operation`] on natural numbers.
 pub(super) fn recognise(program: &Program) -> Recognised {
+    let graph = program.graph();
+    let recursive = graph.recursive();
     let mut found = Recognised::none(program.functions().len());
     let mut walks = vec![None; program.functions().len()];
-    let mut unknown: Vec<_> = program
-        .function_ids()
-        .filter(|&id| combines_naturals(program, id))
-        .map(|id| (id, comes_back(program, id)))
-        .collect();
-    // Arithmetic dependencies can be declared in either order.
-    loop {
-        let before = unknown.len();
-        unknown.retain(|&(id, comes_back)| {
-            if program.params(id).len() > 2 {
-                let walk = || {
-                    accumulator(program, id, &found).or_else(|| exponentiation(program, id, &found))
+    // An operation is recognized from the operations that it calls, so those come
+    // first. Functions that call each other may need several attempts.
+    for round in &graph.rounds {
+        let mut unknown: Vec<_> = (round.iter().copied())
+            .filter(|&id| combines_naturals(program, id))
+            .collect();
+        loop {
+            let before = unknown.len();
+            unknown.retain(|&id| {
+                let recursive = recursive[id.index()];
+                if program.params(id).len() > 2 {
+                    let walk = || {
+                        accumulator(program, id, &found)
+                            .or_else(|| exponentiation(program, id, &found))
+                    };
+                    walks[id.index()] = recursive.then(walk).flatten();
+                    return walks[id.index()].is_none();
+                }
+                let equation = || {
+                    recognise_one(program, id, &found)
+                        .or_else(|| recognise_columns(program, id, &found))
                 };
-                walks[id.index()] = comes_back.then(walk).flatten();
-                return walks[id.index()].is_none();
+                let operation = (recursive.then(equation).flatten())
+                    .or_else(|| started(program, id, &found, &walks));
+                if let Some(operation) = operation {
+                    found.insert(id, Meaning::Arithmetic(operation));
+                }
+                operation.is_none()
+            });
+            if unknown.is_empty() || unknown.len() == before || round.len() == 1 {
+                break;
             }
-            let equation = || {
-                recognise_one(program, id, &found)
-                    .or_else(|| recognise_columns(program, id, &found))
-            };
-            let operation = (comes_back.then(equation).flatten())
-                .or_else(|| started(program, id, &found, &walks));
-            if let Some(operation) = operation {
-                found.insert(id, Meaning::Arithmetic(operation));
-            }
-            operation.is_none()
-        });
-        if unknown.len() == before {
-            return found;
         }
     }
+    found
 }
 
 /// Returns whether `id` has the parameters of an operation on naturals, or of a
@@ -103,35 +108,6 @@ fn combines_naturals(program: &Program, id: FnId) -> bool {
         && rest.iter().all(|other| other == ty)
         && (rest.len() == 1 || answers == *ty)
         && natural(program, *ty).is_some()
-}
-
-/// Returns whether `id` may call itself, directly or through other definitions.
-/// This must hold for every operation except one that only starts a recursive
-/// helper.
-fn comes_back(program: &Program, id: FnId) -> bool {
-    /// The most definitions to look through. If there are more, the answer is
-    /// yes.
-    const REACHED: usize = 32;
-    let mut reached = vec![id];
-    let mut at = 0;
-    while let Some(&from) = reached.get(at) {
-        at += 1;
-        let Some(body) = program.function(from).body() else {
-            continue;
-        };
-        for expr in within(program, body) {
-            let Expr::Call(callee, _) = program.expr(expr) else {
-                continue;
-            };
-            if callee == id || reached.len() == REACHED {
-                return true;
-            }
-            if !reached.contains(&callee) {
-                reached.push(callee);
-            }
-        }
-    }
-    false
 }
 
 fn recognise_one(program: &Program, id: FnId, facts: &Recognised) -> Option<Operation> {
