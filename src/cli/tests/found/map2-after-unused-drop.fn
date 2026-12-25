@@ -1,6 +1,6 @@
-# With Barb's schedule skipped, the sum of a map2 of one element was
-# printed as 0: the range analysis lost what main passed map2, as in
-# map2-of-a-helper-list.
+# With Barb's schedule skipped, the sum of a `map2` of one element was printed
+# as 0. As in map2-of-a-helper-list, range analysis lost the arguments that
+# `main!` passes to `map2`.
 
 package {}
 

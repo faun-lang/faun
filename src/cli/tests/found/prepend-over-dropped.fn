@@ -1,5 +1,5 @@
-# A list dropped past its end and then added to at the front: before
-# 1f9b4823 the push wrote outside the list's buffer.
+# Drops more elements than a list has, and then adds a number at its front. The
+# write went outside the list's buffer.
 
 package {}
 

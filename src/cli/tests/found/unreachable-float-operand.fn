@@ -1,6 +1,6 @@
-# Range analysis proves the last branch unreachable, a number divided by
-# itself being at most one, and bounds nothing in it. Lowering held its
-# float operand as a natural and validation rejected the program.
+# A number divided by itself is at most one, so range analysis proves that the
+# branch with floats never runs, and computes no bounds inside it. Lowering then
+# treated a float operand as a natural, and validation rejected the program.
 
 package {}
 

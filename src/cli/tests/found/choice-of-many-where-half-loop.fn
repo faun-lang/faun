@@ -1,6 +1,6 @@
-# A choice of eight, which is searched by halves, where the first two only go
-# round the loop again. Their half was joined as though it held the arms after
-# it too, and so yielded a value that nothing gave it.
+# A match with eight arms is compiled to a binary search. The first two arms
+# only continue the loop. The code that joins their half treated it as if it
+# also held the arms after them, so it returned a value that was never set.
 Step : [Skip, Twice, Add(Nat), Take(Nat), Half, Stop, Double, Zero]
 
 step : Nat -> Step
@@ -15,7 +15,6 @@ step(n) -> n.mod(8) is (
   _ then Zero
 )
 
-# Takes the steps in turn, until one says how the walk ends.
 walked : (List(Step), Nat) -> Nat
 walked([], total) -> total
 walked([first, *rest], total) -> first is (

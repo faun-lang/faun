@@ -1,6 +1,6 @@
-# With Barb's schedule skipped, a fold over a list of one printed its
-# start, 1, not 0: the range analysis lost a call its last walk made, as
-# in map2-of-a-helper-list.
+# With Barb's schedule skipped, a fold over a list of one element printed its
+# start, 1, in place of 0. As in map2-of-a-helper-list, range analysis lost a
+# call that its last walk made.
 
 package {}
 

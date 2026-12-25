@@ -33,7 +33,7 @@ size(n, limit)
 quit! : (Host, Nat) => []
 quit!(host, code) -> host.exit!(0)
 
-# Each of these is read, or says that it is not.
+# No warning for these parameters, which are read or start with `_`.
 between : (Nat, Nat, Nat) -> Str
 between(n, low, high)
   if n < low then "below"

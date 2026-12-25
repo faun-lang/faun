@@ -1,6 +1,6 @@
 import faun.host {OutputMode.*}
 
-# Without a signature, only the calls below say what each line returns.
+# `save!` has no signature, so only its calls below decide what a line returns.
 save!(files, name) -> (
   file = files.open_output!(name, Overwrite)?
   file.write!("saved".to_utf8())
@@ -9,7 +9,7 @@ save!(files, name) -> (
   Ok({})
 )
 
-# Printing returns nothing, through a caller and through a bound.
+# Printing returns `{}`, so there is no warning for these lines.
 greet!(out) -> (
   out.println!("hello")
   {}

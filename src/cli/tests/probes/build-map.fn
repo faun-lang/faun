@@ -1,5 +1,5 @@
-# A list of `i * i % 1000` for each `i` below `n`, its length and sum
-# printed: the range mapped.
+# Builds a list of `i * i % 1000` for each `i` below `n`, and prints its length
+# and sum. This version maps over the range.
 
 package {}
 

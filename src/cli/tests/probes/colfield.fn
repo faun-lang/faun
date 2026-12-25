@@ -1,5 +1,5 @@
-# `n` bodies, each two coordinates, a mass and a kind, in a list of records,
-# folded eight times over the mass alone.
+# Builds a list of `n` bodies. A body is a record of two coordinates, a mass and
+# a kind. Folds over the masses eight times.
 
 package {}
 

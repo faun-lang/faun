@@ -1,5 +1,5 @@
-# `*` is a rest the caller chooses, so clauses naming every tag the row
-# writes still leave the caller's own unmatched.
+# The caller chooses which other tags `*` stands for. These clauses handle every
+# tag that the row writes, but none of the caller's.
 describe : [NotFound, Denied, *] -> Nat
 describe(NotFound) -> 1
 describe(Denied) -> 2

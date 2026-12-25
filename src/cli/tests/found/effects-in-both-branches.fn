@@ -1,6 +1,6 @@
 import faun.host {Host}
 
-# An `if` on a line of its own may choose between effects.
+# An `if` on a line of its own can choose between two effects.
 report! : (Host, Nat) => {}
 report!(host, n) -> (
   if n == 0 then host.println!("none") else host.println!("some")

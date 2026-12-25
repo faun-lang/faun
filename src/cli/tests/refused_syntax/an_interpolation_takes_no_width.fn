@@ -1,5 +1,5 @@
-# An interpolation holds one expression. Text is padded by `pad_end` and
-# `pad_start`, and any value through its text, `"${count}".pad_start(7)`.
+# An interpolation holds only an expression. To pad a value, call `pad_end` or
+# `pad_start` on its text, as in `"${count}".pad_start(7)`.
 
 row : (Str, Nat) -> Str
 row(name, count) -> "${name:<12}${count}"

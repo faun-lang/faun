@@ -1,7 +1,7 @@
-# Five running sums scaled in a recursive fold: under that pressure the
-# allocator held an integer in an XMM register, and x86-64 folded the copy
-# out of it into a multiply by a constant. `imul` cannot read XMM, so every
-# x86-64 build panicked on invalid register banks.
+# A recursive fold scales five running sums, which needs so many registers that
+# the allocator kept an integer in an XMM register. x86-64 folded the copy out
+# of that register into a multiply by a constant, but `imul` can't read XMM.
+# Every x86-64 build panicked on invalid register banks.
 
 package {}
 

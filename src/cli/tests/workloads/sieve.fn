@@ -1,12 +1,12 @@
-# Count the primes below a limit with the sieve of Eratosthenes.
+# Counts the primes below a limit with the sieve of Eratosthenes.
 
-# Strike every `step`th number from `at` on.
+# Strikes every `step`th number from `at` on.
 strike : (List(Bool), Nat, Nat) -> List(Bool)
 strike(prime, at, step)
   if at >= prime.size() then prime else strike(prime.set(at, False), at + step, step)
 
-# Strike each prime's multiples from its square on, which is where the
-# first one no smaller prime has struck lies.
+# Strikes the multiples of each prime from its square on. A smaller prime has
+# already struck the ones below the square.
 sieve : (List(Bool), Nat) -> List(Bool)
 sieve(prime, n)
   if n * n >= prime.size() then prime

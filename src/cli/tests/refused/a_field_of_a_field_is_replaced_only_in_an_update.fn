@@ -1,3 +1,3 @@
-# A path names a field of a field of the record an update starts from, so a
-# record with no base has none to name.
+# A path such as `a.b` replaces a field inside the record that an update starts
+# from. This record starts from nothing, so it has no `a.b` to replace.
 f(n) -> {a.b: n}

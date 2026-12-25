@@ -2,15 +2,14 @@
 # under the Revised BSD license of the Computer Language Benchmarks Game in
 # LICENSE beside this file.
 #
-# Mandelbrot, after the benchmarks-game program of the same name: the
-# Mandelbrot set on an `n` by `n` grid, as a PBM bitmap, a pixel set where
-# its point stays within two of zero for fifty steps.
+# This is the benchmarks-game program mandelbrot. It draws the Mandelbrot set on
+# an `n` by `n` grid as a PBM bitmap. A pixel is set if its point stays within
+# two of zero for fifty steps. The first argument is `n`, and the output is the
+# same as the game's.
 #
-# This is the benchmark of floating-point arithmetic in a tight walk: each
-# pixel is up to fifty steps of a few multiplications and additions, then
-# the pixels are packed eight to a byte.
-#
-# The first argument is `n`. What is written is the game's own output.
+# The program measures floating-point arithmetic in a tight loop. Each pixel
+# takes up to fifty steps of a few multiplications and additions, and then the
+# pixels are packed eight to a byte.
 
 import faun.host {Host, WriteError}
 
@@ -58,7 +57,7 @@ row(y, n) -> (
 expect row(0, 8) == [2]
 expect pixel(-0.5, 0.0) & !pixel(1.0, 1.0)
 
-# Rows `y` to `n - 1`, written a row at a time.
+# Writes rows `y` to `n - 1`, one at a time.
 drawn! : (Host, Nat, Nat) => Result({}, WriteError)
 drawn!(_, y, n) if y == n then Ok({})
 drawn!(host, y, n) -> (

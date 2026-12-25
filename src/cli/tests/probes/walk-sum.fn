@@ -1,4 +1,5 @@
-# The elements of a list of `n` naturals, added up: the list's `sum`.
+# Adds up the elements of a list of `n` naturals. This version calls the list's
+# `sum`.
 
 package {}
 

@@ -1,5 +1,5 @@
-# Reads 9-bit fields, least significant bit first, from `n` bytes, the
-# position a natural: a bit reader as inflate writes one.
+# Reads 9-bit fields, least significant bit first, from `n` bytes. The position
+# is a natural that counts bits, as in the bit reader of an inflate program.
 
 package {}
 

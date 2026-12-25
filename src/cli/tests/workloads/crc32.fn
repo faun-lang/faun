@@ -1,11 +1,11 @@
-# The CRC-32 of standard input, as zlib, gzip and PNG compute it: the
-# polynomial 0xEDB88320 reflected, the register starting and ending
-# inverted, and the bytes taken one at a time through a table of 256.
+# Computes the CRC-32 of standard input, as zlib, gzip and PNG do. The
+# polynomial is 0xEDB88320 in reflected form, and the register is inverted at
+# the start and at the end. A table of 256 entries handles one byte at a time.
 
 import faun {Succ}
 
-# The register after each of the 256 bytes alone, from zero: eight
-# steps of the division, one a bit.
+# The register after each possible byte, starting from zero. Each entry takes
+# eight steps of the division, one for each bit.
 table : List(U32)
 table = List.range(256).map(|n| entry(U32.wrap(n), 8))
 
@@ -15,8 +15,8 @@ entry(register, Succ(bits))
   if (register & 1) == 1 then entry(0xedb88320 ^ register.shift_right(1), bits)
   else entry(register.shift_right(1), bits)
 
-# One byte into the register: the low byte of the two together picks the
-# entry, and the rest moves down a byte.
+# Adds one byte to the register. The low byte of the register XOR the new byte
+# selects a table entry, and the rest of the register moves down a byte.
 step : (U32, U8) -> U32
 step(register, byte) -> (
   index = (register ^ U32.of_u8(byte)).to_nat() & 0xff

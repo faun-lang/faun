@@ -7,7 +7,7 @@ main!(host) -> (
   host.exit!(0)
 )
 
-# Where the test fails, the pair is `(Ok(file), False)`, which holds a file.
+# If the test fails, `pair` is `(Ok(file), False)`, which holds a file.
 program! : (Result(OutputFile, IoError), Bool) => Nat
 program!(opened, quiet) -> (
   pair = (opened, quiet)

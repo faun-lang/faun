@@ -1,7 +1,7 @@
 import faun.host {Host, WriteError}
 
-# A type's own `println!` may return a `Result`, and its lines are warned of
-# like any other, whether called directly or through a bound.
+# A type's own `println!` can return a `Result`. Ignoring that is a warning,
+# whether the method is called directly or through a bound.
 Shout : {host: Host}.(
   println! : (Shout, Str) => Result({}, WriteError)
   println!(shout, text) -> shout.host.stdout.write!("${text}!\n".to_utf8())

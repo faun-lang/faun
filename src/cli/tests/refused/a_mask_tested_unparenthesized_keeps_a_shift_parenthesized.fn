@@ -1,5 +1,5 @@
-# `&` binds looser than `==` and a shift tighter, so this is
-# `flags & ((bit << 2) == 4)`; the help keeps the shift's parentheses,
-# which `&` beside it needs.
+# `&` binds looser than `==`, and `<<` binds tighter, so this is
+# `flags & ((bit << 2) == 4)`. A shift beside `&` needs parentheses, so the
+# suggested `(flags & (bit << 2)) == 4` keeps them.
 set : (Nat, Nat) -> Bool
 set(flags, bit) -> flags & bit << 2 == 4

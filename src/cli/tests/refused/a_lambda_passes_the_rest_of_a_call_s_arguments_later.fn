@@ -4,7 +4,7 @@ add(a, b) -> a + b
 raised : (List(Nat), Nat) -> List(Nat)
 raised(values, x) -> values.map(add(x))
 
-# Nothing calls these later.
+# These two aren't callbacks, so the help doesn't suggest a lambda.
 Shape : [Square(Nat, Nat)]
 stored(values) -> values.size() + add(1)
 kept : Nat -> Shape

@@ -1,5 +1,5 @@
-# A list passed, call after call, to a helper that appends a counted few
-# elements to it.
+# Passes a list to a helper many times. Each call appends a few elements, and an
+# argument says how many.
 
 package {}
 

@@ -1,4 +1,5 @@
-# The `n`th Fibonacci number modulo 1000003: a pair stepped `n` times.
+# Computes the `n`th Fibonacci number modulo 1000003. This version steps a pair
+# with `n.times`.
 
 package {}
 

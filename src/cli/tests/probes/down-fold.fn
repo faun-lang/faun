@@ -1,5 +1,5 @@
-# The numbers below `n`, last first, hashed: a fold over the range
-# reversed.
+# Hashes the numbers below `n`, last first. This version reverses the range and
+# then folds over it.
 
 package {}
 

@@ -1,5 +1,5 @@
-# `n` words of 3 to 12 letters in a list of strings, mapped to a list of each
-# with a letter added.
+# Builds a list of `n` words of 3 to 12 letters, and maps it to a list in which
+# each word has one more letter.
 
 package {}
 
@@ -9,7 +9,6 @@ letter(seed, at) -> 'a' + U8.wrap((seed * 31 + at * 17) % 26)
 size : Nat -> Nat
 size(i) -> 3 + i * 7 % 10
 
-# A word of `length` letters.
 spelled : (Nat, Nat) -> Str
 spelled(length, seed) ->
   Str.from_ascii(List.range(length).map(|at| letter(seed, at))).ok_or("")

@@ -1,7 +1,7 @@
-# Three branches on one word, a test of the first's answer between the
-# first two, and the third, straight after the second, reading that test:
-# merged with the other two, the third stood before the test, and every
-# build panicked "a value written before it is read". Seed 1838.
+# Three branches test the same word. Between the first two, the program tests
+# the first branch's result, and the third branch reads that test. Merging all
+# three moved the third branch above the test. Every build panicked with "a
+# value written before it is read".
 
 package {}
 

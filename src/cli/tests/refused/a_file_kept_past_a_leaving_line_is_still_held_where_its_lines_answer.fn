@@ -1,7 +1,7 @@
 import faun.host {Files, OutputMode.*}
 
-# The way the file is still held on returns at the last line, not at the
-# leaving line before it.
+# On the path that still holds the file, `opened!` returns at its last line. The
+# message must mark that line and not the `else return` above it.
 opened! : Files => Nat
 opened!(files) -> (
   answered = files.open_output!("a.txt", Overwrite)

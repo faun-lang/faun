@@ -2,18 +2,17 @@
 # under the Revised BSD license of the Computer Language Benchmarks Game in
 # LICENSE beside this file.
 #
-# K-nucleotide, after the benchmarks-game program of the same name: read
-# the third sequence of a FASTA file from standard input, and count how
-# often each run of `k` bases occurs in it. Print the share of each single
-# base and each pair, most frequent first, then how often five given runs
-# occur.
+# This is the benchmarks-game program k-nucleotide. It reads the third sequence
+# of a FASTA file from standard input, and counts how often each run of `k`
+# bases occurs in it. It prints the share of each single base and each pair,
+# most frequent first, and then how often five given runs occur.
 #
-# Every place in the sequence adds one to some run's count, for seven
-# lengths of run, so this measures a hash map under load.
+# Each position in the sequence adds one to the count of a run, for seven
+# lengths of run, so the program measures a hash map under load.
 
 import faun {Reverse}
 
-# A base as its two bits: A, C, G and T are 0 to 3, capitals or not.
+# Encodes a base in two bits. A, C, G and T are 0 to 3, in either case.
 code : U8 -> U64
 code(base) -> base is (
   'A' | 'a' then 0
@@ -22,7 +21,7 @@ code(base) -> base is (
   _ then 3
 )
 
-# The letter of a base's two bits.
+# Returns the letter for the two bits of a base.
 letter : U64 -> U8
 letter(bits) -> bits is (
   0 then 'A'
@@ -31,16 +30,17 @@ letter(bits) -> bits is (
   _ then 'T'
 )
 
-# The bases of the sequence named `>THREE`.
+# Returns the bases of the sequence named `>THREE`.
 third : List(Str) -> List(U64)
 third(lines) -> lines
   .drop_while(|line| !line.starts_with(">THREE"))
   .drop(1)
   .flat_map(.to_utf8().map(code))
 
-# How often each run of `k` bases occurs in `codes`, each run keyed by its
-# bases' bits in a 64-bit word, the first the most significant: a key
-# rolls on a base at a time, keeping its last `k`.
+# Counts each run of `k` bases in `codes`. The key of a run is a 64-bit word
+# that holds the bits of its bases, with the first base in the most significant
+# bits. Each base shifts the key by two bits, and `mask` keeps the last `k`
+# bases.
 runs : (List(U64), Nat) -> Map(U64, U32)
 runs(codes, k) -> (
   mask = 1.shift_left(2 * k) - 1
@@ -53,15 +53,15 @@ runs(codes, k) -> (
   counts
 )
 
-# The bases a key of `k` stands for, as letters.
+# Returns the letters of the `k` bases in a key.
 named : (U64, Nat) -> Str
 named(key, k) -> (
   letters = List.range(k).map(|at| letter(key.shift_right(2 * (k - 1 - at)) & 3))
   Str.from_ascii(letters).ok_or("")
 )
 
-# Each run of `k` bases by its share of all of them, the most frequent
-# first and runs as frequent in order.
+# Returns the share of each run of `k` bases, most frequent first. Runs with
+# equal counts are in alphabetical order.
 shares : (List(U64), Nat) -> List(Str)
 shares(codes, k) -> (
   total = codes.size() - k + 1
@@ -74,7 +74,7 @@ shares(codes, k) -> (
     ))
 )
 
-# How often `run` occurs in `codes`.
+# Counts how often `run` occurs in `codes`.
 occurrences : (List(U64), Str) -> Str
 occurrences(codes, run) -> (
   key = run.to_utf8().fold(0, |key, base| key.shift_left(2) | code(base))

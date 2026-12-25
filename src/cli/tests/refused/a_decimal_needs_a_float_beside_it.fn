@@ -4,7 +4,7 @@ scaled(n) -> 2.5 * n
 shifted : (Nat, Nat) -> F64
 shifted(n, m) -> n * m + 0.5
 
-# The product is a `Nat`, whatever it is made of.
+# `n * 3` is a `Nat`, even though the signature asks for an `F64`.
 whole : Nat -> F64
 whole(n) -> n * 3
 

@@ -3,8 +3,8 @@
 # LICENSE beside this file.
 #
 # Three FASTA records with sixty bases per line. The first repeats the ALU
-# sequence; the other two sample the given base frequencies with one
-# continuous linear congruential generator.
+# sequence; the other two sample the given base frequencies with one continuous
+# linear congruential generator.
 
 import faun.host {Host, WriteError}
 

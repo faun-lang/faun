@@ -1,5 +1,5 @@
-# Sockets that wait, between two ends in one program: each line says what one
-# exchange came to.
+# Tests blocking sockets with both ends in one program. Each line of the output
+# is the result of one exchange.
 
 import faun {Ip.*}
 import faun.host {Address, Connections, Datagrams, Listeners, TcpListener}
@@ -47,7 +47,7 @@ closed!(listener, said) -> (
   said
 )
 
-# Nothing listens at the port of a listener that has closed.
+# Connects to the port of a listener that has closed, which must be refused.
 refused! : (Listeners, Connections) => Str
 refused!(listeners, connections) -> (
   listeners.open!(anywhere) is Ok(listener) else return "no listener"

@@ -1,6 +1,6 @@
-# The numbers below `n`, each modulo 1000, written out parted by commas:
-# a recursion writing each number's digits as bytes, read as text at the
-# end.
+# Writes the numbers below `n`, each modulo 1000, with commas between them. This
+# version recurses and appends the digits of each number as bytes. It converts
+# the bytes to text at the end.
 
 package {}
 
@@ -14,7 +14,7 @@ written(i, n, bytes) -> (
   written(i + 1, n, digits(i % 1000, separated))
 )
 
-# `bytes` with `value`'s decimal digits after it.
+# Appends the decimal digits of `value` to `bytes`.
 digits : (Nat, List(U8)) -> List(U8)
 digits(value, bytes) -> (
   front = if value >= 10 then digits(value / 10, bytes) else bytes

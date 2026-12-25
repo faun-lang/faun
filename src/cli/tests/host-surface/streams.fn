@@ -1,6 +1,7 @@
-# The streams every host supports, each field's and method's type spelled
-# out. Every target checks this, so a host whose method drifts from the
-# others' fails here, rather than in a program that ran on the others.
+# Checks the types of the streams that every host supports. Each definition
+# writes out the type of one field or method. The test checks this file for
+# every target, so it fails if a host's method has a different type from the
+# others.
 
 import faun {close_after!}
 import faun.host {
