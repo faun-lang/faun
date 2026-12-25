@@ -1,9 +1,8 @@
-//! What an x86-64 program can still save once its jumps are tidy.
+//! Rewrites jumps and compares once a program's instructions are all written.
 //!
-//! [`finish`] takes out needless jumps as every target does. Here a loop's
-//! test is then copied to each jump that leads to it, and a compare whose
-//! answer the flags still hold is dropped. Last, [`crate::vector_loops`]
-//! schedules the loops over vectors.
+//! [`finish`] runs the shared jump pass, copies a loop's test to the jumps that
+//! lead to it, and removes a compare if the flags already hold its result. Then
+//! [`crate::vector_loops`] schedules the loops over vectors.
 
 use std::ops::Range;
 

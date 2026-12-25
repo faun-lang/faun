@@ -1,8 +1,9 @@
-//! Taking out the jumps that lowering did not need to write.
+//! Removes unneeded jumps from allocated code.
 //!
-//! Lowering writes each block without knowing what is around it, so a jump
-//! may lead to another jump or to the next instruction. [`tidy`] takes those
-//! out, with the code nothing reaches:
+//! Lowering emits one block at a time, so its output has jumps to other jumps
+//! and jumps to the next instruction. [`tidy`] removes them, along with
+//! unreachable code. Here a branch skips a jump, and one branch with the
+//! opposite condition can do the work of both:
 //!
 //! ```text
 //!       if 1 over                unless 1 away
@@ -11,11 +12,10 @@
 //! away: return
 //! ```
 //!
-//! Were a call to lead to the jump to `away`, it and the branch would stay.
-//! [`thread`] also replaces a jump with the code it leads to where that is
-//! short, which leaves more to tidy.
+//! If a call also led to `jump away`, both instructions would have to stay.
 //!
-//! A target describes its instructions through [`Transfer`].
+//! [`thread`] goes further. If the code at a jump's target soon returns or
+//! jumps, that code can take the place of the jump.
 
 use std::ops::Range;
 
@@ -26,19 +26,18 @@ use super::code::{Code, Label};
 pub enum Flow {
     /// To the next instruction.
     Next,
-    /// To the next instruction, though it names a label that control may
-    /// reach meanwhile or later, as a call does.
+    /// To the next instruction, with a label that is also reachable, such as
+    /// the target of a call.
     Names(Label),
-    /// To a label or to the next instruction.
+    /// To a label if a condition holds, and otherwise to the next instruction.
     Branch(Label),
     /// To a label.
     Jump(Label),
-    /// Nowhere in this code that a label says, as after a return.
+    /// Out of this code, such as a return.
     Leaves,
 }
 
 impl Flow {
-    /// The label it says control reaches, if any.
     const fn label(self) -> Option<Label> {
         match self {
             Self::Names(label) | Self::Branch(label) | Self::Jump(label) => Some(label),
@@ -46,7 +45,7 @@ impl Flow {
         }
     }
 
-    /// Whether control never goes on to the next instruction.
+    /// Whether the next instruction is unreachable from this one.
     #[must_use]
     pub const fn ends_path(self) -> bool {
         matches!(self, Self::Jump(_) | Self::Leaves)
@@ -57,24 +56,23 @@ impl Flow {
 pub trait Transfer {
     fn flow(&self) -> Flow;
 
-    /// Make a jump or a branch go to `label`.
+    /// Changes the target of a jump or a branch.
     fn retarget(&mut self, label: Label);
 
-    /// Make a branch taken exactly where it was not.
+    /// Negates the condition of a branch.
     fn invert(&mut self);
 }
 
-/// Take out needless jumps, replacing some with the code they lead to.
+/// Removes unneeded jumps as [`tidy`] does. It also replaces a jump with the
+/// code at its target if that code is short and ends in a jump or a return.
 ///
-/// Control enters at the first instruction and at the labels in `entered`.
-/// Neither they nor any label that a remaining instruction names is lost.
+/// Execution can start at the first instruction or at any label in `entered`.
 ///
 /// # Panics
 /// If an instruction or `entered` names a label that is not bound.
 pub fn thread<I: Transfer + Copy>(code: &mut Code<I>, entered: &[Label]) {
-    // A replaced jump is gone and no replacement adds one, but for the jump
-    // that ends a moved run, whose original nothing reaches any more. So each
-    // round leaves fewer jumps, and this ends, in practice within a few rounds.
+    // This ends because each round leaves fewer jumps. A copied run contains no
+    // jumps, and `tidy` removes the original of a run that moved.
     loop {
         tidy(code, entered);
         if !replace_jumps(code, entered) {
@@ -83,8 +81,8 @@ pub fn thread<I: Transfer + Copy>(code: &mut Code<I>, entered: &[Label]) {
     }
 }
 
-/// How many instructions and labels in `entered` lead to each
-/// position by name. The last count is of the position past the code.
+/// Counts the instructions that name each position, plus the labels in
+/// `entered` that are bound there. The last count is for the end of the code.
 ///
 /// # Panics
 /// If an instruction or `entered` names a label that is not bound.
@@ -98,12 +96,14 @@ pub fn landings<I: Transfer>(code: &Code<I>, entered: &[Label]) -> Vec<usize> {
     landings
 }
 
-/// Lead each jump past the jumps it leads to, and drop the code nothing
-/// reaches and the jumps to what follows them. A branch over one jump becomes
-/// that jump, inverted.
+/// Removes jumps to other jumps, jumps to the next instruction, and
+/// unreachable code. A branch over a single jump becomes one branch with the
+/// opposite condition.
+///
+/// Execution can start at the first instruction or at any label in `entered`.
 ///
 /// # Panics
-/// As [`thread`] does.
+/// If an instruction or `entered` names a label that is not bound.
 pub fn tidy<I: Transfer>(code: &mut Code<I>, entered: &[Label]) {
     skip_jumps(code);
     let reached = Reached::from(code, entered);
@@ -111,7 +111,6 @@ pub fn tidy<I: Transfer>(code: &mut Code<I>, entered: &[Label]) {
     code.keep(&kept);
 }
 
-/// Lead each jump and branch to where the jumps at its label end.
 fn skip_jumps<I: Transfer>(code: &mut Code<I>) {
     let mut ends = Ends {
         found: vec![None; code.labels().len()],
@@ -125,10 +124,10 @@ fn skip_jumps<I: Transfer>(code: &mut Code<I>) {
     }
 }
 
-/// Where the jumps at each label end, found once however many lead there.
+/// The final target of the chain of jumps that starts at each label.
 struct Ends {
     found: Vec<Option<Label>>,
-    /// Kept between calls for its allocation.
+    /// Empty between calls. It is a field to reuse its allocation.
     passed: Vec<Label>,
 }
 
@@ -139,8 +138,7 @@ impl Ends {
             && let Some(inst) = code.insts().get(position(code, end))
             && let Flow::Jump(next) = inst.flow()
         {
-            // Jumps that lead back here never end, and here is as good a
-            // place as any in their loop.
+            // Ends the search if the chain is a loop.
             self.found[end.index()] = Some(end);
             self.passed.push(end);
             end = next;
@@ -153,12 +151,11 @@ impl Ends {
     }
 }
 
-/// What control reaches.
 struct Reached {
-    /// Whether it reaches each instruction.
+    /// Whether each instruction is reachable.
     live: Vec<bool>,
-    /// Whether a live instruction or a label entered leads to each position by
-    /// name.
+    /// Whether each position is entered from outside or is the target of a
+    /// reachable instruction.
     landed: Vec<bool>,
 }
 
@@ -194,26 +191,20 @@ impl Reached {
     }
 }
 
-/// Invert each branch over one jump, and return which instructions to keep:
-/// the live ones, but for those jumps and the jumps to what follows them.
+/// Merges each branch over a single jump into one branch, and returns which
+/// instructions to keep.
 ///
-/// Whether a jump is needless depends only on what survives after it, so
-/// this walks backwards, and one walk finds every such jump. It misses a
-/// branch to where the jump after it goes, which is slower and not wrong.
-///
-/// What is landed on may change as jumps go, but not for a jump that remains.
-/// Jumps and branches lead past it already, unless it is in a loop of jumps,
-/// and then one in the loop leads to it for good. An inverted branch lands
-/// where the jump it replaces did.
+/// This goes from the last instruction to the first. After it removes a jump,
+/// an earlier jump may lead to its own next instruction, and going backwards
+/// finds that one too.
 fn fold<I: Transfer>(code: &mut Code<I>, reached: Reached) -> Vec<bool> {
     let Reached {
         live: mut kept,
         landed,
     } = reached;
     let count = kept.len();
-    // The first survivor from each position on, of those walked.
+    // The first kept instruction at or after each position.
     let mut survivor: Vec<usize> = (0..=count).collect();
-    // The next two survivors.
     let (mut next, mut after) = (count, count);
     for at in (0..count).rev() {
         if !kept[at] {
@@ -239,7 +230,7 @@ fn fold<I: Transfer>(code: &mut Code<I>, reached: Reached) -> Vec<bool> {
                 let inst = &mut code.insts_mut()[at];
                 inst.invert();
                 inst.retarget(over);
-                // Nothing lands on it, so `survivor` is not asked about it.
+                // `survivor[next]` can stay, since nothing jumps there.
                 kept[next] = false;
                 next = after;
             }
@@ -249,18 +240,17 @@ fn fold<I: Transfer>(code: &mut Code<I>, reached: Reached) -> Vec<bool> {
     kept
 }
 
-/// The most instructions moved to a jump, not counting the jump or return
-/// that ends them. Moving adds no code, so this only bounds the search. It
-/// has not been tuned.
+/// The most instructions that can move from a jump's target to the jump, not
+/// counting the jump or return that ends them. Moving adds no code, so this
+/// limit only keeps the search short.
 const MOVED: usize = 24;
 
-/// The most instructions before a return that are copied with it, however
-/// many jumps lead there. Each copy saves a jump on its path, and adds at most
-/// this many instructions, since the return takes the jump's place.
+/// The most instructions that can be copied from a jump's target to the jump,
+/// not counting the return that ends them. This is also the most instructions
+/// that each copy adds, since the return takes the place of the jump.
 const COPIED: usize = 1;
 
-/// Replace each jump that a short run can stand in for with that run, and
-/// return whether there were any.
+/// Returns whether it replaced any jump.
 fn replace_jumps<I: Transfer + Copy>(code: &mut Code<I>, entered: &[Label]) -> bool {
     let landings = landings(code, entered);
     let runs: Vec<_> = (code.insts().iter().enumerate())
@@ -273,13 +263,12 @@ fn replace_jumps<I: Transfer + Copy>(code: &mut Code<I>, entered: &[Label]) -> b
     !runs.is_empty()
 }
 
-/// The run that can take the place of a jump to `start`.
+/// The instructions that can replace a jump to `start`.
 ///
-/// Where only that jump leads to it, the run moves: [`tidy`] drops the
-/// original, so no code grows. Such a run cannot end in a jump to its own
-/// start, which would be a second one. Otherwise it is a copy, and may name
-/// no label: copying a jump saves none, and whether copying a call pays has not
-/// been measured.
+/// If that jump is the only way to reach them, they can move, because [`tidy`]
+/// then removes the originals. Otherwise they are copied, and must not include
+/// a jump or a call. Copying a jump would save nothing, and we haven't measured
+/// whether copying a call helps.
 fn stand_in<I: Transfer>(code: &Code<I>, start: usize, landings: &[usize]) -> Option<Range<usize>> {
     let insts = code.insts();
     let falls_in = start == 0 || !insts[start - 1].flow().ends_path();
@@ -292,8 +281,8 @@ fn stand_in<I: Transfer>(code: &Code<I>, start: usize, landings: &[usize]) -> Op
     })
 }
 
-/// The instructions from `start` through the first that ends their path, if
-/// at most `most` come before it and nothing lands among them.
+/// The instructions from `start` to the first jump or return, if at most
+/// `most` come before it and nothing jumps into the middle.
 fn run<I: Transfer>(
     code: &Code<I>,
     start: usize,
@@ -325,7 +314,7 @@ mod tests {
         Step(usize),
         Call(Label),
         Jump(Label),
-        /// Taken where the condition numbered `on` is `when`.
+        /// Taken if condition `on` equals `when`.
         Branch {
             on: usize,
             when: bool,
@@ -358,8 +347,8 @@ mod tests {
         }
     }
 
-    /// Reads lines such as `loop: if 1 out`, for a branch to `out` where
-    /// condition 1 holds. `unless` is its inverse.
+    /// Parses lines such as `loop: if 1 out`, a branch to `out` that is taken
+    /// if condition 1 holds. `unless` branches if it does not.
     fn parse(text: &str) -> Code<Toy> {
         let mut code = Code::default();
         let mut labels = HashMap::<&str, Label>::default();
@@ -391,7 +380,7 @@ mod tests {
         code
     }
 
-    /// One instruction a line, naming each target `@` its position.
+    /// Prints one instruction per line, with `@2` for a target at position 2.
     fn show(code: &Code<Toy>) -> String {
         let mut text = String::new();
         let at = |label| code.position(label).expect("a bound label");
@@ -447,7 +436,6 @@ mod tests {
              away: return",
             &["unless 1 @2", "step 1", "return"],
         );
-        // Another branch to the jump goes past it.
         assert_tidied(
             "if 2 jump
              if 1 over
@@ -456,7 +444,7 @@ mod tests {
              away: return",
             &["if 2 @3", "unless 1 @3", "step 1", "return"],
         );
-        // A call leads to the jump.
+        // The jump has to stay for the call.
         assert_tidied(
             "call jump
              if 1 over
@@ -609,22 +597,20 @@ mod tests {
         }
     }
 
-    /// How a run of the code ended.
     #[derive(Debug, PartialEq, Eq)]
     enum Ending {
         Returned,
         PastTheEnd,
-        /// It was still going, whether or not it took steps.
         Running,
     }
 
-    /// The steps taken from `start`, up to eight, and how the run ended.
-    /// Condition `on` is bit `on` of `conditions` for the whole run.
+    /// Runs the code from `start` until it ends or has taken eight steps.
+    /// Bit `on` of `conditions` is the value of condition `on`.
     fn execute(code: &Code<Toy>, start: Label, conditions: usize) -> (Vec<usize>, Ending) {
         let position = |label| code.position(label).expect("a bound label");
         let (mut steps, mut callers) = (Vec::new(), Vec::new());
         let mut at = position(start);
-        // Of four instructions, this many without eight steps never end.
+        // Four instructions that run this long without eight steps are in a loop.
         for _ in 0..200 {
             let Some(&inst) = code.insts().get(at) else {
                 return (steps, Ending::PastTheEnd);
@@ -654,10 +640,11 @@ mod tests {
     }
 
     const LENGTH: usize = 4;
-    /// A step, a return, and a call, a jump or a branch to each position.
+    /// A step, a return, and a call, a jump and a branch to each position.
     const CHOICES: usize = 2 + 3 * (LENGTH + 1);
 
-    /// The program that the digits of `number` choose, and its positions.
+    /// The program whose instructions are the digits of `number` in base
+    /// [`CHOICES`], with a label at each position.
     fn numbered(mut number: usize) -> (Code<Toy>, [Label; LENGTH + 1]) {
         let mut code = Code::default();
         let labels = [(); LENGTH + 1].map(|()| code.label());
@@ -703,7 +690,6 @@ mod tests {
         let programs = CHOICES.pow(u32::try_from(LENGTH).expect("a small number"));
         for number in 0..programs {
             let (before, labels) = numbered(number);
-            // They take turns to be entered at each instruction, too.
             let entered = [labels[number % LENGTH]];
             let mut tidied = before.clone();
             tidy(&mut tidied, &entered);
