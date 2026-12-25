@@ -54,10 +54,6 @@ impl<T: Copy + PartialEq> Shared<T> {
         }
     }
 
-    pub(super) fn get(&self, at: usize) -> Option<T> {
-        (at < self.len).then(|| self[at])
-    }
-
     pub(super) fn to_vec(&self) -> Vec<T> {
         let chunks = self.chunks.iter().flat_map(|chunk| chunk.iter());
         chunks.take(self.len).copied().collect()

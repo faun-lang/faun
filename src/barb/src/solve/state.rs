@@ -65,8 +65,9 @@ impl Scope {
 pub(super) struct State {
     pub(super) values: Shared<Bounds>,
     pub(super) packs: Vec<Rc<Orders>>,
-    /// Whether each value is related to nothing yet, but by its bounds.
-    pub(super) fresh: Shared<bool>,
+    /// The slots of each pack whose value is related to nothing yet, but by
+    /// its bounds. Binding a value to a slot sets its bit.
+    pub(super) fresh: Vec<u128>,
     /// The values narrowed since this was last emptied, which what they
     /// were evaluated from may learn from during backward propagation.
     pub(super) narrowed: Vec<usize>,
@@ -132,7 +133,6 @@ impl State {
 
     pub(super) fn truncate(&mut self, level: usize) {
         self.values.truncate(level);
-        self.fresh.truncate(level);
         self.shifts
             .retain(|shift| shift.x < level && shift.y < level);
     }

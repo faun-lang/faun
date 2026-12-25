@@ -481,8 +481,8 @@ impl FunctionWalk<'_> {
     fn push(&mut self, stored: Bounds, place: Option<PackPosition>) {
         self.state.values.push(stored);
         self.scope.push(place);
-        self.state.fresh.push(true);
         if let Some(PackPosition { pack, slot: at }) = place {
+            self.state.fresh[pack] |= 1 << at;
             let domain = self.state.pack(pack);
             domain.forget(at);
             if !stored.is_nothing() {
@@ -508,13 +508,20 @@ impl FunctionWalk<'_> {
         self.state.pack(pack).narrow(at, narrowed) && self.state.sync(pack, &self.scope)
     }
 
+    /// Note that more is known of the value at `level` than its bounds.
+    fn relates(&mut self, level: Var) {
+        if let Some(PackPosition { pack, slot }) = self.scope.place(level) {
+            self.state.fresh[pack] &= !(1 << slot);
+        }
+    }
+
     fn constrain(&mut self, constraint: Constraint) -> bool {
         let Constraint { x, y, bound } = constraint;
         if x == y {
             return bound >= 0;
         }
-        self.state.fresh.set(x, false);
-        self.state.fresh.set(y, false);
+        self.relates(x);
+        self.relates(y);
         let (first, second) = (self.state.values[x], self.state.values[y]);
         if first.is_nothing() || second.is_nothing() {
             return false;
@@ -558,15 +565,15 @@ impl FunctionWalk<'_> {
         }
         // A fresh value has no relations to preserve, so assigning it from an
         // existing one can use the fast path.
-        if self.state.fresh.get(x).unwrap_or(false) {
-            self.state.fresh.set(x, false);
+        if self.state.fresh[pack] & 1 << at != 0 {
+            self.relates(x);
             if self.state.pack(pack).assign(at, other, least, most) {
                 self.state.sync(pack, &self.scope);
             }
             return;
         }
-        self.state.fresh.set(x, false);
-        self.state.fresh.set(y, false);
+        self.relates(x);
+        self.relates(y);
         let mut said = Vec::with_capacity(2);
         if let Some(most) = most {
             said.push(Constraint::difference(at, other, most));
@@ -717,8 +724,8 @@ impl FunctionWalk<'_> {
                 Said::Holds(constraint) => {
                     let Constraint { x, y, .. } = constraint;
                     if let Some(pair) = self.constraint_pack(x, y) {
-                        self.state.fresh.set(x, false);
-                        self.state.fresh.set(y, false);
+                        self.relates(x);
+                        self.relates(y);
                         packed[pair.pack].push(constraint.renamed(pair.first, pair.second));
                         true
                     } else {
