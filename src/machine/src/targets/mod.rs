@@ -563,6 +563,10 @@ pub enum SymbolTable {
 
 /// Write `image` to the output path with `suffix` appended.
 ///
+/// A program that is there already is replaced by another file, as it may be
+/// running: Linux refuses to write to it, and macOS stops the program next
+/// started from a file that changed.
+///
 /// # Errors
 /// Reports what the filesystem refused.
 pub fn write_image(
@@ -571,18 +575,40 @@ pub fn write_image(
     image: &[u8],
     executable: bool,
 ) -> io::Result<PathBuf> {
-    let mut path = output.as_os_str().to_owned();
+    let path = append(output, suffix);
+    // A device or a link stays what it is.
+    let is_replaced =
+        executable && std::fs::symlink_metadata(&path).map_or(true, |existing| existing.is_file());
+    if !is_replaced {
+        write_file(&path, image, executable)?;
+        return Ok(path);
+    }
+    let unfinished = append(&path, &format!(".{}.tmp", std::process::id()));
+    let result = write_file(&unfinished, image, executable)
+        .and_then(|()| std::fs::rename(&unfinished, &path));
+    if result.is_err() {
+        // What went wrong first is the error to report.
+        let _ = std::fs::remove_file(&unfinished);
+    }
+    result.map(|()| path)
+}
+
+fn append(path: &Path, suffix: &str) -> PathBuf {
+    let mut path = path.as_os_str().to_owned();
     path.push(suffix);
-    let path = PathBuf::from(path);
-    std::fs::write(&path, image)?;
+    PathBuf::from(path)
+}
+
+fn write_file(path: &Path, image: &[u8], executable: bool) -> io::Result<()> {
+    std::fs::write(path, image)?;
     #[cfg(unix)]
     if executable {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
     }
     #[cfg(not(unix))]
     let _ = executable;
-    Ok(path)
+    Ok(())
 }
 
 impl fmt::Display for dyn Target {
@@ -595,6 +621,33 @@ impl fmt::Display for dyn Target {
 mod tests {
     use super::*;
     use crate::ir::Builder;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_may_run_is_replaced_and_a_link_is_written_through() {
+        use std::io::Read;
+
+        let directory = std::env::temp_dir().join(format!("faun-image-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let program = write_image(&directory.join("program"), "", b"old", true).unwrap();
+        let mut running = std::fs::File::open(&program).unwrap();
+        write_image(&program, "", b"new", true).unwrap();
+        let mut before = String::new();
+        running.read_to_string(&mut before).unwrap();
+        assert_eq!(before, "old");
+        assert_eq!(std::fs::read(&program).unwrap(), b"new");
+
+        let link = directory.join("link");
+        std::os::unix::fs::symlink(&program, &link).unwrap();
+        write_image(&link, "", b"through", true).unwrap();
+        assert_eq!(std::fs::read(&program).unwrap(), b"through");
+
+        // Nothing unfinished is left, also where the program cannot be put in place.
+        let blocked = directory.join("missing").join("program");
+        write_image(&blocked, "", b"new", true).unwrap_err();
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[derive(Debug)]
     struct Spartan;
