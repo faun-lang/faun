@@ -1,6 +1,6 @@
 import faun.host {OutputFile}
 
-# Every node holds another, so none can be made.
+# Every `Node` holds another `Node`, so nobody can build the first one.
 Node : {file: OutputFile, next: Node}
 
 count : Node -> Nat

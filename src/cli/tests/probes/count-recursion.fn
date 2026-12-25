@@ -1,5 +1,5 @@
-# The multiples of 3 or 5 below `n`, added up: a recursion carrying the
-# count and the sum.
+# Adds up the multiples of 3 or 5 below `n`. This version recurses with the
+# count and the sum as arguments.
 
 package {}
 

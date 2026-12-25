@@ -1,17 +1,17 @@
-//! Stop a fold when every remaining step returns the same state.
+//! Stop a fold when no remaining step can change its state.
 //!
-//! The empty arm returns the state. Each other step matches it before doing
-//! any work. An arm that just returns that state will do so again on every
-//! smaller input, without calling anything or even inspecting the element.
-//! Move the recursive call into the other arms, keeping their work eager.
+//! The fold must return its state for the empty input, and each step must match
+//! the state before it does any other work. If an arm of that match returns the
+//! state unchanged, every later step would do the same. So the recursive call
+//! moves into the other arms, whose work still runs in the same order.
 //!
-//! A step written as a chain, `(ok & x) & y`, is first regrouped as `ok & (x
-//! & y)`, so that it matches its state first. A step whose update instead
-//! tests something other than the state, and on
-//! each branch answers either the state or one constant, as in `if x == at
-//! then Found else s`, never leaves that constant once it is reached. Such a
-//! step is first written as a match on the state whose arm for the constant
-//! answers it, skipping the pure work the test needs.
+//! Two kinds of step are rewritten first so that they match their state first:
+//!
+//! - A chain such as `(ok & x) & y` is regrouped as `ok & (x & y)`.
+//! - A step can test something else and return either the state or one
+//!   constant, as in `if x == at then Found else s`. Once the state is that
+//!   constant it never changes. The step becomes a match on the state, whose
+//!   arm for the constant returns it and skips the pure work of the test.
 
 use super::program::FunctionBody;
 use super::pure::Pure;
@@ -73,7 +73,8 @@ pub(super) fn branch(
     let Expr::Atom(state) = program.expr(empty.tail) else {
         return None;
     };
-    // An arm that binds nothing can answer only a parameter.
+    // The empty constructor has no fields. So if its arm has no bindings
+    // either, the state it returns is a parameter.
     if !empty.bindings.is_empty() {
         return None;
     }
@@ -111,8 +112,8 @@ pub(super) fn branch(
     Some(program.terms.store_body(&[], tail))
 }
 
-/// The step written so that its one binding matches the state, where it can
-/// be.
+/// Rewrites the step so that its only binding matches the state. Returns the
+/// step as it is now if that isn't possible.
 fn prepared(
     program: &mut Program,
     pure: &Pure,
@@ -144,11 +145,13 @@ fn updates(program: &Program, step: Body, state: Atom) -> Option<Vec<Arm>> {
     (on == state).then(|| program.arms(choices).to_vec())
 }
 
-/// Regroup the last two bindings of a step, `b = match a` after `a`, as
-/// `(ok & x) & y` becomes `ok & (x & y)`: the match of `b` moves into the
-/// one arm of `a` it is not already decided by, where an arm is decided
-/// when it answers a constructor that `b` answers again unchanged. The same
-/// work runs in the same order, and the step can then match its state first.
+/// Regroups the last two bindings of a step, `a` and `b = match a`, so that
+/// `(ok & x) & y` becomes `ok & (x & y)`.
+///
+/// If an arm of `a` returns a constructor that `b` returns unchanged, that arm
+/// doesn't need `b`. The match of `b` moves into the one arm that does. The
+/// same work runs in the same order, and the step can then match its state
+/// first.
 fn regrouped(program: &mut Program, step: Body, level: usize) -> Option<Body> {
     let bindings = program.bindings(step.bindings).to_vec();
     let [prefix @ .., first, second] = &bindings[..] else {
@@ -180,8 +183,9 @@ fn regrouped(program: &mut Program, step: Body, level: usize) -> Option<Body> {
     Some(program.terms.store_body(&bindings, tail))
 }
 
-/// The arms of `outer`, bound at `at`, with `then`, a match on what they
-/// answer, moved into the one arm not decided by `passed`.
+/// Moves `then`, a match on the result of `outer`, into the arm of `outer` that
+/// isn't decided by `passed`. Returns `None` if there is more than one such
+/// arm. `at` is the level that `outer` binds.
 fn moved_into(
     program: &mut Program,
     outer: Range,
@@ -209,14 +213,15 @@ fn moved_into(
     Some(program.terms.store_arms(&arms))
 }
 
-/// Whether `body` answers outright one of the nullary constructors `among`.
+/// Returns whether `body` only returns one of the constructors in `among`,
+/// without fields.
 fn decided(program: &Program, body: Body, among: &[CtorId]) -> bool {
     program.bindings(body.bindings).is_empty()
         && constant(program, program.expr(body.tail)).is_some_and(|c| among.contains(&c))
 }
 
-/// The call `tail` makes again with each argument passed through `arg`, given
-/// its position, or none where `arg` refuses one.
+/// Copies the call `tail`, passing each argument and its position through
+/// `arg`. Returns `None` if `arg` does.
 fn recalled(
     program: &mut Program,
     tail: ExprId,
@@ -235,11 +240,12 @@ fn recalled(
     Some(program.terms.push(Expr::Call(callee, args)))
 }
 
-/// Rewrite a step whose last binding is its update, a match on a test that
-/// does not read the state, each arm answering the state or one nullary
-/// constant `K`: once the state is `K`, every arm answers `K` again. The
-/// result's one binding matches the state, answering `K` in its arm and the
-/// original work in the others.
+/// Rewrites a step whose last binding matches a test that doesn't read the
+/// state, if each arm returns the state or one constant `K` without fields.
+///
+/// Once the state is `K`, every arm returns `K` again. The new step has one
+/// binding, a match on the state. It returns `K` for `K` and does the original
+/// work for the other constructors.
 fn settled(
     program: &mut Program,
     pure: &Pure,
@@ -274,9 +280,11 @@ fn settled(
     Some(program.terms.store_body(&[update], tail))
 }
 
-/// The constant `update` keeps, and every constructor of the state, where
-/// `update` tests what pure `work` found without reading the state, and each
-/// arm answers either the state or that constant.
+/// Returns the constant that `update` can't leave, and every constructor of the
+/// state.
+///
+/// `update` must match the result of `work`, which must be pure and not read
+/// the state. Each arm must return either the state or the constant.
 fn absorbed(
     program: &Program,
     pure: &Pure,
@@ -319,8 +327,8 @@ fn absorbed(
     Some((settled, ctors))
 }
 
-/// `bindings` and then `tail`, each local from `level` on read `by` levels
-/// deeper.
+/// Returns a body of `bindings` and `tail` in which every local from `level` on
+/// is `by` levels deeper.
 fn deeper(
     program: &mut Program,
     bindings: &[ExprId],
@@ -336,7 +344,7 @@ fn deeper(
     program.terms.store_body(&bindings, tail)
 }
 
-/// The nullary constructor `expr` builds outright, if it does.
+/// Returns the constructor if `expr` builds a value without fields.
 fn constant(program: &Program, expr: Expr) -> Option<CtorId> {
     match expr {
         Expr::Con(ctor, fields) if program.atoms(fields).is_empty() => Some(ctor),
@@ -345,8 +353,8 @@ fn constant(program: &Program, expr: Expr) -> Option<CtorId> {
     }
 }
 
-/// A copy of `expr` read `by` levels deeper: every local from `level` on is
-/// moved past the fields of an arm that now encloses it.
+/// Copies `expr` into an arm with `by` fields. The fields take the levels from
+/// `level` on, so every local from there moves up by `by`.
 fn shifted(program: &mut Program, expr: ExprId, level: usize, by: usize) -> ExprId {
     let atom = |a: Atom| {
         if a.0.index() < level {
@@ -435,9 +443,10 @@ impl Call {
         }
     }
 
-    // Only one value can continue. Test the update now, before a fused
-    // producer searches for another element. Passing the old state on the
-    // back edge lets specialization remove the test of the incoming state.
+    // Only one value of the state continues the fold. Testing the new state
+    // here stops the fold before a fused producer looks for another element.
+    // The recursive call passes the old state, which is known in this arm, so
+    // specialization can remove the test at the start of the next iteration.
     fn decide(&self, program: &mut Program, state: Atom, body: Body, choices: &[Arm]) -> Body {
         let mut bindings = program.bindings(body.bindings).to_vec();
         let next = Atom(Local::at(self.level + bindings.len()));
@@ -458,7 +467,8 @@ impl Call {
         program.terms.store_body(&bindings, tail)
     }
 
-    // Split explicit exits only when at most one path needs the recursive call.
+    // Move the call into the arms only if at most one path needs it, so that it
+    // isn't duplicated.
     fn resume(&self, program: &mut Program, arm: &mut Arm) {
         if super::flow::tails(program, arm.body)
             .into_iter()

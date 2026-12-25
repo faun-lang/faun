@@ -1,5 +1,5 @@
-# What a poller returns for each kind of source, between two ends in one
-# program: each line says what one exchange came to.
+# Tests what a poller returns for each kind of source, with both ends in one
+# program. Each line of the output is the result of one scene.
 
 package {
   uses: {
@@ -27,7 +27,7 @@ main!(host) -> (
   host.exit!(0)
 )
 
-# What each source is for, so that an event says which it is of.
+# Each source has a name, so that an event shows which source it came from.
 Name = Str
 
 Scene = Poller(Name)
@@ -47,7 +47,8 @@ shown!(host, name, scene!) -> (
 unused! : (Host, Scene) => (Scene, Str)
 unused!(_, poller) -> (poller, "nothing")
 
-# What a scene came to, which must leave its poller with nothing to wait for.
+# Runs a scene and returns its result. The scene must leave its poller with
+# nothing to wait for.
 with_poller! : (Host, (Host, Scene) => (Scene, Str)) => Str
 with_poller!(host, scene!) -> Poller.open!(host.watchers, host.monotonic_clock) is (
   Ok(opened) then (
@@ -66,7 +67,8 @@ with_poller!(host, scene!) -> Poller.open!(host.watchers, host.monotonic_clock) 
   Error(error) then "${error}"
 )
 
-# Timers fire in order, but for one that is cancelled, which is over at once.
+# Timers fire in the order of their times. A cancelled timer is reported at
+# once.
 timers! : (Host, Scene) => (Scene, Str)
 timers!(host, poller) -> (
   start = host.monotonic_clock.now!()
@@ -83,7 +85,7 @@ timers!(host, poller) -> (
   (last, "${said} ${on_time}")
 )
 
-# What was said so far and then the next event.
+# Waits for the next event and adds its description to `said`.
 next! : ((Scene, Str)) => (Scene, Str)
 next!((poller, said)) -> poller.wait!() is (
   Fired(next, event) then (
@@ -178,7 +180,7 @@ datagrams!(host, poller) -> (
   )
 )
 
-# Runs a scene with the two ends of a connection.
+# Opens a connection and runs a scene with its two ends.
 connected! :
   (Host, Scene, (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)) => (Scene, Str)
 connected!(host, poller, scene!) -> (
@@ -209,8 +211,8 @@ paired!(Fired(poller, first), scene!) -> poller.wait!() is (
 )
 paired!(Empty(poller), _) -> (poller, "nothing")
 
-# What a peer sent before it finished and that it finished come together, and
-# both are received without waiting until the deadline.
+# A peer sends bytes and then finishes. Both arrive together, without waiting
+# for the deadline.
 ended! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
 ended!(poller, client, server) -> (
   (sent, said) = next!((
@@ -289,8 +291,8 @@ in_turn!(poller, client, server) -> (
   )))))
 )
 
-# Each end sends more than the system keeps while it receives as much, which
-# only ends where both go on at once.
+# Each end sends more than the system's buffers hold while it also receives as
+# much. This finishes only if both ends send and receive at the same time.
 both_ways! : (Scene, Id(TcpStream), Id(TcpStream)) => (Scene, Str)
 both_ways!(poller, client, server) -> exchanged!(
   poller.add!(receive_long(client, []))
@@ -321,7 +323,7 @@ exchanged!(poller, whole) -> poller.wait!() is (
   Empty(next) then (next, "${whole}")
 )
 
-# Standard input is read as it comes, beside a timer.
+# Standard input is read as it arrives, while a timer also runs.
 input! : (Host, Scene) => (Scene, Str)
 input!(host, poller) -> read!(
   host,

@@ -1,22 +1,21 @@
-//! Parameters and results that are one constant whichever way they are
-//! reached, read as that constant.
+//! Replaces parameters and results that are always the same constant.
 //!
-//! A list that is never taken apart from its front starts at the first
-//! element of its buffer wherever it goes: what makes it says so, and every
-//! loop, branch and call it goes through hands that nought on. Followed one
-//! loop at a time, a call within hides it, and a function calling itself
-//! hides its own. So each parameter and each result of the whole program is
-//! taken to be the first constant found reaching it until another value is
-//! found reaching it too.
+//! A list that is never shortened at its front starts at zero in its buffer.
+//! That start is passed through every loop, branch and call the list goes
+//! through. Looking at one loop at a time doesn't prove that it stays zero,
+//! because a call inside the loop hides it. So this looks at the whole program.
+//! It assumes that each parameter and result is the first constant found to
+//! reach it, until another value is found to reach it too.
 //!
-//! [`agreed`] runs once the program is legalized, when where a list starts
-//! is a word like any other.
+//! [`agreed`] runs after legalization, when the start of a list is a word like
+//! any other.
 //!
-//! A list held in another list has its start in memory, where legalization
-//! leaves nothing to tell what was written there. So legalization asks
-//! [`agreed_fields`] of the program it is given. Only a few operations write
-//! a list's elements, each to a buffer of one type, and a field that all of
-//! them write as one constant into buffers of that type is read as it.
+//! If a list is an element of another list, its start is in memory, and after
+//! legalization nothing shows what was written there. Legalization therefore
+//! calls [`agreed_fields`] on its input. Only a few operations write a list's
+//! elements, each to a buffer of one type. If all of them write the same
+//! constant to a field in buffers of that type, reads of the field become that
+//! constant.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -27,12 +26,11 @@ use super::{
     ValueId,
 };
 
-/// What a value is known to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Known {
-    /// Nothing found yet: nothing reaching it has been seen.
+    /// No value has been found to reach it yet.
     Open,
-    /// This constant, whatever reaches it.
+    /// Every value found so far is this constant.
     Always(u64),
     Varies,
 }
@@ -47,8 +45,8 @@ impl Known {
     }
 }
 
-/// `source` with each such parameter and result read as its constant, or
-/// `None` where there is none.
+/// Returns `source` with each such parameter and result read as its constant,
+/// or `None` if there are none.
 #[must_use]
 pub(crate) fn agreed(source: &Program) -> Option<Program> {
     let constants = Facts::of(source).constants();
@@ -58,8 +56,8 @@ pub(crate) fn agreed(source: &Program) -> Option<Program> {
         .then(|| rewrite::rebuild(source, &mut Agreed { constants }))
 }
 
-/// The constant each read of a field of a list's elements reads, by the value
-/// read, where whatever wrote that field wrote one constant.
+/// Returns the constant that each read of a list element's field gives, indexed
+/// by the value read, where every write to the field has the same constant.
 #[must_use]
 pub(super) fn agreed_fields(source: &Program) -> Vec<Option<u64>> {
     if takes_objects(source) {
@@ -68,8 +66,8 @@ pub(super) fn agreed_fields(source: &Program) -> Vec<Option<u64>> {
     Facts::of(source).constants()
 }
 
-/// Whether anything outside the program gives it a cell or a buffer, whose
-/// elements nothing in it wrote.
+/// Returns whether anything outside the program passes it a cell or a buffer.
+/// The program can't see what was written to the elements of those.
 fn takes_objects(source: &Program) -> bool {
     let objects = |classes| {
         source
@@ -83,20 +81,17 @@ fn takes_objects(source: &Program) -> bool {
     })
 }
 
-/// What has been found so far.
 struct Facts<'a> {
     source: &'a Program,
     values: Vec<Known>,
-    /// Whether each value is a parameter or result other values reach, which
-    /// is not a constant already.
+    /// Whether each value is a parameter, result or field read that other
+    /// values reach. This leaves out values that are already constants.
     reached: Vec<bool>,
-    /// What each function answers.
     results: Vec<Vec<Known>>,
-    /// What is written to each field of the elements in buffers of a type.
+    /// The values written to each element field, by the type of the buffer.
     fields: HashMap<(TypeId, usize), Known>,
-    /// The same of the program's static lists, which name a shape alone.
+    /// The same for the program's static lists, which have a shape but no type.
     statics: HashMap<(ShapeId, usize), Known>,
-    /// Whether this sweep has found anything new.
     changed: bool,
 }
 
@@ -123,16 +118,16 @@ fn static_fields(source: &Program) -> HashMap<(ShapeId, usize), Known> {
     fields
 }
 
-/// Where the values a region leaves with go.
+/// Where the values go when a region exits.
 #[derive(Clone, Copy)]
 struct Leaving<'a> {
-    /// The function returned from.
+    /// The function that `return` leaves.
     function: FunctionId,
-    /// The results of the branch yielded to.
+    /// The results of the enclosing branch, for `yield`.
     yielded: &'a [ValueId],
-    /// The parameters of the loop around, for another round.
+    /// The parameters of the enclosing loop, for `continue`.
     continued: &'a [ValueId],
-    /// The results of that loop.
+    /// The results of that loop, for `break`.
     broken: &'a [ValueId],
 }
 
@@ -168,8 +163,8 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// The constant each parameter, result and field read is, where it is
-    /// always one.
+    /// Returns the constant for each parameter, result and field read that
+    /// always has the same one.
     fn constants(mut self) -> Vec<Option<u64>> {
         while self.sweep() {}
         self.values
@@ -182,7 +177,7 @@ impl<'a> Facts<'a> {
             .collect()
     }
 
-    /// Follow every value once more. Whether anything new was found.
+    /// Follows every value once more. Returns whether anything new was found.
     fn sweep(&mut self) -> bool {
         self.changed = false;
         for (function, declared) in self.source.functions.iter_enumerated() {
@@ -199,7 +194,7 @@ impl<'a> Facts<'a> {
         self.changed
     }
 
-    /// Note that `known` reaches `value`.
+    /// Records that `known` reaches `value`.
     fn reach(&mut self, value: ValueId, known: Known) {
         let was = self.values[value.index()];
         let now = was.meet(known);
@@ -208,21 +203,22 @@ impl<'a> Facts<'a> {
         self.changed |= now != was;
     }
 
-    /// Note that each of `by` reaches the value in its place in `values`.
+    /// Records that each of `by` reaches the value at the same position in
+    /// `values`.
     fn reach_all(&mut self, values: &[ValueId], by: &[ValueId]) {
         for (&value, &by) in values.iter().zip(by) {
             self.reach(value, self.values[by.index()]);
         }
     }
 
-    /// Note that `function` is called with `args`.
+    /// Records a call of `function` with `args`.
     fn enter(&mut self, function: FunctionId, args: &[ValueId]) {
         if let Some(body) = self.source.function(function).body() {
             self.reach_all(self.params(body), args);
         }
     }
 
-    /// Note that `function` can answer `by`.
+    /// Records that `function` can return `by`.
     fn answer(&mut self, function: FunctionId, by: &[Known]) {
         for (result, &known) in self.results[function.index()].iter_mut().zip(by) {
             let now = result.meet(known);
@@ -283,8 +279,8 @@ impl<'a> Facts<'a> {
         }
     }
 
-    /// Follow what `op` reads of a list's elements, or writes to them.
-    /// Whether that is all it answers.
+    /// Follows an operation's reads or writes of a list's elements. Returns
+    /// whether that covers all of its results.
     fn list(&mut self, op: &Op, results: &[ValueId]) -> bool {
         let (operands, before_fields, keeps_start) = match *op {
             Op::BufferField {
@@ -296,7 +292,7 @@ impl<'a> Facts<'a> {
                 self.reach(results[0], self.field(buffer, shape, index));
                 return true;
             }
-            // What is written through an address says nothing of itself.
+            // A write through the address could store anything.
             Op::BufferAt { buffer, shape, .. } => {
                 for at in 0..self.source.shaped(shape).len() {
                     self.write_field(buffer, at, Known::Varies);
@@ -319,14 +315,14 @@ impl<'a> Facts<'a> {
         keeps_start
     }
 
-    /// A list grown or changed in place starts where it did, and one copied
-    /// first starts at zero.
+    /// Records the start of a list after an update. An update in place keeps
+    /// the start, and a copy starts at zero.
     fn keep_start(&mut self, result: ValueId, start: ValueId) {
         self.reach(result, Known::Always(0));
         self.reach(result, self.values[start.index()]);
     }
 
-    /// What is written to the field `index` of `buffer`'s elements.
+    /// Returns what is written to field `index` of the elements in `buffer`.
     fn field(&self, buffer: ValueId, shape: ShapeId, index: u32) -> Known {
         let index = usize::try_from(index).expect("a field of a shape");
         let held = self.held_as(buffer);
@@ -337,7 +333,6 @@ impl<'a> Facts<'a> {
             .fold(Known::Open, |all, &known| all.meet(known))
     }
 
-    /// The types `buffer` may have been built as.
     fn held_as(&self, buffer: ValueId) -> Vec<TypeId> {
         let class = self.source.class(buffer);
         let ty = class.object_type().expect("a buffer has a type");
@@ -381,14 +376,15 @@ impl<'a> Facts<'a> {
     }
 }
 
-/// The rewrite: what reads such a parameter or result reads a constant,
-/// and pruning takes out what nothing reads any more.
+/// Rewrites each read of such a parameter or result to a constant. Pruning then
+/// removes the values that nothing reads.
 struct Agreed {
     constants: Vec<Option<u64>>,
 }
 
 impl Agreed {
-    /// What the program now reads for each of `old`, written as `new`.
+    /// Returns what the program now reads for each of `old`: its constant, or
+    /// the rebuilt value in `new`.
     fn read(
         &self,
         source: &Program,

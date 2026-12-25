@@ -1,22 +1,25 @@
-//! Objects known whole before the program runs, laid out in the image.
+//! Lays out objects that are known before the program runs, so that the image
+//! contains them.
 //!
-//! Every [`Op::Known`] a program holds, and every object one names, is laid
-//! out exactly as the runtime would have built it: a cell as its header and
-//! packed fields, a buffer as its header and elements, a natural too wide
-//! to be held in place as its digits. Each is immortal, so nothing counts
-//! claims to it, writes it or frees it, and a copy of one is made the way a
-//! copy of anything shared is.
+//! Each [`Op::Known`] and every object that it refers to is laid out as the
+//! runtime would build it. A cell has its header and packed fields, a buffer
+//! has its header and elements, and a natural too large for a word has its
+//! digits. These objects are immortal: their claims aren't counted, and they
+//! are never written or freed. To change one, a program copies it, as it does
+//! with any shared object.
 //!
-//! An object holding no address, as a string or a table of numbers holds
-//! none, is laid out in the data, which a target may map read-only, so a
-//! write to one faults rather than goes unseen. One holding the address of
-//! another, which no target knows before the program is loaded, is laid
-//! out in one writable datum, the arena, with everything it reaches: the
-//! arena holds each such address as how far into the arena it lies, and a
-//! table in the data lists where each one is held. The entry adds the
-//! arena's address to each before anything else runs: a loop over the
-//! table, and nothing at all where no object holds another. A thread that
-//! starts at the entry again finds them added and leaves them.
+//! An object without addresses, such as a string or a table of numbers, goes in
+//! the data. A target may map the data read-only, so that a mistaken write
+//! faults.
+//!
+//! No target knows an address before the program is loaded. An object that
+//! contains one goes in the arena, a writable datum, along with everything it
+//! refers to. The arena stores each address as an offset from its own start,
+//! and a table in the data lists where those offsets are. Before anything else
+//! runs, the entry goes through the table and adds the arena's address to each
+//! one. If no object refers to another, the entry does nothing. A new thread
+//! also starts at the entry. It finds that the address was already added, and
+//! leaves the arena as it is.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -29,14 +32,11 @@ use super::{
     Program, Relation, ValueId, Width,
 };
 
-/// Where the known objects lie, and what the entry patches.
 #[derive(Default)]
 pub(super) struct Statics {
-    /// Where each object lies: the datum, the arena or the data's, and how
-    /// many bytes into it.
+    /// The datum that contains each object, and the object's offset in it.
     places: HashMap<KnownId, StaticLocation>,
-    /// The table of places holding an address, each `entry` wide, and how
-    /// many there are.
+    /// The table of the arena's addresses, if there are any.
     relocation: Option<Relocation>,
 }
 
@@ -74,8 +74,8 @@ struct ObjectLayout {
     addresses: Vec<u64>,
 }
 
-/// Where each object lies, as its address is held: with its code, where
-/// it is a cell whose address holds one.
+/// Returns the location of each object. If a cell's address contains its tag,
+/// the offset includes the tag's code.
 fn locations(
     source: &Program,
     header: super::cell::Header,
@@ -88,7 +88,8 @@ fn locations(
     })
 }
 
-/// The code the address of the known object `id` holds.
+/// Returns the tag's code in the address of the known object `id`, or zero if
+/// the address has none.
 fn code(source: &Program, header: super::cell::Header, id: KnownId) -> u64 {
     source
         .known(id)
@@ -98,7 +99,7 @@ fn code(source: &Program, header: super::cell::Header, id: KnownId) -> u64 {
 }
 
 impl Statics {
-    /// Every known object `source` holds, laid out in `output`.
+    /// Lays out in `output` every known object that `source` uses.
     pub(super) fn lay_out(
         source: &Program,
         output: &mut Program,
@@ -133,7 +134,7 @@ impl Statics {
         if u32::try_from(layout.bytes.len()).is_err() {
             return Err("the known objects do not fit the target".into());
         }
-        // The arena starts on a word, as every object in it does.
+        // Each object starts on a word, so the arena must too.
         pad(output, Origin::Globals, word_bits);
         let arena = output.global(&layout.bytes);
         let relocation = (!layout.addresses.is_empty())
@@ -142,8 +143,8 @@ impl Statics {
         Ok(Self { places, relocation })
     }
 
-    /// Where the known object `id` lies, with its code where it is a cell
-    /// whose address holds it.
+    /// Returns the address of the known object `id`, with its tag's code if a
+    /// cell's address contains one.
     pub(super) fn address(&self, b: &mut Builder, id: KnownId) -> ValueId {
         let StaticLocation { datum, offset } = self.places[&id];
         let datum = b.address_of(datum);
@@ -156,8 +157,9 @@ impl Statics {
         b.convert(Class::Address, at)
     }
 
-    /// Add the arena's address to every address an object holds, before
-    /// anything reads one: as the program starts, where it was not added.
+    /// Adds the arena's address to every stored offset, unless that was done
+    /// already. This must run at the start of the program, before any of them
+    /// is read.
     pub(super) fn relocate(&self, b: &mut Builder) {
         let Some(Relocation {
             arena,
@@ -196,8 +198,8 @@ impl Statics {
     }
 }
 
-/// Every known object `source` names, and everything each names, each
-/// once, in the order first reached.
+/// Returns every known object that `source` refers to, directly or through
+/// another object. Each is listed once, in the order it was reached.
 fn reached(source: &Program) -> Vec<KnownId> {
     let mut reached = Reached::default();
     for body in source.functions().iter().filter_map(super::Function::body) {
@@ -210,8 +212,8 @@ fn reached(source: &Program) -> Vec<KnownId> {
     reached.order
 }
 
-/// What holds an address, of `order`, and everything it reaches, in the
-/// order first reached: what the arena holds.
+/// Returns the objects in `order` that contain an address, with everything they
+/// refer to.
 fn arena_objects(source: &Program, order: &[KnownId], word_bits: u16) -> Reached {
     let mut arena = Reached::default();
     for &id in order {
@@ -222,8 +224,8 @@ fn arena_objects(source: &Program, order: &[KnownId], word_bits: u16) -> Reached
     arena
 }
 
-/// Whether `known` holds an address, which the entry must patch: another
-/// object's, or a natural's too wide to be held in place.
+/// Returns whether `known` contains an address that the entry must adjust. This
+/// is the address of another object, or of a natural too large for a word.
 fn has_address(source: &Program, known: &Known, word_bits: u16) -> bool {
     if known.leaves.names_objects() || matches!(known.leaves, KnownLeaves::Mixed(_)) {
         return true;
@@ -242,7 +244,7 @@ fn has_address(source: &Program, known: &Known, word_bits: u16) -> bool {
         })
 }
 
-/// Pad the data or the globals to a word, so what is placed next starts on
+/// Pads the data or the globals to a word boundary, so the next item starts on
 /// one.
 pub(super) fn pad(output: &mut Program, origin: Origin, word_bits: u16) {
     let word = usize::from(word_bits / 8);
@@ -259,8 +261,8 @@ pub(super) fn pad(output: &mut Program, origin: Origin, word_bits: u16) {
     }
 }
 
-/// The objects of `order` laid out end to end: their bytes, where each
-/// lies in them, and where each address one holds lies.
+/// Lays the objects of `order` out one after another. Returns their bytes, the
+/// offset of each object, and the offset of each address in them.
 fn lay(
     source: &Program,
     packed: &[Packed],
@@ -279,7 +281,7 @@ fn lay(
         places: Vec::new(),
         naturals: HashMap::default(),
     };
-    // Where each lies first, since one may name any other.
+    // All offsets are needed first, because an object can refer to any other.
     let mut offsets = HashMap::default();
     let mut end = 0u64;
     for &id in order {
@@ -298,9 +300,8 @@ fn lay(
     }
 }
 
-/// The table of places in the arena holding an address, in the data, each
-/// entry as narrow as an arena can be long: its datum, how wide each entry
-/// is, and how many there are.
+/// Writes the table of the arena's addresses to the data. An entry is as wide
+/// as the largest arena needs.
 fn relocation_table(
     output: &mut Program,
     arena: DataId,
@@ -328,7 +329,7 @@ fn relocation_table(
 }
 
 impl Reached {
-    /// `id` and everything it names, each once, in the order first reached.
+    /// Adds `id` and everything it refers to.
     fn visit(&mut self, source: &Program, id: KnownId) {
         let mut pending = vec![id];
         while let Some(id) = pending.pop() {
@@ -357,20 +358,21 @@ struct Laying<'a> {
     word_bits: u16,
     word: u64,
     bytes: Vec<u8>,
-    /// Where each address an object holds lies, in bytes into the arena.
+    /// The offset in the arena of each address that an object contains.
     places: Vec<u64>,
-    /// Each natural too wide to be held in place, laid out once, by its
-    /// magnitude.
+    /// The offset of each natural that is too large for a word. Equal naturals
+    /// share one object.
     naturals: HashMap<Vec<u8>, u64>,
 }
 
 impl Laying<'_> {
-    /// How many bytes `known` takes, rounded to a word.
+    /// Returns the size of `known` in bytes, rounded up to a word.
     fn size(&self, known: &Known) -> u64 {
         let packed = &self.packed[known.shape.index()];
         let laid = if known.tag.is_some() && self.header.is_in_address() {
-            // A cell holding nothing is followed by a word of ones, so that
-            // its count reads as all ones past where its address points.
+            // A count can be read with the tag's code still in the address, a
+            // few bytes too far. The word of ones after a cell without fields
+            // makes that read give all ones, which means immortal.
             self.header.fields() + packed.size.max(self.word)
         } else if known.tag.is_some() {
             self.header.fields() + packed.size
@@ -399,7 +401,8 @@ impl Laying<'_> {
         self.bytes[from..from + laid.len()].copy_from_slice(&laid);
     }
 
-    /// Lay `known` out at `at`, each object it names where `offsets` says.
+    /// Writes `known` at `at`. `offsets` has the locations of the objects it
+    /// refers to.
     fn object(&mut self, known: &Known, at: u64, offsets: &HashMap<KnownId, u64>) {
         let all = self.packed;
         let packed = &all[known.shape.index()];
@@ -441,8 +444,8 @@ impl Laying<'_> {
         }
     }
 
-    /// What one leaf of `class` holds, and whether that is an address into
-    /// the arena, which the entry patches.
+    /// Encodes one leaf of `class`. If it is an address, the result is an
+    /// offset into the arena, which the entry adjusts.
     fn leaf(
         &mut self,
         leaf: &KnownLeaf,
@@ -465,9 +468,8 @@ impl Laying<'_> {
         }
     }
 
-    /// Where the natural of `magnitude` lies, laid out after everything
-    /// else the first time it is asked for: immortal, as the natural
-    /// runtime lays out any constant it holds.
+    /// Returns the offset of the natural with this magnitude. The first request
+    /// writes it after all other objects, as an immortal natural.
     fn natural(&mut self, magnitude: &[u8]) -> u64 {
         let digits = BigUint::from_bytes_le(magnitude).to_bytes_le();
         if let Some(&at) = self.naturals.get(&digits) {

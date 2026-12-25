@@ -1,5 +1,5 @@
-# A list whose elements are a recursive type with two words beside its tail
-# did not build: "a known spine of wide steps".
+# The elements of this list have a recursive type with two words beside its
+# tail. The build failed with "a known spine of wide steps".
 
 package {}
 

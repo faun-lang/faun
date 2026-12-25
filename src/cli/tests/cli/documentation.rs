@@ -1,5 +1,5 @@
-//! `faun docs`: the standard library's website, and what a package's
-//! exports keep off its pages.
+//! Tests of `faun docs`: the standard library's website, and the definitions
+//! that a package doesn't export, which stay off its pages.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,7 +51,7 @@ fn documents_standard_library() {
     assert!(read(&site.join("combinatorics/index.html")).contains(r#"href="../style.css""#));
     let index = read(&site.join("search-index.js"));
     assert!(index.contains(r#"["List.map","List.html#map","#));
-    // This one's type is on the line below its name.
+    // The type of `fold_lines!` is on the line below its name.
     assert!(index.contains(r#""host/Stdin.html#fold_lines!","(Stdin, s, "#));
     assert!(index.contains("List(a) -> a where a.zero : a & a.add : (a, a) -> a"));
     assert!(index.contains(
@@ -280,8 +280,8 @@ const WASI_SHAPES: &str = "# Shapes.\n#\n# Printed as text.\n\n\
     # The same shape, shown again.\n  again : Shape -> Shape\n  again(shape) -> shape\n)\n\n\
     # How much a shape covers.\narea : Shape -> Nat\narea(shape) -> shape.width * shape.height\n";
 
-/// The website of a package with a root module for each of two targets, given
-/// out of order.
+/// Builds the website of a package that has a root module for each of two
+/// targets. The modules are given out of order.
 fn document_shapes(scratch: &Package) -> PathBuf {
     let linux = scratch.write("linux/shapes.fn", LINUX_SHAPES);
     let wasi = scratch.write("wasi/shapes.fn", WASI_SHAPES);

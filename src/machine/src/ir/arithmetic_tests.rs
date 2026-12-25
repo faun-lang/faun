@@ -110,7 +110,8 @@ fn lowers_runtime_arithmetic_to_operations() {
         });
         program.set_entry(main);
         barb::test_support::validate(program).unwrap();
-        // Isolate lowering from laws such as mod(n, n) = 0.
+        // Run only these passes, so that laws such as `mod(n, n) = 0` don't
+        // simplify the operation away before it is lowered.
         barb::test_support::structural(program);
         barb::test_support::normalize(program);
         barb::test_support::fold(program);
@@ -204,8 +205,8 @@ fn refines_bounds_after_early_exit() {
     assert!((0..machine.values_count()).all(|at| machine.class(ValueId::at(at)) != Class::Natural));
 }
 
-/// A word and a number wider than one, at each narrow word: the sum is more
-/// than a word holds.
+/// Tests a word with a number wider than a word, on targets with narrow words.
+/// The sum can be larger than a word holds.
 #[test]
 fn evaluates_word_with_wider_number_at_the_wider() {
     use super::split_tests::{Signature, pairs, program, same};
@@ -240,9 +241,11 @@ fn evaluates_word_with_wider_number_at_the_wider() {
     }
 }
 
-/// What a result was proved to be holds of it as evaluated, so one narrower
-/// than its operands is read as it stands. One wider than a word, or a
-/// natural, is converted.
+/// A result is known to fit the bounds that were proved for it.
+///
+/// If it is narrower than the operands, it can therefore be read without a
+/// conversion that truncates. A result wider than a word, or one from a
+/// natural, needs a normal conversion.
 #[test]
 fn reads_a_proved_result_without_truncating_it() {
     use super::split_tests::program;
@@ -266,8 +269,9 @@ fn reads_a_proved_result_without_truncating_it() {
     }
 }
 
-/// A wide number divided by a word: the quotient's least is past what the
-/// word can be, and the divisor keeps its own values all the same.
+/// Tests dividing a wide number by a word when the least possible quotient is
+/// greater than any word. The bounds of the quotient must not be applied to the
+/// divisor.
 #[test]
 fn divides_by_a_word_below_the_quotients_least() {
     use super::split_tests::{Signature, program, same};
@@ -321,9 +325,8 @@ fn joins_word_with_wider_number_at_the_wider() {
     assert_eq!(word.widest(Class::Word, Class::fixed(64)), Class::Word);
 }
 
-/// A word holds a bounded number no wider than itself, whatever the target:
-/// on a 16-bit word a 17-bit number is two words, on a 64-bit word every
-/// bounded number is one.
+/// A bounded number fits in a word if it has no more bits than the word. On a
+/// 16-bit target, a 17-bit number takes two words.
 #[test]
 fn word_holds_numbers_no_wider_than_itself() {
     let zero = Class::Bounded(barb::Bounds::at(0));
@@ -340,14 +343,14 @@ fn word_holds_numbers_no_wider_than_itself() {
         assert!(!Class::Natural.fits(Class::Word, word));
         assert!(!Class::Word.fits(Class::fixed(word_bits), word));
         assert!(!Class::Address.fits(Class::Word, word));
-        // Between two bounded numbers the word says nothing.
+        // The word's width doesn't matter between two bounded numbers.
         assert!(Class::fixed(40).fits(Class::fixed(48), word));
         assert!(!Class::fixed(48).fits(Class::fixed(40), word));
     }
 }
 
-/// A word and a number wider than one reach a join, a comparison and a
-/// monus, at each narrow word: none loses what the word does not hold.
+/// Tests joining, comparing and subtracting a word and a wider number, on
+/// targets with narrow words. The upper bits of the wider number must be kept.
 #[test]
 fn keeps_wider_number_joined_or_compared_with_word() {
     use super::split_tests::{Signature, pairs, program, same};
@@ -390,8 +393,11 @@ fn keeps_wider_number_joined_or_compared_with_word() {
     }
 }
 
-/// A power is built up from one, and its exponent halved down to zero,
-/// below the least of either: three or two to an exponent of three to nine.
+/// Computing a power starts with one and halves the exponent until it is zero.
+///
+/// Both are below the least values that the result and the exponent can have,
+/// so the bounds of those must not be applied. The test uses exponents from
+/// three to nine.
 #[test]
 fn powers_pass_below_their_least() {
     let exponent = Class::Bounded(barb::Bounds {

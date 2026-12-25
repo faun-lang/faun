@@ -1,8 +1,8 @@
-//! Why a type was expected.
+//! Explains in an error why a type was expected.
 //!
 //! The code that expects a type passes its [`Cause`], and [`Checker::explain`]
-//! adds it to the error. A type that is still unknown can only fail later, so
-//! its cause is kept by the expression's place until then.
+//! adds it to the error. If the type is still unknown, the error can only come
+//! later. The cause is then stored under the location of the expression.
 
 use super::render::{differ, is_small, show};
 use super::{Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h};
@@ -15,13 +15,13 @@ pub(super) enum Cause {
     /// Code whose type the language fixes.
     Language(Expectation),
     Argument(Argument),
-    /// A value that has the same type, as the other operand has.
+    /// Another value that must have the same type, such as the other operand.
     Equal(Alike, TypedSpan),
-    /// A value that contains the type, as a matched value does.
+    /// A value whose type contains the expected type, such as a matched value.
     Containing(TypedSpan),
     ParameterType(Span),
     Join(usize),
-    /// Whatever expects the list, tuple or record at this span.
+    /// The cause that is stored for the list, tuple or record at this span.
     Within(Span),
 }
 
@@ -92,8 +92,8 @@ impl Checker<'_> {
         })
     }
 
-    /// Keep why `expression` is expected to have a type, if its own is not
-    /// known yet.
+    /// Stores the reason that `expression` is expected to have a type, if its
+    /// own type isn't known yet.
     pub(super) fn record_cause(
         &mut self,
         module: ModuleId,
@@ -116,7 +116,8 @@ impl Checker<'_> {
             Cause::Join(join) => self.outer_span(join),
             _ => None,
         };
-        // Derived code has one span throughout, and would explain itself.
+        // All the code of a derived member has the same span, so the stored
+        // cause would refer to itself.
         if outer != Some(span) {
             self.work.causes.insert(ModuleSite { module, span }, cause);
         }
@@ -134,8 +135,8 @@ impl Checker<'_> {
         }
     }
 
-    /// `expected` is the type at fault, if the cause applies to it directly and
-    /// not to a value around it.
+    /// Adds the cause to the error. `expected` is the type at fault, or `None`
+    /// if the cause applies to a value that contains it.
     pub(super) fn explain(
         &self,
         error: PassError,
@@ -143,7 +144,8 @@ impl Checker<'_> {
         cause: Cause,
         expected: Option<Ty>,
     ) -> PassError {
-        // A help already says what to write, as for a misspelled constructor.
+        // A help already says what to write, for example when a constructor is
+        // misspelled.
         if !error.advice.help().is_empty() {
             return error;
         }
@@ -227,8 +229,8 @@ impl Checker<'_> {
         }
     }
 
-    /// The top-level value `wrong` names, where its own body would fit
-    /// what is expected and another use decided its type.
+    /// The top-level value that `wrong` names, if its own definition allows the
+    /// expected type and another use decided its type.
     fn decided_elsewhere(&self, wrong: Part<'_>) -> Option<Symbol> {
         let h::ExprKind::Call(callee, arguments) = &wrong.expression.kind else {
             return None;
@@ -240,9 +242,11 @@ impl Checker<'_> {
         (arguments.is_empty() && self.could_be(own, wrong.expected)).then_some(name)
     }
 
-    /// Whether `own`, as its definition left it, with each unknown type
-    /// standing for any, could be `expected`. Rows count as fitting, so
-    /// this errs toward yes.
+    /// Returns whether a definition of type `own` could also have the type
+    /// `expected`, if each unknown type can be any type.
+    ///
+    /// Any two records match, and so do any two tag rows, so the answer can be
+    /// yes when it should be no.
     pub(super) fn could_be(&self, own: Ty, expected: Ty) -> bool {
         let expected = self.env.infer.resolve(expected);
         let all = |left: &[Ty], right: &[Ty]| {
@@ -284,8 +288,9 @@ impl Checker<'_> {
         }
     }
 
-    /// Elements share one inferred type, so each is judged by what is written:
-    /// in `[1, "a"]`, `1` was inferred to be a `Str` but can be a `Nat`.
+    /// Returns whether a part has the wrong type, judging by how it is written.
+    /// Elements of a list share one inferred type. In `[1, "a"]`, `1` was
+    /// inferred to be a `Str` but can be a `Nat`.
     fn is_wrong(&self, module: ModuleId, part: Part<'_>, evidence: Evidence) -> bool {
         let Part {
             expression,
@@ -295,7 +300,8 @@ impl Checker<'_> {
         if self.is_numeral(ModuleSite { module, span }) {
             return evidence == Evidence::Any && !self.is_numeric(expected);
         }
-        // The fields an update copies can be wrong too.
+        // The fields that an update copies can be wrong too, so an update isn't
+        // judged by its written fields alone.
         if !matches!(expression.kind, h::ExprKind::Update(..))
             && let Some(parts) = self.parts(part)
         {
@@ -314,14 +320,16 @@ impl Checker<'_> {
             .resolve(ty.expect("a checked expression has a type"))
     }
 
-    /// The type of an expression in the definition being checked.
+    /// The type inferred for an expression, if it is in the definition being
+    /// checked.
     pub(super) fn recorded_type(&self, expression: &h::Expr) -> Option<Ty> {
         let mut recorded = self.work.expression_types.iter().rev();
         let typed = recorded.find(|typed| typed.site == expression.site)?;
         Some(typed.ty)
     }
 
-    /// The parts of a written value, if it has the form that is expected.
+    /// The parts of a value, each with the type expected of it. Returns `None`
+    /// if the value isn't written in the form that the type requires.
     fn parts<'e>(
         &self,
         Part {
@@ -375,7 +383,7 @@ struct Part<'e> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Evidence {
-    /// Types that were known before anything was expected of them.
+    /// Only types that were known before anything was expected of them.
     Known,
     Any,
 }

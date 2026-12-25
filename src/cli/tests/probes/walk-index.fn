@@ -1,5 +1,5 @@
-# The elements of a list of `n` naturals, added up: a walk over the
-# positions, reading each with `get`.
+# Adds up the elements of a list of `n` naturals. This version counts through
+# the positions and reads each element with `get`.
 
 package {}
 

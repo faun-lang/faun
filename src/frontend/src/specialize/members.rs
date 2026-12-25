@@ -17,10 +17,12 @@ impl From<Defect> for Undischarged<'_> {
 }
 
 impl Specializer<'_> {
-    /// A site's type at this specialization. A type variable nothing pinned
-    /// -- the element of `[]` in `[].len()` -- is `Nat`, as in Ori: no value
-    /// of it is ever built, so which type it is cannot be seen. A row's
-    /// rest nothing pinned holds no tags instead.
+    /// Returns the type of a site in this specialization.
+    ///
+    /// If nothing determines a type variable, it becomes `Nat`. An example is
+    /// the element type of `[]` in `[].len()`. No value of that type is ever
+    /// built, so the choice can't be observed. If nothing determines the rest
+    /// of a row, it has no more tags.
     pub(super) fn site_type(
         &self,
         template: &Ty,
@@ -39,8 +41,8 @@ impl Specializer<'_> {
         substitute_type(template, &defaulted, self.symbols)
     }
 
-    /// The type of `owner`'s field `name`, where it is a record having it
-    /// or a declared type whose record does.
+    /// Returns the type of the field `name`, if `owner` is a record that has it
+    /// or wraps such a record.
     pub(super) fn field_type(&self, owner: Type, name: Symbol) -> Result<Option<Type>, Defect> {
         let record = match owner.kind() {
             TypeKind::Record(_) => Some(owner),
@@ -53,7 +55,7 @@ impl Specializer<'_> {
         Ok(field.map(|(_, ty)| *ty))
     }
 
-    /// The method `target` calls, as specialized here.
+    /// Returns the method that `target` calls in this specialization.
     pub(super) fn target_name(
         &self,
         target: &t::Target,
@@ -68,8 +70,8 @@ impl Specializer<'_> {
         }
     }
 
-    /// A call of method `name` on `arguments`, the receiver first, answering
-    /// `ty`.
+    /// Requests the method `name` and returns a call of it whose result is
+    /// `ty`. The first of `arguments` is the receiver.
     pub(super) fn method_call(
         &mut self,
         module: ModuleId,
@@ -97,7 +99,7 @@ impl Specializer<'_> {
         Ok(ExprKind::DirectCall(key, arguments))
     }
 
-    /// Which method of `owner` is its `member`.
+    /// Returns the method that implements `member` for `owner`.
     pub(super) fn implementation(&self, owner: Type, member: Symbol) -> Result<Symbol, Defect> {
         if self.is_structural(member, std::slice::from_ref(&owner)) {
             return Ok(member);
@@ -111,12 +113,12 @@ impl Specializer<'_> {
             .ok_or_else(|| defect("a type lacks a member its bound requires"))
     }
 
-    /// Fix what a definition's bounds determine.
+    /// Finds the types that a definition's bounds determine.
     ///
-    /// Once an owner is known, its member's implementation gives the types of
-    /// the member's other positions, which may be all that gives a variable
-    /// its type. Where nothing determines a variable, only a numeral has a
-    /// default.
+    /// Once an owner's type is known, the method that implements the member
+    /// gives the types of its other parameters and its result. For some type
+    /// variables, this is the only thing that does. If nothing determines a
+    /// variable, it has a default only if a numeral requires it.
     pub(super) fn discharge<'b>(
         &self,
         bounds: &'b [InferredBound],
@@ -168,7 +170,8 @@ impl Specializer<'_> {
         substitute_type(&ty, &HashMap::default(), self.symbols).ok()
     }
 
-    /// Equate a bound with the member of `owner` that implements it.
+    /// Equates the type that a bound requires with the type of the member of
+    /// `owner` that implements it.
     fn meet(
         &self,
         bound: &InferredBound,
@@ -209,8 +212,9 @@ pub(super) fn equate_implementation(
     let View::Function(parameters, result) = implementation.view() else {
         return true;
     };
-    // The receiver fixes a method. A member of the type is fixed by its
-    // result where that is the type itself.
+    // The receiver of a method has the owner's type. A member reached through
+    // its type has no receiver, so only its result can determine the owner, if
+    // the result has the owner's type.
     if required.reach == Reach::Type {
         equations.equate(result, required.owner);
     } else if let Some(receiver) = parameters.first() {

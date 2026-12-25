@@ -1,7 +1,8 @@
-//! A constant is evaluated once, however often it is named: one that does
-//! work and is named in a walk is evaluated by the entry and passed down,
-//! one that folds is a known value, and one read once is left where it is
-//! read, to be fused with what reads it.
+//! Tests that a constant is evaluated once, however often it is named.
+//!
+//! If a constant does work and is named in a walk, the entry evaluates it and
+//! passes it down. If it folds, it is a known value. If it is read once, it
+//! stays where it is read, so that it can be fused with its reader.
 
 use crate::support::{Counted, Package, crc32, run_counting_fuel};
 use faun_x86_64::X86_64_LINUX;
@@ -47,8 +48,8 @@ struct Found {
     taken: bool,
 }
 
-/// The parameter a field passed on its own was a field of: `map.closed`
-/// for `map.closed.2`.
+/// Returns the parameter that a field belongs to. A field can be passed as a
+/// parameter of its own, such as `map.closed.2` for `map.closed`.
 fn unpacked(name: &str) -> &str {
     let mut name = name;
     while let Some((owner, field)) = name.rsplit_once('.')
@@ -89,9 +90,9 @@ fn builds_walked_table_once() {
         assert_eq!(written.trim(), crc32(&bytes[..len]).to_string());
         spent.push(fuel);
     }
-    // Building the table costs far more than a byte. Built once, 64 more
-    // bytes cost a fraction of what the first 64 and the table did; built
-    // once a byte, they would cost about as much again.
+    // Building the table costs far more than reading a byte. If the table is
+    // built once, 64 more bytes cost a fraction of the first 64 and the table.
+    // If it were built for every byte, they would cost about as much again.
     let (first, both) = (spent[0], spent[1]);
     assert!(
         (both - first) * 3 < first,
@@ -158,9 +159,9 @@ fn folds_constant_to_value() {
     );
 }
 
-/// The range fused into its sum passes its count on as the list's length,
-/// which is known when the count is, so the walk is evaluated before the
-/// program runs.
+/// When the range is fused into its sum, the length of the list is the range's
+/// count. That is known here, so the whole walk is evaluated before the program
+/// runs.
 #[test]
 fn folds_fused_range_of_known_count() {
     let package = Package::new(
@@ -191,8 +192,9 @@ fn folds_fused_range_of_known_count() {
     );
 }
 
-/// A map built by a call whose argument is written in place, so it is
-/// closed though named inside the definition the walk calls for each byte.
+/// The call `keys(192)` has a constant argument, so it is closed and can be
+/// evaluated once. It is named inside `lookup`, which the walk calls for each
+/// byte.
 const CLOSED: &str = r"
     keys : Nat -> Map(Nat, Nat)
     keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
@@ -238,8 +240,9 @@ fn computes_walked_closed_call_once() {
         assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
         spent.push(fuel);
     }
-    // Built once, 64 more bytes cost a fraction of the first 64 and the
-    // map; built once a byte, they would cost about as much again.
+    // If the map is built once, 64 more bytes cost a fraction of the first 64
+    // and the map. If it were built for every byte, they would cost about as
+    // much again.
     let (first, both) = (spent[0], spent[1]);
     assert!(
         (both - first) * 3 < first,
@@ -336,8 +339,9 @@ fn computes_closed_argument_once() {
     );
 }
 
-/// A closed call that would not come back for longer than anyone waits,
-/// written in a branch, and in a helper given a closed argument.
+/// The call to `rounds` is closed, but it would run for longer than anyone
+/// waits. `chosen` calls it in a branch, and `helped` calls it through `less`
+/// with a constant argument.
 #[test]
 fn leaves_endless_closed_call_in_its_branch() {
     let package = Package::new(

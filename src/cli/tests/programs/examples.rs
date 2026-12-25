@@ -168,8 +168,8 @@ fn helper_takes_stream_or_fake() {
     );
 }
 
-/// The status is 0 whichever variant of the `Result` the program returns, since
-/// `run!` and `run_stdin!` print any value alike.
+/// `run!` and `run_stdin!` print whatever value the app returns. An `Error` is
+/// printed like any other value, and the status is 0.
 #[test]
 fn runners_print_result() {
     let constant_app = support::Package::new(
@@ -212,8 +212,9 @@ fn runners_print_result() {
     );
 }
 
-/// `try_run!` and `try_run_stdin!` keep an error out of the output and in the
-/// status.
+/// When the app returns an `Error`, `try_run!` and `try_run_stdin!` report it
+/// on standard error and exit with status 1. They print nothing to standard
+/// output.
 #[test]
 fn try_runners_report_error() {
     let app = "check(size) if size > 3 then Error(\"too long\")
@@ -307,8 +308,8 @@ fn forwarded_failure_continues() {
     );
 }
 
-/// Printing returns `{}`, and a print that cannot be written finishes the
-/// program with status 1, whatever it would have finished with.
+/// Printing returns `{}`, so the program can't see that a print failed. The
+/// program ends there with status 1, whatever status it would have exited with.
 #[test]
 fn printing_finishes_when_output_fails() {
     let package = support::Package::new(
@@ -396,7 +397,8 @@ fn run(package: &support::Package, args: &[&str], input: &str) -> Answered {
     Answered { status, written }
 }
 
-/// Whether a program built from `source` prints `before`, then hangs.
+/// Returns whether a program built from `source` prints `before` and then keeps
+/// running.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn hangs(name: &str, source: &str) -> bool {
     let package = support::Package::new(name, source);
@@ -423,7 +425,6 @@ fn hangs(name: &str, source: &str) -> bool {
     running
 }
 
-/// Nothing rejects the loop, so the build succeeds.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn diverging_call_hangs() {
@@ -456,8 +457,11 @@ fn endless_list_hangs_where_its_length_is_read() {
     ));
 }
 
-/// Definitions with a base case their arguments never reach, and an
-/// expression reading only a value or a size known in advance.
+/// Each entry has a name, definitions whose base case is never reached, and an
+/// expression that calls them.
+///
+/// The expression reads only a value or a size that is known in advance, so the
+/// compiler could wrongly leave the call out.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const MISSED_BASE_CASES: [[&str; 3]; 5] = [
     [
@@ -527,8 +531,9 @@ fn drops_recursion_known_to_end_where_its_result_is_known() {
     assert!(!lowered.stdout.contains("walk"), "{}", lowered.stdout);
 }
 
-/// The 6502 passes arguments past the fourth in a cell its caller creates,
-/// and the call ends the caller, so nothing may be released after it.
+/// The call never returns, so nothing may be released after it. The five
+/// numbers move one place on each call, so an argument that is overwritten too
+/// early changes the sum.
 #[test]
 fn diverging_five_argument_call() {
     let package = support::Package::new(
@@ -560,8 +565,9 @@ fn diverging_five_argument_call() {
     }
 }
 
-/// The 6502 once computed the arm's result into one byte of the `if`'s
-/// place and left the byte above unchanged, so `223` printed as `65503`.
+/// The arm's result is one byte, and the value of the `if` is two bytes wide.
+/// The 6502 must clear the high byte too. If it left that byte unchanged, `223`
+/// would print as `65503`.
 #[test]
 fn arm_byte_prints_unchanged() {
     let package = support::Package::new(
@@ -589,9 +595,11 @@ fn arm_byte_prints_unchanged() {
     }
 }
 
-/// Counts run from 0 to 70, past every word's width, where a word shifts
-/// to 0. Each type is its own program, so the 6502's image contains one
-/// type's shifts.
+/// Shift counts run from 0 to 70, which is past the width of every fixed-width
+/// type. Shifting by the width or more gives 0.
+///
+/// Each type is tested in a program of its own, so that the 6502's image
+/// contains the shifts of only one type.
 #[test]
 fn shift_operators_match_methods() {
     for (name, width, expected) in [
@@ -696,8 +704,8 @@ fn run_on(target: &str, entry: &Path, input: &[u8]) -> Ran {
     support::faun(&["run", "--target", target], entry, &[], input)
 }
 
-/// The stack is limited to eight megabytes, as a shell usually starts it,
-/// so the call runs out of room wherever this runs.
+/// The stack is limited to eight megabytes, a shell's usual limit, so that the
+/// recursion runs out of stack wherever the test runs.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn reports_stack_overflow() {
@@ -795,9 +803,11 @@ fn poll_until<T>(deadline: std::time::Instant, mut poll: impl FnMut() -> Option<
     None
 }
 
-/// A child counts only once its first argument is the image `faun` wrote,
-/// named after the package, so `faun` about to become the program is not
-/// taken for it.
+/// Returns the process of the program that `faun run` started.
+///
+/// The child is a copy of `faun` until it becomes the program. So a child
+/// counts only once its first argument is the image that `faun` wrote, which is
+/// named after the package.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn find_running_program(faun: u32, package: &str) -> Option<u32> {
     let image = format!("faun-run-{faun}/{package}");
@@ -812,7 +822,7 @@ fn find_running_program(faun: u32, package: &str) -> Option<u32> {
         else {
             continue;
         };
-        // A process may end while it is read; it is then skipped.
+        // The process may have ended since the directory was listed.
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
@@ -906,8 +916,8 @@ fn ported_programs_pass() {
     }
     files.sort();
     assert!(files.len() >= 40, "{files:?}");
-    // Each file is its own program, and together they are most of the
-    // suite's time: run on one thread, the slowest waits on all the rest.
+    // Each file is a program of its own, and together they take most of the
+    // suite's time, so they run in parallel.
     std::thread::scope(|scope| {
         let runs: Vec<_> = files
             .iter()
@@ -922,9 +932,9 @@ fn ported_programs_pass() {
     });
 }
 
-/// The macOS entries run only on a Mac, and are built everywhere. A program
-/// loads `AppKit` only where it opens a window, though every poller can wait
-/// for one.
+/// The macOS entries run only on a Mac but can be built anywhere. A program
+/// must load `AppKit` only if it opens a window, even though any poller can
+/// wait for a window.
 #[test]
 fn macos_programs_load_appkit_only_for_a_window() {
     let directory = support::Package::new("macos-images", "main!(host) -> host.exit!(0)");
@@ -949,8 +959,9 @@ fn macos_programs_load_appkit_only_for_a_window() {
     }
 }
 
-/// An entry named for a target, such as `aarch64-macos.fn`, opens what
-/// only that target's host has, so it is tested only on that target.
+/// Returns whether the entry is named for a target other than this machine's,
+/// such as `aarch64-macos.fn`. Such an entry uses parts of the host that only
+/// its target has, so it is tested only there.
 fn is_for_another_target(path: &Path) -> bool {
     let own = if cfg!(target_os = "macos") {
         "aarch64-macos"
@@ -965,8 +976,9 @@ fn is_for_another_target(path: &Path) -> bool {
         .is_some_and(|stem| stem != own && targets.join(stem).is_dir())
 }
 
-/// An inner module resolves its imports from its library's root,
-/// `src/<library>.fn`, so it is no package by itself.
+/// Returns whether the file is an inner module of a library. Its imports are
+/// resolved from the library's root, `src/<library>.fn`, so it can't be tested
+/// as a package by itself.
 fn is_inner_module(path: &Path) -> bool {
     let Some(src) = path.parent() else {
         return false;
@@ -985,9 +997,9 @@ fn syntax_examples_pass() {
     assert_eq!(count, 211);
 }
 
-/// This runs as `faun test` does, since its floats are the machine's own.
-///
-/// It infers every type the benchmarks game's n-body writes.
+/// This is the n-body program of the benchmarks game without its types, so the
+/// compiler has to infer all of them. It is run as `faun test` runs it, because
+/// its floats are the machine's own.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn nbody_untyped_passes() {
@@ -1216,7 +1228,8 @@ fn open_returns_error_kind() {
 
 /// Linux returns 100000 bytes in more than one draw.
 ///
-/// The 6502 has no generator, so a program asking for one is rejected there.
+/// The 6502 has no random generator, so a program that asks for one is rejected
+/// there.
 #[test]
 fn entropy_draws_exact_count() {
     let package = support::Package::new(
@@ -1382,7 +1395,8 @@ fn wall_clock_returns_time() {
     );
 }
 
-/// Nothing says how late a sleep may wake, so nothing here asks.
+/// A sleep may wake up late by any amount, so this test checks only that it
+/// doesn't wake up early.
 #[test]
 fn sleep_never_wakes_early() {
     let package = support::Package::new(
@@ -1404,8 +1418,8 @@ fn sleep_never_wakes_early() {
            host.exit!((long_enough & on_time).select(0, 1))
          )",
     );
-    // macOS sleeps by a loop of its own, which runs only on a Mac and is
-    // built everywhere else.
+    // On macOS, `sleep!` is a loop of the host's own. It can run only on a Mac,
+    // so on other machines the program is only built.
     let image = package.entry().with_file_name("sleep");
     let image = image.to_str().unwrap();
     let mac: &[&str] = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
@@ -1489,8 +1503,9 @@ fn try_each_stops_at_the_first_error() {
     }
 }
 
-/// An empty list left by dropping too many must start inside its buffer, as
-/// a push writes before where it starts.
+/// Dropping more elements than a list has leaves an empty list. The start of
+/// that list must still be inside its buffer, because a push writes the new
+/// element just before the start.
 #[test]
 fn push_after_dropping_past_end() {
     let package = support::Package::new(
@@ -1515,8 +1530,9 @@ fn push_after_dropping_past_end() {
     }
 }
 
-/// A known divisor becomes a multiplication, and equality asked through an
-/// order becomes equality alone.
+/// The compiler turns a division by a known number into a multiplication. It
+/// turns an equality that is defined through an order into a plain equality
+/// test.
 #[test]
 fn constant_division_and_equality() {
     let package = support::Package::new(
@@ -1541,7 +1557,7 @@ fn constant_division_and_equality() {
            host.exit!(0)
          )",
     );
-    // It is too large for the 6502.
+    // The program is too large for the 6502.
     for target in ["x86_64-linux", "wasm32-wasi"] {
         let Ran {
             status,
@@ -1660,8 +1676,8 @@ const FILES_AT_PLACES: &str = "import faun {close_after!}
            Ok([\"${first}\", \"${placed}\", \"${second}\", \"${far.is_error()}\"])
          )";
 
-/// A read at a place leaves the reads in order where they were, and a write
-/// past the end fills what comes before it with zeros.
+/// `read_at!` doesn't change where the next `read_some!` starts. `write_at!`
+/// past the end of the file fills the gap with zeros.
 #[test]
 fn files_are_read_and_written_at_places() {
     let package = support::Package::new("files-at-places", FILES_AT_PLACES);
@@ -1681,8 +1697,9 @@ fn files_are_read_and_written_at_places() {
     }
 }
 
-/// Pieces short enough to lie in the list of them are written from there, and
-/// more than one call takes are written by several.
+/// A piece that is short enough to be stored inside the list of pieces is
+/// written from there. If there are more pieces than one call takes, several
+/// calls write them.
 #[test]
 fn short_pieces_are_written() {
     let package = support::Package::new(
@@ -1717,8 +1734,9 @@ fn short_pieces_are_written() {
     }
 }
 
-/// A read returns a count or `-errno` beside its bytes; cutting an error's
-/// high bits off would leave it a count of zero, the end.
+/// A read returns a byte count, or `-errno` if it fails. If the error's high
+/// bits were cut off, it would look like a count of zero, which means the end
+/// of the file.
 #[test]
 fn failed_read_returns_error() {
     let package = support::Package::new(
@@ -1772,10 +1790,9 @@ fn appends_are_linear() {
     assert_eq!(package.run(), 20000 % 256);
 }
 
-/// Sixty levels are 2^60 leaves, which building them all would never finish.
-///
-/// Leaving the rest out is allowed rather than promised, so this tests the
-/// compiler, not the language.
+/// Building all 2^60 leaves would never finish. The language allows the
+/// compiler to leave out the ones that nothing reads but doesn't promise it, so
+/// this tests the compiler.
 #[test]
 fn first_answer_stops_search() {
     let package = support::Package::new(
@@ -1791,9 +1808,11 @@ fn first_answer_stops_search() {
     assert_eq!(package.run(), 0);
 }
 
-/// On a tree of sixteen, the expected leaves were computed manually.
+/// The expected leaves of the `small` trees, which have sixteen leaves each,
+/// were worked out by hand.
 ///
-/// This tests the compiler, not the language.
+/// The language doesn't promise that a walk stops early, so this tests the
+/// compiler.
 #[test]
 fn first_answer_stops_walk() {
     let package = support::Package::new(
@@ -1826,8 +1845,8 @@ fn first_answer_stops_walk() {
     assert_eq!(package.run(), 56);
 }
 
-/// A copy of the long list per join would not finish two hundred thousand
-/// joins.
+/// If each join copied the long list, two hundred thousand joins would take too
+/// long to finish.
 #[test]
 fn joins_before_list_are_linear() {
     let package = support::Package::new(

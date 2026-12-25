@@ -1,6 +1,7 @@
-//! Represent checked HIR with elaboration decisions on each occurrence.
+//! The program after checking. Each expression has its type and what the
+//! checker decided about it, such as the method that a call uses.
 //!
-//! Generic bounds and numerals remain explicit until specialization.
+//! Generic bounds and numerals of generic types stay until specialization.
 
 use crate::literal::{Notation, Sign};
 use num_bigint::BigUint;
@@ -23,8 +24,8 @@ pub struct Program {
     pub data: HashMap<Symbol, crate::declarations::Data>,
     #[serde(serialize_with = "crate::sorted::map")]
     pub members: HashMap<(Symbol, Symbol), Symbol>,
-    /// Validate every narrowed numeral after checking its conversion, even if
-    /// no call can reach the numeral.
+    /// The numerals that are converted at compile time. Each conversion is
+    /// checked, even if no call can reach the numeral.
     pub narrowed: Vec<Written>,
     /// The arithmetic written between plain numbers.
     #[serde(serialize_with = "crate::sorted::map")]
@@ -37,24 +38,26 @@ pub struct Program {
     pub(crate) deciding_uses: HashMap<Symbol, ModuleSite>,
 }
 
-/// What stands for one number however the program runs. A name bound to one
-/// is the number itself.
+/// A number that is the same however the program runs. A name bound to such a
+/// number counts as the number itself.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Plain {
     Numeral(BigUint),
     /// The arithmetic at this site.
     Arithmetic(SiteId),
-    /// A top-level value, which may turn out to be no plain number.
+    /// A top-level value. It may turn out not to be a plain number.
     Value(Symbol),
 }
 
-/// An operator between plain numbers, whose result is exact or an error.
+/// An operator between plain numbers. It is an error if the type can't hold the
+/// exact result.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Arithmetic {
     pub operator: ArithmeticOperator,
     pub sides: [Plain; 2],
     pub at: ModuleSite,
-    /// Its type, except in a generic definition, whose uses decide it.
+    /// The type of the result. It is `None` in a generic definition, whose uses
+    /// decide the type.
     pub ty: Option<Ty>,
     /// The top-level value it is written in.
     pub value: Option<Symbol>,
@@ -94,7 +97,7 @@ pub struct Function {
     pub span: Span,
     pub name: Symbol,
     pub scheme: InferredScheme,
-    /// The compiler supplies some definitions, and infers some types.
+    /// `None` if the compiler generated the definition or inferred its type.
     pub signature: Option<WrittenSignature>,
     pub definition: Definition,
 }
@@ -103,7 +106,8 @@ pub struct Function {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WrittenSignature {
     pub span: Span,
-    /// The type of each parameter, or none where an alias gives them all.
+    /// Where each parameter's type is written. Empty if an alias stands for the
+    /// whole function type.
     pub parameters: Vec<Span>,
 }
 
@@ -134,12 +138,13 @@ pub enum Definition {
     Body(Clauses),
 }
 
-/// The clauses of a function. A program calls few of a library's functions,
-/// so a snapshot holds each one's clauses as bytes of their own, and they
-/// are read once something asks for them.
+/// The clauses of a function, which a snapshot stores as separate bytes for
+/// each function. They are decoded when they are first needed, because a
+/// program calls few of a library's functions.
 #[derive(Clone)]
 pub struct Clauses {
-    /// Empty where the clauses did not come from a snapshot.
+    /// The encoded clauses. Empty if the clauses didn't come from a snapshot or
+    /// may have been changed since.
     written: Box<[u8]>,
     read: OnceCell<Vec<Clause>>,
 }
@@ -223,19 +228,25 @@ pub struct Clause {
     pub signature: Signature,
     pub bounds: Vec<InferredBound>,
     pub patterns: Vec<Pattern>,
-    /// Generated clauses have no parameter pattern spans.
+    /// Empty for a clause that the compiler generated.
     pub pattern_spans: Vec<Span>,
     pub guard: Option<Expr>,
     pub body: Body,
     pub locals: u32,
-    /// Parameters declared with `!` can be called as effects.
+    /// The parameters whose names end in `!`. The clause can call them as
+    /// effects.
     pub effects: Vec<crate::hir::EffectParameter>,
 }
 
 impl Clause {
-    /// The guard, then the body's expressions. Public for tools.
+    /// Returns the guard and then the body's expressions. Public for tools.
     pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
         self.guard.iter().chain(self.body.exprs())
+    }
+
+    /// Whether it is in the source. The compiler writes a derived member's.
+    pub(crate) const fn is_written(&self) -> bool {
+        self.pattern_spans.len() == self.patterns.len()
     }
 
     pub(crate) const fn parameters_span(&self) -> Span {
@@ -285,8 +296,10 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// Whether the line is a value alone, which has no pattern to mark. A
-    /// field that a builder or an update binds is no line.
+    /// Returns whether the line is only a value, with no pattern written.
+    ///
+    /// A field in a builder or an update also has its pattern in the same place
+    /// as its value, but that pattern is a name.
     pub(crate) fn is_bare(&self) -> bool {
         self.pattern_span == self.value.span && !matches!(self.pattern, Pattern::Bind(_))
     }
@@ -301,7 +314,7 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// Visits direct children in evaluation order.
+    /// Visits the direct children in evaluation order.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per expression form, so a new form must say what is inside it"
@@ -369,8 +382,8 @@ impl Expr {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Target {
     Direct(Symbol),
-    /// Specialization selects the member that implements the bound. Bare access
-    /// can resolve to a field.
+    /// A member that a bound requires. Specialization finds its implementation.
+    /// A `bare` member is read without a call, so it can also be a field.
     Bound {
         owner: Ty,
         member: Symbol,
@@ -392,9 +405,11 @@ pub enum ExprKind {
     Function(Symbol),
     Constructor(Symbol),
     Construct(Symbol, Vec<Expr>),
-    /// A list literal, its elements and then the list they are put in front
-    /// of, or `[]`. It stays one node so that no pass recurses once per
-    /// element, as it would down a chain of `Cons`.
+    /// The elements of a list literal, and the list they are put in front of.
+    /// Without one, the list ends there.
+    ///
+    /// The literal is a single node so that no pass recurses once for each
+    /// element, as it would for nested `Cons`.
     List(Vec<Expr>, Option<Box<Expr>>),
     Literal(LiteralExpr),
     Numeral(Numeral),
@@ -403,17 +418,17 @@ pub enum ExprKind {
     Tuple(Vec<Expr>),
     Lambda(Vec<Pattern>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
-    /// Includes the receiver as the first argument when present.
+    /// The first argument is the receiver, if there is one.
     Method(Target, Vec<Expr>),
-    /// Specialization selects short circuiting when the target is a `Bool`
-    /// method.
+    /// An `&` or `|`. Specialization makes it short-circuit if the target is a
+    /// method of `Bool`.
     Connective(Target, Box<Expr>, Box<Expr>),
-    /// Specialization uses a `Str` interpolation directly and calls `inspect` on other
-    /// values.
+    /// Specialization uses the value as it is if it's a `Str`, and calls
+    /// `inspect` on any other value.
     Interpolated {
         target: Target,
         value: Box<Expr>,
-        /// The string it is a part of.
+        /// The string that this is a part of.
         string: Span,
     },
     Project(Box<Expr>, Symbol),

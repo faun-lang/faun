@@ -1,12 +1,14 @@
-//! Branches on the signs of integers, worked out in one signed word where
-//! every number they read turns out small.
+//! Does arithmetic on signed integers in one word, without branches, when a
+//! test finds that all the numbers are small.
 //!
-//! An integer is a tag and a natural: the natural itself, or one less than
-//! its distance from zero where the tag says it is negative. So a sum of two
-//! asks the sign of each and, where they differ, which is greater, and what
-//! rounds a float to an integer asks the float's sign. A processor cannot
-//! foresee those of data. One word holds a small integer, being the
-//! magnitude or the complement of it, and there every arm is one sum:
+//! An integer is a tag and a natural. The natural is the integer itself if it
+//! isn't negative, and otherwise one less than its distance from zero. Adding
+//! two integers tests both signs and, if they differ, which natural is greater.
+//! Rounding a float to an integer tests its sign. A processor can't predict
+//! these branches when they depend on data.
+//!
+//! A small integer fits in one word, as the natural or its complement. In that
+//! form, every arm computes the same sum:
 //!
 //! ```text
 //! (t, m) = if t1 = 0 then           ok = m1 and m2 are below 2^58
@@ -18,13 +20,15 @@
 //! else ...                            the branch, as it was
 //! ```
 //!
-//! Each arm is read as a sum of what stands outside the branch, as in
-//! [`super::arm_sums`], over the integers: a natural does not wrap, and the
-//! test before keeps every sum within a word. Any tag and natural name one
-//! integer so, whatever they mean, and the word gives the same two back. An
-//! arm the test rules out, as where a float is too great for a word, is not
-//! read at all. Branches one after another that read each other's integers
-//! share one test, and one integer passes between them as its word.
+//! The pass reads each arm as a sum of values from outside the branch, as
+//! [`super::arm_sums`] does. Here the sums are over the integers, because a
+//! natural doesn't wrap and the test keeps every sum within a word. Any tag and
+//! natural stand for exactly one integer, so the word gives back the same pair.
+//! An arm that the test rules out isn't read, such as one for a float that is
+//! too large for a word.
+//!
+//! Consecutive branches that read each other's integers form a run. A run has
+//! one test, and passes each integer on as a word.
 
 use std::collections::BTreeSet;
 
@@ -41,23 +45,23 @@ use super::{
     Binary, Builder, Class, Direction, Effects, Exit, Op, Program, RegionId, Relation, ValueId,
 };
 
-/// The most instructions read of one branch.
+/// The most instructions to read in one branch.
 const MOST_READ: usize = 200;
 
-/// The most instructions between the branches of a run that go with them.
+/// The most instructions that a run can hold between two branches.
 const MOST_BETWEEN: usize = 24;
 
-/// How many bits the numbers have that the test before a run calls small.
+/// The test before a run accepts numbers of at most this many bits.
 const SMALL: u16 = 58;
 
 const WORDS: Words = Words::of(64);
 
-/// What a sum is of.
+/// A factor of the products in a sum.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Atom {
-    /// A number, never negative.
+    /// A number that isn't negative.
     Number(ValueId),
-    /// The integer a tag and the natural after it are.
+    /// The integer that a tag and the natural after it represent.
     Integer { tag: ValueId, magnitude: ValueId },
     /// The integer part of a float.
     Whole { float: ValueId, format: Format },
@@ -65,8 +69,9 @@ enum Atom {
 
 type Sum = sums::Sum<Atom>;
 
-/// What a natural that a branch writes is: with the tag before it the integer
-/// `sum`, and without one the distance of `sum` from zero.
+/// A natural that a branch results in. With a tag before it, the pair
+/// represents the integer `sum`. Without a tag, the natural is the distance of
+/// `sum` from zero.
 #[derive(Clone)]
 struct Answer {
     tag: Option<ValueId>,
@@ -74,8 +79,8 @@ struct Answer {
     sum: Sum,
 }
 
-/// `source` with each run of branches on signs given a way through in one
-/// signed word, if it has any.
+/// Returns `source` with a path in signed words for each run of branches on
+/// signs, or `None` if there are no runs.
 #[must_use]
 pub(super) fn signed_words(source: &Program) -> Option<Program> {
     let mut finder = Finder::new(source);
@@ -90,38 +95,38 @@ pub(super) fn signed_words(source: &Program) -> Option<Program> {
 struct Member {
     op: Op,
     results: Vec<ValueId>,
-    /// What each natural is, where it is a branch on signs.
+    /// The sums of the resulting naturals, if this is a branch on signs.
     answers: Vec<Answer>,
 }
 
-/// Branches on signs that are done in words together, and what stands between
-/// them.
+/// Branches on signs that share a test, and the instructions between them.
 #[derive(Default)]
 struct Run {
     members: Vec<Member>,
-    /// What must be small for the sums to hold.
+    /// The factors that must be small for the sums to be right.
     atoms: BTreeSet<Atom>,
-    /// How many tests the signs of those leave open.
+    /// The number of tests in the branches that depend on data.
     tests: usize,
-    /// What stands after the last branch and reads what the run writes.
+    /// Instructions after the last branch that read the run's results. They
+    /// join the run if another branch does.
     waiting: Vec<Member>,
     written: HashSet<ValueId>,
-    /// The answers of every branch, by the natural.
+    /// The sums of all the resulting naturals, by the natural.
     known: HashMap<ValueId, Answer>,
 }
 
 struct Finder<'a> {
     source: &'a Program,
     definitions: Definitions<'a>,
-    /// The natural after each tag, and the tag before each natural.
+    /// The natural after each tag. `before` maps the other way.
     after: HashMap<ValueId, ValueId>,
     before: HashMap<ValueId, ValueId>,
     uses: Vec<usize>,
-    /// The floats something takes the integer part of.
+    /// The floats that are truncated to an integer, with their format.
     truncated: HashMap<ValueId, Format>,
-    /// The first result of each instruction a run takes with it.
+    /// The first result of each instruction in a run, except the run's last
+    /// branch.
     held: HashSet<ValueId>,
-    /// Each run, by the first result of its last branch.
     runs: HashMap<ValueId, Run>,
 }
 
@@ -185,7 +190,7 @@ impl<'a> Finder<'a> {
         self.close(run);
     }
 
-    /// Which bits of what `value` is.
+    /// Traces `value` back through conversions and shifts down.
     fn bits(&self, value: ValueId) -> Bits {
         let whole = Bits {
             of: value,
@@ -212,7 +217,7 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// Every value `op` reads, and what is inside it.
+    /// Returns every value read by `op` or by the regions inside it.
     fn within(&self, op: &Op) -> impl Iterator<Item = ValueId> {
         let inside = regions(op).flat_map(|region| {
             let ops = self.source.every(region);
@@ -223,8 +228,8 @@ impl<'a> Finder<'a> {
         self.source.operands(op).chain(inside)
     }
 
-    /// Whether `op` only works something out, so that it may be done later
-    /// or not at all.
+    /// Returns whether `op` only computes a value, so that it can run later or
+    /// not at all.
     fn calculates(&self, op: &Op) -> bool {
         let each = |op: &Op| match *op {
             Op::NaturalConstant(_) | Op::Truncate { .. } => true,
@@ -240,8 +245,8 @@ impl<'a> Finder<'a> {
             })
     }
 
-    /// The branch `op`, where every result is an integer or a distance, with
-    /// what is asked and tested to know them.
+    /// Reads `op` as the only branch of a new run. Returns `None` unless every
+    /// result is an integer or a distance from zero.
     fn answered(&self, op: Op, results: &[ValueId], run: &Run) -> Option<Run> {
         if !self.calculates(&op) {
             return None;
@@ -285,7 +290,8 @@ impl<'a> Finder<'a> {
         })
     }
 
-    /// Adds a branch to `run`, after the test that only it reads.
+    /// Adds a branch to `run`. If only the branch reads its condition, the
+    /// comparison joins the run too.
     fn join(&self, run: &mut Run, answered: Run) {
         run.tests += answered.tests;
         run.atoms.extend(answered.atoms);
@@ -307,7 +313,8 @@ impl<'a> Finder<'a> {
     }
 
     fn close(&mut self, mut run: Run) {
-        // Negating a number is as quick with branches.
+        // A run needs enough tests to be worth it. Negating a number, for
+        // example, is as fast with branches.
         let rounds = |atom: &Atom| matches!(atom, Atom::Whole { .. });
         if run.tests < if run.atoms.iter().any(rounds) { 2 } else { 3 } {
             return;
@@ -320,7 +327,7 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// The furthest `atom` can be from zero, where its class says.
+    /// The greatest distance of `atom` from zero, if its class gives one.
     fn most(&self, atom: Atom) -> u64 {
         let facts = match atom {
             Atom::Number(value) => self.source.class(value).facts(),
@@ -329,8 +336,8 @@ impl<'a> Finder<'a> {
         facts.and_then(|facts| facts.high).unwrap_or(u64::MAX)
     }
 
-    /// `sum`, where it is far within a signed word if what it is of is small:
-    /// so is what the sums of a few like it are.
+    /// Returns `sum` if it stays below 2^60 when its factors are small. Adding
+    /// a few such sums then still fits a signed word.
     fn kept(&self, sum: Sum) -> Option<Sum> {
         let term = |(product, times): &(Vec<Atom>, u64)| {
             let most = |&atom| u128::from(self.most(atom).clamp(1, 1 << SMALL));
@@ -351,17 +358,17 @@ impl Member {
     }
 }
 
-/// Which results of a branch are read, and as what.
+/// The results of a branch to read, by position, and their meaning.
 #[derive(Clone, Copy)]
 enum Want {
     /// A tag and the natural after it.
     Integer(usize),
-    /// A natural that may be a sum or the negation of it.
+    /// A natural that is a sum or its negation.
     Distance(usize),
     Number(usize),
 }
 
-/// Some bits of a value, from the one `low` says.
+/// The `width` bits of a value from bit `low` up.
 #[derive(Clone, Copy)]
 struct Bits {
     of: ValueId,
@@ -369,8 +376,10 @@ struct Bits {
     width: u16,
 }
 
-/// Which side of zero an integer is on. The sign of a float says less than a
-/// tag: what is above -1 and below zero has the integer part zero.
+/// The side of zero that an integer is on.
+///
+/// The sign of a float says less than a tag does. A float between -1 and 0 is
+/// negative, but its integer part is zero.
 #[derive(Clone, Copy)]
 enum Side {
     Below,
@@ -378,33 +387,32 @@ enum Side {
     NotBelow,
 }
 
-/// What a test says where it goes one way.
+/// The facts known in one arm of a test.
 #[derive(Clone, Default)]
 struct Found {
     sign: Option<(Sum, Side)>,
-    /// A difference that is not below zero.
+    /// A sum that is at least zero.
     positive: Option<Sum>,
     zero: Option<Sum>,
 }
 
 enum Test {
-    /// It goes this way wherever the numbers are small.
+    /// The test has this result whenever the numbers are small.
     Known(bool),
-    /// What it says where it fails, and where it holds.
+    /// The facts known if the test fails, and if it holds.
     Open([Found; 2]),
 }
 
 struct Reader<'a> {
     finder: &'a Finder<'a>,
     known: &'a HashMap<ValueId, Answer>,
-    /// What the arms of the branch being read write, and the run before it.
+    /// The values written by the run so far and inside the branch being read.
     inside: HashSet<ValueId>,
-    /// What was taken to be small to rule an arm out.
+    /// The factors that had to be small to rule out an arm.
     assumed: BTreeSet<Atom>,
-    /// What the branches around say.
+    /// The facts known from the enclosing branches.
     signs: Vec<(Sum, Side)>,
     facts: Vec<Sum>,
-    /// The instructions still to be read.
     left: usize,
     tests: usize,
 }
@@ -418,7 +426,8 @@ impl Reader<'_> {
         self.finder.definitions.op(value)
     }
 
-    /// What both arms of `op` answer.
+    /// Returns the sum that both arms of `op` result in, or `None` if they
+    /// differ.
     fn branch(&mut self, op: &Op, want: Want) -> Option<Sum> {
         self.left = self.left.checked_sub(1)?;
         let Op::If {
@@ -456,7 +465,7 @@ impl Reader<'_> {
         self.finder.kept(sum?)
     }
 
-    /// The integer `tag` and `magnitude` are.
+    /// Returns the integer that `tag` and `magnitude` represent.
     fn integer(&mut self, tag: ValueId, magnitude: ValueId) -> Option<Sum> {
         match self.finder.source.constant_value(tag) {
             Some(0) => self.sum(magnitude),
@@ -466,8 +475,8 @@ impl Reader<'_> {
         }
     }
 
-    /// What the tag and the natural that one instruction or list of
-    /// parameters writes are.
+    /// Returns the integer of a tag and natural that are adjacent results of
+    /// one instruction, or adjacent parameters.
     fn pair(&mut self, tag: ValueId, magnitude: ValueId) -> Option<Sum> {
         if let Some(answer) = self.known.get(&magnitude) {
             return Some(answer.sum.clone());
@@ -479,7 +488,7 @@ impl Reader<'_> {
         self.branch(&op, Want::Integer(at))
     }
 
-    /// A sum `value` is, or is the negation of.
+    /// Returns a sum that `value` is equal to or the negation of.
     fn apart(&mut self, value: ValueId) -> Option<Sum> {
         if let Some(answer) = self.known.get(&value) {
             return match answer.tag {
@@ -497,7 +506,8 @@ impl Reader<'_> {
         }
     }
 
-    /// The integer part of the float whose magnitude is `value`.
+    /// Returns the integer part of the float whose bits below the sign are
+    /// `value`.
     fn whole(&self, value: ValueId, format: Format) -> Option<Sum> {
         let Bits { of, low, width } = self.finder.bits(value);
         let is_size = low == 0 && width == format.bits() - 1;
@@ -511,8 +521,8 @@ impl Reader<'_> {
         sign.map(|&(_, side)| side)
     }
 
-    /// The distance of `sum` from zero, where the branches around say which
-    /// side it is on.
+    /// Returns the distance of `sum` from zero, if the enclosing branches say
+    /// which side it is on.
     fn distance(&self, sum: &Sum) -> Option<Sum> {
         Some(match self.side(sum)? {
             Side::NotBelow => sum.clone(),
@@ -520,7 +530,6 @@ impl Reader<'_> {
         })
     }
 
-    /// `value` as a sum.
     fn sum(&mut self, value: ValueId) -> Option<Sum> {
         self.left = self.left.checked_sub(1)?;
         if let Some(number) = self.finder.definitions.number(value) {
@@ -529,7 +538,6 @@ impl Reader<'_> {
         if let Some(&tag) = self.finder.before.get(&value)
             && let Some(sum) = self.pair(tag, value)
         {
-            // The natural after a tag, where the sign is known.
             match self.side(&sum) {
                 Some(Side::NotBelow) => return Some(sum),
                 Some(Side::Below) => return complement(&sum),
@@ -560,7 +568,7 @@ impl Reader<'_> {
         }
     }
 
-    /// Whether converting `from` to `value` keeps the number it is.
+    /// Returns whether converting `from` to `value` keeps the number.
     fn keeps(&self, from: ValueId, value: ValueId) -> bool {
         let class = self.class(value);
         class == Class::Natural
@@ -568,7 +576,7 @@ impl Reader<'_> {
             || class.width().is_some_and(|bits| bits >= self.width(from))
     }
 
-    /// How many bits hold `value`, at most.
+    /// Returns an upper bound on the bits that hold `value`.
     fn width(&self, value: ValueId) -> u16 {
         match self.op(value) {
             Some(
@@ -596,7 +604,7 @@ impl Reader<'_> {
         self.finder.kept(sum?)
     }
 
-    /// Whether the branches around say that `apart` is not below zero.
+    /// Returns whether `apart` is at least zero, given the enclosing branches.
     fn is_positive(&self, apart: &Sum) -> bool {
         let above = |sum: Sum| {
             sum.0.iter().all(|(product, times)| {
@@ -650,7 +658,7 @@ impl Reader<'_> {
         Test::Open(found)
     }
 
-    /// What `value` is the difference of, down to zero.
+    /// Returns the operands if `value` is a subtraction that stops at zero.
     fn monus(&self, value: ValueId) -> Option<(ValueId, ValueId)> {
         match self.op(value)? {
             Op::Convert { value: from } if self.keeps(from, value) => self.monus(from),
@@ -663,8 +671,8 @@ impl Reader<'_> {
         }
     }
 
-    /// A test of some bits of a float: its sign, or bits that say how great
-    /// it is, of which the test before the run knows enough.
+    /// Reads a test of a float's bits. It is either of the sign, or of high
+    /// bits that have a known result if the float is small.
     fn float_test(&mut self, relation: Relation, left: ValueId, number: u64) -> Option<Test> {
         let Bits { of, low, width } = self.finder.bits(left);
         let format = *self.finder.truncated.get(&of)?;
@@ -690,8 +698,11 @@ impl Reader<'_> {
     }
 }
 
-/// The one sum both arms are, where the difference that the test finds zero
-/// in the first may be added to what that one answers.
+/// Returns the sum if both arms compute the same one.
+///
+/// In the `then` arm, the difference `zero` is known to be zero, so that arm's
+/// sum may differ by it. For a distance, one sum may be the negation of the
+/// other.
 fn agree(then: &Sum, otherwise: Sum, zero: Option<&Sum>, want: Want) -> Option<Sum> {
     let same = |then: &Sum| {
         WORDS.minus(&otherwise, then).is_some_and(|apart| {
@@ -705,7 +716,7 @@ fn agree(then: &Sum, otherwise: Sum, zero: Option<&Sum>, want: Want) -> Option<S
     (same(then) || opposite).then_some(otherwise)
 }
 
-/// A test of a bit that is one where `sum` is on the side `below` of zero.
+/// Reads a test of a bit that is one if `sum` is on the side `below`.
 fn sign_test(sum: &Sum, below: Side, number: u64) -> Test {
     let found = |side| Found {
         positive: match side {
@@ -728,7 +739,6 @@ fn negated(sum: &Sum) -> Sum {
     sums::Sum(terms.collect())
 }
 
-/// One less than the negation.
 fn complement(sum: &Sum) -> Option<Sum> {
     WORDS.minus(&negated(sum), &WORDS.number(1))
 }
@@ -777,7 +787,7 @@ impl Pass for Written {
 }
 
 impl Run {
-    /// Whether every number the run reads is small.
+    /// Writes the test that every number the run reads is small.
     fn small(&self, rebuild: &Rebuild<'_>, b: &mut Builder) -> ValueId {
         let mut small = None;
         for &atom in &self.atoms {
@@ -826,7 +836,7 @@ impl Run {
     }
 }
 
-/// `atom`, which is small, as a signed word.
+/// Writes `atom`, which must be small, as a signed word.
 fn word(rebuild: &Rebuild<'_>, b: &mut Builder, atom: Atom) -> ValueId {
     let number = |b: &mut Builder, value| {
         let number = b.fit_word(Class::fixed(SMALL), rebuild.value(value));
@@ -843,7 +853,7 @@ fn word(rebuild: &Rebuild<'_>, b: &mut Builder, atom: Atom) -> ValueId {
     }
 }
 
-/// `value`, or its complement where `sign` is one.
+/// Writes `value`, or its complement if `sign` is one.
 fn flipped(b: &mut Builder, value: ValueId, sign: ValueId) -> ValueId {
     let zero = b.constant(Class::Word, 0);
     let mask = b.binary(Binary::Sub, zero, sign);

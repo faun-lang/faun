@@ -3,7 +3,6 @@ use super::{Binary, Class, Op, Program, Relation, claims::place, validate};
 use super::{BufferPosition, BufferSlice};
 use crate::ir::test_support::{self, BUFFERS};
 
-/// How many claims and releases `p` writes.
 fn counted(p: &Program) -> (usize, usize) {
     let body = p.function(p.entry()).body().unwrap();
     let claims = p
@@ -17,9 +16,11 @@ fn counted(p: &Program) -> (usize, usize) {
     (claims, releases)
 }
 
-/// A one-element buffer pushed onto twice: the first push reads it before
-/// its last use, so it takes a claim of its own, and the second moves the
-/// buffer's claim; each longer buffer is given up after it is read.
+/// Pushes twice onto the same buffer of one element.
+///
+/// The buffer is still needed after the first push, so that push takes a claim
+/// of its own. The second push is the last use and takes over the buffer's
+/// claim. The two longer buffers are released once they have been read.
 #[test]
 fn moves_claim_only_at_last_use() {
     let (mut p, main) = test_support::program("main");
@@ -51,8 +52,8 @@ fn moves_claim_only_at_last_use() {
     assert_eq!(returned(&placed, placed.entry()), [5u8.into()]);
 }
 
-/// Every claim to a natural a word holds goes: a byte widened, and that
-/// doubled, are each held in a word, so neither is counted.
+/// A byte converted to a natural, and twice that byte, always fit in a word.
+/// Neither needs a claim or a release.
 #[test]
 fn skips_claim_for_word_sized_natural() {
     let (mut p, main) = test_support::program("main");
@@ -81,9 +82,11 @@ fn skips_claim_for_word_sized_natural() {
     assert_eq!(returned(&placed, placed.entry()), returned(&p, p.entry()));
 }
 
-/// A loop reading a buffer it forwards as it came, round after round,
-/// borrows it: the loop takes no claim to it, carries none round and gives
-/// none up, and the function handing it in borrows it from its caller.
+/// A loop that only reads a buffer and passes it unchanged to its next round
+/// borrows the buffer.
+///
+/// Neither the loop nor the function around it takes or releases a claim, and
+/// the function borrows the buffer from its caller.
 #[test]
 fn borrows_unchanged_loop_state() {
     use super::ownership::owned_parameters;
@@ -107,7 +110,8 @@ fn borrows_unchanged_loop_state() {
     assert_eq!(returned(&placed, placed.entry()), [7u8.into()]);
 }
 
-/// A function summing a buffer it hands its loop as it came, called once.
+/// A program that calls a function once. The function passes a buffer unchanged
+/// to its loop, which sums the elements.
 fn summed() -> (Program, super::FunctionId) {
     let (mut p, main) = test_support::program("main");
     let word = p.shape(&[Class::Word]);
@@ -143,9 +147,9 @@ fn summed() -> (Program, super::FunctionId) {
     (p, sum)
 }
 
-/// `join` puts a list's own front, `1, 2`, and its rest, `3`, together, both
-/// runs of one buffer value read nowhere after. It takes the buffer's one
-/// claim for the two, so nothing is claimed.
+/// Checks a `join` of two parts of one buffer: a list's front, `1, 2`, and its
+/// rest, `3`. The buffer isn't used again, so its one claim is enough for both
+/// parts.
 fn assert_self_join_shares_claim(
     join: impl Fn(&mut super::Builder, [BufferSlice; 2], super::ShapeId) -> [super::ValueId; 2],
     expected: u8,
@@ -181,7 +185,7 @@ fn assert_self_join_shares_claim(
     assert_eq!(returned(&placed, placed.entry()), [expected.into()]);
 }
 
-/// Legalization turns the front round where nothing else holds the buffer.
+/// If nothing else holds the buffer, legalization reverses the front in place.
 #[test]
 fn shares_claim_for_self_prepend() {
     assert_self_join_shares_claim(
@@ -190,7 +194,7 @@ fn shares_claim_for_self_prepend() {
     );
 }
 
-/// Legalization copies the rest from where it lies in the buffer.
+/// Legalization copies the rest out of the same buffer.
 #[test]
 fn shares_claim_for_self_extend() {
     assert_self_join_shares_claim(
@@ -199,9 +203,11 @@ fn shares_claim_for_self_extend() {
     );
 }
 
-/// A function reading a row of the buffer it borrows on either arm of a
-/// branch, then the row's first word, or with `grown` pushing a word onto
-/// the row first; `main` passes it one row of one word.
+/// A program with a function that borrows a buffer of rows.
+///
+/// Both arms of a branch read the same row, and the function then reads the
+/// row's first word. If `grown` is set, it first pushes a word onto the row.
+/// `main` passes one row of one word.
 fn row_read(grown: bool) -> (Program, super::FunctionId) {
     let (mut p, main) = test_support::program("main");
     let word = p.shape(&[Class::Word]);
@@ -245,8 +251,8 @@ fn row_read(grown: bool) -> (Program, super::FunctionId) {
     (p, read)
 }
 
-/// A row read from a buffer the function borrows is borrowed too, through
-/// the branch choosing it; pushing onto the row takes one claim to it.
+/// A row read from a borrowed buffer is borrowed too, even if a branch selects
+/// it. Pushing onto the row takes one claim.
 #[test]
 fn borrows_element_of_borrowed_buffer() {
     for (grown, claims) in [(false, 0), (true, 1)] {
@@ -275,7 +281,8 @@ fn borrows_element_of_borrowed_buffer() {
 }
 
 /// A call that never returns reads the message through its address, so the
-/// message is not released before the call; a buffer read before it is.
+/// message isn't released before the call. A buffer that was already read is
+/// released.
 #[test]
 fn keeps_buffer_whose_address_a_nonreturning_call_reads() {
     let (p, stop) = stopped_with_a_message();
@@ -304,8 +311,6 @@ fn keeps_buffer_whose_address_a_nonreturning_call_reads() {
     assert!(matches!(ops.last(), Some(Op::Call { function, .. }) if *function == stop));
 }
 
-/// A program that reads one buffer, then passes another's address to `stop`,
-/// which never returns.
 fn stopped_with_a_message() -> (Program, super::FunctionId) {
     let (mut p, main) = test_support::program("main");
     let stop = p.external(
@@ -329,9 +334,11 @@ fn stopped_with_a_message() -> (Program, super::FunctionId) {
     (p, stop)
 }
 
-/// A remainder by a divisor above zero is no wider than the divisor, so a
-/// remainder of a large natural by three is held in a word and counted by
-/// no claim; by a divisor that may be zero it may be the dividend, and is.
+/// If the divisor is at least one, the remainder is less than the divisor.
+///
+/// The remainder of a large natural divided by three therefore fits in a word
+/// and isn't counted. If the divisor can be zero, the remainder can be the
+/// dividend, so it is counted.
 #[test]
 fn counts_a_remainder_by_a_divisor_that_may_be_zero() {
     let releases = |divisor: Option<u64>| {
@@ -358,8 +365,10 @@ fn counts_a_remainder_by_a_divisor_that_may_be_zero() {
 
 const UNION: [Class; 3] = [Class::Word, Class::Word, Class::Buffer(BUFFERS)];
 
-/// A tagged union of a word and a buffer: tag 1 holds a pushed buffer, and
-/// tag 0 the empty one, or another pushed buffer where `filled`.
+/// Defines a function that returns a tagged union of a word and a buffer.
+///
+/// With tag 1, the buffer is one that was pushed onto. With tag 0, it is the
+/// empty buffer, or another pushed buffer if `filled` is set.
 fn define_pick(p: &mut Program, pick: super::FunctionId, filled: bool) {
     let union = UNION;
     p.define(pick, |b, params| {
@@ -391,8 +400,8 @@ fn define_pick(p: &mut Program, pick: super::FunctionId, filled: bool) {
     });
 }
 
-/// `main` asks `pick` for its union, and reads the word where the tag is 0
-/// and the buffer's first element where it is 1.
+/// A program that calls `pick` and then reads the word if the tag is 0, or the
+/// buffer's first element if the tag is 1.
 fn picked(filled: bool) -> Program {
     let (mut p, main) = test_support::program("main");
     let pick = p.declare("pick", &[Class::Word], &UNION);
@@ -417,9 +426,9 @@ fn picked(filled: bool) -> Program {
     p
 }
 
-/// Where the tag says the buffer is the empty one every return of `pick`
-/// leaves there, releasing it would count nothing, so only the arm that
-/// reads it gives it up.
+/// With tag 0, every return of `pick` has the empty buffer in the slot, and
+/// releasing that would do nothing. So only the arm that reads the buffer
+/// releases it.
 #[test]
 fn leaves_inactive_slot_unreleased() {
     let p = picked(false);
@@ -433,8 +442,8 @@ fn leaves_inactive_slot_unreleased() {
     assert_eq!(returned(&placed, placed.entry()), [7u8.into()]);
 }
 
-/// A return holding a buffer of its own under the same tag keeps the
-/// release there.
+/// If some return has a counted buffer in the slot under the same tag, that arm
+/// still releases it.
 #[test]
 fn releases_slot_another_return_fills() {
     let p = picked(true);
@@ -482,9 +491,9 @@ fn a_repeated_loop_result_moves_one_claim_and_acquires_the_other() {
     assert_eq!(returned(&placed, placed.entry()), [14u8.into()]);
 }
 
-/// A function reading a natural from the list it borrows, or a constant
-/// where the list is empty, and adding one to it or, where `kept`,
-/// returning it.
+/// Defines a function that borrows a list and reads a natural from it, or uses
+/// zero if the list is empty. It returns the natural if `kept` is set, and
+/// otherwise the natural plus one.
 fn define_read(p: &mut Program, read: super::FunctionId, kept: bool) {
     let shape = p.shape(&[Class::Natural]);
     p.define(read, |b, params| {
@@ -513,8 +522,8 @@ fn define_read(p: &mut Program, read: super::FunctionId, kept: bool) {
     });
 }
 
-/// How many claims and releases that function takes, called twice with a
-/// list of a natural no word holds.
+/// Returns how many claims and releases that function has. The program calls it
+/// twice with a list that holds a natural too large for a word.
 fn natural_read(kept: bool) -> (usize, usize) {
     let (mut p, main) = test_support::program("main");
     let list = [Class::Buffer(BUFFERS), Class::Word, Class::Word];
@@ -544,9 +553,9 @@ fn natural_read(kept: bool) -> (usize, usize) {
     )
 }
 
-/// A list lends the naturals read from it as it lends what it holds by
-/// address, on through a branch whose other arm answers a number; one that
-/// outlives the reading is claimed.
+/// A natural read from a borrowed list is borrowed too, even if it comes
+/// through a branch whose other arm yields a constant. If the function returns
+/// the natural, it takes a claim.
 #[test]
 fn borrows_a_natural_from_a_borrowed_list() {
     assert_eq!(natural_read(false), (0, 0));

@@ -1,8 +1,15 @@
-//! Source-level codegen probes: fold constants normally, but take n from argc.
-//! Shared by backend conformance and the 6502 cost measurements.
+//! Small programs that test code generation for expressions. Constants are
+//! folded as usual, but `n` is the number of arguments, which is only known at
+//! run time.
+//!
+//! The conformance tests of the backends and the cost measurements for the 6502
+//! share these.
 
-/// Includes monus and carry boundaries, the last accepted count, and both
-/// the guard boundary and a count beyond it. Counts include the program name.
+/// The argument counts to test, including the program's name.
+///
+/// They cover both sides of the monus and carry boundaries. The programs accept
+/// counts below 32, so 31 is the last accepted, 32 is the first rejected, and
+/// 33 is beyond that.
 pub(super) const COUNTS: &[u16] = &[1, 2, 4, 5, 6, 15, 16, 17, 31, 32, 33];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,9 +39,9 @@ impl Case {
                    host.exit!(U8.wrap(a + b))"
             }
             Self::ConstantLeft => "host.exit!(U8.wrap(five + (n + three)))",
-            // n + 250 crosses 255 at n = 6. Subtracting 255 makes its high
-            // byte observable even though an exit status only carries eight
-            // bits: a wrongly wrapped sum would yield monus zero instead.
+            // `n + 250` passes 255 at `n = 6`. An exit status only has eight
+            // bits, so 255 is subtracted to make the high byte visible. If the
+            // sum wrapped by mistake, the difference would be zero.
             Self::Carry => {
                 "ten = five + five
                    base = five * (five * ten)
@@ -50,8 +57,8 @@ impl Case {
         program(self.expression())
     }
 
-    /// Independent host arithmetic, not the compiler's evaluator. No result
-    /// truncation is needed: the carry probe observes the high byte itself.
+    /// Calculates the expected exit status in Rust, without the compiler's
+    /// evaluator. Every result fits in a status, so none is truncated.
     pub(super) fn expected(self, argc: u16) -> i32 {
         if argc >= 32 {
             return 100;
@@ -71,9 +78,9 @@ impl Case {
     }
 }
 
-/// The program every case is, reading and guarding the count as they do
-/// and leaving with the count itself where they work something out from it:
-/// what a case costs past this is its expression's own.
+/// Returns the program that every case shares, with the count itself as its
+/// exit status. The cost of a case above this one is the cost of its
+/// expression.
 #[allow(dead_code, reason = "only the cost measurements subtract it")]
 pub(super) fn baseline() -> String {
     program("host.exit!(U8.wrap(n))")

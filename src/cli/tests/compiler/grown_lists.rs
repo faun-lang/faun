@@ -1,7 +1,9 @@
-//! Tests that a list of counted elements grown an element at a time keeps
-//! each element's claim exactly once: a claim counted twice would leave its
-//! natural allocated, and the 6502's heap would fill; one given up twice
-//! would free a natural still read, and the sums would differ.
+//! Tests that a list of counted elements keeps exactly one claim on each
+//! element as it grows.
+//!
+//! An extra claim would leave a natural allocated, and the 6502's heap would
+//! fill up. A claim released twice would free a natural that is still in use,
+//! and the sums would be wrong.
 
 use crate::support::{Exited, MACHINES, Package, Ran, faun, run_file};
 
@@ -10,14 +12,14 @@ const MODULUS: u128 = 1_000_003;
 const ROUNDS: u128 = 120;
 const LENGTH: u128 = 40;
 
-/// Each element is too large to be held in a word, so it is an allocation.
+/// Each element is too large for a word, so it is an allocation.
 fn expected(argc: u128) -> u128 {
     let mut sum = 0;
     for round in (1..=ROUNDS).rev() {
         let first = BIG * argc + round;
         let appended: u128 = (0..LENGTH).map(|at| first + at).sum();
         let pushed: u128 = (0..LENGTH).map(|at| first + 2 * at).sum();
-        // A front of the appended list, grown again after its rest is dropped.
+        // Part of the appended list is dropped and the front grows again.
         let regrown: u128 = (0..10).map(|at| first + at).sum::<u128>() + first;
         sum = (sum + appended + pushed + regrown) % MODULUS;
     }
@@ -109,10 +111,12 @@ const STRINGS: &str = r#"
     )
 "#;
 
-/// A list of strings holds a claim to each string's buffer, and a string's
-/// own buffer holds none, so the two have different headers. Each is grown
-/// at either end, joined, joined to a list in the image, turned round,
-/// written over and cut, and every target prints what the interpreter does.
+/// A list of strings holds a claim on each string's buffer, but a string's
+/// buffer holds no claims, so their headers differ.
+///
+/// The program grows both kinds at either end, joins them to each other and to
+/// a constant list, and reverses, overwrites and cuts them. Every target must
+/// print what the interpreter does.
 #[test]
 fn lists_of_strings_keep_each_claim_once() {
     let package = Package::new("grown-strings", STRINGS);
@@ -135,9 +139,9 @@ fn lists_of_strings_keep_each_claim_once() {
     }
 }
 
-/// Two loops append to one list, which each is handed while the other and
-/// `main!` still hold it, and which has room after it: each must copy it
-/// before writing, and every target prints what the interpreter does.
+/// Two loops append to the same list, which has spare room after it. The other
+/// loop and `main!` still hold the list, so each loop must copy it before
+/// writing.
 #[test]
 fn list_shared_on_entry_to_an_appending_loop_is_copied() {
     let package = Package::new(
@@ -161,10 +165,12 @@ fn list_shared_on_entry_to_an_appending_loop_is_copied() {
     assert_targets_agree(&package);
 }
 
-/// Lists with room before them, each pushed onto by a loop and by a
-/// recursion that is no loop, while something else holds it: a caller, a
-/// lambda, or another list on one path only. Each must be
-/// copied, and the lists that nothing else holds stay right without a test.
+/// A loop and a non-tail recursion each push onto lists that have spare room at
+/// the front. A caller, a lambda, or another list on only one path still holds
+/// some of them. Those must be copied.
+///
+/// The others must stay correct even though no code checks whether they are
+/// shared.
 #[test]
 fn list_shared_with_a_pushing_recursion_is_copied() {
     let package = Package::new(
@@ -238,10 +244,11 @@ const TEXTS: &str = r#"
     )
 "#;
 
-/// A text built by appends, and the list of its words, are each the last
-/// block when full, so where the heap grows they are made larger where they
-/// lie; a list of numbers' names is not, and is copied. Each round frees
-/// them all before the next builds them longer.
+/// The text and the list of its words are each the last block in the heap when
+/// they fill up, so they can grow in place. The list of names isn't last, so it
+/// is copied.
+///
+/// Each round frees all three before the next builds longer ones.
 #[test]
 fn buffers_grown_where_they_lie_keep_the_heap_whole() {
     let package = Package::new("grown-texts", TEXTS);
@@ -264,7 +271,7 @@ fn buffers_grown_where_they_lie_keep_the_heap_whole() {
     }
 }
 
-/// Every target writes what the interpreter does.
+/// Checks that every target prints what the interpreter does.
 #[track_caller]
 fn assert_targets_agree(package: &Package) {
     let Exited {

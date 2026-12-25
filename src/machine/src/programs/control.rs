@@ -1,8 +1,9 @@
-//! Completion without a redundant marker, including returns across regions.
+//! Programs that return from inside a branch or a loop.
 
 use crate::ir::{Class, Program};
 
-/// Both entry branches return, without a trailing transfer at their join.
+/// Builds an entry that returns in both arms of a branch, so nothing follows
+/// the branch.
 #[must_use]
 pub fn entry_returns(condition: u64) -> Program {
     let (mut p, main) = Program::new("main");
@@ -15,7 +16,7 @@ pub fn entry_returns(condition: u64) -> Program {
     p
 }
 
-/// The same completion in a result-bearing internal function.
+/// Builds the same branch in a function that returns a value to the entry.
 #[must_use]
 pub fn function_returns(condition: u64) -> Program {
     let (mut p, main) = Program::new("main");
@@ -33,8 +34,8 @@ pub fn function_returns(condition: u64) -> Program {
     p
 }
 
-/// Returning zero from a nested branch must skip the later write, even when
-/// the target needs no process-exit import anywhere in the program.
+/// Builds an entry that returns zero from inside a loop, which must skip the
+/// write after the loop. The program calls no function to exit the process.
 #[must_use]
 pub fn early_success(condition: u64) -> Program {
     let (mut p, main) = Program::new("main");

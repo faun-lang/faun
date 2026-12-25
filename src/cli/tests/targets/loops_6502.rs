@@ -1,12 +1,13 @@
-//! Checks that loops on the 6502 print what they print on WebAssembly.
+//! Checks that loops print the same on the 6502 as on WebAssembly.
 //!
-//! The 6502's code generator computes a loop's next values in their
-//! parameters' places, keeps what a loop reads from the frame in a
-//! zero-page pair, reads a count never past 255 as a byte, and reaches a
-//! list's elements through a pair and `Y`. Each choice depends on a loop's
-//! limit and on how wide its reads are, so each program runs at the sizes
-//! where that changes: no elements, one, the last a byte counts, the first
-//! it does not, and past it.
+//! The 6502's code generator computes a loop's next values in the places of its
+//! parameters, and keeps what the loop reads from the frame in a zero-page
+//! pair. It reads a count that never passes 255 as a byte. It reaches a list's
+//! elements through a pair and the `Y` register.
+//!
+//! Each choice depends on the loop's limit and on how wide its reads are. So
+//! each program runs at the sizes where a choice changes: no elements, one, the
+//! last count that fits a byte, the first that doesn't, and more.
 
 use crate::support::{Package, Ran, faun};
 use std::fmt::Write as _;
@@ -31,8 +32,8 @@ fn run_alike(package: &Package, argument: &str) -> String {
     printed
 }
 
-/// At 256 elements the count reaches 256 only on the way out, and past
-/// that it is no byte at all.
+/// With 256 elements, the count reaches 256 only when the loop ends. With more,
+/// the count doesn't fit a byte.
 #[test]
 fn fill_and_sum() {
     let package = Package::new(
@@ -87,7 +88,8 @@ fn count_to_limit() {
     }
 }
 
-/// The 6502 multiplies by a known number by doubling and adding.
+/// The 6502 has no multiply instruction, so it multiplies by a known number by
+/// doubling and adding.
 #[test]
 fn multiply_by_constant() {
     let mut source = String::from("mix : U8 -> U8\n        mix(x) -> (\n          t1 = x\n");
@@ -111,8 +113,8 @@ fn multiply_by_constant() {
     }
 }
 
-/// At 64 records the fourth field of the last lies 255 bytes from the
-/// list's start, and past that no byte reaches it.
+/// In a list of 64 records, the fourth field of the last record is 255 bytes
+/// from the start of the list. A byte can't hold a larger offset.
 #[test]
 fn move_records_in_place() {
     let package = Package::new(
@@ -146,9 +148,12 @@ fn move_records_in_place() {
     }
 }
 
-/// The count is compared by its low byte where 256 lengths differ in
-/// theirs, and of one total only the low byte is read, so the rest is never
-/// computed. The lengths sit either side of what a byte counts.
+/// If the count takes at most 256 values, their low bytes all differ, so only
+/// the low byte is compared. The lengths here are on both sides of what a byte
+/// can count.
+///
+/// Only the low byte of one of the totals is read, so the rest of that total is
+/// never computed.
 #[test]
 fn count_to_known_length() {
     for length in [1, 2, 16, 255, 256, 257, 300] {
@@ -221,8 +226,9 @@ const SEVERAL_VALUES: &str = r#"import faun {Succ}
           host.exit!(0)
         )"#;
 
-/// Two and four values return in the pairs a function leaves its results
-/// in; five are more than there are pairs for and return another way.
+/// A function returns its results in zero-page pairs. There are enough pairs
+/// for two or four values. Five values are too many and are returned another
+/// way.
 #[test]
 fn return_several_values() {
     let package = Package::new("loops-answers", SEVERAL_VALUES);
@@ -231,9 +237,11 @@ fn return_several_values() {
     }
 }
 
-/// Each field is returned by a branch inside a branch, unchanged on most
-/// arms. The fields are written back last to first with `Y` stepping down,
-/// and the count from sixteen is a subtraction that cannot borrow.
+/// Each field is returned by a branch inside a branch, and most arms leave it
+/// unchanged. The fields are written back from last to first while `Y` counts
+/// down.
+///
+/// The count from sixteen is a subtraction that can't borrow.
 #[test]
 fn bounce_records_off_walls() {
     let package = Package::new(
@@ -271,9 +279,9 @@ fn bounce_records_off_walls() {
     }
 }
 
-/// A shift of eight or more places moves a byte and then the places left
-/// over, seven moves one place the other way, and the rest move a place at
-/// a time.
+/// A shift by eight or more places moves a whole byte and then shifts by what
+/// is left. A shift by seven shifts one place in the other direction. Any other
+/// shift goes one place at a time.
 #[test]
 fn shift_pair() {
     let mut source = String::from("mix : U16 -> U16\n        mix(x) -> (\n          t0 = x\n");
@@ -303,8 +311,8 @@ fn shift_pair() {
     }
 }
 
-/// The loop checks for the end where it repeats, and counts by a byte up
-/// to 256 elements and by more past them.
+/// The loop tests for the end where it repeats. It counts with a byte for up to
+/// 256 elements, and with more than a byte beyond that.
 #[test]
 fn search_stops_at_match() {
     let package = Package::new(
@@ -331,8 +339,8 @@ fn search_stops_at_match() {
     }
 }
 
-/// At 64 records the last byte of the last lies 255 bytes from the list's
-/// start.
+/// In a list of 64 records, the last byte of the last record is 255 bytes from
+/// the start of the list.
 #[test]
 fn step_records_of_pairs() {
     let package = Package::new(
@@ -359,8 +367,9 @@ fn step_records_of_pairs() {
     }
 }
 
-/// A byte less one, where the byte may be 0, wraps to 255. It is written as
-/// the byte plus 256 less one, which steps the byte down in place.
+/// Subtracting one from a byte that may be 0 wraps to 255. The compiler writes
+/// this as the byte plus 256 minus one, and the 6502 decrements the byte in
+/// place.
 #[test]
 fn count_byte_down() {
     let package = Package::new(

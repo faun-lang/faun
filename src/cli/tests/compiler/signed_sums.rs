@@ -2,8 +2,9 @@
 
 use crate::support::{MACHINES, Package, Ran, faun, runs_with_baseline};
 
-/// `near` adds numbers with a bound, `far` numbers without one. The sums at
-/// the end lie on both sides of where a magnitude stops fitting a word.
+/// `near` adds numbers that have a bound, and `far` adds numbers without one.
+/// The sums at the end are on both sides of the largest magnitude that fits a
+/// word.
 const SUMS: &str = r#"
 near : (List(Nat), Nat) -> Nat
 near([], sum) -> sum
@@ -84,7 +85,8 @@ main!(host) -> (
 )
 "#;
 
-/// Three words hold a `Moved`: which way, a `U8` and a `Nat`.
+/// A `Moved` is stored in three words: one for which constructor it is, one for
+/// the `U8` and one for the `Nat`.
 const MOVED: &str = r#"
 Moved : [Up(U8), Down(Nat)].(
   to_int : Moved -> Int
@@ -118,8 +120,8 @@ fn a_sum_reads_a_type_whose_arms_hold_different_numbers() {
     }
 }
 
-/// No `Marked` is ever built, so every `Int` fits a word though the one in its
-/// arm would not.
+/// The program never builds a `Marked`. So every `Int` that it does build fits
+/// a word, although the one in the `Marked` arm wouldn't.
 const UNBUILT: &str = r#"
 Chain : [End(U64), Marked(U16, Nat), Link(Int, Chain)].(
   inspect : Chain -> Str
@@ -151,8 +153,8 @@ fn an_arm_that_never_runs_can_hold_a_number_past_a_word() {
     }
 }
 
-/// The largest floats and integers here are past where one word holds a sum,
-/// and the total goes past it and comes back.
+/// The largest floats and integers here are too large for a sum that is held in
+/// one word. The total grows past that size and comes back.
 #[test]
 fn integer_parts_of_floats_add_up_exactly() {
     let package = Package::new("signed-sums-rounded", ROUNDED);
@@ -189,7 +191,7 @@ fn integer_parts_of_floats_add_up_exactly() {
             })
             .collect();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        // Reading floats is too much code for the 6502.
+        // The code that reads floats is too large for the 6502.
         for run in runs_with_baseline(&["x86_64-linux", "wasm32-wasi"]) {
             let Ran { stdout, stderr, .. } = faun(&run, &package.entry(), &args, b"");
             assert_eq!(stdout, expected, "{run:?} {args:?}: {stderr}");

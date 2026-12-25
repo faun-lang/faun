@@ -1,12 +1,11 @@
-//! Arithmetic on numbers a word at a time, in nothing but a word's own
-//! arithmetic, which wraps: what both the natural runtime's digits and a
-//! number split into words are added, taken and multiplied with.
+//! Arithmetic on numbers of several words, using only arithmetic on single
+//! words, which wraps. The natural runtime uses it for its digits, and so do
+//! numbers that are split into words.
 //!
-//! A carry out of a sum is the sum coming out less than what was added, and
-//! a digit's product with another is evaluated from the halves of each,
-//! each product of halves fitting a word. A target free to do better -- an
-//! add with carry, a multiply answering both words -- sees the pattern
-//! where it lowers these.
+//! A sum carried if it is less than one of its operands. The product of two
+//! digits is computed from their halves, because a product of halves fits a
+//! word. A target with an instruction for these, such as an add with carry,
+//! recognizes the pattern when it lowers them.
 
 use super::{Binary, Builder, Class, Direction, Relation, ValueId};
 
@@ -28,10 +27,11 @@ pub(super) struct WideProduct {
     pub(super) high: ValueId,
 }
 
-/// `x + y + carry` for words: the word of the sum, and what it carries,
-/// which is zero, one or two. Each add wraps, and came out less than what
-/// it added exactly where it carried. Where `carry` is at most one, at most
-/// one of the two adds carries.
+/// Computes `x + y + carry` for words. Returns the low word and the carry,
+/// which is zero, one or two.
+///
+/// Each of the two additions wraps. It carried if its result is less than what
+/// was added to. If `carry` is at most one, at most one of them carries.
 pub(super) fn add_carry(
     b: &mut Builder<'_>,
     x: ValueId,
@@ -48,8 +48,8 @@ pub(super) fn add_carry(
     }
 }
 
-/// `x - y - borrow` for words: the word of the difference, and what it
-/// borrows. Where `borrow` is at most one, at most one of the two borrows.
+/// Computes `x - y - borrow` for words. Returns the low word and the borrow. If
+/// `borrow` is at most one, at most one of the two subtractions borrows.
 pub(super) fn sub_borrow(
     b: &mut Builder<'_>,
     x: ValueId,
@@ -66,21 +66,18 @@ pub(super) fn sub_borrow(
     }
 }
 
-/// The two words of `x * y`, low then high: the product at the word, which
-/// is its low word, and the high word a target multiplying two words into
-/// two answers in the same instruction. A target without one has it written
-/// as the products of halves: see [`mul_halves`].
+/// Computes both words of `x * y`. Many targets get both from one instruction.
+/// A target without one uses [`mul_halves`].
 pub(super) fn mul_wide(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> WideProduct {
-    // The high word first: written as halves, it evaluates the low word on
-    // the way, which the product after it then is.
+    // Compute the high word first. If it is expanded into halves, that also
+    // gives the low word, which the product below can then reuse.
     let high = b.binary(Binary::MulHigh, x, y);
     let low = b.binary(Binary::Mul, x, y);
     WideProduct { low, high }
 }
 
-/// The two words of `x * y`, low then high, on a target whose word is
-/// `word_bits` wide: from the four products of their halves, each of which
-/// fits a word.
+/// Computes both words of `x * y` from the four products of their halves, each
+/// of which fits a word of `word_bits`.
 pub(super) fn mul_halves(
     b: &mut Builder<'_>,
     x: ValueId,
@@ -95,8 +92,8 @@ pub(super) fn mul_halves(
     let across = b.binary(Binary::Mul, x0, y1);
     let back = b.binary(Binary::Mul, x1, y0);
     let high = b.binary(Binary::Mul, x1, y1);
-    // The two middle products may carry past the word, which is a whole
-    // half-word's worth of the high word.
+    // The sum of the two middle products can carry. That carry is worth
+    // `1 << bits` in the high word.
     let middle = b.binary(Binary::Add, across, back);
     let middle_carry = b.compare(Relation::Less, middle, across);
     let shifted = b.shift(W, Direction::Up, middle, bits);
@@ -112,9 +109,11 @@ pub(super) fn mul_halves(
     }
 }
 
-/// The high half of the 128-bit product of two numbers of at most 64 bits,
-/// for a target whose word is narrower. No sum passes 64 bits: a product of
-/// halves leaves room for two more.
+/// Computes the high half of the 128-bit product of two numbers of at most 64
+/// bits, for a target with a narrower word.
+///
+/// No sum overflows 64 bits, because a product of two halves leaves room to add
+/// two more.
 pub(super) fn high_of_halves(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> ValueId {
     let whole = Class::fixed(64);
     let half = Class::fixed(32);

@@ -1,6 +1,9 @@
-//! Feed each constructor to all the structural folds of a private tree.
-//! The worker returns their results together. Fields sharing a child also
-//! share its results.
+//! Combine a function that builds a tree with the folds that read it.
+//!
+//! If a tree is only read by folds, each constructor is replaced with the
+//! results of all the folds on it. The new function returns those results
+//! together, and the tree is never built. If two fields share a child, they
+//! also share its results.
 
 mod countdown;
 mod private;
@@ -119,7 +122,8 @@ fn worker(
     let mut tails = Vec::new();
     nodes(p, build, body, p.params(build).len(), &[], &mut tails)?;
     let mut arms = Vec::new();
-    // A builder may choose the same constructor at several exits.
+    // A builder can end in several constructions, so each fold is copied once
+    // per construction.
     for read in reads {
         let cost = inline::cost(p, p.function(read.id).body()?);
         budget = budget.checked_sub(cost.checked_mul(tails.len())?)?;
@@ -283,8 +287,8 @@ fn producer(p: &Program, known: &Recognised, id: FnId, limit: usize) -> bool {
     if tree::role(p, known, id) == TreeRole::Builder {
         return true;
     }
-    // A map also reads a tree. Its recursive calls can move to the fold
-    // only if the rest of its work is pure.
+    // A function that maps a tree also builds one. Its recursive calls can move
+    // into the fold only if the rest of its work is pure.
     p.params(id).contains(&ty)
         && walk::calls(p, body, id)
         && walk::within(p, body).all(|e| match p.expr(e) {
@@ -293,9 +297,9 @@ fn producer(p: &Program, known: &Recognised, id: FnId, limit: usize) -> bool {
         })
 }
 
-// Follow constructor results through the alternatives that choose them.
-// Only the result constructor may see a recursive answer. Every child
-// comes from this builder, even when two fields share a child.
+// Collects the constructions that `body` can return, through any matches in
+// tail position. Returns `None` if a recursive result is used for anything but
+// a field of such a construction, or if a child comes from anywhere else.
 fn nodes(
     p: &Program,
     id: FnId,
@@ -349,8 +353,9 @@ fn exhaustive(p: &Program, arms: Range) -> bool {
         .is_some_and(|arm| p.ctors(p.ctor(arm.ctor).owner).len() == arms.len())
 }
 
-// A fold may run earlier, including before effects. It must terminate on
-// every finite input. Allow direct descent and total arithmetic only.
+// Returns the arms of a fold that can be moved. The fold may then run earlier,
+// even before an effect, so it must terminate on every finite tree. Only
+// recursion on children and arithmetic that always returns are allowed.
 fn reader(p: &Program, known: &Recognised, id: FnId, use_of: UseOfChildren) -> Option<Range> {
     let body = p.function(id).body()?;
     let input = walk::top_match(p, body)?;
@@ -408,8 +413,8 @@ fn reads_children(
                 continue;
             }
             Expr::Call(f, _) if known.operation(f).is_none() => return None,
-            // A scalar choice can combine the answers. A recursive
-            // call under that choice could skip a subtree.
+            // A match may combine the children's results. A recursive call in
+            // one of several arms could skip a subtree.
             Expr::Match(_, arms)
                 if !exhaustive(p, arms)
                     || (use_of == UseOfChildren::Always

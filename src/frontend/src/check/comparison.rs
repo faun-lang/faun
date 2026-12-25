@@ -1,11 +1,12 @@
-//! Reject a comparison with a tag that the other side cannot have.
+//! Rejects a comparison with a tag that the other side can't have.
 //!
-//! `status(n) == Dnoe` is as certain as `status(n) is Dnoe`, so a tag written
-//! on one side follows the rule for a pattern's. Two rows that only share no
-//! tag may still be compared, as two results that are both `Ok` are equal
-//! whatever their errors are. So may two written tags, as in `Bad == Worse(n)`:
-//! the row of a written tag has only that tag, and does not say what the value
-//! can be.
+//! `status(n) == Dnoe` is as certain to be a mistake as `status(n) is Dnoe`, so
+//! a tag written on one side follows the rule for a tag in a pattern.
+//!
+//! The rows of the two sides may have no tag in common. For example, two
+//! results that are both `Ok` are equal whatever their errors are. Two written
+//! tags may also be compared, as in `Bad == Worse(n)`. The row of a written tag
+//! has only that tag, and doesn't show what the value can be.
 
 use super::{Checker, ModuleId, PassError, Symbol, Ty, View, h};
 
@@ -40,10 +41,10 @@ impl<'e> WrittenWord<'e> {
     }
 }
 
-/// What a written part is compared with.
+/// The other side of a comparison.
 #[derive(Clone, Copy)]
 struct Other<'e> {
-    /// Unknown inside a value that is not written out.
+    /// `None` inside a value that isn't written out.
     expression: Option<&'e h::Expr>,
     ty: Ty,
 }
@@ -71,7 +72,7 @@ impl Checker<'_> {
         self.check_written(module, right.expression, left.into())
     }
 
-    /// Check the tags written in `expression` against the other side's type.
+    /// Checks the tags written in `expression` against the other side's type.
     fn check_written(
         &mut self,
         module: ModuleId,
@@ -153,8 +154,8 @@ impl Checker<'_> {
         Ok(pair(word.fields, others, types.unwrap_or_default()))
     }
 
-    /// The types of the fields in a value of `ty` that `constructor` builds,
-    /// where it is one of `owner`'s.
+    /// Returns the types of the fields that `constructor` has in a value of
+    /// type `ty`, if it is a constructor of `owner`.
     fn constructor_fields(
         &mut self,
         owner: Symbol,
@@ -172,8 +173,9 @@ impl Checker<'_> {
     }
 }
 
-/// Elements are compared by position. One past the end of the other list is
-/// compared with its last, which most likely says what the element can be.
+/// Pairs the elements of two lists by position. An element past the end of the
+/// other list is paired with that list's last one, which most likely shows what
+/// an element can be.
 fn elements_compared<'e>(elements: &'e [h::Expr], other: Other<'e>, ty: Ty) -> Vec<Pair<'e>> {
     let (others, past_the_end) = match other.expression.map(|other| &other.kind) {
         Some(h::ExprKind::List(others, None)) => (others.as_slice(), others.last()),
@@ -188,8 +190,8 @@ fn elements_compared<'e>(elements: &'e [h::Expr], other: Other<'e>, ty: Ty) -> V
     elements.iter().zip(others).collect()
 }
 
-/// The parts written on one side with the other side's, of which `others` are
-/// written too.
+/// Pairs each part written on one side with the same part of the other side.
+/// `others` has the parts that are written out there too.
 fn pair<'e>(written: &'e [h::Expr], others: &'e [h::Expr], types: &[Ty]) -> Vec<Pair<'e>> {
     let others = types.iter().enumerate().map(|(at, &ty)| Other {
         expression: others.get(at),

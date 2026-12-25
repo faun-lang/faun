@@ -9,8 +9,8 @@ use crate::check::Finish;
 use crate::check::component_bounds::RequiredBound;
 
 impl Checker<'_> {
-    /// Turn unresolved members on generic variables into bounds. Repeated uses
-    /// of a member on one variable share a type.
+    /// Turns unresolved members of generic variables into bounds. If a member
+    /// is used several times on one variable, the uses share a type.
     pub(in crate::check) fn inferred_bounds(
         &mut self,
         marks: Marks,
@@ -19,8 +19,8 @@ impl Checker<'_> {
         let held = self.held_variables(marks.methods);
         for index in marks.methods..self.work.pending_methods.len() {
             let pending = self.work.pending_methods[index].clone();
-            // A member waiting on a top-level value's type is no bound: the
-            // program's uses of the value decide it.
+            // The program's uses of a top-level value decide its type, so a
+            // member that waits for that type isn't a bound.
             if pending.resolved
                 || self.is_held(pending.receiver, &held)
                 || self.is_held(pending.result, &held)
@@ -82,8 +82,8 @@ impl Checker<'_> {
         Ok(bounds)
     }
 
-    /// Iterate methods, updates, and joins together because each can
-    /// constrain the others.
+    /// Settles methods, updates, bare tags and joins repeatedly, because each
+    /// can constrain the others.
     pub(in crate::check) fn settle(&mut self, marks: Marks) -> Result<(), PassError> {
         let settled = self.settle_by(marks, Pass::Waiting, &HashSet::default());
         if self.survey.is_some() {
@@ -99,9 +99,10 @@ impl Checker<'_> {
         pass: Pass,
         generic: &HashSet<u32>,
     ) -> Result<(), PassError> {
-        // An update waits for its copied value's type only while waiting
-        // is all that happens. Before anything is chosen, what is known
-        // is settled, and an update still waiting copies a record.
+        // In `Pass::Waiting`, an update waits for the type of the value that it
+        // copies. The other passes choose types. Before that, settle what is
+        // already known, then treat the updates that are still waiting as
+        // copies of records.
         if pass != Pass::Waiting
             && self.work.pending_updates[marks.updates..]
                 .iter()
@@ -122,8 +123,11 @@ impl Checker<'_> {
         }
     }
 
-    /// At function type, a bare tag takes fields from the parameters. Otherwise
-    /// it has no fields, including when defaulting.
+    /// Settles tags that are written without arguments.
+    ///
+    /// If a tag has a function type, it takes its fields from the parameters.
+    /// Otherwise it has no fields, and that is also assumed at defaulting if
+    /// its type is still unknown.
     pub(super) fn settle_bare(&mut self, resolution: TagResolution) -> Result<bool, PassError> {
         let count = self.work.pending_bare.len();
         let mut waiting = 0;
@@ -165,7 +169,7 @@ impl Checker<'_> {
         }
     }
 
-    /// How `module` came to own the words of `owner`'s constructors.
+    /// Returns how `module` got the constructor names of `owner`.
     pub(in crate::check) fn ownership(&self, module: ModuleId, owner: Symbol) -> Ownership {
         let prelude = [self.prelude.bool_, self.prelude.order, self.prelude.result];
         let declared = self.declaration(owner);

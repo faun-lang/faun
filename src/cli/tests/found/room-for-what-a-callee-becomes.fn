@@ -1,6 +1,6 @@
-# A call whose arguments all fit in registers, from a block that needs nothing
-# else on the stack. The callee ends by calling a function with more arguments,
-# and writes those to the room its caller leaves.
+# `start` ends with a call to `walk`, which takes more arguments. `start` writes
+# them to stack space that its caller must leave. `is_even` used no other stack
+# space and left none, so on x86-64 they overwrote its return address.
 main!(host) -> (
   n = host.args!().size() + 1
   host.println!("${is_even(n)} ${is_even(n + 4)}")

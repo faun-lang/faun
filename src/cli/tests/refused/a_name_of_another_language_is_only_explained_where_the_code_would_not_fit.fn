@@ -1,4 +1,4 @@
-# `n` may not be a `Str`, `range` may start elsewhere, and there is no host.
+# A direct replacement might not fit here, so the notes only explain each name.
 age(n) -> int(n)
 
 counts(n) -> range(1, n)

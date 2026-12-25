@@ -1,6 +1,6 @@
-//! Tests what `faun` prints for help, its version and misuse: help and the
-//! version go to standard output with exit 0, every misuse to standard error
-//! with exit 2.
+//! Tests what `faun` prints for help, its version and misuse. Help and the
+//! version go to standard output with exit code 0. Misuse goes to standard
+//! error with exit code 2.
 
 use std::path::Path;
 use std::process::Command;
@@ -66,7 +66,7 @@ fn help_examples_work() {
     );
     let directory = package.entry().parent().unwrap().to_owned();
     let hello = include_str!("../../../../examples/hello.fn");
-    // An error shows a reader with no program this one.
+    // An error message shows this same program to a reader who has none.
     assert_eq!(hello.trim_end(), faun_diagnostics::programs::FIRST_PROGRAM);
     std::fs::write(directory.join("hello.fn"), hello).unwrap();
     let Ran { stdout: help, .. } = faun(&["--help"]);
@@ -263,7 +263,8 @@ fn output_keeps_sources() {
             .starts_with("export")
     );
 
-    // A program without the suffix has no shorter name to suggest.
+    // The file `main` has no `.fn` suffix to remove, so there is no shorter
+    // output name to suggest.
     std::fs::rename(&entry, package.root().join("main")).unwrap();
     let Ran { status, stderr, .. } = faun_in(package.root(), &["build", "-o", "main", "main"]);
     assert_eq!(status, Some(1));
@@ -324,7 +325,7 @@ fn closed_output_ends_quietly() {
     assert_eq!(status.code(), Some(1), "an error with nowhere to go");
 }
 
-/// A pipe that nothing reads.
+/// Returns the writing end of a pipe whose reading end is closed.
 #[cfg(target_os = "linux")]
 fn closed_pipe() -> std::process::Stdio {
     let (_, writer) = std::io::pipe().unwrap();

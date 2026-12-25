@@ -1,11 +1,14 @@
-//! External symbols and internal bodies share IDs but not code-generation roles.
+//! External functions and defined ones share the same IDs. These programs test
+//! that a target tells them apart.
 
 use super::{declare_argument_count, declare_write, write_out};
 use crate::ir::{Binary, Class, Offset, Program, Relation, Returns, Width};
 
-/// Interleave external declarations and bodies whose names resemble host functions.
+/// Mixes external declarations with defined functions that have the names of
+/// host functions.
 ///
-/// Writes `externals\n`, then exits 42 if two declarations of `argument_count` agree.
+/// The program writes `externals\n`, and then exits with 42 if both
+/// declarations of `argument_count` return the same number.
 #[must_use]
 pub fn interleaved() -> Program {
     let (mut p, main) = Program::new("main");
@@ -40,8 +43,10 @@ pub fn interleaved() -> Program {
     p
 }
 
-/// Read three arbitrary bytes, then observe EOF twice. Answers zero only when
-/// the host preserves every byte and keeps EOF stable across repeated reads.
+/// Reads three bytes, and then reads the end of the input twice.
+///
+/// Returns zero only if the host preserves every byte and keeps reporting the
+/// end of the input.
 #[must_use]
 pub fn reads_bytes() -> Program {
     let (mut program, main) = Program::new("main");
@@ -53,7 +58,7 @@ pub fn reads_bytes() -> Program {
     let byte = program.global(&[0]);
     program.define(main, |b, _| {
         let mut correct = b.constant(Class::Word, 1);
-        // At the end, the byte read last is still there.
+        // A read at the end leaves the last byte unchanged.
         for (count, expected) in [(1, 0), (1, 127), (1, 255), (0, 255), (0, 255)] {
             let input = b.constant(Class::Word, 0);
             let one = b.constant(Class::Word, 1);

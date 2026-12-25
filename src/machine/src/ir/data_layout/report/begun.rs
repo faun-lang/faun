@@ -1,4 +1,4 @@
-//! Where the lists that a function changes were begun.
+//! Finds where the lists that a function changes were created.
 
 use std::collections::BTreeSet;
 
@@ -7,25 +7,29 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::ir::{Class, Exit, Op, Program, RegionId, ValueId};
 
-/// Where a function made the list that a value is, by itself or by calling
-/// something. The empty list is begun by what first adds to it.
+/// The places in a function where a list may have been created, by an
+/// operation or a call. An empty list counts as created by the operation that
+/// first adds to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Begun {
-    /// None of these where it is empty.
+    /// Empty for an empty list that nothing was added to yet.
     at: BTreeSet<Option<PlaceId>>,
-    /// Whether it may be a list the function was given instead.
+    /// Whether the list may also have been passed to the function.
     is_given: bool,
 }
 
-/// Each list of one function's body.
+/// The origin of each list in a function's body.
 #[derive(Debug, Default)]
 pub(super) struct Lists {
     values: HashMap<ValueId, Begun>,
 }
 
 impl Lists {
-    /// Where all of `lists`, which something at `at` takes, were begun.
-    /// Nowhere if one may have been given to the function.
+    /// Returns the places where `lists` were created. The operation at `at`
+    /// takes these lists, so any that are still empty count as created there.
+    ///
+    /// The result is empty if one of them may have been passed to the
+    /// function.
     pub(super) fn begun(
         &self,
         lists: &[ValueId],
@@ -58,7 +62,7 @@ impl Lists {
     }
 }
 
-/// What the exits of a region give values to.
+/// The values that receive the operands of each exit of a region.
 #[derive(Clone, Copy, Default)]
 struct Around<'a> {
     yields: &'a [ValueId],
@@ -69,7 +73,7 @@ struct Around<'a> {
 struct Walk<'a> {
     program: &'a Program,
     lists: Lists,
-    /// The values that each value becomes.
+    /// For each list, the results and parameters that it is passed on to.
     carried: HashMap<ValueId, Vec<ValueId>>,
 }
 
@@ -127,7 +131,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Carry each of `from` into its place in `into`, by what is at `at`.
+    /// Passes each value of `from` on to the same position of `into`, by the
+    /// operation at `at`.
     fn enter(&mut self, from: &[ValueId], into: &[ValueId], at: Option<PlaceId>) {
         for (value, &into) in from.iter().zip(into) {
             if self.is_empty_list(*value) {
@@ -162,7 +167,7 @@ impl<'a> Walk<'a> {
                 at: BTreeSet::from([at]),
                 is_given: false,
             },
-            // Read from another list, or from a cell.
+            // The list was read from another list or from a cell.
             _ => Begun {
                 is_given: true,
                 ..Begun::default()
@@ -175,7 +180,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Follow every list to all it becomes.
+    /// Copies the origins of each list to every value it is passed on to,
+    /// until nothing changes.
     fn settle(&mut self) {
         let mut pending: Vec<_> = self.lists.values.keys().copied().collect();
         while let Some(value) = pending.pop() {
@@ -193,8 +199,10 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// Where what enters the loop at `at` is from. The loop of a definition is
-/// placed in it with no text, and what enters is from where it is called.
+/// Returns the place that the values entering the loop at `at` come from.
+///
+/// If a definition is compiled as a loop, the loop has a place in it without
+/// text. Its values then come from the place where the definition is called.
 pub(super) fn giver(places: &Places, at: Option<PlaceId>) -> Option<PlaceId> {
     let loop_ = places.outward(at?)[0];
     if loop_.frame.text.is_some() {
@@ -204,7 +212,7 @@ pub(super) fn giver(places: &Places, at: Option<PlaceId>) -> Option<PlaceId> {
     }
 }
 
-/// The list that `op` returns with a change, in its own buffer or in a copy.
+/// Returns the list that `op` changes, either in place or in a copy.
 pub(super) fn changed(program: &Program, op: Op) -> Option<ValueId> {
     match op {
         Op::BufferPush { operands, .. }

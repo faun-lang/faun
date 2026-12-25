@@ -1,10 +1,11 @@
-//! Writing bytes out, which every target does and none does differently.
+//! A buffer for writing the bytes of an executable, which all targets share.
 
-/// Both formats hold every length and index in 32 bits.
+/// Converts a length or an index to 32 bits, which is enough for every output
+/// format.
 ///
 /// # Panics
 ///
-/// If the output outgrew what a format can say the length of.
+/// If `len` doesn't fit in 32 bits.
 #[must_use]
 pub fn len32(len: usize) -> u32 {
     u32::try_from(len).expect("the output fits in 32 bits")
@@ -14,13 +15,11 @@ pub fn len32(len: usize) -> u32 {
 pub struct Bytes(Vec<u8>);
 
 impl Bytes {
-    /// What was written.
     #[must_use]
     pub fn finish(self) -> Vec<u8> {
         self.0
     }
 
-    /// How many bytes were written so far.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.0.len()
@@ -63,8 +62,8 @@ impl Bytes {
         self.sleb64(i64::from(value));
     }
 
-    /// A byte is the last only once the bits left over agree with the sign
-    /// bit it just wrote.
+    /// Writes a signed number in LEB128. The last byte is the first one whose
+    /// sign bit matches all the bits that are left.
     pub fn sleb64(&mut self, mut value: i64) {
         loop {
             let byte = value.to_le_bytes()[0] & 0x7F;
@@ -82,7 +81,7 @@ impl Bytes {
         self.bytes(text.as_bytes());
     }
 
-    /// Whatever `build` writes, prefixed by its length.
+    /// Writes the length of what `build` writes, and then the bytes themselves.
     pub fn sized(&mut self, build: impl FnOnce(&mut Self)) {
         let mut body = Self::default();
         build(&mut body);
@@ -90,7 +89,7 @@ impl Bytes {
         self.bytes(&body.0);
     }
 
-    /// A wasm section. One that would come out empty is left out entirely.
+    /// Writes a wasm section, or nothing if `build` writes nothing.
     pub fn section(&mut self, id: u8, build: impl FnOnce(&mut Self)) {
         let mut body = Self::default();
         build(&mut body);

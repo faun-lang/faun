@@ -8,8 +8,8 @@ use faun_diagnostics::literals::{LiteralElaborationError, NumeralForm, not_numer
 use faun_diagnostics::numerals::because_of_call;
 
 impl<'a> Specializer<'a> {
-    /// A numeral at its type here: elaborated by checking where that type
-    /// was known there, and here where it was generic.
+    /// Builds a numeral that was generic when it was checked, at the type it
+    /// has in this specialization. Checking has already built the others.
     pub(super) fn numeral(
         &mut self,
         module: ModuleId,
@@ -43,9 +43,8 @@ impl<'a> Specializer<'a> {
         )
     }
 
-    /// A numeral with no point, `magnitude` negated or not and written as
-    /// a character literal or not, at `ty`, which must be one a numeral can
-    /// be.
+    /// Builds a whole numeral of type `ty`, which may be negative or written as
+    /// a character. It is an error if a numeral can't have that type.
     pub(super) fn natural_numeral(
         &mut self,
         module: ModuleId,
@@ -94,7 +93,8 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// `low <= high` at `ty`: the `le` view of what `ty`'s `compare` answers.
+    /// Builds the test `low <= high` for values of type `ty`. It calls the
+    /// type's `compare`, and then `le` on the `Order` that this returns.
     pub(super) fn at_most(
         &mut self,
         site: ModuleSite,
@@ -249,8 +249,8 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// The literal building what `from_nat` answers `Ok` with for the
-    /// number `written` at `expected`, rejected where it answers `Error`.
+    /// Returns a literal for the value in the `Ok` that `from_nat` returns for
+    /// the number `written`. It is an error if `from_nat` returns an `Error`.
     pub(super) fn narrowed(
         &self,
         module: ModuleId,
@@ -288,7 +288,7 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// What `from_nat` answers for `written` at `expected`.
+    /// Runs `from_nat` on `written`, for the type `expected`.
     pub(super) fn converted(
         &self,
         site: ModuleSite,

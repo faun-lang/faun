@@ -1,5 +1,5 @@
-# Each alias asks its last twice over, at two variables, so it would
-# require a member for each of 2^16 of them.
+# Each alias applies the one before it twice, to two variables. `C16` would
+# apply `C0` 2^16 times.
 C0(a) = where a.zero : a
 C1(a) = where C0(a) & C0(b) & a.m1 : b
 C2(a) = where C1(a) & C1(b) & a.m2 : b

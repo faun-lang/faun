@@ -1,3 +1,3 @@
-# A section begins a call's argument, and stands nowhere else.
+# A short lambda such as `.cost` can only be an argument of a call.
 
 cost = .cost

@@ -1,12 +1,15 @@
-//! Structural tags and nominal constructors, as Ori has them.
+//! Tests of structural tags and nominal constructors, which behave as in Ori.
 //!
-//! A tag exists by being written and belongs to no module. Rows of tags join
-//! where they meet. A signature's row is closed for its body and open to its
-//! callers. A word that a module's own constructor, or one it imports with
-//! `.*`, owns is that constructor throughout the module; when two types own
-//! it, it is written with its type's name. Each case is a Faun package, lowered
-//! for x86-64 and run on the reference interpreter; the rejected cases are in
-//! `refused/`.
+//! A structural tag needs no declaration and belongs to no module. Rows of tags
+//! combine where values meet. The row in a signature is closed inside the
+//! function's body and open to its callers.
+//!
+//! A constructor that a module declares, or imports with `.*`, keeps that
+//! meaning throughout the module. If two types share the constructor's name, it
+//! must be written with the type's name.
+//!
+//! Each case is a Faun package that is lowered for x86-64 and run on the
+//! reference interpreter. The cases that must be rejected are in `refused/`.
 
 use crate::support::Package;
 use faun_x86_64::X86_64_LINUX;
@@ -643,8 +646,8 @@ fn programs_return_expected() {
     }
 }
 
-/// How many functions named `name` the program lowers to, before Barb
-/// optimizes it.
+/// Counts the functions named `name` in the program's Barb before it is
+/// optimized.
 fn lowered(source: &str, name: &str) -> usize {
     let package = Package::new("lowered", source);
     let barb = crate::support::lower_to_barb(&package.entry(), &X86_64_LINUX).unwrap();
@@ -654,10 +657,12 @@ fn lowered(source: &str, name: &str) -> usize {
         .count()
 }
 
-/// A signed definition's body answers the rows it writes, and its caller
-/// wants them with its own tags. A call, a tag or a branch the definition
-/// answers, and a callback's result passed on, is built in the caller's
-/// row, so nothing is rebuilt on the way out.
+/// `count` returns the tags in its signature, and `wider` needs them in a row
+/// with one more. The compiler builds the returned value directly in the
+/// caller's row.
+///
+/// That works for a tag, a call, a branch and the passed-on result of a
+/// callback, so no conversion is needed.
 #[test]
 fn a_returned_value_is_built_in_its_caller_s_row() {
     let built = "
@@ -686,8 +691,8 @@ fn a_returned_value_is_built_in_its_caller_s_row() {
     assert_eq!(lowered(built, "widen"), 0);
 }
 
-/// A value the body holds was built before its row was known, so it is
-/// rebuilt in the caller's row.
+/// `value` is built before the compiler knows that it will be returned, so
+/// returning it must convert it to the caller's row.
 #[test]
 fn a_held_value_is_rebuilt_in_its_caller_s_row() {
     let held = "

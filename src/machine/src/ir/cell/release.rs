@@ -1,14 +1,20 @@
-//! The routines that give up cells, one for each class of families given
-//! up alike. Enter through [`Releases::append`].
+//! The routines that release cells. Families whose cells are released in the
+//! same way share one. Enter through [`Releases::append`].
 //!
-//! A routine reads a cell's count, and where its claim is the last it gives
-//! up what the cell's fields hold, at places known for the cell's shape,
-//! and the block. Where claims are counted in place, the last cell field
-//! goes after the block, as a tail call, so the routine recurses down that
-//! field in no stack. It reads the tag, and the variant, only to choose among
-//! the shapes of its family: the shapes holding no claim first, as the
-//! cells most often given up, then each set of shapes holding claims in
-//! the same leaves. A family whose cells hold no claim has no routine.
+//! A routine reads the cell's count. With the last claim, it releases the
+//! claims in the cell's fields and then frees the block.
+//!
+//! If claims are counted in place, the last field that is a cell is released
+//! after the block, in a tail call. Releasing a long chain through that field
+//! then needs no stack.
+//!
+//! If the cells of a family have different shapes, the routine tests the tag,
+//! and the variant if necessary. Shapes without claims are tested first, since
+//! most of the cells released are of that kind. Shapes with claims in the same
+//! fields share a case.
+//!
+//! A family whose cells hold no claims needs no routine, unless cells are kept
+//! in runs, where freeing a cell depends on its size.
 
 use std::collections::BTreeMap;
 
@@ -18,10 +24,10 @@ use super::super::{
 };
 use super::{A, Built, Cells, Claims, Families, Family, Last, number};
 
-/// What gives up an object of each family where its last claim may go: a
-/// routine that gives up what its fields or elements hold and then its
-/// block, or the natural runtime's release of the block where they hold
-/// nothing.
+/// The routine that releases an object of each family.
+///
+/// For a family without a routine of its own, it is the natural runtime's
+/// release, which only frees the block.
 pub(in crate::ir) struct Releases {
     by_family: Vec<FunctionId>,
     plain: Vec<bool>,
@@ -30,9 +36,9 @@ pub(in crate::ir) struct Releases {
 }
 
 impl Releases {
-    /// What gives up an object of `family`, or of none: a leaf nothing
-    /// reads or builds, which holds only objects laid out before the
-    /// program runs.
+    /// Returns how to release an object of `family`. A field without a family
+    /// is one that nothing reads or builds, so it only holds objects laid out
+    /// before the program runs.
     pub(in crate::ir) fn of(&self, family: Option<Family>) -> Last {
         let Some(family) = family else {
             return Last {
@@ -46,7 +52,8 @@ impl Releases {
         }
     }
 
-    /// Each routine declared to give up buffers, and a family it gives up.
+    /// Returns each routine that releases buffers, with one of the families it
+    /// releases.
     pub(in crate::ir) fn buffers(&self) -> &[(FunctionId, Family)] {
         &self.buffers
     }
@@ -86,18 +93,20 @@ impl Releases {
     }
 }
 
-/// The families given up alike: their cells are built as the same tags and
-/// variants, with claims in the same leaves, each given up alike.
+/// Groups the families whose objects can be released by the same code. Their
+/// cells have the same tags and variants, with claims in the same fields, and
+/// those claims are released alike too.
 struct Classes {
     of: Vec<usize>,
-    /// A family of each class.
+    /// One family of each class, by which the routine is written.
     members: Vec<Family>,
     holds_claims: Vec<bool>,
 }
 
 impl Classes {
-    /// Families start apart by what their cells hold, and part further while
-    /// a leaf of one holds a class another's does not.
+    /// Starts with families in one class if their objects look alike, apart
+    /// from the families that their fields hold. Classes are then split until
+    /// the fields of all members hold the same classes.
     fn of(cells: Cells<'_>) -> Self {
         let families: Vec<Family> = cells.families.all().collect();
         let cases: Vec<Cases> = families.iter().map(|&f| Cases::of(cells, f)).collect();
@@ -139,7 +148,7 @@ impl Classes {
         }
     }
 
-    /// A release routine for each class whose objects hold a claim.
+    /// Declares a release routine for each class that needs one.
     fn declare(&self, program: &mut Program, cells: Cells<'_>) -> Vec<Option<FunctionId>> {
         let mut named = [0, 0];
         self.holds_claims
@@ -165,7 +174,8 @@ impl Classes {
     }
 }
 
-/// Number each item by its key, equal keys alike, in order of first key.
+/// Numbers the items by their keys, in the order in which each key first
+/// appears. Items with equal keys get the same number.
 fn number_by<T, K: Ord>(items: &[T], key: impl Fn(&T) -> K) -> Vec<usize> {
     let mut numbers = BTreeMap::new();
     items
@@ -177,8 +187,8 @@ fn number_by<T, K: Ord>(items: &[T], key: impl Fn(&T) -> K) -> Vec<usize> {
         .collect()
 }
 
-/// Which shape of its family a cell is, as its header says: its tag, and
-/// its variant where its tag is built of more than one shape.
+/// The parts of a cell's header that identify its shape. The variant is only
+/// needed if the family builds the tag with more than one shape.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Which {
     tag: u32,
@@ -196,12 +206,12 @@ impl Which {
     }
 }
 
-/// The cells of the shapes `which` hold claims in `leaves`.
+/// The shapes of cells that hold claims in the same `leaves`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Case {
     which: Vec<Which>,
     leaves: Vec<HeldLeaf>,
-    /// The bytes of each cell, where cells are kept in runs of one size.
+    /// The size of each cell in bytes, if cells are kept in runs.
     size: Option<u64>,
 }
 
@@ -209,14 +219,15 @@ struct Case {
 struct HeldLeaf {
     offset: u64,
     kind: u64,
-    /// The family a cell or buffer leaf holds.
+    /// The family of the cell or buffer that the leaf holds.
     child: Option<Family>,
 }
 
-/// How a family's cells are given up: a case for the shapes holding no
-/// claim, and one for each set of shapes holding claims in the same leaves,
-/// each of one size where cells are kept in runs. Every shape the family is
-/// built of is in one.
+/// How to release each shape that a family's cells are built with.
+///
+/// `plain` has the shapes without claims, and `list` those with claims,
+/// grouped by the leaves that hold them. If cells are kept in runs, all shapes
+/// of a case have the same size.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Cases {
     plain: Vec<Case>,
@@ -224,16 +235,14 @@ struct Cases {
     elements: Elements,
 }
 
-/// What a family of buffers holds.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Elements {
-    /// The elements holding claims.
     holding: Vec<Element>,
-    /// Whether its buffers also hold elements holding none.
+    /// Whether some of the family's buffers hold elements without claims.
     scalars: bool,
 }
 
-/// An element of a buffer, `size` bytes, holding claims in `leaves`.
+/// A kind of element of `size` bytes, with claims in `leaves`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Element {
     size: u64,
@@ -299,7 +308,7 @@ impl Cases {
         bare
     }
 
-    /// The family each cell or buffer leaf holds, in order.
+    /// Returns the family that each cell or buffer leaf holds, in order.
     fn children(&self) -> impl Iterator<Item = Option<Family>> + '_ {
         let cases = self.list.iter().map(|case| &case.leaves);
         let elements = self.elements.holding.iter().map(|element| &element.leaves);
@@ -311,7 +320,6 @@ impl Cases {
     }
 }
 
-/// What the buffers of `family` hold.
 fn held_elements(cells: Cells<'_>, family: Family) -> Elements {
     let Some(form) = cells.families.list_form(family) else {
         return Elements {
@@ -332,7 +340,7 @@ fn held_elements(cells: Cells<'_>, family: Family) -> Elements {
     Elements { holding, scalars }
 }
 
-/// The leaves of an object of `shape` in `family` that hold a claim.
+/// Returns the leaves that hold claims in an object of `shape` in `family`.
 fn held_leaves(cells: Cells<'_>, family: Family, shape: ShapeId) -> Vec<HeldLeaf> {
     cells.packed[shape.index()]
         .leaves
@@ -355,7 +363,7 @@ fn held_leaves(cells: Cells<'_>, family: Family, shape: ShapeId) -> Vec<HeldLeaf
         .collect()
 }
 
-/// The routine giving up the cells of one class of families.
+/// Writes the routine that releases the cells of one class of families.
 struct Release<'a> {
     cells: Cells<'a>,
     claims: Claims,
@@ -375,10 +383,12 @@ impl Release<'_> {
         });
     }
 
-    /// The routine for `cases`, passed a cell: its block's address, and
-    /// where the header says so its tag and variant. A `plain` family's
-    /// cells that reach it lie at their addresses, or are laid out in the
-    /// image with a count of ones wherever it is read.
+    /// Writes the body of the routine for `cases`.
+    ///
+    /// `cell` can hold a tag in its low bits. If the family is `plain`, a cell
+    /// that gets here is either held at its own address, or is in the image,
+    /// where the count reads as all ones at any tag. Its address can then be
+    /// used as it is.
     fn define(&self, b: &mut Builder<'_>, cell: ValueId, (cases, plain): (&Cases, bool)) {
         let arms: Vec<Arm> = cases.plain.iter().chain(&cases.list).collect();
         let header = self.cells.header;
@@ -409,8 +419,9 @@ impl Release<'_> {
         b.ret(&[]);
     }
 
-    /// A target counting claims by calls is short of room for code, so
-    /// each case joins the others to free the block once.
+    /// Returns how a case ends. A target that counts claims by calls has
+    /// little room for code, so its cases join and free the block in one
+    /// place.
     const fn ending(&self) -> Ending {
         if self.claims.counting.is_some() {
             Ending::Return
@@ -419,8 +430,9 @@ impl Release<'_> {
         }
     }
 
-    /// Give up what the cell holds as the first of `arms` it is says, and
-    /// return. It is one of them, so the last is not tested.
+    /// Tests which of `arms` the cell is, releases its fields and its block,
+    /// and returns. The last arm isn't tested, because it is the only one
+    /// left.
     fn choose_and_return(&self, b: &mut Builder<'_>, read: Read, arms: &[Arm]) {
         let (&last, tested) = arms.split_last().expect("a family has a shape");
         for &case in tested {
@@ -430,7 +442,8 @@ impl Release<'_> {
         self.give_up_and_return(b, read.object, last);
     }
 
-    /// The same, joining the cases where they end.
+    /// Like [`Self::choose_and_return`], but the cases join and leave the
+    /// block to the caller.
     fn choose(&self, b: &mut Builder<'_>, read: Read, arms: &[Arm]) {
         let Some((&case, rest)) = arms.split_first() else {
             return;
@@ -461,15 +474,14 @@ impl Release<'_> {
         }
     }
 
-    /// Give up the claim `leaf` holds, `value`.
     fn release(&self, b: &mut Builder<'_>, leaf: &HeldLeaf, value: ValueId) {
         self.claims
             .release(b, leaf.kind, value, self.releases.of(leaf.child));
     }
 
-    /// Give up what the cell of `case` holds, then its block, and return.
-    /// The last cell leaf is given up after the block, as the routine's
-    /// last call.
+    /// Releases the claims in a cell's fields, frees its block and returns.
+    /// The last field that is a cell is released after the block, as a tail
+    /// call.
     fn give_up_and_return(&self, b: &mut Builder<'_>, object: ValueId, case: &Case) {
         let leaves = &case.leaves;
         let values: Vec<ValueId> = leaves
@@ -511,19 +523,17 @@ impl Release<'_> {
     }
 }
 
-/// The shapes of a case and the leaves their cells hold claims in.
 type Arm<'a> = &'a Case;
 
-/// How a case of a release routine ends.
 #[derive(Clone, Copy)]
 enum Ending {
-    /// It frees the block and returns, its last cell leaf given up last.
+    /// It frees the block, releases its last cell leaf and returns.
     Return,
-    /// It joins the other cases, which then free the block.
+    /// It joins the other cases, and the block is freed after them.
     Join,
 }
 
-/// What the release routine read of a cell to choose its case.
+/// The parts of a cell's header that are read to choose its case.
 #[derive(Clone, Copy)]
 struct Read {
     object: ValueId,
@@ -532,8 +542,8 @@ struct Read {
 }
 
 impl Read {
-    /// One where the cell is any of `which`: a run of tags is one
-    /// comparison.
+    /// Returns 1 if the cell is any of `which`. Consecutive tags are tested
+    /// with one comparison.
     fn is_one_of(self, b: &mut Builder<'_>, which: &[Which]) -> ValueId {
         let tag = self
             .tag

@@ -1,10 +1,12 @@
-//! Tests that a value is built where it ends up: a record returned as its
-//! fields, an element stored once in its list, a list returned without a
-//! copy, and nothing built only to be destructured.
+//! Tests that a value is built in the place where it is needed.
 //!
-//! A case is one test. Most measure what 100 more steps of a small program
-//! cost, through `StepCost`; the rest read a function of `faun emit target`.
-//! A test named `gap_` checks a behaviour the compiler lacks, through
+//! A record is returned as its fields, an element is stored once in its list,
+//! and a list is returned without a copy. Nothing is built only to be
+//! destructured.
+//!
+//! Most tests measure what 100 more steps of a small program cost, through
+//! `StepCost`. The rest read a function from `faun emit target`. A test named
+//! `gap_` checks for something that the compiler can't do yet, through
 //! `assert_gap`.
 
 use crate::support;
@@ -191,8 +193,9 @@ const MAPPED_BYTE: &str = "
 fn a_mapped_byte_piece_is_borrowed_even_on_the_first_iteration() {
     let emitted = Emitted::of(Stage::Claims, MAPPED_BYTE);
     let main = emitted.function("main!");
-    // Only argv construction still pushes. The first piece borrows the
-    // byte table and later iterations extend by the separator and one byte.
+    // Only the code that builds `args` still pushes elements. The first piece
+    // is a slice of the byte table. Each later step extends the output by the
+    // separator and one byte.
     assert_eq!(main.count(Pattern::BufferAppend), 2);
     assert_eq!(main.count(Pattern::BufferExtend), 2);
 }
@@ -220,7 +223,8 @@ const MAPPED_SLICES: &str = r#"
 #[test]
 fn a_join_appends_both_slices_after_the_first_piece() {
     let code = Emitted::of(Stage::Claims, MAPPED_SLICES);
-    // One extension in the first arm, two straight into the accumulator in the other.
+    // The first arm has one extension. The other arm has two, which append
+    // directly to the accumulator.
     assert_eq!(code.function("main!").count(Pattern::BufferExtend), 3);
     let program = support::Package::new("slices", MAPPED_SLICES);
     let compiled = program.compile();
@@ -245,12 +249,12 @@ fn a_join_reserves_for_the_slice_and_its_separator_together() {
         ),
     ] {
         let emitted = Emitted::of(Stage::Target, &source);
-        // At most the initial piece needs the general join helper.
+        // Only the first piece may need the general join routine.
         let main = emitted.function("main!");
         let join = Pattern::CallPrefix("seq.join.");
         assert!(main.count(join) <= 1);
         let narrow = Emitted::of_target(Stage::Target, "wasm32-wasi", &source);
-        // The separator is written where it goes, in a step of its own.
+        // The separator is written in place, in a step of its own.
         assert!(narrow.function("main!").count(join) >= 1);
         let program = support::Package::new("separator", &source);
         let run = program.compile().run(b"\x02\x04ab");
@@ -264,9 +268,11 @@ fn a_join_reserves_for_the_slice_and_its_separator_together() {
     }
 }
 
-/// A short text known before the program runs is stored after the list, and
-/// a long one is copied by the routine. Where a word holds the sum of the
-/// lengths, the line between two short ones is copied in the same step.
+/// A short literal is stored directly after the list. A long one is copied by
+/// the `seq.join` routine.
+///
+/// On x86-64, a word can hold the sum of the lengths, so the line between two
+/// short literals is copied in the same step.
 #[test]
 fn a_short_literal_joins_without_the_routine() {
     let quoted = |literal: &str| {
@@ -307,9 +313,12 @@ fn a_short_literal_joins_without_the_routine() {
     }
 }
 
-/// A run of appends to the text a loop builds makes room once, in an arm too.
-/// A text built outwards goes to the routine, which may write what comes
-/// before it in place instead of copying it.
+/// When a loop appends to its text several times in a row, it makes room once,
+/// also inside an arm.
+///
+/// The last case puts the loop's text inside a longer one. The routine handles
+/// that, because it can write the front part in place instead of copying the
+/// loop's text.
 #[test]
 fn a_run_of_appends_leaves_a_text_built_outwards_to_the_routine() {
     let turned = r#"Str.from_utf8(line.to_utf8().reverse()).ok_or("")"#;
@@ -337,7 +346,8 @@ fn a_run_of_appends_leaves_a_text_built_outwards_to_the_routine() {
     }
 }
 
-/// A program that prints what folding the lines it reads into `out` makes.
+/// Returns a program that folds the lines it reads into `out` and prints the
+/// result. `row` is the body of the fold.
 fn folded(row: &str) -> String {
     printed(&format!(r#"text.lines().fold("", |out, line| {row})"#))
 }
@@ -362,8 +372,8 @@ fn written_by(source: &str) -> String {
     run.written
 }
 
-/// A row built only to add to a loop's text is added a piece at a time, of
-/// which only the digits of a number are copied by the routine.
+/// A row that is built only to be added to the loop's text is added one piece
+/// at a time. Only the digits of a number are copied by the routine.
 #[test]
 fn a_loop_adds_the_pieces_of_a_row_to_its_text() {
     for (text, joins, written) in [
@@ -404,9 +414,11 @@ fn a_loop_adds_the_pieces_of_a_row_to_its_text() {
     }
 }
 
-/// A row is built whole where it is read twice, and where the routine writes
-/// all of a long one. One that holds the loop's own text is joined in one run
-/// with what it is added to, which extends nothing.
+/// A row is built whole if it is read twice, or if it is so long that the
+/// routine writes all of it.
+///
+/// A row that contains the loop's own text is joined in one call with the text
+/// it is added to, so nothing is extended.
 #[test]
 fn a_loop_builds_a_row_that_is_more_than_added() {
     for (row, extends, written) in [
@@ -795,8 +807,8 @@ fn short_chain_keeps_a_join_routine_already_needed_elsewhere() {
     assert_eq!(emitted.count(Pattern::BufferExtend), 5);
 }
 
-/// A long chain pays for the routine writing a chain in one buffer, so a
-/// short one beside it is written by it too.
+/// The long chain needs the routine that writes a chain in one buffer. Once the
+/// program contains that routine, the short chain uses it too.
 #[test]
 fn short_chain_is_written_by_a_routine_a_long_one_needs() {
     let source = r#"
@@ -815,8 +827,8 @@ fn short_chain_is_written_by_a_routine_a_long_one_needs() {
     assert_eq!(wasm.count(Pattern::BufferConcat), 1);
 }
 
-/// A name borrowed from the list being walked cannot grow where it lies,
-/// so the line it starts is written in one buffer.
+/// Each line starts with a name that is borrowed from the list being walked.
+/// The name can't grow in place, so the line is written in one new buffer.
 #[test]
 fn chain_starting_with_a_borrowed_piece_is_written_in_one_buffer() {
     let source = r#"
@@ -844,8 +856,8 @@ fn chain_starting_with_a_borrowed_piece_is_written_in_one_buffer() {
     );
 }
 
-/// The text a fold carries leads each chain and may grow where it lies,
-/// so its joins are kept.
+/// Each chain starts with the text that the fold carries. That text may be able
+/// to grow in place, so the joins are kept.
 #[test]
 fn chain_starting_with_a_carried_text_keeps_its_joins() {
     let emitted = Emitted::of(
@@ -904,8 +916,8 @@ fn concatenation_stays_before_an_effect() {
     assert_eq!(emitted.count(Pattern::BufferExtend), 3);
 }
 
-/// x86-64 returns six results in registers, so a record of three numbers
-/// is returned in three of them and never built in memory.
+/// x86-64 returns up to six results in registers. The three numbers of a `Span`
+/// fit, so the record is never built in memory.
 #[test]
 fn record_is_returned_as_its_fields() {
     let emitted = Emitted::of(
@@ -949,7 +961,7 @@ fn record_is_returned_as_its_fields() {
     );
 }
 
-/// An entry is two numbers of four bytes and one of one.
+/// An entry has two numbers of four bytes and one of one byte.
 #[test]
 fn record_appended_is_stored_once() {
     let cost = StepCost::of(
@@ -1035,8 +1047,8 @@ fn tagged_value_appended_is_stored_in_the_list() {
     assert!(cost.allocations() < 3, "{cost:?}");
 }
 
-/// Each `row` builds one list of six bytes and returns it through as many
-/// as three calls.
+/// Each call of `row` builds one list of six bytes. The list is returned
+/// through up to three calls.
 #[test]
 fn list_returned_is_not_copied() {
     let cost = StepCost::of(
@@ -1066,8 +1078,8 @@ fn list_returned_is_not_copied() {
     );
 }
 
-/// `squares` builds its list by appending, so joined to `out` it appends
-/// to `out` and builds no list of its own.
+/// `squares` builds its list by appending. Its list is joined to `out`, so it
+/// can append directly to `out` instead.
 #[test]
 fn list_joined_to_another_is_built_at_its_end() {
     let cost = StepCost::of(
@@ -1088,8 +1100,9 @@ fn list_joined_to_another_is_built_at_its_end() {
     assert_eq!(cost.calls_to("seq.copy"), 0, "{cost:?}");
 }
 
-/// `squares` is pushed after one element, so it starts from that element:
-/// built apart, its six bytes were stored a second time, 93 bytes a step.
+/// The list from `squares` goes after one element, so `squares` starts from a
+/// list with that element in it. If it built a list of its own, its six bytes
+/// would be stored a second time.
 #[test]
 fn list_pushed_after_an_element_is_built_after_it() {
     let cost = StepCost::of(
@@ -1113,9 +1126,9 @@ fn list_pushed_after_an_element_is_built_after_it() {
     assert_eq!(cost.stored_bytes(), 56 * STEPS, "{cost:?}");
 }
 
-/// Nothing is allocated between the appends, so the text is the last
-/// block each time it is full and grows where it lies: past its first few
-/// hundred bytes, nothing is copied.
+/// Nothing else is allocated between the appends, so the text is always the
+/// last block on the heap. It can grow in place when it is full, and past its
+/// first few hundred bytes nothing is copied.
 #[test]
 fn text_appended_alone_grows_where_it_lies() {
     let cost = StepCost::of(
@@ -1133,8 +1146,8 @@ fn text_appended_alone_grows_where_it_lies() {
     assert!(cost.calls_to("nat.extend") > 0, "{cost:?}");
 }
 
-/// Each step allocates a string after the list, so the list is never the
-/// last block when it is full, and grows by a copy.
+/// Each step allocates a string after the list. When the list is full it is
+/// never the last block on the heap, so it is copied to grow.
 #[test]
 fn list_with_blocks_after_it_grows_by_a_copy() {
     let cost = StepCost::of(
@@ -1151,10 +1164,11 @@ fn list_with_blocks_after_it_grows_by_a_copy() {
     assert!(cost.calls_to("seq.grow") > 0, "{cost:?}");
 }
 
-/// The list `squares` built is read again after the join, so it stays a
-/// list of its own and is copied to the end of `out` once per step.
-/// The new row grows from empty, which moves no bytes. The output
-/// grows in place between these two input sizes.
+/// `row` is read again after the join, so it stays a list of its own. It is
+/// copied to the end of `out` once per step.
+///
+/// That is the only copy. `row` grows from empty, which moves no bytes, and
+/// `out` grows in place between the two input sizes.
 #[test]
 fn list_joined_and_read_again_is_built_apart() {
     let cost = StepCost::of(
@@ -1179,8 +1193,8 @@ fn list_joined_and_read_again_is_built_apart() {
     assert_eq!(cost.copies(), STEPS, "{cost:?}");
 }
 
-/// A step adds one word to the text, and a word split from the text is a
-/// part of it: no buffer is built for a word.
+/// Each step adds one word to the text. The words that `split` returns are
+/// slices of the text, so no buffer is built for them.
 #[test]
 fn word_split_from_a_text_is_a_part_of_it() {
     let cost = StepCost::of(
@@ -1201,9 +1215,9 @@ fn word_split_from_a_text_is_a_part_of_it() {
     assert!(cost.allocations() < STEPS / 4, "{cost:?}");
 }
 
-/// Each word is pushed a byte at a time onto a list reversed where the
-/// word ends, so it is the bytes of the text counted from where it began:
-/// no buffer is built for a word, and none is reversed.
+/// `words` pushes each byte onto a list and reverses the list at the end of the
+/// word. The result is the same bytes as a slice of the text. So no buffer is
+/// built for a word, and none is reversed.
 #[test]
 fn run_copied_from_a_list_is_a_part_of_it() {
     let cost = StepCost::of(
@@ -1230,8 +1244,8 @@ fn run_copied_from_a_list_is_a_part_of_it() {
     assert!(cost.allocations() < STEPS / 4, "{cost:?}");
 }
 
-/// The lines of a text, which the library builds the same way: the last
-/// line is taken where the text ends, by a match on what was built.
+/// The library's `lines` builds each line in the same way. It takes the last
+/// line where the text ends, by matching on what was built.
 #[test]
 fn line_of_a_text_is_a_part_of_it() {
     let cost = StepCost::of(
@@ -1252,9 +1266,9 @@ fn line_of_a_text_is_a_part_of_it() {
     assert!(cost.allocations() < STEPS / 4, "{cost:?}");
 }
 
-/// A word that is not the bytes of the text as they stand is built: one
-/// with each byte changed, one that leaves bytes out, and one that starts
-/// from a byte of its own.
+/// A word has to be built if its bytes aren't a slice of the text. The three
+/// cases start each word with an extra byte, change every byte, and leave some
+/// bytes out.
 #[test]
 fn run_of_other_elements_is_built() {
     let built = |step: &str, start: &str, printed: &str| {
@@ -1285,9 +1299,11 @@ fn run_of_other_elements_is_built() {
     );
 }
 
-/// A list built backwards and reversed where it is returned is appended
-/// to: no room is made in front of it. Started from a list that is not
-/// empty, the walk would return another list, so it stays as it was.
+/// `squares` builds a list backwards and reverses it at the end. The compiler
+/// appends to the list instead, and makes no room in front of it.
+///
+/// If the list doesn't start empty, appending would give a different list, so
+/// the walk is left as it was.
 #[test]
 fn list_reversed_where_it_is_returned_is_built_forwards() {
     let cost_started = |start: &str| {
@@ -1318,8 +1334,8 @@ fn list_reversed_where_it_is_returned_is_built_forwards() {
     );
 }
 
-/// The four steps are the same every time round, so the list of them
-/// could be built once before the loop.
+/// The four values in the list are the same on every step, so the list could be
+/// built once before the loop.
 #[test]
 fn gap_list_of_unchanging_values_is_built_once() {
     let cost = StepCost::of(
@@ -1339,8 +1355,8 @@ fn gap_list_of_unchanging_values_is_built_once() {
     assert_gap(cost.allocations() == 0, &cost);
 }
 
-/// `following` returns `Ok` of three values from a loop, and `walk`
-/// destructures it at once, so the three are returned as they are.
+/// `following` returns an `Ok` with three values, and `walk` destructures it at
+/// once. So the three values are returned directly.
 #[test]
 fn tagged_result_destructured_at_once_is_not_built() {
     let cost = StepCost::of(
@@ -1369,8 +1385,8 @@ fn tagged_result_destructured_at_once_is_not_built() {
     assert_eq!(cost.allocations(), 0, "{cost:?}");
 }
 
-/// Each step joins a separator and a piece to a text nothing else holds,
-/// which has room after it but where it grows.
+/// Each step joins a separator and a piece to a text that nothing else holds.
+/// The text has room after it, except on the steps where it grows.
 #[test]
 fn piece_joined_to_text_with_room_is_written_in_place() {
     let cost = StepCost::of(

@@ -1,6 +1,7 @@
-# A remainder by a list's length, zero at size 0, read in a fold: the length
-# came back as a call's second result, x86-64 read its place as the number,
-# took it as nonzero and divided with no guard, and the program died of SIGFPE.
+# The divisor is a list's length, which is zero at size 0. A call returned the
+# length as its second result, and x86-64 read the place of the length as its
+# value. That looked nonzero, so the division had no guard, and the program died
+# of SIGFPE.
 
 package {}
 

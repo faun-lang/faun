@@ -35,6 +35,9 @@ import float.format {
   Unpacked.*,
 }
 
+import float.exponential {exp64, tanh64}
+import float.logarithm {log64}
+import float.pair {fast_two_sum, mul_dd, settled}
 import float.trig {accurate, coarse, fine, reduce_large, Wave.*}
 import hasher {Hasher}
 
@@ -283,8 +286,7 @@ F64 : U64.(
   # An `F64` has more precision and range, so it can represent every `F32`. The
   # NaN stays the NaN. See also `F32.round_of_f64`.
   of_f32 : F32 -> F64
-  of_f32(x) ->
-    wrap64(convert(binary32, binary64, unpack(binary32, U32.to_nat(F32.to_bits(x)))))
+  of_f32(x) -> widened(F32.to_bits(x))
   expect F64.of_f32(1.5) == 1.5
   expect F64.of_f32(0.1) == 0.10000000149011612
   expect F64.of_f32(F32.infinity.neg()) == F64.infinity.neg()
@@ -437,6 +439,57 @@ F64 : U64.(
   product_error(x, y)
     if splits(field64(x), field64(y)) then dekker(x, y, x * y) else x.fma(y, -(x * y))
   expect 3.0.product_error(0.1) == -2.7755575615628914e-17
+
+  # Computes `e` to the power of the number, correctly rounded.
+  #
+  # The result is the nearest binary64 to the exact power, ties to even, for
+  # every number. A result too large for the format is `infinity`, and one
+  # below half the smallest subnormal is `0.0`. The NaN gives the NaN. See also
+  # `log`.
+  exp : F64 -> F64
+  exp(x) -> exp64(x)
+  expect 1.0.exp() == 2.718281828459045
+  expect 710.0.exp() == F64.infinity
+  expect F64.infinity.neg().exp() == 0.0
+
+  expect 0.0.exp() == 1.0
+  expect (-0.0).exp() == 1.0
+  expect F64.infinity.exp() == F64.infinity
+  expect F64.nan.exp() == F64.nan
+  expect (-745.0).exp() == F64.smallest_subnormal
+  expect (-746.0).exp() == 0.0
+
+  # Computes the natural logarithm, correctly rounded.
+  #
+  # The result is the nearest binary64 to the exact logarithm, ties to even,
+  # for every number. Either zero gives negative infinity, and a negative
+  # number or the NaN gives the NaN. See also `exp`.
+  log : F64 -> F64
+  log(x) -> log64(x)
+  expect 10.0.log() == 2.302585092994046
+  expect 0.0.log() == F64.infinity.neg()
+  expect (-1.0).log() == F64.nan
+
+  expect 1.0.log().to_bits() == 0
+  expect (-0.0).log() == F64.infinity.neg()
+  expect F64.infinity.log() == F64.infinity
+  expect F64.infinity.neg().log() == F64.nan
+  expect F64.nan.log() == F64.nan
+  expect F64.smallest_subnormal.log() == -744.4400719213812
+
+  # Computes the hyperbolic tangent, correctly rounded.
+  #
+  # The result is the nearest binary64 to the exact value, ties to even, for
+  # every number. It is between `-1.0` and `1.0`, which the infinities give. A
+  # zero keeps its sign, and the NaN gives the NaN.
+  tanh : F64 -> F64
+  tanh(x) -> tanh64(x)
+  expect 1.0.tanh() == 0.7615941559557649
+  expect F64.infinity.neg().tanh() == -1.0
+
+  expect (-0.0).tanh() == -0.0
+  expect 20.0.tanh() == 1.0
+  expect F64.nan.tanh() == F64.nan
 
   # Computes the sine of an angle in radians, correctly rounded.
   #
@@ -726,20 +779,6 @@ split(a) -> (
   (high, a - high)
 )
 
-# `a + b` as a sum and its error, for `|a| >= |b|`.
-fast_two_sum : (F64, F64) -> (F64, F64)
-fast_two_sum(a, b) -> (
-  s = a + b
-  (s, b - (s - a))
-)
-
-# The double-double product `(xh + xl)(ch + cl)`, without `xl * cl`.
-mul_dd : (F64, F64, F64, F64) -> (F64, F64)
-mul_dd(xh, xl, ch, cl) -> (
-  h = xh * ch
-  (h, (xh * cl + xl * ch) + xh.product_error(ch))
-)
-
 # `x/(2pi) = (j + r)/2^15` with `|r| < 2^-13.339` for `2^-27 <= x < 2^31`,
 # with `j` an integer: returns `r` in radians and `j`.
 reduce_moderate : F64 -> (F64, U64)
@@ -825,17 +864,6 @@ cosine_table(j) -> (
     entry64(coarse, i1, 0) * entry64(fine, i2, 2)
       + entry64(coarse, i1, 2) * entry64(fine, i2, 0),
   )
-)
-
-# Rounds `(-1)^negative (high + low)`, or returns `Error(Unsettled)` when
-# `low - bound` and `low + bound` round differently. Rounding to nearest is
-# symmetric, so the sign is applied afterwards.
-settled : (F64, F64, Bool, F64) -> Result(F64, [Unsettled])
-settled(high, low, negative, bound) -> (
-  F64(below) = high + (low - bound)
-  F64(above) = high + (low + bound)
-  if below != above then Error(Unsettled)
-  else Ok(if negative then -F64(below) else F64(below))
 )
 
 # `sin x` for `2^-26 <= |x| < 2^31`.
@@ -946,6 +974,16 @@ two_to_52 = F64(0x4330000000000000)
 # `two_to_52`.
 two_to_84 : F64
 two_to_84 = F64(0x4530000000000000)
+
+# Converts a binary32 pattern exactly. A normal number only needs its exponent
+# moved from the bias 127 to the bias 1023.
+widened : U32 -> F64
+widened(word) if (word & 0x7fffffff) - 0x800000 < 0x7f000000 then F64(
+  (U64.of_u32(word & 0x80000000) << 32)
+    | ((U64.of_u32(word & 0x7fffffff) << 29) + 0x3800000000000000),
+)
+widened(word) ->
+  wrap64(convert(binary32, binary64, unpack(binary32, U32.to_nat(word))))
 
 fused64 : (F64, F64, F64) -> F64
 fused64(F64(x), F64(y), F64(z)) -> F64(fused(binary64, x, y, z))

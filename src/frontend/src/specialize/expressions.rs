@@ -16,8 +16,8 @@ struct PatternField<'a> {
 }
 
 impl Specializer<'_> {
-    /// Expand pattern alternatives into separate clauses sharing the same guard
-    /// and body.
+    /// Specializes a clause. A pattern with alternatives gives a clause for
+    /// each, with the same guard and body.
     pub(super) fn clause(
         &mut self,
         module: ModuleId,
@@ -30,8 +30,8 @@ impl Specializer<'_> {
             .as_ref()
             .map(|expression| self.expr(module, expression, substitution))
             .transpose()?;
-        // A body whose value has the clause's own result type needs no
-        // widening to it.
+        // A value that already has the clause's result type doesn't need
+        // widening.
         let body = if clause.body.result.ty == clause.signature.result {
             self.body(module, &clause.body, substitution)?
         } else {
@@ -63,8 +63,11 @@ impl Specializer<'_> {
         Ok(clauses.collect())
     }
 
-    /// Extract string literals and ranges into tests on fresh locals, run
-    /// before the clause guard. A word numeral is the pattern of its value.
+    /// Moves the tests of literals out of a pattern.
+    ///
+    /// A string literal or a range becomes a fresh local, and the test of that
+    /// local is added to `tests`, which run before the clause's guard. A
+    /// numeral of a word type becomes the pattern of its value.
     pub(super) fn tested(
         &mut self,
         site: ModuleSite,
@@ -220,6 +223,10 @@ impl Specializer<'_> {
             return Ok(Pattern::Constructor(constructor, fields));
         }
         Ok(match (pattern, ty.kind()) {
+            // `[*rest]` matches the whole list.
+            (t::Pattern::List(elements, Some(rest)), _) if elements.is_empty() => {
+                self.tested(site, rest, ty, PatternTests { next, tests })?
+            }
             (t::Pattern::List(elements, rest), TypeKind::Named(_, arguments))
                 if arguments.len() == 1 =>
             {
@@ -296,7 +303,8 @@ impl Specializer<'_> {
         })
     }
 
-    /// The value `from_nat` makes of a word numeral at compile time.
+    /// Returns the value that `from_nat` gives for a numeral of a word type,
+    /// evaluated at compile time.
     fn word_numeral(
         &self,
         site: ModuleSite,
@@ -465,7 +473,8 @@ impl Specializer<'_> {
                     }
                 }
             }
-            // Bare access through a bound can resolve to a record field.
+            // If the bound's owner turns out to be a record, reading the member
+            // reads a field.
             t::ExprKind::Method(
                 t::Target::Bound {
                     owner,
@@ -494,8 +503,8 @@ impl Specializer<'_> {
                     .collect::<Result<Vec<_>, _>>()?;
                 self.method_call(module, span, ty, name, arguments)?
             }
-            // Only `Bool` gets short circuiting. Other specializations use an
-            // ordinary call.
+            // Only the operators of `Bool` short-circuit. At another type, this
+            // is an ordinary call.
             t::ExprKind::Connective(target, left, right) => {
                 let name = self.target_name(target, substitution)?;
                 let left = self.expr(module, left, substitution)?;
@@ -514,8 +523,9 @@ impl Specializer<'_> {
                     None => self.method_call(module, span, ty, name, vec![left, right])?,
                 }
             }
-            // A `Str` interpolation uses the text directly. Any other's text is
-            // made for the string.
+            // A `Str` in an interpolation is used as it is. Any other value is
+            // turned into text by a call, which has the span of the whole
+            // string.
             t::ExprKind::Interpolated {
                 target,
                 value,
@@ -565,7 +575,8 @@ impl Specializer<'_> {
         })
     }
 
-    /// A match, each arm's value widened to `target` when there is one.
+    /// Specializes a match. If `target` is given, each arm's value is widened
+    /// to it.
     pub(super) fn matched(
         &mut self,
         module: ModuleId,
@@ -595,9 +606,11 @@ impl Specializer<'_> {
     }
 }
 
-/// A word numeral as the pattern of its value, so the match compiler tests
-/// it in its column's turn, as a `Nat` numeral. Each word's `equals` is
-/// derived from its `compare`, and that from the natural it wraps.
+/// Returns the value of a word numeral as a pattern for the `Nat` that the word
+/// wraps. The match compiler can then test it like any `Nat` numeral.
+///
+/// The result is the same as with the word's `equals`, which is derived from
+/// `compare`, which in turn compares the wrapped `Nat`.
 fn shape_of(value: &LiteralExpr) -> Option<Pattern> {
     match value {
         LiteralExpr::Natural(magnitude) => Some(Pattern::Number {

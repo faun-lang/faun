@@ -1,4 +1,7 @@
-//! Elide a copy whose holder lives outside a loop and whose uses stay inside.
+//! Finds copies of stored text that a loop doesn't need. The loop can read the
+//! text in the value that holds it, if the copy is only used inside. The holder
+//! must come from outside the loop, or be a loop parameter that is passed on
+//! unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -124,8 +127,9 @@ impl Regions {
     }
 }
 
-/// The holder has a claim from outside the loop or from the preceding
-/// turn. The loop may carry the holder unchanged and read it before then.
+/// Returns whether `region` only reads `holder`, and passes it on only in the
+/// loop parameter `carried`. The claim to `holder` then lasts for the whole
+/// round of the loop.
 fn kept_in(program: &Program, region: RegionId, holder: ValueId, carried: Option<usize>) -> bool {
     keeps_slot(program, region, holder, carried)
         && program.walk(region).all(|(op, _)| match *op {

@@ -1,8 +1,10 @@
-//! Arithmetic between plain numbers is exact in its type, or an error.
+//! Checks that arithmetic between plain numbers has an exact result in its
+//! type.
 //!
 //! A plain number is a numeral, arithmetic between plain numbers, or a name
-//! bound to one: see [`t::Plain`]. A use elsewhere may decide its type, and
-//! must not change what it is.
+//! bound to one (see [`t::Plain`]). If the exact result doesn't fit the type,
+//! that is an error. A use elsewhere can decide the type of a plain number, but
+//! it must not change the number.
 
 use faun_diagnostics::literals::{OutOfRange, decided_by};
 use num_traits::ToPrimitive;
@@ -11,13 +13,16 @@ use super::{
     BigInt, ModuleSite, Narrowed, NumeralType, PassError, Specializer, Symbol, Type, h, t,
 };
 
-/// A longer result is not worked out: a word has none, and a `Nat` has all.
+/// The most bits that a result can have before it is dropped. No word type
+/// holds a longer result, and `Nat` holds all of them.
 const LONGEST: u64 = 1024;
 
 impl<'a> Specializer<'a> {
-    /// What the arithmetic at `site` comes to at `ty`, where it is written
-    /// between plain numbers. An `Int` has every result, and a float rounds,
-    /// so neither is asked.
+    /// The exact result at type `ty` of the arithmetic at `site`, if it is
+    /// written between plain numbers.
+    ///
+    /// Returns `None` for `Int`, which holds every result, and for a float,
+    /// which rounds.
     pub(super) fn exact(&mut self, site: h::SiteId, ty: Type) -> Result<Option<BigInt>, PassError> {
         let Some(arithmetic) = self.arithmetic.get(&site) else {
             return Ok(None);
@@ -62,7 +67,8 @@ impl<'a> Specializer<'a> {
             Operator::Add => left + right,
             Operator::Subtract => left - right,
             Operator::Multiply => left * right,
-            // One bit past the longest result is as wrong as any further.
+            // A shift by `LONGEST` already makes the result too long, so a
+            // larger shift doesn't need to be computed.
             Operator::ShiftLeft => left << right.to_u64().map_or(LONGEST, |by| by.min(LONGEST)),
         }))
     }
@@ -104,7 +110,7 @@ impl<'a> Specializer<'a> {
     ) -> Result<PassError, PassError> {
         let name = self.type_name(ty);
         let most = if matches!(numeral_type, NumeralType::Word(_)) {
-            // A word has every number below some power of two.
+            // A word type holds every number below some power of two.
             let mut end = BigInt::from(2);
             while self.fits(arithmetic.at, &end, ty, numeral_type)? {
                 end *= 2i32;
@@ -127,7 +133,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// The use elsewhere that decided the type of `value`, or of a top-level
-    /// value made from it.
+    /// value that is computed from it.
     fn deciding_use(&self, value: Symbol) -> Option<(Symbol, ModuleSite)> {
         if let Some(used) = self.deciding_uses.get(&value) {
             return Some((value, *used));

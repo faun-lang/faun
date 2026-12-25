@@ -1,4 +1,5 @@
-# The numbers below `n`, last first, hashed: a recursion counting down.
+# Hashes the numbers below `n`, last first. This version counts down by
+# recursion.
 
 package {}
 

@@ -1,12 +1,12 @@
-//! What a function promises its callers and requires of them.
+//! The rules between a function and its callers.
 //!
-//! Each function carries one [`Contract`], and each of its parameters a
-//! [`Passing`]. Lowering states effects and frequency as it declares a
-//! function. How each parameter's claim passes is decided once, where claims
-//! are placed, by the whole-program fixed point in `ownership`; before that
-//! no parameter has one. Passes after that point only remove work, which
-//! keeps every promise true. Validation checks each function against its own
-//! contract, never by a fixed point.
+//! Each function has a [`Contract`], and each parameter a [`Passing`]. Lowering
+//! sets the effects and the frequency when it declares a function. Passing is
+//! unset until claims are placed. Then the whole-program analysis in
+//! `ownership` decides it once for every parameter.
+//!
+//! Later passes only remove work, so contracts stay true. Validation checks
+//! each function against its own contract, without repeating the analysis.
 
 use super::{Function, Program, Returns};
 
@@ -14,50 +14,54 @@ use super::{Function, Program, Returns};
 pub struct Contract {
     pub effects: Effects,
     pub frequency: Frequency,
-    /// A result may share a parameter's buffer. Used by bounded text readers.
+    /// A result can share the buffer of a parameter. Used for bounded text
+    /// readers.
     pub(crate) returns_piece: bool,
-    /// It returns the digits of a natural before a text.
+    /// The function returns the digits of a natural followed by a text.
     pub(super) prepends_decimal: bool,
     pub(super) bounded_copy: bool,
 }
 
-/// What a call does besides compute its results.
+/// The effects of a call besides computing its results.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Effects {
-    /// Nothing: a call whose results nothing reads may be removed.
+    /// None. A call can be removed if nothing reads its results.
     Inert,
-    /// Nothing, but it is not known to return. A call stays, since a pass
-    /// may have replaced its results by ranges that hold once it has.
+    /// None, but the call might not return. It can't be removed, because a pass
+    /// may have replaced its results with ranges that hold only after it
+    /// returns.
     MayHang,
-    /// It may act on the world or give up a claim, so every call stays.
+    /// The call can affect the outside world or release a claim, so it can't be
+    /// removed.
     #[default]
     Observable,
 }
 
-/// How often a function is expected to run, for the layout of its callers.
+/// How often a function is expected to run. Callers use this to lay out their
+/// code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Frequency {
     #[default]
     Ordinary,
-    /// Only on paths a program rarely takes, such as a slow case of a
-    /// natural's arithmetic.
+    /// Rarely, such as the slow path of an operation on naturals.
     Rare,
 }
 
-/// How a parameter's reference count passes at a call.
+/// Whether a call passes the claim on an argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Passing {
-    /// The caller keeps its claim, and the function neither gives up the
-    /// value nor keeps it without claiming it.
+    /// The caller keeps its claim. The function doesn't release the value, and
+    /// claims it before keeping it.
     Borrowed,
-    /// The caller passes a claim, which the function gives up or keeps on
-    /// every path.
+    /// The caller passes a claim. The function must release or keep it on every
+    /// path.
     Owned,
 }
 
-/// `source` with each parameter's passing decided. A call nothing reads
-/// that would be given a claim still gives it up, so a function owning a
-/// parameter is no longer inert.
+/// Returns `source` with the passing of each parameter set.
+///
+/// A function that owns a parameter can't be inert: it must release the claim
+/// even if nothing reads its results.
 pub(super) fn decide_passing(source: &Program, owned: &[Vec<bool>]) -> Program {
     let mut decided = source.clone();
     for (function, owned) in decided.functions.iter_mut().zip(owned) {
@@ -78,8 +82,7 @@ pub(super) fn decide_passing(source: &Program, owned: &[Vec<bool>]) -> Program {
     decided
 }
 
-/// Whether each parameter is owned, by function and position, as
-/// [`decide_passing`] stored it.
+/// Returns whether each parameter is owned, by function and position.
 ///
 /// # Panics
 /// If passing has not been decided for a function.
@@ -101,7 +104,6 @@ pub(super) fn owned_parameters(program: &Program) -> Vec<Vec<bool>> {
         .collect()
 }
 
-/// Whether `function` keeps the rules its contract states.
 pub(super) fn check(program: &Program, function: &Function) -> Result<(), String> {
     let passing: Vec<_> = program.parameters[function.parameters.range()]
         .iter()

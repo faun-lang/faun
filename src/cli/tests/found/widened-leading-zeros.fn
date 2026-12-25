@@ -1,5 +1,5 @@
-# A `U64` widened from a narrower word had its leading zeros counted in one
-# 32-bit word on wasm32.
+# wasm32 counted the leading zeros of a `U64` in a single 32-bit word if the
+# `U64` came from a narrower word.
 
 package {}
 

@@ -1,16 +1,15 @@
-//! Tests that a declared type shaped as a list is stored as a chain of
-//! cells where the program extends values of it that are still in use, and
-//! as a buffer where it does not, or where a walk of it calls itself
-//! outside tail position.
+//! Tests how a declared type shaped like a list is stored.
 //!
-//! The 6502 keeps a buffer whatever the program does, so the machines check
-//! one layout against the other.
+//! It is a chain of cells when the program extends values that are still in
+//! use. It is a buffer when the program doesn't, or when a function that walks
+//! it calls itself outside tail position. The 6502 always uses a buffer, so
+//! running on every machine compares the two layouts.
 
 use crate::support::{MACHINES, Package, Ran, faun};
 
-/// Every trail one step longer than `known`, then every trail one step
-/// longer than each of those. Each step is built on a trail the loop reads
-/// again.
+/// Builds every trail one step longer than `known`, then every trail one step
+/// longer than each of those. The loop reads each trail again after extending
+/// it.
 const BRANCHING: &str = r#"
         import faun {Succ}
 
@@ -60,7 +59,6 @@ const BRANCHING: &str = r#"
         )
         "#;
 
-/// The result of `round(n)` in [`BRANCHING`].
 fn round(n: u64) -> u64 {
     let known = vec![1, 2];
     let branches = |trail: &[u64], count: u64| -> Vec<Vec<u64>> {
@@ -73,7 +71,7 @@ fn round(n: u64) -> u64 {
         .collect();
     let total = |trail: &[u64]| trail.iter().sum::<u64>();
     let sum: u64 = second.iter().map(|each| total(each)).sum();
-    // `longest` keeps the earlier trail on a tie.
+    // On a tie, `longest` keeps the earlier trail.
     let heaviest = second.iter().map(|each| total(each)).max().unwrap();
     let best = second.iter().find(|each| total(each) == heaviest).unwrap();
     let best = best[0] * 100 + total(&best[1..]);
@@ -82,7 +80,8 @@ fn round(n: u64) -> u64 {
     sum * 1000 + best * 10 + twins
 }
 
-/// The report's entry for the type `name` on `target`, from its layout on.
+/// Returns the text that describes how `target` stores the type `name`, from
+/// the report of `faun emit storage`.
 fn layout(package: &Package, target: &str, name: &str) -> String {
     let Ran { stdout, stderr, .. } = faun(
         &[
@@ -158,9 +157,11 @@ fn a_type_built_once_and_folded_over_stays_a_buffer() {
     assert_eq!((status, stdout.trim()), (Some(0), "45"));
 }
 
-/// A trail extended while in use, and walked by definitions that call
-/// themselves outside tail position: one adds at its end, one sums it. As a
-/// chain each would use stack for every step. As a buffer both are loops.
+/// `added` and `weight` walk the trail and call themselves outside tail
+/// position, and the trail is also extended while in use.
+///
+/// A chain would need stack for every step, but both functions can walk a
+/// buffer in a loop.
 const WAITING: &str = r#"
         import faun {Succ}
 
@@ -215,8 +216,11 @@ fn a_type_walked_outside_tail_position_stays_a_buffer_and_runs_deep() {
     }
 }
 
-/// A list of `n` numbers fits no 16-bit machine, so no `Both` is built there
-/// and an address holds the tags of the cells that are, though not its own.
+/// A list of 1000000007 numbers can't exist on a 16-bit machine, so `Both` is
+/// never built there. The remaining constructors' tags fit in an address, but
+/// the tag of `Both` is too large.
+///
+/// Code that matches on `Both` must still compile.
 const PAST_THE_ADDRESS: &str = r#"
 Tree : [Leaf(Nat), Left(Tree), Right(Nat), Named(Tree, Str), Both(Tree, Nat, Tree, Nat)]
 

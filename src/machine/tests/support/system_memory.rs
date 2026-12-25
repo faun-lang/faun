@@ -1,5 +1,5 @@
-//! A program that uses every memory routine, for the interpreter and each
-//! target that provides them to agree on.
+//! A program that uses every memory routine. The interpreter and each target
+//! that provides them must get the same result.
 
 use super::ir::{Binary, Builder, Class, FunctionId, Offset, Program, Returns, ValueId, Width};
 
@@ -8,7 +8,7 @@ const GROWN: u64 = 1 << 20;
 const ADDRESS: Class = Class::Address;
 const WORD: Class = Class::Word;
 
-/// The status the program exits with where each routine did as it promises.
+/// The exit status if every routine works as specified.
 pub(super) const KEPT_PROMISES: u64 = 9 + 30 + 1 + 16;
 
 struct Mappings {
@@ -17,7 +17,7 @@ struct Mappings {
     unmap: FunctionId,
 }
 
-/// The sum of what [`mapped`] and [`heap`] read.
+/// Builds a program that returns the sum of [`mapped`] and [`heap`].
 pub(super) fn every_memory_routine() -> Program {
     let (mut program, main) = Program::new("main");
     let mappings = Mappings {
@@ -34,8 +34,11 @@ pub(super) fn every_memory_routine() -> Program {
     program
 }
 
-/// Map a little over four pages and write to both ends, remap it to a MiB
-/// and read both back, with the new bytes zero, then unmap it: 9 + 30 + 1.
+/// Maps a little over four pages, writes to both ends, and remaps them to one
+/// MiB.
+///
+/// Returns the two numbers read back, 9 and 30, plus the last byte, which must
+/// first be zero and then hold the 1 written to it.
 fn mapped(b: &mut Builder<'_>, mappings: &Mappings) -> ValueId {
     let bytes = b.constant(WORD, 4 * PAGE + 1);
     let mapped = b.call_one(mappings.map, &[bytes]);
@@ -59,8 +62,12 @@ fn mapped(b: &mut Builder<'_>, mappings: &Mappings) -> ValueId {
         .fold(kept_byte, |sum, value| add(b, sum, value))
 }
 
-/// Move the heap's end up by sixteen pages, read and write the last byte,
-/// and move it back: the pages it grew by, 16.
+/// Moves the heap's end up by sixteen pages, uses the last byte, and moves the
+/// end back.
+///
+/// Returns the number of pages added, which must be 16, plus the last byte
+/// before it was written and the distance from the old end, which must both be
+/// zero.
 fn heap(b: &mut Builder<'_>, heap_end: FunctionId) -> ValueId {
     let zero = b.constant(WORD, 0);
     let asked = b.convert(ADDRESS, zero);

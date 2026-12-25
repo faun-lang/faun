@@ -1,5 +1,5 @@
-//! A definition is written in one place: its signature, then its clauses,
-//! with nothing between them but comments.
+//! Checks that each definition is in one place. Its signature comes first, then
+//! its clauses, and only comments may be between them.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -9,14 +9,14 @@ use super::{Diagnostic, LoadError, Name, Source, Span};
 #[derive(Clone, Copy)]
 pub(super) enum Line {
     Signature(Name),
-    /// A value's definition is one too.
+    /// A clause, or the definition of a value.
     Clause(Name),
     /// The `expect` keyword.
     Expect(Span),
     Other,
 }
 
-/// What came before a clause of the same name.
+/// The latest line of a definition, and its first clause.
 struct Earlier {
     at: usize,
     line: Line,
@@ -63,8 +63,9 @@ pub(super) fn reject_apart(
     Ok(())
 }
 
-/// The error for a clause of `name` with the lines `between` it and `before`,
-/// the part of the definition above it.
+/// Returns the error for a clause of `name` that is apart from the rest of its
+/// definition. `before` is the line above it in the definition, and `between`
+/// has the lines that separate the two.
 fn apart(between: &[Line], before: Line, name: Name, file: &Source) -> Diagnostic {
     let text = name.text(file.text()).to_owned();
     if let [Line::Expect(expect), ..] = *between

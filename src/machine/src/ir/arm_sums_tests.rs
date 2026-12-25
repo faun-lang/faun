@@ -6,7 +6,8 @@ use super::{Binary, Builder, Class, Direction, Op, Program, Relation, ValueId, p
 
 const W: Class = Class::Word;
 
-/// The class of a magnitude, which leaves room for a sum of a few.
+/// The class of a magnitude. It is much narrower than a word, so a sum of a few
+/// magnitudes can't wrap.
 const MAGNITUDE: Class = Class::Bounded(Bounds {
     low: 0,
     high: Some(1 << 40),
@@ -17,8 +18,8 @@ fn complement(b: &mut Builder, value: ValueId) -> ValueId {
     b.binary(Binary::Xor, value, ones)
 }
 
-/// A branch on the sign of `value`, each arm reading its magnitude: the
-/// number itself, and one less than the distance from zero where negative.
+/// Branches on the sign of `value`. The first arm gets the number itself. The
+/// second gets `-value - 1`, which is the word with its bits flipped.
 fn by_sign(
     b: &mut Builder,
     value: ValueId,
@@ -60,7 +61,7 @@ fn successor(b: &mut Builder, value: ValueId) -> ValueId {
     b.binary_at(MAGNITUDE, Binary::Add, value, one)
 }
 
-/// The integer `count` below zero.
+/// Returns `-count`.
 fn negated(b: &mut Builder, count: ValueId) -> ValueId {
     let zero = b.constant(MAGNITUDE, 0);
     let none = b.compare(Relation::Equal, count, zero);
@@ -80,7 +81,7 @@ fn negated(b: &mut Builder, count: ValueId) -> ValueId {
     )[0]
 }
 
-/// `more` less `less`, by the difference that stops at zero both ways.
+/// Returns `more - less`, computed from two subtractions that stop at zero.
 fn difference(b: &mut Builder, more: ValueId, less: ValueId) -> ValueId {
     let below = b.binary_at(MAGNITUDE, Binary::Monus, less, more);
     let zero = b.constant(MAGNITUDE, 0);
@@ -175,7 +176,7 @@ fn product(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
     )
 }
 
-/// `x` over 12, rounded down.
+/// Returns `x / 12`, rounded down.
 fn quotient(b: &mut Builder, x: ValueId, _: ValueId) -> ValueId {
     let divided = |b: &mut Builder, m| {
         let twelve = b.constant(MAGNITUDE, 12);
@@ -195,7 +196,7 @@ fn quotient(b: &mut Builder, x: ValueId, _: ValueId) -> ValueId {
     )
 }
 
-/// `x` over 12, rounded to zero.
+/// Returns `x / 12`, rounded toward zero.
 fn truncated(b: &mut Builder, x: ValueId, _: ValueId) -> ValueId {
     let divided = |b: &mut Builder, m| {
         let twelve = b.constant(MAGNITUDE, 12);
@@ -216,8 +217,8 @@ fn truncated(b: &mut Builder, x: ValueId, _: ValueId) -> ValueId {
     )
 }
 
-/// `x` and `y` added, the magnitude moved down by a number of bits for each
-/// sign.
+/// Returns `x + y` with its magnitude shifted right. `by` has the number of
+/// bits for a positive and a negative sum.
 fn moved(b: &mut Builder, [x, y]: [ValueId; 2], by: [u16; 2]) -> ValueId {
     let sum = b.binary(Binary::Add, x, y);
     by_sign(
@@ -242,7 +243,6 @@ fn eighth_or_quarter(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
     moved(b, [x, y], [3, 2])
 }
 
-/// The distance of `x` from zero.
 fn distance(b: &mut Builder, x: ValueId, _: ValueId) -> ValueId {
     by_sign(b, x, positive, |b, m| {
         let m = successor(b, m);
@@ -250,7 +250,7 @@ fn distance(b: &mut Builder, x: ValueId, _: ValueId) -> ValueId {
     })
 }
 
-/// `x` less `y`, stopping at zero, which no branch says is more.
+/// Returns `x - y`, stopping at zero. No branch shows that `x` is at least `y`.
 fn clamped(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
     let [more, less] = [x, y].map(|value| b.convert(MAGNITUDE, value));
     let zero = b.constant(MAGNITUDE, 0);
@@ -272,7 +272,8 @@ fn clamped(b: &mut Builder, x: ValueId, y: ValueId) -> ValueId {
 
 const NUMBERS: [i64; 11] = [0, 1, -1, 2, -2, 11, 12, -12, -13, 100_003, -100_003];
 
-/// What `calculate` answers for each two of [`NUMBERS`], in base 1000003.
+/// Builds a program that combines the results of `calculate` for all pairs of
+/// [`NUMBERS`] into one number.
 fn calculating(calculate: fn(&mut Builder, ValueId, ValueId) -> ValueId) -> Program {
     let (mut p, main) = Program::new("main");
     let calculated = p.declare("calculated", &[W; 2], &[W]);

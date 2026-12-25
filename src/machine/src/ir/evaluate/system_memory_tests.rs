@@ -23,8 +23,8 @@ fn keeps_each_memory_promise() {
     assert_eq!(returned, Ok(vec![BigUint::from(fixture::KEPT_PROMISES)]));
 }
 
-/// Read the last word of a page mapped, after unmapping `unmapped` bytes
-/// of it where there are some.
+/// Maps a page and reads its last word. If `unmapped` is set, unmaps that many
+/// bytes of the page first.
 fn read_mapped(unmapped: Option<u64>) -> ir::Program {
     let (mut program, main) = ir::Program::new("main");
     let (address, word) = (Class::Address, Class::Word);

@@ -1,5 +1,4 @@
-//! Bounded evaluation over validated compact constants, not unary trees.
-//! A value's structural kind and a reason not to fold are separate concepts.
+//! Evaluate Barb on constants, within a budget.
 
 use super::budget::{Budget, LimitExceeded};
 use super::constant::{ConstantView, ConstructionError, OwnedConstant, natural_size};
@@ -27,9 +26,9 @@ pub(super) struct Evaluator<'a> {
 }
 
 impl Evaluator<'_> {
-    /// What `id` evaluates to, where `env` holds what each local before it
-    /// is. A match extends `env` with its arm's fields while it evaluates
-    /// that arm, and leaves it as it found it.
+    /// Evaluates `id`. `env` has the value of each local in scope, or the
+    /// reason it couldn't be evaluated. While an arm of a match is evaluated,
+    /// its fields and bindings are added to `env`.
     pub(super) fn expr(
         &self,
         id: ExprId,
@@ -47,8 +46,8 @@ impl Evaluator<'_> {
     ) -> Result<Vec<OwnedConstant>, CannotFold> {
         let atoms = self.program.atoms(range);
         budget.spend(u64::try_from(atoms.len()).map_err(|_| LimitExceeded::Work)?)?;
-        // Charge before allocating the argument vector. A value's encoding
-        // is shared, so passing it copies nothing.
+        // Charge before allocating the argument list. The values themselves are
+        // shared.
         for a in atoms {
             budget.share(env[a.0.index()].as_ref().map_err(|e| *e)?.encoded_len())?;
         }
@@ -80,8 +79,8 @@ impl Evaluator<'_> {
         }
     }
 
-    /// A call's answer: from its operands where it is recognized,
-    /// and otherwise by walking its body.
+    /// Evaluates a call. A recognized operation is computed directly, and any
+    /// other definition by evaluating its body.
     pub(super) fn call(
         &self,
         called: super::FnId,
@@ -99,14 +98,15 @@ impl Evaluator<'_> {
         self.body(body, fields.into_iter().map(Ok).collect(), budget)
     }
 
-    /// A call's answer from its operands, where it is recognized.
+    /// Computes a call of a recognized operation. Returns `None` for any other
+    /// definition.
     fn evaluate_recognised(
         &self,
         called: super::FnId,
         fields: &[OwnedConstant],
         budget: &mut Budget,
     ) -> Option<Evaluation> {
-        // A number forwarded as a list's length is that number.
+        // `faun.as_length` returns the number it is passed.
         if super::split::as_length(self.program, called) {
             return Some(Ok(fields[0].clone()));
         }
@@ -138,7 +138,8 @@ impl Evaluator<'_> {
         }
     }
 
-    /// The arm a match on `value` takes, its fields pushed onto `env`.
+    /// Returns the arm that a match on `value` takes, and adds the arm's fields
+    /// to `env`.
     fn arm(
         &self,
         value: super::Atom,
@@ -167,7 +168,8 @@ impl Evaluator<'_> {
         fields: &[OwnedConstant],
         budget: &mut Budget,
     ) -> Evaluation {
-        // Recognition proves the operand shapes. Arguments are already size-checked.
+        // Recognition guarantees two natural operands, and their sizes were
+        // already checked.
         let (ConstantView::Natural(a), ConstantView::Natural(b)) = (
             fields[0].as_constant(self.program.type_info()).view(),
             fields[1].as_constant(self.program.type_info()).view(),
@@ -203,7 +205,7 @@ impl Evaluator<'_> {
         self.construct(ctor, &[], budget)
     }
 
-    /// What `body` answers, where `env` holds what each local before it is.
+    /// Evaluates `body`, where `env` has the values of the locals before it.
     pub(super) fn body(
         &self,
         body: Body,
@@ -213,15 +215,13 @@ impl Evaluator<'_> {
         self.run(body, &mut env, 0, budget)
     }
 
-    /// What `body` answers, its bindings pushed onto `env`, whose first
-    /// `parent_local_count` locals belong to what is evaluating it.
+    /// Evaluates `body` and adds its bindings to `env`. The first
+    /// `parent_local_count` locals in `env` belong to the caller and are kept.
     ///
-    /// A tail taking a match's arm, or calling a definition answered by
-    /// walking its body, continues into that body here, in a loop rather than
-    /// a level deeper: a loop as long as its input costs work, which the
-    /// budget bounds, but not depth, which bounds what is nested. A call
-    /// continues in `env` where nothing before it is kept, and in a new one
-    /// otherwise.
+    /// A match or call in tail position continues in this loop instead of
+    /// recursing. A loop in the program therefore costs work but no depth, and
+    /// only nested expressions are limited by depth. A tail call reuses `env`
+    /// if the caller has no locals in it. Otherwise it starts a new one.
     fn run(
         &self,
         mut body: Body,
@@ -231,7 +231,8 @@ impl Evaluator<'_> {
     ) -> Evaluation {
         loop {
             for &binding in self.program.bindings(body.bindings) {
-                // An unused eager binding may perform effects or fail to return.
+                // An unused binding must still be evaluated, because it may
+                // have effects or never return.
                 let value = self.expr(binding, env, budget)?;
                 env.push(Ok(value));
             }

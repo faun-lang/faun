@@ -8,17 +8,16 @@ enum Replacement {
     Shared,
     DifferentIndex,
     InterveningStore,
-    /// At the least of the length and the index, as an update clamps it.
+    /// At the smaller of the length and the index, as an update clamps it.
     Clamped,
-    /// At the same number written again, as a byte.
+    /// At the same index, written as a constant of another class.
     IndexWrittenAgain,
-    /// Carried round a loop as a list in `Ok(l)` is: its start and length
-    /// before its buffer, and the index after it.
+    /// Passed around a loop as in `Ok(list)`: the start and length come before
+    /// the buffer, and the index after it.
     CarriedAfterItsStart,
 }
 
-/// Where the replacement writes: 1, of a sequence of 2, but for the cases
-/// that change it.
+/// The index that the replacement writes, in a list of two elements.
 fn replaced_at(b: &mut Builder, case: Replacement, [zero, one, two]: [ValueId; 3]) -> ValueId {
     match case {
         Replacement::DifferentIndex => zero,
@@ -133,10 +132,11 @@ fn keeps_fields_only_in_the_unmodified_destination() {
     }
 }
 
-/// A replacement's leaves read from its element with nothing written since
-/// are kept whether or not the buffer is shared, the index clamped to the
-/// length or not, and whether or not elements of the shape hold claims,
-/// but not one read at another index or written since.
+/// A replacement can keep a field that it only copies from the old element.
+/// This also works if the buffer is shared or the index is clamped.
+///
+/// It doesn't work if the field came from another index, or if the element was
+/// written in between.
 #[test]
 fn keeps_fields_read_from_the_element_replaced() {
     for (case, expected) in [
@@ -213,23 +213,25 @@ fn skipping_a_write_preserves_only_an_exclusive_transfer() {
     }
 }
 
-/// What a loop does with the list of bytes passed to it, which its caller
-/// may share.
+/// What a loop does with the list of bytes passed to it. The caller may share
+/// the list.
 #[derive(Clone, Copy, Debug)]
 enum Carrying {
-    /// Reads it and reserves room in it, as a reader does before it reads
-    /// more: the reservation tests for other owners itself.
+    /// Reads the list and reserves room in it. The reservation itself checks
+    /// whether the list is shared.
     ReadsAndReserves,
-    /// Pushes onto it on every iteration, which copies a shared one itself.
+    /// Pushes onto the list on every iteration. The push itself copies a
+    /// shared list.
     Pushes,
     Replaces,
-    /// Replaces on one path, and passes it on unchanged on the other.
+    /// Replaces on one path, and passes the list on unchanged on the other.
     ReplacesOnOnePath,
-    /// Passes it to an inner loop, which replaces on every iteration.
+    /// Passes the list to an inner loop, which replaces on every iteration.
     ReplacesInAnInnerLoop,
 }
 
-/// `list` after a loop replaces its first byte on each of two iterations.
+/// Builds a loop that replaces the first byte of `list` in each of two
+/// iterations.
 fn replacing_loop(b: &mut Builder, list: BufferSlice, shape: ShapeId) -> [ValueId; 2] {
     let [zero, one, two] = [0, 1, 2].map(|value| b.constant(Class::Word, value));
     let seven = b.constant(Class::fixed(8), 7);
@@ -255,7 +257,8 @@ fn replacing_loop(b: &mut Builder, list: BufferSlice, shape: ShapeId) -> [ValueI
     [replaced[0], replaced[1]]
 }
 
-/// The list that a loop of `case` passes to its next iteration.
+/// Builds what a loop of `case` does with `list`, and returns the list for the
+/// next iteration.
 fn carried_on(
     b: &mut Builder,
     case: Carrying,
@@ -286,8 +289,8 @@ fn carried_on(
     }
 }
 
-/// A loop over a list of bytes passed in. A replacement in another list
-/// of bytes follows it, so that every case replaces in a list of bytes
+/// Builds a loop over a list that is passed in, and then a replacement in
+/// another list. Every case then has a replacement in a list of bytes
 /// somewhere.
 fn carrying(case: Carrying) -> Program {
     let list = Class::Buffer(BUFFERS);
@@ -326,12 +329,13 @@ fn carrying(case: Carrying) -> Program {
     program
 }
 
-/// A loop establishes that its buffer is unique on entry only where a
-/// write in place relies on it: in the loop, on one of its paths, or in an
-/// inner loop that the buffer is passed to. A loop that only reads its
-/// buffer and reserves room in it, or pushes onto it, would copy a shared
-/// one for nothing,
-/// though the program replaces in a list of that shape elsewhere.
+/// A loop makes sure on entry that its buffer is unshared only if a write in
+/// place depends on that. The write can be in the loop, on one of its paths,
+/// or in an inner loop.
+///
+/// A loop that only reads and reserves, or pushes, would copy a shared list
+/// for nothing. That is also true if the program replaces in a list of the
+/// same shape elsewhere.
 #[test]
 fn owns_on_entry_only_a_buffer_written_in_place() {
     for (case, in_place) in [
@@ -352,7 +356,6 @@ fn owns_on_entry_only_a_buffer_written_in_place() {
             })
             .unwrap();
         let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
-        // The replacement after the loop is in a list built there.
         assert_eq!(found.replaced.len(), in_place + 1, "{case:?}");
         assert!(found.grown.is_empty(), "{case:?}");
         let owned: Vec<_> = found
@@ -369,19 +372,18 @@ fn owns_on_entry_only_a_buffer_written_in_place() {
     }
 }
 
-/// How the natural an element is written back with is claimed first.
+/// How often a natural is claimed before it is written back into its element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Claimed {
-    /// Once, for the replacement.
     Once,
-    /// Twice, and compared once it is written back.
+    /// Twice, because it is also compared after it is written back.
     TwiceAndReadAfter,
-    /// Once, and given up before the replacement.
+    /// Once, and released before the replacement.
     GivenUp,
 }
 
-/// An element of a large natural and a byte, written back with the
-/// natural as read and another byte.
+/// Builds an element of a large natural and a byte, and replaces it with the
+/// same natural and another byte.
 fn written_back(case: Claimed) -> Program {
     let (mut program, main) = test_support::program("main");
     program.define(main, |b, _| {
@@ -415,9 +417,9 @@ fn written_back(case: Claimed) -> Program {
     program
 }
 
-/// The claim a replacement keeps is the last one taken before it, where
-/// it is still held there: reading the value afterwards takes a claim of
-/// its own, and a claim given up before the replacement is not one for it.
+/// A replacement can take over the last claim on a natural taken before it, if
+/// that claim is still held. A later read of the natural needs a claim of its
+/// own.
 #[test]
 fn keeps_the_claim_taken_for_a_replacement() {
     for (case, kept) in [
@@ -434,7 +436,6 @@ fn keeps_the_claim_taken_for_a_replacement() {
         };
         let result = ops[place(|op| matches!(op, Op::BufferReplace { .. }))].1[0];
         let unique = unique(&program, &ownership::owned_parameters(&program), &|_| false);
-        // Taking and giving up a claim writes no buffer.
         assert_eq!(unique.kept.get(&result).map(Vec::as_slice), Some(&[0][..]));
         let claims = unique
             .kept_claims
@@ -445,19 +446,18 @@ fn keeps_the_claim_taken_for_a_replacement() {
     }
 }
 
-/// What a refill writes beside the list taken out of an element.
+/// What is written next to the list when it is put back into its element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Beside {
-    /// The natural there before, with a claim for each write.
+    /// The same natural as before, claimed once for each write.
     Kept,
-    /// That, with a claim for one write only.
+    /// The same natural, claimed for one write only.
     ClaimedOnce,
-    /// Another natural.
     Another,
 }
 
-/// An element of a list and a natural with the list taken out, by a write
-/// that leaves the natural, and then put back beside a natural.
+/// Builds an element of a list and a natural. One write takes the list out and
+/// keeps the natural, and a second write puts the list back next to a natural.
 fn refilled(case: Beside) -> Program {
     let (mut program, main) = test_support::program("main");
     program.define(main, |b, _| {
@@ -488,8 +488,8 @@ fn refilled(case: Beside) -> Program {
     program
 }
 
-/// What both writes leave as it was stays in the slot, on the first claim
-/// taken for it where there is one for each.
+/// A natural that both writes leave unchanged stays in its slot. If each write
+/// has a claim for it, the first claim is kept.
 #[test]
 fn keeps_what_a_refill_leaves_as_it_was() {
     for (case, clears, claims) in [
@@ -518,8 +518,9 @@ fn keeps_what_a_refill_leaves_as_it_was() {
     }
 }
 
-/// A word read from an element and put back, with another, in the second
-/// arm of a branch whose first writes the element too, or `past` it.
+/// Builds a branch that writes an element in its first arm. A word read from
+/// the element before the branch is put back in the second arm, or after the
+/// branch if `past` is set.
 fn put_back_in_an_arm(past: bool) -> Program {
     let (mut program, main) = test_support::program("main");
     program.define(main, |b, _| {
@@ -563,34 +564,33 @@ fn put_back_in_an_arm(past: bool) -> Program {
     program
 }
 
-/// A write in the arm of a branch not taken is not between a reading before
-/// the branch and a write in the other arm. It may be before one past it.
+/// The first arm's write doesn't happen between the read and a write in the
+/// second arm. It can happen before a write after the branch.
 #[test]
 fn keeps_what_only_another_arm_writes_over() {
     for (past, kept) in [(false, &[vec![0]][..]), (true, &[])] {
         let program = put_back_in_an_arm(past);
         validate(&program).unwrap();
         let found = unique(&program, &ownership::owned_parameters(&program), &|_| false);
-        // The write in the first arm puts nothing back.
         let found: Vec<_> = found.kept.into_values().collect();
         assert_eq!(found, kept, "{past}");
     }
 }
 
-/// What becomes of the word beside the list a loop works on while it is
-/// out of its element.
+/// What happens to the word next to a list while a loop works on the list
+/// outside its element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Word {
-    /// It is put back as it was.
+    /// It is put back unchanged.
     PutBack,
-    /// Another is put there.
+    /// Another word is written.
     Changed,
-    /// It is put back, after the emptied element is read.
+    /// It is put back unchanged, but the emptied element is read first.
     Observed,
 }
 
-/// An element of a list and a word with both taken out, a loop, and both
-/// put back.
+/// Builds an element of a list and a word that are both taken out before a
+/// loop and put back after it.
 fn refilled_after_a_loop(case: Word) -> Program {
     let (mut program, main) = test_support::program("main");
     program.define(main, |b, _| {
@@ -626,8 +626,9 @@ fn refilled_after_a_loop(case: Word) -> Program {
     program
 }
 
-/// Nothing between the two writes, a loop included, sees an element whose
-/// only use refills it, and a word put back as it was need not be written.
+/// Emptying an element can be skipped if nothing reads it before it is
+/// refilled, even with a loop in between. A word that is put back unchanged
+/// isn't written either.
 #[test]
 fn skips_emptying_an_element_nothing_sees_before_its_refill() {
     for (case, clears, unwritten) in [
@@ -713,14 +714,13 @@ fn managed_loop_replacement_requires_private_entry_and_back_edge() {
     }
 }
 
-/// Which end of its list `grow` writes at.
+/// The end of the list that `grow` adds to.
 #[derive(Clone, Copy, Debug)]
 enum End {
     Front,
     Back,
 }
 
-/// `grow`, which adds one word to its list on each of two iterations.
 fn declare_grow(program: &mut Program, end: End) -> FunctionId {
     let word = Class::Word;
     let list = [Class::Buffer(BUFFERS), word, word];
@@ -753,7 +753,7 @@ fn declare_grow(program: &mut Program, end: End) -> FunctionId {
     grow
 }
 
-/// A list built by a call to `grow`, then passed to it twice more through a
+/// Builds a list with `grow`, then passes it to `grow` twice more through a
 /// function that ends in a tail call. Returns the sum of the lists' ends.
 fn grown_twice_through_a_tail_call() -> Program {
     let (mut program, main) = test_support::program("main");
@@ -791,18 +791,15 @@ fn list_passed_by_a_tail_call_may_not_be_empty() {
     assert_eq!(found.owned.len(), 1, "the loop copies a list it may share");
 }
 
-/// How `main` uses a list between building it and passing it to `grow`.
 #[derive(Clone, Copy, Debug)]
 enum Caller {
-    /// Passes on what another call returned.
+    /// Passes on the list that another call returned.
     PassesResult,
-    /// Passes one list to two calls.
     PassesTwice,
-    /// Reads the list after the call.
     ReadsAfter,
-    /// Passes it through a function that ends in a call to `grow`.
+    /// Passes the list through a function that ends in a call to `grow`.
     PassesThroughTailCall,
-    /// Passes on one of two lists, the other of which it reads later.
+    /// Passes on one of two lists, and reads the other one later.
     PassesEither,
 }
 
@@ -859,7 +856,8 @@ fn unshared_only_where_every_caller_gives_its_list_up() {
             let program = grown_by(caller, end);
             validate(&program).unwrap();
             let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
-            // An append's loop copies a list it may share, and a push tests.
+            // A loop that appends copies a list that may be shared before it
+            // starts. A push tests this itself.
             let (grown, owned) = match end {
                 End::Front => (is_unshared, false),
                 End::Back => (true, !is_unshared),
@@ -871,8 +869,8 @@ fn unshared_only_where_every_caller_gives_its_list_up() {
     }
 }
 
-/// A chain of functions, each passing its list to the next, the last of
-/// which appends to it. `main` passes a list it does or does not read again.
+/// Builds a chain of functions that pass on a list, the last of which appends
+/// to it. `main` reads the list again afterwards if `is_read_after` is set.
 fn passed_down(depth: usize, is_read_after: bool) -> Program {
     let (mut program, main) = test_support::program("main");
     let word = Class::Word;

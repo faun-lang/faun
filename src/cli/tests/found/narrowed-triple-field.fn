@@ -1,6 +1,6 @@
-# A tagged value, a count and an `Int` stored as one list element, read
-# back through a fold over nothing: wasm32 printed 1019 for the 507, the
-# tag's bit left above the field, as in narrowed-pair-field.
+# Like narrowed-pair-field, with a tagged value, a count and an `Int` in one
+# list element. wasm32 printed 1019 in place of 507, because a bit of the tag
+# was left above the field.
 
 package {}
 

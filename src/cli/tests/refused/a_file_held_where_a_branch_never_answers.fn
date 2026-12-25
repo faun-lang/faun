@@ -1,5 +1,5 @@
-# A branch that never returns ends `main!` there, so the file must be
-# consumed before it, as anywhere `main!` ends.
+# A call to `host.exit!` ends `main!`, so the file must be closed before it, as
+# before any other end of `main!`.
 main!(host) -> (
   opened = host.files.open!("a.txt")
   opened is (

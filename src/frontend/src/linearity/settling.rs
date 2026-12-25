@@ -1,10 +1,10 @@
-//! The contract of every function's parameters, over calls that may be recursive.
+//! Finds the contract of every function's parameters, where calls may be
+//! recursive.
 
 use super::{Contract, Facts};
 
 type Contracts = Vec<Vec<Contract>>;
 
-/// A parameter of the function at an index.
 #[derive(Clone, Copy)]
 struct ParameterAt {
     function: usize,
@@ -21,7 +21,7 @@ impl ParameterAt {
     }
 }
 
-/// Every contract, none of them unknown.
+/// Returns the contract of every parameter. None of them is unknown.
 pub(super) fn settle(facts: &Facts<'_>) -> Contracts {
     let mut contracts = facts.given();
     loop {
@@ -34,8 +34,9 @@ pub(super) fn settle(facts: &Facts<'_>) -> Contracts {
     }
 }
 
-/// Join each round's information with the previous contracts. The finite
-/// lattice guarantees a fixed point.
+/// Finds contracts in rounds until one changes nothing. Each round is joined
+/// with the contracts before it. That moves a contract in one direction through
+/// a finite lattice, so the rounds end.
 fn learn(facts: &Facts<'_>, contracts: &mut Contracts) {
     loop {
         let mut learned = facts.contracts(contracts);
@@ -65,18 +66,20 @@ fn unknown(contracts: &Contracts) -> Vec<ParameterAt> {
     unknown
 }
 
-/// Settle at least one of the contracts that no more rounds would make known.
+/// Settles at least one of the contracts that more rounds wouldn't make known.
 ///
-/// A cycle of calls that only pass a resource on lends it, since nothing in it
-/// takes the resource. A function that waits for such a cycle may still take
-/// it, as `close_after!` does once its callback returns, and is left unknown.
+/// If a cycle of calls only passes a resource on, nothing in it takes the
+/// resource, so each function in it lends it. A function that waits for such a
+/// cycle may still take the resource, as `close_after!` does after its callback
+/// returns. Its contract is left unknown.
 fn settle_cycles(facts: &Facts<'_>, contracts: &mut Contracts, unknown: &[ParameterAt]) {
     let mut assumed = contracts.clone();
     for at in unknown {
         at.set(&mut assumed, Contract::Lent);
     }
     let learned = facts.contracts(&assumed);
-    // With every callee known, no path returns with the resource.
+    // Every callee has a contract here. If a parameter's contract is still
+    // unknown, no path returns with the resource.
     let (unreturned, waiting): (Vec<ParameterAt>, Vec<_>) = unknown
         .iter()
         .partition(|at| at.of(&learned) == Contract::Unknown);
@@ -85,7 +88,8 @@ fn settle_cycles(facts: &Facts<'_>, contracts: &mut Contracts, unknown: &[Parame
         at.set(contracts, Contract::Lent);
     }
     if unreturned.is_empty() && lent.is_empty() {
-        // Each waits for one that takes the resource where the others lend it.
+        // Each of these waits for another that takes the resource if the rest
+        // lend it. Use the contracts that this assumption gives.
         for at in unknown {
             let contract = at.of(&learned);
             if contract != Contract::Lent {
@@ -95,8 +99,9 @@ fn settle_cycles(facts: &Facts<'_>, contracts: &mut Contracts, unknown: &[Parame
     }
 }
 
-/// Which of `waiting` lend, where only they are assumed to. `learned` is what
-/// the walks show with all of them `assumed`.
+/// Returns the parameters in `waiting` that lend when only they are assumed to.
+/// `learned` has the contracts that follow when all of `waiting` are assumed to
+/// lend, as in `assumed`.
 fn lent_together(
     facts: &Facts<'_>,
     mut assumed: Contracts,

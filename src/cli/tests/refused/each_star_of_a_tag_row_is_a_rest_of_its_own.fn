@@ -1,5 +1,5 @@
-# Each `*` is a rest its caller chooses, so one row with `*` is not the
-# other.
+# The caller chooses what each `*` stands for, so `x` and `y` have different
+# types.
 pick : ([A, B, *], [A, B, *], Bool) -> Nat
 pick(x, y, c) -> (if c then x else y) is (
   A then 1

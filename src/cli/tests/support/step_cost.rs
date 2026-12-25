@@ -1,9 +1,10 @@
-//! What one more step of a program costs in calls of the runtime's routines
-//! and in bytes stored, counted by the reference interpreter.
+//! Measures what one more step of a program costs, in calls to the runtime's
+//! routines and in bytes stored. The reference interpreter counts them.
 //!
-//! The program reads standard input and takes a step for each byte of it.
-//! It is run on 100 bytes and on 200, so every cost is of 100 steps, and
-//! what the program does once, however much, costs nothing.
+//! The program reads standard input and takes one step for each byte. It is run
+//! on 100 bytes and on 200 bytes, and a cost is the difference between the two
+//! runs. So every cost is for 100 steps, and work that the program does only
+//! once isn't included.
 
 use super::{Called, Package};
 
@@ -15,7 +16,7 @@ pub(crate) struct StepCost {
 }
 
 impl StepCost {
-    /// `body` is the program but for its `main!`, and defines
+    /// `body` is the program without its `main!`. It defines
     /// `app : {stdin: List(U8), *} -> Str`.
     pub(crate) fn of(body: &str) -> Self {
         let package = Package::new(
@@ -34,11 +35,14 @@ impl StepCost {
         }
     }
 
-    /// Requests for a block in 100 steps: a cell, a buffer or a natural too
-    /// large for a word. A short buffer of numbers asks `seq.small` first,
-    /// and counts twice where that has no free slot, as a cell sharing its
-    /// size's word asks `nat.cell` first, and counts twice where no block
-    /// of its size is free. A run of cells is a block no cell asks for.
+    /// Returns how many blocks are requested in 100 steps, for cells, buffers
+    /// and naturals too large for a word.
+    ///
+    /// A short buffer of numbers asks `seq.small` first. If that has no free
+    /// slot, it calls `nat.allocate`, so the buffer counts twice. A cell with
+    /// data in the same word as its size asks `nat.cell`, which never calls
+    /// `nat.allocate`, so it counts once. A run of cells is a block that no
+    /// cell asks for, so it isn't counted.
     pub(crate) fn allocations(&self) -> u64 {
         self.calls_to("nat.allocate")
             + self.calls_to("seq.small")
@@ -47,15 +51,14 @@ impl StepCost {
             - self.calls_to("cell.run")
     }
 
-    /// Calls in 100 steps of every function named `name`, or `name.` and
-    /// more.
+    /// Returns the calls in 100 steps to every function named `name`, or whose
+    /// name starts with `name.` and continues.
     pub(crate) fn calls_to(&self, name: &str) -> u64 {
         self.many
             .calls_to(name)
             .saturating_sub(self.few.calls_to(name))
     }
 
-    /// Block copies run in 100 steps.
     pub(crate) const fn copies(&self) -> u64 {
         self.many.copies - self.few.copies
     }
@@ -64,7 +67,6 @@ impl StepCost {
         self.many.stored_bytes - self.few.stored_bytes
     }
 
-    /// What the longer run printed.
     pub(crate) fn printed(&self) -> &str {
         self.many.written.trim()
     }

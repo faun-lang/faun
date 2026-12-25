@@ -1,4 +1,5 @@
-# The dot product of two lists of `n` numbers: the lists zipped and folded.
+# Computes the dot product of two lists of `n` numbers. This version zips the
+# lists and folds over the pairs.
 
 package {}
 

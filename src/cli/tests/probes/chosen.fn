@@ -1,5 +1,5 @@
-# An expression of `n` operations whose every node builds its operands and
-# then chooses which operation joins them, evaluated twice.
+# Evaluates an expression of `n` operations twice. Each node of the expression
+# is built by building its two operands and then choosing `Add` or `Multiply`.
 
 package {}
 

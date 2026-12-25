@@ -1,8 +1,9 @@
 use super::{Demand, Routines};
 use barb::flow::{calls_of, outside_calls, tail_calls, tail_recursive, tails};
 
-/// Inline a loop only if it has one call site outside its own loop nest.
-/// Tail calls from within the nest become continues in the enclosing loop.
+/// Returns which loops to write inside their caller. A loop must have a single
+/// call site outside its own loop nest. Tail calls from within the nest then
+/// continue the enclosing loop.
 pub(super) fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
     let program = demand.program;
     let looping = loops(demand, entry);
@@ -55,8 +56,9 @@ fn needs_decimal_call(
     {
         return false;
     }
-    // Keep the formatter visible until fronts can replace a short decimal
-    // with a slice of static digits, even if this is its only caller.
+    // Keep the formatter as a function even if this is its only call. The
+    // fronts pass can then replace a short decimal with a slice of constant
+    // digits.
     let program = demand.program;
     if let [number, _] = demand.facts.argument_bounds(expr)
         && (matches!(number.high, Some(0..=99))
@@ -139,9 +141,11 @@ fn extends_literal_join(
     byte_join(demand, earlier, bytes) && program.constant(value).constructor() == push
 }
 
-/// A target without native floating-point instructions uses the routine body,
-/// as does one without a fused multiply-add or a rounding to an integer for
-/// an operation that needs it.
+/// Returns the operation that `id` computes, if the target has instructions for
+/// it.
+///
+/// Otherwise the body of `id` is compiled. Some targets with floats have no
+/// fused multiply-add or no rounding to an integer.
 pub(super) fn float_here(
     facts: &barb::Facts,
     routines: &Routines,
@@ -154,10 +158,12 @@ pub(super) fn float_here(
     })
 }
 
-/// A recognized operation that needs a fused multiply-add, which runs the
-/// instruction where the processor has it and its body elsewhere; and, on
-/// a target with floats but no fused multiply-add, a product's error, which
-/// machine lowering writes as Dekker's product.
+/// Returns the operation if it needs a fused multiply-add that only some of the
+/// target's processors have. The program then uses the instruction where it
+/// exists and the body of `id` elsewhere.
+///
+/// On a target with floats but no fused multiply-add, this only returns the
+/// error of a product. Machine lowering writes that as Dekker's product.
 pub(super) fn float_detected(
     facts: &barb::Facts,
     routines: &Routines,
@@ -198,10 +204,13 @@ fn loops(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
         .collect()
 }
 
-/// Whether the loop `lowered`, written where it is called, is written where
-/// `host` answers and calls `host` only as what it answers, with `host`
-/// lowered as a loop for it to go on to: a function of its own other than
-/// the entry, or held itself.
+/// Returns whether the loop `inner`, written at its call site, can continue the
+/// loop of `host`.
+///
+/// `inner` must be called in a tail position of `host`. It must also call
+/// `host`, and only in tail position. `host` must be lowered as a loop: either
+/// as a function other than the entry, or inside another host for which the
+/// same is true.
 fn can_nest_loop(
     program: &barb::Program,
     hosts: &[Option<(barb::FnId, barb::ExprId)>],
@@ -211,7 +220,8 @@ fn can_nest_loop(
 ) -> bool {
     let mut inner = inner;
     let mut host = host;
-    // A chain of hosts is no longer than there are functions.
+    // Each step goes to the host's own host. The limit stops the walk if the
+    // hosts form a cycle.
     for _ in 0..hosts.len() {
         let Some((called_from, site)) = hosts[inner.index()] else {
             return false;

@@ -1,5 +1,5 @@
-# The elements of a list of `n` naturals, added up: a walk taking the list
-# apart.
+# Adds up the elements of a list of `n` naturals. This version recurses with a
+# pattern that takes the list apart.
 
 package {}
 

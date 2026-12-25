@@ -1,12 +1,15 @@
-//! The machines this code generator targets, and where they differ.
+//! The machines that this code generator writes for, and their differences.
 //!
-//! The 6502 is the same on both machines, but what surrounds it is not.
-//! sim65 loads the whole image into writable memory, and it handles a jump
-//! to one of its hooks itself. The NES keeps a cartridge's code and data in
-//! read-only memory and has two kilobytes of writable memory. It provides no
-//! routines, so the cartridge carries every routine a program needs.
-//! Lowering reads the differences here, so a program becomes the same
-//! instructions on both.
+//! sim65 is a simulator. It loads the whole image into writable memory, and it
+//! provides hooks: addresses that run a routine of the simulator when a program
+//! jumps to them.
+//!
+//! The NES keeps code and data in read-only memory and has two kilobytes of
+//! writable memory. It provides no routines, so the cartridge includes the ones
+//! that a program needs.
+//!
+//! Both have the same processor, so lowering is shared and asks [`Mos6502`] for
+//! everything that differs.
 
 use faun_machine::ir::Program;
 
@@ -15,7 +18,7 @@ use super::{CSTACK_TOP, HOOK_EXIT, LOAD, globals_offset, nes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mos6502 {
-    /// cc65's simulator.
+    /// The simulator that comes with cc65.
     Sim65,
     /// The Nintendo Entertainment System, as a cartridge without a mapper.
     Nes,
@@ -39,8 +42,8 @@ impl Mos6502 {
     pub(crate) fn origin(self, program: &Program) -> usize {
         match self {
             Self::Sim65 => self.globals_start(program) + program.globals().len(),
-            // The initial values of the globals follow the data, and are
-            // copied out from there.
+            // The globals' initial values are stored after the data, and are
+            // copied to writable memory when the program starts.
             Self::Nes => usize::from(nes::DATA) + program.data().len() + program.globals().len(),
         }
     }
@@ -52,7 +55,7 @@ impl Mos6502 {
         }
     }
 
-    /// The heap starts on an even address because every object is on one.
+    /// The heap starts at an even address because every object must be at one.
     pub(crate) fn heap_start(self, program: &Program, image_end: usize) -> usize {
         match self {
             Self::Sim65 => image_end.next_multiple_of(2),
@@ -62,7 +65,8 @@ impl Mos6502 {
         }
     }
 
-    /// The frames grow down from here toward the heap.
+    /// The address below which the frames are stored. They grow down towards
+    /// the heap.
     pub(crate) const fn frames_top(self) -> u16 {
         match self {
             Self::Sim65 => CSTACK_TOP - 0x0100,
@@ -70,7 +74,7 @@ impl Mos6502 {
         }
     }
 
-    /// The routines the machine performs itself.
+    /// The system routines that a program can call.
     pub(crate) const fn table(self) -> &'static Table {
         match self {
             Self::Sim65 => system::SIM65,
@@ -78,7 +82,7 @@ impl Mos6502 {
         }
     }
 
-    /// A jump here with a status in `A` ends the program.
+    /// Jumping to this address ends the program, with the status in `A`.
     pub(crate) const fn exit_address(self) -> u16 {
         match self {
             Self::Sim65 => HOOK_EXIT,
@@ -86,8 +90,8 @@ impl Mos6502 {
         }
     }
 
-    /// An interrupt pushes onto the stack wherever it arrives, so a machine
-    /// that has one keeps room for it.
+    /// The bytes of the hardware stack that calls can use. An interrupt can
+    /// push onto the stack at any time, so the NES keeps room for one.
     pub(crate) const fn usable_stack(self) -> u32 {
         match self {
             Self::Sim65 => super::calls::STACK,
@@ -109,7 +113,8 @@ impl Mos6502 {
         }
     }
 
-    /// Whether a program reports what went wrong on a stream before it ends.
+    /// Whether the machine has a standard error stream for messages such as a
+    /// stack overflow.
     pub(crate) const fn has_streams(self) -> bool {
         matches!(self, Self::Sim65)
     }

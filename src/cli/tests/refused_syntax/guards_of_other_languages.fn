@@ -12,5 +12,5 @@ parsed(text) -> (
 
 larger(a, b) -> if (a > b) a else b
 
-# A `then` further on is the condition's own.
+# This condition has a `then` further on, so the help doesn't add one.
 smaller(a, b) -> if a < b b then a else b

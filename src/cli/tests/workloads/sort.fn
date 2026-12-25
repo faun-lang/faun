@@ -1,16 +1,16 @@
-# Sort numbers drawn from a small generator, and print the least, the
-# middle and the greatest with a sum that depends on every place.
+# Sorts numbers from a small generator. Prints the smallest, the middle and the
+# largest, and a sum that depends on the position of every number.
 
-# The generator's next seed, below 65,536.
 next : Nat -> Nat
 next(seed) -> (seed * 25173 + 13849) % 65536
 
-# `count` numbers, each the seed after the last.
+# Returns `count` numbers. Each number is the seed for the next one.
 draw : (Nat, Nat) -> List(Nat)
 draw(0, _) -> []
 draw(count, seed) -> [seed, *draw(count - 1, next(seed))]
 
-# Each number times its place from one, summed, below 65,521.
+# Multiplies each number by its position from one, and adds up the products
+# modulo 65,521.
 weighed : List(Nat) -> Nat
 weighed(numbers) ->
   numbers.with_index().fold(0, |sum, (place, n)| (sum + (place + 1) * n) % 65521)

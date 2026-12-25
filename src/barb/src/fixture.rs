@@ -1,9 +1,9 @@
-//! Natural-number arithmetic built with the Barb builder, for tests that need
-//! a small standard library without a frontend.
+//! Natural-number arithmetic built with the Barb builder, for tests that need a
+//! small standard library without a frontend.
 //!
-//! Every definition is the equation a frontend writes for it, clause by
-//! clause, so recognition, folding and bounds see the same shapes they see
-//! from source. Tests add their own declarations and entry to `program`.
+//! Each definition has the shape that the frontend would produce from source,
+//! so recognition, folding and bounds see the same code. Tests add their own
+//! declarations and entry to `program`.
 
 use super::{ConstId, CtorId, FnId, Program, TypeId, constructor};
 
@@ -32,7 +32,7 @@ impl Default for Library {
 }
 
 impl Library {
-    /// `Nat`, `Bool`, and the arithmetic over them.
+    /// Declares `Nat`, `Bool`, and arithmetic on them.
     #[must_use]
     #[expect(
         clippy::too_many_lines,
@@ -69,7 +69,7 @@ impl Library {
         });
 
         // sub(Zero, b) -> Zero
-        // sub(Succ(a) Zero) -> Succ(a)
+        // sub(Succ(a), Zero) -> Succ(a)
         // sub(Succ(a), Succ(b)) -> sub(a, b)
         let sub = p.declare("sub", &two, nat);
         p.define(sub, |b, args| {
@@ -107,8 +107,10 @@ impl Library {
         compare(&mut p, less_than, nat, zero, [false_, true_, false_]);
 
         // mod(a, Zero) -> a
-        // mod(Zero Succ(b)) -> Zero
-        // mod(Succ(a), Succ(b)) -> r = mod(a, Succ(b)) mod_step(equals(r, b), r)
+        // mod(Zero, Succ(b)) -> Zero
+        // mod(Succ(a), Succ(b)) ->
+        //   r = mod(a, Succ(b))
+        //   mod_step(equals(r, b), r)
         // mod_step(True, r) -> Zero
         // mod_step(False, r) -> Succ(r)
         let mod_step = p.declare("mod_step", &[bool_, nat], nat);
@@ -140,9 +142,10 @@ impl Library {
         });
 
         // div(a, Zero) -> Zero
-        // div(Zero Succ(b)) -> Zero
-        // div(Succ(a) Succ(b)) -> q = div(a Succ(b))
-        //   div_step(equals(mod(a Succ(b)) b) q)
+        // div(Zero, Succ(b)) -> Zero
+        // div(Succ(a), Succ(b)) ->
+        //   q = div(a, Succ(b))
+        //   div_step(equals(mod(a, Succ(b)), b), q)
         // div_step(True, q) -> Succ(q)
         // div_step(False, q) -> q
         let div_step = p.declare("div_step", &[bool_, nat], nat);
@@ -193,11 +196,11 @@ impl Library {
         }
     }
 
-    /// Hold `n` in the program's pool.
+    /// Interns the natural `n`.
     ///
     /// # Panics
     ///
-    /// If the program's `Nat` is no longer the natural shape it declared.
+    /// If `Nat` no longer has the shape of a natural.
     pub fn number(&mut self, n: u64) -> ConstId {
         self.program
             .intern_number(self.nat, n)
@@ -205,9 +208,9 @@ impl Library {
     }
 }
 
-/// A comparison written as its four clauses: both zero, zero against
-/// more, more against zero, and a step down on both sides. `constructors` are
-/// the tags for the first three.
+/// Defines a comparison that subtracts one from both sides until one is zero.
+/// `constructors` are the results if both sides are zero, only the left is, and
+/// only the right is.
 fn compare(p: &mut Program, id: FnId, nat: TypeId, zero: CtorId, constructors: [CtorId; 3]) {
     let [both, below, above] = constructors;
     p.define(id, |b, args| {
@@ -225,12 +228,11 @@ fn compare(p: &mut Program, id: FnId, nat: TypeId, zero: CtorId, constructors: [
     });
 }
 
-/// Give `program` an entry reaching every one of `roots`.
+/// Gives `program` an entry that calls each of `roots`.
 ///
-/// The entry is passed each root's parameters from outside, calls each root
-/// with its own, and answers all their answers together. A test about several definitions is then one
-/// program with one entry, as every program is, and nothing it checks is
-/// unreachable.
+/// The entry takes the parameters of every root and returns all their results
+/// in one value. A test can then check several definitions in one program
+/// without any of them being unreachable.
 pub fn enter(program: &mut Program, roots: &[FnId]) -> FnId {
     let results: Vec<TypeId> = roots
         .iter()
@@ -330,7 +332,8 @@ mod tests {
         });
         library.program.set_entry(main);
         crate::schedule(&mut library.program);
-        // What the entry does not reach is gone, and the entry renumbered.
+        // The schedule removes definitions that the entry doesn't reach and
+        // renumbers the others, so `main` has a new ID.
         let main = library.program.entry();
         let body = library.program.function(main).body().unwrap();
         let crate::Expr::Static(value) = library.program.expr(body.tail) else {

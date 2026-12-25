@@ -1,15 +1,18 @@
 //! 6502 instructions and the labels that connect them.
 //!
-//! An instruction is kept as a mnemonic and an operand rather than as bytes,
-//! so that later passes can tell a load from a store without decoding it.
-//! Bytes are written once, at the end, when every address is known.
+//! An instruction is stored as a mnemonic and an operand, so that a later pass
+//! can tell a load from a store without decoding bytes. The bytes are written
+//! once, at the end, when every address is known.
 //!
-//! A conditional branch is two bytes when its target is within the 127 bytes
-//! a relative branch reaches, and five when it is not: the inverse branch
-//! over a `jmp`. Widths depend on addresses and addresses depend on widths,
-//! so the widths are settled first by measuring, without writing any bytes.
-//! Functions and tables marked movable may then be laid out in another order,
-//! so that fewer branches cross a page: see [`crate::place`].
+//! A branch such as `beq` takes two bytes and reaches 128 bytes back or 127
+//! forward. If its target is further away, it is written as the inverse branch
+//! over a `jmp`, which takes five bytes. The width of a branch depends on
+//! addresses, and addresses depend on the widths of the branches before them.
+//! All widths are therefore measured before any byte is written.
+//!
+//! Functions and tables marked with [`Assembler::movable`] can then be placed
+//! in a different order, so that fewer branches cross a page. [`crate::place`]
+//! explains how.
 
 use std::ops::Range;
 
@@ -45,7 +48,8 @@ impl Cc {
         }
     }
 
-    /// Used to branch over a `jmp`.
+    /// The opcode of the opposite branch, which skips a `jmp` to a target that
+    /// is out of reach.
     const fn inverse_opcode(self) -> u8 {
         match self {
             Self::Equal => 0xD0,
@@ -98,8 +102,9 @@ pub(crate) enum Mnemonic {
 }
 
 impl Mnemonic {
-    /// This is stated per instruction, so that adding one that pushes, such
-    /// as `pha` or `php`, needs no change where instructions are written.
+    /// Returns whether the instruction pushes to the hardware stack. An
+    /// instruction added to this enum that pushes, such as `pha`, must be
+    /// listed here.
     const fn pushes(self) -> bool {
         matches!(self, Self::Jsr)
     }
@@ -111,8 +116,8 @@ pub(crate) enum ByteOperand {
     Zero(u8),
 }
 
-/// A register can be known to hold a number and to equal a zero-page byte
-/// at the same time, so learning one does not discard the other.
+/// The known contents of a register. The register can equal both a number and a
+/// zero-page byte at the same time, for example after `lda #7; sta $20`.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Register {
     number: Option<u8>,
@@ -153,16 +158,17 @@ impl Register {
     }
 }
 
-/// This target never changes or branches on the interrupt and decimal mode
-/// bits, and the break bit is not persistent processor state.
+/// The flags whose values are known. The interrupt, decimal and break flags are
+/// left out because the code written here never changes them or branches on
+/// them.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Flags {
     carry: Option<bool>,
     zero: Option<bool>,
     negative: Option<bool>,
     overflow: Option<bool>,
-    /// A compare of this register against zero tells a branch on Z nothing
-    /// new.
+    /// The register whose value set N and Z. Comparing this register with zero
+    /// before a `beq` or `bne` would be redundant.
     from: Option<Reg>,
 }
 
@@ -219,8 +225,8 @@ fn overwritten(register: Register, operand: Operand) -> Register {
             place: None,
             ..register
         },
-        // Indirect stores do not reach zero page in this target, but the
-        // assembler cannot prove that.
+        // Pointers don't point into the zero page, but the assembler can't
+        // prove that, so treat the byte as changed.
         Operand::Indirect(_) => Register {
             place: None,
             ..register
@@ -234,13 +240,14 @@ pub(crate) struct MachineState {
     acc: Register,
     x: Register,
     flags: Flags,
-    /// Known only where the code that loaded `Y` gave a name for its value,
-    /// and then as that name and how far `Y` has moved past it since.
+    /// Known after a load of a number, or after the caller names the value with
+    /// [`Assembler::record_y`].
     y: Option<YIndex>,
 }
 
-/// What `Y` is named for after a load of a number, which it is then past.
-/// A value's name is its index shifted, so it never reaches this.
+/// The [`YIndex::named`] of a `Y` that contains a known number, which is then
+/// in [`YIndex::past`]. The names that lowering gives to values are too small
+/// to equal this.
 const NUMBER: u32 = u32::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -308,7 +315,8 @@ pub(crate) enum Operand {
     Implied,
     Imm(u8),
     Zero(u8),
-    /// The address is in a zero-page pair and is indexed by `Y`.
+    /// The byte at the address in this zero-page pair, plus `Y`. For example,
+    /// `lda ($20),y`.
     Indirect(u8),
     Abs(u16),
 }
@@ -372,8 +380,8 @@ impl Inst {
 }
 
 /// # Panics
-/// On a pairing the 6502 lacks; only the methods below build pairings, and
-/// none of them builds one.
+/// Panics if the 6502 has no such instruction. The methods of [`Assembler`]
+/// never ask for one.
 #[expect(
     clippy::too_many_lines,
     reason = "the exhaustive instruction encoding table is clearer in one place"
@@ -442,8 +450,8 @@ const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
     }
 }
 
-/// After a jump or a return the next instruction runs only if something
-/// branches to it.
+/// Returns whether the instruction is a jump or a return. The next instruction
+/// then runs only if something branches to it.
 const fn ends_flow(inst: Inst) -> bool {
     inst.is_jump()
         || matches!(
@@ -455,14 +463,15 @@ const fn ends_flow(inst: Inst) -> bool {
         )
 }
 
-/// Whether running this instruction can go on to the next; a table never
-/// runs, so nothing falls out of it.
+/// Returns whether execution can continue from this instruction to the next.
+/// Data in a table is never executed, so it returns false for data.
 const fn falls(inst: Inst) -> bool {
     !ends_flow(inst) && !matches!(inst, Inst::Word(_) | Inst::Address(_) | Inst::Byte(_))
 }
 
-/// A piece without branches joins the piece before it, as only a branch is
-/// a reason to place it apart.
+/// Merges a piece of a function into the piece before it if it contains no
+/// short branches. Pieces are placed separately only to keep their branches
+/// from crossing a page.
 fn merge_straight(
     ranges: &[Range<usize>],
     runs: Vec<place::Run>,
@@ -491,45 +500,47 @@ fn merge_straight(
 pub(crate) struct Assembler {
     code: Code<Inst>,
     origin: u16,
-    /// This is tracked during selection rather than recovered afterward,
-    /// because every emitted instruction passes through the assembler.
+    /// The state after the last instruction. Instruction selection reads it
+    /// while the code is being written, so it is updated on every instruction.
     state: MachineState,
-    /// `None` until an edge into the unbound label is written.
+    /// For each label, the facts that hold on every edge to it written so far.
+    /// `None` until the first edge is written.
     arriving: Vec<Option<MachineState>>,
-    /// An edge written after a label is bound must agree with this.
+    /// For each bound label, the state that the code after it relies on. An
+    /// edge written later must agree with it.
     assumed: Vec<Option<MachineState>>,
     unreached: bool,
-    /// Instructions are not the only readers: the simulator reads a hook's
-    /// arguments from its stack without any instruction saying so.
+    /// Zero-page bytes that are read by something other than an instruction.
+    /// For example, sim65 reads a hook's arguments through `CSP`.
     outside: Vec<u8>,
-    /// Unread zero-page stores are tracked only since anything last branched
-    /// away or could land: see [`Self::mark_dead`].
+    /// A bit for each zero-page byte that has been stored and not read since.
+    /// The bits are cleared at every label, branch, call and jump, because the
+    /// byte may be read on the other path.
     stored: [u64; 4],
     stores: Vec<usize>,
-    /// Incrementing or decrementing a byte in place sets N and Z as loading
-    /// it would, until an instruction changes the flags or the byte.
+    /// The byte that `inc` or `dec` last changed, while N and Z still reflect
+    /// its value.
     stepped: Option<u8>,
-    /// The comparison before the next branch is the last reader of these.
+    /// Zero-page bytes that nothing reads after the next branch.
     dead_at_branch: Vec<u8>,
-    /// Addresses a jump to which ends the program, after which nothing the
-    /// program stored is read.
+    /// Addresses that end the program when it jumps to them, such as sim65's
+    /// exit hook. Nothing reads the program's zero page after that.
     ends: Vec<u16>,
-    /// Labels starting code or data that nothing falls into, which may go
-    /// anywhere in the image.
+    /// Labels at the start of functions and tables that can be placed anywhere
+    /// in the image, because execution never falls into them.
     movable: Vec<Label>,
-    /// The zero-page byte whose value `X` holds in its place, where a loop
-    /// keeps its count in `X`: the byte itself is stale until `X` is stored
-    /// back, so nothing may read or write it, nor write `X`, meanwhile.
+    /// The zero-page byte that `X` holds while a loop counts in `X`.
+    ///
+    /// The byte in memory is out of date until [`Self::give_back_x`] stores it.
+    /// Until then, no instruction may read or write the byte or change `X` in
+    /// any other way.
     owned_x: Option<u8>,
-    /// The zero-page byte whose value `Y` holds in its place, where a loop
-    /// keeps its index in `Y`, and the name `Y` holds it under: as for
-    /// `owned_x`, nothing may read or write the byte, nor write `Y`.
+    /// The zero-page byte that `Y` holds while a loop keeps its index in `Y`,
+    /// and the name of the index. The same rules apply as for `owned_x`.
     owned_y: Option<(u8, u32)>,
 }
 
 impl Assembler {
-    /// This is derived from the written code rather than tracked while
-    /// writing, so the fact is stated only once.
     pub(crate) fn pushes(&self) -> bool {
         self.code.insts().iter().any(|inst| match *inst {
             Inst::Op { mnemonic, .. } | Inst::Absolute { mnemonic, .. } => mnemonic.pushes(),
@@ -541,8 +552,8 @@ impl Assembler {
         })
     }
 
-    /// Declares that something outside the program reads this byte, so that
-    /// no store to it is treated as unwanted.
+    /// Records that something other than an instruction reads this byte, so
+    /// that stores to it are kept.
     pub(crate) fn read_outside(&mut self, at: u8) {
         self.outside.push(at);
     }
@@ -565,11 +576,11 @@ impl Assembler {
         self.code.label()
     }
 
-    /// Every edge into the label must be written before it is bound, except
-    /// one that agrees with what the label assumed; bind a loop's head with
-    /// [`Self::bind_reentered`].
+    /// Binds a label that is reached only by falling into it or by edges
+    /// already written. An edge written later must agree with the state assumed
+    /// here. For a loop's head, use [`Self::bind_reentered`].
     pub(crate) fn bind(&mut self, label: Label) {
-        // A jump to the label that immediately follows it is useless.
+        // A jump to the next instruction does nothing.
         if self.jumps_to() == Some(label) {
             self.code.remove(self.code.insts().len() - 1);
         }
@@ -584,16 +595,18 @@ impl Assembler {
         self.place(label);
     }
 
-    /// Use this for a label reached after it is bound, such as a loop's head,
-    /// or from code not seen here, such as a function's start.
+    /// Binds a label without assuming anything about the registers and flags.
+    /// Use it for a loop's head, which is reached again later, and for a
+    /// function's start, which is reached from calls anywhere.
     pub(crate) fn bind_reentered(&mut self, label: Label) {
         self.arriving[label.index()] = None;
         self.state = MachineState::UNKNOWN;
         self.place(label);
     }
 
-    /// As [`Self::bind_reentered`], for a head every edge into which leaves
-    /// `Y` holding the number `y`, where there is one.
+    /// Binds a loop's head like [`Self::bind_reentered`], except that every
+    /// edge to it leaves the number `y` in `Y`, if there is one. A byte that
+    /// `X` or `Y` holds for the loop is still known too.
     pub(crate) fn bind_reentered_holding(&mut self, label: Label, y: Option<u8>) {
         self.arriving[label.index()] = None;
         self.state = self.unknown();
@@ -606,9 +619,8 @@ impl Assembler {
         self.place(label);
     }
 
-    /// Nothing known, except that a byte `X` or `Y` holds in its place's
-    /// stead is still there: every edge inside the loop that owns it leaves
-    /// it so.
+    /// Returns a state in which only the bytes that `X` and `Y` hold for a loop
+    /// are known. Every edge inside the loop keeps them in those registers.
     const fn unknown(&self) -> MachineState {
         let mut state = MachineState::UNKNOWN;
         if let Some(at) = self.owned_x {
@@ -623,8 +635,8 @@ impl Assembler {
         state
     }
 
-    /// `X` takes over the byte at `at`, loaded from it, until
-    /// [`Self::give_back_x`]: see `owned_x`.
+    /// Moves the byte at `at` into `X` until [`Self::give_back_x`] or
+    /// [`Self::drop_x`]. See `owned_x` for the rules that apply until then.
     pub(crate) fn own_x(&mut self, at: u8) {
         assert!(self.owned_x.is_none(), "X holds one byte at a time");
         if !self.state.x.contains(ByteOperand::Zero(at)) {
@@ -633,8 +645,8 @@ impl Assembler {
         self.owned_x = Some(at);
     }
 
-    /// `X` takes over the byte at `at`, loaded from `from` in place of
-    /// the byte, which is never stored there.
+    /// Like [`Self::own_x`], but loads the byte's first value from `from`. The
+    /// byte at `at` isn't written.
     pub(crate) fn own_x_from(&mut self, at: u8, from: ByteOperand) {
         assert!(self.owned_x.is_none(), "X holds one byte at a time");
         match from {
@@ -645,12 +657,11 @@ impl Assembler {
         self.state.x.place = Some(at);
     }
 
-    /// Whether `X` holds the byte at `at` in its place.
     pub(crate) const fn owns_x(&self, at: u8) -> bool {
         matches!(self.owned_x, Some(owned) if owned == at)
     }
 
-    /// The byte `X` holds one more or one less, in `X`.
+    /// Adds one to the byte that `X` holds, or subtracts one from it.
     pub(crate) fn step_x(&mut self, up: bool) {
         let at = self.owned_x.expect("a byte X holds");
         self.owned_x = None;
@@ -662,15 +673,15 @@ impl Assembler {
         self.state.x.place = Some(at);
     }
 
-    /// The byte `X` holds stored back in its place, which may then be read
-    /// and written again.
+    /// Stores the byte that `X` holds, after which instructions can use its
+    /// zero-page address again.
     pub(crate) fn give_back_x(&mut self) {
         let at = self.owned_x.take().expect("a byte X holds");
         self.stx_zp(at);
     }
 
-    /// `X` takes over its byte again after [`Self::give_back_x`], holding
-    /// it still.
+    /// Undoes [`Self::give_back_x`] for the code that follows. `X` must still
+    /// contain the byte.
     pub(crate) fn retake_x(&mut self, at: u8) {
         assert!(
             self.unreached || self.state.x.contains(ByteOperand::Zero(at)),
@@ -679,8 +690,9 @@ impl Assembler {
         self.owned_x = Some(at);
     }
 
-    /// The byte `X` holds once its loop is left, whose place is no longer
-    /// read: `X` gives it up without storing it, and the place may differ.
+    /// Releases `X` after the loop without storing the byte. Use it when
+    /// nothing reads the byte's address again. The byte in memory may be out of
+    /// date, so `X` is no longer known to equal it.
     pub(crate) fn drop_x(&mut self) {
         if let Some(at) = self.owned_x.take()
             && self.state.x.place == Some(at)
@@ -689,10 +701,13 @@ impl Assembler {
         }
     }
 
-    /// `Y` takes over the byte at `at`, loaded from `from`, or from the byte
-    /// itself, until [`Self::give_back_y`]: see `owned_y`. `Y` holds it
-    /// under `named`, and holds the byte under that name again after each
-    /// step, as the byte is at the loop's head.
+    /// Moves the byte at `at` into `Y` until [`Self::give_back_y`] or
+    /// [`Self::drop_y`], loading its first value from `from` if there is one.
+    /// See `owned_y` for the rules that apply until then.
+    ///
+    /// `named` is the name of the loop's index. It refers to the current value
+    /// of the index, so [`Self::y_past`] still returns zero for it after
+    /// [`Self::step_y`].
     pub(crate) fn own_y(&mut self, at: u8, named: u32, from: Option<ByteOperand>) {
         assert!(self.owned_y.is_none(), "Y holds one byte at a time");
         match from {
@@ -704,17 +719,15 @@ impl Assembler {
         self.record_y(named, 0);
     }
 
-    /// Whether `Y` holds `byte` in its place.
     pub(crate) const fn is_in_y(&self, byte: ByteOperand) -> bool {
         matches!(byte, ByteOperand::Zero(at) if self.owns_y(at))
     }
 
-    /// Whether `Y` holds the byte at `at` in its place.
     pub(crate) const fn owns_y(&self, at: u8) -> bool {
         matches!(self.owned_y, Some((owned, _)) if owned == at)
     }
 
-    /// The byte `Y` holds one more, in `Y`.
+    /// Adds one to the byte that `Y` holds.
     pub(crate) fn step_y(&mut self) {
         let (at, named) = self.owned_y.take().expect("a byte Y holds");
         self.iny();
@@ -722,15 +735,15 @@ impl Assembler {
         self.record_y(named, 0);
     }
 
-    /// The byte `Y` holds stored back in its place, which may then be read
-    /// and written again.
+    /// Stores the byte that `Y` holds, after which instructions can use its
+    /// zero-page address again.
     pub(crate) fn give_back_y(&mut self) {
         let (at, _) = self.owned_y.take().expect("a byte Y holds");
         self.op(Mnemonic::Sty, Operand::Zero(at));
     }
 
-    /// `Y` takes over its byte again after [`Self::give_back_y`], holding
-    /// it still.
+    /// Undoes [`Self::give_back_y`] for the code that follows. `Y` must still
+    /// contain the byte.
     pub(crate) fn retake_y(&mut self, at: u8, named: u32) {
         assert!(
             self.unreached || self.y_past(named) == Some(0),
@@ -739,14 +752,17 @@ impl Assembler {
         self.owned_y = Some((at, named));
     }
 
-    /// The byte `Y` holds once its loop is left, whose place is no longer
-    /// read: `Y` gives it up without storing it.
+    /// Releases `Y` after the loop without storing the byte. Use it when
+    /// nothing reads the byte's address again.
     pub(crate) const fn drop_y(&mut self) {
         self.owned_y = None;
     }
 
-    /// Rewriting `bcs` over a `jmp` to a loop's head as `bcc` to the head
-    /// saves three bytes and three cycles per iteration.
+    /// Replaces a branch over a `jmp` with one branch.
+    ///
+    /// For example, `bcs exit; jmp head; exit:` becomes `bcc head; exit:`. If
+    /// the new branch is within reach, that saves three bytes, and two cycles
+    /// each time it goes to `head`.
     fn branch_over_jump(&mut self, label: Label) {
         let count = self.code.insts().len();
         if count < 2 || self.code.labelled_from(count - 1) {
@@ -780,8 +796,8 @@ impl Assembler {
         self.code.bind(label);
     }
 
-    /// Marks a bound label as starting a function or table that is only
-    /// called or read, never fallen into, so it may be placed anywhere.
+    /// Marks a bound label as the start of a function or table that can be
+    /// placed anywhere, because execution never falls into it.
     pub(crate) fn movable(&mut self, label: Label) {
         self.movable.push(label);
     }
@@ -796,8 +812,9 @@ impl Assembler {
         }
     }
 
-    /// Declares that nothing reads this byte after the next branch, unless
-    /// something lands or jumps first; see [`Self::mark_dead`].
+    /// Records that nothing reads this byte after the next branch.
+    /// [`Self::branch`] then removes an unread store to it. A label, a call or
+    /// a jump before that branch cancels the record.
     pub(crate) fn mark_dead_at_branch(&mut self, at: u8) {
         self.dead_at_branch.push(at);
     }
@@ -806,14 +823,14 @@ impl Assembler {
         self.stored[usize::from(at >> 6)] & (1 << (at & 63)) != 0
     }
 
-    /// If this is false, [`Self::mark_dead`] cannot remove anything.
+    /// Returns whether any store can still be removed by [`Self::mark_dead`].
     pub(crate) fn has_unread_stores(&self) -> bool {
         self.stored != [0; 4]
     }
 
-    /// Declares that nothing reads this byte before its next write, and
-    /// removes an unread store to it; stores are tracked only within a run
-    /// that nothing branches out of or lands in.
+    /// Records that nothing reads this byte before it is next written, and
+    /// removes the last store to it if nothing has read it. Stores before the
+    /// last label, branch, call or jump are kept.
     pub(crate) fn mark_dead(&mut self, at: u8) {
         if !self.is_stored(at) || self.outside.contains(&at) {
             return;
@@ -821,7 +838,7 @@ impl Assembler {
         self.stored[usize::from(at >> 6)] &= !(1 << (at & 63));
         let index = self.stores[usize::from(at)];
         self.code.remove(index);
-        // Every later store is now one instruction earlier.
+        // Removing the instruction moved every later store down by one.
         for byte in u8::MIN..=u8::MAX {
             if self.stored[usize::from(byte >> 6)] == 0 {
                 continue;
@@ -830,8 +847,9 @@ impl Assembler {
                 self.stores[usize::from(byte)] -= 1;
             }
         }
-        // No register equals the byte any longer, except `X` holding it
-        // in its place's stead.
+        // The byte in memory no longer has the value that was stored, so no
+        // register equals it. If `X` holds the byte for a loop, `X` is still
+        // right.
         let forgets_x = self.owned_x != Some(at);
         for (register, forgets) in [(&mut self.state.acc, true), (&mut self.state.x, forgets_x)] {
             if forgets && register.place == Some(at) {
@@ -844,15 +862,13 @@ impl Assembler {
         use Mnemonic as M;
         let stepped = self.stepped.take();
         match (mnemonic, operand) {
-            // A call may read anything, and nothing falls through after a
+            // A call may read any byte, and execution doesn't continue past a
             // jump or a return.
             (M::Jsr | M::Jmp | M::Rts, _) => self.stored = [0; 4],
             (M::Sta | M::Stx | M::Sty, Operand::Zero(at)) => {
                 self.mark_dead(at);
                 self.stores[usize::from(at)] = self.code.insts().len();
                 self.stored[usize::from(at >> 6)] |= 1 << (at & 63);
-                // A store to another byte changes neither the flags nor
-                // the byte they were set from.
                 self.stepped = stepped.filter(|&byte| byte != at);
             }
             (M::Inc | M::Dec, Operand::Zero(at)) => {
@@ -870,9 +886,11 @@ impl Assembler {
         }
     }
 
+    /// Records the state at a jump, branch or call to `label`.
+    ///
     /// # Panics
-    /// If the label is bound and assumed something this edge does not bring,
-    /// because the code after the label relied on a false fact.
+    /// Panics if the label is already bound and the state doesn't agree with
+    /// the one assumed there, because the code after the label may rely on it.
     fn record_edge(&mut self, label: Label, state: MachineState) {
         if let Some(assumed) = self.assumed[label.index()] {
             assert!(
@@ -885,8 +903,9 @@ impl Assembler {
         *arriving = Some(arriving.map_or(state, |known| known.join(state)));
     }
 
-    /// Instruction selection calls this to choose which side of a commutative
-    /// operation to read first, and [`Self::load`] makes the same decision.
+    /// Returns whether [`Self::load`] would write an instruction. Instruction
+    /// selection uses this to start a commutative operation with the operand
+    /// that is already in `A`.
     pub(crate) const fn needs_load(&self, byte: ByteOperand) -> bool {
         !self.state.acc.contains(byte)
     }
@@ -905,8 +924,8 @@ impl Assembler {
         }
     }
 
-    /// A skipped load does not set N and Z from the byte, so a branch that
-    /// reads them without a compare, bit test or decrement first must check
+    /// Loads the byte into `A`, unless `A` already contains it. N and Z may
+    /// then not reflect the byte. Before you branch on them directly, check
     /// [`Self::is_reflected_in_z`].
     pub(crate) fn load(&mut self, byte: ByteOperand) {
         if !self.needs_load(byte) {
@@ -956,8 +975,9 @@ impl Assembler {
         }
     }
 
-    /// What `X` holds after a write to `operand`: nothing writes the byte it
-    /// holds in its place's stead, even through a pointer.
+    /// Returns what is known of `X` after a write to `operand`. A byte that `X`
+    /// holds for a loop is never written in memory, even through a pointer, so
+    /// `X` is unaffected.
     fn x_after_write(&self, x: Register, operand: Operand) -> Register {
         if self.owned_x.is_some() {
             x
@@ -1010,7 +1030,7 @@ impl Assembler {
                         past: past.wrapping_add(step),
                     }
                 });
-                // A step from a number leaves the flags as its load would.
+                // If `Y` steps from a known number, N and Z are known too.
                 let number = y.and_then(|held| (held.named == NUMBER).then_some(held.past));
                 MachineState {
                     flags: before.flags.with_nz(number),
@@ -1018,7 +1038,6 @@ impl Assembler {
                     ..before
                 }
             }
-            // The stack pointer is not tracked.
             M::Tsx => MachineState {
                 x: Register::NOTHING,
                 flags: before.flags.with_nz(None),
@@ -1054,15 +1073,15 @@ impl Assembler {
             M::And | M::Ora | M::Eor => self.after_logic(mnemonic, operand),
             M::Adc | M::Sbc => self.after_arithmetic(mnemonic, operand),
             M::Asl | M::Rol | M::Lsr | M::Ror => self.after_shift(mnemonic, operand),
-            // These alter a memory byte and N/Z, but not A, X, C or V.
             M::Inc | M::Dec => MachineState {
                 acc: overwritten(before.acc, operand),
                 x: self.x_after_write(before.x, operand),
                 flags: before.flags.with_nz(None),
                 y: before.y,
             },
-            // A call may return with anything. Jumps preserve state, but no
-            // emitted instruction follows them by fallthrough.
+            // The called routine may change every register and flag. After a
+            // jump, the state doesn't matter, because execution doesn't
+            // continue to the next instruction.
             M::Jsr => MachineState::UNKNOWN,
             M::Txs | M::Jmp | M::Rts => before,
         }
@@ -1220,11 +1239,11 @@ impl Assembler {
         }
     }
 
-    /// Returns the image once every width is known.
+    /// Returns the bytes of the image.
     ///
     /// # Panics
     ///
-    /// Panics if a label was never bound, or if the image outgrew the machine.
+    /// Panics if a label was never bound, or if the image ends past 64 KiB.
     #[cfg(test)]
     pub(crate) fn finish(self) -> Vec<u8> {
         self.settle()
@@ -1233,9 +1252,12 @@ impl Assembler {
             .0
     }
 
-    /// Settles every width, which fixes how large the image is wherever its
-    /// runs are later placed. The error is the end of an image past the
-    /// 64 KiB a 6502 addresses.
+    /// Decides the width of every branch, which determines the size of the
+    /// image. Placing the runs later doesn't change the size.
+    ///
+    /// # Errors
+    /// Returns the address where the image would end if that is past the 64 KiB
+    /// that a 6502 can address.
     pub(crate) fn settle(mut self) -> Result<Settled, usize> {
         self.drop_unread_stores();
         self.thread_jumps();
@@ -1279,7 +1301,7 @@ impl Assembler {
             }
             Inst::Branch { cc, to } => {
                 if layout.width(id).is_long() {
-                    // The inverse branch hops over a three-byte `jmp`.
+                    // The inverse branch skips the `jmp`, which is three bytes.
                     bytes.extend_from_slice(&[cc.inverse_opcode(), 3, 0x4C]);
                     bytes.extend_from_slice(&self.address(at, to).to_le_bytes());
                 } else {
@@ -1291,8 +1313,9 @@ impl Assembler {
         }
     }
 
-    /// Zero page is only ever reached directly, so no indirect load can read a
-    /// byte stored here: every indirect base points above the first page.
+    /// Removes stores to zero-page bytes that nothing in the program reads. A
+    /// load through a pointer doesn't count as a read of them, because pointers
+    /// never point into the zero page.
     fn drop_unread_stores(&mut self) {
         let read = self.bytes_read();
         let kept: Vec<bool> = self
@@ -1310,12 +1333,13 @@ impl Assembler {
         self.code.keep(&kept);
     }
 
-    /// Jump threading keeps the bytes the same and saves the second jump's
-    /// cycles; a label that nothing names any more costs nothing.
+    /// Retargets a jump or branch that leads to a `jmp`, so that it goes
+    /// straight to where that `jmp` goes. This saves the cycles of the second
+    /// jump.
     fn thread_jumps(&mut self) {
         for at in 0..self.code.insts().len() {
-            // Each step moves to a different jump, so only a cycle of jumps
-            // can take more steps than there are instructions.
+            // Each step follows one more jump. Only a cycle of jumps could take
+            // more steps than there are instructions.
             for _ in 0..self.code.insts().len() {
                 let (to, branch) = match self.code.insts()[at] {
                     Inst::Absolute {
@@ -1349,8 +1373,9 @@ impl Assembler {
         }
     }
 
-    /// A terminal branch arm and the continuation beside it can end at the
-    /// same hook or label; keeping the later jump gives both the same tail.
+    /// Removes a jump to the next instruction, and a jump that is followed by
+    /// an identical one. The second case happens when an arm of a branch and
+    /// the code after it both jump to the same place.
     fn drop_repeated_jumps(&mut self) {
         let insts = self.code.insts();
         let kept: Vec<_> = (0..insts.len())
@@ -1365,10 +1390,11 @@ impl Assembler {
         self.code.keep(&kept);
     }
 
-    /// A store that the code after it, without branching, jumping or
-    /// calling, never reads before a jump that ends the program is never
-    /// read. Threaded jumps put such a jump at the end of each arm that
-    /// went on to one.
+    /// Removes stores that are followed by the end of the program without a
+    /// read. For example, in `sta $20; jmp exit` nothing reads `$20`.
+    ///
+    /// Run this after [`Self::thread_jumps`], which gives each arm that leads
+    /// to the end its own jump there.
     fn drop_stores_before_ends(&mut self) {
         if self.ends.is_empty() {
             return;
@@ -1386,9 +1412,9 @@ impl Assembler {
         self.code.keep(&kept);
     }
 
-    /// Marks in `kept` each store before `end`, a jump that ends the program,
-    /// that the code between them, without branching, jumping or calling,
-    /// never reads.
+    /// Clears `kept` for each store that nothing reads before the jump at
+    /// `end`, which ends the program. The search goes back only to the nearest
+    /// branch, jump, call or return.
     fn drop_unread_before(&self, insts: &[Inst], end: usize, kept: &mut [bool]) {
         let mut read = [false; 256];
         for &at in &self.outside {
@@ -1401,7 +1427,8 @@ impl Assembler {
                     operand: Operand::Zero(byte),
                 } => {
                     kept[at] &= read[usize::from(byte)];
-                    // What was stored before this is not read after it.
+                    // An earlier store to this byte is overwritten here, so it
+                    // is unread unless something read it in between.
                     read[usize::from(byte)] = self.outside.contains(&byte);
                 }
                 Inst::Op {
@@ -1424,7 +1451,8 @@ impl Assembler {
                     read[usize::from(byte)] = true;
                     read[usize::from(byte.wrapping_add(1))] = true;
                 }
-                // The zero page named by its whole address.
+                // The instruction can also name a zero-page byte by its 16-bit
+                // address.
                 Inst::Op {
                     operand: Operand::Abs(at),
                     ..
@@ -1445,12 +1473,14 @@ impl Assembler {
             };
             match (mnemonic, operand) {
                 (Mnemonic::Sta | Mnemonic::Stx | Mnemonic::Sty, Operand::Zero(_)) => {}
-                // The byte a pointer points at is never in zero page.
+                // Only the pair itself is read, because pointers never point
+                // into the zero page.
                 (_, Operand::Indirect(at)) => {
                     read[usize::from(at)] = true;
                     read[usize::from(at.wrapping_add(1))] = true;
                 }
-                // A read-modify-write instruction also reads its byte.
+                // This includes `inc` and `asl`, which read the byte before
+                // they write it.
                 (_, Operand::Zero(at)) => read[usize::from(at)] = true,
                 _ => {}
             }
@@ -1458,10 +1488,9 @@ impl Assembler {
         read
     }
 
-    /// Reorders the image's runs so fewer branches cross a page; see
-    /// [`crate::place`].
-    /// Also returns where the image is entered, the first instruction's
-    /// offset.
+    /// Reorders the runs of the image so that fewer branches cross a page, as
+    /// [`crate::place`] describes. Returns the new layout and the offset of the
+    /// program's first instruction.
     fn place_runs(&mut self, layout: Layout) -> (Layout, usize) {
         let at = layout.offsets();
         let origin = usize::from(self.origin);
@@ -1487,7 +1516,8 @@ impl Assembler {
         let (ranges, runs, joined) =
             merge_straight(&ranges, self.measure(&layout, &ranges), &joined);
         let placed_at = place::place(usize::from(self.origin), &runs, &joined);
-        // Most images have no branch to move, and keep the layout measured.
+        // Placement usually changes nothing, and then the layout already
+        // measured is still right.
         if ranges
             .iter()
             .zip(&placed_at)
@@ -1502,7 +1532,8 @@ impl Assembler {
             .map_or((layout, 0), |placed| (placed, entry))
     }
 
-    /// Each run's size and the branches within it, from where it starts.
+    /// Returns the size of each run and the short branches inside it, measured
+    /// from the start of the run.
     fn measure(&self, layout: &Layout, ranges: &[Range<usize>]) -> Vec<place::Run> {
         let at = layout.offsets();
         let mut runs: Vec<place::Run> = ranges
@@ -1531,10 +1562,12 @@ impl Assembler {
         runs
     }
 
-    /// Reorders the code's runs to where they were placed. Each run keeps
-    /// its own layout, so the code's offsets follow from where the runs go.
-    /// `None`, leaving the code as it was, when a short branch to another
-    /// run no longer reaches: widening it would change the image's size.
+    /// Moves each run of code to the address in `order`. Distances within a run
+    /// don't change.
+    ///
+    /// Returns `None` and changes nothing if a short branch to another run
+    /// would no longer reach its target. Widening that branch would change the
+    /// size of the image.
     fn lay_out(&mut self, layout: &Layout, order: &[(usize, Range<usize>)]) -> Option<Layout> {
         let at = layout.offsets();
         let mut moved = vec![0; at.len()];
@@ -1562,10 +1595,13 @@ impl Assembler {
         Some(Layout::new(widths, offsets))
     }
 
-    /// Each branch as the positions of just past it and of its target, the
-    /// lower first, and whether it goes back: taken, it crosses a page when
-    /// these two are on different ones. A branch too far to reach is a
-    /// `jmp`, which costs the same on any page, so it is left out.
+    /// Returns the short branches. For each, the two numbers are the positions
+    /// of its target and of the instruction after it, with the lower one first.
+    /// The flag is true for a backward branch.
+    ///
+    /// A branch that is taken costs an extra cycle if those two positions are
+    /// on different pages. Long branches are left out because a `jmp` costs the
+    /// same everywhere.
     fn short_branches(&self, layout: &Layout) -> Vec<(usize, usize, bool)> {
         let insts = self.code.insts();
         (0..insts.len())
@@ -1579,10 +1615,13 @@ impl Assembler {
             .collect()
     }
 
-    /// The runs nothing falls into, in written order, and whether each is
-    /// joined to the one before as the next piece of a function. `None` when
-    /// the code's end falls out, so nothing may follow it. `branches` holds
-    /// each branch's position and its target's.
+    /// Splits the code into runs that execution never falls into, in the order
+    /// they were written. The flag of a run is true if it continues the
+    /// function of the run before it.
+    ///
+    /// `branches` contains the position of each branch and of its target.
+    /// Returns `None` if execution can continue past the last instruction,
+    /// because then no code may be placed after it.
     fn runs(&self, branches: &[(usize, usize)]) -> Option<(Vec<Range<usize>>, Vec<bool>)> {
         let insts = self.code.insts();
         let count = insts.len();
@@ -1597,10 +1636,9 @@ impl Assembler {
             .collect();
         starts.sort_unstable();
         starts.dedup();
-        // A function is cut into pieces only after a jump or a return, so
-        // what precedes a cut never falls into it, and never between a
-        // branch and where it goes, so a branch leaves its function only to
-        // reach another.
+        // A function is cut only after a jump or a return, so execution never
+        // falls into the next piece. It is also never cut between a branch and
+        // its target unless the target is in another function or table.
         let mut inside = vec![0_i32; count + 1];
         for &(id, to) in branches {
             inside[id.min(to) + 1] += 1;
@@ -1631,7 +1669,8 @@ impl Assembler {
         )
     }
 
-    /// Whether a short branch at `id` falls short of its target.
+    /// Returns whether the target of the branch at `id` is out of reach for a
+    /// two-byte branch.
     fn misses(&self, at: &[usize], id: usize) -> bool {
         let Inst::Branch { to, .. } = self.code.insts()[id] else {
             return false;
@@ -1650,14 +1689,15 @@ impl Assembler {
         i32::try_from(at[target]).expect("an image within 64 KiB") - after
     }
 
-    // A pair is two zero-page bytes, low byte first.
+    // In the methods below, a pair is two zero-page bytes, the low byte first.
 
     pub(crate) fn lda_imm(&mut self, value: u8) {
         self.op(Mnemonic::Lda, Operand::Imm(value));
     }
 
     pub(crate) fn lda_imm_half(&mut self, label: Label, half: Half) {
-        // Anything may reach a label whose address is taken, knowing nothing.
+        // The address may be used to jump to the label from anywhere, so
+        // nothing is known there.
         self.record_edge(label, MachineState::UNKNOWN);
         self.stepped = None;
         self.state = MachineState {
@@ -1692,7 +1732,7 @@ impl Assembler {
         self.op(Mnemonic::Lda, Operand::Zero(at));
     }
 
-    /// Skips the store when the byte is known to contain what `A` contains.
+    /// Stores `A`, unless the byte is already known to equal it.
     pub(crate) fn sta_zp(&mut self, at: u8) {
         if self.state.acc.place == Some(at) {
             return;
@@ -1704,20 +1744,20 @@ impl Assembler {
         self.op(Mnemonic::Stx, Operand::Zero(at));
     }
 
-    /// The byte may change without the program writing it, so nothing is
-    /// remembered of it.
+    /// Loads a byte that may be a hardware register. It can change without a
+    /// store, so `A` isn't recorded as equal to it.
     pub(crate) fn lda_abs(&mut self, at: u16) {
         self.op(Mnemonic::Lda, Operand::Abs(at));
     }
 
-    /// Unlike a store through a pointer, this store does not read the byte
-    /// first, which a register that counts its reads would count.
+    /// Stores without reading the byte first. `sta (pair),y` does read it,
+    /// which matters for a hardware register that changes when it is read.
     pub(crate) fn sta_abs(&mut self, at: u16) {
         self.op(Mnemonic::Sta, Operand::Abs(at));
     }
 
-    /// Only this mode reaches a computed address, since the machine has no
-    /// sixteen-bit register.
+    /// Loads from an address computed at run time. The registers have only
+    /// eight bits, so the address must be in a zero-page pair.
     pub(crate) fn lda_ind_y(&mut self, pair: u8) {
         self.op(Mnemonic::Lda, Operand::Indirect(pair));
     }
@@ -1726,8 +1766,8 @@ impl Assembler {
         self.op(Mnemonic::Sta, Operand::Indirect(pair));
     }
 
-    /// An add, subtract, bitwise operation or compare on the byte a pointer
-    /// and `Y` reach.
+    /// Applies an add, subtract, bitwise operation or compare to `A` and the
+    /// byte at the address in `pair` plus `Y`.
     pub(crate) fn op_ind_y(&mut self, mnemonic: Mnemonic, pair: u8) {
         debug_assert!(matches!(
             mnemonic,
@@ -1741,8 +1781,9 @@ impl Assembler {
         self.op(mnemonic, Operand::Indirect(pair));
     }
 
-    /// A step from a known neighbour sets N and Z as the load would, in one
-    /// byte rather than two and the same two cycles.
+    /// Loads a number into `X`. If `X` is known to be one away from it, `inx`
+    /// or `dex` does the same with one byte instead of two. Both take two
+    /// cycles and set N and Z alike.
     pub(crate) fn ldx_imm(&mut self, value: u8) {
         match self.state.x.number {
             Some(known) if known.wrapping_sub(1) == value => self.dex(),
@@ -1757,10 +1798,11 @@ impl Assembler {
         self.op(Mnemonic::Ldx, Operand::Zero(at));
     }
 
-    /// `Y` already holding `value` is left as it is: nothing that sets `Y`
-    /// reads the flags its load would set.
-    /// A number one step from the one `Y` holds is stepped to, in the same
-    /// cycles and a byte fewer.
+    /// Loads a number into `Y`, unless `Y` already contains it. N and Z are
+    /// then not set from it, and no caller relies on them.
+    ///
+    /// If `Y` is known to be one away from the number, `iny` or `dey` is
+    /// written instead. That takes the same two cycles and one byte less.
     pub(crate) fn ldy_imm(&mut self, value: u8) {
         match self.y_past(NUMBER) {
             Some(held) if held == value => {}
@@ -1770,8 +1812,8 @@ impl Assembler {
         }
     }
 
-    /// Returns how far `Y` is past what `named` names, if `Y` was last
-    /// recorded as that and nothing has loaded it since.
+    /// Returns how far `Y` is past the value called `named`, or `None` if `Y`
+    /// isn't known to be based on that value.
     pub(crate) fn y_past(&self, named: u32) -> Option<u8> {
         self.state
             .y
@@ -1858,7 +1900,8 @@ impl Assembler {
         }
     }
 
-    /// The carry must be proved by the value bounds used for selection.
+    /// Records what the carry flag contains. The caller must have proved it
+    /// from the ranges of the operands.
     pub(crate) const fn record_carry(&mut self, set: bool) {
         self.state.flags.carry = Some(set);
     }
@@ -1943,7 +1986,7 @@ impl Assembler {
         self.op(Mnemonic::Jmp, Operand::Abs(at));
     }
 
-    /// A jump to `at`, which ends the program.
+    /// Jumps to an address that ends the program.
     pub(crate) fn jmp_end(&mut self, at: u16) {
         if !self.ends.contains(&at) {
             self.ends.push(at);
@@ -1981,7 +2024,7 @@ impl Assembler {
     }
 
     fn op(&mut self, mnemonic: Mnemonic, operand: Operand) {
-        // Code after a jump or a return never runs until something lands.
+        // Nothing can run this instruction until a label is bound.
         if self.unreached {
             return;
         }
@@ -1992,9 +2035,11 @@ impl Assembler {
         self.code.push(Inst::Op { mnemonic, operand });
     }
 
+    /// Checks the rules of `owned_x` and `owned_y`.
+    ///
     /// # Panics
-    /// If the instruction reads or writes a byte `X` or `Y` holds in its
-    /// place, or writes that register.
+    /// Panics if the instruction reads or writes a byte that `X` or `Y` holds
+    /// for a loop, or changes that register.
     fn check_owned(&self, mnemonic: Mnemonic, operand: Operand) {
         use Mnemonic as M;
         let touches = |at: u8| match operand {
@@ -2024,8 +2069,8 @@ impl Assembler {
         }
     }
 
-    /// The label sees the current machine state, since neither `jmp` nor
-    /// `jsr` changes a register or a flag.
+    /// Writes a `jmp` or `jsr`. Neither changes a register or a flag, so the
+    /// current state also holds at the label.
     fn absolute(&mut self, mnemonic: Mnemonic, to: Label) {
         if self.unreached {
             return;
@@ -2048,22 +2093,20 @@ impl Assembler {
     }
 }
 
-/// An image whose every width is known and whose runs are not yet placed.
-/// Placing them never changes how large it is, so a caller that needs only
-/// its size need not place them.
+/// An image in which the width of every branch is decided. Its runs haven't
+/// been placed yet, but that doesn't change its size.
 pub(crate) struct Settled {
     asm: Assembler,
     layout: Layout,
 }
 
 impl Settled {
-    /// How many bytes the image takes.
     pub(crate) fn len(&self) -> usize {
         self.layout.offsets().last().copied().unwrap_or(0)
     }
 
-    /// The image, with its runs placed so that fewer branches cross a page,
-    /// and the offset in it where it is entered.
+    /// Places the runs so that fewer branches cross a page. Returns the bytes
+    /// of the image and the offset of the program's first instruction.
     pub(crate) fn bytes(self) -> (Vec<u8>, usize) {
         let Self { mut asm, layout } = self;
         let (layout, entry) = asm.place_runs(layout);
@@ -2093,7 +2136,7 @@ mod tests {
         assert_eq!(asm.state.flags.negative, Some(true));
         assert_eq!(asm.state.flags.overflow, Some(true));
 
-        // ADC proved carry clear, so clearing it again emits nothing.
+        // The addition left the carry clear, so this `clc` isn't written.
         asm.clc();
         assert_eq!(asm.finish(), [0xA9, 0x7F, 0x18, 0x69, 0x01]);
     }
@@ -2113,7 +2156,7 @@ mod tests {
         assert_eq!(asm.state.flags.zero, Some(true));
         assert_eq!(asm.state.flags.carry, Some(true));
 
-        // Nothing reads either stored byte from memory, so both stores go.
+        // Nothing reads either byte from memory, so neither store is written.
         assert_eq!(asm.finish(), [0xA9, 0x07, 0xA2, 0x00, 0xE0, 0x00]);
     }
 
@@ -2124,7 +2167,8 @@ mod tests {
         asm.inc_zp(0x20);
         assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x20)));
         assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
-        // A store elsewhere changes nothing; one over the byte does.
+        // A store to another byte keeps the flags valid. A store to the same
+        // byte doesn't.
         asm.sta_zp(0x21);
         assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x20)));
         asm.sta_zp(0x20);
@@ -2137,7 +2181,7 @@ mod tests {
 
     #[test]
     fn drops_unread_store_when_dead_or_overwritten() {
-        // Marked dead, with its value read from the register instead.
+        // The byte is marked dead after its value was used from `A`.
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x30);
         asm.sta_zp(0x20);
@@ -2151,7 +2195,7 @@ mod tests {
             [0xA5, 0x30, 0x18, 0x65, 0x31, 0x85, 0x32, 0xA6, 0x32]
         );
 
-        // Written again before anything read it.
+        // The byte is written again before anything reads it.
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x30);
         asm.sta_zp(0x20);
@@ -2168,13 +2212,13 @@ mod tests {
     fn skips_store_of_unchanged_byte() {
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x20);
-        // Loaded from there, so storing it back changes nothing.
+        // `A` was loaded from this byte.
         asm.sta_zp(0x20);
         asm.sta_zp(0x21);
-        // Stored there, and neither has changed since.
+        // `A` was already stored here.
         asm.sta_zp(0x21);
         asm.inc_zp(0x21);
-        // The byte no longer matches the register.
+        // `inc` changed the byte, so it no longer equals `A`.
         asm.sta_zp(0x21);
         asm.ldx_zp(0x21);
         assert_eq!(
@@ -2188,15 +2232,16 @@ mod tests {
         let mut asm = Assembler::new(0x200);
         asm.ldy_imm(0);
         asm.lda_ind_y(0x20);
-        // Still zero.
+        // `Y` is still zero, so nothing is written.
         asm.ldy_imm(0);
         asm.sta_ind_y(0x22);
         asm.iny();
-        // One now, which the step made it, and zero a step back.
+        // `iny` made it one, so the first line writes nothing. The second
+        // writes `dey`.
         asm.ldy_imm(1);
         asm.ldy_imm(0);
         asm.ldy_zp(0x24);
-        // Not known after a load of a byte.
+        // `Y` was loaded from memory, so its number isn't known.
         asm.ldy_imm(0);
         assert_eq!(
             asm.finish(),
@@ -2224,7 +2269,7 @@ mod tests {
 
     #[test]
     fn keeps_store_that_may_be_read() {
-        // Read since, as a byte and as half of a pointer.
+        // One byte is read directly, and both are read as a pointer.
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x30);
         asm.sta_zp(0x20);
@@ -2238,7 +2283,7 @@ mod tests {
             [0xA5, 0x30, 0x85, 0x20, 0x85, 0x21, 0xA6, 0x20, 0x91, 0x20]
         );
 
-        // The branch target may read it.
+        // The byte is read at the branch's target.
         let mut asm = Assembler::new(0x200);
         let elsewhere = asm.label();
         asm.lda_zp(0x30);
@@ -2255,8 +2300,8 @@ mod tests {
         );
     }
 
-    /// A program calling a function whose loop sits five bytes in, then a
-    /// two-byte function, loaded at `origin`.
+    /// Assembles a program at `origin` that calls two functions. The first has
+    /// a loop five bytes after its start, and the second is two bytes long.
     fn calls_a_loop(origin: u16) -> Vec<u8> {
         let mut asm = Assembler::new(origin);
         let (looping, short, head) = (asm.label(), asm.label(), asm.label());
@@ -2281,8 +2326,8 @@ mod tests {
 
     #[test]
     fn moves_code_so_a_loop_crosses_no_page() {
-        // Written in order, the loop's head is at 0x2FE and its branch ends
-        // at 0x301; the short function goes first and moves it to 0x300.
+        // In the order written, the loop starts at 0x2FE and its branch ends at
+        // 0x301. Placing the short function first moves the loop to 0x300.
         let iny = [0xC8; 5];
         let looping = [&iny[..], &[0xCA, 0xD0, 0xFD, 0x60]].concat();
         let expected = [
@@ -2309,7 +2354,8 @@ mod tests {
 
     #[test]
     fn drops_store_nothing_reads_before_the_end() {
-        // Read where the branch goes, but not on the way to the end.
+        // The byte is read at the branch's target, but not on the path to the
+        // end.
         let mut asm = Assembler::new(0x200);
         let elsewhere = asm.label();
         asm.lda_zp(0x30);
@@ -2327,7 +2373,7 @@ mod tests {
 
     #[test]
     fn keeps_store_read_or_branched_past_before_the_end() {
-        // Read on the way to the end.
+        // The byte is read on the path to the end.
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x30);
         asm.sta_zp(0x20);
@@ -2338,7 +2384,7 @@ mod tests {
             [0xA5, 0x30, 0x85, 0x20, 0xA6, 0x20, 0x4C, 0xF9, 0xFF]
         );
 
-        // A branch between them may go where it is read.
+        // The byte is read at the target of a branch after the store.
         let mut asm = Assembler::new(0x200);
         let elsewhere = asm.label();
         asm.lda_zp(0x30);
@@ -2363,7 +2409,6 @@ mod tests {
         asm.clc();
         asm.adc_imm(1);
         asm.sta_zp(0x21);
-        // A store changes neither A nor the flags set from it.
         assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
         asm.ldx_zp(0x22);
         assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
@@ -2383,7 +2428,7 @@ mod tests {
         asm.lda_imm(0);
         asm.bind(tail);
         asm.jmp_abs(0xFFF9);
-        // Something names the code the first jump skips, so it stays.
+        // This takes the address of the skipped code, so that code is kept.
         asm.address_word(over);
 
         assert_eq!(
@@ -2394,7 +2439,7 @@ mod tests {
 
     #[test]
     fn omits_unreachable_code() {
-        // After a jump, until something lands.
+        // The code between the second jump and the label can't run.
         let mut asm = Assembler::new(0x200);
         let landing = asm.label();
         asm.lda_zp(0x20);
@@ -2432,11 +2477,12 @@ mod tests {
         assert_eq!(asm.state.flags.carry, Some(true));
         let joined = asm.label();
         asm.branch(Cc::Carry, joined);
-        // Only the branch reaches `target`, having found carry clear.
+        // Only the first branch reaches `target`, and it is taken when the
+        // carry is clear.
         asm.bind(target);
         assert_eq!(asm.state.flags.carry, Some(false));
-        // Falling into `joined` with carry clear, and branching to it with
-        // carry set, leaves carry unknown there.
+        // `joined` is reached by falling into it with the carry clear, and by a
+        // branch with the carry set.
         asm.bind(joined);
         assert_eq!(asm.state.flags.carry, None);
         assert_eq!(asm.finish(), [0x90, 0x02, 0xB0, 0x00]);
@@ -2449,7 +2495,7 @@ mod tests {
         asm.sec();
         asm.branch(Cc::NoCarry, target);
         asm.branch(Cc::Carry, target);
-        // Always taken, so the code after it is reached only through a label.
+        // The second branch is always taken, so the code after it can't run.
         assert!(asm.unreached);
         asm.bind(target);
         assert_eq!(asm.state.flags.carry, Some(true));
@@ -2477,11 +2523,11 @@ mod tests {
         asm.sta_zp(0x20);
         asm.jmp(end);
         asm.lda_imm(9);
-        // Only the jump reaches here, and the code after it never runs.
+        // Only the jump reaches this label.
         asm.bind(end);
         assert!(!asm.needs_load(ByteOperand::Zero(0x20)));
         asm.rts();
-        // Nothing reaches this, so nothing is known here.
+        // Nothing reaches this label, so nothing is known here.
         asm.bind(unreached);
         assert!(asm.needs_load(ByteOperand::Zero(0x20)));
     }

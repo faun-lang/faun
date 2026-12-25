@@ -1,26 +1,29 @@
-//! Functions that build one tree between them, as a parser's do: each
-//! returns a node beside by-value leaves, may take the tree built so far,
-//! and may read anything that is not a cell. Enter through [`Groups::of`].
+//! Finds groups of functions that build one tree together, as the functions of
+//! a parser do. Enter through [`Groups::of`].
 //!
-//! A member never reads a cell, so every cell it sees is a node of the tree
-//! being built or an object laid out before the program runs, and every
-//! node it builds is stored in the tree, passed to a member, returned or
-//! dropped. A dropped node stays in the region until it is freed, so
-//! [`Linear`] lets only a path that gives no node back drop one: a parse
-//! that fails.
+//! Each member returns one node, and possibly other values. It can take the
+//! tree built so far as an argument, and can read anything except cells. Every
+//! cell it sees is therefore a node of the tree, or an object laid out before
+//! the program runs. Every node it builds is stored in the tree, passed to a
+//! member, returned or dropped.
+//!
+//! A dropped node keeps its memory until the whole region is freed. [`Linear`]
+//! therefore only allows a node to be dropped on a path that returns no node,
+//! such as the failure of a parse.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::super::packing::Packed;
 use super::super::{Class, Exit, FunctionId, Op, Program, RegionId, Returns, ValueId};
 
-/// Which functions may be considered, and what is known of the program.
+/// The functions to consider, and facts about the program.
 #[derive(Clone, Copy)]
 pub(in crate::ir) struct Candidates<'a> {
     pub(in crate::ir) packed: &'a [Packed],
-    /// Which parameters each function owns, by function and position.
+    /// For each function, whether it owns each of its parameters.
     pub(in crate::ir) owned: &'a [Vec<bool>],
-    /// The constructors a plan may hold, where an earlier plan narrowed it.
+    /// If an earlier plan already narrowed the choice, the only constructors
+    /// that may be used.
     pub(in crate::ir) allowed: Option<&'a HashSet<FunctionId>>,
 }
 
@@ -30,12 +33,13 @@ impl Candidates<'_> {
     }
 }
 
-/// Each member with the least member of its group.
+/// Maps each member to the smallest function ID in its group.
 #[derive(Default)]
 pub(super) struct Groups(HashMap<FunctionId, FunctionId>);
 
 impl Groups {
-    /// The groups of `p` among functions that are not `closed` constructors.
+    /// Finds the groups among the functions that aren't already `closed`
+    /// constructors.
     pub(super) fn of(p: &Program, candidates: Candidates, closed: &HashSet<FunctionId>) -> Self {
         let mut members: HashSet<_> = p
             .functions
@@ -68,7 +72,7 @@ impl Groups {
         }
     }
 
-    /// Members that call each other share a group.
+    /// Puts members that call each other in the same group.
     fn joined(calls: &Calls, members: &HashSet<FunctionId>) -> Self {
         let mut groups = HashMap::default();
         let mut ordered: Vec<_> = members.iter().copied().collect();
@@ -92,19 +96,20 @@ impl Groups {
         self.0.keys().copied()
     }
 
-    /// The group of `member`, or `member` itself where it is in none.
+    /// Returns the group of `member`, or `member` itself if it has none.
     pub(super) fn of_member(&self, member: FunctionId) -> FunctionId {
         self.0.get(&member).copied().unwrap_or(member)
     }
 
-    /// Whether a call of `function` in `caller` stays inside one tree's
-    /// construction.
+    /// Returns whether a call from `caller` to `function` continues to build
+    /// the same tree.
     pub(super) fn is_within(&self, caller: FunctionId, function: FunctionId) -> bool {
         caller == function || self.0.contains_key(&caller) && self.0.contains_key(&function)
     }
 }
 
-/// Whether `id` returns one cell and owns every cell it is passed.
+/// Returns whether `id` returns exactly one cell and owns every cell it is
+/// passed.
 fn returns_tree(p: &Program, id: FunctionId, candidates: Candidates) -> bool {
     let f = p.function(id);
     let Returns::Values(results) = f.returns else {
@@ -120,7 +125,8 @@ fn returns_tree(p: &Program, id: FunctionId, candidates: Candidates) -> bool {
             .all(|(&class, &owned)| !class.is_cell() || owned)
 }
 
-/// Whether a node's fields are numbers and nodes, and it fits a chunk.
+/// Returns whether a cell of `shape` can be a node: its fields are numbers or
+/// cells, and it fits in a chunk.
 pub(super) fn is_node(p: &Program, shape: super::super::ShapeId, packed: &[Packed]) -> bool {
     p.shaped(shape)
         .iter()
@@ -128,8 +134,8 @@ pub(super) fn is_node(p: &Program, shape: super::super::ShapeId, packed: &[Packe
         && super::most_node_bytes(&packed[shape.index()]) <= super::CAPACITY
 }
 
-/// Whether every instruction of `id` that takes or produces a cell builds
-/// a node, calls a member, or only passes cells on.
+/// Returns whether every instruction of `id` that involves a cell builds a
+/// node, calls a member, or only passes cells on.
 fn builds_only_its_tree(
     p: &Program,
     id: FunctionId,
@@ -150,16 +156,19 @@ fn builds_only_its_tree(
     })
 }
 
-/// How a region ends: at its branch's result, holding the cells not yet
-/// stored, or by leaving the loop or the function.
+/// How a region ends. `Yields` has the cells that aren't stored yet when it
+/// yields to its branch. `Leaves` means that it exits the loop or the
+/// function.
 enum End {
     Yields(HashSet<ValueId>),
     Leaves,
 }
 
-/// A proof that every cell a function holds is stored, passed on or
-/// returned once on each path, except on a path that gives back only
-/// objects laid out before the program runs, which may drop what it holds.
+/// A proof that each node a function holds is stored, passed on or returned
+/// exactly once on every path.
+///
+/// A path that returns no node of its own, only objects laid out before the
+/// program runs, may drop the nodes it holds.
 struct Linear<'a> {
     p: &'a Program,
     statics: HashSet<ValueId>,
@@ -187,7 +196,8 @@ impl<'a> Linear<'a> {
         self.p.class(value).is_cell() && !self.statics.contains(&value)
     }
 
-    /// Store, pass on or return every node of `taken` out of `held`.
+    /// Removes the nodes in `taken` from `held`, or returns `None` if one of
+    /// them isn't held any more.
     fn take(&self, held: &mut HashSet<ValueId>, taken: &[ValueId]) -> Option<()> {
         let mut nodes = taken.iter().filter(|&&value| self.is_node(value));
         nodes.all(|node| held.remove(node)).then_some(())
@@ -242,15 +252,19 @@ impl<'a> Linear<'a> {
             Exit::Yield => return Some(End::Yields(held)),
             Exit::Return => !held.is_empty() || outside == Outside::Held,
             Exit::Continue | Exit::Break => !held.is_empty(),
-            // A region does not follow a function into the one it becomes.
+            // The result of a tail call isn't seen here, so such a function is
+            // never a member.
             Exit::TailCall(_) => return None,
         };
         (!drops || self.gives_no_node(region)).then_some(End::Leaves)
     }
 
-    /// The cells of `held` left after a branch: those no arm stored. An
-    /// arm that leaves more than that drops them. A result no arm yields
-    /// a node for is itself no node.
+    /// Returns the nodes that are still held after a branch, which are those
+    /// that no arm stored.
+    ///
+    /// If an arm that yields still holds more than these, it drops them, which
+    /// is only allowed if it yields no node. If neither arm yields a node for
+    /// a result, the result isn't a node either.
     fn branch(
         &mut self,
         arms: [RegionId; 2],
@@ -279,14 +293,14 @@ impl<'a> Linear<'a> {
     }
 }
 
-/// Whether a cell is held outside the loops around a region.
+/// Whether the loops around a region have left a node unstored.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outside {
     Empty,
     Held,
 }
 
-/// Who calls whom, among the functions with a body.
+/// The calls between functions with a body, in both directions.
 struct Calls {
     from: HashMap<FunctionId, Vec<FunctionId>>,
     to: HashMap<FunctionId, Vec<FunctionId>>,
@@ -311,9 +325,12 @@ impl Calls {
         calls
     }
 
-    /// The functions from which a call that starts a tree can be reached:
-    /// one of a member or a closed constructor from outside its group. A
-    /// member calling one would have two trees built in one list of chunks.
+    /// Returns the functions from which a call that starts a new tree can be
+    /// reached. That is a call to a member from outside its group, or to a
+    /// closed constructor.
+    ///
+    /// A member can't call such a function, because both trees would then use
+    /// the same list of chunks.
     fn reaching_a_start(
         &self,
         p: &Program,

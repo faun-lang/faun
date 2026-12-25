@@ -2,8 +2,8 @@ use crate::support::emitted::{Emitted, Stage};
 use crate::support::{Package, faun};
 use faun_machine::ir::Class;
 
-/// `walk` hands back the lists and `z` it was given, through `step` and
-/// itself, and changes only `x` or `y`.
+/// `walk` returns the lists and `z` as it was given them, through `step` and
+/// through its own calls. It changes only `x` and `y`.
 const WALK: &str = "
   Big = {a: List(Nat), b: List(Nat), c: List(Nat), x: Nat, y: Nat, z: Nat}
 

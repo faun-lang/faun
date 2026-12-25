@@ -1,9 +1,10 @@
-//! A fold over lines read, run while they are read.
+//! Tests that a fold over lines of input runs while the lines are read.
 
 use crate::support::{Directory, Exited, MACHINES, Package, faun, run_with_files};
 use faun_x86_64::X86_64_LINUX;
 
-/// The names of the definitions left once `source` is optimized.
+/// Returns the names of the definitions that are left after `source` is
+/// optimized.
 fn definitions(name: &str, source: &str) -> Vec<String> {
     let package = Package::new(name, source);
     let platform = faun_driver::platform(&X86_64_LINUX);
@@ -16,7 +17,8 @@ fn definitions(name: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
-/// `main!` runs `body` on `read`, the lines of standard input.
+/// Returns a program whose `main!` runs `body`. In `body`, `read` is the lines
+/// of standard input.
 fn reading(body: &str) -> String {
     format!(
         r"
@@ -29,15 +31,14 @@ main!(host) -> (
     )
 }
 
-/// Whether the lines read are still built as a list.
 fn builds_the_lines(name: &str, source: &str) -> bool {
     definitions(name, source)
         .iter()
         .any(|name| name == "lines_after!")
 }
 
-/// A line that is not text and a read that fails each return their error,
-/// whatever the steps before them made.
+/// A line that isn't text, or a read that fails, returns its error even if the
+/// fold has already run for earlier lines.
 #[test]
 fn folds_lines_as_they_are_read() {
     let source = reading(
@@ -59,7 +60,8 @@ fn folds_lines_as_they_are_read() {
     assert_eq!((status, &*written), (0, "Error(Other(5))\n"));
 }
 
-/// Only closing the file may come between reading it and the fold.
+/// The file may be closed between the read and the fold. Nothing else may come
+/// between them.
 #[test]
 fn folds_the_lines_of_a_file_it_closes() {
     let source = r#"
@@ -85,8 +87,8 @@ total!(host) -> (
     assert_eq!((ran.status, &*ran.written), (0, "Ok(3)\n"));
 }
 
-/// The fold may keep slices of the lines, which a later read must not
-/// overwrite.
+/// The fold may keep slices of the lines, so a later read must not overwrite
+/// them.
 #[test]
 fn keeps_slices_of_the_lines() {
     let source = reading(
@@ -105,7 +107,8 @@ fn keeps_slices_of_the_lines() {
     assert_eq!(written, format!("Ok(\"{}\")\n", kept.join("|")));
 }
 
-/// The number of lines is counted beside the fold, wherever it is read after.
+/// The lines are counted during the fold, so `lines.size()` can be read
+/// anywhere after it.
 #[test]
 fn counts_the_lines_it_folds() {
     let source = reading(
@@ -175,8 +178,8 @@ fn keeps_lines_with_another_use() {
     }
 }
 
-/// A loop that writes between its reads: a step that never returned would
-/// keep the next line from being written.
+/// `asked!` prints before each read. If the fold ran during the reads, a step
+/// that never returned would keep the next line from being printed.
 #[test]
 fn keeps_a_list_read_beside_output() {
     let source = r#"
@@ -202,8 +205,10 @@ main!(host) -> (
     assert!(names.iter().any(|name| name == "asked!"), "{names:?}");
 }
 
-/// Which lines a program rejects is its own condition, which may be what
-/// lets a step finish on the lines before.
+/// The program decides for itself which input to reject.
+///
+/// A step may finish only on input that passes that check, so running steps
+/// during the reads could hang where the program should return an error.
 #[test]
 fn keeps_a_list_the_program_checks() {
     let source = r#"
