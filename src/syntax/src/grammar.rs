@@ -1,13 +1,15 @@
 //! A recursive-descent parser for the grammar in `grammar.ebnf`.
 //!
-//! A file is a sequence of lines, and each line is one item. The token after
-//! a line's leading expression decides what the line is, and
-//! [`lines`](super::lines) turns the heads that are patterns into patterns. A
-//! body of several lines is a block, `(` … `)`, parsed as an expression. The
-//! next token decides every choice, and the `ebnf` tests check that the
-//! grammar is LL(1). Each grammar rule is a method here.
+//! Each grammar rule is a method here, and the `ebnf` tests check that the
+//! next token is always enough to choose between rules.
 //!
-//! Parsing resumes at the line after an error, so one run finds them all.
+//! Each line of a file is one item, such as `f(x) -> x + 1`. A body with
+//! several lines is in parentheses, which makes it a single expression. This
+//! module reads a line's parts, [`lines`](super::lines) converts it to an item
+//! and [`patterns`](super::patterns) converts expressions to patterns.
+//!
+//! After an error, parsing continues at the next line, so one run can report
+//! several.
 
 use super::ast::Module;
 use super::ast::{
@@ -20,8 +22,10 @@ use super::block_line::{BlockLine, arrow_parameters};
 use super::discarded::discarded;
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
-use super::lines::{self, Grouped, Grouping, Line, MethodBlock, Read, Typed, WhereList, Written};
-use super::nearby::is_short;
+use super::lines::{ItemBuilder, Line, MethodBlock, Read, Typed, WhereList};
+use super::nearby::{is_short, short};
+use super::patterns::{Patterns, Taker, Written};
+use super::placement;
 use super::unexpected::Unexpected;
 use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::diagnostic::Message;
@@ -53,11 +57,11 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
         joints: Vec::new(),
         depth: Depth::default(),
     };
-    let mut grouping = Grouping::new(source, None);
-    parser.lines(Enclosing::File, |parser, line, span| {
-        grouping.add_line(&mut parser.tree, line, span);
+    let mut items = Vec::new();
+    let mut builder = ItemBuilder::new(source);
+    parser.lines(Enclosing::File, |parser, read| {
+        items.push(builder.item(&mut parser.tree, read));
     });
-    let Grouped { items, first_error } = grouping.finish();
     if parser.errors.len() >= ERRORS_SHOWN {
         parser.errors.truncate(ERRORS_SHOWN);
         token_errors::note_reading_stopped(&mut parser.errors[0].message);
@@ -67,7 +71,7 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
             items,
             tree: parser.tree,
         },
-        first_error,
+        first_item_error: builder.into_first_error(),
         errors: parser.errors,
         joints: parser.joints,
     }
@@ -75,8 +79,11 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
 
 pub(crate) struct File {
     pub(crate) module: Module,
-    pub(crate) first_error: Option<SyntaxError>,
+    /// Lines that could not be parsed.
     pub(crate) errors: Vec<SyntaxError>,
+    /// The first line that was parsed but isn't a valid item, such as
+    /// `f() -> 1`. It is reported only if `errors` is empty.
+    pub(crate) first_item_error: Option<SyntaxError>,
     pub(crate) joints: Vec<Joint>,
 }
 
@@ -511,17 +518,13 @@ impl Parser<'_> {
         }
     }
 
-    fn lines(&mut self, enclosing: Enclosing, each: impl FnMut(&mut Self, Option<Line>, Span)) {
+    fn lines(&mut self, enclosing: Enclosing, each: impl FnMut(&mut Self, Read)) {
         let outer = self.line;
         self.lines_until_end(enclosing, each);
         self.line = outer;
     }
 
-    fn lines_until_end(
-        &mut self,
-        enclosing: Enclosing,
-        mut each: impl FnMut(&mut Self, Option<Line>, Span),
-    ) {
+    fn lines_until_end(&mut self, enclosing: Enclosing, mut each: impl FnMut(&mut Self, Read)) {
         let mut failed_column = None;
         let mut failures = 0;
         loop {
@@ -540,16 +543,15 @@ impl Parser<'_> {
                 let column = self.row_column(start);
                 column > failed || column == failed && column > 0 && enclosing == Enclosing::File
             });
-            match self
+            let line = self
                 .line()
-                .and_then(|line| self.line_end(enclosing).map(|()| line))
-            {
+                .and_then(|line| self.line_end(enclosing).map(|()| line));
+            let line = match line {
                 Ok(line) => {
                     if !follows_failure {
                         failed_column = None;
                     }
-                    let span = self.written_since(start);
-                    each(self, Some(line), span);
+                    Some(line)
                 }
                 Err(error) => {
                     failures += 1;
@@ -558,10 +560,11 @@ impl Parser<'_> {
                         self.report(error);
                     }
                     self.recover(start, marks, failures, enclosing);
-                    let span = self.written_since(start);
-                    each(self, None, span);
+                    None
                 }
-            }
+            };
+            let span = self.written_since(start);
+            each(self, Read { line, span });
         }
     }
 
@@ -939,7 +942,7 @@ impl Parser<'_> {
         let place = match whole.map(|whole| self.tree[whole].kind) {
             Some(ExprKind::If { condition, .. })
                 if place == NestedIf::AfterArmThen
-                    && lines::takes_step(&self.tree, condition, self.source) =>
+                    && placement::takes_step(&self.tree, condition, self.source) =>
             {
                 NestedIf::AfterArmThenWithStep
             }
@@ -1379,9 +1382,7 @@ impl Parser<'_> {
                 let dot = self.bump().span();
                 let open = dot.through(self.expect(Kind::LParen, "`(`")?.span());
                 let mut lines = Vec::new();
-                self.lines(Enclosing::MethodBlock, |_, line, span| {
-                    lines.push(Read { line, span });
-                });
+                self.lines(Enclosing::MethodBlock, |_, read| lines.push(read));
                 let close = self.expect(Kind::RParen, "`)`")?;
                 Some(MethodBlock {
                     lines,
@@ -1776,7 +1777,14 @@ impl Parser<'_> {
     }
 
     fn short(&self, span: Span) -> Option<&str> {
-        Some(span.text(self.source)).filter(|written| is_short(written))
+        short(span, self.source)
+    }
+
+    const fn patterns(&mut self) -> Patterns<'_> {
+        Patterns {
+            tree: &mut self.tree,
+            source: self.source,
+        }
     }
 
     fn binary(&mut self, looser: u8) -> Parsed<ExprId> {
@@ -1915,7 +1923,7 @@ impl Parser<'_> {
             ));
         }
         let next = self.current;
-        let pattern = lines::pattern(&mut self.tree, written, self.source)?;
+        let pattern = self.patterns().pattern(written)?;
         if next.kind == Kind::KwIs {
             return Err(SyntaxError::late(
                 LateCheck::Unordered,
@@ -2229,7 +2237,7 @@ impl Parser<'_> {
             .items;
         self.expect(Kind::Bar, "`|`")?;
         let body = self.expr()?;
-        let patterns = lines::parameters(&mut self.tree, None, parameters, self.source)?;
+        let patterns = self.patterns().parameters(Taker::Lambda, parameters)?;
         let span = open.span().through(self.tree[body].span);
         Ok(self.add(span, ExprKind::Lambda(patterns, body)))
     }
@@ -2520,7 +2528,7 @@ impl Parser<'_> {
                 Results::unguarded(self.guarded_result(Case::Arm)?)
             }
         };
-        let pattern = lines::pattern(&mut self.tree, written, self.source)?;
+        let pattern = self.patterns().pattern(written)?;
         Ok(Arm { pattern, results })
     }
 
@@ -2583,8 +2591,11 @@ impl Parser<'_> {
         self.not_a_definition(open, last)?;
         self.note("a new line");
         let close = self.expect(Kind::RParen, "`)`")?;
-        let lines =
-            lines::statements(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
+        let lines = Patterns {
+            tree: &mut self.tree,
+            source: self.source,
+        }
+        .statements(&self.stacks.statements[mark..])?;
         self.stacks.statements.truncate(mark);
         Ok(self.add(open.span().through(close.span()), ExprKind::Block(lines)))
     }
@@ -2990,11 +3001,11 @@ fn uncapitalised(name: &str) -> String {
     })
 }
 
-fn name(token: Token) -> Name {
+const fn name(token: Token) -> Name {
     Name(token.span())
 }
 
-fn numeral(token: Token) -> Numeral {
+const fn numeral(token: Token) -> Numeral {
     Numeral {
         span: token.span(),
         kind: match token.kind {

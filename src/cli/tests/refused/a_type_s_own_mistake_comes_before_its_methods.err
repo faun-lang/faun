@@ -1,0 +1,7 @@
+error: type `T` cannot end its tags with `*`
+ --> a_type_s_own_mistake_comes_before_its_methods.fn:1:5
+  |
+1 | T : [A, *].(
+  |     ^^^^^^
+  |
+  = help: list every tag here, and write `*` in the signatures that take more

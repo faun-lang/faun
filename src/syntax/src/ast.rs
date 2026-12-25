@@ -1,4 +1,4 @@
-//! Syntax tree built by the Ori-compatible frontend.
+//! The syntax tree of a module, as written.
 //!
 //! Names and literals store byte ranges into the source, so the parser does
 //! not allocate a string for every name. Resolution replaces these ranges
@@ -593,9 +593,6 @@ pub struct Tree {
     dependencies: Vec<Dependency>,
     exposures: Vec<Exposure>,
     exports: Vec<Export>,
-    /// Sorted start offsets of the expressions the parser may reject, so
-    /// that a clause containing none of them is not walked.
-    suspects: Vec<u32>,
 }
 
 pub trait Pooled: Copy + Sized {
@@ -655,50 +652,6 @@ impl Tree {
         id
     }
 
-    /// The parser may reject a pattern form left in an expression, a
-    /// `return`, arms, a test's `&` or `|`, or a block that discards a value.
-    fn is_suspect(&self, kind: ExprKind) -> bool {
-        match kind {
-            ExprKind::Wild
-            | ExprKind::Equal(_)
-            | ExprKind::Range { .. }
-            | ExprKind::Arms(_)
-            | ExprKind::Match(..)
-            | ExprKind::Return(_)
-            | ExprKind::Binary {
-                op: BinaryOp::And | BinaryOp::Or,
-                ..
-            } => true,
-            // A value before the last line must be an effect.
-            ExprKind::Block(lines) => {
-                let lines = &self[lines];
-                lines.iter().any(|line| line.is_early_return())
-                    || lines.split_last().is_some_and(|(_, before)| {
-                        before
-                            .iter()
-                            .any(|line| matches!(line, Statement::Value(_)))
-                    })
-            }
-            _ => false,
-        }
-    }
-
-    pub(crate) fn find_suspects(&mut self) {
-        let suspects = self
-            .exprs
-            .iter()
-            .filter(|expr| self.is_suspect(expr.kind))
-            .map(|expr| expr.span.start)
-            .collect();
-        self.suspects = suspects;
-        self.suspects.sort_unstable();
-    }
-
-    pub(crate) fn has_suspect_within(&self, span: Span) -> bool {
-        let at = self.suspects.partition_point(|&start| start < span.start);
-        self.suspects.get(at).is_some_and(|&start| start < span.end)
-    }
-
     /// The branches in the order they are tried.
     pub fn branches(&self, results: Results) -> impl Iterator<Item = Branch> {
         let guarded = self[results.guarded].iter().map(|guarded| Branch {
@@ -720,6 +673,64 @@ impl Tree {
         id
     }
 
+    /// Returns `a`, `b` and `c` for `a | b | c`.
+    pub(crate) fn alternatives(&self, mut expr: ExprId) -> Vec<ExprId> {
+        let mut operands = Vec::new();
+        while let ExprKind::Binary {
+            op: BinaryOp::Or,
+            left,
+            right,
+        } = self[expr].kind
+        {
+            operands.push(right);
+            expr = left;
+        }
+        operands.push(expr);
+        operands.reverse();
+        operands
+    }
+
+    /// Returns the constructor's name if `expr` is one: `Circle` for `Circle`,
+    /// `Circle(r)` and `Shape.Circle(r)`.
+    pub(crate) fn constructor(&self, expr: ExprId, source: &str) -> Option<Name> {
+        match self[self.bare(expr)].kind {
+            ExprKind::Name(name) => name.is_capitalised(source).then_some(name),
+            ExprKind::Call(head, _) => self.constructor(head, source),
+            ExprKind::Member(ty, name)
+            | ExprKind::Method {
+                receiver: ty, name, ..
+            } => {
+                let is_type =
+                    matches!(self[ty].kind, ExprKind::Name(ty) if ty.is_capitalised(source));
+                (is_type && name.is_capitalised(source)).then_some(name)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `expr` is the `*` in `[a, *]`. The tree stores it as an
+    /// [`ExprKind::Wild`], as it does the `_` in `[a, *_]`.
+    pub(crate) fn is_lone_star(&self, expr: ExprId, source: &str) -> bool {
+        let Expr { span, kind } = self[expr];
+        matches!(kind, ExprKind::Wild) && span.text(source) == "*"
+    }
+
+    /// Returns the effect that `expr` calls: `print!` for `print!(x)`, and
+    /// `pair!` for `pair!.{a: 1, b: 2}`. Ignores calls in its arguments.
+    pub(crate) fn called_effect(&self, expr: ExprId, source: &str) -> Option<Name> {
+        let name = match self[expr].kind {
+            ExprKind::Method { name, .. } => name,
+            ExprKind::Call(function, _) | ExprKind::Build { function, .. } => {
+                match self[self.bare(function)].kind {
+                    ExprKind::Name(name) | ExprKind::Member(_, name) => name,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        name.is_effect(source).then_some(name)
+    }
+
     #[must_use]
     pub fn bare_pattern(&self, mut id: PatternId) -> PatternId {
         while let Pattern::Paren { pattern, .. } = self[id] {
@@ -736,12 +747,9 @@ impl Tree {
         while let ExprKind::Try(tried) = self[called].kind {
             called = self.bare(tried);
         }
-        match self[called].kind {
-            ExprKind::Call(head, _) => matches!(self[self.bare(head)].kind, ExprKind::Name(name)
-                if name.is_effect(source) || name.text(source) == "dbg"),
-            ExprKind::Method { name, .. } => name.is_effect(source),
-            _ => false,
-        }
+        let is_dbg = matches!(self[called].kind, ExprKind::Call(head, _)
+            if matches!(self[self.bare(head)].kind, ExprKind::Name(name) if name.text(source) == "dbg"));
+        is_dbg || self.called_effect(called, source).is_some()
     }
 
     /// Whether a line may be this value alone. A `?` may return early, so its
@@ -792,11 +800,6 @@ impl Tree {
             ExprKind::Block(lines) => Some(lines),
             _ => None,
         })
-    }
-
-    /// Only the parser needs the suspects.
-    pub(crate) fn forget_suspects(&mut self) {
-        self.suspects = Vec::new();
     }
 
     pub(crate) fn add_type(&mut self, ty: Type) -> TypeId {

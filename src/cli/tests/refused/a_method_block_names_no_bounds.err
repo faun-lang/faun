@@ -1,0 +1,7 @@
+error: this method block cannot contain a name for bounds
+ --> a_method_block_names_no_bounds.fn:2:3
+  |
+2 |   Sum(a) = where a.add : (a, a) -> a
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: move it out of the block

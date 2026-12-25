@@ -146,6 +146,7 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             Inst::PopCount { dst, src, width } => {
                 asm.pop_count(dst, src, width);
             }
+            Inst::SwapBytes { dst, width } => asm.swap_bytes(dst, width),
             Inst::MultiplyImmediate {
                 dst,
                 src,
@@ -1144,6 +1145,12 @@ impl RawEncoder {
         self.emit(&[0xF3]);
         self.rex(width, Some(dst), src);
         self.emit(&[0x0F, 0xB8, modrm(dst, src)]);
+    }
+
+    fn swap_bytes(&mut self, dst: Reg, width: RegisterWidth) {
+        self.step();
+        self.rex(width, None, dst);
+        self.emit(&[0x0F, 0xC8 | dst.low()]);
     }
 
     /// This form keeps the low 64 bits and leaves every other register alone.
@@ -2605,6 +2612,18 @@ mod tests {
         assert_eq!(
             encoded(|a| a.pop_count(Reg::Rax, Reg::R8, RegisterWidth::Word)),
             [0xF3, 0x49, 0x0F, 0xB8, 0xC0]
+        );
+    }
+
+    #[test]
+    fn encodes_byte_swaps() {
+        assert_eq!(
+            encoded(|a| a.swap_bytes(Reg::Rdx, RegisterWidth::Low32)),
+            [0x0F, 0xCA]
+        );
+        assert_eq!(
+            encoded(|a| a.swap_bytes(Reg::R9, RegisterWidth::Word)),
+            [0x49, 0x0F, 0xC9]
         );
     }
 

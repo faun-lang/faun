@@ -1,0 +1,3 @@
+T : [A].(
+  Sum(a) = where a.add : (a, a) -> a
+)

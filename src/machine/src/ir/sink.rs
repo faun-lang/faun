@@ -58,6 +58,7 @@ const fn delays(op: &Op) -> bool {
             | Op::Load { .. }
             | Op::Convert { .. }
             | Op::Shift { .. }
+            | Op::SwapBytes { .. }
     )
 }
 
@@ -225,6 +226,30 @@ mod tests {
             })
             .unwrap();
         assert_eq!(floats(p.ops(arm)), 2);
+    }
+
+    #[test]
+    fn delays_a_word_with_the_swap_of_its_bytes() {
+        use crate::ir::{Offset, Width};
+        let (mut p, main) = Program::new("main");
+        let data = p.global(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        p.define(main, |b, _| {
+            let address = b.address_of(data);
+            let word = Class::fixed(64);
+            let read = b.load_as(Width::Bits64, address, Offset::Bytes(0), word);
+            let swapped = b.swap_bytes(64, read);
+            let none = b.constant(word, 0);
+            let cond = b.constant(Class::Word, 1);
+            let result = b.if_(
+                cond,
+                &[word],
+                |b| b.yield_(&[swapped]),
+                |b| b.yield_(&[none]),
+            )[0];
+            let result = b.convert(Class::Word, result);
+            b.ret(&[result]);
+        });
+        check_load(p, main, false);
     }
 
     fn check_load(mut p: Program, main: crate::ir::FunctionId, overwrite: bool) {

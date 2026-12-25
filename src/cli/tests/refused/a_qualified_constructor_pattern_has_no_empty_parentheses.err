@@ -1,0 +1,7 @@
+error: `Maybe.None()` is not a pattern
+ --> a_qualified_constructor_pattern_has_no_empty_parentheses.fn:1:3
+  |
+1 | f(Maybe.None()) -> 1
+  |   ^^^^^^^^^^^^
+  |
+  = help: remove the parentheses

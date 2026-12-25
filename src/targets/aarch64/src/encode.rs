@@ -6,6 +6,7 @@
 
 use barb::float::Format;
 use faun_machine::ir::{DataId, FunctionId};
+use faun_machine::targets::jumps::Transfer as _;
 
 use crate::machine::{
     AddImmediate, AddOp, Address, Allocated, Alu, BitfieldKind, BitmaskImmediate, FloatOp,
@@ -167,14 +168,14 @@ fn conditional_word(inst: Inst, offset: i64) -> Option<u32> {
 
 /// A conditional branch `distance` words from its target: one word in
 /// range, or else the inverse condition skipping an unconditional B.
-fn conditional_words(inst: Inst, target: Label, distance: i64, expand: bool, out: &mut Vec<u32>) {
-    match inst.inverted(target).filter(|_| expand) {
-        Some(inverse) => {
-            out.extend(conditional_word(inverse, 2));
-            // The B's displacement is from its own PC, a word further on.
-            out.push(0x1400_0000 | field(distance - 1, 26, 0));
-        }
-        None => out.extend(conditional_word(inst, distance)),
+fn conditional_words(mut inst: Inst, distance: i64, expand: bool, out: &mut Vec<u32>) {
+    if expand {
+        inst.invert();
+        out.extend(conditional_word(inst, 2));
+        // The B's displacement is from its own PC, a word further on.
+        out.push(0x1400_0000 | field(distance - 1, 26, 0));
+    } else {
+        out.extend(conditional_word(inst, distance));
     }
 }
 
@@ -251,7 +252,7 @@ impl Placed<'_> {
             | Inst::JumpZero { target, .. }
             | Inst::TestBit { target, .. } => {
                 let expand = self.layout.expanded[index];
-                conditional_words(inst, target, offset(target), expand, out);
+                conditional_words(inst, offset(target), expand, out);
             }
             Inst::LoadLiteral { dst, value } if self.layout.inline_literals[index] => {
                 out.extend(inline_literal(dst, value, here));

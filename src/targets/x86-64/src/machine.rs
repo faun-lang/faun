@@ -6,6 +6,7 @@
 
 use faun_machine::ir::{DataId, FunctionId, Line, Program};
 use faun_machine::targets::code::Code;
+use faun_machine::targets::jumps::{Flow, Transfer};
 pub(crate) use faun_regalloc::selection::Bitwise;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,6 +593,11 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
+    /// `bswap`, which has no form with a source of its own.
+    SwapBytes {
+        dst: Reg,
+        width: RegisterWidth,
+    },
     /// Signed and unsigned multiplication agree on the low word, and no
     /// instruction reads the high half.
     Multiply {
@@ -1003,6 +1009,7 @@ impl Inst {
             | Self::ShiftByCount { dst, .. }
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
+            | Self::SwapBytes { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
             Self::PushRegister { src }
             | Self::Divide { divisor: src, .. }
@@ -1054,6 +1061,40 @@ impl Inst {
             | Self::Call { .. }
             | Self::Return
             | Self::Jump { .. } => true,
+        }
+    }
+}
+
+impl Transfer for Inst {
+    fn flow(&self) -> Flow {
+        match *self {
+            Self::Jump {
+                condition: None,
+                target,
+            } => Flow::Jump(target),
+            Self::Jump {
+                condition: Some(_),
+                target,
+            } => Flow::Branch(target),
+            Self::Call { target } => Flow::Names(target),
+            Self::Return => Flow::Leaves,
+            _ => Flow::Next,
+        }
+    }
+
+    fn retarget(&mut self, label: Label) {
+        if let Self::Jump { target, .. } = self {
+            *target = label;
+        }
+    }
+
+    fn invert(&mut self) {
+        if let Self::Jump {
+            condition: Some(condition),
+            ..
+        } = self
+        {
+            *condition = condition.inverse();
         }
     }
 }
@@ -1267,7 +1308,7 @@ impl Assembler {
             return Err(format!("x86 label l{} is not bound", label.index()));
         }
         let mut code = self.code;
-        crate::jumps::thread(&mut code);
+        crate::jumps::finish(&mut code);
         let program = Allocated {
             code,
             functions: self.functions,
@@ -1545,6 +1586,10 @@ impl Assembler {
 
     pub(crate) fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::PopCount { dst, src, width });
+    }
+
+    pub(crate) fn swap_bytes(&mut self, dst: Reg, width: RegisterWidth) {
+        self.push(Inst::SwapBytes { dst, width });
     }
 
     pub(crate) fn multiply(&mut self, dst: Reg, src: Reg) {

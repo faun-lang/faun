@@ -825,6 +825,11 @@ impl Builder<'_> {
         )
     }
 
+    /// See [`Op::SwapBytes`].
+    pub fn swap_bytes(&mut self, bits: u16, value: ValueId) -> ValueId {
+        self.push_one(Op::SwapBytes { bits, value }, Class::fixed(bits))
+    }
+
     /// See [`Op::Truncate`].
     pub fn truncate(&mut self, format: barb::float::Format, value: ValueId) -> ValueId {
         self.truncate_at(Class::fixed(63), format, value)

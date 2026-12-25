@@ -1,0 +1,7 @@
+error: `-1.5` is not a pattern
+ --> a_negative_decimal_is_no_pattern.fn:2:3
+  |
+2 | f(-1.5) -> 1
+  |   ^^^^
+  |
+  = help: compare it in a guard: `x if x == -1.5`

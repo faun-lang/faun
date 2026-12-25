@@ -6,6 +6,7 @@
 use barb::float::Format;
 use faun_machine::ir::{DataId, FunctionId};
 use faun_machine::targets::code::Code;
+use faun_machine::targets::jumps::{self, Flow, Transfer};
 
 pub(crate) use faun_machine::targets::code::Label;
 
@@ -443,64 +444,35 @@ pub(crate) enum Inst {
     },
 }
 
-impl Inst {
-    pub(crate) const fn has_no_fallthrough(self) -> bool {
-        matches!(self, Self::Return | Self::Jump { .. })
-    }
-
-    pub(crate) const fn target(self) -> Option<Label> {
-        match self {
-            Self::Call { target }
-            | Self::Jump { target }
-            | Self::JumpIf { target, .. }
+impl Transfer for Inst {
+    fn flow(&self) -> Flow {
+        match *self {
+            Self::Jump { target } => Flow::Jump(target),
+            Self::JumpIf { target, .. }
             | Self::JumpZero { target, .. }
-            | Self::TestBit { target, .. }
-            | Self::Adr { target, .. } => Some(target),
-            _ => None,
+            | Self::TestBit { target, .. } => Flow::Branch(target),
+            Self::Call { target } | Self::Adr { target, .. } => Flow::Names(target),
+            Self::Return => Flow::Leaves,
+            _ => Flow::Next,
         }
     }
 
-    pub(crate) const fn retarget(&mut self, to: Label) {
+    fn retarget(&mut self, label: Label) {
+        if let Self::Jump { target }
+        | Self::JumpIf { target, .. }
+        | Self::JumpZero { target, .. }
+        | Self::TestBit { target, .. } = self
+        {
+            *target = label;
+        }
+    }
+
+    fn invert(&mut self) {
         match self {
-            Self::Call { target }
-            | Self::Jump { target }
-            | Self::JumpIf { target, .. }
-            | Self::JumpZero { target, .. }
-            | Self::TestBit { target, .. }
-            | Self::Adr { target, .. } => *target = to,
+            Self::JumpIf { cond, .. } => *cond = cond.invert(),
+            Self::JumpZero { test, .. } | Self::TestBit { test, .. } => *test = test.invert(),
             _ => {}
         }
-    }
-
-    pub(crate) const fn is_conditional_jump(self) -> bool {
-        matches!(
-            self,
-            Self::JumpIf { .. } | Self::JumpZero { .. } | Self::TestBit { .. }
-        )
-    }
-
-    pub(crate) const fn inverted(self, target: Label) -> Option<Self> {
-        Some(match self {
-            Self::JumpIf { cond, .. } => Self::JumpIf {
-                cond: cond.invert(),
-                target,
-            },
-            Self::JumpZero {
-                reg, test, width, ..
-            } => Self::JumpZero {
-                reg,
-                test: test.invert(),
-                width,
-                target,
-            },
-            Self::TestBit { reg, bit, test, .. } => Self::TestBit {
-                reg,
-                bit,
-                test: test.invert(),
-                target,
-            },
-            _ => return None,
-        })
     }
 }
 
@@ -554,12 +526,12 @@ impl Builder {
             return Err(format!("aarch64 label l{} is not bound", label.index()));
         }
         let mut code = self.code;
-        let kept: Vec<Label> = self
+        let entered: Vec<Label> = self
             .functions
             .iter()
             .map(|function| function.label)
             .collect();
-        crate::jumps::thread(&mut code, &kept);
+        jumps::thread(&mut code, &entered);
         Ok(Allocated {
             code,
             functions: self.functions,

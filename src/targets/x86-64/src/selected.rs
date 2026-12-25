@@ -293,6 +293,7 @@ impl Described for Opcode {
                 | Self::ShiftUp
                 | Self::ShiftDown
                 | Self::RotateLeft
+                | Self::SwapBytes
                 | Self::Monus
                 | Self::Convert
                 | Self::Shift

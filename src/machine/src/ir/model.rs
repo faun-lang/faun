@@ -661,6 +661,12 @@ pub enum Op {
         count: barb::BitCount,
         value: ValueId,
     },
+    /// The low `bits` of `value`, 16, 32 or 64, with their bytes in the opposite
+    /// order.
+    SwapBytes {
+        bits: u16,
+        value: ValueId,
+    },
     /// The integer part, rounded toward zero, of the pattern `value` of
     /// `format`, whose magnitude is below 2^63 and so fits a signed word: at
     /// [`Class::Word`] that word, and at any other class of a pattern that
@@ -733,6 +739,7 @@ impl Op {
             | Self::Convert { value }
             | Self::Shift { value, .. }
             | Self::Count { value, .. }
+            | Self::SwapBytes { value, .. }
             | Self::Truncate { value, .. }
             | Self::If {
                 condition: value, ..

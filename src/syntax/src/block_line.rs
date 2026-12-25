@@ -4,8 +4,8 @@
 use super::ast::{ExprId, ExprKind, Name, Run, Span, Tree};
 use super::error::SyntaxError;
 use super::lex::{Kind, Token};
-use super::lines::Written;
 use super::nearby::is_short;
+use super::patterns::Written;
 use super::unexpected::unclosed;
 use faun_diagnostics::syntax::blocks;
 

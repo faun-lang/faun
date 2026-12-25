@@ -1,0 +1,5 @@
+f : {x: Nat} -> {x: Nat}
+f(point) -> (
+  point .x = 3
+  point
+)

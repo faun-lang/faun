@@ -1,0 +1,7 @@
+error: `1.5` is not a pattern
+ --> the_first_of_a_block_s_mistakes_is_reported.fn:3:3
+  |
+3 |   1.5 = x
+  |   ^^^
+  |
+  = help: compare it in a guard: `x if x == 1.5`
