@@ -91,6 +91,10 @@ LinesError(e, f) = [NotUtf8, Reading(e), Writing(f)]
 
 # A failure to write to a stream. `Stalled` is a stream that takes none of the
 # bytes it is offered.
+#
+# `BrokenPipe` means that nothing reads the other end of a pipe any more, as
+# when output goes to `head -1`. No signal ends the program, so a filter should
+# stop writing and usually exit with status 0.
 WriteError = [BrokenPipe, NoSpace, Stalled, Other(Nat)]
 
 # A failure reported on close, possibly from an earlier write.

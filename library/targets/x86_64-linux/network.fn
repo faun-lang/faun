@@ -361,6 +361,7 @@ TcpStream : [TcpStream(Handle)].(
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
+  # `Reader.fold_lines!` passes lines as bytes, whatever they contain.
   fold_lines! :
     (TcpStream, s, (s, Str) -> s) => Result(s, [Reset, TimedOut, Other(Nat), NotUtf8])
   fold_lines!(stream, state, step) ->
@@ -615,7 +616,8 @@ Watchers : [Watchers].(
 #
 # Each change is reported once, and one change can stand for several events, such
 # as two connections that arrive together. Use what changed until it returns
-# `Error(WouldWait)` before waiting for it again.
+# `Error(WouldWait)` before waiting for it again. The first wait also reports
+# what was ready before `watch_with!`.
 #
 # ```faun
 # import faun.host {Host, Watcher}
