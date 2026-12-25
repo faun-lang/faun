@@ -5,36 +5,35 @@ use faun_diagnostics::BYTE_ORDER_MARK;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A word that begins with a lowercase letter or `_`.
+    /// `size` or `_unused`.
     Ident,
-    /// A term name with its `!`.
+    /// `print!`.
     EffectIdent,
-    /// A capitalised word.
+    /// `Nat`.
     TypeIdent,
-    /// The wildcard `_` alone.
+    /// `_`.
     Wild,
-    /// `12`, `0xff`, `0b101`.
+    /// `12`, `0xff` or `0b101`.
     Number,
-    /// `1.5`, `2.0e3`: digits on both sides of a point.
+    /// `1.5` or `1e-4`.
     Decimal,
     Char,
     StrStart,
-    /// A run of text inside a string, with its escapes still written.
+    /// The `a` and the `b` of `"a${x}b"`. An escape such as `\n` is still two
+    /// characters.
     StrText,
-    /// `${` inside a string; ordinary tokens follow up to the next `}`.
+    /// The `${` of `"a${x}b"`. Ordinary tokens follow, up to the `}`.
     InterpolationStart,
     InterpolationEnd,
     StrEnd,
     LParen,
-    /// `(` touching an operand: a call's arguments, or a type's.
+    /// The `(` of `f(x)` and of `List(Nat)`. The one of `f (x)` is a `LParen`.
     CallParen,
     RParen,
     LBracket,
     RBracket,
     LBrace,
     RBrace,
-    /// `.`: a member, a section, a builder's record, a range, a method
-    /// block or every constructor, which the token after it tells apart.
     Dot,
     Colon,
     Arrow,
@@ -49,14 +48,11 @@ pub enum Kind {
     Shl,
     Shr,
     Plus,
-    /// `-`: a subtraction, or a negation.
     Minus,
-    /// `*`: a multiplication, or a rest.
     Star,
     Slash,
     Percent,
     Amp,
-    /// `|`: an or, or a lambda's parameters.
     Bar,
     Caret,
     Comma,
@@ -72,14 +68,15 @@ pub enum Kind {
     KwExport,
     KwWhere,
     KwExpect,
-    /// A character no token starts with, or a literal left unfinished.
+    /// What isn't a token, such as `;`, `0x` or `'ab`. It is empty at the end of
+    /// a string that is never closed.
     Error,
-    /// A decimal's exponent marker and optional sign without digits.
+    /// `1e` or `1e+`, which is an error.
     MissingExponentDigits,
-    /// A `"`, a `{`, a `#`, or a character that writes a quote or a brace,
-    /// inside an interpolation: an error.
+    /// A `"`, `{`, `#` or `'"'` between a string's `${` and `}`, which is an
+    /// error.
     Nested,
-    /// The end of the text; every token stream ends with one.
+    /// The end of the file. It is always the last token.
     Eof,
 }
 
@@ -120,6 +117,7 @@ impl Kind {
         matches!(self, Self::RParen | Self::RBracket | Self::RBrace)
     }
 
+    /// Whether a token such as `x`, `1`, `)` or `?` can end the `a` of `a + b`.
     pub(crate) const fn ends_operand(self) -> bool {
         matches!(
             self,
@@ -159,13 +157,13 @@ impl Token {
     }
 
     #[must_use]
-    pub fn text(self, src: &str) -> &str {
-        self.span().text(src)
+    pub fn text(self, source: &str) -> &str {
+        self.span().text(source)
     }
 
-    /// Whether only space stands before this token on its line.
-    pub(crate) fn begins_line(self, src: &str) -> bool {
-        let before = &src[..usize::try_from(self.start).expect("u32 fits usize")];
+    /// Whether the token is the first on its row.
+    pub(crate) fn begins_line(self, source: &str) -> bool {
+        let before = &source[..usize::try_from(self.start).expect("u32 fits usize")];
         before
             .trim_start_matches(BYTE_ORDER_MARK)
             .bytes()
