@@ -1,0 +1,3 @@
+import faun.host {Led}
+
+main!(host) -> host.exit!(0)
