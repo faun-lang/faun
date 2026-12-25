@@ -66,9 +66,7 @@ impl Scan {
             } else {
                 NumeralKind::Integer
             };
-            scan.kinds
-                .entry(resolve(numeral.ty))
-                .or_insert(kind);
+            scan.kinds.entry(resolve(numeral.ty)).or_insert(kind);
         }
         let methods = work
             .held_methods
@@ -86,9 +84,7 @@ impl Scan {
                 Some(NumeralOperation::Negation) | None => None,
             };
             if let Some(kind) = kind {
-                scan.kinds
-                    .entry(resolve(pending.receiver))
-                    .or_insert(kind);
+                scan.kinds.entry(resolve(pending.receiver)).or_insert(kind);
             }
             if pending.reach == Reach::Called {
                 scan.calls.entry(resolve(pending.result)).or_insert(index);
