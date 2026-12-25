@@ -48,7 +48,8 @@ impl Ungrouped {
             .iter()
             .copied()
             .take_while(|&operand| {
-                constructor(tree, operand, source).is_some_and(|name| name != matched.text(source))
+                tree.constructor(operand, source)
+                    .is_some_and(|name| name.text(source) != matched.text(source))
             })
             .collect();
         let span = |expr: ExprId| tree[expr].span;
@@ -128,17 +129,4 @@ fn operands(tree: &Tree, expr: ExprId) -> Vec<ExprId> {
     operands.push(first);
     operands.reverse();
     operands
-}
-
-/// The name of the constructor or tag that `expr` is, or is a call of.
-fn constructor<'a>(tree: &Tree, expr: ExprId, source: &'a str) -> Option<&'a str> {
-    match tree[expr].kind {
-        ExprKind::Name(name) => {
-            let text = name.text(source);
-            text.starts_with(|c: char| c.is_ascii_uppercase())
-                .then_some(text)
-        }
-        ExprKind::Call(head, _) => constructor(tree, head, source),
-        _ => None,
-    }
 }

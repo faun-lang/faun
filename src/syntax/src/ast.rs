@@ -1,4 +1,4 @@
-//! Syntax tree built by the Ori-compatible frontend.
+//! The syntax tree of a module, as written.
 //!
 //! Names and literals store byte ranges into the source, so the parser does
 //! not allocate a string for every name. Resolution replaces these ranges
@@ -671,6 +671,15 @@ impl Tree {
             id = inner;
         }
         id
+    }
+
+    /// The constructor or tag that `expr` is, or is a call of.
+    pub(crate) fn constructor(&self, expr: ExprId, source: &str) -> Option<Name> {
+        match self[self.bare(expr)].kind {
+            ExprKind::Name(name) => name.is_capitalised(source).then_some(name),
+            ExprKind::Call(head, _) => self.constructor(head, source),
+            _ => None,
+        }
     }
 
     #[must_use]

@@ -1,19 +1,24 @@
 //! Rejects an expression that the grammar reads where it cannot stand.
 //!
 //! What an expression is for shows only after it, or around it, so the
-//! grammar reads more than the language has. Once a tree is whole, a walk
-//! over it holds three rules:
+//! grammar reads more than the language has. Once a tree is whole, one walk
+//! over it holds these rules:
 //!
 //! - **A pattern's form is no value.** `_`, `==name`, `1..3` and a `*` alone
 //!   are in the tree only because a pattern is read as an expression.
-//! - **A step always runs.** `f(x)?` and `f!(x)` may not be on the right of
-//!   `&` or `|`, or in a guard, where they might be skipped.
+//! - **A step is not skipped unseen.** `f(x)?` and `f!(x)` may not be on the
+//!   right of `&` or `|`, or in a guard. A branch of an `if` or an arm may
+//!   have one, since a reader sees there that it is chosen.
 //! - **A `return` leaves a line,** never an expression inside one: a block may
 //!   return early only where it is itself the whole value of a line or a body.
+//! - **Arms belong to an `is`.** `(A then 1)` alone has no value to match.
+//! - **Alternatives are grouped.** `x is A | B` reads `B` as a condition, and
+//!   `|A(n) | B(n, _)| n` reads it as the lambda's body.
 //!
-//! The first error in the order written is the one reported. A line whose
-//! value nothing reads is reported apart, by [`discarded_values`], since most
-//! follow from an error in a name or a type.
+//! One error is reported, the first the walk meets: what is wrong with a form
+//! comes before what is wrong inside it, and then the order is the one
+//! written. A line whose value nothing reads is reported apart, by
+//! [`discarded_values`], since most follow from an error in a name or a type.
 
 use super::ast::{
     BinaryOp, Bound, Clause, Expr, ExprId, ExprKind, Item, MethodItem, Name, NumeralKind, Results,
@@ -24,15 +29,66 @@ use super::error::{LateCheck, SyntaxError};
 use super::literal;
 use super::nearby::short;
 use super::ungrouped::Ungrouped;
+use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::conditions::{self, Skipped, Test};
 use faun_diagnostics::syntax::patterns as pattern_errors;
 
 /// Whether an expression is the whole value of a line or a body, as the
 /// branches of one that is are too. Only there may a block return early.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Placement {
+enum Extent {
     Whole,
     Inner,
+}
+
+/// Where an expression stands, which decides what it may be.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    extent: Extent,
+    /// The outermost reason that a step here might be skipped.
+    skipped: Option<Skipped>,
+}
+
+impl Place {
+    /// The body of a clause or a lambda, whose steps are its own: they are
+    /// taken where it is called.
+    const BODY: Self = Self {
+        extent: Extent::Whole,
+        skipped: None,
+    };
+
+    const fn whole(self) -> Self {
+        Self {
+            extent: Extent::Whole,
+            ..self
+        }
+    }
+
+    const fn inner(self) -> Self {
+        Self {
+            extent: Extent::Inner,
+            ..self
+        }
+    }
+
+    fn skippable(self, reason: Skipped) -> Self {
+        Self {
+            extent: Extent::Inner,
+            skipped: self.skipped.or(Some(reason)),
+        }
+    }
+
+    /// The error for a `return` here, `inside` where it is inside another
+    /// expression.
+    fn refuses_return(self, inside: fn() -> Message) -> Option<Message> {
+        match (self.skipped, self.extent) {
+            (Some(Skipped::ClauseGuard | Skipped::ArmGuard), _) => {
+                Some(conditions::guard_returns())
+            }
+            (_, Extent::Inner) => Some(inside()),
+            (_, Extent::Whole) => None,
+        }
+    }
 }
 
 type Checked = Result<(), SyntaxError>;
@@ -77,7 +133,7 @@ struct Walk<'a> {
     source: &'a str,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     /// Errors in a type's examples are reported after those in its methods.
     fn methods(self, methods: &[MethodItem]) -> Checked {
         let clauses = methods.iter().filter_map(|method| match method {
@@ -94,56 +150,37 @@ impl Walk<'_> {
     }
 
     fn clause(self, clause: &Clause) -> Checked {
-        self.results(clause.results, Skipped::ClauseGuard, Placement::Whole)
+        self.results(clause.results, Skipped::ClauseGuard, Place::BODY)
     }
 
-    /// `guard` says whose guards these are. Only an arm's result may be a
-    /// `return`.
-    fn results(self, results: Results, guard: Skipped, place: Placement) -> Checked {
+    /// `guard` says whose guards these are. The parser gives only an arm a
+    /// `return` as its result.
+    fn results(self, results: Results, guard: Skipped, place: Place) -> Checked {
         for branch in self.tree.branches(results) {
             if let Some(condition) = branch.guard {
-                self.guard(condition, guard)?;
+                self.expression(condition, place.skippable(guard))?;
             }
-            let Expr { span, kind } = self.tree[branch.result];
-            match (kind, place) {
-                (ExprKind::Return(value), Placement::Whole) => {
-                    self.expression(value, Placement::Whole)?;
-                }
-                (ExprKind::Return(_), Placement::Inner) => {
-                    return Err(SyntaxError::late(
-                        LateCheck::ReturnInsideExpression,
-                        span,
-                        conditions::arm_returns_inside_expression(),
-                    ));
-                }
-                _ => self.expression(branch.result, place)?,
+            if matches!(self.tree[branch.result].kind, ExprKind::Return(_)) {
+                self.returned(
+                    branch.result,
+                    place,
+                    conditions::arm_returns_inside_expression,
+                )?;
+            } else {
+                self.expression(branch.result, place)?;
             }
         }
         Ok(())
     }
 
-    fn guard(self, guard: ExprId, place: Skipped) -> Checked {
-        if let Some(step) = self.step_within(guard) {
-            return Err(step.skipped(place, self.source));
-        }
-        if let Some(span) = self.return_within(guard) {
-            return Err(SyntaxError::late(
-                LateCheck::ReturnInsideExpression,
-                span,
-                conditions::guard_returns(),
-            ));
-        }
-        self.expression(guard, Placement::Inner)
-    }
-
-    fn lines(self, lines: &[Statement], block: Placement) -> Checked {
+    fn lines(self, lines: &[Statement], place: Place) -> Checked {
         for (at, line) in lines.iter().enumerate() {
             match *line {
                 Statement::Value(result) if at + 1 == lines.len() => {
-                    self.expression(result, block)?;
+                    self.expression(result, place)?;
                 }
                 Statement::Value(value) | Statement::Binding { value, .. } => {
-                    self.expression(value, Placement::Whole)?;
+                    self.expression(value, place.whole())?;
                 }
                 Statement::Else {
                     condition,
@@ -154,97 +191,93 @@ impl Walk<'_> {
                     condition,
                     early_return,
                     ..
-                } => self.early_return(condition, early_return, block)?,
+                } => {
+                    self.expression(condition, place.inner())?;
+                    let inside = conditions::line_returns_inside_expression;
+                    self.returned(early_return, place, inside)?;
+                }
             }
         }
         Ok(())
     }
 
-    fn early_return(self, condition: ExprId, early_return: ExprId, block: Placement) -> Checked {
+    /// Checks the `return` that an arm or a line at `place` is.
+    fn returned(self, early_return: ExprId, place: Place, inside: fn() -> Message) -> Checked {
         let Expr { span, kind } = self.tree[early_return];
-        if block == Placement::Inner {
-            return Err(SyntaxError::late(
-                LateCheck::ReturnInsideExpression,
-                span,
-                conditions::line_returns_inside_expression(),
-            ));
-        }
-        self.expression(condition, Placement::Inner)?;
         let ExprKind::Return(value) = kind else {
             unreachable!("an early return is parsed as one");
         };
-        self.expression(value, Placement::Whole)
+        if let Some(message) = place.refuses_return(inside) {
+            return Err(SyntaxError::late(
+                LateCheck::ReturnInsideExpression,
+                span,
+                message,
+            ));
+        }
+        self.expression(value, place.whole())
     }
 
-    fn expression(self, expr: ExprId, place: Placement) -> Checked {
-        if let Some(error) = self.no_value(expr) {
-            return Err(error);
-        }
+    fn expression(self, expr: ExprId, place: Place) -> Checked {
+        self.itself(expr, place)?;
         match self.tree[expr].kind {
             ExprKind::Paren(inner) => self.expression(inner, place),
             ExprKind::Block(lines) => self.lines(&self.tree[lines], place),
             ExprKind::If { condition, yes, no } => {
-                self.expression(condition, Placement::Inner)?;
+                self.expression(condition, place.inner())?;
                 self.expression(yes, place)?;
                 self.expression(no, place)
             }
             ExprKind::Match(value, arms) => {
-                self.expression(value, Placement::Inner)?;
+                self.expression(value, place.inner())?;
                 self.tree[arms]
                     .iter()
                     .try_for_each(|arm| self.results(arm.results, Skipped::ArmGuard, place))
             }
             ExprKind::Lambda(_, body) => self
-                .expression(body, Placement::Whole)
-                .map_err(|error| self.pattern_in_body(expr).unwrap_or(error)),
-            ExprKind::Section(body) => self.expression(body, Placement::Whole),
+                .expression(body, Place::BODY)
+                .map_err(|error| self.ungrouped_parameter(expr, &error).unwrap_or(error)),
+            ExprKind::Section(body) => self.expression(body, Place::BODY),
             ExprKind::Binary {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 left,
                 right,
             } => {
-                self.right_side(op, left, right)?;
-                self.expression(left, Placement::Inner)?;
-                self.expression(right, Placement::Inner)
+                self.expression(left, place.inner())?;
+                if op == BinaryOp::Or {
+                    self.no_alternative(left, right)?;
+                }
+                self.expression(right, place.skippable(Skipped::RightSide))
             }
+            ExprKind::Return(_) => unreachable!("an arm or a line takes its own `return`"),
             _ => self
                 .tree
-                .try_for_each_child(expr, |inner| self.expression(inner, Placement::Inner)),
+                .try_for_each_child(expr, |inner| self.expression(inner, place.inner())),
         }
     }
 
-    /// Rejects what may not be on the right of a `&` or `|`: a step, which
-    /// might be skipped, and a tag that was to be another alternative of the
-    /// test on the left, as in `x is A | B`.
-    fn right_side(self, op: BinaryOp, left: ExprId, right: ExprId) -> Checked {
-        if op == BinaryOp::Or && self.is_test(left) && self.is_constructor(right) {
-            return Err(self.ungrouped_alternative(left, right));
+    /// Checks `expr` itself, and not what is inside it.
+    fn itself(self, expr: ExprId, place: Place) -> Checked {
+        if let Some(error) = self.no_value(expr) {
+            return Err(error);
         }
-        self.step_within(right).map_or(Ok(()), |step| {
-            Err(step.skipped(Skipped::RightSide, self.source))
-        })
+        match (place.skipped, self.step(expr)) {
+            (Some(reason), Some(step)) => Err(step.error(reason, self.source)),
+            _ => Ok(()),
+        }
     }
 
-    /// The error for `expr` itself, not for what is inside it, where it is a
-    /// form that has no value.
+    /// The error for `expr` itself where it is a form that has no value.
     fn no_value(self, expr: ExprId) -> Option<SyntaxError> {
         let Expr { span, kind } = self.tree[expr];
-        let (check, at, message) = match kind {
-            ExprKind::Arms(arms) => (
-                LateCheck::ArmsWithoutIs,
-                self.tree[arms]
-                    .first()
-                    .map_or(span, |arm| self.tree[arm.pattern].span()),
-                conditions::arms_need_value(),
-            ),
-            ExprKind::Return(_) => (
-                LateCheck::ReturnInsideExpression,
-                span,
-                conditions::return_needs_condition(),
-            ),
-            _ => return self.pattern_as_value(expr),
+        let ExprKind::Arms(arms) = kind else {
+            return self.pattern_as_value(expr);
         };
-        Some(SyntaxError::late(check, at, message))
+        let first = self.tree[arms].first();
+        Some(SyntaxError::late(
+            LateCheck::ArmsWithoutIs,
+            first.map_or(span, |arm| self.tree[arm.pattern].span()),
+            conditions::arms_need_value(),
+        ))
     }
 
     /// The error for `expr` itself where only a pattern may be written so.
@@ -338,94 +371,67 @@ impl Walk<'_> {
         Some(code)
     }
 
-    fn ungrouped_alternative(self, test: ExprId, tag: ExprId) -> SyntaxError {
-        let tag = self.tree[tag].span;
-        let test = match self.tree[test].kind {
+    /// Rejects `test | tag`, whose tag was to be another alternative of the
+    /// test.
+    fn no_alternative(self, left: ExprId, right: ExprId) -> Checked {
+        let Some(test) = self.last_test(left) else {
+            return Ok(());
+        };
+        if self.tree.constructor(right, self.source).is_none() {
+            return Ok(());
+        }
+        let tag = self.tree[right].span;
+        Err(SyntaxError::late(
+            LateCheck::UngroupedAlternative,
+            tag,
+            conditions::ungrouped_alternative(test, tag.text(self.source)),
+        ))
+    }
+
+    /// The test that `expr` ends in: `x is A` in `y & x is A`.
+    fn last_test(self, expr: ExprId) -> Option<Test<'a>> {
+        match self.tree[self.tree.bare(expr)].kind {
             ExprKind::Is(value, pattern) => Some(Test {
                 value: self.tree[value].span.text(self.source),
                 pattern: self.tree[pattern].span().text(self.source),
             }),
-            _ => None,
-        };
-        SyntaxError::late(
-            LateCheck::UngroupedAlternative,
-            tag,
-            conditions::ungrouped_alternative(test, tag.text(self.source)),
-        )
-    }
-
-    /// `|A(n) | B(n, _)| n`, whose body begins with what only a pattern can be.
-    fn pattern_in_body(self, lambda: ExprId) -> Option<SyntaxError> {
-        let ungrouped = Ungrouped::of(self.tree, lambda, self.source)?;
-        let is_pattern = |&alternative: &ExprId| {
-            self.expression(alternative, Placement::Inner)
-                .is_err_and(|error| error.late == Some(LateCheck::PatternAsValue))
-        };
-        ungrouped.alternatives.iter().any(is_pattern).then(|| {
-            SyntaxError::late(
-                LateCheck::UngroupedAlternative,
-                ungrouped.at,
-                ungrouped.message,
-            )
-        })
-    }
-
-    /// Whether `expr` ends in a test, `x is A` or `y & x is A`.
-    fn is_test(self, expr: ExprId) -> bool {
-        match self.tree[self.tree.bare(expr)].kind {
-            ExprKind::Is(..) => true,
             ExprKind::Binary {
-                op: BinaryOp::And,
+                op: BinaryOp::And | BinaryOp::Or,
                 right,
                 ..
-            } => self.is_test(right),
-            _ => false,
-        }
-    }
-
-    fn is_constructor(self, expr: ExprId) -> bool {
-        match self.tree[self.tree.bare(expr)].kind {
-            ExprKind::Name(name) => name.is_capitalised(self.source),
-            ExprKind::Call(head, _) => self.is_constructor(head),
-            _ => false,
-        }
-    }
-
-    /// The first `return` that leaves `expr` itself, not a lambda in it.
-    fn return_within(self, expr: ExprId) -> Option<Span> {
-        match self.tree[expr].kind {
-            ExprKind::Return(_) => Some(self.tree[expr].span),
-            ExprKind::Lambda(..) | ExprKind::Section(_) => None,
-            _ => self.first_within(expr, |inner| self.return_within(inner)),
-        }
-    }
-
-    /// The first step that `expr` takes: a lambda's steps are its own, taken
-    /// where it is called, so they are not counted.
-    fn step_within(self, expr: ExprId) -> Option<Step> {
-        let Expr { span, kind } = self.tree[expr];
-        let called = match kind {
-            ExprKind::Try(_) => return Some(Step::Try(span)),
-            ExprKind::Lambda(..) | ExprKind::Section(_) => return None,
-            ExprKind::Method { name, .. } => Some(name),
-            ExprKind::Call(head, _) => match self.tree[self.tree.bare(head)].kind {
-                ExprKind::Name(name) | ExprKind::Member(_, name) => Some(name),
-                _ => None,
-            },
+            } => self.last_test(right),
             _ => None,
-        };
-        match called {
-            Some(name) if name.is_effect(self.source) => Some(Step::Effect(span, name)),
-            _ => self.first_within(expr, |inner| self.step_within(inner)),
         }
     }
 
-    /// What `find` finds in the first expression directly inside `expr` where
-    /// it finds anything.
-    fn first_within<T>(self, expr: ExprId, find: impl Fn(ExprId) -> Option<T>) -> Option<T> {
-        self.tree
-            .try_for_each_child(expr, |inner| find(inner).map_or(Ok(()), Err))
-            .err()
+    /// `|A(n) | B(n, _)| n`, where `error` is that an alternative, read as
+    /// the start of the body, has what only a pattern can.
+    fn ungrouped_parameter(self, lambda: ExprId, error: &SyntaxError) -> Option<SyntaxError> {
+        if error.late != Some(LateCheck::PatternAsValue) {
+            return None;
+        }
+        let Ungrouped { at, message, .. } = Ungrouped::of(self.tree, lambda, self.source)?;
+        at.contains(error.span)
+            .then(|| SyntaxError::late(LateCheck::UngroupedAlternative, at, message))
+    }
+
+    /// The step that `expr` itself is.
+    fn step(self, expr: ExprId) -> Option<Step> {
+        let Expr { span, kind } = self.tree[expr];
+        let name = match kind {
+            ExprKind::Try(_) => return Some(Step::Try(span)),
+            ExprKind::Method { name, .. } => name,
+            // A builder's record calls its function.
+            ExprKind::Call(function, _) | ExprKind::Build { function, .. } => {
+                match self.tree[self.tree.bare(function)].kind {
+                    ExprKind::Name(name) | ExprKind::Member(_, name) => name,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        name.is_effect(self.source)
+            .then_some(Step::Effect(span, name))
     }
 }
 
@@ -438,7 +444,8 @@ enum Step {
 }
 
 impl Step {
-    fn skipped(self, place: Skipped, source: &str) -> SyntaxError {
+    /// The error for this step where `place` might skip it.
+    fn error(self, place: Skipped, source: &str) -> SyntaxError {
         let (span, message) = match self {
             Self::Try(span) => (span, conditions::skipped_try(place)),
             Self::Effect(span, name) => {
