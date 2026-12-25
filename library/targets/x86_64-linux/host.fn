@@ -234,7 +234,7 @@ Host : {
   # by a newline and exits.
   #
   # The exit status is 0 if the write succeeds and 1 if it fails. An app that
-  # returns a `Result` prints the whole tag, and its `Error(…)` is no failure.
+  # returns a `Result` prints the whole tag and succeeds even for an `Error(…)`.
   # Use `try_run!` to exit with status 1 on an error.
   run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
   run!(host, app) -> (
