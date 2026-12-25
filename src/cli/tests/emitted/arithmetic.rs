@@ -1054,15 +1054,15 @@ fn repeated_update(index: &str, item: &str, next: &str) -> usize {
 
 #[test]
 fn each_pass_raises_each_element_at_most_once() {
-    assert_eq!(repeated_update("i", "x + 3", "i + 1"), 0);
-    assert_eq!(repeated_update("i", "(i * i).min(x + 3)", "i + 1"), 0);
+    assert_eq!(repeated_update("i", "x + 9", "i + 1"), 0);
+    assert_eq!(repeated_update("i", "(i * i).min(x + 9)", "i + 1"), 0);
 }
 
 #[test]
 fn repeated_updates_need_both_progress_and_a_limit() {
-    assert!(repeated_update("i + 1", "x + 3", "i + 1") > 0);
-    assert!(repeated_update("i", "x + 3", "i") > 0);
-    assert!(repeated_update("i", "(i * i).max(x + 3)", "i + 1") > 0);
+    assert!(repeated_update("i + 1", "x + 9", "i + 1") > 0);
+    assert!(repeated_update("i", "x + 9", "i") > 0);
+    assert!(repeated_update("i", "(i * i).max(x + 9)", "i + 1") > 0);
     assert!(repeated_update("i", "x + 18446744073709551615", "i + 1") > 0);
 }
 

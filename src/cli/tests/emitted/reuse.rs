@@ -950,20 +950,20 @@ fn a_list_mapped_in_place_keeps_its_items_small() {
     let once = "
         app(input) -> (
           xs = List.range(input.stdin.size() + 3).map(|i| (i * 7919 + 13) % 1009)
-          xs.zip(xs.map(|x| x + 2)).map(|(a, b)| a * b % 7).sum().inspect()
+          xs.zip(xs.map(|x| x + 9)).map(|(a, b)| a * b % 7).sum().inspect()
         )
 
         main!(host) -> host.run_stdin!(app)
     ";
     let often = once.replace(
-        "xs.map(|x| x + 2)",
-        "input.stdin.size().times(xs, |ys| ys.map(|x| x + 2))",
+        "xs.map(|x| x + 9)",
+        "input.stdin.size().times(xs, |ys| ys.map(|x| x + 9))",
     );
     for (source, small, expected) in [(once, true, "14"), (&often, false, "18")] {
         let package = support::Package::new("mapped", source);
         let result = support::faun(&["emit", "machine"], &package.entry(), &[], b"");
         assert!(result.stdout.contains(".forward.enter("));
-        assert_eq!(result.stdout.contains("= (0..1014)"), small);
+        assert_eq!(result.stdout.contains("= (0..1035)"), small);
         assert_eq!(result.stdout.contains("= (natural)"), !small);
         let run = support::run_file(&package.entry(), b"ab");
         assert_eq!(run.written.trim(), expected);
