@@ -587,6 +587,24 @@ fn smeared(mut word: &Word, bits: u16) -> bool {
     moved == u32::from(bits) - 1
 }
 
+/// Whether the word `term` is at `bits` may end as [`ones`] does: by and'ing
+/// a byte with its mask, and at a wider width by moving a word down. Reading
+/// it as a word takes much longer than looking.
+fn may_count_ones(term: &Term, bits: u16) -> bool {
+    match term {
+        Term::Call(Operation::Mod, value, _) => may_count_ones(value, bits),
+        Term::Call(Operation::And, ..) => bits == 8,
+        Term::Call(Operation::Div, ..) => bits > 8,
+        // Adding a multiple of the modulus adds nothing to the word.
+        Term::Call(Operation::Add, value, known) | Term::Call(Operation::Add, known, value)
+            if matches!(**known, Term::Known(_)) =>
+        {
+            may_count_ones(value, bits)
+        }
+        Term::Parameter | Term::Known(_) | Term::Call(..) => false,
+    }
+}
+
 /// What `term` counts at `bits`, if it is a count.
 fn count(program: &Program, term: &Term, bits: u16) -> Option<Count> {
     let mut words = Words {
@@ -597,8 +615,14 @@ fn count(program: &Program, term: &Term, bits: u16) -> Option<Count> {
     if let Term::Call(Operation::Monus, width, counted) = term
         && words.number(width) == Some(BigUint::from(bits))
     {
+        if !may_count_ones(counted, bits) {
+            return None;
+        }
         let counted = words.exact(counted)?;
         return smeared(ones(&counted, bits)?, bits).then_some(Count::LeadingZeros);
+    }
+    if !may_count_ones(term, bits) {
+        return None;
     }
     let word = words.exact(term)?;
     let counted = ones(&word, bits)?;
