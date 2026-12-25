@@ -155,3 +155,10 @@ expect F32.infinity.to_bits() == 0x7f800000
 expect F32.infinity.neg().to_bits() == 0xff800000
 expect F32.zero == 0.0
 expect F32.inspect([1.0, 2.0].sum()) == "3.0"
+
+# A conversion between the two widths rounds once, also where the result is
+# subnormal or the largest.
+expect F32.round_of_f64(F64.of_f32(f(0x007fffff))) == f(0x007fffff)
+expect F32.round_of_f64(F64.of_bits(0x380fffffffffffff)) == F32.smallest_normal
+expect F32.round_of_f64(F64.of_bits(0x47efffffefffffff)) == F32.largest
+expect F32.round_of_f64(F64.of_bits(0xc7efffffffffffff)) == F32.infinity.neg()
