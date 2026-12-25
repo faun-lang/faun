@@ -30,7 +30,7 @@ pub(super) struct Ranges {
 
 pub(super) fn analyze(
     program: &Program,
-    recognised: &super::facts::Recognised,
+    recognised: &super::recognised::Recognised,
     assumed: &Assumed,
 ) -> Ranges {
     let mut numeric = numeric(program, recognised, assumed);
@@ -51,7 +51,7 @@ pub(super) fn analyze(
 /// relational proofs and the rest of the lowering facts.
 pub(super) fn for_inlining(
     program: &Program,
-    recognised: &super::facts::Recognised,
+    recognised: &super::recognised::Recognised,
     assumed: &Assumed,
     callers: &[usize],
 ) -> Vec<Vec<Bounds>> {
@@ -61,7 +61,7 @@ pub(super) fn for_inlining(
 
 pub(super) fn fields(
     program: &Program,
-    recognised: &super::facts::Recognised,
+    recognised: &super::recognised::Recognised,
     assumed: &Assumed,
 ) -> Vec<Bounds> {
     let numeric = numeric(program, recognised, assumed);
@@ -70,13 +70,13 @@ pub(super) fn fields(
 
 fn numeric(
     program: &Program,
-    recognised: &super::facts::Recognised,
+    recognised: &super::recognised::Recognised,
     assumed: &Assumed,
 ) -> super::numeric::Numeric {
     let mut numeric = super::numeric::extract(program, recognised, assumed);
     numeric.limit_sequences(program);
     numeric.read_external_records(program, assumed);
-    numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
+    numeric.slices = super::pieces::analyze(program, &|id| recognised.sequence(id));
     // The 16-bit emitter spent more cycles on the additional conversions.
     numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
     numeric.counts = assumed.word.is_some_and(|word| word >= 64);
@@ -84,7 +84,7 @@ fn numeric(
         numeric.returned_lengths =
             super::returned_lengths::infer(program, &numeric.slices, recognised);
         numeric.list_elements = super::list_elements::ListElements::new(program);
-        numeric.all_below = super::ascii::all_below(program, &recognised.operations);
+        numeric.all_below = super::ascii::all_below(program, recognised);
     }
     numeric
 }

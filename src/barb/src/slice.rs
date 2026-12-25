@@ -21,8 +21,8 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::SequenceConstructors;
 use super::{
@@ -34,7 +34,7 @@ use super::{
 /// count each run instead, where every caller starts it with an empty
 /// accumulator. Return the new definitions for fusion before sweeping.
 pub(crate) fn slices(program: &mut Program) -> Vec<FnId> {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let callers = Callers::of(program);
     let walks: Vec<Walk> = program
         .function_ids()
@@ -235,7 +235,7 @@ impl Reader<'_> {
                 (fields, recursive)
             }
             (Order::Forward, Expr::Call(callee, args))
-                if self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append) =>
+                if self.recognised.sequence(callee) == Some(SequenceOperation::Append) =>
             {
                 (args, 0)
             }
@@ -288,8 +288,7 @@ impl Reader<'_> {
             }
             Expr::Call(callee, args) => {
                 let reverses = self.order == Order::Reverse
-                    && self.recognised.sequences[callee.index()]
-                        == Some(SequenceOperation::ReverseOnto);
+                    && self.recognised.sequence(callee) == Some(SequenceOperation::ReverseOnto);
                 let &[from, onto] = self.program.atoms(args) else {
                     return None;
                 };
@@ -318,7 +317,7 @@ fn split_prefix(
         let Expr::Call(id, args) = program.expr(expr) else {
             return None;
         };
-        (recognised.sequences.get(id.index()) == Some(&Some(wanted))).then(|| program.atoms(args))
+        (recognised.sequence(id) == Some(wanted)).then(|| program.atoms(args))
     };
     let &[source, count] = operation(expr, SequenceOperation::Drop)? else {
         return None;
@@ -328,7 +327,7 @@ fn split_prefix(
     };
     // A tokenizer can drop the delimiter along with the prefix.
     let length = if let Expr::Call(add, args) = program.expr(length)
-        && recognised.operations[add.index()] == Some(crate::Operation::Add)
+        && recognised.operation(add) == Some(crate::Operation::Add)
         && let &[n, skip] = program.atoms(args)
         && let Origin::Binding(step) = origins[skip.0.index()]
         && let Expr::Static(value) = program.expr(step)

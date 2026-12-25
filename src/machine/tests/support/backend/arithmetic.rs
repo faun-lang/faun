@@ -2,7 +2,7 @@ use super::{
     Binary, Class, LADDER, Op, Program, TARGET, ValueId, bytes, execute, execute_counts,
     expressions, optimized, programs, read, read_unoptimized, status,
 };
-use faun_machine::targets::Target as _;
+use faun_machine::targets::{Target as _, prepare};
 
 #[test]
 fn emits_same_image_for_folded_constant() {
@@ -101,9 +101,8 @@ fn folds_constants_in_guarded_runtime_arithmetic() {
         );
         // Counting the arguments builds their list, whose storage only a
         // prepared program holds.
-        let prepared = TARGET
-            .prepare(&program)
-            .expect("this target must support the test program");
+        let prepared =
+            prepare(&TARGET, &program).expect("this target must support the test program");
         let results = execute_counts(&prepared, expressions::COUNTS);
         for (&argc, (status, stdout)) in expressions::COUNTS.iter().zip(results) {
             assert_eq!(status, case.expected(argc), "{case:?}, argc={argc}");
@@ -135,9 +134,7 @@ fn wraps_u64_arithmetic() {
         (0..program.values_count()).all(|at| program.class(ValueId::at(at)) != Class::Natural),
         "a word's arithmetic should not need runtime naturals"
     );
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let results = execute_counts(&program, &[1, 3]);
     let statuses: Vec<_> = results.iter().map(|(status, _)| *status).collect();
     assert_eq!(statuses, [31, 18]);
@@ -174,9 +171,7 @@ fn truncates_nat_conversions_to_low_bits() {
         })
         .count();
     assert_eq!(remainders, 0, "keeping the low bits should not divide");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     let statuses: Vec<_> = execute_counts(&program, &[1, 3])
         .into_iter()
         .map(|(status, _)| status)
@@ -230,9 +225,7 @@ fn prints_factorial_beyond_machine_width() {
          )",
     )
     .expect("a program with an unbounded number");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(
         execute(&program),
         (0, "265252859812191058636308480000000\n".to_owned())
@@ -269,9 +262,7 @@ fn preserves_large_frames_across_calls() {
         let status = b.binary(Binary::Mod, total, modulus);
         b.ret(&[status]);
     });
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     // One argument: one, and one to two hundred, is 20101.
     let expected = (1 + ELEMENT_COUNT * (ELEMENT_COUNT + 1) / 2) % 97;
     assert_eq!(execute(&program).0, i32::try_from(expected).unwrap());
@@ -298,9 +289,7 @@ fn computes_wide_numbers_using_multiple_words() {
          )",
     )
     .expect("a program with numbers wider than a small word");
-    let program = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let program = prepare(&TARGET, &program).expect("this target must support the test program");
     // One argument: 70001, twice 140002, thrice 210003, less once 140002,
     // over seven 30000.
     assert_eq!(execute(&program).0, 7);
@@ -326,9 +315,7 @@ fn stores_long_string_once() {
             "a".repeat(length)
         );
         let program = read(&source).expect("a program holding a long string");
-        TARGET
-            .prepare(&program)
-            .expect("this target must support the test program")
+        prepare(&TARGET, &program).expect("this target must support the test program")
     };
     let (short, long) = (program(1000), program(4000));
     let grown = bytes(&long).len() - bytes(&short).len();
@@ -346,8 +333,7 @@ fn evaluates_expression_example_from_argc() {
     let unknown = "wrote = host.stdout.write_some!([])\n  count = wrote.ok_or(0) + 1";
     assert!(source.contains(unknown));
     let source = source.replace(unknown, "args = host.args!()\n  count = args.size()");
-    let program = TARGET
-        .prepare(&read(&source).unwrap())
+    let program = prepare(&TARGET, &read(&source).unwrap())
         .expect("this target must support the test program");
     let counts = [1, 2, 3, 31, 32, 33];
     for (argc, (status, stdout)) in counts.into_iter().zip(execute_counts(&program, &counts)) {
@@ -405,9 +391,8 @@ fn passes_zero_width_scalars_through_calls_and_joins() {
                 .any(|at| { program.class(ValueId::at(at)) == Class::fixed(0) })
         );
         // Unoptimized, the host is forwarded whole, arguments and all.
-        let program = TARGET
-            .prepare(&program)
-            .expect("this target must support the test program");
+        let program =
+            prepare(&TARGET, &program).expect("this target must support the test program");
         let counts = [1, 2, 3, 33];
         for (argc, (status, stdout)) in counts.into_iter().zip(execute_counts(&program, &counts)) {
             assert_eq!(
@@ -515,9 +500,8 @@ fn shifts_by_runtime_distances() {
                 pairs.push((max >> top, top));
             }
             let program = programs::arithmetic::cases(bits, op, &pairs);
-            let prepared = TARGET
-                .prepare(&program)
-                .expect("this target must support the test program");
+            let prepared =
+                prepare(&TARGET, &program).expect("this target must support the test program");
             assert_eq!(status(&prepared), 0, "{bits} {op:?}");
         }
     }
@@ -639,9 +623,7 @@ fn runs_every_rung_across_argument_counts() {
     const COUNTS: &[u16] = &[1, 3, 4, 5, 62];
     for (name, text) in LADDER {
         let program = read(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let program = TARGET
-            .prepare(&program)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let program = prepare(&TARGET, &program).unwrap_or_else(|e| panic!("{name}: {e}"));
         for (&argc, (status, stdout)) in COUNTS.iter().zip(execute_counts(&program, COUNTS)) {
             let said = if name == "a greeting" {
                 "Hello, world!"

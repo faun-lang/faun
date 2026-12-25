@@ -21,7 +21,7 @@ use faun_diagnostics::commands::refused_by_target;
 use faun_frontend::Snapshot;
 use faun_frontend::platform::Platform;
 use faun_machine::ir;
-use faun_machine::targets::{SymbolTable, Target};
+use faun_machine::targets::{self, SymbolTable, Target};
 
 /// Compiles against the standard library and the target's host checked when
 /// this crate was built, rather than check them again for each program.
@@ -97,9 +97,7 @@ pub fn compile_barb(
 ) -> Result<Vec<u8>, Diagnostic> {
     let optimized = optimize(barb, target);
     let machine = lower_to_machine_ir(&optimized, target)?;
-    target
-        .compile_machine_ir_with(&machine, symbols)
-        .map_err(refused_by_target)
+    targets::compile(target, &machine, symbols).map_err(refused_by_target)
 }
 
 /// Record the choices made during optimization, lowering and target preparation.
@@ -116,9 +114,7 @@ pub fn report(
     let machine =
         faun_machine::lower_to_machine_ir_reported(&optimized, &target.routines(), report)
             .map_err(Diagnostic::compiler_bug)?;
-    target
-        .prepare_reported(&machine, report)
-        .map_err(refused_by_target)
+    targets::prepare_reported(target, &machine, report).map_err(refused_by_target)
 }
 
 #[cfg(test)]

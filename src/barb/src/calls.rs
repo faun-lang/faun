@@ -7,10 +7,10 @@
 //! breaker, a definition kept whole; folding reads each definition after
 //! what it calls, so a caller meets its callees' answers.
 
-use super::facts::Recognised;
 use super::index::Id;
 use super::model::{Body, Expr, FnId};
 use super::program::Program;
+use super::recognised::Recognised;
 
 /// The definitions expanding a call of must not, so that expanding every
 /// other one ends: in each round of calls, one that calls itself, and

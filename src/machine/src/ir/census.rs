@@ -9,7 +9,7 @@ use super::{
     Binary, Builder, Class, Exit, FunctionId, Offset, Op, Program, Relation, Returns, Terminator,
     ValueId, Width,
 };
-use crate::targets::Target;
+use crate::targets::{Accepted, Legalized, Target};
 use Class::{Address as A, Word as W};
 
 pub const END: u64 = 0;
@@ -26,32 +26,30 @@ const BUFFER: u64 = 4000;
 /// # Errors
 /// Returns target preparation or validation errors.
 pub fn prepare(
-    mut program: Program,
     target: &dyn Target,
+    mut program: Program,
     fd: u64,
-) -> Result<(Program, Vec<String>), String> {
+) -> Result<(Accepted<'_>, Vec<String>), String> {
     if target.name() != "x86_64-linux" {
         return Err("census requires x86_64-linux".into());
     }
     let emit = writer(&mut program, fd);
     program.census = Some(emit);
-    let mut sites = Vec::new();
-    let out = crate::targets::prepare_watching(target, &program, None, None, Some(&mut sites))?;
-    Ok((out, sites))
+    let watch: super::Watch<'_> = &mut |_, _| {};
+    let mut legalized = Legalized::of(target, &program, None, &mut *watch)?;
+    let (program, sites) = instrument(&legalized.program, emit);
+    legalized.program = program;
+    Ok((legalized.optimize(watch)?, sites))
 }
 
-pub(crate) fn instrument(source: &Program, sites: &mut Vec<String>) -> Program {
-    let Some(emit) = source.census else {
-        return source.clone();
-    };
+fn instrument(source: &Program, emit: FunctionId) -> (Program, Vec<String>) {
     let mut pass = Census {
         caller: source.entry(),
         sites: Vec::new(),
         emit,
     };
     let out = rewrite::rebuild(source, &mut pass);
-    *sites = pass.sites;
-    out
+    (out, pass.sites)
 }
 
 // Five little-endian words per event. A batch fits in Linux PIPE_BUF.

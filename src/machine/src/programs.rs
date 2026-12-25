@@ -7,8 +7,7 @@
 //! stored and read back, an arm that leaves. A target has to lay all of it out whether or not anything
 //! above can ask for it.
 //!
-//! Nothing here names a machine. What each becomes is a question for
-//! whichever target is passed one, and every target is passed all of them.
+//! The programs are the same for every target.
 
 #[path = "programs/abi.rs"]
 pub mod abi;
@@ -33,6 +32,7 @@ use crate::ir::Class::Word;
 use crate::ir::{
     Binary, Builder, Class, FunctionId, Offset, Program, Relation, Returns, TypeId, ValueId, Width,
 };
+use crate::targets::{Accepted, SymbolTable, Target};
 use barb::constructor;
 use barb::parameter;
 
@@ -43,6 +43,18 @@ pub const CELLS: TypeId = TypeId(0);
 
 /// The type of every buffer a test builds by hand.
 pub const BUFFERS: TypeId = TypeId(1);
+
+/// The image of `program`, without preparing it first.
+///
+/// # Panics
+/// If `target` rejects the program or it is too large.
+#[must_use]
+pub fn image(target: &dyn Target, program: &Program) -> Vec<u8> {
+    Accepted::by(target, program.clone())
+        .expect("a program the target accepts")
+        .emit(SymbolTable::Omitted)
+        .expect("a program that fits the target")
+}
 
 /// A program of an entry named `entry`, whose cells are of [`CELLS`] and
 /// whose buffers are of [`BUFFERS`].

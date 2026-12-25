@@ -7,7 +7,6 @@
 
 use super::ast::Span;
 use super::error::SyntaxError;
-use super::grammar::is_name;
 use super::lex::{BYTE_ORDER_MARK, Kind, Token};
 use super::unexpected::unclosed;
 use faun_diagnostics::syntax::tokens as token_errors;
@@ -250,7 +249,7 @@ impl Brackets<'_> {
     fn begins_definition(&self, at: usize) -> bool {
         match self.tokens[at].kind {
             Kind::KwExpect | Kind::KwImport | Kind::KwExport => true,
-            kind if is_name(kind) => self
+            kind if kind.is_name() => self
                 .tokens
                 .get(at + 1)
                 .is_some_and(|next| matches!(next.kind, Kind::Colon | Kind::Eq | Kind::CallParen)),

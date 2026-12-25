@@ -17,8 +17,8 @@ pub(super) fn fuse(p: &mut Program) {
 // A later child may be skipped by a failing fold. Computing its answer
 // early is safe only because this fold consists of total primitives and
 // recursive calls on strict subtrees. Its own choice of error is preserved.
-fn candidate(p: &mut Program) -> Option<(FnId, Vec<Arm>, Vec<TypeId>)> {
-    let known = p.recognised().clone();
+fn candidate(p: &Program) -> Option<(FnId, Vec<Arm>, Vec<TypeId>)> {
+    let known = p.recognised();
     p.function_ids().find_map(|id| {
         let &[input] = p.params(id) else { return None };
         let arms = super::reader(p, &known, id, UseOfChildren::Conditional)?;

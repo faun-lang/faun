@@ -15,8 +15,9 @@ mod system;
 #[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
 mod tests;
 
-use faun_machine::ir::Program;
-use faun_machine::targets::{ImageFile, Instructions, SymbolTable, Target, Tuning, find_routine};
+use faun_machine::targets::{
+    Accepted, ImageFile, Instructions, SymbolTable, Target, Tuning, find_routine,
+};
 
 pub(crate) const WORD_BITS: u16 = 64;
 
@@ -58,6 +59,7 @@ impl Target for Aarch64Macos {
             wide_product: true, // umulh
             digit_runs: true,   // adcs and sbcs
             select: true,       // csel
+            frame_slots: true,
             floats: true,
             // fmadd is in the base instruction set.
             fused: faun_machine::platform::Fused::Native,
@@ -83,41 +85,28 @@ impl Target for Aarch64Macos {
         }
     }
 
-    fn emit(&self, program: &Program) -> Vec<u8> {
-        self.emit_with(program, SymbolTable::Omitted)
-    }
-
-    fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
-        let mut selected =
-            select::select(program).expect("accepted machine IR has an aarch64 selection");
+    fn emit(&self, program: Accepted<'_>, symbols: SymbolTable) -> Result<Vec<u8>, String> {
+        let mut program = program.into_program();
+        let mut selected = select::select(&program)?;
         // dyld passes the arguments' count and address in registers, so the
         // start keeps them in two words of globals for the program to read.
         // dyld writes the address of each imported function to a word of
         // globals, which the program calls through.
         let imports = selected.imports();
-        let extended;
-        let program = if selected.reads_arguments() || !imports.is_empty() {
-            let mut with_slots = program.clone();
-            if selected.reads_arguments() {
-                selected.arguments = Some(with_slots.global(&[0; 16]));
-            }
-            if !imports.is_empty() {
-                let table = vec![0; imports.functions.len() * 8];
-                selected.import_table = Some(with_slots.global(&table));
-            }
-            extended = with_slots;
-            &extended
-        } else {
-            program
-        };
-        let allocated =
-            select::allocate(&selected).expect("accepted machine IR has an aarch64 allocation");
+        if selected.reads_arguments() {
+            selected.arguments = Some(program.global(&[0; 16]));
+        }
+        if !imports.is_empty() {
+            let table = vec![0; imports.functions.len() * 8];
+            selected.import_table = Some(program.global(&table));
+        }
+        let allocated = select::allocate(&selected)?;
         let code = encode::encode(&allocated);
         let bound = selected.import_table.map(|table| macho::Bound {
             imports: &imports,
             table,
         });
-        macho::image(&code, program, symbols, bound)
+        Ok(macho::image(&code, &program, symbols, bound))
     }
 
     fn image_file(&self) -> ImageFile {

@@ -62,13 +62,7 @@ pub(crate) fn legalize_reporting(
     mut report: Option<&mut super::Report>,
 ) -> Result<Program, String> {
     validate_between_passes(source)?;
-    let placed = super::insert_claims(
-        source,
-        config.word_bits,
-        config.heap,
-        config.reference_counts == natural::ReferenceCounts::Inline,
-        &mut |_, _| {},
-    );
+    let placed = super::insert_claims(source, &config);
     validate_between_passes(&placed).map_err(|error| format!("after placing claims: {error}"))?;
     let source = &placed;
     if !matches!(config.word_bits, 16 | 32 | 64) {

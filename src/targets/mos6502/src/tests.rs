@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use faun_machine::ir::{
     Binary, Builder, Class, Direction, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
-use faun_machine::targets::Target;
+use faun_machine::programs::image;
+use faun_machine::targets::{Accepted, SymbolTable, Target, compile, prepare};
 
 use crate::{Mos6502, T0, T1};
 use shared::{narrow, wide};
@@ -18,9 +19,7 @@ const TARGET: Mos6502 = Mos6502::Sim65;
 const RUNNER: Option<&str> = Some("sim65");
 
 fn code(program: &Program) -> Vec<u8> {
-    TARGET
-        .compile_machine_ir(program)
-        .expect("scalar compilation")
+    compile(&TARGET, program, SymbolTable::Omitted).expect("scalar compilation")
 }
 
 #[test]
@@ -617,9 +616,7 @@ fn byte_arm_result_read_in_full() {
          )",
     )
     .expect("a program");
-    let prepared = TARGET
-        .prepare(&program)
-        .expect("this target must support the test program");
+    let prepared = prepare(&TARGET, &program).expect("this target must support the test program");
     assert_eq!(shared::execute(&prepared), (0, "223\n".to_owned()));
 }
 
@@ -724,30 +721,29 @@ fn byte_arm_result_in_pair_read_in_full() {
 #[test]
 fn runs_select_programs() {
     for (name, program, status) in faun_machine::programs::selects::narrow() {
-        let refused = TARGET.accepts(&program).unwrap_err();
-        assert!(refused.contains("chooses by a branch"), "{refused}");
-        let prepared = TARGET.prepare(&program).expect("a program that chooses");
+        let refused = Accepted::by(&TARGET, program.clone()).unwrap_err();
+        assert!(refused.contains("cannot run Select"), "{refused}");
+        let prepared = prepare(&TARGET, &program).expect("a program that chooses");
         assert_eq!(shared::execute(&prepared).0, i32::from(status), "{name}");
     }
 }
 
 #[test]
 fn rejects_frame_slots() {
-    let refused = TARGET
-        .accepts(&faun_machine::programs::frames::lends_a_slot())
-        .unwrap_err();
-    assert!(refused.contains("`Op::Frame`"), "{refused}");
+    let refused =
+        Accepted::by(&TARGET, faun_machine::programs::frames::lends_a_slot()).unwrap_err();
+    assert!(refused.contains("cannot run Frame"), "{refused}");
 }
 
 #[test]
 fn rejects_values_wider_than_16_bits() {
-    assert!(TARGET.accepts(&wide(4)).is_ok());
-    let refused = TARGET.accepts(&wide(70_000)).unwrap_err();
+    assert!(Accepted::by(&TARGET, wide(4)).is_ok());
+    let refused = Accepted::by(&TARGET, wide(70_000)).unwrap_err();
     assert!(
         refused.contains("the constant 70000 does not fit in 16 bits"),
         "{refused}"
     );
-    let refused = TARGET.accepts(&narrow(32)).unwrap_err();
+    let refused = Accepted::by(&TARGET, narrow(32)).unwrap_err();
     assert!(
         refused.contains("holds numbers of up to 16 bits, but this value needs 32 bits"),
         "{refused}"
@@ -761,9 +757,7 @@ fn sets_stack_only_when_program_calls() {
     // ldx #$FF, txs.
     const SETS_IT: &[u8] = &[0xA2, 0xFF, 0x9A];
     let sets_stack = |program: &Program| {
-        let image = TARGET
-            .compile_machine_ir(program)
-            .expect("scalar compilation");
+        let image = compile(&TARGET, program, SymbolTable::Omitted).expect("scalar compilation");
         let code = 12 + crate::globals_offset(program) + program.globals().len();
         image[code..].starts_with(SETS_IT)
     };
@@ -1089,11 +1083,10 @@ fn run_reporting(program: &Program) -> Run {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).expect("a directory to run in");
-    let prepared = TARGET
-        .prepare(program)
-        .expect("this target must support the test program");
-    let image = TARGET.emit(&prepared);
+    let prepared = prepare(&TARGET, program).expect("this target must support the test program");
+    let image = image(&TARGET, &prepared);
     let path = TARGET
+        .image_file()
         .write(&image, &dir.join("program"))
         .expect("somewhere to write it");
     let mut child = Command::new(RUNNER.expect("a simulator"))
@@ -1231,7 +1224,7 @@ fn heap_takes_what_frames_leave() {
             b.ret(&[pages]);
         });
         // The frames' top is `$FD00`, and the image is loaded at `$0200`.
-        let image = TARGET.compile_machine_ir(&program).expect("a program");
+        let image = compile(&TARGET, &program, SymbolTable::Omitted).expect("a program");
         let room = (0xFD00 - 0x0200 - image.len()) / 256;
         let expected = i32::try_from(room * quarters / 4).expect("a few pages");
         let pages = run_reporting(&program).status.expect("a status");
@@ -1308,12 +1301,12 @@ fn chain_result(links: u64, kept: u64) -> u16 {
 
 #[test]
 fn rejects_acyclic_calls_deeper_than_stack() {
-    let refused = TARGET.prepare(&chain(140, 0, 0)).unwrap_err();
+    let refused = compile(&TARGET, &chain(140, 0, 0), SymbolTable::Omitted).unwrap_err();
     assert_eq!(
         refused,
         "mos6502-sim65 supports 128 hardware return addresses, but calls from `main` to `link139` require 141"
     );
-    let refused = TARGET.prepare(&chain(128, 0, 0)).unwrap_err();
+    let refused = compile(&TARGET, &chain(128, 0, 0), SymbolTable::Omitted).unwrap_err();
     assert!(refused.contains("require 129"), "{refused}");
 }
 
@@ -1336,15 +1329,19 @@ fn rejects_acyclic_frames_too_deep_for_memory() {
     const LINKS: u64 = 4;
     const KEPT: u64 = 60;
     let code = |filler: usize| {
-        let image = TARGET
-            .compile_machine_ir(&chain(LINKS, KEPT, filler))
+        let image = compile(&TARGET, &chain(LINKS, KEPT, filler), SymbolTable::Omitted)
             .expect("a chain that fits");
         image.len() - filler
     };
     // The frames' top is `$FD00`, and the image is loaded at `$0200`.
     let rest = code(1);
     let room = |left: usize| 0xFD00 - 0x0200 - rest - left;
-    let refused = TARGET.prepare(&chain(LINKS, KEPT, room(100))).unwrap_err();
+    let refused = compile(
+        &TARGET,
+        &chain(LINKS, KEPT, room(100)),
+        SymbolTable::Omitted,
+    )
+    .unwrap_err();
     assert!(
         refused.starts_with("mos6502-sim65 frames from `main` down to `link2` take "),
         "{refused}"
@@ -1378,7 +1375,7 @@ fn reaches_through_frame_pointer(image: &[u8]) -> bool {
 fn fixes_frames_that_never_recur() {
     for (links, kept, fixed) in [(4, 4, true), (2, 80, false)] {
         let program = chain(links, kept, 0);
-        let image = TARGET.compile_machine_ir(&program).expect("a chain");
+        let image = compile(&TARGET, &program, SymbolTable::Omitted).expect("a chain");
         assert_eq!(
             reaches_through_frame_pointer(&image),
             !fixed,
@@ -1400,7 +1397,7 @@ fn fixes_frames_that_never_recur() {
         let result = b.call(down, &[three]);
         b.ret(&result);
     });
-    let image = TARGET.compile_machine_ir(&program).expect("a countdown");
+    let image = compile(&TARGET, &program, SymbolTable::Omitted).expect("a countdown");
     assert!(reaches_through_frame_pointer(&image), "a recursive call");
     // 3 + 2 + 1, times 1 + 2 + 3 + 4.
     assert_eq!(run_reporting(&program).status, Some(60));

@@ -8,9 +8,10 @@ use std::rc::Rc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::facts::{Operation, Recognised, SequenceOperation};
+use super::facts::{Operation, SequenceOperation};
 use super::model::{Body, CtorId, Expr, ExprId, FnId, TypeId};
 use super::program::Program;
+use super::recognised::Recognised;
 use super::{Shape, shape, single_field};
 use crate::Bounds;
 
@@ -308,13 +309,13 @@ pub(super) fn extract(
                     let external = assumed.external_result(program, id);
                     Evaluation::Known(seeds.value(result, external.bounds, external.name))
                 }
-                Some(_) if let Some(operation) = recognised.operations[at] => {
+                Some(_) if let Some(operation) = recognised.operation(id) => {
                     Evaluation::Operation(operation, tags(program, operation))
                 }
-                Some(_) if recognised.sequences[at] == Some(SequenceOperation::Length) => {
+                Some(_) if recognised.sequence(id) == Some(SequenceOperation::Length) => {
                     Evaluation::Known(assumed.length.unwrap_or(Bounds::ANY))
                 }
-                Some(_) if recognised.tags[at] == Some(super::TagConversion::Natural) => {
+                Some(_) if recognised.tag_conversion(id) == Some(super::TagConversion::Natural) => {
                     Evaluation::Capped(Bounds::ANY)
                 }
                 Some(body) => {
@@ -325,7 +326,7 @@ pub(super) fn extract(
                             program,
                             body,
                             params.len(),
-                            &recognised.operations,
+                            recognised,
                         ),
                         sites: params.len(),
                         known: vec![None; params.len()],
@@ -689,7 +690,7 @@ impl Reading<'_> {
 
     fn call(&mut self, called: FnId, args: super::Range) -> Kind {
         let args = self.atoms(args);
-        let operation = self.recognised.operations[called.index()];
+        let operation = self.recognised.operation(called);
         if operation == Some(Operation::Mod)
             && let Some(Some(divisor)) = args.get(1).map(|&at| self.known[at])
             && divisor > 0
@@ -709,11 +710,11 @@ impl Reading<'_> {
                     operation,
                     tags: tags(self.program, operation),
                 }),
-                sequence: self.recognised.sequences[called.index()],
+                sequence: self.recognised.sequence(called),
             },
             float: self.float_bounds(called),
-            count: self.recognised.counts[called.index()],
-            truncation: self.recognised.truncations[called.index()],
+            count: self.recognised.bit_count(called),
+            truncation: self.recognised.truncation(called),
             exit: if self.program.ctors(function.result).is_empty() {
                 CallExit::Diverges
             } else {
@@ -908,11 +909,11 @@ fn collect_tag_uses(
     program: &Program,
     body: Body,
     params: usize,
-    operations: &[Option<Operation>],
+    recognised: &Recognised,
 ) -> HashSet<ExprId> {
     let mut found = TagUses {
         program,
-        operations,
+        recognised,
         scope: vec![None; params],
         aliases: HashMap::default(),
         compared: HashMap::default(),
@@ -944,7 +945,7 @@ fn collect_tag_uses(
 
 struct TagUses<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     scope: Vec<Option<ExprId>>,
     aliases: HashMap<ExprId, ExprId>,
     compared: HashMap<ExprId, Vec<ExprId>>,
@@ -954,7 +955,7 @@ struct TagUses<'a> {
 impl TagUses<'_> {
     fn call(&mut self, id: ExprId, callee: FnId, args: super::model::Range) {
         if matches!(
-            self.operations.get(callee.index()).copied().flatten(),
+            self.recognised.operation(callee),
             Some(Operation::LessThan { .. } | Operation::Equals { .. })
         ) {
             let bindings = self

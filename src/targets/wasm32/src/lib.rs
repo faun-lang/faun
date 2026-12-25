@@ -8,7 +8,7 @@ mod system;
 mod tests;
 
 use faun_machine::ir::Program;
-use faun_machine::targets::{ImageFile, Instructions, Target, find_routine};
+use faun_machine::targets::{Accepted, ImageFile, Instructions, SymbolTable, Target, find_routine};
 
 const I32: u8 = 0x7F;
 const I64: u8 = 0x7E;
@@ -62,6 +62,7 @@ impl Target for Wasm32Wasi {
             shifts: faun_machine::ir::RegisterShifts::Supported,
             floats: true,
             select: true,
+            frame_slots: true,
             counts: barb::Counts::ALL,
             blocks: faun_machine::ir::block::Native::Moves(
                 faun_machine::ir::block::Placement::Inline,
@@ -70,40 +71,38 @@ impl Target for Wasm32Wasi {
         }
     }
 
-    fn limits(&self, program: &Program) -> Result<(), String> {
-        // No body has more locals than the program has values, but for the
-        // few it is lowered with.
-        if program.values_count() + 100 <= LOCAL_COUNT {
-            return Ok(());
-        }
-        let code = lower::lower(program);
-        let functions = program.functions().iter();
-        for (function, body) in functions.filter(|f| f.body().is_some()).zip(&code.bodies) {
-            let locals = [body.locals, body.wides, body.doubles].iter().sum::<u32>();
-            let locals = usize::try_from(locals).expect("a count fits") + body.params.len();
-            let name = program.name(function.name);
-            if locals > LOCAL_COUNT {
-                return Err(format!(
-                    "`{name}` holds {locals} values, and a WebAssembly function has at most {LOCAL_COUNT}"
-                ));
-            }
-            if body.code.len() > BODY_BYTES {
-                return Err(format!(
-                    "`{name}` is {} bytes of code, and a WebAssembly function has at most {BODY_BYTES}",
-                    body.code.len()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn emit(&self, program: &Program) -> Vec<u8> {
-        module::encode(&lower::lower(program))
+    /// The module has no name section.
+    fn emit(&self, program: Accepted<'_>, _symbols: SymbolTable) -> Result<Vec<u8>, String> {
+        let code = lower::lower(&program);
+        check_engine_limits(&program, &code)?;
+        Ok(module::encode(&code))
     }
 
     fn image_file(&self) -> ImageFile {
         ImageFile::Data(".wasm")
     }
+}
+
+/// Checks each function against the limits that every engine sets.
+fn check_engine_limits(program: &Program, code: &Code) -> Result<(), String> {
+    let functions = program.functions().iter();
+    for (function, body) in functions.filter(|f| f.body().is_some()).zip(&code.bodies) {
+        let locals = [body.locals, body.wides, body.doubles].iter().sum::<u32>();
+        let locals = usize::try_from(locals).expect("a count fits") + body.params.len();
+        let name = program.name(function.name);
+        if locals > LOCAL_COUNT {
+            return Err(format!(
+                "`{name}` holds {locals} values, and a WebAssembly function has at most {LOCAL_COUNT}"
+            ));
+        }
+        if body.code.len() > BODY_BYTES {
+            return Err(format!(
+                "`{name}` is {} bytes of code, and a WebAssembly function has at most {BODY_BYTES}",
+                body.code.len()
+            ));
+        }
+    }
+    Ok(())
 }
 
 struct Code {
