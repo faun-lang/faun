@@ -694,6 +694,57 @@ fn keeps_a_write_read_before_it_is_written_over() {
     assert_eq!(lists, [0, 3]);
 }
 
+/// How many matches read the list of a definition that asks whether it is
+/// empty, passes it to `then`, and turns the answer round, once simplified.
+fn asked_if_empty(then: impl Fn(&mut Builder, &Walks, Atom) -> Atom) -> usize {
+    let (mut p, w) = walks();
+    let pair = p.declare_type("Pair");
+    p.define_type(pair, &[constructor("Pair", &[w.list, w.bool_])]);
+    let both = p.ctor_at(pair, 0);
+    let asked = p.declare("asked", &[w.list], pair);
+    p.define(asked, |b, args| {
+        let empty = b.match_(args[0], w.list, |b, ctor, _| {
+            b.con(if ctor == w.nil { w.true_ } else { w.false_ }, &[])
+        });
+        let after = then(b, &w, args[0]);
+        let filled = b.match_(empty, w.bool_, |b, ctor, _| {
+            b.con(if ctor == w.true_ { w.false_ } else { w.true_ }, &[])
+        });
+        b.con(both, &[after, filled])
+    });
+    crate::fixture::enter(&mut p, &[asked]);
+    validate(&p).unwrap();
+    let original = p.clone();
+    crate::normalize::simplify(&mut p);
+    validate(&p).unwrap();
+    for values in [&[][..], &[4], &[4, 5]] {
+        let args = vec![w.list_of(&original, values)];
+        let expected = run(&original, asked, args.clone(), &mut vec![]);
+        assert_eq!(run(&p, asked, args, &mut vec![]), expected);
+    }
+    crate::walk::within(&p, p.function(asked).body().unwrap())
+        .filter(|&expr| matches!(p.expr(expr), Expr::Match(on, _) if on.0.index() == 0))
+        .count()
+}
+
+/// A question about a list whose answer is turned round is asked again the
+/// other way round, unless a call since may have used the list up, which it
+/// would then have to copy.
+#[test]
+fn asks_again_only_of_a_list_not_used_up() {
+    let used_up = asked_if_empty(|b, w, list| {
+        let empty = b.con(w.nil, &[]);
+        b.call(w.bump, &[list, empty])
+    });
+    let read = asked_if_empty(|b, w, list| {
+        let zero = b.con(w.zero, &[]);
+        let total = b.call(w.total, &[list, zero]);
+        let empty = b.con(w.nil, &[]);
+        b.con(w.cons, &[total, empty])
+    });
+    assert_eq!((used_up, read), (1, 2));
+}
+
 /// Declare a walk swapping an element of a list, putting back in its place
 /// `left` of the value passed.
 fn swap(p: &mut Program, w: &Walks, left: impl Fn(&mut Builder, Atom) -> Atom) -> FnId {

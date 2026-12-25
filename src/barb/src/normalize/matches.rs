@@ -2,7 +2,7 @@
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Step::Done};
-use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Local, Program, Range, walk};
+use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, vacate, walk};
 
 use super::locals::Locals;
 use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
@@ -335,7 +335,9 @@ impl Rewrite<'_> {
     /// before it answers with tags, as taking a number apart to compare it
     /// does: that match again, each arm evaluating what it did and
     /// answering with the tags this one turns its answer into. The first
-    /// match is left for cleanup, nothing reading it any more.
+    /// match is left for cleanup, nothing reading it any more. Where a call
+    /// since may have used up what the other match reads, asking again would
+    /// keep it, and have the call copy it.
     fn composed_within(&mut self, scope: &mut Scope, site: &Matching) -> Option<MatchStep> {
         let level = site.scrutinee.0.index();
         let Expr::Match(on, inner) = self.written_as(site.scrutinee)? else {
@@ -351,6 +353,9 @@ impl Rewrite<'_> {
                 tree.mapped(&|tag| turned(&outer, tag))
             })
             .collect::<Option<Vec<_>>>()?;
+        if self.used_up_since(level, scope) {
+            return None;
+        }
         let mut found = vec![];
         for (arm, tree) in inner.iter().zip(trees) {
             let fields = self.program.fields(arm.ctor).len();
@@ -663,14 +668,42 @@ impl Rewrite<'_> {
 
     /// Whether `atom` was written as a call that may write a list in place.
     fn writes_sequence(&self, atom: Atom) -> bool {
+        matches!(self.written_as(atom), Some(Expr::Call(called, _)) if self.writes(called))
+    }
+
+    /// Whether `called` may write a list in place.
+    fn writes(&self, called: FnId) -> bool {
         use crate::SequenceOperation::{Append, Prepend, Replace, ReverseOnto};
         matches!(
-            self.written_as(atom),
-            Some(Expr::Call(called, _)) if matches!(
-                self.recognised.sequences[called.index()],
-                Some(Append | Prepend | Replace | ReverseOnto)
-            )
+            self.recognised.sequences[called.index()],
+            Some(Append | Prepend | Replace | ReverseOnto)
         )
+    }
+
+    /// Whether a call written after the local at `level` is passed a list or a
+    /// tree that the local's expression reads, and may hand it back changed.
+    fn used_up_since(&self, level: usize, scope: &Scope) -> bool {
+        let program = &*self.program;
+        let Some(asked) = self.wrote(Atom(Local::at(level))) else {
+            return false;
+        };
+        let since = self.written[level + 1..scope.level].iter().flatten();
+        walk::nested(program, since.copied()).any(|expr| {
+            let Expr::Call(callee, args) = program.expr(expr) else {
+                return false;
+            };
+            if self.recognised.is_recognised(callee) && !self.writes(callee) {
+                return false;
+            }
+            let result = program.function(callee).result;
+            let params = program.params(callee).iter();
+            program.atoms(args).iter().zip(params).any(|(arg, &ty)| {
+                arg.0.index() < level
+                    && walk::reads(program, walk::nested(program, [asked]), arg.0.index()) > 0
+                    && vacate::holds_storage(program, ty, &mut Vec::new())
+                    && vacate::holds(program, result, ty, &mut Vec::new())
+            })
+        })
     }
 
     fn nothing_built(&self, expr: ExprId) -> bool {

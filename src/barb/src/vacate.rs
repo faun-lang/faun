@@ -453,7 +453,7 @@ pub(super) fn exprs(program: &Program, body: Body) -> Vec<ExprId> {
 }
 
 /// Whether a value of `ty` can hold a `wanted`.
-fn holds(program: &Program, ty: TypeId, wanted: TypeId, seen: &mut Vec<TypeId>) -> bool {
+pub(super) fn holds(program: &Program, ty: TypeId, wanted: TypeId, seen: &mut Vec<TypeId>) -> bool {
     if ty == wanted {
         return true;
     }
