@@ -36,7 +36,7 @@ pub fn prepare(
     let emit = writer(&mut program, fd);
     program.census = Some(emit);
     let mut sites = Vec::new();
-    let out = crate::targets::prepare_watching(target, &program, None, None, Some(&mut sites))?;
+    let out = crate::targets::prepare_watching(target, program, None, None, Some(&mut sites))?;
     Ok((out, sites))
 }
 

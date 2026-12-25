@@ -215,7 +215,7 @@ pub fn pass_names() -> impl Iterator<Item = &'static str> {
 
 pub(crate) fn prepare_watching<T: Target + ?Sized>(
     target: &T,
-    program: &Program,
+    program: Program,
     watch: Option<Watch<'_>>,
     report: Option<&mut ir::Report>,
     census: Option<&mut Vec<String>>,
@@ -228,11 +228,12 @@ pub(crate) fn prepare_watching<T: Target + ?Sized>(
     let layout = Layout {
         word_bits: machine.word,
     };
-    ir::validate_between_passes(program)?;
-    accepts_layout(target.name(), layout, program)?;
-    let fitted = ir::run(program.clone(), &machine, FITTING, &mut *watch);
+    ir::validate_between_passes(&program)?;
+    accepts_layout(target.name(), layout, &program)?;
+    let fitted = ir::run(program, &machine, FITTING, &mut *watch);
     ir::validate_between_passes(&fitted).map_err(|error| format!("after fitting: {error}"))?;
     let mut legalized = ir::legalize_reporting(&fitted, runtime_config(target), report)?;
+    drop(fitted);
     // Known word constants need the target width even without layout-dependent runtime objects.
     legalized.bind_layout(layout)?;
     let mut legalized = match census {

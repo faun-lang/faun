@@ -261,7 +261,7 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR, unsupported representations or target constraints.
     fn compile_machine_ir(&self, program: &Program) -> Result<Vec<u8>, String> {
-        self.compile_machine_ir_with(program, SymbolTable::Omitted)
+        self.compile_machine_ir_with(program.clone(), SymbolTable::Omitted)
     }
 
     /// [`Self::compile_machine_ir`], with symbols as [`Self::emit_with`]
@@ -271,10 +271,11 @@ pub trait Target: fmt::Debug {
     /// Reports invalid IR, unsupported representations or target constraints.
     fn compile_machine_ir_with(
         &self,
-        program: &Program,
+        program: Program,
         symbols: SymbolTable,
     ) -> Result<Vec<u8>, String> {
-        Ok(self.emit_with(&self.prepare(program)?, symbols))
+        let prepared = prepare_watching(self, program, None, None, None)?;
+        Ok(self.emit_with(&prepared, symbols))
     }
 
     /// Show ownership operations on the supplied machine IR. Preparation uses
@@ -300,7 +301,7 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or an unsupported representation.
     fn prepare(&self, program: &Program) -> Result<Program, String> {
-        prepare_watching(self, program, None, None, None)
+        prepare_watching(self, program.clone(), None, None, None)
     }
 
     /// [`Self::prepare`], passing the name of each of [`pass_names`] and the
@@ -310,7 +311,7 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or a representation this target cannot safely emit.
     fn prepare_watched(&self, program: &Program, watch: Watch<'_>) -> Result<Program, String> {
-        prepare_watching(self, program, Some(watch), None, None)
+        prepare_watching(self, program.clone(), Some(watch), None, None)
     }
 
     /// Fit and legalize while recording physical layouts and call contracts.
@@ -323,7 +324,7 @@ pub trait Target: fmt::Debug {
         report: &mut crate::ir::Report,
     ) -> Result<(), String> {
         report.call_abi(self.call_abi());
-        prepare_watching(self, program, None, Some(report), None)?;
+        prepare_watching(self, program.clone(), None, Some(report), None)?;
         Ok(())
     }
 

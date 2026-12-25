@@ -121,7 +121,7 @@ fn build_for(source: &Path, target: &dyn Target, floats: Floats) -> Vec<u8> {
     }
     let program = faun_driver::optimize(program, target);
     let built = faun_machine::lower_to_machine_ir(&program, &target.routines())
-        .and_then(|ir| target.compile_machine_ir_with(&ir, SymbolTable::Omitted));
+        .and_then(|ir| target.compile_machine_ir_with(ir, SymbolTable::Omitted));
     built.unwrap_or_else(|error| panic!("{} on {backend}: {error}", source.display()))
 }
 

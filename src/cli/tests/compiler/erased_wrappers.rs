@@ -71,7 +71,7 @@ fn image(package: &Package, target: &dyn Target) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("{}", error.message));
     let program = faun_driver::optimize(barb, target);
     faun_machine::lower_to_machine_ir(&program, &target.routines())
-        .and_then(|ir| target.compile_machine_ir_with(&ir, SymbolTable::Omitted))
+        .and_then(|ir| target.compile_machine_ir_with(ir, SymbolTable::Omitted))
         .unwrap()
 }
 

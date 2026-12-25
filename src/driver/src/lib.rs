@@ -97,8 +97,9 @@ pub fn compile_barb(
 ) -> Result<Vec<u8>, Diagnostic> {
     let optimized = optimize(barb, target);
     let machine = lower_to_machine_ir(&optimized, target)?;
+    drop(optimized);
     target
-        .compile_machine_ir_with(&machine, symbols)
+        .compile_machine_ir_with(machine, symbols)
         .map_err(refused_by_target)
 }
 
