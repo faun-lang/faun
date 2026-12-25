@@ -14,6 +14,20 @@ use faun_diagnostics::syntax::{blocks, conditions, definitions};
 /// A help shows no more of a program than this.
 const LONGEST_SHOWN: usize = 60;
 
+/// `max_size` for `MAX_SIZE` and for `MaxSize`.
+pub(crate) fn snake_case(name: &str) -> String {
+    let mut written = String::with_capacity(name.len() + 2);
+    let mut follows_lowercase = false;
+    for character in name.chars() {
+        if character.is_ascii_uppercase() && follows_lowercase {
+            written.push('_');
+        }
+        follows_lowercase = character.is_ascii_lowercase();
+        written.push(character.to_ascii_lowercase());
+    }
+    written
+}
+
 /// Returns the index of the first token on the row of the token at `at`.
 pub(crate) fn row_start(tokens: &[Token], source: &str, at: usize) -> usize {
     (0..=at)

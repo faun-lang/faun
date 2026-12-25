@@ -4,9 +4,9 @@
 //! since a wrong one costs the reader more than none.
 
 use super::error::SyntaxError;
-use super::grammar::snake_case;
 use super::lex::Kind;
 use super::nearby::is_short;
+use super::nearby::snake_case;
 use super::unexpected::Unexpected;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::definitions::NamedFunction;

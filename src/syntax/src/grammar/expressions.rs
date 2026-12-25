@@ -1,0 +1,573 @@
+use super::operators::{Infix, Level, Right, infix, unordered};
+use super::{Empty, Parsed, Parser, Spanned, finish, name, numeral};
+use crate::ast::{BinaryOp, Bound, Expr, ExprId, ExprKind, Name, Run, Span, StringPart, UnaryOp};
+use crate::error::{LateCheck, SyntaxError};
+use crate::lex::{Kind, Token};
+use crate::patterns::Taker;
+use faun_diagnostics::syntax::conditions::{self, NestedIf};
+use faun_diagnostics::syntax::expressions::{self, RangeEnd, SectionLambda};
+use faun_diagnostics::syntax::literals::{self, Padding};
+
+impl Parser<'_> {
+    pub(super) fn expr(&mut self) -> Parsed<ExprId> {
+        self.nested(|parser| match parser.peek() {
+            Kind::KwIf => parser.if_(),
+            Kind::KwReturn => Err(parser.unconditional_return()),
+            _ => parser.binary(None),
+        })
+    }
+
+    fn unconditional_return(&self) -> SyntaxError {
+        let before = self
+            .at
+            .checked_sub(1)
+            .map(|before| self.tokens[before].kind);
+        if before == Some(Kind::KwThen)
+            && let Some(message) = self.unexpected().return_after_then()
+        {
+            return self.here(message);
+        }
+        // The value of a body's own `if` is the body's.
+        let begins_body = matches!(before, Some(Kind::Arrow | Kind::LParen))
+            || self.unexpected().is_lambda_bar(self.at.saturating_sub(1))
+            || matches!(before, Some(Kind::KwThen | Kind::KwElse)) && self.is_in_body_if();
+        self.here(if self.breaks_line() || begins_body {
+            conditions::return_of_last_value()
+        } else {
+            conditions::return_needs_condition()
+        })
+    }
+
+    /// Whether the line is a function whose body is the `if` the token is in.
+    fn is_in_body_if(&self) -> bool {
+        self.unexpected().opener().is_none()
+            && self.tokens[self.line..self.at]
+                .windows(2)
+                .any(|pair| pair[0].kind == Kind::Arrow && pair[1].kind == Kind::KwIf)
+    }
+
+    /// Reads operators that bind tighter than `looser`, or all of them for `None`.
+    fn binary(&mut self, looser: Option<Level>) -> Parsed<ExprId> {
+        let left = self.operand()?;
+        self.binary_from(left, looser)
+    }
+
+    fn binary_from(&mut self, mut left: ExprId, looser: Option<Level>) -> Parsed<ExprId> {
+        loop {
+            if self.peek() == Kind::KwIs && Some(Level::Is) > looser {
+                left = self.is(left)?;
+                continue;
+            }
+            let Some(Infix { op, right, .. }) =
+                infix(self.peek()).filter(|infix| Some(infix.level) > looser)
+            else {
+                return Ok(left);
+            };
+            self.wrap()?;
+            self.bump();
+            let right = self.nested(|parser| match right {
+                Right::Above(level) => parser.binary(Some(level)),
+                Right::Operand => parser.operand(),
+            })?;
+            self.ordered(left, op, right)?;
+            let span = self.tree[left].span.through(self.tree[right].span);
+            left = self.add(span, ExprKind::Binary { op, left, right });
+        }
+    }
+
+    /// Rejects `left op right` if it needs parentheses, as `a ^ b & c` does.
+    fn ordered(&self, left: ExprId, op: BinaryOp, right: ExprId) -> Parsed<()> {
+        let Some(unordered) = unordered(&self.tree, left, op, right) else {
+            return Ok(());
+        };
+        let second = self.token_after(self.tree[unordered.between()].span.end);
+        Err(SyntaxError::late(
+            LateCheck::Unordered,
+            second.span(),
+            unordered.message(&self.tree, self.source),
+        ))
+    }
+
+    /// The pattern after `is` is one operand, and so are its arms.
+    ///
+    /// Another `is` or a tighter operator after either is rejected rather
+    /// than read as one of the result.
+    fn is(&mut self, value: ExprId) -> Parsed<ExprId> {
+        self.wrap()?;
+        self.bump();
+        let written = self.nested(Self::operand)?;
+        let start = self.tree[value].span;
+        if let ExprKind::Arms(arms) = self.tree[written].kind {
+            let span = start.through(self.tree[written].span);
+            self.ends_test(span, ["x is (…)", "y"])?;
+            return Ok(self.add(span, ExprKind::Match(value, arms)));
+        }
+        if let Some(arms) = self.arms_within(written) {
+            let next = self.token_after(self.tree[arms].span.end);
+            let after = Span {
+                start: self.tree[arms].span.end,
+                end: self.tree[written].span.end,
+            };
+            let message = conditions::arms_need_parentheses(
+                next.text(self.source),
+                self.short(start),
+                self.short(after),
+            );
+            return Err(SyntaxError::late(
+                LateCheck::ValueAsPattern,
+                next.span(),
+                message,
+            ));
+        }
+        let next = self.current;
+        let pattern = self.patterns().pattern(written)?;
+        if next.kind == Kind::KwIs {
+            return Err(SyntaxError::late(
+                LateCheck::Unordered,
+                next.span(),
+                conditions::test_of_test(),
+            ));
+        }
+        let span = start.through(self.tree[pattern].span());
+        self.ends_test(span, ["x is pattern", "y"])?;
+        Ok(self.add(span, ExprKind::Is(value, pattern)))
+    }
+
+    /// The arms that a `?`, a call or a member follows.
+    fn arms_within(&self, mut value: ExprId) -> Option<ExprId> {
+        loop {
+            value = match self.tree[value].kind {
+                ExprKind::Arms(_) => return Some(value),
+                ExprKind::Try(value)
+                | ExprKind::Call(value, _)
+                | ExprKind::Member(value, _)
+                | ExprKind::Method {
+                    receiver: value, ..
+                } => value,
+                _ => return None,
+            }
+        }
+    }
+
+    /// Rejects `is` or a tighter operator after the test at `span`. A test too
+    /// long to repeat is shown as the first of `placeholders`.
+    fn ends_test(&self, span: Span, placeholders: [&str; 2]) -> Parsed<()> {
+        let next = self.current;
+        let is_tighter = infix(next.kind).is_some_and(|infix| infix.level > Level::Is);
+        if next.kind != Kind::KwIs && !is_tighter {
+            return Ok(());
+        }
+        let operand = self.unexpected().operand_after(self.at);
+        let sides = self.short(span).zip(operand).map(<[&str; 2]>::from);
+        Err(SyntaxError::late(
+            LateCheck::Unordered,
+            next.span(),
+            conditions::test_needs_parentheses(
+                next.text(self.source),
+                sides.unwrap_or(placeholders),
+            ),
+        ))
+    }
+
+    fn operand(&mut self) -> Parsed<ExprId> {
+        match self.peek() {
+            Kind::Minus => {
+                let token = self.bump();
+                let value = self.nested(Self::operand)?;
+                Ok(self.negated(token, value))
+            }
+            Kind::Bang => {
+                let token = self.bump();
+                let value = self.nested(Self::operand)?;
+                Ok(self.unary(UnaryOp::Not, token, value))
+            }
+            Kind::EqEq => self.equal(),
+            _ => {
+                let value = self.primary()?;
+                self.postfix(value)
+            }
+        }
+    }
+
+    /// A `-` before a range's first end, as in `-3..5`, is that end's sign.
+    fn negated(&mut self, token: Token, value: ExprId) -> ExprId {
+        let Expr { span, kind } = self.tree[value];
+        match kind {
+            ExprKind::Range {
+                start: Some(start),
+                end,
+            } if !start.negative => self.add(
+                token.span().through(span),
+                ExprKind::Range {
+                    start: Some(Bound {
+                        negative: true,
+                        ..start
+                    }),
+                    end,
+                },
+            ),
+            _ => self.unary(UnaryOp::Negate, token, value),
+        }
+    }
+
+    fn unary(&mut self, op: UnaryOp, token: Token, value: ExprId) -> ExprId {
+        let span = token.span().through(self.tree[value].span);
+        self.add(span, ExprKind::Unary(op, value))
+    }
+
+    fn postfix(&mut self, mut value: ExprId) -> Parsed<ExprId> {
+        loop {
+            if matches!(self.peek(), Kind::CallParen | Kind::Question | Kind::Dot) {
+                self.wrap()?;
+            }
+            value = match self.peek() {
+                Kind::CallParen => {
+                    let Spanned {
+                        value: arguments,
+                        span: end,
+                    } = self.arguments()?;
+                    let span = self.tree[value].span.through(end);
+                    self.add(span, ExprKind::Call(value, arguments))
+                }
+                Kind::Question => {
+                    let question = self.bump();
+                    let span = self.tree[value].span.through(question.span());
+                    self.add(span, ExprKind::Try(value))
+                }
+                Kind::Dot => self.member(value)?,
+                _ => return Ok(value),
+            };
+        }
+    }
+
+    fn equal(&mut self) -> Parsed<ExprId> {
+        let equals = self.bump();
+        let name = self.expect(Kind::Ident, "a name to compare with")?;
+        Ok(self.add(
+            equals.span().through(name.span()),
+            ExprKind::Equal(Name(name.span())),
+        ))
+    }
+
+    /// What follows a `.`: a builder's record, a range's end, or a member.
+    fn member(&mut self, value: ExprId) -> Parsed<ExprId> {
+        let before = self.tokens[self.at - 1].kind;
+        self.bump();
+        match self.peek() {
+            Kind::LBrace => return self.build(value),
+            Kind::Dot => return self.range(before, value),
+            _ => {}
+        }
+        let member = self.any_name()?;
+        self.not_an_exponent(before, value, member)?;
+        let start = self.tree[value].span;
+        if self.peek() != Kind::CallParen {
+            return Ok(self.add(
+                start.through(member.span()),
+                ExprKind::Member(value, name(member)),
+            ));
+        }
+        let Spanned {
+            value: arguments,
+            span: end,
+        } = self.arguments()?;
+        Ok(self.add(
+            start.through(end),
+            ExprKind::Method {
+                receiver: value,
+                name: name(member),
+                arguments,
+            },
+        ))
+    }
+
+    /// `1.e5` reads the member `e5` of `1`, which no numeral has.
+    fn not_an_exponent(&self, before: Kind, value: ExprId, member: Token) -> Parsed<()> {
+        let digits = member.text(self.source).strip_prefix(['e', 'E']);
+        let is_exponent = digits
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        let Expr { span, kind } = self.tree[value];
+        if !is_exponent
+            || before != Kind::Number
+            || !matches!(kind, ExprKind::Number(_))
+            || span.end + 1 != member.start
+        {
+            return Ok(());
+        }
+        let whole = span.text(self.source);
+        let exponent = member.text(self.source);
+        Err(SyntaxError::late(
+            LateCheck::Literal,
+            span.through(member.span()),
+            literals::decimal_needs_fraction(whole, exponent),
+        ))
+    }
+
+    /// The record after `.` is checked to be one without a base once the
+    /// tree is built.
+    fn build(&mut self, function: ExprId) -> Parsed<ExprId> {
+        let record = self.record()?;
+        let span = self.tree[function].span.through(self.tree[record].span);
+        Ok(self.add(span, ExprKind::Build { function, record }))
+    }
+
+    /// A range's second `.`, after its start's first: the start is a whole
+    /// number, a character or `_`, written alone.
+    fn range(&mut self, before: Kind, value: ExprId) -> Parsed<ExprId> {
+        let Expr { span, kind } = self.tree[value];
+        let start = match (before, kind) {
+            (Kind::Wild, ExprKind::Wild) => None,
+            (Kind::Number | Kind::Char, ExprKind::Number(numeral)) => Some(Bound {
+                numeral,
+                negative: false,
+            }),
+            _ => {
+                let first = span.text(self.source);
+                let last = self.unexpected().operand_after(self.at);
+                return Err(SyntaxError::new(
+                    span,
+                    expressions::range_of_values(RangeEnd::First { first, last }, false),
+                ));
+            }
+        };
+        self.bump();
+        self.no_name_as_range_end(span)?;
+        let Spanned {
+            value: end,
+            span: last,
+        } = self.range_end()?;
+        Ok(self.add(span.through(last), ExprKind::Range { start, end }))
+    }
+
+    /// `0..n`, whose first end is at `start`.
+    fn no_name_as_range_end(&self, start: Span) -> Parsed<()> {
+        if self.peek() != Kind::Ident {
+            return Ok(());
+        }
+        let context = self.unexpected();
+        let Some(last) = context.operand_after(self.at - 1) else {
+            return Ok(());
+        };
+        // `0`, two dots and the token, alone between brackets.
+        let before = self.at.saturating_sub(4);
+        let is_listed = self.tokens[before].kind == Kind::LBracket
+            && context.closing_of(before) == context.operand_end(self.at).map(|last| last + 1);
+        // A clause's own parameters and a tag's payload can be patterns.
+        let is_value = match self.tokens[before].kind {
+            Kind::Arrow | Kind::Eq => true,
+            Kind::CallParen => {
+                before > self.line + 1 && self.tokens[before - 1].kind != Kind::TypeIdent
+            }
+            _ => false,
+        };
+        let span = self.current.span();
+        let span = if is_listed {
+            let close = context.closing_of(before).unwrap_or(before);
+            self.tokens[before]
+                .span()
+                .through(self.tokens[close].span())
+        } else {
+            span
+        };
+        let first = start.text(self.source);
+        Err(SyntaxError::new(
+            span,
+            expressions::range_of_values(RangeEnd::Last { first, last }, is_listed || is_value),
+        ))
+    }
+
+    fn range_end(&mut self) -> Parsed<Spanned<Option<Bound>>> {
+        if let Some(wild) = self.eat(Kind::Wild) {
+            return Ok(Spanned::new(None, wild.span()));
+        }
+        let minus = self.eat(Kind::Minus);
+        match self.peek() {
+            Kind::Number | Kind::Char => {
+                let end = self.bump();
+                let span =
+                    minus.map_or_else(|| end.span(), |minus| minus.span().through(end.span()));
+                Ok(Spanned::new(
+                    Some(Bound {
+                        numeral: numeral(end),
+                        negative: minus.is_some(),
+                    }),
+                    span,
+                ))
+            }
+            _ => {
+                if minus.is_none() {
+                    self.note("`_`");
+                }
+                self.note("the range's last number");
+                Err(self.fail())
+            }
+        }
+    }
+
+    pub(super) fn arguments(&mut self) -> Parsed<Spanned<Run<ExprId>>> {
+        self.bump();
+        let arguments = self
+            .exprs(
+                Empty::Allowed,
+                |kind| matches!(kind, Kind::Bar | Kind::Dot) || kind.begins_expression(),
+                "an expression",
+                |parser| match parser.peek() {
+                    Kind::Bar => parser.nested(Self::lambda),
+                    Kind::Dot => parser.nested(Self::section),
+                    _ => parser.expr(),
+                },
+            )?
+            .items;
+        let close = self.expect(Kind::RParen, "`)`")?;
+        Ok(Spanned::new(arguments, close.span()))
+    }
+
+    /// A section, `.trim().len()`, is the lambda `|x| x.trim().len()`.
+    ///
+    /// The dot names the parameter, since no written name can be a dot.
+    fn section(&mut self) -> Parsed<ExprId> {
+        let dot = self.current;
+        if matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal) {
+            return Err(SyntaxError::new(
+                dot.span().through(self.tokens[self.at + 1].span()),
+                expressions::section_by_position(self.tokens[self.at + 1].text(self.source)),
+            ));
+        }
+        let parameter = Name(dot.span());
+        let receiver = self.add(dot.span(), ExprKind::Name(parameter));
+        self.wrap()?;
+        let member = self.member(receiver)?;
+        let body = self.postfix(member)?;
+        if infix(self.peek()).is_some() || self.peek() == Kind::KwIs {
+            let operator = self.current;
+            let whole = self.binary_from(body, None).ok();
+            return Err(self.operator_after_section(operator, whole));
+        }
+        let span = dot.span().through(self.tree[body].span);
+        Ok(self.add(span, ExprKind::Section(body)))
+    }
+
+    fn operator_after_section(&self, operator: Token, whole: Option<ExprId>) -> SyntaxError {
+        let lambda = whole.and_then(|whole| self.section_lambda(whole));
+        SyntaxError::new(
+            operator.span(),
+            expressions::section_with_operator(operator.text(self.source), lambda),
+        )
+    }
+
+    fn section_lambda(&self, whole: ExprId) -> Option<SectionLambda<'_>> {
+        // The text after the chain may read the argument again, as a second
+        // section would, or be too long to offer whole.
+        let section = self.tree[whole].span.text(self.source);
+        if section.contains('\n') || section.len() > 60 {
+            return None;
+        }
+        let used = |name: &&str| {
+            section
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == *name)
+        };
+        let parameter = ["x", "it", "value"]
+            .into_iter()
+            .find(|name| !used(name))
+            .unwrap_or("parameter");
+        Some(SectionLambda { parameter, section })
+    }
+
+    /// Each parameter is an operand, which contains no `or`, or names the
+    /// whole of one, `f is Finder(s)`, as a clause's parameter may.
+    pub(super) fn lambda(&mut self) -> Parsed<ExprId> {
+        let open = self.bump();
+        let parameters = self
+            .exprs(
+                Empty::Refused,
+                Kind::begins_expression,
+                "a pattern",
+                Self::lambda_parameter,
+            )?
+            .items;
+        self.expect(Kind::Bar, "`|`")?;
+        let body = self.expr()?;
+        let patterns = self.patterns().parameters(Taker::Lambda, parameters)?;
+        let span = open.span().through(self.tree[body].span);
+        Ok(self.add(span, ExprKind::Lambda(patterns, body)))
+    }
+
+    fn lambda_parameter(&mut self) -> Parsed<ExprId> {
+        let parameter = self.operand()?;
+        if self.peek() == Kind::KwIs {
+            return self.is(parameter);
+        }
+        Ok(parameter)
+    }
+
+    fn primary(&mut self) -> Parsed<ExprId> {
+        match self.peek() {
+            Kind::Wild => {
+                let token = self.bump();
+                Ok(self.atom(token, ExprKind::Wild))
+            }
+            Kind::Ident | Kind::TypeIdent | Kind::EffectIdent => {
+                let token = self.bump();
+                Ok(self.atom(token, ExprKind::Name(name(token))))
+            }
+            Kind::Number | Kind::Char | Kind::Decimal => {
+                let token = self.bump();
+                Ok(self.atom(token, ExprKind::Number(numeral(token))))
+            }
+            Kind::StrStart => self.string(),
+            Kind::KwIf => Err(self.misplaced_if(NestedIf::Operand)),
+            Kind::LParen => self.parenthesized(),
+            Kind::LBracket => self.list(),
+            Kind::LBrace => self.record(),
+            _ => {
+                self.note("an expression");
+                Err(self.fail())
+            }
+        }
+    }
+
+    fn string(&mut self) -> Parsed<ExprId> {
+        let open = self.bump();
+        let mark = self.stacks.parts.len();
+        loop {
+            match self.peek() {
+                Kind::StrText => {
+                    let text = self.bump().span();
+                    self.stacks.parts.push(StringPart::Text(text));
+                }
+                Kind::InterpolationStart => {
+                    self.bump();
+                    let value = self.expr()?;
+                    self.stacks.parts.push(StringPart::Interpolation(value));
+                    if self.peek() == Kind::Colon {
+                        return Err(self.interpolation_width(value));
+                    }
+                    self.expect(Kind::InterpolationEnd, "`}`")?;
+                }
+                _ => break,
+            }
+        }
+        let close = self.expect(Kind::StrEnd, "the string's closing quote")?;
+        let parts = finish(&mut self.tree, &mut self.stacks.parts, mark);
+        Ok(self.add(open.span().through(close.span()), ExprKind::String(parts)))
+    }
+
+    /// `${value:<12}` was `"${value}".pad_end(12)`, and `${value:>7}` was
+    /// `"${value}".pad_start(7)`.
+    fn interpolation_width(&self, value: ExprId) -> SyntaxError {
+        let [align, width] =
+            [1, 2].map(|ahead| self.tokens[(self.at + ahead).min(self.tokens.len() - 1)]);
+        let method = match align.kind {
+            Kind::Lt => Some("pad_end"),
+            Kind::Gt => Some("pad_start"),
+            _ => None,
+        };
+        let padding = method.map(|method| Padding {
+            value: self.tree[value].span.text(self.source),
+            method,
+            width: (width.kind == Kind::Number).then(|| width.text(self.source)),
+        });
+        self.here(literals::interpolation_with_width(padding))
+    }
+}
