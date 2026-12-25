@@ -379,6 +379,19 @@ fn a_count_does_not_skip_bytes_that_each_change_it_otherwise() {
     }
 }
 
+/// Half of all bytes are past ASCII, and a search that stops at each costs
+/// many times what a test of it does.
+#[test]
+fn a_count_searches_only_for_bytes_that_are_few() {
+    for step in [
+        "if byte < 100 then total + 1 else total",
+        "if byte >= 100 then total + 1 else total",
+        "if byte < 128 then total else total + byte.to_nat()",
+    ] {
+        assert_eq!(counted(step).count(Pattern::Search), 0, "{step}");
+    }
+}
+
 /// Splits each number of a list by a divisor and puts it back together.
 fn rebuilt(whole: &str) -> usize {
     let emitted = Emitted::of(
