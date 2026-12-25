@@ -36,6 +36,7 @@ mod settled_bounds;
 mod signed_families;
 mod signed_sums;
 mod slot_types;
+mod slots_of_cases;
 mod smaller_dividends;
 mod sorted_lists;
 mod storage;

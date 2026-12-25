@@ -378,6 +378,58 @@ fn owns_on_entry_only_a_buffer_written_in_place() {
     }
 }
 
+/// A loop over a value of two cases, told apart by a tag that `is_told`
+/// says it has. One is a list, and the other a number held where the first
+/// holds the list's start. The loop answers with the number, or with the
+/// first byte once it has replaced it.
+fn either_number_or_list(is_told: bool) -> Program {
+    let list = Class::Buffer(BUFFERS);
+    let tag = Class::fixed(1);
+    let word = Class::Word;
+    let params = [("tag", tag), ("list", list), ("start", word), ("len", word)];
+    let (mut program, main) = test_support::program_with_params("main", &params);
+    program.define(main, |b, params| {
+        let byte = Class::fixed(8);
+        let shape = b.shape(&[byte]);
+        let [zero, one, two] = [0, 1, 2].map(|value| b.constant(word, value));
+        let is_number = b.constant(tag, 0);
+        let seven = b.constant(byte, 7);
+        let initial = [params[0], params[1], params[2], params[3], two];
+        let answer = b.loop_(&initial, &[word], |b, state| {
+            let &[tag, buffer, start, len, rounds] = state else {
+                unreachable!("five parameters");
+            };
+            if is_told {
+                let holds_number = b.compare(Relation::Equal, tag, is_number);
+                b.exit_if(holds_number, |b| b.break_(&[start]));
+            }
+            let first = b.buffer_field(byte, shape, BufferPosition::new(buffer, start), 0);
+            let done = b.compare(Relation::Equal, rounds, zero);
+            b.exit_if(done, |b| {
+                let first = b.convert(word, first);
+                b.break_(&[first]);
+            });
+            let left = b.binary(Binary::Sub, rounds, one);
+            let list = BufferSlice::new(buffer, start, len);
+            let [next, front] = b.buffer_replace(list, zero, shape, &[seven]);
+            b.continue_(&[tag, next, front, len, left]);
+        });
+        b.ret(&answer);
+    });
+    program
+}
+
+/// Copying the list on entry would write zero over the number.
+#[test]
+fn does_not_copy_on_entry_what_one_case_holds_a_number_in() {
+    for is_told in [false, true] {
+        let program = either_number_or_list(is_told);
+        validate(&program).unwrap();
+        let found = unique(&program, &ownership::owned_parameters(&program), &|_| true);
+        assert_eq!(found.owned.is_empty(), is_told);
+    }
+}
+
 /// How often a natural is claimed before it is written back into its element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Claimed {

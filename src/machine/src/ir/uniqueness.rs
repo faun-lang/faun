@@ -27,6 +27,9 @@ use super::{
 
 mod calls;
 
+/// A bounded number no greater than this may be the tag of a case.
+const MOST_TAGS: u64 = 255;
+
 #[derive(Default)]
 pub(super) struct Unique {
     /// A slot cleared only to take its contents, then filled before
@@ -178,7 +181,7 @@ enum Arm {
     Else,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Branch {
     instruction: usize,
     arm: Arm,
@@ -1092,6 +1095,7 @@ impl<'a> Walk<'a> {
             };
             if let Some(slice) = self.slice(params, index)
                 && let Some(shape) = self.shape(param).filter(|&shape| owns(shape))
+                && self.is_always_a_slice(body, slice)
             {
                 slices.insert((body, index), (slice, shape));
             }
@@ -1161,6 +1165,99 @@ impl<'a> Walk<'a> {
                 })
         };
         (slice.start != slice.len && word(slice.start) && word(slice.len)).then_some(slice)
+    }
+
+    /// Whether the words at `slice` are its list's start and length however
+    /// the loop is entered. A loop over a type with several cases keeps their
+    /// fields in the same places, so one case can hold a number where another
+    /// holds where its list starts. Copying the buffer on entry would then
+    /// read a list that is not there, and write zero over the number.
+    fn is_always_a_slice(&self, body: RegionId, slice: Slice) -> bool {
+        let params = self.source.values(self.source.region(body).params);
+        let [buffer, start, len] = [slice.buffer, slice.start, slice.len].map(|at| params[at]);
+        let reads: Vec<Site> = self
+            .ops
+            .iter()
+            .filter(|instruction| self.reads_slice(instruction.op, buffer, start))
+            .map(|instruction| instruction.site)
+            .collect();
+        // Handing on the list whole does not read where it starts.
+        let whole: HashSet<usize> = self.positions(buffer).collect();
+        let mut starts = self.uses.get(&start).into_iter().flatten();
+        starts.all(|used| {
+            whole.contains(&used.site.position)
+                || reads
+                    .iter()
+                    .any(|read| !self.exclusive(read.path, used.site.path))
+        }) && self.ops.iter().all(|instruction| {
+            !self.tells_cases_apart(instruction.op, body, [start, len])
+                || reads
+                    .iter()
+                    .any(|&read| self.always_before(read, instruction.site))
+        })
+    }
+
+    /// Whether whatever reaches `then` has gone past `first`.
+    fn always_before(&self, first: Site, then: Site) -> bool {
+        first.position < then.position && self.paths[then.path].starts_with(&self.paths[first.path])
+    }
+
+    fn positions(&self, value: ValueId) -> impl Iterator<Item = usize> + '_ {
+        let uses = self.uses.get(&value).into_iter().flatten();
+        uses.map(|used| used.site.position)
+    }
+
+    /// Whether `op` reads or writes the elements of `buffer`, or is a loop that
+    /// does so from `start`.
+    fn reads_slice(&self, op: Op, buffer: ValueId, start: ValueId) -> bool {
+        let operands: Vec<_> = self.source.operands(&op).collect();
+        if let Op::Loop { body, .. } = op {
+            let place = |value| operands.iter().position(|&operand| operand == value);
+            let (Some(at), Some(from)) = (place(buffer), place(start)) else {
+                return false;
+            };
+            let params = self.source.values(self.source.region(body).params);
+            return self
+                .slice(params, at)
+                .is_some_and(|slice| slice.start == from && self.is_always_a_slice(body, slice));
+        }
+        operands.first() == Some(&buffer) && operands.len() > 1
+    }
+
+    /// Whether `op` is a branch that tests a tag that the loop of `body`
+    /// carries: a number as small as one, other than a word of `slice`, that
+    /// no round counts with.
+    fn tells_cases_apart(&self, op: Op, body: RegionId, slice: [ValueId; 2]) -> bool {
+        let Op::If { condition, .. } = op else {
+            return false;
+        };
+        let tested = match self.definition(condition) {
+            Some(Op::Compare { left, right, .. }) => vec![left, right],
+            Some(Op::Convert { value, .. }) => vec![value],
+            _ => vec![condition],
+        };
+        tested.into_iter().any(|value| {
+            let Some(&Def::Carried(of, index)) = self.defs.get(&value) else {
+                return false;
+            };
+            of == body
+                && !slice.contains(&value)
+                && matches!(self.source.class(value), Class::Bounded(bounds)
+                    if bounds.high.is_some_and(|high| high <= MOST_TAGS))
+                && !self.counts_with(body, index)
+        })
+    }
+
+    /// Whether a round of the loop of `body` passes on what it has worked out
+    /// for the parameter at `index`.
+    fn counts_with(&self, body: RegionId, index: usize) -> bool {
+        let mut rounds = self.continues.get(&body).into_iter().flatten();
+        rounds.any(|round| {
+            matches!(
+                self.definition(round.values[index]),
+                Some(Op::Binary { .. })
+            )
+        })
     }
 
     fn rewrite(&self, buffer: ValueId) -> Rewrite {
