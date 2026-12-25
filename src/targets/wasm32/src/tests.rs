@@ -1,8 +1,8 @@
 //! Tests of the limits specific to this target. The conformance cases and
 //! size baselines are shared.
 use faun_driver::test_support as faun;
-use faun_machine::programs;
-use faun_machine::targets::Target;
+use faun_machine::programs::{self, image};
+use faun_machine::targets::{Accepted, SymbolTable, Target, compile, prepare};
 
 use crate::Wasm32Wasi;
 use shared::{EXIT_ZERO, bytes, execute, read, status};
@@ -30,8 +30,9 @@ fn zero_exit_compiles_like_empty_program() {
 fn reports_a_deep_stack_of_frame_slots() {
     let dir = std::env::temp_dir().join(format!("faun-deep-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
-    let image = TARGET.emit(&programs::frames::recurses_without_end());
+    let image = image(&TARGET, &programs::frames::recurses_without_end());
     let path = TARGET
+        .image_file()
         .write(&image, &dir.join("program"))
         .expect("somewhere to write it");
     let output = std::process::Command::new("wasmtime")
@@ -63,9 +64,7 @@ fn compile_accepts_multivalue_abis() {
         abi::pointer_pair(),
         abi::region(abi::Transfer::LoopState, 3),
     ] {
-        TARGET
-            .compile_machine_ir(&program)
-            .expect("compile has no native-only gate");
+        compile(&TARGET, &program, SymbolTable::Omitted).expect("compile has no native-only gate");
     }
 }
 
@@ -82,8 +81,9 @@ fn refuses_a_function_with_more_locals_than_engines_load() {
         });
         p
     };
-    TARGET.limits(&holding(49_990)).expect("few enough locals");
-    let error = TARGET.limits(&holding(50_010)).unwrap_err();
+    let emit = |program| Accepted::by(&TARGET, program)?.emit(SymbolTable::Omitted);
+    emit(holding(49_990)).expect("few enough locals");
+    let error = emit(holding(50_010)).unwrap_err();
     assert_eq!(
         error,
         "`main` holds 50009 values, and a WebAssembly function has at most 50000"
@@ -105,9 +105,7 @@ fn counts_bits_one_word_at_a_time() {
                    host.exit!(U8.wrap({word}.wrap(args.size()).{method}()))
                  )"
             );
-            let prepared = TARGET
-                .prepare(&faun::lower(&source, &TARGET).unwrap())
-                .unwrap();
+            let prepared = prepare(&TARGET, &faun::lower(&source, &TARGET).unwrap()).unwrap();
             let widths: Vec<u16> = prepared
                 .functions()
                 .iter()
@@ -144,9 +142,11 @@ fn folded_list(number: &str) -> String {
 /// whether one is loaded or stored eight bytes at once.
 fn held(number: &str) -> (i32, bool, bool) {
     use faun_machine::ir::{Op, ValueId, Width};
-    let prepared = TARGET
-        .prepare(&faun::lower(&folded_list(number), &TARGET).unwrap())
-        .unwrap();
+    let prepared = prepare(
+        &TARGET,
+        &faun::lower(&folded_list(number), &TARGET).unwrap(),
+    )
+    .unwrap();
     let wide =
         (0..prepared.values_count()).any(|at| prepared.class(ValueId::at(at)).width() == Some(64));
     let accessed_wide = prepared_ops(&prepared).any(|op| {
@@ -243,7 +243,7 @@ fn computes_binary32_in_a_word() {
     let (a, b) = (3.0f32, 7.0f32);
     let patterns = [a + b, a - b, a * b, a / b, a.sqrt()].map(|x| u64::from(x.to_bits()));
     let lowered = faun::lower(&float_checks("F32", patterns), &TARGET).unwrap();
-    let prepared = TARGET.prepare(&lowered).unwrap();
+    let prepared = prepare(&TARGET, &lowered).unwrap();
     assert_eq!(status(&prepared), FLOAT_CHECKS);
     assert!(prepared_ops(&prepared).any(|op| matches!(op, Op::Float { .. })));
     let is_float_order = |op: &Op| {
@@ -259,7 +259,7 @@ fn binary64_checks() -> faun_machine::ir::Program {
     let (a, b) = (3.0f64, 7.0f64);
     let patterns = [a + b, a - b, a * b, a / b, a.sqrt()].map(f64::to_bits);
     let lowered = faun::lower(&float_checks("F64", patterns), &TARGET).unwrap();
-    TARGET.prepare(&lowered).unwrap()
+    prepare(&TARGET, &lowered).unwrap().into_program()
 }
 
 /// A binary64 pattern is wider than a word, so each operation is a routine

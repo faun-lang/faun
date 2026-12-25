@@ -295,6 +295,19 @@ impl<I: Id> BitSet<I> {
         }
     }
 
+    /// Removes every member that is not in `other`.
+    ///
+    /// # Panics
+    ///
+    /// If the bounds of the two sets differ after rounding up to a multiple of
+    /// 64.
+    pub fn intersect_with(&mut self, other: &Self) {
+        assert_eq!(self.words.len(), other.words.len(), "sets over one bound");
+        for (stored, &kept) in self.words.iter_mut().zip(&other.words) {
+            *stored &= kept;
+        }
+    }
+
     /// # Panics
     ///
     /// If the bounds of the two sets differ after rounding up to a multiple of

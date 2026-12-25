@@ -1,6 +1,6 @@
 use faun_driver::test_support as faun;
 use faun_machine::ir::{Binary, Class, Program};
-use faun_machine::targets::Target as _;
+use faun_machine::targets::{SymbolTable, compile, prepare};
 
 #[test]
 fn wrappers_fit_programs_to_abi_limits() {
@@ -22,9 +22,7 @@ fn wrappers_fit_programs_to_abi_limits() {
         abi::pointer_pair(),
         abi::region(abi::Transfer::LoopState, 3),
     ] {
-        let prepared = target.prepare(&p).unwrap();
-        target.accepts(&prepared).unwrap();
-        target.compile_machine_ir(&p).unwrap();
+        compile(&target, &p, SymbolTable::Omitted).unwrap();
     }
 }
 
@@ -37,7 +35,7 @@ fn naturals_passed_as_words_compare_correctly() {
         (comparisons::a_compared_peer_escapes(), 1),
     ] {
         assert_eq!(
-            super::shared::status(&super::TARGET.prepare(&program).unwrap()),
+            super::shared::status(&prepare(&super::TARGET, &program).unwrap()),
             expected
         );
     }
@@ -64,9 +62,7 @@ main!(host) -> (
 fn rotates_use_native_widths_and_wrap_count() {
     use crate::machine::Inst;
     let target = crate::X86_64_LINUX;
-    let prepared = target
-        .prepare(&faun::lower(ROTATE_PROGRAM, &target).unwrap())
-        .unwrap();
+    let prepared = prepare(&target, &faun::lower(ROTATE_PROGRAM, &target).unwrap()).unwrap();
     let code = crate::linux::tests::allocate(&prepared).unwrap();
     for (width, count) in [(8, None), (16, None), (32, None), (64, Some(7))] {
         assert!(
@@ -118,9 +114,7 @@ fn bit_counts_use_scans_not_popcnt() {
                host.exit!(U8.wrap(U64.wrap(wrote.ok_or(0) + 1).{method}()))
              )"
         );
-        let prepared = target
-            .prepare(&faun::lower(&source, &target).unwrap())
-            .unwrap();
+        let prepared = prepare(&target, &faun::lower(&source, &target).unwrap()).unwrap();
         let code = crate::linux::tests::allocate(&prepared).unwrap();
         let code = code.instructions();
         let scans = code
@@ -154,9 +148,7 @@ fn bit_counts_use_popcnt_from_x86_64_v2() {
            wrote = host.stdout.write_some!([])
            host.exit!(U8.wrap(U64.wrap(wrote.ok_or(0) + 1).count_ones()))
          )";
-    let prepared = target
-        .prepare(&faun::lower(source, &target).unwrap())
-        .unwrap();
+    let prepared = prepare(&target, &faun::lower(source, &target).unwrap()).unwrap();
     let code = crate::linux::tests::allocate(&prepared).unwrap();
     let counts = code
         .instructions()
@@ -190,7 +182,7 @@ fn sign_bit_comparison_tests_full_width() {
             }
             b.ret(&[result]);
         });
-        let prepared = super::TARGET.prepare(&p).unwrap();
+        let prepared = prepare(&super::TARGET, &p).unwrap();
         let code = crate::linux::tests::allocate(&prepared).unwrap();
         assert!(
             code.instructions().iter().any(|inst| matches!(
@@ -213,9 +205,7 @@ fn only_bmi2_unties_wide_constant_rotations() {
     use crate::machine::Inst;
     use crate::selected::FramePointers;
     let target = crate::X86_64_LINUX;
-    let program = target
-        .prepare(&faun::lower(ROTATE_PROGRAM, &target).unwrap())
-        .unwrap();
+    let program = prepare(&target, &faun::lower(ROTATE_PROGRAM, &target).unwrap()).unwrap();
     for level in Level::ALL {
         let options = Options {
             level,

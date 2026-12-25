@@ -1,9 +1,13 @@
-//! Plans simultaneous transfers between locations.
+//! Orders a set of copies that must all happen at once.
 //!
-//! Enter at [`plan`]. A plan preserves each source as it was before any
-//! destination was written. It breaks cycles through one temporary that the
-//! caller provides. Moves stay symbolic: the later allocated lowering chooses
-//! how a stack-to-stack move expands and its scratch register.
+//! For example, a swap of `rax` and `rcx` copies `rax` to `rcx` and `rcx` to
+//! `rax`. Doing either copy first would overwrite the other's source.
+//! [`plan`] returns three moves that go through a scratch register: `rcx` to
+//! `r11`, `rax` to `rcx`, and `r11` to `rax`.
+//!
+//! A plan may contain moves between two stack slots. The target decides how
+//! to emit those, usually with a load and a store through the scratch
+//! register.
 
 use std::collections::BTreeSet;
 
@@ -17,8 +21,7 @@ pub enum Place<R> {
     Frame(FrameSlot),
 }
 
-/// One of the transfers to plan, all made at once, or one of a plan's, made
-/// in order.
+/// A copy from one place to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Move<R> {
     pub source: Place<R>,
@@ -34,13 +37,8 @@ impl<R: Register> Move<R> {
         }
     }
 
-    /// The key differs for every move, so a repeated one is found without a
-    /// search.
-    fn key(self) -> [u64; 2] {
-        [key(self.source), key(self.destination)]
-    }
-
-    /// A move from a slot to itself needs no register, so it is not in memory.
+    /// Whether this copies one slot to another. A move from a slot to itself
+    /// does nothing, so it doesn't count.
     const fn is_in_memory(self) -> bool {
         match (self.source, self.destination) {
             (Place::Frame(from), Place::Frame(to)) => from.number() != to.number(),
@@ -64,8 +62,13 @@ impl<R: Register> Move<R> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlanError<R> {
     DuplicateDestination(Place<R>),
-    TemporaryRequired,
     TemporaryInUse(Place<R>),
+}
+
+impl<R: Register> From<PlanError<R>> for String {
+    fn from(error: PlanError<R>) -> Self {
+        format!("copies cannot be planned: {error:?}")
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -89,16 +92,19 @@ impl<R> MovePlan<R> {
     }
 }
 
-/// A `temporary` that is passed in must be reserved for this transition.
+/// Orders `copies` so that no source is overwritten before it is read.
+/// `scratch` must be unused at this point.
+///
+/// If some copy goes between two slots, cycles are broken through slot zero,
+/// because the target needs `scratch` for that copy.
 ///
 /// # Errors
 ///
-/// Returns an error for a duplicate destination or a missing or used temporary.
-pub fn plan<R: Register>(
-    copies: &[Move<R>],
-    temporary: Option<Place<R>>,
-) -> Result<MovePlan<R>, PlanError<R>> {
+/// Returns an error if two copies have the same destination, or if a cycle
+/// needs a scratch place that a copy already uses.
+pub fn plan<R: Register>(copies: &[Move<R>], scratch: R) -> Result<MovePlan<R>, PlanError<R>> {
     validate(copies)?;
+    let temporary = temporary(copies, scratch);
     let moves = if copies.len() <= MAX_SEARCHED_COPIES {
         plan_searching(copies, temporary)?
     } else {
@@ -107,13 +113,13 @@ pub fn plan<R: Register>(
     Ok(MovePlan { moves })
 }
 
-/// An instruction or an edge usually needs only a few copies. For so few,
-/// searching is faster than indexing them. Both methods produce the same plan.
+/// Most plans have only a few copies. For those, searching the list is faster
+/// than building an index. Both methods return the same plan.
 const MAX_SEARCHED_COPIES: usize = 16;
 
 fn plan_searching<R: Register>(
     copies: &[Move<R>],
-    temporary: Option<Place<R>>,
+    temporary: Place<R>,
 ) -> Result<Vec<Move<R>>, PlanError<R>> {
     let mut pending = moving(copies);
     let mut moves = Vec::with_capacity(pending.len().saturating_add(1));
@@ -137,7 +143,7 @@ fn plan_searching<R: Register>(
 
 fn plan_indexed<R: Register>(
     copies: &[Move<R>],
-    temporary: Option<Place<R>>,
+    temporary: Place<R>,
 ) -> Result<Vec<Move<R>>, PlanError<R>> {
     let mut planning = Planning::of(copies);
     let mut checked = None;
@@ -155,26 +161,22 @@ fn plan_indexed<R: Register>(
     Ok(planning.moves)
 }
 
-/// Those of `copies` that change a place.
+/// The copies whose source and destination differ.
 fn moving<R: Register>(copies: &[Move<R>]) -> Vec<Move<R>> {
     (copies.iter().copied())
         .filter(|copy| copy.source != copy.destination)
         .collect()
 }
 
-/// `temporary`, where there is one and no copy reads or writes it.
-fn unused<R: Register>(
-    temporary: Option<Place<R>>,
-    copies: &[Move<R>],
-) -> Result<Place<R>, PlanError<R>> {
-    let temporary = temporary.ok_or(PlanError::TemporaryRequired)?;
+/// Returns `temporary`, or an error if a copy uses it.
+fn unused<R: Register>(temporary: Place<R>, copies: &[Move<R>]) -> Result<Place<R>, PlanError<R>> {
     if (copies.iter()).any(|copy| copy.destination == temporary || copy.source == temporary) {
         return Err(PlanError::TemporaryInUse(temporary));
     }
     Ok(temporary)
 }
 
-/// The maps are keyed by place.
+/// The maps are keyed by [`key`].
 struct Planning<R> {
     pending: Vec<Move<R>>,
     reader_counts: HashMap<u64, usize>,
@@ -246,33 +248,16 @@ impl<R: Register> Planning<R> {
     }
 }
 
-/// Returns the place where a cycle among `copies` is broken.
-pub fn temporary<R: Register>(copies: &[Move<R>], register: Option<R>) -> Place<R> {
-    match register {
-        Some(reg) if !copies.iter().any(|copy| copy.is_in_memory()) => Place::Register(reg),
-        _ => Place::Frame(FrameSlot::at(0)),
+/// The place to save a value in when `copies` contain a cycle.
+fn temporary<R: Register>(copies: &[Move<R>], scratch: R) -> Place<R> {
+    if copies.iter().any(|copy| copy.is_in_memory()) {
+        Place::Frame(FrameSlot::at(0))
+    } else {
+        Place::Register(scratch)
     }
 }
 
-/// Tells copies apart as they are requested.
-#[derive(Debug, Default)]
-pub struct Distinct {
-    numbered: Option<HashSet<[u64; 2]>>,
-}
-
-impl Distinct {
-    /// `copies` must be the list that `copy` is about to join.
-    pub fn new_copy<R: Register>(&mut self, copies: &[Move<R>], copy: Move<R>) -> bool {
-        if self.numbered.is_none() && copies.len() < MAX_SEARCHED_COPIES {
-            return !copies.contains(&copy);
-        }
-        self.numbered
-            .get_or_insert_with(|| copies.iter().map(|earlier| earlier.key()).collect())
-            .insert(copy.key())
-    }
-}
-
-/// The result is different for every register and slot.
+/// A number that is unique to each register and slot.
 fn key<R: Register>(place: Place<R>) -> u64 {
     match place {
         Place::Register(reg) => u64::from(reg.number()),
@@ -334,7 +319,11 @@ mod tests {
 
     #[test]
     fn orders_chain_before_overwriting_sources() {
-        let plan = plan(&[Move::between(RAX, RCX), Move::between(RCX, RDX)], None).unwrap();
+        let plan = plan(
+            &[Move::between(RAX, RCX), Move::between(RCX, RDX)],
+            Reg::Rdi,
+        )
+        .unwrap();
         assert_eq!(
             plan.moves(),
             &[Move::between(RCX, RDX), Move::between(RAX, RCX),]
@@ -343,12 +332,9 @@ mod tests {
 
     #[test]
     fn cycle_saves_one_location_in_the_temporary() {
-        let temporary = frame(0);
-        let plan = plan(
-            &[Move::between(RAX, RCX), Move::between(RCX, RAX)],
-            Some(temporary),
-        )
-        .unwrap();
+        let temporary = Place::Register(Reg::Rdi);
+        let swap = [Move::between(RAX, RCX), Move::between(RCX, RAX)];
+        let plan = plan(&swap, Reg::Rdi).unwrap();
         assert_eq!(
             plan.moves(),
             &[
@@ -361,7 +347,7 @@ mod tests {
 
     #[test]
     fn self_copy_needs_no_move() {
-        let plan = plan(&[Move::between(RAX, RAX)], None).unwrap();
+        let plan = plan(&[Move::between(RAX, RAX)], Reg::Rdi).unwrap();
         assert!(plan.moves().is_empty());
     }
 
@@ -372,7 +358,7 @@ mod tests {
                 Move::between(frame(0), Place::Register(Reg::Rdi)),
                 Move::between(frame(1), RSI),
             ],
-            None,
+            Reg::Rdx,
         )
         .unwrap();
         assert_eq!(plan.moves().len(), 2);
@@ -381,31 +367,29 @@ mod tests {
     #[test]
     fn breaks_cycle_in_copy_register_when_unused() {
         let swap = [Move::between(RAX, RCX), Move::between(RCX, RAX)];
-        assert_eq!(temporary(&swap, Some(Reg::Rdi)), Place::Register(Reg::Rdi));
+        assert_eq!(temporary(&swap, Reg::Rdi), Place::Register(Reg::Rdi));
         let through = [Move::between(RAX, RCX), Move::between(frame(1), frame(2))];
-        assert_eq!(temporary(&through, Some(Reg::Rdi)), frame(0));
-        assert_eq!(temporary(&swap, None), frame(0));
-        // A copy from a slot to itself does not use the register.
+        assert_eq!(temporary(&through, Reg::Rdi), frame(0));
+        // A copy from a slot to itself doesn't use the register.
         let staying = [
             Move::between(RAX, RCX),
             Move::between(RCX, RAX),
             Move::between(frame(3), frame(3)),
         ];
-        assert_eq!(
-            temporary(&staying, Some(Reg::Rdi)),
-            Place::Register(Reg::Rdi)
-        );
+        assert_eq!(temporary(&staying, Reg::Rdi), Place::Register(Reg::Rdi));
     }
 
     #[test]
     fn rejects_malformed_copy_sets() {
         assert_eq!(
-            plan(&[Move::between(RAX, RDX), Move::between(RCX, RDX)], None,),
+            plan(
+                &[Move::between(RAX, RDX), Move::between(RCX, RDX)],
+                Reg::Rdi
+            ),
             Err(PlanError::DuplicateDestination(RDX))
         );
         let cycle = [Move::between(RAX, RCX), Move::between(RCX, RAX)];
-        assert_eq!(plan(&cycle, None), Err(PlanError::TemporaryRequired));
-        assert_eq!(plan(&cycle, Some(RAX)), Err(PlanError::TemporaryInUse(RAX)));
+        assert_eq!(plan(&cycle, Reg::Rax), Err(PlanError::TemporaryInUse(RAX)));
     }
 
     fn copies_between_slots(pairs: &[(u32, u32)]) -> Vec<Move<Reg>> {
@@ -422,9 +406,8 @@ mod tests {
         pairs.extend([(400, 401), (401, 400)]);
         let copies = copies_between_slots(&pairs);
         assert!(copies.len() > MAX_SEARCHED_COPIES);
-        let temporary = Some(RAX);
-        let indexed = plan(&copies, temporary).unwrap();
-        let looked = plan_searching(&copies, temporary).unwrap();
+        let indexed = plan(&copies, Reg::Rax).unwrap();
+        let looked = plan_searching(&copies, frame(0)).unwrap();
         assert_eq!(indexed.moves(), looked);
         assert_eq!(indexed.moves().len(), copies.len() + 2);
     }

@@ -48,6 +48,7 @@ mod fuse;
 mod head;
 pub mod index;
 mod indexed;
+mod inert;
 mod inline;
 mod inplace;
 mod instances;
