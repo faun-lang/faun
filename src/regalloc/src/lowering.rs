@@ -97,19 +97,13 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
 
     /// The callee-saved registers each function writes. The entry saves none
     /// because it never returns.
-    ///
-    /// # Panics
-    /// If the allocation has more points than a [`Point`] numbers.
     #[must_use]
     pub fn kept_for_callers(&self, entry: FunctionId) -> Vec<Vec<R>> {
         let functions = self.allocation.spill_slots.len();
         let mut used = vec![RegSet::EMPTY; functions];
         for layout in &self.liveness.blocks {
-            let owner = self.selected.blocks[layout.block].owner.index();
-            for at in layout.entry.index()..=layout.terminator.index() {
-                let point = Point::at(at).expect("a point");
-                used[owner] = used[owner].union(self.allocation.occupied(point));
-            }
+            let used = &mut used[self.selected.blocks[layout.block].owner.index()];
+            *used = used.union(self.allocation.occupied_in(layout));
         }
         (0..functions)
             .map(|owner| {
@@ -380,17 +374,17 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
         entry: FunctionId,
         needs_frame: impl Fn(&BlockPoints) -> bool,
     ) -> Vec<bool> {
-        let touching = self.points_touching_frame();
+        let callee_saved = RegSet::of(self.callee_saved);
         let locals = self.locals();
         let mut needs = vec![false; self.selected.blocks.len()];
         for layout in &self.liveness.blocks {
             let block = self.selected.blocks[layout.block];
-            let (first, last) = (layout.entry.index(), layout.terminator.index());
             // The address of a local may be read anywhere in its function.
             needs[layout.block.index()] = block.owner == entry
                 || locals[block.owner.index()] > 0
                 || needs_frame(layout)
-                || touching[last + 1] > touching[first]
+                || self.allocation.occupied_in(layout).0 & callee_saved.0 != 0
+                || self.allocation.has_spill_in(layout)
                 || self.selected.order[block.instructions.range()]
                     .iter()
                     .any(|&id| {
@@ -405,24 +399,6 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
                     .any(|target| self.has_frame_moves(layout.block, target));
         }
         needs
-    }
-
-    fn points_touching_frame(&self) -> Vec<u32> {
-        let points = self
-            .liveness
-            .blocks
-            .last()
-            .map_or(0, |layout| layout.terminator.index() + 1);
-        let mut before = vec![0u32; points + 1];
-        for at in 0..points {
-            let point = Point::at(at).expect("a point");
-            let occupied = self.allocation.occupied(point);
-            let live = self.allocation.has_spill_at(point)
-                || self.callee_saved.iter().any(|&reg| occupied.contains(reg));
-            let stored = self.allocation.stores_at(point).next().is_some();
-            before[at + 1] = before[at] + u32::from(live || stored);
-        }
-        before
     }
 
     fn has_frame_moves(&self, from: BlockId, target: BlockId) -> bool {

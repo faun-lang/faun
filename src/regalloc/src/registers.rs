@@ -367,6 +367,12 @@ pub struct BlockPoints {
     pub terminator: Point,
 }
 
+impl BlockPoints {
+    fn points(&self) -> std::ops::Range<usize> {
+        self.entry.index()..self.terminator.index() + 1
+    }
+}
+
 /// Liveness never crosses functions, so each is solved over its own values.
 ///
 /// A point stores only its live values, so the cost does not depend on every
@@ -2604,8 +2610,8 @@ impl<'a, R: Register> Allocator<'a, R> {
 
 fn pressures(liveness: &Liveness) -> Vec<usize> {
     let most_live = |points: &BlockPoints| {
-        let (start, end) = (points.entry.index(), points.terminator.index());
-        (start..=end)
+        points
+            .points()
             .map(|at| liveness.live_at(at).len())
             .max()
             .unwrap_or(0)
@@ -3211,9 +3217,18 @@ impl<R: Register> Allocation<R> {
         self.occupancy[point.index()].occupied
     }
 
+    /// The registers that hold a value at any point of a block.
     #[must_use]
-    pub fn has_spill_at(&self, point: Point) -> bool {
-        self.occupancy[point.index()].spilled
+    pub fn occupied_in(&self, block: &BlockPoints) -> RegSet {
+        (self.occupancy[block.points()].iter())
+            .fold(RegSet::EMPTY, |all, point| all.union(point.occupied))
+    }
+
+    /// Whether a value is in memory, or is written there, in a block.
+    pub(crate) fn has_spill_in(&self, block: &BlockPoints) -> bool {
+        let points = block.points();
+        self.index.stores[points.end] > self.index.stores[points.start]
+            || self.occupancy[points].iter().any(|point| point.spilled)
     }
 
     #[expect(

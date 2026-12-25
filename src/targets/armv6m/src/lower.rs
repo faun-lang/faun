@@ -143,10 +143,7 @@ fn frames(
     for layout in &liveness.blocks {
         let block = selected.code.blocks[layout.block];
         let owner = block.owner.index();
-        for at in layout.entry.index()..=layout.terminator.index() {
-            let point = Point::at(at).expect("a point the allocator numbered");
-            occupied[owner] = occupied[owner].union(allocation.occupied(point));
-        }
+        occupied[owner] = occupied[owner].union(allocation.occupied_in(layout));
         for &inst in &selected.code.order[block.instructions.range()] {
             let operation = selected.instructions[inst].operation;
             frames[owner].links |= operation.links();
