@@ -14,27 +14,29 @@ Bool : [False, True].(
   expect True.not() == False
   expect !False
 
-  # Returns whether both are true.
+  # Returns whether both values are `True`.
   #
-  # An ordinary call: unlike `&`, it doesn't promise to skip its right side.
+  # Unlike `&`, this is an ordinary call, so the second value may be computed
+  # even when the first is `False`.
   and : (Bool, Bool) -> Bool
   and(True, True) -> True
   and(_, _) -> False
   expect True.and(False) == False
   expect (True & True) & !(False & True)
 
-  # Returns whether either is true.
+  # Returns whether at least one value is `True`.
   #
-  # An ordinary call: unlike `|`, it doesn't promise to skip its right side.
+  # Unlike `|`, this is an ordinary call, so the second value may be computed
+  # even when the first is `True`.
   or : (Bool, Bool) -> Bool
   or(False, False) -> False
   or(_, _) -> True
   expect False.or(True) == True
   expect (True | False) & !(False | False)
 
-  # Returns whether exactly one is `True`.
+  # Returns whether exactly one value is `True`.
   #
-  # Written `^`. It is `!=` on two `Bool`s.
+  # Written `^`. The result is the same as `!=`.
   xor : (Bool, Bool) -> Bool
   xor(True, False) -> True
   xor(False, True) -> True
@@ -45,8 +47,8 @@ Bool : [False, True].(
   # Returns the first value when the receiver is `True`, and the second when it
   # is `False`.
   #
-  # An ordinary call, so it suits values already computed: unlike `if`, it
-  # doesn't promise to skip the value it doesn't return.
+  # Unlike `if`, this is an ordinary call, so both values may be computed. Use
+  # it for values you already have.
   select : (Bool, a, a) -> a
   select(True, yes, _) -> yes
   select(False, _, no) -> no
@@ -55,7 +57,8 @@ Bool : [False, True].(
 
   # Returns 1 for `True` and 0 for `False`.
   #
-  # Summing them counts the `True` values.
+  # Convert each element of a list and add the results to count the `True`
+  # values.
   to_nat : Bool -> Nat
   to_nat(False) -> 0
   to_nat(True) -> 1
@@ -64,7 +67,8 @@ Bool : [False, True].(
 
   # Returns 1 for `True` and 0 for `False`, as an integer.
   #
-  # It lets a word's `wrap` take a `Bool`.
+  # The `wrap` of `U8` and the other words takes any value with a `to_int`, so
+  # `U8.wrap(True)` is 1.
   to_int : Bool -> Int
   to_int(flag) -> Int.of_nat(to_nat(flag))
   expect True.to_int() == 1
@@ -75,6 +79,6 @@ Bool : [False, True].(
   # Returns the hasher after writing the value, as 0 or 1.
   hash_into : (Bool, h) -> h where Hasher(h)
 
-  # Returns `"True"` or `"False"`, the value as it is written.
+  # Returns `"True"` or `"False"`, as in Faun source.
   inspect : Bool -> Str
 )

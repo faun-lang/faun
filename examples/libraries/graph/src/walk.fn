@@ -1,43 +1,44 @@
-# Every walk is one recursion over a worklist: take the next node, enter it,
-# and put the targets of its edges with the rest, until nothing is left.
-# Put before the rest, they are taken next, which is depth first; after
-# it, last, which is breadth first. A list nothing else holds grows at
-# either end in place, so neither copies the rest. A node is marked entered
-# as it is taken, not as it is put, so depth first follows each edge to its
-# end before the next; one taken again is passed over, and a node the graph
-# does not have counts as entered.
+# A walk takes the next node of a list, enters it, and adds the targets of its
+# edges, until the list is empty. Targets added at the front are taken next,
+# which is depth first. Targets added at the end are taken last, which is
+# breadth first.
+#
+# A node is marked as entered when it is taken. If it were marked when it is
+# added, depth first would not follow each edge to its end before the next. A
+# node taken again is skipped, and one that is not in the graph counts as
+# entered.
 
 import edge {Walkable, targets}
 
 export {bfs, dfs, groups_from, unseen}
 
-# The nodes reachable from `start`, nearest first, each once.
+# Returns the nodes reachable from `start`, nearest first, each once.
 bfs : (g, Nat) -> List(Nat) where Walkable(g, e)
 bfs(graph, start) -> (
   (_, order) = walk(graph, [start], unseen(graph), [], |found, rest| rest.concat(found))
   order
 )
 
-# The nodes reachable from `start` in depth-first preorder: each node's
-# edges are followed in the order they were given, each to its end before
-# the next.
+# Returns the nodes reachable from `start` in depth-first preorder. Each node's
+# edges are followed in the order they were given, each to its end before the
+# next.
 dfs : (g, Nat) -> List(Nat) where Walkable(g, e)
 dfs(graph, start) -> (
   (_, order) = walk(graph, [start], unseen(graph), [], deeper)
   order
 )
 
-# The nodes grouped by walks from each of `starts` in turn, each walk
-# entering what no earlier one did, depth first, and none started from a
-# node an earlier walk entered.
+# Groups the nodes by a depth-first walk from each of `starts` in turn. A walk
+# enters only nodes that no earlier one entered, and a start that an earlier
+# walk entered is skipped.
 groups_from : (g, List(Nat)) -> List(List(Nat)) where Walkable(g, e)
 groups_from(graph, starts) -> (
   (groups, _) = walks(graph, starts, unseen(graph))
   groups
 )
 
-# A group for each of `starts` no earlier walk entered, and every node the
-# walks entered, which each walk hands the next.
+# Returns a group for each of `starts` that no earlier walk entered, and which
+# nodes have been entered.
 walks : (g, List(Nat), List(Bool)) -> (List(List(Nat)), List(Bool)) where Walkable(g, e)
 walks(_, [], seen) -> ([], seen)
 walks(graph, [start, *starts], seen) if seen.get(start).ok_or(True) then
@@ -48,9 +49,9 @@ walks(graph, [start, *starts], seen) -> (
   ([group, *groups], seen)
 )
 
-# Every node `pending` reaches after `order`, and what was entered: the
-# next node taken, and the targets of its edges put with the rest where
-# `next` says.
+# Returns which nodes have been entered, and `order` followed by every node that
+# the walk enters. `next` combines the targets of a node's edges with the rest
+# of the list.
 walk : (g, List(Nat), List(Bool), List(Nat), (List(Nat), List(Nat)) -> List(Nat)) ->
   (List(Bool), List(Nat)) where Walkable(g, e)
 walk(_, [], seen, order, _) -> (seen, order)
@@ -61,10 +62,10 @@ walk(graph, [node, *rest], seen, order, next) -> (
   walk(graph, next(found, rest), seen.set(node, True), order.append(node), next)
 )
 
-# Targets put before the rest, to be taken next: depth first.
+# Puts the targets before the rest, so that they are taken next.
 deeper : (List(Nat), List(Nat)) -> List(Nat)
 deeper(found, rest) -> found.concat(rest)
 
-# Every node of `graph` not yet entered.
+# Returns the state of a walk that has entered no node of `graph`.
 unseen : g -> List(Bool) where Walkable(g, e)
 unseen(graph) -> List.repeat(False, graph.node_count())

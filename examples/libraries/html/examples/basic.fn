@@ -1,5 +1,5 @@
-# Safe HTML values built from escaped text, escaped attributes, and explicit
-# element constructors. `dangerously_raw` is the only unescaped boundary.
+# Builds HTML from text and attributes that are escaped. `dangerously_raw`
+# inserts its text unescaped.
 
 package {uses: {html_lib: "../src/html"}}
 

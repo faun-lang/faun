@@ -16,7 +16,7 @@ export {Set}
 Set(k) : Map(k, {}).(
   # The empty set.
   #
-  # The same as `with_seed(0)`.
+  # It uses the seed 0, as `with_seed(0)` does.
   empty : Set(k)
   empty = Set(Map.empty)
   expect Set.empty.is_empty()
@@ -85,9 +85,11 @@ Set(k) : Map(k, {}).(
 
   # Returns the set of values in both sets, in the first set's order.
   #
-  # The members are the first set's. See also `union` and `difference`.
+  # When both sets have an equal member, the first set's is kept. See also
+  # `union` and `difference`.
   intersection : (Set(k), Set(k)) -> Set(k) where Hashable(k)
-  # The rest are removed because a new set would not have the first set's seed.
+  # Removes the other members instead of building a new set, which would not
+  # have the first set's seed.
   intersection(set, other) ->
     fold(set, set, |kept, key| if contains(other, key) then kept else remove(kept, key))
   expect Set.of_list([1, 2, 3]).intersection(Set.of_list([3, 2, 4])).to_list() == [2, 3]
@@ -132,7 +134,7 @@ Set(k) : Map(k, {}).(
   expect Set.of_list(["x"]).inspect() == "Set.of_list([\"x\"])"
 )
 
-# Labels with one id are equal, whatever their text.
+# Labels with the same id are equal even when their text differs.
 Label : {id: Nat, text: Str}.(
   equals : (Label, Label) -> Bool
   equals(Label({id: a, *}), Label({id: b, *})) -> a == b

@@ -1,20 +1,20 @@
-# The six kinds of piece, whichever side they are.
+# The six kinds of piece.
 
 export {Role.*, promotions, role_letter, role_of_letter}
 
-# A kind of piece, as shakmaty calls it, whichever side it is.
+# A kind of piece, without its side. shakmaty also calls it a role.
 Role : [Pawn, Knight, Bishop, Rook, Queen, King].(
   equals : (Role, Role) -> Bool
   inspect : Role -> Str
 )
 
-# What a pawn may become on the last rank, the strongest first.
+# The roles that a pawn can become on the last rank, the strongest first.
 promotions : List(Role)
 promotions = [Queen, Rook, Bishop, Knight]
 expect promotions.size() == 4
 
-# The role's small letter, as UCI writes a promotion and FEN a black
-# piece: `p`, `n`, `b`, `r`, `q` or `k`.
+# Returns the role's small letter, which UCI uses for a promotion and FEN for a
+# black piece: `p`, `n`, `b`, `r`, `q` or `k`.
 role_letter : Role -> U8
 role_letter(Pawn) -> 'p'
 role_letter(Knight) -> 'n'
@@ -25,7 +25,7 @@ role_letter(King) -> 'k'
 expect [Pawn, Knight, Bishop, Rook, Queen, King].map(role_letter)
   == ['p', 'n', 'b', 'r', 'q', 'k']
 
-# The role a letter names, in either case.
+# Returns the role of a letter, in either case.
 role_of_letter : U8 -> Result(Role, [Malformed])
 role_of_letter(letter) -> letter.to_ascii_lower() is (
   'p' then Ok(Pawn)

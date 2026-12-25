@@ -1,13 +1,13 @@
-# The two sides of the board a king castles toward, and the squares each
-# castle moves its king and rook between.
+# The two sides of the board on which a king can castle, and the squares that
+# each castle uses.
 
 import color {Color.*}
 import square {Square.*}
 
 export {CastlingSide.*, castle_squares}
 
-# The side of the board a king castles toward: the king's side, toward
-# the `h` file, or the queen's, toward the `a` file.
+# The side of the board toward which a king castles: `KingSide` is toward the
+# `h` file, and `QueenSide` toward the `a` file.
 CastlingSide : [KingSide, QueenSide].(
   # Both sides, the king's first.
   all : List(CastlingSide)
@@ -18,9 +18,9 @@ CastlingSide : [KingSide, QueenSide].(
   inspect : CastlingSide -> Str
 )
 
-# The squares a castle moves its king and rook from and to, those between
-# king and rook that must be empty, and those the king stands on or
-# crosses, which must not be attacked.
+# The squares that the king and the rook move from and to, the squares between
+# them, which must be empty, and the squares that the king stands on or crosses,
+# which must not be attacked.
 Castle = {
   king_from: Square,
   king_to: Square,

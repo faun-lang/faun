@@ -1,14 +1,14 @@
-# Selection and sorting as a benchmark: `count` scattered naturals, their
-# median by quickselect, the ten smallest, the list sorted by radix and by
-# the standard's merge sort, and its inversions counted, returning the
-# median, the tenth smallest, whether both sorts agree and the inversions.
+# Benchmarks selection and sorting on `count` scattered naturals. It finds their
+# median and the ten smallest, sorts them by radix and with the standard
+# library's merge sort, and counts their inversions. It returns the median, the
+# tenth smallest, whether both sorts agree and the inversions.
 
 package {uses: {select: "../src/select"}}
 
 import select {median, smallest, radix_sort, inversions}
 
-# `count` naturals below 2^32, each its place times a 64-bit odd constant,
-# the top half kept.
+# Returns `count` naturals below 2^32. Each is the top half of its index times a
+# 64-bit odd constant.
 scattered : Nat -> List(Nat)
 scattered(count) ->
   List.range(count).map(|index| ((U64.wrap(index) * 0x9e3779b97f4a7c15) >> 32).to_nat())

@@ -1,14 +1,14 @@
-# Union-find as a benchmark: `count` elements joined by `count` unions of
-# scattered pairs, each pair asked first whether it is joined already,
-# returning how many sets are left, how many pairs were joined already, and
-# how large zero's set is.
+# Benchmarks union-find. It joins `count` scattered pairs of `count` elements,
+# and first asks whether each pair is already joined. It returns the number of
+# sets left, the number of pairs that were already joined, and the size of
+# zero's set.
 
 package {uses: {unionfind: "../src/unionfind"}}
 
 import unionfind {UnionFind}
 
-# The `index`th pair of elements below `count`: one stepping by a prime,
-# the other by squares, so the pairs make a graph with many components.
+# Returns a pair of elements below `count`. One steps by a prime and the other
+# by squares, so the pairs make a graph with many components.
 pair : (Nat, Nat) -> (Nat, Nat)
 pair(index, count) -> (index * 7919 % count, index * index % count)
 

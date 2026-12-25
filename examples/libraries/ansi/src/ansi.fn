@@ -1,7 +1,7 @@
-# ANSI terminal colors, styles, and cursor/display controls.
-# Adapted from lukewilliamboswell/roc-ansi under the UPL-1.0 license; see
-# LICENSE in the library's directory. The API keeps constructors private and exposes
-# qualified builders so terminal escape sequences are never assembled by hand.
+# ANSI terminal colors, styles, and cursor and display controls. Adapted from
+# lukewilliamboswell/roc-ansi under the UPL-1.0 license; see LICENSE in the
+# library's directory. The constructors are private, and the functions of each
+# type build the escape sequences.
 
 package {}
 
@@ -321,9 +321,9 @@ ansi_rgb_code(red, green, blue, offset) -> offset
   .concat(";")
   .concat(blue.to_nat().inspect())
 
-# `0x00RRGGBB` little-endian is `(BB GG RR 00)` — the channels are the
-# word's own bytes, read back to front, and the quartet destructures
-# irrefutably because its shape is its type.
+# Splits `0x00RRGGBB` into red, green and blue. Its little-endian bytes are
+# blue, green, red and zero. The type gives exactly four bytes, so the pattern
+# always matches.
 ansi_hex_channels : U32 -> (U8, U8, U8)
 ansi_hex_channels(hex) -> (
   (blue, green, red, _) = hex.min(0xffffff).to_le_bytes()

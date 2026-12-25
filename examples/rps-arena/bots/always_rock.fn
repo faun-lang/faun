@@ -1,4 +1,4 @@
-# The stateless bot: whatever happened, Rock.
+# Throws Rock every time, so it has no state.
 
 export {AlwaysRock}
 

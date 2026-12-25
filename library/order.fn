@@ -47,9 +47,9 @@ Order : [Lt, Eq, Gt].(
 
   # Returns the first order unless it is `Eq`, and the second otherwise.
   #
-  # A tuple is ordered this way, position by position: the first position that
-  # differs decides. Written `|`, which on orders is an ordinary call: it
-  # doesn't promise to skip the second.
+  # Tuples are compared this way: the first position that differs gives the
+  # order. Written `|`. On orders this is an ordinary call, so the second order
+  # may be computed even when the first is not `Eq`.
   or : (Order, Order) -> Order
   or(Eq, next) -> next
   or(decided, _) -> decided
@@ -57,13 +57,13 @@ Order : [Lt, Eq, Gt].(
   expect (1.compare(2) | 5.compare(3)) == Lt
   expect ("ab".compare("ab") | 2.compare(1)) == Gt
 
-  # Returns whether the two are the same order.
+  # Returns whether the two orders are the same.
   equals : (Order, Order) -> Bool
 
   # Returns the hasher after writing the order's tag.
   hash_into : (Order, h) -> h where Hasher(h)
 
-  # Returns `"Lt"`, `"Eq"` or `"Gt"`, the order as it is written.
+  # Returns `"Lt"`, `"Eq"` or `"Gt"`, as in Faun source.
   inspect : Order -> Str
 )
 
