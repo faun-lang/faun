@@ -728,3 +728,51 @@ fn keeps_the_branch_between_arms_that_store_differently() {
         assert!(choose_if_needed(&merge(arms)).is_none());
     }
 }
+
+/// The least of two loaded bytes, in a function that `calls` itself first.
+fn least_of_two(calls: bool) -> Program {
+    let word = Class::Word;
+    let (mut p, main) = Program::new_with_params("main", &[("at", word)]);
+    let table = p.global(&every_byte());
+    let walk = p.declare("walk", &[word], &[word]);
+    p.define(walk, |b, args| {
+        let done = b.compare(Relation::Less, args[0], args[0]);
+        b.exit_if(done, |b| {
+            let answer = b.constant(word, 0);
+            if calls {
+                let answer = b.call(walk, &[answer]);
+                b.ret(&answer);
+            } else {
+                b.ret(&[answer]);
+            }
+        });
+        let one = b.constant(word, 1);
+        let next = b.binary(Binary::Add, args[0], one);
+        let [left, right] = [args[0], next].map(|at| loaded(b, table, at));
+        let is_less = b.compare(Relation::Less, left, right);
+        let least = b.if_(
+            is_less,
+            &[Class::fixed(8)],
+            |b| b.yield_(&[left]),
+            |b| b.yield_(&[right]),
+        );
+        let least = b.convert(word, least[0]);
+        b.ret(&[least]);
+    });
+    p.define(main, |b, args| {
+        let answer = b.call(walk, &[args[0]]);
+        b.ret(&answer);
+    });
+    validate(&p).unwrap_or_else(|error| panic!("{error}"));
+    p
+}
+
+#[test]
+fn chooses_in_a_function_that_calls_itself() {
+    let p = least_of_two(true);
+    let chosen = choose(&p);
+    validate(&chosen).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(selects(&chosen), 1);
+    assert_eq!(returned(&chosen, &[7]), returned(&p, &[7]));
+    assert!(choose_if_needed(&least_of_two(false)).is_none());
+}

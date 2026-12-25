@@ -22,6 +22,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use shared::Sharing;
 
 use super::definitions::Definitions;
+use super::ownership::callees;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Exit, Op, Program, RegionId, Relation, ValueId, WordWidth};
 
@@ -38,17 +39,35 @@ pub fn choose(program: &Program) -> Program {
 
 /// An arm holding a branch may be chosen once that branch is.
 pub(crate) fn choose_if_needed(program: &Program) -> Option<Program> {
-    let mut chosen = choose_innermost(program)?;
-    while let Some(outer) = choose_innermost(&chosen) {
+    let recursive = recursive(program);
+    let mut chosen = choose_innermost(program, &recursive)?;
+    while let Some(outer) = choose_innermost(&chosen, &recursive) {
         chosen = outer;
     }
     Some(chosen)
 }
 
-fn choose_innermost(program: &Program) -> Option<Program> {
+/// Which functions are in a cycle of calls.
+fn recursive(program: &Program) -> Vec<bool> {
+    let functions = program.functions().iter();
+    let calls: Vec<_> = functions
+        .map(|function| callees(program, function))
+        .collect();
+    let mut recursive = vec![false; calls.len()];
+    for round in barb::rounds(&calls) {
+        if round.len() > 1 || calls[round[0].index()].contains(&round[0]) {
+            for function in round {
+                recursive[function.index()] = true;
+            }
+        }
+    }
+    recursive
+}
+
+fn choose_innermost(program: &Program, recursive: &[bool]) -> Option<Program> {
     let defined = program.definitions();
     let tested = tested(program, &defined);
-    let looped = looped(program);
+    let looped = looped(program, recursive);
     let chosen = chosen(program, &defined, &looped, &tested);
     if chosen.is_empty() {
         return None;
@@ -71,7 +90,7 @@ fn choose_innermost(program: &Program) -> Option<Program> {
     Some(rewrite::rebuild(program, &mut pass))
 }
 
-/// The conditions of the `If`s to choose: in a loop, testing what was
+/// The conditions of the `If`s to choose: in what repeats, testing what was
 /// loaded, and yielding nothing a later branch tests, or a distance, which
 /// says nothing to a branch that tests it.
 fn chosen(
@@ -99,11 +118,14 @@ fn chosen(
         .collect()
 }
 
-/// The regions that run once each time round a loop: a branch outside one
-/// runs too seldom for a misprediction to cost what both arms do.
-fn looped(program: &Program) -> Vec<RegionId> {
+/// The regions that run once each time round a loop, or each time a function
+/// calls itself: a branch outside one runs too seldom for a misprediction to
+/// cost what both arms do.
+fn looped(program: &Program, recursive: &[bool]) -> Vec<RegionId> {
     let mut looped = Vec::new();
-    let mut pending: Vec<(RegionId, bool)> = program.bodies().map(|body| (body, false)).collect();
+    let mut pending: Vec<(RegionId, bool)> = (program.functions().iter().zip(recursive))
+        .filter_map(|(function, &recursive)| Some((function.body()?, recursive)))
+        .collect();
     while let Some((region, in_loop)) = pending.pop() {
         if in_loop {
             looped.push(region);
