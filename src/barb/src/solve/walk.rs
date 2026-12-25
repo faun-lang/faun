@@ -1208,7 +1208,8 @@ impl FunctionWalk<'_> {
                 } else if self.no_more(at, atom) && !values[at].is_nothing() {
                     values[at] = values[at]
                         .high
-                        .map_or(Bounds::new(self.state.values[at].low, None), Bounds::at);
+                        .map_or(Bounds::new(self.state.values[at].low, None), Bounds::at)
+                        .among(values[at]);
                 }
             }
         }
@@ -1952,7 +1953,7 @@ impl FunctionWalk<'_> {
     fn ordered_product(&mut self, a: Var, b: Var, product: Bounds) -> bool {
         for (small, large) in [(a, b), (b, a)] {
             if self.difference(small, large) <= 0 {
-                let Bounds { low, high } = crate::backward::square_root(product);
+                let Bounds { low, high, .. } = crate::backward::square_root(product);
                 return self.narrow(small, Bounds::new(0, high))
                     && self.narrow(large, Bounds::new(low, None));
             }

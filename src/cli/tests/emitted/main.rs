@@ -6,6 +6,7 @@ mod arithmetic;
 mod bounded_text;
 mod cells;
 mod construction;
+mod counters;
 mod counts;
 mod dispatch;
 mod echoes;

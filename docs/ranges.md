@@ -24,6 +24,9 @@ These things bound a number:
 - If a list is built with `w * h` elements, a position in it divided by `w` is
   at most `h`. One side can be a parameter less a constant, such as `w - 2` for
   the part of a grid inside its border.
+- A number that counts up by at most 8 at a time, from at most 2^62, is assumed
+  to stay below 2^63 on a target with 64-bit words. See
+  [counting](#counting-never-passes-a-word).
 - Some operations bound their result or their operands. A remainder is less
   than its divisor, and a checked product bounds its operands.
 - The target bounds values from outside the program. A byte read from a file
@@ -31,8 +34,8 @@ These things bound a number:
 
 All the values that are built into a field share one range, wherever in the
 program they are built, and the field isn't related to any other value. If no
-comparison bounds an accumulator, it stays a natural with an overflow test. Use
-a word type when the width is part of the problem.
+comparison bounds an accumulator, and it isn't a count, it stays a natural with
+an overflow test. Use a word type when the width is part of the problem.
 
 Three rewrites give the analysis more to work with:
 
@@ -46,6 +49,28 @@ Three rewrites give the analysis more to work with:
   built from the fields of the numbers it was computed from, so if all of them
   shared one type, one interval would have to cover every `Int` in the
   program.
+
+### Counting never passes a word
+
+A walk often counts something that no comparison bounds, such as a position in
+a record or the number of lines seen so far. Its count can only be large after
+that many steps, and each step takes at least one instruction. At a billion
+steps a second, counting by 8 from 2^62 to 2^63 takes 18 years. Barb therefore
+assumes that it never happens, and keeps the count in a machine word without an
+overflow test.
+
+This is the one bound that is assumed and not proved. A program that did run
+that long would get a wrong number. The assumption is limited so that no
+program can reach it sooner:
+
+- Each step adds at most 8. A longer step, or one whose size isn't bounded,
+  isn't counting.
+- Adding two counts isn't a step, because a number that is added to itself
+  doubles.
+- The first number is at most 2^62. A number read from input can be larger, so
+  it needs a comparison first.
+- A target with words of 32 bits or fewer doesn't use the rule, because a
+  program can count that far in seconds.
 
 ### Why this analysis
 

@@ -31,6 +31,8 @@ pub(super) struct Numeric {
     /// An equality test gives a widening threshold to the parameter it checks.
     pub tested: Vec<ParameterTest>,
     pub length: Option<Bounds>,
+    /// Whether a [counted](Bounds::widened) number has a bound of its own.
+    pub counts: bool,
     pub sequence_params: Vec<(usize, usize)>,
     pub result_length_limits: Vec<Option<u64>>,
     pub slices: Vec<Vec<super::ReturnedPiece>>,
@@ -354,6 +356,7 @@ pub(super) fn extract(
         divisors,
         tested,
         length: assumed.length,
+        counts: false,
         sequence_params: Vec::new(),
         result_length_limits: Vec::new(),
         slices: Vec::new(),

@@ -79,6 +79,7 @@ fn numeric(
     numeric.slices = super::pieces::analyze(program, &|id| recognised.sequences[id.index()]);
     // The 16-bit emitter spent more cycles on the additional conversions.
     numeric.text_lengths = assumed.word.is_none_or(|word| word >= 32);
+    numeric.counts = assumed.word.is_some_and(|word| word >= 64);
     if numeric.text_lengths {
         numeric.returned_lengths =
             super::returned_lengths::infer(program, &numeric.slices, recognised);
@@ -139,7 +140,7 @@ fn field_bounds(program: &Program, slots: Vec<Option<Bounds>>) -> Vec<Bounds> {
 /// unrestricted bound for an unvisited term.
 const fn anything(bounds: Option<Bounds>) -> Bounds {
     match bounds {
-        Some(bounds) if !bounds.is_nothing() => bounds,
+        Some(bounds) if !bounds.is_nothing() => bounds.interval(),
         _ => Bounds::ANY,
     }
 }

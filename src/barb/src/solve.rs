@@ -611,6 +611,7 @@ impl Plan {
         let caps = steps::Caps {
             pushed: numeric.pushed,
             length: numeric.length,
+            counts: numeric.counts,
         };
         // The interval solve only picks field widths. There the closed forms'
         // tighter bounds made callers climb longer than they saved: png took
@@ -1093,6 +1094,8 @@ fn visit_term(term: &Term, each: &mut impl FnMut(&Term)) {
 /// Equality thresholds apply only to the tested parameter.
 /// Unrelated equality thresholds would delay convergence.
 struct Thresholds {
+    /// Whether a word holds a [counted](Bounds::widened) number.
+    counts: bool,
     bounds: Vec<Bound>,
     relations: Vec<Bound>,
     /// Tested thresholds are sorted by value within each parameter.
@@ -1133,6 +1136,7 @@ impl Thresholds {
             params[param].push(Bound::from(number));
         }
         Self {
+            counts: numeric.counts,
             bounds,
             relations,
             tested,
@@ -2033,20 +2037,23 @@ fn settle_stopping(
     }
     let after = before.or(found);
     *stored = Some(widen.map_or(after, |thresholds| {
-        Bounds::new(
-            if after.low < before.low {
-                0
-            } else {
-                before.low
-            },
-            if after.high == before.high {
-                before.high
-            } else {
-                after
-                    .high
-                    .and_then(|high| widened(thresholds, Bound::from(high), stops))
-            },
-        )
+        let low = if after.low < before.low {
+            0
+        } else {
+            before.low
+        };
+        let high = if after.high == before.high {
+            before.high
+        } else {
+            after
+                .high
+                .and_then(|high| widened(thresholds, Bound::from(high), stops))
+        };
+        if thresholds.counts {
+            after.widened(low, high)
+        } else {
+            Bounds::new(low, high)
+        }
     }));
     *stored != Some(before)
 }

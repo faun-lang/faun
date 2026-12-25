@@ -19,7 +19,17 @@
 pub struct Bounds {
     pub low: u64,
     pub high: Option<u64>,
+    /// Whether it is [counted](Bounds::is_counted), where `high` does not say
+    /// so.
+    counted: bool,
 }
+
+/// The most that a number counted up from at most [`COUNTED_FROM`] can be: at
+/// a billion steps of [`COUNTED_STEP`] a second it takes 18 years to pass it.
+const COUNTED: u64 = (1 << 63) - 1;
+const COUNTED_FROM: u64 = 1 << 62;
+/// The most that is added in one step of counting.
+pub(crate) const COUNTED_STEP: u64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BitwiseMerge {
@@ -30,7 +40,11 @@ pub enum BitwiseMerge {
 impl Bounds {
     #[must_use]
     pub const fn new(low: u64, high: Option<u64>) -> Self {
-        Self { low, high }
+        Self {
+            low,
+            high,
+            counted: false,
+        }
     }
 
     /// Nothing is known, so anything is possible.
@@ -41,6 +55,47 @@ impl Bounds {
     /// at anything would be sound and would stay there, since what is known
     /// only ever grows.
     pub const NOTHING: Self = Self::new(1, Some(0));
+
+    /// Whether every such number is at most [`COUNTED_FROM`], or was reached
+    /// from such a number by small steps, one instruction or more to each.
+    const fn is_counted(self) -> bool {
+        self.counted || matches!(self.high, Some(high) if high <= COUNTED_FROM)
+    }
+
+    /// Whether a number that is either is counted, and one of them past
+    /// where its highest says so.
+    const fn counts_with(self, other: Self) -> bool {
+        (self.counted || other.counted) && self.is_counted() && other.is_counted()
+    }
+
+    /// These bounds once they grow without end, by no more in each round of
+    /// what grows them than its steps add.
+    pub(crate) fn widened(self, low: u64, high: Option<u64>) -> Self {
+        Self::new(low, high).counting(self.is_counted())
+    }
+
+    /// These bounds, of some of the numbers `of` bounds.
+    pub(crate) fn among(self, of: Self) -> Self {
+        self.counting(of.counted)
+    }
+
+    /// These bounds, of a number that is counted where `counted` says.
+    fn counting(self, counted: bool) -> Self {
+        if !counted || self.is_nothing() {
+            return Self::new(self.low, self.high);
+        }
+        let high = self.high.map_or(COUNTED, |high| high.min(COUNTED));
+        Self {
+            low: self.low.min(COUNTED),
+            high: Some(high),
+            counted: high > COUNTED_FROM,
+        }
+    }
+
+    /// These bounds alone, without how the number is reached.
+    pub(crate) const fn interval(self) -> Self {
+        Self::new(self.low, self.high)
+    }
 
     #[must_use]
     pub const fn is_nothing(self) -> bool {
@@ -66,6 +121,7 @@ impl Bounds {
             self.low.min(other.low),
             self.high.zip(other.high).map(|(a, b)| a.max(b)),
         )
+        .counting(self.counts_with(other))
     }
 
     /// One more, which is what a constructor of a number answers.
@@ -78,6 +134,7 @@ impl Bounds {
             self.low.saturating_add(1),
             self.high.and_then(|high| high.checked_add(1)),
         )
+        .counting(self.is_counted())
     }
 
     /// One less, stopping at zero, which is what taking one apart holds.
@@ -90,6 +147,7 @@ impl Bounds {
             self.low.saturating_sub(1),
             self.high.map(|high| high.saturating_sub(1)),
         )
+        .counting(self.counted)
     }
 
     /// Both together, which is what adding them answers.
@@ -98,12 +156,14 @@ impl Bounds {
         if self.is_nothing() || other.is_nothing() {
             return Self::NOTHING;
         }
+        let steps = |by: Self| by.high.is_some_and(|by| by <= COUNTED_STEP);
         Self::new(
             self.low.saturating_add(other.low),
             self.high
                 .zip(other.high)
                 .and_then(|(a, b)| a.checked_add(b)),
         )
+        .counting(self.is_counted() && steps(other) || other.is_counted() && steps(self))
     }
 
     /// The intersection is what a branch establishes in addition to its input.
@@ -115,7 +175,8 @@ impl Bounds {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             },
-        );
+        )
+        .counting(self.counted || other.counted);
         if both.is_nothing() {
             Self::NOTHING
         } else {
@@ -132,6 +193,7 @@ impl Bounds {
             other.high.map_or(0, |b| self.low.saturating_sub(b)),
             self.high.map(|a| a.saturating_sub(other.low)),
         )
+        .counting(self.counted)
     }
 
     #[must_use]
@@ -166,6 +228,7 @@ impl Bounds {
             },
             self.high.map(|a| a / other.low.max(1)),
         )
+        .counting(self.counted)
     }
 
     #[must_use]
@@ -184,7 +247,7 @@ impl Bounds {
                 (a, b) => a.or(b),
             }
         };
-        Self::new(0, high)
+        Self::new(0, high).counting(self.counted || other.counted)
     }
 
     /// What a bitwise and of the two can be: no bit either lacks, so no
@@ -201,6 +264,7 @@ impl Bounds {
                 (a, b) => a.or(b),
             },
         )
+        .counting(self.counted || other.counted)
     }
 
     /// What a bitwise or, or exclusive or, of the two can be: no bit above
@@ -271,6 +335,7 @@ impl Bounds {
             return false;
         }
         self.low >= other.low
+            && (!other.counted || self.is_counted())
             && match (self.high, other.high) {
                 (_, None) => true,
                 (None, Some(_)) => false,
@@ -281,7 +346,7 @@ impl Bounds {
 
 #[cfg(test)]
 mod tests {
-    use super::Bounds;
+    use super::{Bounds, COUNTED, COUNTED_FROM, COUNTED_STEP};
 
     #[test]
     fn spells_empty_intersection_one_way() {
@@ -290,5 +355,26 @@ mod tests {
         assert_eq!(above.and(below), Bounds::NOTHING);
         assert_eq!(below.and(above), Bounds::NOTHING);
         assert_eq!(below.and(Bounds::at(3)), Bounds::at(3));
+    }
+
+    #[test]
+    fn counts_only_by_small_steps_from_a_small_number() {
+        let count = Bounds::at(0).widened(0, None);
+        assert_eq!(count.high, Some(COUNTED));
+        assert_eq!(count.plus(Bounds::new(0, Some(COUNTED_STEP))), count);
+        assert!(count.plus(Bounds::at(COUNTED_STEP + 1)).high > Some(COUNTED));
+        assert!(count.plus(count).high > Some(COUNTED));
+
+        let far = Bounds::new(0, Some(COUNTED_FROM + 1));
+        assert_eq!(far.widened(0, None), Bounds::ANY);
+        assert_eq!(count.or(far).up(), Bounds::new(1, Some(COUNTED + 1)));
+    }
+
+    #[test]
+    fn a_count_covers_only_counted_numbers() {
+        let count = Bounds::at(0).widened(0, None);
+        assert!(Bounds::at(COUNTED_FROM).within(count));
+        assert!(!Bounds::at(COUNTED).within(count));
+        assert!(count.within(count.interval()));
     }
 }
