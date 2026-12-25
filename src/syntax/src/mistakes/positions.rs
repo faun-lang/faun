@@ -123,14 +123,12 @@ impl<'a> Unexpected<'a> {
     pub(super) fn tuple_position(&self) -> Option<Message> {
         let last = self.at.checked_sub(2)?;
         let tuple = self.code.operand_before(self.at - 1);
-        if self.code.kind_at(last) == Kind::Ident {
+        let is_variable = self.code.kind_at(last) == Kind::Ident
+            && tuple.is_some_and(|tuple| tuple.first == last);
+        if is_variable {
             let name = self.code.text_at(last);
             let member = self.code.part(last..self.at + 1).shown();
-            let is_variable = tuple.is_some_and(|tuple| tuple.first == last);
-            if let Some(lambda) = is_variable
-                .then(|| self.lambda_with_pattern(name))
-                .flatten()
-            {
+            if let Some(lambda) = self.lambda_with_pattern(name) {
                 return Some(foreign::tuple_position_in_lambda(member?, &lambda));
             }
             if let Some(clause) = self.clause_with_pattern(name) {

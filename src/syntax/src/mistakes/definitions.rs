@@ -28,12 +28,8 @@ impl Unexpected<'_> {
                 let value = self.code.value_after(self.at);
                 Some(foreign::definition_with_two_equals(name, value.as_deref()))
             }
-            Kind::Bar | Kind::Ident | Kind::KwWhere if self.expects("`->`") => {
-                self.guard().or_else(|| {
-                    (follows_name && !begins_with_type)
-                        .then(|| self.curried_parameters())
-                        .flatten()
-                })
+            Kind::Bar | Kind::Ident | Kind::KwWhere if self.expects("`->`") && !follows_name => {
+                self.guard()
             }
             Kind::Ident | Kind::Wild if follows_name && !begins_with_type => {
                 self.curried_parameters()
