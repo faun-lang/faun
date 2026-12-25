@@ -97,6 +97,10 @@ fn copy_for_values(program: &mut Program) {
         let Some(body) = program.function(id).body() else {
             continue;
         };
+        // Every call hands the same key where none hands a known value.
+        if calls.iter().all(|call| call.constants.is_empty()) {
+            continue;
+        }
         let passed = &sites.passed[at];
         // Each distinct key, in the order its first call hands it.
         let mut keys: Vec<Key> = Vec::new();
@@ -188,10 +192,11 @@ fn bind_shared_constants(
             .enumerate()
             .map(|(param, &passed)| {
                 let (first, rest) = calls.split_first()?;
-                let value = first.constants[param]
+                let value = first
+                    .constant(param)
                     .filter(|_| passed && !bound_parameters.contains(&(id, param)))?;
                 rest.iter()
-                    .all(|call| call.constants[param] == Some(value))
+                    .all(|call| call.constant(param) == Some(value))
                     .then_some(value)
             })
             .collect());
@@ -228,17 +233,20 @@ impl Key {
 /// One call of a definition from outside it.
 struct Call {
     expr: ExprId,
-    /// What each argument is, where it is known.
+    /// What each argument is, where it is known, or nothing where none is.
     constants: Vec<Option<ConstId>>,
 }
 
 impl Call {
+    fn constant(&self, param: usize) -> Option<ConstId> {
+        self.constants.get(param).copied().flatten()
+    }
+
     fn key(&self, passed: &[bool]) -> Key {
-        Key(self
-            .constants
+        Key(passed
             .iter()
-            .zip(passed)
-            .map(|(&value, &passed)| value.filter(|_| passed))
+            .enumerate()
+            .map(|(param, &passed)| self.constant(param).filter(|_| passed))
             .collect())
     }
 }
@@ -304,10 +312,13 @@ impl Sites {
                             }
                         }
                     } else {
-                        self.calls[callee.index()].push(Call {
-                            expr,
-                            constants: atoms.iter().map(|atom| known[atom.0.index()]).collect(),
-                        });
+                        let constants = atoms.iter().map(|atom| known[atom.0.index()]);
+                        let constants = if constants.clone().any(|value| value.is_some()) {
+                            constants.collect()
+                        } else {
+                            Vec::new()
+                        };
+                        self.calls[callee.index()].push(Call { expr, constants });
                     }
                     None
                 }
