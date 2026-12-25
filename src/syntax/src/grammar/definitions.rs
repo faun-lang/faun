@@ -235,7 +235,6 @@ impl Parser<'_> {
             },
             at: self.line,
             expected: &["a new line", "`=>`"],
-            ..self.unexpected()
         };
         let mistake = (above.code.line < self.line)
             .then(|| above.likely_mistake())

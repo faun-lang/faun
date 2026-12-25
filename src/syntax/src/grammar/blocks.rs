@@ -9,7 +9,7 @@
 use super::{Parsed, Parser, finish, one_tuple};
 use crate::ast::{ExprId, ExprKind, Name, Tree};
 use crate::block_line::{BlockLine, arrow_parameters};
-use crate::code::is_short;
+use crate::code::{Part, is_short};
 use crate::discarded::discarded;
 use crate::error::{LateCheck, SyntaxError};
 use crate::lex::{Kind, Token};
@@ -127,7 +127,9 @@ impl Parser<'_> {
             if self.peek().begins_expression() {
                 let written = match self.peek() {
                     Kind::LParen => Some("return ( … )".to_owned()),
-                    _ => (self.code().operand_from(self.at)).map(|value| format!("return {value}")),
+                    _ => (self.code().operand_from(self.at))
+                        .and_then(Part::shown)
+                        .map(|value| format!("return {value}")),
                 };
                 return Err(self.here(conditions::else_without_return(written.as_deref())));
             }
@@ -321,7 +323,6 @@ impl Parser<'_> {
             return Ok(());
         };
         let code = self.code();
-        let first = self.at + 1;
         let body = code.value_after(self.at);
         let function = NamedFunction {
             name: name.text(self.source),
@@ -330,8 +331,8 @@ impl Parser<'_> {
         };
         let parameters = self.tree[value].span;
         let body = code
-            .expression_end(first)
-            .and_then(|last| code.span_of(first, last))
+            .expression_from(self.at + 1)
+            .and_then(Part::span)
             .unwrap_or_default();
         let message = self
             .unexpected()

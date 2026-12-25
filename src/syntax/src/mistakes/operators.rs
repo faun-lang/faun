@@ -1,117 +1,99 @@
-use crate::code::is_short;
+//! Explains operators of other languages, such as `&&`, `not` and `|>`.
+
+use super::Unexpected;
+use crate::code::{Part, is_short};
 use crate::error::SyntaxError;
 use crate::lex::Kind;
-use crate::mistakes::Unexpected;
 use faun_diagnostics::syntax::fixes::{self, Fix};
 use faun_diagnostics::syntax::foreign;
 
-/// The functions other languages write between their operands that are
-/// methods here.
+/// Functions that other languages write between operands, as in
+/// `` a `max` b ``, and that are methods in Faun.
 pub(super) const METHODS: [&str; 5] = ["max", "min", "pow", "compare", "concat"];
 
-impl Unexpected<'_> {
-    /// `!a` for what `not` or `~` before the token at `first` negates.
-    pub(crate) fn negated(&self, first: usize) -> Option<String> {
-        let ends = |at: usize| {
+/// The operators of other languages that the lexer reads as two tokens.
+const OPERATORS: [&str; 16] = [
+    "&&", "||", "===", "!==", "<>", "++", "**", "//", "|>", ":=", "::", "+=", "-=", "*=", "/=",
+    "%=",
+];
+
+impl<'a> Unexpected<'a> {
+    /// Returns `!a` for `not a & b`, whose `a` is at `first`.
+    pub(super) fn negated(&self, first: usize) -> Option<String> {
+        let mut negated = self.code.expression_from(first)?;
+        let end = negated.outside_brackets().find(|&at| {
             matches!(self.code.kind_at(at), Kind::Amp | Kind::Bar)
                 || matches!(self.code.text_at(at), "and" | "or")
-        };
-        let end = self.code.expression_end(first)? + 1;
-        let last = (first..end)
-            .find(|&at| ends(at) && self.is_outside(first, at))
-            .unwrap_or(end)
-            .checked_sub(1)?;
-        let written = self.code.translated(first, last)?;
-        let is_whole = self.code.has_operator(first, last);
-        Some(if is_whole {
+        });
+        negated.end = end.unwrap_or(negated.end);
+        let written = negated.translated()?;
+        Some(if negated.operators().next().is_some() {
             format!("!({written})")
         } else {
             format!("!{written}")
         })
     }
 
-    /// Whether no bracket opened from `first` is still open at `at`.
-    pub(crate) fn is_outside(&self, first: usize, at: usize) -> bool {
-        self.code
-            .split(first, at + 1, self.code.kind_at(at))
-            .iter()
-            .any(|&(_, end)| end == at)
-    }
-
-    /// `!(a is b)` for `a is not b`, whose `b` is the token.
+    /// Returns `!(a is b)` for `a is not b`, whose `b` is the token.
     pub(super) fn negated_test(&self) -> Option<String> {
-        let is = self.at.checked_sub(2)?;
-        let value = self
-            .code
-            .shown(self.code.expression_start(is.checked_sub(1)?)?, is - 1)?;
-        let pattern = self.code.shown(self.at, self.code.operand_end(self.at)?)?;
+        let value = self.code.expression_before(self.at - 2)?.shown()?;
+        let pattern = self.code.operand_from(self.at)?.shown()?;
         Some(format!("!({value} is {pattern})"))
     }
 
+    /// Explains `a and b`, `x as U8` and `x in xs`. Their operator is the
+    /// token.
     pub(super) fn word_operator(&self) -> Option<SyntaxError> {
-        if self.kind(0) != Some(Kind::Ident) || !self.follows_operand() {
+        if self.kind(0) != Kind::Ident || !self.follows_operand() {
             return None;
         }
         let word = self.text(0);
-        let message = match word {
-            "and" if self.begins_operand(1) => {
-                let written = self.code.expression_around(self.at);
-                foreign::unknown_operator(word, Some(fixes::write_and(written.as_deref())))
-            }
-            "or" if self.begins_operand(1) => {
-                let written = self.code.expression_around(self.at);
-                foreign::unknown_operator(word, Some(fixes::write_or(written.as_deref())))
-            }
-            "xor" if self.begins_operand(1) => {
-                let written = self.joined(self.at, 1, "^");
-                foreign::unknown_operator(word, Some(fixes::write_xor(written.as_deref())))
-            }
-            "as" if self.kind(1) == Some(Kind::TypeIdent) => {
-                let written = self.converted();
-                foreign::unknown_operator(word, Some(fixes::convert_with_call(written.as_deref())))
-            }
-            "in" if self.begins_operand(1) && self.text(-2) != "for" => {
-                foreign::unknown_operator(word, Some(self.membership()?))
-            }
+        let operator = self.code.part(self.at..self.at + 1);
+        let around = || self.code.expression_around(self.at);
+        let fix = match word {
             "elif" | "elsif" | "elseif" if self.expects("`else`") => {
-                foreign::unknown_keyword(word, fixes::write_another_if())
+                let fix = fixes::write_another_if();
+                return Some(self.here(foreign::unknown_keyword(word, fix)));
             }
             "for" if self.text(2) == "in" => {
-                let written = self.mapped_list();
-                foreign::unknown_keyword(word, fixes::map_list(written.as_deref()))
+                let fix = fixes::map_list(self.mapped_list().as_deref());
+                return Some(self.here(foreign::unknown_keyword(word, fix)));
             }
+            "as" if self.kind(1) == Kind::TypeIdent => {
+                fixes::convert_with_call(self.converted().as_deref())
+            }
+            _ if !self.begins_operand(1) => return None,
+            "and" => fixes::write_and(around().as_deref()),
+            "or" => fixes::write_or(around().as_deref()),
+            "xor" => fixes::write_xor(self.joined(operator, "^").as_deref()),
+            "in" if self.text(-2) != "for" => self.membership()?,
             _ => return None,
         };
-        Some(SyntaxError::new(self.span(0, 0), message))
+        Some(self.here(foreign::unknown_operator(word, Some(fix))))
     }
 
-    /// `x in xs` or `x in 1..9`, whose `in` is the token.
+    /// Returns the fix `xs.contains(x)` for `x in xs`, and `x is 1..9` for
+    /// `x in 1..9`. The `in` is the token.
     fn membership(&self) -> Option<Fix> {
-        let end = self.code.operand_end(self.at + 1)?;
-        let is_range = [end + 1, end + 2].map(|at| self.code.kind_at(at)) == [Kind::Dot; 2];
+        let list = self.code.operand_from(self.at + 1)?;
+        let value = self.code.operand_before(self.at).and_then(Part::shown);
+        let is_range = [list.end, list.end + 1].map(|at| self.code.kind_at(at)) == [Kind::Dot; 2];
         Some(if is_range {
-            let written = self
-                .code
-                .operand_before(self.at)
-                .zip(
-                    self.code
-                        .shown(self.at + 1, self.code.operand_end(end + 3)?),
-                )
-                .map(|(value, range)| format!("{value} is {range}"));
+            let end = self.code.operand_from(list.end + 2)?.end;
+            let range = self.code.part(list.first..end).shown();
+            let written = value.zip(range);
+            let written = written.map(|(value, range)| format!("{value} is {range}"));
             fixes::test_range(written.as_deref())
         } else {
-            let written = self
-                .code
-                .operand_before(self.at)
-                .zip(self.code.operand_from(self.at + 1))
-                .map(|(value, list)| format!("{list}.contains({value})"));
+            let written = value.zip(list.shown());
+            let written = written.map(|(value, list)| format!("{list}.contains({value})"));
             fixes::call_contains(written.as_deref())
         })
     }
 
-    /// `U8.wrap(x)` for `x as U8`, whose `as` is the token.
+    /// Returns `U8.wrap(x)` for `x as U8`, whose `as` is the token.
     fn converted(&self) -> Option<String> {
-        let value = self.code.operand_before(self.at)?;
+        let value = self.code.operand_before(self.at)?.shown()?;
         Some(match self.text(1) {
             "Nat" => format!("{value}.to_nat()"),
             "Int" => format!("{value}.to_int()"),
@@ -121,141 +103,157 @@ impl Unexpected<'_> {
         })
     }
 
-    /// The tokens at `at` and after it, where they touch.
-    pub(super) fn pair(&self, at: isize) -> Option<&str> {
-        let first = self.at.checked_add_signed(at)?;
-        (first >= self.code.line && self.touches(at))
-            .then(|| self.span(at, at + 1).text(self.code.source))
+    /// Returns the token at `at` and the next one, if there is no space
+    /// between them. The lexer reads `&&` as two tokens.
+    pub(super) fn pair(&self, at: usize) -> Option<Part<'a>> {
+        (at >= self.code.line && self.code.touches_next(at)).then(|| self.code.part(at..at + 2))
     }
 
-    pub(super) fn operator(&self, offset: isize) -> Option<SyntaxError> {
-        let operator = self.pair(offset)?;
-        let at = self.index(offset)?;
-        if operator.ends_with('=')
-            && let Some(name) = self.name_bound_in_lambda(at)
-            && let Some(value) = self.changed_value(operator, at, name)
+    /// Explains the operator that begins at `at`, if it's two tokens long.
+    pub(super) fn operator(&self, at: usize) -> Option<SyntaxError> {
+        let operator = self.pair(at)?;
+        let written = operator.shown()?;
+        if let Some(name) = self.name_bound_in_lambda(at)
+            && let Some(value) = self.changed_value(operator, name)
         {
             let message = self.lambda_changes(name, at, &value);
-            return Some(SyntaxError::new(self.span(offset, offset + 1), message));
+            return Some(SyntaxError::new(operator.span()?, message));
         }
-        let whole = self.code.expression_around(at);
-        let whole = whole.as_deref();
-        let fix = match operator {
-            "&&" => Some(fixes::write_and(whole)),
-            "||" if !matches!(self.kind(offset - 1), Some(Kind::CallParen | Kind::Comma)) => {
-                Some(fixes::write_or(whole))
-            }
-            "//" => Some(fixes::divide_or_comment(self.joined(at, 2, "/").as_deref())),
-            "**" => Some(fixes::call_pow(self.method_call(at, 2, "pow").as_deref())),
-            "++" if self.begins_operand(offset + 2) && !self.ends_line_after(offset + 1) => Some(
-                fixes::call_concat(self.method_call(at, 2, "concat").as_deref()),
-            ),
-            "++" => (self.kind(offset - 1) == Some(Kind::Ident))
-                .then(|| self.bound_again(at, |name| format!("{name} + 1")))
-                .flatten(),
-            "<>" => Some(fixes::compare_or_join(
-                whole,
-                self.method_call(at, 2, "concat").as_deref(),
-            )),
-            "!==" => Some(fixes::compare_unequal(whole)),
-            "===" => Some(fixes::compare_equal(whole)),
-            "+=" | "-=" | "*=" | "/=" | "%=" => self.assignment(operator, at),
-            "|>" => Some(fixes::pass_as_argument(self.piped(at).as_deref())),
-            ":=" => self.colon_equals(offset),
-            "::" => self.double_colon(offset),
-            _ => return None,
-        };
+        // `f(|| 1)` is a lambda without parameters.
+        let is_lambda = written == "||" && self.code.begins_argument(at);
+        if !OPERATORS.contains(&written) || is_lambda {
+            return None;
+        }
         Some(SyntaxError::new(
-            self.span(offset, offset + 1),
-            foreign::unknown_operator(operator, fix),
+            operator.span()?,
+            foreign::unknown_operator(written, self.fix_for(operator, written)),
         ))
     }
 
-    fn colon_equals(&self, at: isize) -> Option<Fix> {
-        let colon = self.index(at)?;
-        let name = (self.kind(at - 1) == Some(Kind::Ident)).then(|| self.text(at - 1).to_owned());
-        let bound = self.bare_tuple(colon).or(name)?;
-        let value = self.code.value_after(colon + 1);
+    /// Returns `None` if the code around the operator doesn't show what was
+    /// meant.
+    fn fix_for(&self, operator: Part<'_>, written: &str) -> Option<Fix> {
+        let whole = self.code.expression_around(operator.first);
+        let whole = whole.as_deref();
+        Some(match written {
+            "&&" => fixes::write_and(whole),
+            "||" => fixes::write_or(whole),
+            "===" => fixes::compare_equal(whole),
+            "!==" => fixes::compare_unequal(whole),
+            "<>" => {
+                let joined = self.method_call(operator, "concat");
+                fixes::compare_or_join(whole, joined.as_deref())
+            }
+            "**" => fixes::call_pow(self.method_call(operator, "pow").as_deref()),
+            "//" => fixes::divide_or_comment(self.joined(operator, "/").as_deref()),
+            "|>" => fixes::pass_as_argument(self.piped(operator).as_deref()),
+            "++" => return self.increment(operator),
+            ":=" => return self.colon_equals(operator),
+            "::" => return self.double_colon(operator),
+            _ => return self.assignment(operator),
+        })
+    }
+
+    /// Returns the fix for `a ++ b`, which joins lists in other languages, and
+    /// for `n++`.
+    fn increment(&self, operator: Part<'_>) -> Option<Fix> {
+        let next = operator.end;
+        if self.code.kind_at(next).begins_expression() && !self.code.begins_row(next) {
+            let written = self.method_call(operator, "concat");
+            return Some(fixes::call_concat(written.as_deref()));
+        }
+        let name = operator.first.checked_sub(1)?;
+        (self.code.kind_at(name) == Kind::Ident)
+            .then(|| self.bound_again(operator, |name| format!("{name} + 1")))
+            .flatten()
+    }
+
+    /// Returns the fix `x = 1` for `x := 1`.
+    fn colon_equals(&self, operator: Part<'_>) -> Option<Fix> {
+        let name = operator.first.checked_sub(1)?;
+        let bound = self.bare_tuple(operator.first).or_else(|| {
+            let is_name = self.code.kind_at(name) == Kind::Ident;
+            is_name.then(|| self.code.text_at(name).to_owned())
+        })?;
+        let value = self.code.value_after(operator.end - 1);
         Some(fixes::bind_with_equals(&bound, value.as_deref()))
     }
 
-    /// `a / b` for `a // b`, whose operator is `length` tokens from `at`.
-    fn joined(&self, at: usize, length: usize, operator: &str) -> Option<String> {
-        let (left, right) = (
-            self.code.operand_before(at)?,
-            self.code.operand_from(at + length)?,
-        );
-        let written = format!("{left} {operator} {right}");
+    /// Returns `a / b` for `a // b`.
+    fn joined(&self, operator: Part<'_>, correct: &str) -> Option<String> {
+        let left = self.code.operand_before(operator.first)?.shown()?;
+        let right = self.code.operand_from(operator.end)?.shown()?;
+        let written = format!("{left} {correct} {right}");
         is_short(&written).then_some(written)
     }
 
-    /// `a.method(b)` for an operator of `length` tokens from `at`.
-    fn method_call(&self, at: usize, length: usize, method: &str) -> Option<String> {
-        let (receiver, argument) = (
-            self.code.operand_before(at)?,
-            self.code.operand_from(at + length)?,
-        );
+    /// Returns `a.pow(b)` for `a ** b`.
+    fn method_call(&self, operator: Part<'_>, method: &str) -> Option<String> {
+        let receiver = self.code.operand_before(operator.first)?.shown()?;
+        let argument = self.code.operand_from(operator.end)?.shown()?;
         let written = format!("{receiver}.{method}({argument})");
         is_short(&written).then_some(written)
     }
 
-    /// `g(f(a))` for `a |> f |> g`, whose first `|>` is at `at`. A stage with
-    /// arguments takes the value before them.
-    fn piped(&self, at: usize) -> Option<String> {
-        let last = at.checked_sub(1)?;
-        let mut value = self
-            .code
-            .shown(self.code.expression_start(last)?, last)?
-            .to_owned();
-        let mut bar = at;
+    /// Returns `g(f(a), 1)` for the first `|>` of `a |> f |> g(1)`.
+    fn piped(&self, operator: Part<'_>) -> Option<String> {
+        let first = self.code.expression_before(operator.first)?;
+        let mut value = first.shown()?.to_owned();
+        let mut bar = operator.first;
         while self.code.kind_at(bar) == Kind::Bar && self.code.kind_at(bar + 1) == Kind::Gt {
-            let name = bar + 2;
-            let end = self.code.operand_end(name)?;
-            let call = (name..=end).rev().find(|&at| {
-                self.code.kind_at(at) == Kind::CallParen && self.code.closing_of(at) == Some(end)
-            });
-            value = match call {
-                Some(open) if open + 1 < end => format!(
-                    "{}({value}, {})",
-                    self.code.shown(name, open - 1)?,
-                    self.code.shown(open + 1, end - 1)?
-                ),
-                Some(open) => format!("{}({value})", self.code.shown(name, open - 1)?),
-                None if self.code.kind_at(end).is_name() => {
-                    format!("{}({value})", self.code.shown(name, end)?)
-                }
-                None => return None,
-            };
-            bar = end + 1;
+            let step = self.code.operand_from(bar + 2)?;
+            value = self.pipe_step(step, &value)?;
+            bar = step.end;
         }
         is_short(&value).then_some(value)
     }
 
-    fn double_colon(&self, at: isize) -> Option<Fix> {
-        let (before, after) = (self.text(at - 1), self.text(at + 2));
-        let colon = self.index(at)?;
-        let begins_item = colon.checked_sub(1) == Some(self.code.line);
-        if self.code.tokens[self.code.line].kind != Kind::KwImport && begins_item {
-            return Some(fixes::write_one_colon(
-                before,
-                self.code.rest_of_row(colon + 2),
-            ));
+    /// Returns `g(value, 1)` for the step `g(1)`, and `f(value)` for `f`.
+    fn pipe_step(&self, step: Part<'_>, value: &str) -> Option<String> {
+        let last = step.end - 1;
+        let open = (step.first..step.end).rev().find(|&at| {
+            self.code.kind_at(at) == Kind::CallParen && self.code.closing_of(at) == Some(last)
+        });
+        let Some(open) = open else {
+            let is_name = self.code.kind_at(last).is_name();
+            return is_name.then(|| Some(format!("{}({value})", step.shown()?)))?;
+        };
+        let function = self.code.part(step.first..open).shown()?;
+        let arguments = self.code.part(open + 1..last);
+        Some(if arguments.is_empty() {
+            format!("{function}({value})")
+        } else {
+            format!("{function}({value}, {})", arguments.shown()?)
+        })
+    }
+
+    /// Returns the fix for a `::`: `f : Nat` for the item `f :: Nat`, `a.b` for
+    /// `a::b`, and `[x, *xs]` for `x :: xs`.
+    fn double_colon(&self, operator: Part<'_>) -> Option<Fix> {
+        let before = operator.first.checked_sub(1)?;
+        let after = operator.end;
+        let line = self.code.line;
+        if before == line && self.code.kind_at(line) != Kind::KwImport {
+            let ty = self.code.rest_of_row(after);
+            return Some(fixes::write_one_colon(self.code.text_at(line), ty));
         }
-        let joins_names = [at - 1, at + 2]
-            .into_iter()
-            .all(|side| self.kind(side).is_some_and(Kind::is_name));
-        if joins_names && self.touches(at - 1) && self.touches(at + 1) {
+        let is_path = self.code.kind_at(before).is_name()
+            && self.code.kind_at(after).is_name()
+            && self.code.touches_next(before)
+            && self.code.touches_next(after - 1);
+        if is_path {
+            let [before, after] = [before, after].map(|at| self.code.text_at(at));
             return Some(fixes::write_dot(before, after));
         }
-        if !self.kind(at - 1).is_some_and(Kind::ends_operand) {
+        if !self.code.kind_at(before).ends_operand() {
             return None;
         }
-        let list = || {
-            let first = self.code.operand_before(colon)?;
-            let rest = self.code.operand_from(colon + 2)?;
+        let written = || {
+            let first = self.code.operand_before(operator.first)?.shown()?;
+            let rest = self.code.operand_from(after)?.shown()?;
             let written = format!("[{first}, *{rest}]");
             is_short(&written).then_some(written)
         };
-        Some(fixes::write_list_with_rest(list().as_deref()))
+        Some(fixes::write_list_with_rest(written().as_deref()))
     }
 }

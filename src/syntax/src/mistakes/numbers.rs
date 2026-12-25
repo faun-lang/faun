@@ -1,47 +1,48 @@
+//! Explains numbers that are written as in other languages, such as `.5`,
+//! `1_000` and `5u8`.
+
+use super::Unexpected;
 use crate::error::SyntaxError;
 use crate::lex::Kind;
-use crate::mistakes::Unexpected;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::expressions::{self, Member};
 use faun_diagnostics::syntax::literals;
 
-/// The types other languages write after a number. `f`, `L`, `u` and `n` are
-/// C's and JavaScript's.
+/// The types that other languages write after a number, as in Rust's `5u8`
+/// and C's `1.5f`.
 const NUMBER_TYPES: [&str; 20] = [
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
     "f64", "f", "F", "L", "u", "U", "n",
 ];
 
+/// Up to this many digits, an `f64` has the exact value of a hexadecimal
+/// number.
+const LONGEST_EXACT: usize = 12;
+
 impl Unexpected<'_> {
-    /// A `.` that begins a decimal or, outside a call, a section.
+    /// Explains `.5`, and `.name` that isn't an argument.
     pub(super) fn misplaced_dot(&self) -> Option<SyntaxError> {
-        if self.kind(0) != Some(Kind::Dot) {
+        if self.kind(0) != Kind::Dot || self.follows_operand() {
             return None;
         }
-        if self.follows_operand() {
+        let name = self.text(1);
+        let message = if self.code.touches_next(self.at) && self.kind(1) == Kind::Number {
+            literals::decimal_needs_whole(name)
+        } else if !self.kind(1).is_name() {
             return None;
-        }
-        if self.touches(0) && self.kind(1) == Some(Kind::Number) {
-            return Some(SyntaxError::new(
-                self.span(0, 1),
-                literals::decimal_needs_whole(self.text(1)),
-            ));
-        }
-        self.kind(1)
-            .is_some_and(Kind::is_name)
-            .then(|| self.misplaced_section())
+        } else if self.kind(2) == Kind::CallParen {
+            expressions::section_outside_call(Member::Method(name))
+        } else {
+            expressions::section_outside_call(Member::Field(name))
+        };
+        Some(SyntaxError::new(self.span(0, 1), message))
     }
 
-    /// A numeral and a `.` with no member after it, as other languages write
-    /// a decimal.
+    /// Explains `1.` without digits after it. In `1.max(2)`, the `max` is a
+    /// method.
     pub(super) fn unfinished_decimal(&self) -> Option<SyntaxError> {
-        let token = self.code.tokens[self.at];
-        let ends_line = token.kind == Kind::Eof || self.code.is_first_on_line(token);
-        if self.kind(-1) != Some(Kind::Dot)
-            || self.kind(-2) != Some(Kind::Number)
-            || !self.touches(-2)
-            || !ends_line && token.kind.is_name()
-        {
+        let is_member = self.kind(0).is_name() && !self.code.begins_row(self.at);
+        if is_member || !self.follows_number_and_dot() {
             return None;
         }
         let digits = self.text(-2);
@@ -53,16 +54,15 @@ impl Unexpected<'_> {
         Some(SyntaxError::new(self.span(-2, -1), message))
     }
 
-    /// `0x1.8p3`, whose digits after the point are no member.
+    /// Explains `0x1.8p3`, whose `8p3` is the token.
     pub(super) fn decimal_in_another_base(&self) -> Option<SyntaxError> {
-        let is_decimal = self.kind(-2) == Some(Kind::Number)
-            && self.kind(-1) == Some(Kind::Dot)
-            && self.touches(-2)
-            && self.touches(-1)
-            && self.text(0).starts_with(|c: char| c.is_ascii_digit())
-            && has_radix(self.text(-2));
+        let (whole, fraction) = (self.text(-2), self.text(0));
+        let is_decimal = self.follows_number_and_dot()
+            && self.touches_previous()
+            && has_radix(whole)
+            && fraction.starts_with(|c: char| c.is_ascii_digit());
         is_decimal.then(|| {
-            let decimal = decimal_of(self.text(-2), self.text(0));
+            let decimal = decimal_of(whole, fraction);
             SyntaxError::new(
                 self.span(-2, 0),
                 literals::decimal_in_another_base(decimal.as_deref()),
@@ -70,41 +70,42 @@ impl Unexpected<'_> {
         })
     }
 
-    fn misplaced_section(&self) -> SyntaxError {
-        let member = self.text(1);
-        let member = if self.kind(2) == Some(Kind::CallParen) {
-            Member::Method(member)
-        } else {
-            Member::Field(member)
-        };
-        SyntaxError::new(self.span(0, 1), expressions::section_outside_call(member))
+    /// Whether the token is after a `1.` without a space in it.
+    fn follows_number_and_dot(&self) -> bool {
+        self.kind(-1) == Kind::Dot
+            && self.kind(-2) == Kind::Number
+            && self.code.touches_next(self.at - 2)
     }
 }
 
-/// `1.5` for `0b1` and `1`, or `12.0` for `0x1` and `8p3`: a number in base 16
-/// or 2, whose fraction can have an exponent of 2.
+/// Returns `12.0` for `0x1` and `8p3`, the parts of C's `0x1.8p3`: 1.5 times 2
+/// to the power of 3.
 fn decimal_of(whole: &str, fraction: &str) -> Option<String> {
-    let radix = if whole.starts_with("0x") { 16 } else { 2 };
+    let (radix, base) = if whole.starts_with("0x") {
+        (16, 16.0)
+    } else {
+        (2, 2.0)
+    };
     let (fraction, exponent) = match fraction.split_once(['p', 'P']) {
         Some((fraction, exponent)) => (fraction, exponent.parse::<i32>().ok()?),
         None => (fraction, 0),
     };
     let digits = format!("{}{fraction}", &whole[2..]);
-    // An `f64` has every number of this many digits.
-    if digits.len() > 12 {
+    if digits.len() > LONGEST_EXACT {
         return None;
     }
     let places = i32::try_from(fraction.len()).ok()?;
-    let digits = u32::try_from(u64::from_str_radix(&digits, radix).ok()?).ok()?;
-    let base = if radix == 16 { 16.0 } else { 2.0 };
+    let digits = u32::from_str_radix(&digits, radix).ok()?;
     let value = f64::from(digits) / f64::powi(base, places) * f64::powi(2.0, exponent);
     value.is_finite().then(|| format!("{value:?}"))
 }
 
-fn has_radix(numeral: &str) -> bool {
-    numeral.starts_with("0x") || numeral.starts_with("0b")
+fn has_radix(number: &str) -> bool {
+    number.starts_with("0x") || number.starts_with("0b")
 }
 
+/// Explains a number that the lexer couldn't read, such as `0o17`, `5u8`,
+/// `0x`, `1_000` and `0b12`.
 pub(super) fn unreadable_number(text: &str) -> Message {
     if let Some(decimal) = octal(text) {
         return literals::octal_number(&decimal);
@@ -137,24 +138,19 @@ pub(super) fn unreadable_number(text: &str) -> Message {
     literals::number_with_character(wrong)
 }
 
-/// `15` for `0o17`.
+/// Returns `15` for `0o17`.
 fn octal(text: &str) -> Option<String> {
     let digits = text.strip_prefix("0o")?;
     let value = u64::from_str_radix(digits, 8).ok()?;
     Some(value.to_string())
 }
 
-/// `5` and `u8` for `5u8`, and `1.5` and `f` for `1.5f`.
+/// Returns `5` and `u8` for `5u8`.
 fn typed_number(text: &str) -> Option<(&str, &str)> {
-    NUMBER_TYPES
-        .into_iter()
-        .filter_map(|suffix| text.strip_suffix(suffix))
-        .map(|number| (number, &text[number.len()..]))
-        .find(|(number, _)| {
-            let ends_in_digit = number.ends_with(|c: char| c.is_ascii_digit());
-            ends_in_digit
-                && number
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
-        })
+    NUMBER_TYPES.into_iter().find_map(|suffix| {
+        let number = text.strip_suffix(suffix)?;
+        let is_number = number.ends_with(|c: char| c.is_ascii_digit())
+            && number.chars().all(|c| c.is_ascii_digit() || c == '.');
+        is_number.then_some((number, suffix))
+    })
 }

@@ -7,6 +7,7 @@ use crate::ast::{
     BinaryOp, Bound, Expr, ExprId, ExprKind, Name, Numeral, NumeralKind, Run, Span, StringPart,
     UnaryOp,
 };
+use crate::code::Part;
 use crate::error::{LateCheck, SyntaxError};
 use crate::lex::{Kind, Token};
 use crate::patterns::Taker;
@@ -166,7 +167,7 @@ impl Parser<'_> {
         if next.kind != Kind::KwIs && !is_tighter {
             return Ok(());
         }
-        let operand = self.code().operand_after(self.at);
+        let operand = self.code().operand_from(self.at + 1).and_then(Part::shown);
         let sides = self.short(span).zip(operand).map(<[&str; 2]>::from);
         Err(SyntaxError::late(
             LateCheck::Unordered,
@@ -331,7 +332,7 @@ impl Parser<'_> {
             }),
             _ => {
                 let first = span.text(self.source);
-                let last = self.code().operand_after(self.at);
+                let last = self.code().operand_from(self.at + 1).and_then(Part::shown);
                 return Err(SyntaxError::new(
                     span,
                     expressions::range_of_values(RangeEnd::First { first, last }, false),
@@ -354,13 +355,13 @@ impl Parser<'_> {
             return Ok(());
         }
         let code = self.code();
-        let Some(last) = code.operand_after(self.at - 1) else {
+        let Some(end) = code.operand_from(self.at) else {
             return Ok(());
         };
         // The token before the `0`. The list `[0..n]` gets its own suggestion.
         let before = self.at.saturating_sub(4);
-        let is_listed = self.tokens[before].kind == Kind::LBracket
-            && code.closing_of(before) == code.operand_end(self.at).map(|last| last + 1);
+        let is_listed =
+            self.tokens[before].kind == Kind::LBracket && code.closing_of(before) == Some(end.end);
         // The arguments in `f(0..n) -> …` or `Some(0..n)` could be patterns.
         let is_value = match self.tokens[before].kind {
             Kind::Arrow | Kind::Eq => true,
@@ -379,6 +380,9 @@ impl Parser<'_> {
             span
         };
         let first = start.text(self.source);
+        let Some(last) = end.shown() else {
+            return Ok(());
+        };
         Err(SyntaxError::new(
             span,
             expressions::range_of_values(RangeEnd::Last { first, last }, is_listed || is_value),

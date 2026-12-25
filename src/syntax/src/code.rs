@@ -1,71 +1,40 @@
+//! Finds expressions, brackets and rows in a file's tokens.
+//!
+//! The tree doesn't contain code that failed to parse. An error for `a && b`
+//! suggests `a & b`, and finds the `a` and the `b` with this module instead.
+//! It looks at brackets, and at tokens that can't be in an expression, such as
+//! `then`.
+//!
+//! In names here, a line is an item of the file, such as a function, and a row
+//! is what is between two newlines.
+
 use crate::ast::Span;
 use crate::lex::{BYTE_ORDER_MARK, Kind, Token};
+use std::ops::Range;
 
-/// A help shows no more of a program than this.
-pub(crate) const LONGEST_SHOWN: usize = 60;
+/// The most characters of a program that an error shows.
+const LONGEST_SHOWN: usize = 60;
 
+/// The tokens of a file. Methods take a token's index, called `at`.
 #[derive(Clone, Copy)]
 pub(crate) struct Code<'a> {
     pub(crate) tokens: &'a [Token],
     pub(crate) source: &'a str,
-    /// The index of the first token of the line of items the parser is in.
+    /// The first token of the line that contains the error.
     pub(crate) line: usize,
 }
 
+/// Some of the tokens in a row, such as an operand.
+#[derive(Clone, Copy)]
+pub(crate) struct Part<'a> {
+    code: Code<'a>,
+    pub(crate) first: usize,
+    /// The index after the last token.
+    pub(crate) end: usize,
+}
+
 impl<'a> Code<'a> {
-    /// Whether a token of `kind` is on the row, after the token at `first`.
-    pub(crate) fn expression_like(&self, first: usize, kind: Kind) -> bool {
-        (first..self.row_end(first)).any(|at| self.kind_at(at) == kind)
-    }
-
-    /// The names from `first` to before `end`, where only commas are between
-    /// them.
-    pub(crate) fn names_from(&self, first: usize, end: usize) -> Option<String> {
-        let is_list = first < end
-            && (first..end)
-                .all(|at| self.kind_at(at).is_name() != (self.kind_at(at) == Kind::Comma));
-        is_list
-            .then(|| self.shown(first, end - 1))
-            .flatten()
-            .map(str::to_owned)
-    }
-
-    pub(crate) fn begins_argument(&self, first: usize) -> bool {
-        first
-            .checked_sub(1)
-            .is_some_and(|before| matches!(self.kind_at(before), Kind::CallParen | Kind::Comma))
-    }
-
-    pub(crate) fn column(&self, token: usize) -> usize {
-        self.source[..index(self.tokens[token].start)]
-            .trim_start_matches(BYTE_ORDER_MARK)
-            .bytes()
-            .rev()
-            .take_while(|&byte| byte != b'\n')
-            .count()
-    }
-
-    pub(crate) fn is_first_on_line(&self, token: Token) -> bool {
-        token.begins_line(self.source)
-    }
-
-    pub(crate) fn shown(&self, first: usize, last: usize) -> Option<&'a str> {
-        let text = self.span_of(first, last)?.text(self.source);
-        is_short(text).then_some(text)
-    }
-
-    pub(crate) fn span_of(&self, first: usize, last: usize) -> Option<Span> {
-        if first > last {
-            return None;
-        }
-        Some(
-            self.tokens
-                .get(first)?
-                .span()
-                .through(self.tokens.get(last)?.span()),
-        )
-    }
-
+    /// Returns [`Kind::Eof`] after the last token.
     pub(crate) fn kind_at(&self, at: usize) -> Kind {
         self.tokens.get(at).map_or(Kind::Eof, |token| token.kind)
     }
@@ -76,72 +45,147 @@ impl<'a> Code<'a> {
             .map_or("", |token| token.text(self.source))
     }
 
-    /// The last token of the expression that begins at `first`, on its row but
-    /// for the lines inside its brackets.
-    pub(crate) fn expression_end(&self, first: usize) -> Option<usize> {
-        let mut at = first;
-        let mut last = None;
-        while self.continues_expression(at, first) {
-            let end = if self.kind_at(at).is_opening() || self.kind_at(at) == Kind::StrStart {
-                self.closing_of(at)?
-            } else {
-                at
-            };
-            last = Some(end);
-            at = end + 1;
+    pub(crate) const fn part(&self, tokens: Range<usize>) -> Part<'a> {
+        Part {
+            code: *self,
+            first: tokens.start,
+            end: tokens.end,
         }
-        last
+    }
+
+    pub(crate) fn begins_row(&self, at: usize) -> bool {
+        self.tokens
+            .get(at)
+            .is_some_and(|token| token.begins_line(self.source))
+    }
+
+    /// Returns the tokens from `first` to the end of its row.
+    pub(crate) fn row_from(&self, first: usize) -> Part<'a> {
+        let end = (first + 1..self.tokens.len())
+            .find(|&at| self.kind_at(at) == Kind::Eof || self.begins_row(at))
+            .unwrap_or(self.tokens.len() - 1);
+        self.part(first..end)
+    }
+
+    /// Returns the number of bytes before the token on its row.
+    pub(crate) fn column(&self, at: usize) -> usize {
+        self.source[..index(self.tokens[at].start)]
+            .trim_start_matches(BYTE_ORDER_MARK)
+            .bytes()
+            .rev()
+            .take_while(|&byte| byte != b'\n')
+            .count()
+    }
+
+    /// Whether there is no space between the token and the next one.
+    pub(crate) fn touches_next(&self, at: usize) -> bool {
+        self.tokens
+            .get(at)
+            .zip(self.tokens.get(at + 1))
+            .is_some_and(|(token, next)| token.end == next.start)
+    }
+
+    /// Returns the bracket or quote that closes the one at `open`.
+    pub(crate) fn closing_of(&self, open: usize) -> Option<usize> {
+        self.partner_of(open..self.tokens.len(), opens, closes)
+    }
+
+    /// Returns the bracket or quote that the one at `close` closes.
+    pub(crate) fn opening_of(&self, close: usize) -> Option<usize> {
+        self.partner_of((self.line..=close).rev(), closes, opens)
+    }
+
+    /// Returns the first of `tokens` where as many brackets have ended as
+    /// have begun.
+    fn partner_of(
+        &self,
+        tokens: impl IntoIterator<Item = usize>,
+        begins: fn(Kind) -> bool,
+        ends: fn(Kind) -> bool,
+    ) -> Option<usize> {
+        let mut depth = 0_usize;
+        tokens.into_iter().find(|&at| {
+            depth += usize::from(begins(self.kind_at(at)));
+            if ends(self.kind_at(at)) {
+                depth = depth.saturating_sub(1);
+                return depth == 0;
+            }
+            false
+        })
+    }
+
+    /// Returns `(a, b)` for its `(`, and a string for its first quote.
+    pub(crate) fn group(&self, open: usize) -> Option<Part<'a>> {
+        Some(self.part(open..self.closing_of(open)? + 1))
+    }
+
+    /// Returns `a, b` for the bracket of `(a, b)`.
+    pub(crate) fn inside(&self, open: usize) -> Option<Part<'a>> {
+        Some(self.part(open + 1..self.closing_of(open)?))
+    }
+
+    /// Returns `a` and `b` for the bracket of `(a, b,)`.
+    pub(crate) fn members(&self, open: usize) -> Option<Vec<Part<'a>>> {
+        self.inside(open).map(Part::members)
+    }
+
+    /// Returns the expression that begins at `first`, up to the end of its
+    /// row. Brackets in it can contain more rows.
+    pub(crate) fn expression_from(&self, first: usize) -> Option<Part<'a>> {
+        let mut end = first;
+        while self.continues_expression(end, first) {
+            end = 1 + if opens(self.kind_at(end)) {
+                self.closing_of(end)?
+            } else {
+                end
+            };
+        }
+        (end > first).then(|| self.part(first..end))
     }
 
     fn continues_expression(&self, at: usize, first: usize) -> bool {
-        let kind = self.kind_at(at);
-        let begins_row = at > first && self.is_first_on_line(self.tokens[at]);
-        let begins_body = kind == Kind::LBrace && at > first && self.kind_at(at - 1).ends_operand();
-        !begins_row && !begins_body && !self.ends_expression(at) && !self.is_lambda_bar(at)
+        let is_new_row = at > first && self.begins_row(at);
+        let begins_body =
+            self.kind_at(at) == Kind::LBrace && at > first && self.kind_at(at - 1).ends_operand();
+        !is_new_row && !begins_body && !self.ends_expression(at) && !self.is_lambda_bar(at)
     }
 
-    /// Whether the token at `at` is outside any expression beside it. The `=`
-    /// of another language's `===` is not.
-    fn ends_expression(&self, at: usize) -> bool {
-        let is_part = self.kind_at(at) == Kind::Eq
-            && at > 0
-            && self.tokens[at - 1].end == self.tokens[at].start
-            && matches!(self.kind_at(at - 1), Kind::EqEq | Kind::Ne | Kind::Slash);
-        (ends_expression(self.kind_at(at)) || self.text_at(at) == ";") && !is_part
-    }
-
-    /// The first token of the expression that ends at `last`, on its row but
-    /// for the lines inside its brackets.
-    pub(crate) fn expression_start(&self, last: usize) -> Option<usize> {
-        let mut at = last;
-        let mut first = None;
-        while at >= self.line {
-            let kind = self.kind_at(at);
-            let start = if kind.is_closing() || kind == Kind::StrEnd {
-                self.opening_of(at)?
-            } else if kind.is_opening() || self.ends_expression(at) || self.is_lambda_bar(at) {
+    /// Returns the expression that ends before the token at `end`.
+    pub(crate) fn expression_before(&self, end: usize) -> Option<Part<'a>> {
+        let mut first = end;
+        while first > self.line && (first == end || !self.begins_row(first)) {
+            let last = first - 1;
+            let kind = self.kind_at(last);
+            if closes(kind) {
+                first = self.opening_of(last)?;
+            } else if kind.is_opening() || self.ends_expression(last) || self.is_lambda_bar(last) {
                 break;
             } else {
-                at
-            };
-            first = Some(start);
-            if self.is_first_on_line(self.tokens[start]) || start == 0 {
-                break;
+                first = last;
             }
-            at = start - 1;
         }
-        first
+        (first < end).then(|| self.part(first..end))
     }
 
-    /// The last token of the operand that begins at `first`, with its calls
-    /// and members.
-    pub(crate) fn operand_end(&self, first: usize) -> Option<usize> {
+    /// Whether the token at `at` can't be in an expression, except in
+    /// brackets.
+    fn ends_expression(&self, at: usize) -> bool {
+        // `===` is read as `==` and `=`. It joins operands in other languages.
+        let is_in_operator = self.kind_at(at) == Kind::Eq
+            && at > 0
+            && self.touches_next(at - 1)
+            && matches!(self.kind_at(at - 1), Kind::EqEq | Kind::Ne | Kind::Slash);
+        (ends_expression(self.kind_at(at)) || self.text_at(at) == ";") && !is_in_operator
+    }
+
+    /// Returns `-xs.first()?` for the `-` of `-xs.first()? + 1`.
+    pub(crate) fn operand_from(&self, first: usize) -> Option<Part<'a>> {
         let mut at = first;
         while matches!(self.kind_at(at), Kind::Minus | Kind::Bang) {
             at += 1;
         }
         let mut last = match self.kind_at(at) {
-            kind if kind.is_opening() || kind == Kind::StrStart => self.closing_of(at)?,
+            kind if opens(kind) => self.closing_of(at)?,
             kind if kind.ends_operand() => at,
             _ => return None,
         };
@@ -150,68 +194,71 @@ impl<'a> Code<'a> {
                 Kind::CallParen => self.closing_of(last + 1)?,
                 Kind::Question => last + 1,
                 Kind::Dot if self.kind_at(last + 2).ends_operand() => last + 2,
-                _ => return Some(last),
+                _ => return Some(self.part(first..last + 1)),
             };
         }
     }
 
-    /// The first token of the operand that ends at `last`, without a `-` or a
-    /// `!` before it.
-    pub(crate) fn operand_start(&self, last: usize) -> Option<usize> {
-        let mut at = last;
+    /// Returns `xs.first()?` for the `+` of `-xs.first()? + 1`. It doesn't
+    /// include a `-` or a `!`.
+    pub(crate) fn operand_before(&self, end: usize) -> Option<Part<'a>> {
+        let mut at = end.checked_sub(1)?;
         loop {
-            let kind = self.kind_at(at);
-            let start = match kind {
+            let first = match self.kind_at(at) {
                 Kind::Question => at,
-                _ if kind.is_closing() || kind == Kind::StrEnd => self.opening_of(at)?,
-                _ if kind.ends_operand() => at,
+                kind if closes(kind) => self.opening_of(at)?,
+                kind if kind.ends_operand() => at,
                 _ => return None,
             };
-            let before = start.checked_sub(1).filter(|&at| at >= self.line);
-            at = match (self.kind_at(start), before) {
+            let before = first.checked_sub(1).filter(|&at| at >= self.line);
+            at = match (self.kind_at(first), before) {
                 (Kind::CallParen | Kind::Question, Some(before)) => before,
                 (_, Some(dot)) if self.kind_at(dot) == Kind::Dot && dot > self.line => dot - 1,
-                _ => return Some(start),
+                _ => return Some(self.part(first..end)),
             };
         }
     }
 
-    /// The operand after the token at `at`.
-    pub(crate) fn operand_after(&self, at: usize) -> Option<&'a str> {
-        self.shown(at + 1, self.operand_end(at + 1)?)
+    /// Returns `return x + 1` for the token before it.
+    pub(crate) fn return_after(&self, at: usize) -> Option<&'a str> {
+        if self.kind_at(at + 1) != Kind::KwReturn {
+            return None;
+        }
+        let value = self.expression_from(at + 2)?;
+        self.part(at + 1..value.end).shown()
     }
 
-    /// `return x` after the token at `at`.
-    pub(crate) fn return_after(&self, at: usize) -> Option<&'a str> {
-        (self.kind_at(at + 1) == Kind::KwReturn)
-            .then(|| self.shown(at + 1, self.expression_end(at + 2)?))
+    /// Returns `x + 1` for the `=` of `y = x + 1`, if nothing follows it on
+    /// its row or in its brackets.
+    pub(crate) fn value_after(&self, at: usize) -> Option<String> {
+        let value = self.expression_from(at + 1)?;
+        let next = self.kind_at(value.end);
+        let is_whole = next == Kind::Eof
+            || next.is_closing()
+            || self.text_at(value.end) == ";"
+            || self.begins_row(value.end);
+        (is_whole && self.kind_at(value.end - 1).ends_operand())
+            .then(|| value.translated())
             .flatten()
     }
 
-    /// The bracket or quote that ends the one at `open`.
-    pub(crate) fn closing_of(&self, open: usize) -> Option<usize> {
-        let mut depth = 0_usize;
-        (open..self.tokens.len()).find(|&at| {
-            depth += usize::from(opens(self.kind_at(at)));
-            if closes(self.kind_at(at)) {
-                depth = depth.saturating_sub(1);
-                return depth == 0;
-            }
-            false
-        })
+    /// Returns `a & b & c` for either `&&` of `x = a && b && c`.
+    pub(crate) fn expression_around(&self, operator: usize) -> Option<String> {
+        let left = self.expression_before(operator)?;
+        let right = self.expression_from(operator)?;
+        self.kind_at(right.end - 1)
+            .ends_operand()
+            .then(|| self.part(left.first..right.end).translated())
+            .flatten()
     }
 
-    /// The bracket or quote that the one at `close` ends.
-    pub(crate) fn opening_of(&self, close: usize) -> Option<usize> {
-        let mut depth = 0_usize;
-        (self.line..=close).rev().find(|&at| {
-            depth += usize::from(closes(self.kind_at(at)));
-            if opens(self.kind_at(at)) {
-                depth = depth.saturating_sub(1);
-                return depth == 0;
-            }
-            false
-        })
+    /// Returns the code from `first` to the end of its row, without a `;`.
+    pub(crate) fn rest_of_row(&self, first: usize) -> Option<&'a str> {
+        let mut rest = self.row_from(first);
+        rest.end -= usize::from(self.text_at(rest.end - 1) == ";");
+        (!rest.contains(Kind::Error))
+            .then(|| rest.shown())
+            .flatten()
     }
 
     /// Whether the token at `at` is a bar around a lambda's parameters.
@@ -220,237 +267,201 @@ impl<'a> Code<'a> {
             && (self.begins_lambda(at)
                 || (self.line..at)
                     .rev()
-                    .take_while(|&before| !self.is_first_on_line(self.tokens[before + 1]))
+                    .take_while(|&before| !self.begins_row(before + 1))
                     .find(|&before| self.kind_at(before) == Kind::Bar)
                     .is_some_and(|open| self.begins_lambda(open)))
     }
 
-    fn begins_lambda(&self, bar: usize) -> bool {
-        bar.checked_sub(1)
+    /// Whether the bar at `bar` is the first of `|x| x + 1`.
+    pub(crate) fn begins_lambda(&self, bar: usize) -> bool {
+        self.kind_at(bar) == Kind::Bar && self.begins_argument(bar)
+    }
+
+    /// Whether the token at `at` follows the `(` of a call or a comma.
+    pub(crate) fn begins_argument(&self, at: usize) -> bool {
+        at.checked_sub(1)
             .is_some_and(|before| matches!(self.kind_at(before), Kind::CallParen | Kind::Comma))
     }
 
-    /// Whether a lambda in `body` has a parameter `name`.
-    pub(crate) fn is_parameter_within(&self, name: &str, body: Span) -> bool {
-        self.tokens_in(body)
-            .filter(|&at| self.kind_at(at) == Kind::Bar && self.begins_lambda(at))
-            .any(|open| {
-                (open + 1..self.tokens.len())
-                    .take_while(|&at| self.kind_at(at) != Kind::Bar)
-                    .any(|at| self.text_at(at) == name)
-            })
+    /// Whether the token at `at` begins an item, or a line of a block.
+    pub(crate) fn begins_line(&self, at: usize) -> bool {
+        at == self.line
+            || at > self.line && (self.kind_at(at - 1) == Kind::LParen || self.begins_row(at))
     }
 
-    /// Whether the token at `at` is a name, and not a member or a field.
-    pub(crate) fn is_value_name(&self, at: usize) -> bool {
-        matches!(self.kind_at(at), Kind::Ident | Kind::EffectIdent)
-            && self.kind_at(at - 1) != Kind::Dot
-            && self.kind_at(at + 1) != Kind::Colon
-    }
-
-    pub(crate) fn tokens_in(&self, span: Span) -> impl Iterator<Item = usize> + '_ {
-        (self.line..self.tokens.len())
-            .skip_while(move |&at| self.tokens[at].start < span.start)
-            .take_while(move |&at| self.tokens[at].start < span.end)
-    }
-
-    /// The bars of the innermost lambda with a parameter `name` whose body has
-    /// the token at `at`.
-    pub(crate) fn lambda_with(&self, name: &str, at: usize) -> Option<(usize, usize)> {
-        (self.line..at).rev().find_map(|close| {
-            let is_close = self.is_lambda_bar(close) && !self.begins_lambda(close);
-            let open = (self.line..close)
-                .rev()
-                .find(|&open| self.kind_at(open) == Kind::Bar)
-                .filter(|_| is_close)?;
-            let has_name = (open + 1..close)
-                .any(|at| self.kind_at(at) == Kind::Ident && self.text_at(at) == name);
-            let has_token = self
-                .expression_end(close + 1)
-                .is_some_and(|last| at <= last);
-            (has_name && has_token).then_some((open, close))
+    /// Whether the file defines or imports `name`.
+    pub(crate) fn defines(&self, name: &str) -> bool {
+        (0..self.tokens.len()).any(|at| {
+            self.text_at(at) == name
+                && self.begins_row(at)
+                && matches!(
+                    self.kind_at(at + 1),
+                    Kind::CallParen | Kind::Colon | Kind::Eq | Kind::KwIf
+                )
         })
     }
 
-    /// The expression around the token at `at`, with other languages'
-    /// operators in it written as Faun's.
-    pub(crate) fn expression_around(&self, at: usize) -> Option<String> {
-        let before = at.checked_sub(1).filter(|&before| before >= self.line)?;
-        let first = self.expression_start(before)?;
-        let last = self.expression_end(at)?;
-        if !self.kind_at(last).ends_operand() {
-            return None;
-        }
-        self.translated(first, last)
-    }
-
-    /// The tokens from `first` to `last`, with other languages' operators
-    /// written as Faun's.
-    pub(crate) fn translated(&self, first: usize, last: usize) -> Option<String> {
-        self.shown(first, last)?;
-        let mut written = String::new();
-        let mut end = self.tokens[first].start;
-        let mut at = first;
-        while at <= last {
-            let Token { start, .. } = self.tokens[at];
-            written.push_str(self.source.get(range(end, start))?);
-            let (text, length) = self
-                .operator_at(at)
-                .unwrap_or_else(|| (self.text_at(at), 1));
-            written.push_str(text);
-            at += length;
-            end = self.tokens[at - 1].end;
-        }
-        Some(written)
-    }
-
-    /// Faun's operator for the one at `at`, and how many tokens that one is.
+    /// Returns Faun's operator for the one at `at`, and how many tokens that
+    /// one is: `&` and 2 for `&&`.
     fn operator_at(&self, at: usize) -> Option<(&'static str, usize)> {
-        let after_operand = at > 0 && self.kind_at(at - 1).ends_operand();
+        let follows_operand = at > 0 && self.kind_at(at - 1).ends_operand();
         let word = match self.text_at(at) {
             "and" => Some("&"),
             "or" => Some("|"),
             _ => None,
         };
         if let Some(operator) = word {
-            let joins = after_operand && self.kind_at(at + 1).begins_expression();
+            let joins = follows_operand && self.kind_at(at + 1).begins_expression();
             return joins.then_some((operator, 1));
         }
-        let span = self.span_of(at, at + 1)?;
-        let touches = self.tokens[at].end == self.tokens[at + 1].start;
-        let operator = match span.text(self.source) {
+        let operator = match self.part(at..at + 2).span()?.text(self.source) {
             "&&" => "&",
-            "||" if after_operand => "|",
+            "||" if follows_operand => "|",
             "===" => "==",
             "!==" | "<>" | "/=" => "!=",
             _ => return None,
         };
-        touches.then_some((operator, 2))
+        Some((operator, 2))
+    }
+}
+
+impl<'a> Part<'a> {
+    pub(crate) const fn is_empty(self) -> bool {
+        self.first >= self.end
     }
 
-    /// Whether an operator joins two parts of the tokens from `first` to
-    /// `last`, outside their brackets.
-    pub(crate) fn has_operator(&self, first: usize, last: usize) -> bool {
-        self.operators(first, last).next().is_some()
+    pub(crate) fn contains(self, kind: Kind) -> bool {
+        self.find(kind).is_some()
     }
 
-    /// The operators outside brackets, from `first` to `last`. A lambda's bars
-    /// and a sign are none.
-    pub(crate) fn operators(&self, first: usize, last: usize) -> impl Iterator<Item = Kind> {
-        let mut depth = 0_usize;
-        (first..=last).filter_map(move |at| {
-            let kind = self.kind_at(at);
-            if closes(kind) {
-                depth = depth.saturating_sub(1);
-            }
-            let is_outside = depth == 0;
-            if opens(kind) {
-                depth += 1;
-            }
-            let joins = at > first && self.kind_at(at - 1).ends_operand();
-            let is_word = matches!(self.text_at(at), "and" | "or") && at < last;
-            (is_outside && joins && (is_operator(kind) || is_word)).then_some(kind)
-        })
+    /// Returns the first token of `kind`.
+    pub(crate) fn find(self, kind: Kind) -> Option<usize> {
+        (self.first..self.end).find(|&at| self.code.kind_at(at) == kind)
     }
 
-    /// The parts of the tokens from `first` to before `end` that a token of
-    /// `kind` separates, outside their brackets.
-    pub(crate) fn split(&self, first: usize, end: usize, kind: Kind) -> Vec<(usize, usize)> {
-        let mut parts = Vec::new();
-        let mut depth = 0_usize;
-        let mut start = first;
-        for at in first..end {
-            let here = self.kind_at(at);
-            if closes(here) {
-                depth = depth.saturating_sub(1);
-            } else if opens(here) {
-                depth += 1;
-            } else if depth == 0 && here == kind {
-                parts.push((start, at));
-                start = at + 1;
-            }
-        }
-        parts.push((start, end));
-        parts
-    }
-
-    /// The first token after `at` that begins a row, or the end of the file.
-    pub(crate) fn row_end(&self, at: usize) -> usize {
-        (at + 1..self.tokens.len())
-            .find(|&next| {
-                self.kind_at(next) == Kind::Eof || self.is_first_on_line(self.tokens[next])
-            })
-            .unwrap_or(self.tokens.len() - 1)
-    }
-
-    /// Whether the file defines or imports `name`.
-    pub(crate) fn defines(&self, name: &str) -> bool {
-        self.tokens.windows(2).any(|pair| {
-            pair[0].text(self.source) == name
-                && self.is_first_on_line(pair[0])
-                && matches!(
-                    pair[1].kind,
-                    Kind::CallParen | Kind::Colon | Kind::Eq | Kind::KwIf
-                )
-        })
-    }
-
-    /// The code between the bracket at `open` and its partner, on one row.
-    pub(crate) fn inside(&self, open: usize) -> Option<String> {
-        let close = self.closing_of(open)?;
-        self.translated(open + 1, close.checked_sub(1)?)
-    }
-
-    /// The code from `first` to the end of its row.
-    pub(crate) fn rest_of_row(&self, first: usize) -> Option<&str> {
-        let last = self.row_end(first).checked_sub(1)?;
-        let last = last.checked_sub(usize::from(self.text_at(last) == ";"))?;
-        if (first..=last).any(|at| self.kind_at(at) == Kind::Error) {
+    pub(crate) fn span(self) -> Option<Span> {
+        if self.is_empty() {
             return None;
         }
-        self.shown(first, last)
+        let first = self.code.tokens.get(self.first)?;
+        let last = self.code.tokens.get(self.end - 1)?;
+        Some(first.span().through(last.span()))
     }
 
-    /// The expression after the token at `at`, which ends its row or its
-    /// brackets.
-    pub(crate) fn value_after(&self, at: usize) -> Option<String> {
-        let first = at + 1;
-        let last = self.expression_end(first)?;
-        let next = self.kind_at(last + 1);
-        let ends = next == Kind::Eof
-            || next.is_closing()
-            || self.text_at(last + 1) == ";"
-            || self.is_first_on_line(self.tokens[last + 1]);
-        if !ends || !self.kind_at(last).ends_operand() {
-            return None;
+    /// Returns the code, if it's short enough to show in an error.
+    pub(crate) fn shown(self) -> Option<&'a str> {
+        short(self.span()?, self.code.source)
+    }
+
+    /// Returns the code with Faun's operators for those of other languages:
+    /// `a & b` for `a && b`.
+    pub(crate) fn translated(self) -> Option<String> {
+        self.shown()?;
+        let Code { tokens, source, .. } = self.code;
+        let mut written = String::new();
+        let mut end = tokens[self.first].start;
+        let mut at = self.first;
+        while at < self.end {
+            written.push_str(source.get(index(end)..index(tokens[at].start))?);
+            let (text, length) = self
+                .code
+                .operator_at(at)
+                .unwrap_or_else(|| (self.code.text_at(at), 1));
+            written.push_str(text);
+            at += length;
+            end = tokens[at - 1].end;
         }
-        self.translated(first, last)
+        Some(written)
     }
 
-    /// The expression that is all of what is between two tokens.
-    pub(crate) fn value_between(&self, open: usize, close: usize) -> Option<String> {
-        let last = self.expression_end(open + 1)?;
-        (last + 1 == close)
-            .then(|| self.translated(open + 1, last))
+    /// Returns the translated code, if all of it is one expression.
+    pub(crate) fn value(self) -> Option<String> {
+        let value = self.code.expression_from(self.first)?;
+        (value.end == self.end)
+            .then(|| value.translated())
             .flatten()
     }
 
-    /// The operand before the operator at `at`.
-    pub(crate) fn operand_before(&self, at: usize) -> Option<&str> {
-        let last = at.checked_sub(1)?;
-        self.shown(self.operand_start(last)?, last)
+    /// Returns `a, b` if the part contains only names and the commas between
+    /// them.
+    pub(crate) fn names(self) -> Option<&'a str> {
+        let are_names = (self.first..self.end).all(|at| {
+            let kind = self.code.kind_at(at);
+            kind.is_name() != (kind == Kind::Comma)
+        });
+        are_names.then(|| self.shown()).flatten()
     }
 
-    pub(crate) fn operand_from(&self, first: usize) -> Option<&str> {
-        self.shown(first, self.operand_end(first)?)
+    /// Returns what is between the tokens of `kind`, ignoring those in
+    /// brackets. `a, b(c, d),` is `a`, `b(c, d)` and an empty part.
+    pub(crate) fn split(self, kind: Kind) -> Vec<Self> {
+        let mut parts = Vec::new();
+        let mut first = self.first;
+        for at in self.outside_brackets() {
+            if self.code.kind_at(at) == kind {
+                parts.push(self.code.part(first..at));
+                first = at + 1;
+            }
+        }
+        parts.push(self.code.part(first..self.end));
+        parts
+    }
+
+    /// Returns `a` and `b` for `a, b,`.
+    pub(crate) fn members(self) -> Vec<Self> {
+        let mut members = self.split(Kind::Comma);
+        members.retain(|member| !member.is_empty());
+        members
+    }
+
+    /// Returns the operators that join operands, ignoring those in brackets.
+    /// The `-` of `-1` and the bars of `|x|` aren't among them.
+    pub(crate) fn operators(self) -> impl Iterator<Item = Kind> {
+        self.outside_brackets().filter_map(move |at| {
+            let kind = self.code.kind_at(at);
+            let joins = at > self.first && self.code.kind_at(at - 1).ends_operand();
+            let is_word = matches!(self.code.text_at(at), "and" | "or") && at + 1 < self.end;
+            (joins && (is_operator(kind) || is_word)).then_some(kind)
+        })
+    }
+
+    /// Returns the tokens that aren't in brackets or a string, and not the
+    /// brackets either.
+    pub(crate) fn outside_brackets(self) -> impl Iterator<Item = usize> {
+        let mut depth = 0_usize;
+        (self.first..self.end).filter(move |&at| {
+            let kind = self.code.kind_at(at);
+            if closes(kind) {
+                depth = depth.saturating_sub(1);
+            } else if opens(kind) {
+                depth += 1;
+            } else {
+                return depth == 0;
+            }
+            false
+        })
     }
 }
 
-pub(crate) fn index(offset: u32) -> usize {
-    usize::try_from(offset).expect("spans fit in usize")
+/// Returns the code at `span` if it's short enough to show in an error.
+pub(crate) fn short(span: Span, source: &str) -> Option<&str> {
+    Some(span.text(source)).filter(|code| is_short(code))
 }
 
-/// `max_size` for `MAX_SIZE` and for `MaxSize`.
+/// Whether an error can show `code` in a sentence.
+pub(crate) fn is_short(code: &str) -> bool {
+    !code.contains('\n') && code.chars().count() <= LONGEST_SHOWN
+}
+
+/// Returns the index of the first token on the row of the token at `at`.
+pub(crate) fn row_start(tokens: &[Token], source: &str, at: usize) -> usize {
+    (0..=at)
+        .rev()
+        .find(|&at| tokens[at].begins_line(source))
+        .unwrap_or(0)
+}
+
+/// Returns `max_size` for `MAX_SIZE` and for `MaxSize`.
 pub(crate) fn snake_case(name: &str) -> String {
     let mut written = String::with_capacity(name.len() + 2);
     let mut follows_lowercase = false;
@@ -464,34 +475,16 @@ pub(crate) fn snake_case(name: &str) -> String {
     written
 }
 
-/// Returns the index of the first token on the row of the token at `at`.
-pub(crate) fn row_start(tokens: &[Token], source: &str, at: usize) -> usize {
-    (0..=at)
-        .rev()
-        .find(|&at| tokens[at].begins_line(source))
-        .unwrap_or(0)
+/// Converts a token's position to an index into the source.
+pub(crate) fn index(offset: u32) -> usize {
+    usize::try_from(offset).expect("spans fit in usize")
 }
 
-/// Returns the code at `span` if it's short enough to show in an error.
-pub(crate) fn short(span: Span, source: &str) -> Option<&str> {
-    Some(span.text(source)).filter(|code| is_short(code))
-}
-
-/// Whether a help can show `code` in a sentence.
-pub(crate) fn is_short(code: &str) -> bool {
-    !code.contains('\n') && code.chars().count() <= LONGEST_SHOWN
-}
-
-pub(crate) fn range(start: u32, end: u32) -> std::ops::Range<usize> {
-    let [start, end] = [start, end].map(|at| usize::try_from(at).expect("u32 fits usize"));
-    start..end
-}
-
-pub(crate) const fn opens(kind: Kind) -> bool {
+const fn opens(kind: Kind) -> bool {
     kind.is_opening() || matches!(kind, Kind::StrStart)
 }
 
-pub(crate) const fn closes(kind: Kind) -> bool {
+const fn closes(kind: Kind) -> bool {
     kind.is_closing() || matches!(kind, Kind::StrEnd)
 }
 
@@ -518,8 +511,8 @@ const fn is_operator(kind: Kind) -> bool {
     )
 }
 
-/// Whether no expression contains a token of `kind` outside brackets, but for
-/// an `if`.
+/// Whether a token of `kind` can't be in an expression, except in brackets.
+/// `if a then b` is an expression too, but here one stops before its `if`.
 const fn ends_expression(kind: Kind) -> bool {
     kind.is_closing()
         || matches!(

@@ -1,84 +1,69 @@
+//! Explains brackets that are left open, closed twice or closed by the wrong
+//! kind of bracket.
+
+use super::Unexpected;
 use crate::ast::Span;
 use crate::error::SyntaxError;
 use crate::lex::{Kind, Token};
-use crate::mistakes::Unexpected;
-use faun_diagnostics::syntax::expressions;
-use faun_diagnostics::syntax::tokens;
+use faun_diagnostics::syntax::{expressions, tokens};
 
 impl Unexpected<'_> {
-    pub(super) fn misplaced_closing(&self, token: Token) -> Option<SyntaxError> {
-        if token.kind == Kind::RParen
-            && self.kind(-1) == Some(Kind::LParen)
+    pub(super) fn misplaced_closing(&self) -> Option<SyntaxError> {
+        if self.kind(0) == Kind::RParen
+            && self.kind(-1) == Kind::LParen
             && self.expects("an expression")
         {
             return self.empty_parentheses();
         }
-        if self.is_unopened() {
-            let open = match token.kind {
-                Kind::RBracket => "[",
-                Kind::RBrace => "{",
-                _ => "(",
-            };
-            let message = tokens::unopened(token.text(self.code.source), open);
-            return Some(SyntaxError::new(token.span(), message));
-        }
-        (self.follows_operand() && self.is_mismatched()).then(|| self.mismatched(token))
+        let Some(open) = self.opener() else {
+            return self.expects("a new line").then(|| {
+                let open = match self.kind(0) {
+                    Kind::RBracket => "[",
+                    Kind::RBrace => "{",
+                    _ => "(",
+                };
+                self.here(tokens::unopened(self.text(0), open))
+            });
+        };
+        (self.follows_operand() && !self.is_closed_here(open)).then(|| self.mismatched(open))
     }
 
-    /// `()` as a value, or as the parameters of another language's lambda.
+    /// Explains `()` as a value, and `f(() => 1)`.
     fn empty_parentheses(&self) -> Option<SyntaxError> {
+        let begins_argument = self.code.begins_argument(self.at - 1);
         let message = match self.kind(1) {
-            Some(Kind::Arrow | Kind::FatArrow) if self.code.begins_argument(self.at - 1) => {
+            Kind::Arrow | Kind::FatArrow if begins_argument => {
                 expressions::lambda_needs_parameter()
             }
-            Some(Kind::Arrow | Kind::FatArrow) => return None,
+            Kind::Arrow | Kind::FatArrow => return None,
             _ => expressions::empty_parentheses(),
         };
         Some(SyntaxError::new(self.span(-1, 0), message))
     }
 
-    /// Whether the token closes another bracket than the one still open.
-    fn is_mismatched(&self) -> bool {
-        self.opener()
-            .is_some_and(|open| partner(self.code.tokens[open]) != self.text(0))
+    /// Whether the token is the right bracket to close the one at `open`.
+    fn is_closed_here(&self, open: usize) -> bool {
+        partner(self.code.tokens[open]) == self.text(0)
     }
 
-    /// The token closes a bracket outside the innermost one, `[f(a]`, or it
-    /// was meant to be the innermost one's partner, `(a, b]`.
-    fn mismatched(&self, token: Token) -> SyntaxError {
-        let innermost = self.opener().unwrap_or(self.at);
-        let open = self.code.tokens[innermost];
-        let outside = Unexpected {
-            at: innermost,
-            ..*self
-        };
-        let closes_another = outside
-            .opener()
-            .is_some_and(|outer| partner(self.code.tokens[outer]) == self.text(0));
-        if closes_another {
-            return unclosed(open, self.code.source);
+    /// `open` is the innermost open bracket. In `[f(a]`, the `]` closes the
+    /// one outside it, so its `)` is missing. In `(a, b]`, the `]` is wrong.
+    fn mismatched(&self, open: usize) -> SyntaxError {
+        let outside = Unexpected { at: open, ..*self }.opener();
+        let bracket = self.code.tokens[open];
+        if outside.is_some_and(|outside| self.is_closed_here(outside)) {
+            return unclosed(bracket, self.code.source);
         }
-        SyntaxError::new(
-            token.span(),
-            tokens::mismatched(
-                open.text(self.code.source),
-                token.text(self.code.source),
-                partner(open),
-            ),
-        )
+        let written = bracket.text(self.code.source);
+        self.here(tokens::mismatched(written, self.text(0), partner(bracket)))
     }
 
-    fn is_unopened(&self) -> bool {
-        self.opener().is_none() && self.expects("a new line")
-    }
-
-    /// An unfinished line at the end of the file is first of all one whose
-    /// bracket is still open.
-    pub(super) fn end_of_file(&self, token: Token) -> SyntaxError {
+    pub(super) fn end_of_file(&self) -> SyntaxError {
         if let Some(open) = self.opener() {
             return unclosed(self.code.tokens[open], self.code.source);
         }
-        let end = self.token(-1).map_or(token.start, |last| last.end);
+        let last = self.at.saturating_sub(1);
+        let end = self.code.tokens[last].end;
         SyntaxError::new(
             Span { start: end, end },
             tokens::unexpected_end_of_file(self.expected),
@@ -86,6 +71,7 @@ impl Unexpected<'_> {
     }
 }
 
+/// Returns the error for a bracket that is never closed.
 pub(crate) fn unclosed(open: Token, source: &str) -> SyntaxError {
     SyntaxError::new(
         open.span(),
@@ -93,7 +79,7 @@ pub(crate) fn unclosed(open: Token, source: &str) -> SyntaxError {
     )
 }
 
-pub(super) const fn partner(open: Token) -> &'static str {
+const fn partner(open: Token) -> &'static str {
     match open.kind {
         Kind::LBracket => "]",
         Kind::LBrace => "}",
