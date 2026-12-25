@@ -71,11 +71,15 @@ pub(crate) fn module_comment(source: &str) -> String {
     }
 }
 
-/// The top-level definitions of `module`, in source order.
-pub(crate) fn definitions(module: &Module, source: &str) -> Vec<Definition> {
+/// The top-level definition of `module` named `name`, if it has one.
+pub(crate) fn definition(module: &Module, source: &str, name: &str) -> Option<Definition> {
     let examples = examples(module, source);
-    let parts = module.items.iter().map(|item| Part::new(item, &examples));
-    group(parts, &module.tree, source)
+    let parts = module
+        .items
+        .iter()
+        .map(|item| Part::new(item, &examples))
+        .filter(|part| part.definition().is_some_and(|of| of.text(source) == name));
+    group(parts, &module.tree, source).pop()
 }
 
 /// The type named `name`, if `module` declares one.
@@ -166,6 +170,16 @@ impl Part {
             MethodItem::Clause(clause) => Self::Clause(*clause),
             MethodItem::Expect(clause) => Self::example(clause, examples),
             MethodItem::Error(_) => Self::Other,
+        }
+    }
+
+    /// The name of the definition it is part of.
+    const fn definition(self) -> Option<Span> {
+        match self {
+            Self::Signature(signature) => Some(signature.name.0),
+            Self::Clause(clause) => Some(clause.name.0),
+            Self::Example { of, .. } => Some(of),
+            Self::Other => None,
         }
     }
 
@@ -294,16 +308,14 @@ fn is_layout_marker(line: &str) -> bool {
 
 /// The comment lines directly above the line that `at` is on.
 fn comment_above(source: &str, at: u32) -> String {
-    let above: Vec<&str> = source[..line_start(source, offset(at))]
+    let mut comment: Vec<&str> = source[..line_start(source, offset(at))]
         .lines()
-        .filter(|line| !is_layout_marker(line))
-        .collect();
-    let length = above
-        .iter()
         .rev()
+        .filter(|line| !is_layout_marker(line))
         .take_while(|line| line.trim_start().starts_with('#'))
-        .count();
-    comment_text(&above[above.len() - length..])
+        .collect();
+    comment.reverse();
+    comment_text(&comment)
 }
 
 /// The comment on the lines after the first of what separates two exports,
@@ -353,10 +365,10 @@ mod tests {
     fn reads_comment_signature_source_and_examples() {
         let source = "# Twice `n`.\ndouble : Nat -> Nat\ndouble(n) -> n * 2\n\
                       expect double(2) == 4\nexpect double(0) == 0\n";
-        let found = definitions(&parsed(source), source);
+        let found = definition(&parsed(source), source, "double");
         assert_eq!(
             found,
-            [Definition {
+            Some(Definition {
                 name: "double".to_owned(),
                 parameters: vec!["n".to_owned()],
                 comment: "Twice `n`.".to_owned(),
@@ -369,7 +381,7 @@ mod tests {
                 lines: Lines { first: 2, last: 3 },
                 name_span: Span::new(13, 19),
                 origin: Origin::default(),
-            }]
+            })
         );
     }
 
@@ -377,10 +389,10 @@ mod tests {
     fn leaves_out_comments_and_tests_set_apart_by_a_blank_line() {
         let source = "# The module.\n\n# Not about one.\n\none : Nat\none = 1\n\n\
                       expect one == 1\n";
-        let found = definitions(&parsed(source), source);
+        let found = definition(&parsed(source), source, "one").unwrap();
         assert_eq!(module_comment(source), "The module.");
-        assert_eq!(found[0].comment, "");
-        assert!(found[0].examples.is_empty());
+        assert_eq!(found.comment, "");
+        assert!(found.examples.is_empty());
     }
 
     #[test]
@@ -395,7 +407,7 @@ mod tests {
         assert_eq!(rank.comment, "Ranks.");
         assert_eq!(rank.declaration, "Rank : [\n  A, B,\n]");
         assert_eq!(rank.methods[0].comment, "The first.");
-        let row = &definitions(&module, source)[0];
+        let row = definition(&module, source, "row").unwrap();
         assert_eq!(row.comment, "A row.");
         assert_eq!(row.signature.as_deref(), Some("row : {\n  a: Nat,\n}"));
     }

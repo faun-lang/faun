@@ -356,9 +356,8 @@ fn ended(
             b.if_(rebuild.value(condition), returns, then, otherwise)
         }
         Op::Loop { initial, body } => {
-            let params = source.values(source.region(body).params);
-            let initial = converted(rebuild, b, &rebuild.args(initial), params);
-            b.loop_(&initial, returns, |b, params| {
+            let initial = rebuild.args(initial);
+            b.loop_at(&rebuild.held(body), &initial, returns, |b, params| {
                 rebuild.region(b, body, params, &mut Broken);
             })
         }

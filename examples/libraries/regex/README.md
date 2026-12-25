@@ -96,23 +96,23 @@ alternative that matches.
 The time this library takes as a multiple of the time the
 [regex](https://docs.rs/regex) crate takes, so below 1 is faster. The
 [benchmarks](https://github.com/faun-lang/benchmarks) repository has the
-programs, in `libraries/regex`.
+programs, in `libraries/regex`. Rust is built with link-time optimization.
 
 | Case                              | Faun / Rust |
 | --------------------------------- | ----------- |
-| Replacing every number            | 0.5x        |
+| Replacing every number            | 0.6x        |
 | Every word                        | 0.7x        |
 | IP addresses                      | 0.7x        |
 | Words of 8 to 11 letters          | 1.2x        |
-| Words by their ending             | 1.3x        |
-| Failed requests in a log          | 1.5x        |
-| Log lines, a call for each        | 1.9x        |
-| Three groups in every request     | 3.2x        |
-| A capitalized word before another | 3.4x        |
-| Compiling a pattern               | 6.8x        |
-| A common literal                  | 7.4x        |
-| A rare literal                    | 13x         |
-| Any of five rare words            | 23x         |
+| Words by their ending             | 1.2x        |
+| Failed requests in a log          | 1.4x        |
+| Log lines, a call for each        | 2.5x        |
+| Three groups in every request     | 3.1x        |
+| A capitalized word before another | 3.8x        |
+| Compiling a pattern               | 6.2x        |
+| A common literal                  | 7.8x        |
+| A rare literal                    | 11x         |
+| Any of five rare words            | 12x         |
 
 ## How it works
 

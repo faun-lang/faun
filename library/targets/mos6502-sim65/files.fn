@@ -127,6 +127,7 @@ InputFile : [InputFile(Handle)].(
   #
   # Strips line endings as `Str.lines` does. Stops at the first read error
   # or returns `Error(NotUtf8)` for a line with invalid UTF-8.
+  # `Reader.fold_lines!` passes lines as bytes, whatever they contain.
   fold_lines! :
     (InputFile, s, (s, Str) -> s) => Result(s, [IsADirectory, Other(Nat), NotUtf8])
   fold_lines!(file, state, step) -> without_writing(fold_every_line!(file, state, step))
