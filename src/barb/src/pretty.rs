@@ -14,40 +14,105 @@ enum IntrinsicTraversal {
     SkipBodies,
 }
 
+/// What to show of a program.
+#[derive(Clone, Copy, Debug)]
+pub struct Rendering<'a> {
+    /// Only these definitions, or `None` for the whole program.
+    pub functions: Option<&'a [FnId]>,
+    pub detail: Detail<'a>,
+}
+
+/// How much to show of each definition.
+#[derive(Clone, Copy, Debug)]
+pub enum Detail<'a> {
+    /// Its code.
+    Code,
+    /// The name of the operation if the optimizer recognized the definition as
+    /// one, and its code otherwise.
+    Operations(&'a Optimized),
+    /// The same, with the facts that the optimizer found.
+    Facts(&'a Optimized),
+}
+
+impl<'a> Detail<'a> {
+    const fn operations(self) -> Option<&'a Facts> {
+        match self {
+            Self::Code => None,
+            Self::Operations(optimized) | Self::Facts(optimized) => Some(optimized.facts()),
+        }
+    }
+
+    const fn notes(self) -> Option<&'a Optimized> {
+        match self {
+            Self::Code | Self::Operations(_) => None,
+            Self::Facts(optimized) => Some(optimized),
+        }
+    }
+}
+
 impl Program {
-    /// Prints the types and then the functions.
+    /// The whole program as text: its types, then its functions.
     #[must_use]
     pub fn render(&self) -> String {
-        self.rendered(None, None)
+        self.render_with(Rendering {
+            functions: None,
+            detail: Detail::Code,
+        })
     }
 
-    /// Like [`Self::render`], but prints a definition that `facts` recognizes
-    /// as its operation, without its body.
     #[must_use]
-    pub(crate) fn render_analyzed(&self, facts: &Facts) -> String {
-        self.rendered(Some(facts), None)
+    pub fn render_with(&self, Rendering { functions, detail }: Rendering<'_>) -> String {
+        let mut out = String::new();
+        let Some(functions) = functions else {
+            self.render_types(detail, &mut out);
+            self.render_shown(detail, &mut out);
+            return out;
+        };
+        for &id in functions {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            self.render_function(id, detail, &mut out);
+        }
+        out
     }
 
-    fn rendered(&self, facts: Option<&Facts>, notes: Option<&Optimized>) -> String {
-        let mut out = String::new();
-        for id in 0..self.types().len() {
-            let id = TypeId::at(id);
-            if !self.type_(id).is_inline() {
-                self.render_type(id, &mut out);
-                if let Some(analysis) = notes {
-                    for line in analysis.facts().field_summary(self, id) {
-                        let _ = writeln!(out, "  # {line}");
-                    }
+    /// Returns the functions called `name`, with or without the words before it
+    /// that mark an entry.
+    #[must_use]
+    pub fn functions_named(&self, name: &str) -> Vec<FnId> {
+        (0..self.functions().len())
+            .map(FnId::at)
+            .filter(|&id| {
+                let own = self.name(self.function(id).name);
+                own == name || own.rsplit(' ').next() == Some(name)
+            })
+            .collect()
+    }
+
+    fn render_types(&self, detail: Detail<'_>, out: &mut String) {
+        for id in (0..self.types().len()).map(TypeId::at) {
+            if self.type_(id).is_inline() {
+                continue;
+            }
+            self.render_type(id, out);
+            if let Some(notes) = detail.notes() {
+                for line in notes.facts().field_summary(self, id) {
+                    let _ = writeln!(out, "  # {line}");
                 }
             }
         }
-        let shown = self.shown(facts);
+    }
+
+    /// Renders the definitions that [`Self::shown`] chooses, then names the
+    /// others.
+    fn render_shown(&self, detail: Detail<'_>, out: &mut String) {
         let mut hidden = Vec::new();
-        for (at, &shown) in shown.iter().enumerate() {
+        for (at, shown) in self.shown(detail.operations()).into_iter().enumerate() {
             let id = FnId::at(at);
             if shown {
                 out.push('\n');
-                self.render_function(id, facts, notes, &mut out);
+                self.render_function(id, detail, out);
             } else {
                 hidden.push(self.name(self.function(id).name));
             }
@@ -59,18 +124,14 @@ impl Program {
                 hidden.join(", ")
             );
         }
-        out
     }
 
-    /// Returns which definitions to print.
-    ///
-    /// A definition is left out if the entry only reaches it through the body
-    /// of a recognized operation. Its name is still listed. A target that has
-    /// an instruction for the operation doesn't use it.
+    /// Returns whether to render each definition. A definition that the entry
+    /// reaches only through the body of a recognized operation is left out,
+    /// because a target with an instruction for the operation never uses it.
     fn shown(&self, facts: Option<&Facts>) -> Vec<bool> {
         let count = self.functions().len();
-        // A program that is still being built has no entry, so print
-        // everything.
+        // A program that is still being built has no entry.
         let Some(entry) = self.entry else {
             return vec![true; count];
         };
@@ -83,8 +144,8 @@ impl Program {
             .collect()
     }
 
-    /// Returns which definitions `entry` reaches. The bodies of recognized
-    /// operations are only followed if `intrinsics` includes them.
+    /// Returns whether `entry` reaches each definition. `intrinsics` says
+    /// whether to follow the bodies of recognized operations.
     fn reached(
         &self,
         entry: FnId,
@@ -145,13 +206,8 @@ impl Program {
         };
     }
 
-    fn render_function(
-        &self,
-        id: FnId,
-        facts: Option<&Facts>,
-        notes: Option<&Optimized>,
-        out: &mut String,
-    ) {
+    fn render_function(&self, id: FnId, detail: Detail<'_>, out: &mut String) {
+        let notes = detail.notes();
         let function = self.function(id);
         let params: Vec<String> = self
             .parameter_names(id)
@@ -165,7 +221,7 @@ impl Program {
             params.join(", "),
             self.name(self.type_(function.result).name)
         );
-        let operation = self.operation_name(id, facts);
+        let operation = self.operation_name(id, detail.operations());
         let body = function.body();
         match (&operation, body) {
             (Some(op), _) => {
@@ -190,9 +246,8 @@ impl Program {
         }
     }
 
-    /// Returns the operation that a definition is recognized as, such as a
-    /// float operation or one from `facts`. It is then printed without its
-    /// body, which only repeats the operation's equations.
+    /// Returns the name of the operation that the definition computes, if it's
+    /// recognized as one. Without `facts`, only float operations have names.
     fn operation_name(&self, id: FnId, facts: Option<&Facts>) -> Option<String> {
         if let Some(float) = self.function(id).float {
             return Some(float.to_string());

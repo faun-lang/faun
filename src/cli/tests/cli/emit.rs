@@ -55,6 +55,8 @@ fn prints_one_definition_of_each_stage() {
     let barb = printed(&["barb", "--only", "squares"]);
     assert!(barb.starts_with("squares(v0: Nat) -> Nat =\n"), "{barb}");
     assert_eq!(barb.matches(" =\n").count(), 1, "{barb}");
+    let entry = printed(&["barb", "--only", "main!"]);
+    assert!(entry.contains("main!("), "{entry}");
 }
 
 #[test]
