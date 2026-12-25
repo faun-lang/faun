@@ -166,14 +166,6 @@ const OPTIMIZATION: &[Pass<Machine>] = &[
             program
         }
     }),
-    // Sharing a variable quotient in the digit runtime raises wasm32 fuel.
-    ("remainders", |program, machine| {
-        if machine.tuning.reuse_quotient {
-            rewritten(program, |p| ir::remainders_if_needed(p, machine.word))
-        } else {
-            program
-        }
-    }),
     // A 16-bit machine decrements a count and tests it for zero in fewer
     // cycles than it compares two words: the NES `touch` kernel ran 11%
     // more cycles with one counter. Its loads take no index, so it carries

@@ -111,7 +111,6 @@ mod pretty;
 mod program;
 mod prune;
 mod region;
-mod remainders;
 mod reserved;
 mod residue;
 mod reuse;
@@ -194,8 +193,6 @@ pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
 pub(crate) use prune::{prune, undefine_uncalled};
-pub use remainders::remainders;
-pub(crate) use remainders::remainders_if_needed;
 pub use residue::Residue;
 pub(crate) use rewrite::drop_unwritten;
 pub use rotate::rotate;
@@ -272,8 +269,6 @@ mod optimize_tests;
 mod ownership_tests;
 #[cfg(test)]
 mod pretty_tests;
-#[cfg(test)]
-mod remainders_tests;
 #[cfg(test)]
 mod representation_tests;
 #[cfg(test)]

@@ -28,7 +28,6 @@ mod counting;
 mod decimal;
 mod descent;
 mod domain;
-mod downward;
 mod entered;
 mod evaluate;
 mod external_bounds;

@@ -181,7 +181,6 @@ const SIMPLIFICATION: &[Pass] = &[
     ("inline", |program| {
         super::normalize::inline_with_identities(program, InlineLimits::for_program(program));
     }),
-    ("downward", super::downward::downward),
     ("from-end", super::from_end::from_end),
     ("fuse", super::fuse::fuse),
     ("heads", super::head::heads),
@@ -205,7 +204,6 @@ const SPECIALIZATION: &[Pass] = &[
 ];
 
 const CLEANUP: &[Pass] = &[
-    ("resweep", super::sweep::sweep),
     ("slices", slices),
     ("unreverse", super::reversed::unreversed),
     ("products", super::unpack::products),
