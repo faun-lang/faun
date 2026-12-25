@@ -8,19 +8,39 @@
 //! constant read in a loop body is therefore written on each iteration
 //! instead of being kept in a register from before the loop.
 
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-
 use super::{Draft, Immediate, Inst, Opcode, append};
 use crate::Register;
 use crate::registers::{BlockId, InstId, Terminator, VReg};
 use barb::index::{Pool, Range};
 
-type Written = HashMap<VReg, (BlockId, u64)>;
+#[derive(Clone, Copy)]
+struct Constant {
+    home: BlockId,
+    number: u64,
+}
 
-#[derive(Default)]
-struct LocalCopies {
-    values: HashMap<VReg, VReg>,
-    writes: Vec<InstId>,
+/// The constant that writes each value, by value. A value past its end was
+/// written since.
+struct Written(Vec<Option<Constant>>);
+
+impl Written {
+    fn get(&self, value: VReg) -> Option<Constant> {
+        self.0.get(value.index()).copied().flatten()
+    }
+
+    /// The number `value` is where another block than `block` writes it.
+    fn elsewhere(&self, value: VReg, block: BlockId) -> Option<u64> {
+        let constant = self.get(value)?;
+        (constant.home != block).then_some(constant.number)
+    }
+}
+
+/// A constant written again just before one reader.
+#[derive(Clone, Copy)]
+struct LocalCopy {
+    of: VReg,
+    value: VReg,
+    write: InstId,
 }
 
 impl<X: Copy + Eq, R: Register> Draft<X, R> {
@@ -40,7 +60,8 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
             }
         }
         for at in 0..self.blocks.len() {
-            for inst in self.blocks[BlockId::at(at)].instructions.clone() {
+            for position in 0..self.blocks[BlockId::at(at)].instructions.len() {
+                let inst = self.blocks[BlockId::at(at)].instructions[position];
                 let Inst {
                     opcode, operands, ..
                 } = self.instructions[inst];
@@ -66,53 +87,101 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
     }
 
     pub fn rematerialize(&mut self) {
-        let mut written = Written::default();
-        for (id, block) in self.blocks.iter_enumerated() {
+        let mut written = Written(vec![None; self.widths.len()]);
+        let mut any = false;
+        for (home, block) in self.blocks.iter_enumerated() {
             for &inst in &block.instructions {
                 let inst = self.instructions[inst];
                 if let (Opcode::Constant, Immediate::Integer(number), Some(result)) =
                     (inst.opcode, inst.immediate, inst.result)
                 {
-                    written.insert(result, (id, number));
+                    written.0[result.index()] = Some(Constant { home, number });
+                    any = true;
                 }
             }
         }
-        if written.is_empty() {
+        if !any {
             return;
         }
+        let mut copies = Vec::new();
         for at in 0..self.blocks.len() {
             let block = BlockId::at(at);
             // Each copy goes just before its reader, where a target can fold
             // the constant into the instruction reading it.
-            let mut instructions = Vec::new();
-            for inst in self.blocks[block].instructions.clone() {
-                let mut copies = LocalCopies::default();
+            let read = std::mem::take(&mut self.blocks[block].instructions);
+            let mut instructions = Vec::with_capacity(read.len());
+            for inst in read {
                 let operands = self.instructions[inst].operands;
                 if let Some(operands) = self.rewritten(block, operands, &written, &mut copies) {
                     self.instructions[inst].operands = operands;
+                    self.place(&mut instructions, copies.iter().map(|copy| copy.write));
+                    copies.clear();
                 }
-                self.place(&mut instructions, copies.writes);
                 instructions.push(inst);
             }
             if let Some(terminator) = self.blocks[block].terminator {
-                let mut copies = LocalCopies::default();
                 let terminator = self.terminator(block, terminator, &written, &mut copies);
                 self.blocks[block].terminator = Some(terminator);
-                self.place(&mut instructions, copies.writes);
+                self.place(&mut instructions, copies.iter().map(|copy| copy.write));
+                copies.clear();
             }
             self.blocks[block].instructions = instructions;
         }
-        self.drop_unread(&written);
-        self.sink_lone();
+        // Dropping a constant changes no count, as it reads nothing.
+        let reads = self.reads();
+        self.drop_unread(&written, &reads);
+        self.sink_lone(&reads);
     }
 
     /// A target that folds a constant into its only reader's instruction
-    /// finds the constant just before that reader.
-    fn sink_lone(&mut self) {
-        let reads = self.reads();
-        for at in 0..self.blocks.len() {
-            self.sink_in(BlockId::at(at), &reads);
+    /// finds the constant just before that reader. An instruction reads only
+    /// the constants of its own block.
+    fn sink_lone(&mut self, reads: &[usize]) {
+        let mut lone = vec![None; self.widths.len()];
+        for block in &self.blocks {
+            for &id in &block.instructions {
+                let inst = self.instructions[id];
+                if let (Opcode::Constant, Immediate::Integer(_), Some(result)) =
+                    (inst.opcode, inst.immediate, inst.result)
+                    && reads[result.index()] == 1
+                {
+                    lone[result.index()] = Some(id);
+                }
+            }
         }
+        let mut sunk = vec![false; self.widths.len()];
+        for at in 0..self.blocks.len() {
+            self.sink_in(BlockId::at(at), &lone, &mut sunk);
+        }
+    }
+
+    /// `sunk` is set for each value of `lone` an instruction reads.
+    fn sink_in(&mut self, block: BlockId, lone: &[Option<InstId>], sunk: &mut [bool]) {
+        let mut any = false;
+        for &inst in &self.blocks[block].instructions {
+            for value in &self.operands[self.instructions[inst].operands.range()] {
+                if lone[value.index()].is_some() {
+                    sunk[value.index()] = true;
+                    any = true;
+                }
+            }
+        }
+        if !any {
+            return;
+        }
+        let original = std::mem::take(&mut self.blocks[block].instructions);
+        let mut instructions = Vec::with_capacity(original.len());
+        for id in original {
+            let inst = self.instructions[id];
+            if inst.result.is_some_and(|result| sunk[result.index()]) {
+                continue;
+            }
+            let operands = &self.operands[inst.operands.range()];
+            let writes = operands.iter().filter_map(|value| lone[value.index()]);
+            self.place(&mut instructions, writes);
+            instructions.push(id);
+        }
+        self.blocks[block].instructions = instructions;
     }
 
     #[must_use]
@@ -136,57 +205,24 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         reads
     }
 
-    fn sink_in(&mut self, block: BlockId, reads: &[usize]) {
-        let original = self.blocks[block].instructions.clone();
-        let operands: HashSet<VReg> = original
-            .iter()
-            .flat_map(|&inst| &self.operands[self.instructions[inst].operands.range()])
-            .copied()
-            .collect();
-        let read_here: HashMap<VReg, InstId> = original
-            .iter()
-            .filter_map(|&inst| {
-                let written = self.instructions[inst];
-                let result = written.result?;
-                (written.opcode == Opcode::Constant
-                    && matches!(written.immediate, Immediate::Integer(_))
-                    && reads[result.index()] == 1)
-                    .then_some((result, inst))
-            })
-            .filter(|(value, _)| operands.contains(value))
-            .collect();
-        if read_here.is_empty() {
-            return;
-        }
-        let moved: HashSet<InstId> = read_here.values().copied().collect();
-        let mut instructions = Vec::with_capacity(original.len());
-        for inst in original {
-            if moved.contains(&inst) {
-                continue;
-            }
-            let writes: Vec<InstId> = self.operands[self.instructions[inst].operands.range()]
-                .iter()
-                .filter_map(|operand| read_here.get(operand).copied())
-                .collect();
-            self.place(&mut instructions, writes);
-            instructions.push(inst);
-        }
-        self.blocks[block].instructions = instructions;
-    }
-
     /// Stores of a call's arguments or a return's results must stay just
     /// before the call or return they are for.
-    fn place(&self, instructions: &mut Vec<InstId>, writes: Vec<InstId>) {
-        let mut at = instructions.len();
-        while at > 0
-            && matches!(
-                self.instructions[instructions[at - 1]].opcode,
-                Opcode::StoreOutgoing | Opcode::StoreIncoming
-            )
-        {
-            at -= 1;
+    fn place(&self, instructions: &mut Vec<InstId>, writes: impl Iterator<Item = InstId>) {
+        let end = instructions.len();
+        instructions.extend(writes);
+        if instructions.len() == end {
+            return;
         }
-        instructions.splice(at..at, writes);
+        let is_store = |&inst: &InstId| {
+            let opcode = self.instructions[inst].opcode;
+            matches!(opcode, Opcode::StoreOutgoing | Opcode::StoreIncoming)
+        };
+        let stores = instructions[..end]
+            .iter()
+            .rev()
+            .take_while(|inst| is_store(inst));
+        let start = end - stores.count();
+        instructions[start..].rotate_left(end - start);
     }
 
     fn terminator(
@@ -194,7 +230,7 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         block: BlockId,
         terminator: Terminator<R>,
         written: &Written,
-        copies: &mut LocalCopies,
+        copies: &mut Vec<LocalCopy>,
     ) -> Terminator<R> {
         let mut edge = |selector: &mut Self, range: Range| {
             selector
@@ -243,55 +279,42 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
         block: BlockId,
         range: Range,
         written: &Written,
-        copies: &mut LocalCopies,
+        copies: &mut Vec<LocalCopy>,
     ) -> Option<Range> {
-        let elsewhere = |value: &VReg| written.get(value).filter(|&&(home, _)| home != block);
-        let values = self.operands[range.range()].to_vec();
-        if !values.iter().any(|value| elsewhere(value).is_some()) {
+        if !(self.operands[range.range()].iter())
+            .any(|&value| written.elsewhere(value, block).is_some())
+        {
             return None;
         }
-        let mut read = Vec::with_capacity(values.len());
-        for value in values {
-            let Some(&(_, number)) = elsewhere(&value) else {
-                read.push(value);
+        let mut read = self.operands[range.range()].to_vec();
+        for value in &mut read {
+            let Some(number) = written.elsewhere(*value, block) else {
                 continue;
             };
-            if let Some(&mine) = copies.values.get(&value) {
-                read.push(mine);
+            if let Some(copy) = copies.iter().find(|copy| copy.of == *value) {
+                *value = copy.value;
                 continue;
             }
             let mine = VReg::at(self.widths.len());
             self.widths.push(self.widths[value.index()]);
-            copies.writes.push(self.instructions.push(Inst {
+            let write = self.instructions.push(Inst {
                 opcode: Opcode::Constant,
                 result: Some(mine),
                 operands: Range::EMPTY,
                 immediate: Immediate::Integer(number),
                 at: faun_machine::ir::Line::default(),
-            }));
-            copies.values.insert(value, mine);
-            read.push(mine);
+            });
+            copies.push(LocalCopy {
+                of: *value,
+                value: mine,
+                write,
+            });
+            *value = mine;
         }
         Some(append(&mut self.operands, &read))
     }
 
-    fn drop_unread(&mut self, written: &Written) {
-        let mut read = vec![false; self.widths.len()];
-        for block in &self.blocks {
-            for &inst in &block.instructions {
-                for &operand in &self.operands[self.instructions[inst].operands.range()] {
-                    read[operand.index()] = true;
-                }
-            }
-            if let Some(Terminator::Branch { condition, .. }) = block.terminator {
-                read[condition.index()] = true;
-            }
-            for range in passed_ranges(block.terminator) {
-                for &value in &self.operands[range.range()] {
-                    read[value.index()] = true;
-                }
-            }
-        }
+    fn drop_unread(&mut self, written: &Written, reads: &[usize]) {
         // Every instruction belongs to a block.
         let old = std::mem::take(&mut self.instructions);
         let mut instructions: Pool<InstId, Inst<X>> = Pool::default();
@@ -300,9 +323,9 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
                 .instructions
                 .iter()
                 .filter(|&&inst| {
-                    old[inst]
-                        .result
-                        .is_none_or(|result| read[result.index()] || !written.contains_key(&result))
+                    old[inst].result.is_none_or(|result| {
+                        reads[result.index()] > 0 || written.get(result).is_none()
+                    })
                 })
                 .map(|&inst| instructions.push(old[inst]))
                 .collect();
@@ -311,15 +334,15 @@ impl<X: Copy + Eq, R: Register> Draft<X, R> {
     }
 }
 
-fn passed_ranges<R: Register>(terminator: Option<Terminator<R>>) -> Vec<Range> {
+const fn passed_ranges<R: Register>(terminator: Option<Terminator<R>>) -> [Range; 2] {
     match terminator {
-        Some(Terminator::Jump { args, .. }) => vec![args],
+        Some(Terminator::Jump { args, .. }) => [args, Range::EMPTY],
         Some(Terminator::Branch {
             then_args,
             else_args,
             ..
-        }) => vec![then_args, else_args],
-        Some(Terminator::Return { values, .. }) => vec![values],
-        Some(Terminator::Halt) | None => Vec::new(),
+        }) => [then_args, else_args],
+        Some(Terminator::Return { values, .. }) => [values, Range::EMPTY],
+        Some(Terminator::Halt) | None => [Range::EMPTY; 2],
     }
 }
