@@ -209,3 +209,26 @@ fn keeps_a_call_made_on_the_way_out_of_a_loop() {
     validate(&written).unwrap();
     assert_eq!(returned(&written, written.entry()), returned(&p, p.entry()));
 }
+
+/// A call to a function that never returns stands in the middle of its
+/// caller, which the loop written out there would end.
+#[test]
+fn keeps_a_call_that_never_returns() {
+    let (mut p, main) = Program::new("main");
+    let forever = p.declare("forever", &[Class::Word], &[Class::Word]);
+    p.define(forever, |b, params| {
+        b.loop_(&[params[0]], &[], |b, state| b.continue_(&[state[0]]));
+    });
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let answer = b.loop_(&[zero], &[Class::Word], |b, state| {
+            let answered = b.call_one(forever, &[state[0]]);
+            let done = b.compare(Relation::Equal, answered, zero);
+            b.exit_if(done, |b| b.break_(&[answered]));
+            b.continue_(&[answered]);
+        });
+        b.ret(&answer);
+    });
+    validate(&p).unwrap();
+    assert!(short_calls(&p).is_none());
+}
