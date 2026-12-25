@@ -1320,6 +1320,14 @@ const RUNNING: &[Program] = &[
         expected: 42,
     },
     Program {
+        name: "a method of a numeral in an unsigned function",
+        source: "after(x) -> x + 7.to_nat()
+         main!(host) -> host.exit!(
+           if after(host.args!().size() + 34) == 42 then 42 else 1
+         )",
+        expected: 42,
+    },
+    Program {
         name: "a numeral negated through a name or a sum defaults to an Int",
         source: "below(k) -> (
            x = 5
