@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{Interface, Loader, Root, module_path};
+use super::{Interface, Loader, Root, existing_folder, module_path};
 use crate::ast::Exposure;
 use crate::lex::{Kind, lex};
 use crate::spelling::closest;
@@ -63,7 +63,7 @@ fn names_in(directory: &Path) -> Vec<String> {
     let is_name = |text: &str| {
         lex(text).is_ok_and(|tokens| matches!(&tokens[..], [name, _] if name.kind == Kind::Ident))
     };
-    std::fs::read_dir(directory)
+    std::fs::read_dir(existing_folder(directory))
         .into_iter()
         .flatten()
         .flatten()
