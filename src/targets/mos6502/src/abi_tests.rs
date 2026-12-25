@@ -11,7 +11,10 @@ fn emit(program: &Program) -> Result<Vec<u8>, String> {
 
 #[test]
 fn rejects_functions_beyond_calling_convention() {
-    for (params, returns, diagnostic) in [(17, 1, "17 parameters"), (0, 5, "5 results")] {
+    for (params, returns, diagnostic) in [
+        (17, 1, "at most 16 parameters"),
+        (0, 5, "at most 4 results"),
+    ] {
         let program = abi::function(params, returns);
         let error = emit(&program).unwrap_err();
         assert!(error.contains("`wide`"), "{error}");
