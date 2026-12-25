@@ -36,6 +36,7 @@
 //! Only the type's shape changes. Its constructors, its constants and
 //! every definition stay as written. Enter through [`chains`].
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
@@ -348,28 +349,41 @@ struct After {
     last: Rc<LastReads>,
 }
 
-/// Where each local is last read among a body's expressions, by level. An
-/// arm's own locals are entered too, at the levels they share with the
-/// body's later ones. Nothing asks about those: a local is asked about only
-/// past the expression that binds it, which no arm before that reads.
-struct LastReads(FxHashMap<usize, usize>);
+/// Where each local is last read among a body's expressions, by level, found
+/// when first asked for, as few bodies extend a sequence. An arm's own locals
+/// are entered too, at the levels they share with the body's later ones.
+/// Nothing asks about those: a local is asked about only past the expression
+/// that binds it, which no arm before that reads.
+struct LastReads {
+    body: Body,
+    last: OnceCell<FxHashMap<usize, usize>>,
+}
 
 impl LastReads {
-    fn of(program: &Program, exprs: &[ExprId]) -> Self {
+    const fn of(body: Body) -> Self {
+        Self {
+            body,
+            last: OnceCell::new(),
+        }
+    }
+
+    fn read(&self, program: &Program) -> FxHashMap<usize, usize> {
         let mut last = FxHashMap::default();
-        for (at, &expr) in exprs.iter().enumerate() {
+        let bindings = program.bindings(self.body.bindings);
+        for (at, &expr) in bindings.iter().chain([&self.body.tail]).enumerate() {
             for read in walk::nested(program, [expr]) {
                 for Atom(local) in walk::operands(program, read) {
                     last.insert(local.index(), at);
                 }
             }
         }
-        Self(last)
+        last
     }
 
     /// Whether an expression after the one at `at` reads local `level`.
-    fn after(&self, at: usize, level: usize) -> bool {
-        self.0.get(&level).is_some_and(|&last| last > at)
+    fn after(&self, program: &Program, at: usize, level: usize) -> bool {
+        let last = self.last.get_or_init(|| self.read(program));
+        last.get(&level).is_some_and(|&last| last > at)
     }
 }
 
@@ -385,18 +399,16 @@ impl Scan<'_> {
     /// `depth`.
     fn body(&self, body: Body, depth: usize, outer: &mut Vec<After>, extended: &mut [bool]) {
         let program = self.program;
-        let exprs: Vec<ExprId> = (program.bindings(body.bindings).iter().copied())
-            .chain([body.tail])
-            .collect();
-        let last = Rc::new(LastReads::of(program, &exprs));
-        for (at, &expr) in exprs.iter().enumerate() {
+        let last = Rc::new(LastReads::of(body));
+        let bindings = program.bindings(body.bindings);
+        for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
             self.extends.extended(program, expr, &mut |ty, Atom(on)| {
                 let level = on.index();
                 if walk::reads(program, walk::nested(program, [expr]), level) > 1
-                    || last.after(at, level)
-                    || outer
-                        .iter()
-                        .any(|after| level < after.level && after.last.after(after.at, level))
+                    || last.after(program, at, level)
+                    || outer.iter().any(|after| {
+                        level < after.level && after.last.after(program, after.at, level)
+                    })
                 {
                     extended[ty.index()] = true;
                 }

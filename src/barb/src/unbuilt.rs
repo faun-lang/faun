@@ -201,7 +201,12 @@ impl Unbuilt<'_> {
     ) {
         let depth = known.len();
         let bindings = self.program.bindings(body.bindings);
-        let reads = super::walk::live_reads(self.program, body, depth);
+        let builds = |&expr| matches!(self.program.expr(expr), Expr::Con(..));
+        let reads = if bindings.iter().any(builds) {
+            super::walk::live_reads(self.program, body, depth)
+        } else {
+            Vec::new()
+        };
         for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
             let construction = match self.program.expr(expr) {
                 Expr::Con(ctor, fields) if reads.get(at) == Some(&1) => Some(Construction {
@@ -211,8 +216,7 @@ impl Unbuilt<'_> {
                 }),
                 Expr::Static(value) => self.fieldless(value, origin),
                 Expr::Call(callee, args) => {
-                    let args = self.program.atoms(args).to_vec();
-                    sites.extend(site(known, expr, callee, args));
+                    sites.extend(site(known, expr, callee, self.program.atoms(args)));
                     None
                 }
                 Expr::Match(_, arms) => {
@@ -331,32 +335,27 @@ impl Unbuilt<'_> {
     }
 }
 
-fn site(
-    known: &[Option<Construction>],
-    expr: ExprId,
-    callee: FnId,
-    args: Vec<Atom>,
-) -> Option<Site> {
-    let mut built = Vec::new();
+fn site(known: &[Option<Construction>], expr: ExprId, callee: FnId, args: &[Atom]) -> Option<Site> {
+    // A known flag can decide which path reads a constructed argument.
+    // Include it in that copy, never as the sole reason to create one.
+    let is_built = |atom: &Atom| {
+        (known[atom.0.index()].as_ref()).is_some_and(|c| c.source == ConstructionSource::Built)
+    };
+    if !args.iter().any(is_built) {
+        return None;
+    }
+    let built = args.iter().map(is_built).collect();
     let (mut shapes, mut leaves) = (Vec::new(), Vec::new());
-    for &atom in &args {
+    for &atom in args {
         let mut nodes = NODES;
         let mut fields = Vec::new();
-        // A known flag can decide which path reads a constructed
-        // argument. Include it in that copy, never as the sole reason
-        // to create one.
-        built.push(
-            known[atom.0.index()]
-                .as_ref()
-                .is_some_and(|c| c.source == ConstructionSource::Built),
-        );
         shapes.push(taken(known, atom, &mut nodes, &mut fields));
         leaves.push(fields);
     }
-    built.iter().any(|&value| value).then_some(Site {
+    Some(Site {
         expr,
         callee,
-        args,
+        args: args.to_vec(),
         shapes,
         built,
         leaves,
