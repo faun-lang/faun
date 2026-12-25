@@ -16,14 +16,15 @@ pub fn nested_too_deeply(deepest: u32) -> Message {
         .help("move part of it into a definition of its own")
 }
 
-/// Adds to the first error of a file that the rest of the file was not read.
+/// Adds a note to the first error of a file, which says that the compiler did
+/// not read the rest of the file.
 pub fn note_reading_stopped(first: &mut Message) {
     first.advice.notes.push(format!(
         "the compiler stops reading a file after {ERRORS_SHOWN} errors"
     ));
 }
 
-/// `expected` contains what the grammar names each token that could follow.
+/// `expected` has the grammar's names for the tokens that could come next.
 #[must_use]
 pub fn unexpected_token(expected: &[&str], found: &str) -> Message {
     let expected = any_of(expected);
@@ -80,7 +81,8 @@ pub fn unclosed(open: &str, close: &str) -> Message {
     Message::new(format!("this `{open}` needs a closing `{close}`"))
 }
 
-/// A bracket that ends a block, a list or a record above the last of its lines.
+/// A bracket that closes a block, a list or a record, where the next line is
+/// still indented as part of it.
 #[must_use]
 pub fn closes_early(close: &str) -> Message {
     let ended = match close {
@@ -93,14 +95,15 @@ pub fn closes_early(close: &str) -> Message {
         .help("remove it")
 }
 
-/// `f(x) ->` or `pattern then` above several indented lines and a `)`.
+/// A body of several indented lines that ends with `)` but has no `(`. `before`
+/// is the token above it, such as `->` or `then`.
 #[must_use]
 pub fn unopened_body(before: &str) -> Message {
     Message::new(format!("this `{before}` needs a `(` after it"))
         .help(format!("write `{before} (`"))
 }
 
-/// `(a, b]`, whose `close` is no partner of its `open`.
+/// `(a, b]`. `partner` is the bracket that would close `open`.
 #[must_use]
 pub fn mismatched(open: &str, close: &str, partner: &str) -> Message {
     Message::new(format!("this `{close}` cannot close a `{open}`"))
@@ -140,8 +143,8 @@ pub fn backtick(fix: Fix) -> Message {
     fix.of(Message::new("unknown character `` ` ``"))
 }
 
-/// A character that begins no token. One with no ASCII meaning may look like
-/// one that has it, or not be seen at all.
+/// A character that begins no token. If it is not in ASCII, it may be invisible
+/// or look like an ASCII character, so the message gives its code.
 #[must_use]
 pub fn unknown_character(character: char) -> Message {
     if character.is_ascii_graphic() {

@@ -1,4 +1,4 @@
-//! Run a package's expectations and say what became of them.
+//! Runs a package's expectations and reports the results.
 
 use faun_diagnostics::{Diagnostic, commands};
 use faun_frontend::platform::Platform;
@@ -7,34 +7,36 @@ use faun_machine::targets::{SymbolTable, Target};
 
 use crate::compile_barb;
 
-/// What a program left when it ended.
+/// The output of a program that has ended.
 #[derive(Debug)]
 pub struct Ran {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
-    /// How it ended, as in `exit status: 1`, unless it succeeded.
+    /// How the program ended, as in `exit status: 1`. `None` if it succeeded.
     pub failed_with: Option<String>,
 }
 
-/// To be shown in this order.
+/// The results of a test run, in the order to show them.
 #[derive(Debug)]
 pub struct Report {
-    /// Standard output carries the records, so what the `dbg`s wrote is on
-    /// standard error.
+    /// The output of `dbg` calls. They write to standard error, because
+    /// standard output contains the result of each expectation.
     pub stderr: Vec<u8>,
     pub failures: Vec<Failure>,
-    /// Why the failures have no values.
+    /// The reason why the failures have no values, if they have none.
     pub unexplained: Option<Diagnostic>,
-    /// How many expectations pass, or fail.
+    /// A message with the number of expectations that passed. It's an error if
+    /// any failed or if the program stopped early.
     pub summary: Result<String, Diagnostic>,
 }
 
-/// Runs the expectations, then the false ones again for the values of their
-/// parts. `run` is given each program's image.
+/// Runs the expectations, then runs the false ones again for the values of
+/// their parts. `run` receives the image of each program.
 ///
 /// # Errors
-/// Reports what the target cannot represent, what `run` does, and records
-/// that cannot be read.
+/// Reports what the target cannot represent, an error from `run`, and records
+/// that cannot be read. An error while running the false ones again is returned
+/// in [`Report::unexplained`].
 pub fn test(
     mut tests: Tests,
     platform: &Platform,
@@ -68,8 +70,8 @@ pub fn test(
             }
         }
     };
-    // Each record is printed as its expectation ends, so the one after the
-    // last record is the one that stopped.
+    // Each expectation prints its record when it ends. If the program stopped
+    // early, it was running the expectation after the last record.
     let running = expectations
         .get(completed)
         .map(|running| running.location.clone());
@@ -95,7 +97,8 @@ fn explain(
     let mut explained = tests.explain(failed, platform)?;
     let barb = std::mem::take(&mut explained.barb);
     let image = compile_barb(barb, target, SymbolTable::Omitted)?;
-    // An `inspect` may stop the program, so read what there is.
+    // An `inspect` can stop the program. This reads the values that were
+    // printed before that.
     let ran = run(&image)?;
     Ok(explained.read(&ran.stdout))
 }

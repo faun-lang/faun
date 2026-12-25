@@ -1,16 +1,17 @@
-//! What a loop carries round, and how each turn changes it without letting
-//! it grow past the program's size: the rule that makes every program end.
+//! Generates the next value that a loop carries. No step lets the value grow
+//! without bound, so every program ends.
 //!
 //! A number is reduced below a bound. A list or a tree gains at most a few
-//! elements, and is in scope only for expressions of a type that cannot
-//! grow, so it never reaches itself twice.
+//! elements at each step. An expression can use the carried list or tree only
+//! if its own type can't grow, so a step never puts the value into itself
+//! twice.
 
 use super::{DEEPEST_LOOP, Generator, Parameter, Scope, Signature};
 use crate::program::{Arm, Binding, Expr, Kind, Pattern, Ty, constructor_name};
 
 impl Generator {
-    /// The next value of `carried`, a variable of type `ty` that `scope`
-    /// does not hold.
+    /// Returns the next value of `carried`, a variable of type `ty`. `scope`
+    /// must not contain the variable.
     pub(super) fn step(&mut self, ty: &Ty, carried: &str, scope: &Scope, depth: usize) -> Expr {
         let seeing = scope.with(carried, ty);
         let unchanged = Expr::var(carried, ty.clone());
@@ -38,8 +39,9 @@ impl Generator {
         }
     }
 
-    /// `carried` passed to a helper that carries one of its type down a
-    /// count, here a few: a loop's value threaded through a loop of its own.
+    /// Passes `carried` to a helper that carries a value of its type for a few
+    /// steps. The program then has a loop inside a loop, and both change the
+    /// same value. Returns `None` if there is no such helper.
     fn passed_on(&mut self, carried: &Expr, scope: &Scope, depth: usize) -> Option<Expr> {
         let takes = |signature: &Signature| {
             signature.result == carried.ty
@@ -71,7 +73,7 @@ impl Generator {
         Some(Expr::new(carried.ty.clone(), Kind::Call(name, operands)))
     }
 
-    /// A tuple or a record carried round, each of its parts stepped.
+    /// Changes each part of a carried tuple or record.
     fn step_parts(&mut self, carried: Expr, scope: &Scope, depth: usize) -> Expr {
         let ty = carried.ty.clone();
         let (Ty::Tuple(parts) | Ty::Record(parts)) = &ty else {
@@ -116,8 +118,8 @@ impl Generator {
         Expr::new(ty, Kind::Match(Box::new(carried), arms))
     }
 
-    /// An element to put in what is carried, which it sees only where it
-    /// cannot hold it.
+    /// A new element for the carried list or tree. It can depend on the carried
+    /// value only if the element's own type can't grow.
     fn element(&mut self, ty: &Ty, carried: &Expr, scope: &Scope, depth: usize) -> Expr {
         let Kind::Var(name) = &carried.kind else {
             return self.expr(ty, scope, depth);
@@ -169,8 +171,8 @@ impl Generator {
         Expr::apply(ty, template, operands)
     }
 
-    /// A string carried round: kept, made again, cut, or added to by one
-    /// made without it.
+    /// The next value of a carried string. It's kept, replaced, cut, or joined
+    /// with a string that doesn't depend on it.
     fn step_text(&mut self, carried: &Expr, scope: &Scope, depth: usize) -> Expr {
         let other = self.expr(&Ty::Str, scope, depth.saturating_sub(1));
         let (template, operands) = match self.rng.below(6) {
@@ -184,7 +186,7 @@ impl Generator {
         Expr::apply(Ty::Str, template, operands)
     }
 
-    /// One step or another, as a test of what is carried decides.
+    /// Chooses between two steps with a test on the carried value.
     fn step_either(&mut self, carried: &Expr, scope: &Scope, depth: usize) -> Expr {
         let Kind::Var(name) = &carried.kind else {
             return carried.clone();
@@ -206,7 +208,8 @@ impl Generator {
         }
     }
 
-    /// `carried` as a field of a new node, where a variant has one.
+    /// Puts `carried` into a new node, if the type has a variant that can
+    /// contain it.
     fn wrapped(&mut self, declared: usize, carried: &Expr, scope: &Scope, depth: usize) -> Expr {
         let ty = Ty::Named(declared);
         let variants = self.types[declared].variants.clone();
@@ -235,8 +238,8 @@ impl Generator {
         Expr::new(ty, Kind::Construct(name, fields))
     }
 
-    /// `carried` with one variant's fields that cannot grow made again, and
-    /// the rest kept.
+    /// Rebuilds one variant of `carried`. Fields whose type can't grow may get
+    /// new values, and the other fields are kept.
     fn rebuilt(&mut self, declared: usize, carried: &Expr, scope: &Scope, depth: usize) -> Expr {
         let ty = Ty::Named(declared);
         let variants = self.types[declared].variants.clone();
@@ -280,8 +283,8 @@ impl Generator {
         Expr::new(ty, Kind::Match(Box::new(carried.clone()), arms))
     }
 
-    /// What a recursion returns from the results of its recursive calls,
-    /// the variables `results`, each of type `ty` and none in `scope`.
+    /// Combines the results of recursive calls, which are the variables
+    /// `results`. Each has type `ty`, and none may be in `scope`.
     pub(super) fn combined(
         &mut self,
         ty: &Ty,

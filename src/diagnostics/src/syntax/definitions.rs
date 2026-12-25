@@ -4,7 +4,7 @@
 use crate::diagnostic::{Advised, Message};
 use crate::programs::PROGRAM_SHAPE;
 
-/// The name another language gives the function a program starts at.
+/// The name that other languages give the function where a program starts.
 const MAIN: &str = "main";
 
 fn start_at_main(error: Message) -> Message {
@@ -13,14 +13,15 @@ fn start_at_main(error: Message) -> Message {
     ))
 }
 
-/// A file's line that begins with no name.
+/// A line at the top level that does not start with a name.
 #[must_use]
 pub fn line_needs_name() -> Message {
     Message::new("this line needs a name to define")
         .help("start with a name: `name = …` or `name(x) -> …`")
 }
 
-/// An indented line of a file, taken for one of a body above it.
+/// An indented line at the top level. It was probably meant as part of a body
+/// above it.
 #[must_use]
 pub fn indented_line_defines_nothing() -> Message {
     Message::new("this line defines nothing")
@@ -112,7 +113,7 @@ pub fn effect_as_value(effect: &str, pure: &str, value: Option<&str>) -> Message
 pub struct NamedFunction<'a> {
     pub name: &'a str,
     pub parameters: &'a str,
-    /// Its result, where that is short.
+    /// The code of its result, or `None` if that is too long to show.
     pub body: Option<&'a str>,
 }
 
@@ -229,7 +230,7 @@ pub fn bound_needs_ampersand() -> Message {
     Message::new("this bound needs `&` before it").help("write `&` at the end of the line above")
 }
 
-/// What only a file may define.
+/// An item that only the top level of a file can contain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileItem {
     PackageHeader,
@@ -260,7 +261,8 @@ pub fn item_in_method_block(item: FileItem) -> Message {
         .help("move it out of the block")
 }
 
-/// A type written as a list of members that a `*` may leave open.
+/// A type that lists its members and can end with a `*`, such as `[A, *]` or
+/// `{x: Nat, *}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     Tags,
@@ -283,7 +285,7 @@ impl RowKind {
     }
 }
 
-/// What is wrong with where a row's `*` stands.
+/// The mistake in the position of a row's `*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MisplacedStar {
     BeforeMember,
@@ -291,7 +293,7 @@ pub enum MisplacedStar {
     WithoutComma,
 }
 
-/// `written` holds the row's members, those after the `*` too.
+/// `written` has all the row's members, including those after the `*`.
 #[must_use]
 pub fn misplaced_star(row: RowKind, star: MisplacedStar, written: &[&str]) -> Message {
     let (noun, members) = (row.noun(), row.members());

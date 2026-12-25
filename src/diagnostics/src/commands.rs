@@ -1,5 +1,5 @@
-//! What can go wrong with a command rather than with a program: its
-//! arguments, the files it reads and writes, and what it runs or downloads.
+//! Errors of the `faun` command itself: its arguments, the files it reads and
+//! writes, and what it runs or downloads.
 
 use std::fmt::Display;
 use std::io;
@@ -31,10 +31,11 @@ pub fn no_source_file_in(folder: &Path, module: Option<&Path>) -> String {
     }
 }
 
-/// `message` is the argument parser's own, of an argument to `command`.
+/// Rewords the argument parser's `message` about an argument to `command`.
 #[must_use]
 pub fn misused(message: &str, command: &str) -> String {
-    // The parser puts what it was reading before an error of ours.
+    // The parser adds text of its own before the message that
+    // `no_source_file_in` returns, so remove that text.
     let message = message
         .split_once(": folder ")
         .map_or(message, |(prefix, _)| &message[prefix.len() + 2..]);
@@ -103,7 +104,7 @@ pub const fn no_native_level() -> &'static str {
     "`native` is this machine's level, and it is not x86-64"
 }
 
-/// A target words what it cannot represent itself.
+/// `message` is the target's own description of what it cannot represent.
 #[must_use]
 pub fn refused_by_target(message: String) -> Diagnostic {
     Diagnostic::new(message)
@@ -134,7 +135,7 @@ pub fn cannot_remove(path: &Path, error: &io::Error) -> Diagnostic {
     Diagnostic::new(format!("cannot remove `{}`: {error}", path.display()))
 }
 
-/// `free` is a path that nothing is at.
+/// `free` is a path that has no file yet, to suggest in place of `output`.
 #[must_use]
 pub fn output_is_source(output: &Path, free: Option<&Path>) -> Diagnostic {
     let error = Diagnostic::new(format!("output `{}` is a source file", output.display()));
@@ -144,7 +145,7 @@ pub fn output_is_source(output: &Path, free: Option<&Path>) -> Diagnostic {
     }
 }
 
-/// `free` is a path in that folder.
+/// `free` is a path inside that folder, to suggest in place of `output`.
 #[must_use]
 pub fn output_is_folder(output: &Path, free: &Path) -> Diagnostic {
     Diagnostic::new(format!("output `{}` is a folder", output.display()))
@@ -176,13 +177,14 @@ pub fn denied_warnings() -> Diagnostic {
     Diagnostic::new("the package has warnings").note("`--deny-warnings` makes a warning a failure")
 }
 
-/// `error` kept the parts of a false expectation from being evaluated.
+/// Some expectations are false. A second program evaluates their parts to show
+/// the values, and `error` prevented that.
 #[must_use]
 pub fn unexplained_failures(error: Diagnostic) -> Diagnostic {
     error.note("so no values are shown")
 }
 
-/// What `faun test` prints for a program that has nothing to test.
+/// The line that `faun test` prints for a program that has nothing to test.
 #[must_use]
 pub const fn no_expectations() -> &'static str {
     "no expectations: write one on a line of its own, such as `expect add(1, 2) == 3`"
@@ -286,7 +288,8 @@ pub fn no_cache_directory() -> Diagnostic {
         .help("set `FAUN_CACHE` to a directory")
 }
 
-/// The package at `url`, where nothing may be downloaded.
+/// The package at `url` is not in the cache, and this command does not download
+/// packages.
 #[must_use]
 pub fn not_downloaded(url: &str) -> Diagnostic {
     Diagnostic::new(format!("package `{url}` is not downloaded"))
@@ -300,7 +303,7 @@ pub fn no_network_in_playground(url: &str) -> Diagnostic {
 
 #[derive(Debug)]
 pub enum DownloadError {
-    /// The request or its response failed, as the client words it.
+    /// The HTTP client's description of a failed request or response.
     Request(String),
     Status(String),
     RedirectWithoutLocation,
@@ -384,7 +387,8 @@ pub fn no_census() -> Diagnostic {
     Diagnostic::new("`faun census` runs only on x86_64-linux")
 }
 
-/// The system words what it could not set up for a census.
+/// `error` is the system's description of what it could not set up for a
+/// census.
 pub fn cannot_count(error: impl Display) -> Diagnostic {
     Diagnostic::new(error.to_string())
 }

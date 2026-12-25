@@ -60,6 +60,9 @@ pub struct Instructions {
     /// How a recognized `fma` runs, where `floats` is set.
     pub fused: crate::platform::Fused,
     pub counts: barb::Counts,
+    /// Whether it puts the bytes of a word of 16, 32 or 64 bits in the
+    /// opposite order.
+    pub swaps_bytes: bool,
     pub blocks: crate::ir::block::Native,
     /// Whether it converts a float below 2^63 to a word, rounded toward
     /// zero, where `floats` is set and the word has 64 bits.
@@ -79,6 +82,7 @@ impl Default for Instructions {
             floats: false,
             fused: crate::platform::Fused::Software,
             counts: barb::Counts::NONE,
+            swaps_bytes: false,
             blocks: crate::ir::block::Native::Nothing,
             truncates: false,
             integral: false,
@@ -405,6 +409,9 @@ fn missing_instruction(
         )),
         Op::Count { count, .. } if !instructions.counts.has(count.count) || count.bits > word => {
             Some(format!("{name} works out no {count} itself"))
+        }
+        Op::SwapBytes { bits, .. } if !instructions.swaps_bytes || bits > word => {
+            Some(format!("{name} swaps no bytes itself"))
         }
         Op::Truncate { .. } if !instructions.truncates => {
             Some(format!("{name} truncates no float itself"))

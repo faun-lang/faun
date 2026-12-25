@@ -1,15 +1,16 @@
 use std::fmt::{self, Display, Formatter};
 
-/// One property, spelled the same wherever it is shown.
+/// A property of a function, an operation, a value or a type.
 ///
-/// What a function does with storage is what its costliest copy does, and a
-/// parameter or a result is held in a way only where every copy holds it so.
-/// Tags are listed in this order, so a reader finds one in the same place each
-/// time.
+/// The storage tag of a function describes its costliest copy. A tag of a
+/// parameter or a result is true of every copy.
+///
+/// Tags are printed in the order of these variants, so that a reader finds each
+/// one in the same place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tag {
-    // What a function or an operation does with storage: one of these, from
-    // the cheapest to the costliest.
+    // How a function or an operation uses storage. It has one of these, listed
+    // from the cheapest to the costliest.
     NoAllocation,
     InPlace,
     InPlaceIfUnshared,
@@ -27,7 +28,7 @@ pub enum Tag {
     NotPassed,
     Unknown,
     Unshared,
-    /// The parameter by this name.
+    /// Shares storage with the parameter of this name.
     Shares(Box<str>),
     // How a type is kept.
     Cell,
@@ -35,13 +36,13 @@ pub enum Tag {
     Bytes(u64),
 }
 
-/// What a tag is to a reader looking for costs.
+/// How to colour a tag for a reader who is looking for costs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Good,
     Cost,
     Neutral,
-    /// Of the compiler's work and not the program's.
+    /// Describes the compiler's work rather than the program's.
     Muted,
 }
 
@@ -56,7 +57,7 @@ impl Tag {
         }
     }
 
-    /// The one thing the tag means, as `docs/memory.md` lists it.
+    /// Explains the tag in the words of the table in `docs/memory.md`.
     #[must_use]
     pub const fn meaning(&self) -> &'static str {
         match self {
@@ -90,7 +91,7 @@ impl Tag {
         }
     }
 
-    /// One of each, to list them.
+    /// Returns one of each tag, in the order they are printed.
     pub fn every() -> impl Iterator<Item = Self> {
         [
             Self::NoAllocation,

@@ -413,6 +413,7 @@ impl<'a> Step<'a> {
             | Op::Select { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::SwapBytes { .. }
             | Op::Truncate { .. } => self
                 .source
                 .operands(&op)

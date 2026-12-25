@@ -1,5 +1,5 @@
-//! What the page and the compiler call of each other. Bytes pass through one
-//! buffer, whose address `buffer` returns.
+//! The functions that the page and the compiler call in each other. Bytes are
+//! passed through one buffer, whose address `buffer` returns.
 
 #![expect(
     unsafe_code,
@@ -18,13 +18,13 @@ thread_local! {
 
 #[link(wasm_import_module = "page")]
 unsafe extern "C" {
-    /// Returns the exit status, or a negative number for a program that was
-    /// stopped. Standard output is in the buffer when the page collects it.
+    /// Returns the exit status, or a negative number if the program was
+    /// stopped. If the page collects standard output, it's in the buffer.
     safe fn execute(module: *const u8, length: usize) -> i32;
     safe fn report(text: *const u8, length: usize);
 }
 
-/// Makes room for `length` bytes, and returns where.
+/// Makes room for `length` bytes in the buffer and returns its address.
 #[unsafe(no_mangle)]
 extern "C" fn buffer(length: usize) -> *mut u8 {
     BUFFER.with_borrow_mut(|buffer| {

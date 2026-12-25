@@ -1,13 +1,14 @@
-//! Numerals at the edges where bugs have lived, and the small numbers a
-//! program builds and indexes its lists by.
+//! Generates numerals near the values where bugs are likely, and the small
+//! numbers that a program uses as list lengths and positions.
 
 use super::{Generator, Scope, texts};
 use crate::program::{Expr, Kind, Ty};
 
-/// The powers of two a representation changes at.
+/// The powers of two at which the representation of a number changes.
 const EDGES: [u32; 9] = [8, 16, 31, 32, 47, 48, 63, 64, 100];
 
-/// Strings of lengths a buffer grows at, and one of two-byte letters.
+/// Strings with lengths near those at which a buffer grows. One has letters of
+/// two bytes.
 const TEXTS: [&str; 16] = [
     "",
     "a",
@@ -29,8 +30,8 @@ const TEXTS: [&str; 16] = [
 
 const LENGTHS: [u128; 11] = [0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17];
 
-/// Lengths at which a list's buffer grows: it starts with room for eight
-/// elements, or fewer large ones, and doubles.
+/// Lengths near those at which a list's buffer grows. A buffer starts with room
+/// for eight elements, or fewer if they are large, and then doubles.
 const GROWN: [u128; 18] = [
     2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 129,
 ];
@@ -51,7 +52,7 @@ const MODULI: [u128; 12] = [
 ];
 
 impl Generator {
-    /// A numeral of a `Nat` or a word, as often at an edge as not.
+    /// A numeral for a `Nat` or a word. Many are near one of [`EDGES`].
     pub(super) fn number(&mut self, ty: &Ty) -> u128 {
         let value = match self.rng.below(10) {
             0..=3 => u128::try_from(self.rng.below(20)).expect("a small number"),
@@ -69,8 +70,8 @@ impl Generator {
         }
     }
 
-    /// A string of a length a buffer grows at, or as often one near the
-    /// length a list's slot holds inline.
+    /// Half of these strings are near the length that a list's slot can hold
+    /// inline. The others are near a length at which a buffer grows.
     pub(super) fn text(&mut self) -> &'static str {
         if self.rng.chance(50) {
             texts::NEAR_INLINE[self.rng.below(texts::NEAR_INLINE.len())]
@@ -79,9 +80,9 @@ impl Generator {
         }
     }
 
-    /// A number past a 32-bit word with one a word holds, such as a
-    /// length: where a target keeps the sum or the bits of the two in a
-    /// word, the wide one loses its top.
+    /// Combines a number above 32 bits with one that fits in a word, such as a
+    /// length. If a target wrongly computes the result in a 32-bit word, the
+    /// wide number loses its upper bits.
     pub(super) fn wide_with_word(&mut self, scope: &Scope, depth: usize) -> Expr {
         const WIDE: [u128; 6] = [
             (1 << 32) + 1,
@@ -111,7 +112,7 @@ impl Generator {
         Expr::apply(Ty::Nat, joined, operands)
     }
 
-    /// A `Nat` a word holds: a length, or a word's value.
+    /// A `Nat` that fits in a word: the size of a list, or the value of a word.
     fn word_sized(&mut self, scope: &Scope, depth: usize) -> Expr {
         match self.rng.below(3) {
             0 => {
@@ -147,8 +148,8 @@ impl Generator {
         Expr::apply(Ty::Nat, "({0} % {1})", vec![any, bound])
     }
 
-    /// A length to build: the program's size or near it outside a loop, and
-    /// a few inside one.
+    /// The length of a list to build. Outside a loop it's often the program's
+    /// size or near it. Inside a loop it's small.
     pub(super) fn count(&mut self, scope: &Scope, depth: usize) -> Expr {
         let few = Expr::number(Ty::Nat, LENGTHS[self.rng.below(5 - scope.loops.min(2))]);
         if scope.loops > 1 || (scope.loops == 1 && self.rng.chance(70)) {
@@ -172,7 +173,6 @@ impl Generator {
         }
     }
 
-    /// A length a list's buffer grows at.
     pub(super) fn grown_length(&mut self) -> Expr {
         Expr::number(Ty::Nat, *self.rng.pick(&GROWN))
     }
@@ -187,7 +187,7 @@ impl Generator {
         }
     }
 
-    /// How far to shift: at a word's width, a bit short of it, or past it.
+    /// A number of bits to shift by. Many are near the width of a word.
     pub(super) fn amount(&mut self, scope: &Scope, depth: usize) -> Expr {
         const AMOUNTS: [u128; 14] = [0, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64];
         if self.rng.chance(70) {
@@ -197,8 +197,8 @@ impl Generator {
         }
     }
 
-    /// A `Nat` that could be far larger than its operands is usually
-    /// reduced, so that numbers stay a few words long.
+    /// Usually reduces a `Nat` that could be far larger than its operands, so
+    /// that numbers stay a few words long.
     pub(super) fn kept_small(&mut self, made: Expr) -> Expr {
         let Kind::Apply(template, _) = &made.kind else {
             return made;
@@ -212,7 +212,7 @@ impl Generator {
         }
     }
 
-    /// `value`, a `Nat`, held below a bound.
+    /// Limits `value`, a `Nat`, to a bound with `%` or `min`.
     pub(super) fn bounded(&mut self, value: Expr) -> Expr {
         let bound = Expr::number(Ty::Nat, *self.rng.pick(&MODULI));
         let template = if self.rng.chance(85) {

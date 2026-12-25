@@ -1,5 +1,5 @@
-//! Build the checked standard library and hosts from the sources embedded in
-//! faun-frontend.
+//! Builds the checked standard library and hosts, one snapshot for each target.
+//! Their sources are embedded in faun-frontend.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::{env, fs};
 const STACK: usize = 512 << 20;
 
 fn main() {
-    // Cargo already tracks the frontend build dependency and its embedded sources.
+    // Cargo already rebuilds this when faun-frontend or its sources change.
     println!("cargo::rerun-if-changed=build.rs");
     let snapshots = std::thread::Builder::new()
         .stack_size(STACK)

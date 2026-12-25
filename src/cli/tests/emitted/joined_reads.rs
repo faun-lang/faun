@@ -68,6 +68,39 @@ fn unguarded() -> String {
     striding().replace("at + 4 <=", "at + 3 <=")
 }
 
+/// [`WORDS`] joining the bytes of a word, the first highest, with `join`,
+/// where `b0` is the first byte.
+fn spelled(join: &str) -> String {
+    let (before, called) = WORDS.split_once("U32.of_le_bytes(").expect("a join");
+    let (_, after) = called.split_once('\n').expect("a line after it");
+    let mut source = format!("{before}{join}\n{after}");
+    for k in 0..4 {
+        let byte = format!("U32.of_u8(byte(bytes, at + {k}))");
+        source = source.replace(&format!("b{k}"), &byte);
+    }
+    source
+}
+
+/// Ways to write one big-endian word.
+const SPELLINGS: [&str; 5] = [
+    "(b0 << 24) | (b1 << 16) | (b2 << 8) | b3",
+    "b3 | (b1 << 16) | (b0 << 24) | (b2 << 8)",
+    "(b0 << 24) + (b1 << 16) + (b2 << 8) + b3",
+    "(((((b0 << 8) | b1) << 8) | b2) << 8) | b3",
+    "((b0 * 256 + b1) * 256 + b2) * 256 + b3",
+];
+
+/// `join` with the first byte lowest instead of highest.
+fn backward(join: &str) -> String {
+    (join
+        .replace("b0", "x")
+        .replace("b3", "b0")
+        .replace('x', "b3"))
+    .replace("b1", "x")
+    .replace("b2", "b1")
+    .replace('x', "b2")
+}
+
 fn word_reads(source: &str) -> usize {
     Emitted::of_target(Stage::Target, "x86_64-linux", source).count(Pattern::Load(Width::Bits32))
 }
@@ -86,6 +119,34 @@ fn reads_bytes_matched_one_after_another_as_a_word() {
 #[test]
 fn reads_every_word_of_a_longer_pattern_as_a_word() {
     assert_eq!(word_reads(PAIRS), 2);
+}
+
+/// `source` with each word's last byte its lowest.
+fn big_endian(source: &str) -> String {
+    source.replace("of_le_bytes", "of_be_bytes")
+}
+
+#[test]
+fn reads_adjacent_bytes_joined_big_endian_as_a_word() {
+    for source in [WORDS, &striding(), MATCHED] {
+        assert_eq!(word_reads(&big_endian(source)), 1);
+    }
+    assert_eq!(word_reads(&big_endian(PAIRS)), 2);
+    assert_eq!(word_reads(&big_endian(&unguarded())), 0);
+}
+
+#[test]
+fn reads_a_word_however_its_bytes_are_joined() {
+    for join in SPELLINGS {
+        assert_eq!(word_reads(&spelled(join)), 1, "{join}");
+        assert_eq!(word_reads(&spelled(&backward(join))), 1, "{join} backward");
+    }
+}
+
+#[test]
+fn reads_bytes_shifted_onto_each_other_one_by_one() {
+    let overlapping = "(b0 << 24) | (((b1 << 8) | b2) << 16) | b3";
+    assert_eq!(word_reads(&spelled(overlapping)), 0);
 }
 
 #[test]
@@ -110,6 +171,11 @@ fn joined_words_print_alike_on_every_target() {
         (PAIRS, "2400750532"),
         (&striding(), "2704786"),
         (&unguarded(), "2738678"),
+        (&big_endian(WORDS), "9335564"),
+        (&big_endian(MATCHED), "2611338220"),
+        (&big_endian(PAIRS), "392401540"),
+        (&spelled(SPELLINGS[3]), "9335564"),
+        (&spelled(SPELLINGS[4]), "9335564"),
     ] {
         let package = Package::new("words", source);
         for target in MACHINES {

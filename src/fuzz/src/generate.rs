@@ -1,11 +1,11 @@
-//! Random programs that are well-typed by construction and always end.
+//! Generates random programs that always have correct types and always end.
 //!
-//! Enter at [`generate`]. Every expression is built for a type wanted, from
-//! what is in scope, the library's table and the helpers already made. A
-//! program ends because a helper recurses only down a list, a tree or a
-//! count, and because what a loop carries round cannot grow without bound:
-//! a number is reduced each time, and a list or a tree gains at most a few
-//! elements.
+//! Start at [`generate`]. Each expression is built for a wanted type, from the
+//! variables in scope, the library's table and the helpers that exist so far.
+//!
+//! A helper recurses only on a list, a tree or a count, which gets smaller at
+//! each call. The value that a loop carries can't grow without bound. A number
+//! is reduced at each step, and a list or a tree gains at most a few elements.
 
 mod cells;
 mod digest;
@@ -28,7 +28,7 @@ use crate::rng::Rng;
 /// its size.
 const DEEPEST_LOOP: usize = 2;
 
-/// The program `seed` names: the same on every machine.
+/// Generates the program for `seed`. It's the same on every machine.
 pub(crate) fn generate(seed: u64) -> Program {
     let mut forest = Rng::new(seed ^ 0x464f_5245_5354);
     if forest.chance(8) {
@@ -63,36 +63,37 @@ pub(crate) fn generate(seed: u64) -> Program {
     }
 }
 
-/// What a caller needs of a helper.
+/// The parts of a helper that its callers need.
 struct Signature {
     name: String,
     parameters: Vec<Parameter>,
     result: Ty,
-    /// How deep the loops it runs nest.
+    /// The depth of the nested loops that the helper runs.
     loops: usize,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 enum Parameter {
     Value(Ty),
-    /// A count the helper recurses down, so a caller passes a small one.
+    /// A count that the helper recurses on. Callers pass a small one.
     Fuel,
-    /// What the helper carries down its recursion and returns changed.
+    /// A value that the helper changes at each step of its recursion, and then
+    /// returns.
     Carried(Ty),
 }
 
-/// What a program is shaped for.
+/// The kind of program to generate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
     /// Prints the values it binds.
     Printed,
-    /// Small, so that the 6502 holds it, and prints nothing: it exits with
-    /// a status computed from every value it binds.
+    /// Prints nothing, and exits with a status computed from every value it
+    /// binds. The program is small enough for the 6502.
     Status,
 }
 
-/// Whether a program replaces elements of the lists of a type, decided
-/// once for each type, so that some list types are never written in place.
+/// Whether a program replaces elements in lists of a type. This is decided once
+/// for each type, so that some list types are never written in place.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Overwritten {
     Never,
@@ -105,17 +106,17 @@ struct Generator {
     types: Vec<Declared>,
     signatures: Vec<Signature>,
     names: usize,
-    /// The deepest loop nesting the definition being generated has reached.
+    /// The deepest nesting of loops so far in the definition being generated.
     deepest: usize,
     /// By list type.
     overwritten: HashMap<Ty, Overwritten>,
 }
 
-/// What a match takes apart.
+/// The value that a match examines.
 struct Taken {
     ty: Ty,
-    /// Whether the value's type is written where it is made, as a helper's
-    /// result is, so that a `Result`'s row has every tag.
+    /// Whether the source declares the value's type, as it does for a helper's
+    /// result. If so, the error type of a `Result` includes every tag.
     typed: bool,
 }
 
@@ -179,8 +180,9 @@ impl Generator {
         }
     }
 
-    /// A variant's fields: the first variant's never of the type itself,
-    /// and now and then many leaves, as a wide tagged value has.
+    /// Returns the types of a variant's fields. The first variant never
+    /// contains the type itself. Other variants sometimes have many numbers, so
+    /// that the program has wide values.
     fn fields(&mut self, declared: usize, variant: usize) -> Vec<Ty> {
         if variant > 0 && self.rng.chance(8) {
             let leaves = 5 + self.rng.below(10);
@@ -206,8 +208,8 @@ impl Generator {
             .collect()
     }
 
-    /// A field of a variant holding a value of the declared type itself:
-    /// now and then inside a record.
+    /// The type of a field that contains the declared type itself, sometimes
+    /// inside a record.
     fn holding(&mut self, declared: usize) -> Ty {
         let itself = Ty::Named(declared);
         if !self.rng.chance(10) {
@@ -257,7 +259,8 @@ impl Generator {
         statements
     }
 
-    /// Whether an element of a list of type `list` may be replaced.
+    /// Returns whether the program may replace an element of a list of type
+    /// `list`.
     fn may_overwrite(&mut self, list: &Ty) -> bool {
         if let Some(&overwritten) = self.overwritten.get(list) {
             return overwritten == Overwritten::Sometimes;
@@ -297,7 +300,8 @@ impl Generator {
         self.constructed(ty, scope, depth)
     }
 
-    /// An expression that computes something: not a constant or a name.
+    /// Returns an expression that computes something, if a few tries find one.
+    /// A constant or a name alone does not count.
     fn worked(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Expr {
         for _ in 0..6 {
             let made = self.expr(ty, scope, depth);
@@ -441,7 +445,7 @@ impl Generator {
         None
     }
 
-    /// Whether a call of `entry` here keeps the program's work bounded.
+    /// Returns whether a call of `entry` here keeps the program's work bounded.
     fn is_allowed(entry: &Entry, slots: &[Slot], scope: &Scope) -> bool {
         let loops = slots.iter().any(|slot| matches!(slot, Slot::Lambda(..)));
         if loops && scope.loops >= DEEPEST_LOOP {
@@ -450,8 +454,8 @@ impl Generator {
         entry.growth == Growth::Same || scope.loops == 0
     }
 
-    /// Whether `entry`, called with `slots`, replaces an element only of a
-    /// list type the program lets be written in place.
+    /// Returns whether `entry` may be called with `slots`. If it replaces an
+    /// element of a list, the program must allow that for the type of the list.
     fn may_replace(&mut self, entry: &Entry, slots: &[Slot]) -> bool {
         match (entry.replaces, slots.first()) {
             (Replaces::Element, Some(Slot::Value(list))) => self.may_overwrite(list),
@@ -539,7 +543,7 @@ impl Generator {
         Expr::new(ty.clone(), Kind::Block(bindings, Box::new(result)))
     }
 
-    /// A match on a value in scope, or on one made for it.
+    /// A match on a variable in scope, or on an expression made for it.
     fn matched(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Option<Expr> {
         let taken: Vec<_> = scope
             .variables
@@ -565,8 +569,9 @@ impl Generator {
         Some(Expr::new(ty.clone(), Kind::Match(Box::new(value), arms)))
     }
 
-    /// Arms taking a `taken` apart, each returning a `ty`. A fault's tags
-    /// are named only where the value's row is known to have them all.
+    /// Returns arms that match a value of type `taken` and return a `ty`. They
+    /// name the tags of a `Fault` only if the value's type is known to include
+    /// them all.
     fn arms(&mut self, taken: &Taken, ty: &Ty, scope: &Scope, depth: usize) -> Vec<Arm> {
         let Taken { ty: taken, typed } = taken;
         let patterns = self.patterns(taken, *typed);
@@ -604,8 +609,8 @@ impl Generator {
         arms
     }
 
-    /// The patterns that together cover `taken`, each with whether it alone
-    /// matches every value.
+    /// Returns patterns that together cover `taken`. Each comes with whether it
+    /// matches every value by itself.
     fn patterns(&mut self, taken: &Ty, typed: bool) -> Vec<(Pattern, bool)> {
         match taken {
             Ty::Nat | Ty::Word(_) => self.numerals(taken),
@@ -648,8 +653,9 @@ impl Generator {
         }
     }
 
-    /// A few numerals, then a name for every other number: the numerals are
-    /// all the patterns before it, so the arms dropped leave it exhaustive.
+    /// Returns a few numerals, then a name that matches every other number. The
+    /// caller can leave out arms for the numerals, and the match still covers
+    /// everything.
     fn numerals(&mut self, taken: &Ty) -> Vec<(Pattern, bool)> {
         let mut numerals: Vec<u128> = (0..=self.rng.below(3))
             .map(|_| self.number(taken))
@@ -682,7 +688,8 @@ impl Generator {
         ]
     }
 
-    /// A fold over a list, what it carries round held to `step`'s rules.
+    /// A fold over a list. [`Self::step`] limits how the carried value can
+    /// grow.
     fn folded(&mut self, ty: &Ty, scope: &Scope, depth: usize) -> Option<Expr> {
         if scope.loops >= DEEPEST_LOOP || matches!(ty, Ty::Fault) {
             return None;
@@ -759,7 +766,6 @@ mod tests {
         assert_ne!(generate(41).render(), generate(42).render());
     }
 
-    /// Each shape is in a few of the first 200 programs at least.
     #[test]
     fn covers_each_shape_within_200_seeds() {
         let programs: Vec<Program> = (0..200).map(generate).collect();
@@ -787,8 +793,6 @@ mod tests {
         assert!(one_variant.count() >= 3);
     }
 
-    /// A list type the program rules out is never passed to an entry that
-    /// replaces an element.
     #[test]
     fn never_replaces_in_a_list_type_ruled_out() {
         let ruled_out = Ty::list(Ty::Nat);

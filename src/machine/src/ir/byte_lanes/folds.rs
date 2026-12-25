@@ -79,10 +79,10 @@ impl Total {
         })
     }
 
-    const fn walk(&self, index: ValueId, end: ValueId, offset: Offset) -> Walk {
+    fn walk(&self, index: ValueId, end: ValueId, offset: Offset) -> Walk {
         Walk {
             index,
-            end,
+            ends: vec![end],
             dest: None,
             stored: self.term,
             offset,

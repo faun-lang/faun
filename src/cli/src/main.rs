@@ -1,4 +1,4 @@
-//! Dispatch Faun commands and handle their inputs and outputs.
+//! Runs the `faun` command that the arguments name.
 
 #![warn(
     clippy::print_stdout,
@@ -43,9 +43,9 @@ use faun_machine::targets::{SymbolTable, Target};
 use output::print_line;
 use runner::Runner;
 
-/// mimalloc takes a seventh fewer instructions than the system's allocator
-/// for the whole compile. Its transparent huge pages are off: on a busy
-/// machine the kernel spends longer compacting memory than the compile takes.
+/// mimalloc takes fewer instructions for a whole compile than the system's
+/// allocator. Its transparent huge pages are off, because on a busy machine the
+/// kernel spends longer compacting memory than the compile takes.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -180,8 +180,8 @@ fn build(
     let output = output.unwrap_or_else(|| PathBuf::from(runner::image_name(source)));
     runner::keep_sources(source, &output)?;
     let platform = faun_driver::platform(target);
-    // The debug information a target writes with symbols says where source
-    // defines each function.
+    // The debug information that a target writes with the symbols includes the
+    // place where the source defines each function.
     let platform = match symbols {
         SymbolTable::Written => platform.with_source_locations(),
         SymbolTable::Omitted => platform,
@@ -251,7 +251,7 @@ fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {
         })
 }
 
-/// `hello.fn` where the path given is `hello` and only the file is there.
+/// Returns `hello.fn` if `source` is `hello` and only `hello.fn` exists.
 fn file_with_suffix(source: &Path) -> Option<PathBuf> {
     let mut path = source.as_os_str().to_owned();
     path.push(".fn");

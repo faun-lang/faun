@@ -756,6 +756,7 @@ fn region_bits(source: &Program, region: RegionId, nonzero: &[bool], bits: &mut 
             Op::Constant { value } => Some(value.bit_width()),
             Op::Convert { value } => value_bits(source, bits, value),
             Op::Count { count, .. } => Some(count.bits.bit_width()),
+            Op::SwapBytes { bits, .. } => Some(u32::from(bits)),
             Op::Truncate { .. } => Some(63),
             Op::Binary { op, left, right } => {
                 // A remainder by zero is the dividend, however narrow the divisor.

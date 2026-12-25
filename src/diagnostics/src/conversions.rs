@@ -1,4 +1,4 @@
-//! What to write where a value of one type is needed as another.
+//! Suggestions for converting a value to the type that is needed.
 //!
 //! The names of the methods follow `docs/STYLE.md`.
 
@@ -24,7 +24,7 @@ pub enum Conversion {
     LowBits(String),
     /// The value in a `Result`, where the body can use `?`.
     TriedValue,
-    /// The value in a `Result`, where the body cannot.
+    /// The value in a `Result`, where the body cannot use `?`.
     ValueOrFallback,
     /// The type of the number that a string is read as.
     Parsing(String),
@@ -32,12 +32,12 @@ pub enum Conversion {
     Decoding,
     Interpolation,
     WrapInOk,
-    /// The constructor that holds the record.
+    /// The constructor that wraps the record.
     WrapRecord(String),
     OfEach(Box<Self>),
 }
 
-/// How well a conversion keeps a value, the best first.
+/// How well a conversion keeps a value, from best to worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fit {
     /// Every value keeps its meaning.
@@ -93,7 +93,8 @@ impl Conversion {
         }
     }
 
-    /// The conversion of a list whose elements need this one.
+    /// Returns the conversion that applies this one to each element of a list,
+    /// or `None` if this one returns a `Result`.
     #[must_use]
     pub fn of_each(self) -> Option<Self> {
         (self.fit() != Fit::Partial).then(|| Self::OfEach(Box::new(self)))
@@ -159,7 +160,7 @@ impl Conversion {
         vec![Piece::Text(before), value(span), Piece::Text(after)]
     }
 
-    /// The conversion of the value at `span`.
+    /// Suggests converting the value at `span`.
     #[must_use]
     pub fn of(&self, span: Span) -> Rewrite {
         Rewrite {
@@ -168,8 +169,8 @@ impl Conversion {
         }
     }
 
-    /// The conversion of both operands of `operator`. A numeral has the type
-    /// of the other.
+    /// Suggests converting both operands of `operator`. A numeral takes the
+    /// type of the other operand, so it needs at most a `.0` to be a float.
     #[must_use]
     pub fn of_operands(&self, [left, right]: [Operand; 2], operator: &str) -> Rewrite {
         let is_fraction = match self {
@@ -192,7 +193,7 @@ impl Conversion {
     }
 }
 
-/// An operand of a `+` that joins text, as one string contains it.
+/// An operand of an operator, and the kind of code that it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Operand {
     pub span: Span,
@@ -207,7 +208,7 @@ pub enum OperandKind {
     Value,
 }
 
-/// `left + right` written with `concat`.
+/// Suggests `left.concat(right)` for `left + right`.
 #[must_use]
 pub fn concatenation(left: Span, right: Span) -> Rewrite {
     Rewrite {
@@ -221,7 +222,7 @@ pub fn concatenation(left: Span, right: Span) -> Rewrite {
     }
 }
 
-/// `"a" + b + "c"` written `"a${b}c"`.
+/// Suggests `"a${b}c"` for `"a" + b + "c"`.
 #[must_use]
 pub fn one_string(operands: &[Operand]) -> Rewrite {
     let mut code = vec![Piece::text("\"")];
@@ -253,7 +254,7 @@ const fn within_quotes(string: Span) -> Span {
     }
 }
 
-/// A string of `digits` stands for a numeral.
+/// Suggests `42` for `"42"`.
 #[must_use]
 pub fn unquoted_numeral(digits: &str) -> Rewrite {
     Rewrite {
@@ -262,7 +263,7 @@ pub fn unquoted_numeral(digits: &str) -> Rewrite {
     }
 }
 
-/// A string of one character stands for its byte.
+/// Suggests `'a'` for `"a"`, where a byte is needed.
 #[must_use]
 pub fn unquoted_character(character: char) -> Rewrite {
     Rewrite {

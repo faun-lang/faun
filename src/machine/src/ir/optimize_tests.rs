@@ -3263,12 +3263,19 @@ fn joined_bytes(stored: Option<u64>) -> Program {
     p
 }
 
+const fn little_endian(widest: u16) -> super::Reads {
+    super::Reads {
+        widest,
+        swapped: false,
+    }
+}
+
 /// Two adjacent bytes joined little-endian are one 16-bit read, and the
 /// bytes' reads go.
 #[test]
 fn reads_two_joined_bytes_as_a_word() {
     let p = joined_bytes(None);
-    let joined = super::join_loads(&p, 16).expect("a joined read");
+    let joined = super::join_loads(&p, little_endian(16)).expect("a joined read");
     assert_eq!(returns(&joined), BigUint::from(0x1234_u32));
     let joined = super::prune::prune(joined);
     let reads: Vec<super::Width> = joined
@@ -3285,7 +3292,7 @@ fn reads_two_joined_bytes_as_a_word() {
 /// two reads.
 #[test]
 fn keeps_bytes_a_store_comes_between() {
-    assert!(super::join_loads(&joined_bytes(Some(0x56)), 16).is_none());
+    assert!(super::join_loads(&joined_bytes(Some(0x56)), little_endian(16)).is_none());
 }
 
 /// Bytes `0x99, 0x78, 0x56, 0x34, 0x12` read one at a time from `1 + k`
@@ -3337,12 +3344,30 @@ fn reads(p: &Program) -> Vec<super::Width> {
 fn reads_four_adjacent_bytes_as_a_word() {
     let p = joined_word([0, 1, 2, 3]);
     assert_eq!(returns(&p), BigUint::from(0x1234_5678_u32));
-    let joined = super::join_loads(&p, 64).expect("a joined read");
+    let joined = super::join_loads(&p, little_endian(64)).expect("a joined read");
     assert_eq!(returns(&joined), returns(&p));
     assert_eq!(reads(&super::prune::prune(joined)), [super::Width::Bits32]);
-    let halves = super::join_loads(&p, 16).expect("a joined read");
+    let halves = super::join_loads(&p, little_endian(16)).expect("a joined read");
     assert_eq!(returns(&halves), returns(&p));
     assert_eq!(reads(&super::prune::prune(halves)).len(), 3);
+}
+
+/// Bytes joined with the last one lowest are the word at the first with its
+/// bytes swapped, where the target swaps them.
+#[test]
+fn swaps_a_word_joined_with_its_last_byte_lowest() {
+    let p = joined_word([3, 2, 1, 0]);
+    assert_eq!(returns(&p), BigUint::from(0x7856_3412_u32));
+    assert!(super::join_loads(&p, little_endian(64)).is_none());
+    for (widest, left) in [(64, 1), (16, 3)] {
+        let swapped = super::Reads {
+            widest,
+            swapped: true,
+        };
+        let joined = super::join_loads(&p, swapped).expect("a joined read");
+        assert_eq!(returns(&joined), returns(&p));
+        assert_eq!(reads(&super::prune::prune(joined)).len(), left);
+    }
 }
 
 /// Bytes read out of order are not the word at the first.
@@ -3350,7 +3375,7 @@ fn reads_four_adjacent_bytes_as_a_word() {
 fn keeps_bytes_read_out_of_order() {
     let p = joined_word([0, 1, 3, 2]);
     assert_eq!(returns(&p), BigUint::from(0x3412_5678_u32));
-    let joined = super::join_loads(&p, 64).map_or(p, super::prune::prune);
+    let joined = super::join_loads(&p, little_endian(64)).map_or(p, super::prune::prune);
     assert_eq!(returns(&joined), BigUint::from(0x3412_5678_u32));
     assert!(!reads(&joined).contains(&super::Width::Bits32));
 }
