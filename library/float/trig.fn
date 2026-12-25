@@ -27,27 +27,11 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-import float.wide {Wide, add, sub, less, product}
+import float.wide {Wide, add, high_product, less, product, shift_down, sub}
 
 export {accurate, coarse, fine, reduce_large, Wave.*}
 
 Wave : [Sine, Cosine]
-
-# Shifts the value down by `n` bits, for `n < 128`.
-shift_down : (Wide, Nat) -> Wide
-shift_down((high, low), n)
-  if n >= 64 then (0, high >> (n - 64))
-  else (high >> n, (low >> n) | (high << (64 - n)))
-
-# Computes the high half of the product of two 128-bit words. Like CORE-MATH's
-# `mhUU`, it ignores the product of the low halves and the carries out of the
-# cross terms.
-high : (Wide, Wide) -> Wide
-high((ah, al), (bh, bl)) -> (
-  (cross1, _) = product(ah, bl)
-  (cross2, _) = product(al, bh)
-  add(add(product(ah, bh), (0, cross1)), (0, cross2))
-)
 
 # Shifts a word of `inverse_two_pi` up by `f` bits, for `f < 64`, and fills the
 # bottom from the top of the next word.
@@ -102,8 +86,8 @@ accurate(wave, field, m, negative) -> (
   (k, reduced, below) = reduce_accurate(field, m)
   (rh, rl) = reduced
   u = ((rh << 3) | (rl >> 61), rl << 3)
-  u2 = high(u, u)
-  u4 = high(u2, u2)
+  u2 = high_product(u, u)
+  u4 = high_product(u2, u2)
   (u2h, _) = u2
   i1 = (k >> 6) % 64
   i2 = k % 64
@@ -114,11 +98,19 @@ accurate(wave, field, m, negative) -> (
   c1 = entry(sines, i1.distance(32))
   # `|sin z|` and `cos z` for `z = pi (i1/2^6 + i2/2^12)`.
   sz =
-    if first then add(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
-    else sub(high(s1, entry(cosines, i2)), high(c1, entry(fine_sines, i2)))
+    if first then add(
+      high_product(s1, entry(cosines, i2)), high_product(c1, entry(fine_sines, i2))
+    )
+    else sub(
+      high_product(s1, entry(cosines, i2)), high_product(c1, entry(fine_sines, i2))
+    )
   cz =
-    if first then sub(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
-    else add(high(c1, entry(cosines, i2)), high(s1, entry(fine_sines, i2)))
+    if first then sub(
+      high_product(c1, entry(cosines, i2)), high_product(s1, entry(fine_sines, i2))
+    )
+    else add(
+      high_product(c1, entry(cosines, i2)), high_product(s1, entry(fine_sines, i2))
+    )
   sr = sine_poly(u, u2, u2h, u4)
   cr = cosine_poly(u2, u2h, u4)
   odd = (k >> 12) % 2 == 1
@@ -142,9 +134,11 @@ Parts = {
 # - sin z sin 2pi r`, each with its sign.
 combine : (Wave, Parts) -> U64
 combine(Sine, {negative, sz, cz, sr, cr, first, below, odd, *}) ->
-  sine_sum(high(sz, cr), high(cz, sr), first != below, negative != odd)
+  sine_sum(high_product(sz, cr), high_product(cz, sr), first != below, negative != odd)
 combine(Cosine, {field, m, sz, cz, sr, cr, first, below, odd, *}) ->
-  cosine_sum(field, m, high(cz, cr), high(sz, sr), first == below, odd != !first)
+  cosine_sum(
+    field, m, high_product(cz, cr), high_product(sz, sr), first == below, odd != !first
+  )
 
 sine_sum : (Wide, Wide, Bool, Bool) -> U64
 sine_sum(a, b, True, sign) -> to_pattern(add(a, b), sign)
@@ -190,9 +184,9 @@ to_pattern(r is (high, _), negative) -> (
 sine_poly : (Wide, Wide, U64, Wide) -> Wide
 sine_poly(u, u2, u2h, u4) -> (
   (_, c3) = entry(sine_coefficients, 3)
-  sh = high(sub(entry(sine_coefficients, 2), product(c3, u2h)), u4)
-  s = sub(entry(sine_coefficients, 0), high(entry(sine_coefficients, 1), u2))
-  high(add(s, sh), u)
+  sh = high_product(sub(entry(sine_coefficients, 2), product(c3, u2h)), u4)
+  s = sub(entry(sine_coefficients, 0), high_product(entry(sine_coefficients, 1), u2))
+  high_product(add(s, sh), u)
 )
 
 # `cos(2pi r)`, from the same powers as `sine_poly`.
@@ -200,9 +194,11 @@ cosine_poly : (Wide, U64, Wide) -> Wide
 cosine_poly(u2, u2h, u4) -> (
   (_, c4) = entry(cosine_coefficients, 4)
   sh = sub(entry(cosine_coefficients, 3), product(u2h, c4))
-  sh2 = sub(entry(cosine_coefficients, 2), high(sh, u2))
-  s = sub(entry(cosine_coefficients, 0), high(entry(cosine_coefficients, 1), u2))
-  add(s, high(sh2, u4))
+  sh2 = sub(entry(cosine_coefficients, 2), high_product(sh, u2))
+  s = sub(
+    entry(cosine_coefficients, 0), high_product(entry(cosine_coefficients, 1), u2)
+  )
+  add(s, high_product(sh2, u4))
 )
 
 entry : (List(U64), Nat) -> Wide

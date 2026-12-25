@@ -35,6 +35,7 @@ import float.format {
   Unpacked.*,
 }
 
+import float.pair {fast_two_sum, mul_dd, settled}
 import float.trig {accurate, coarse, fine, reduce_large, Wave.*}
 import hasher {Hasher}
 
@@ -726,20 +727,6 @@ split(a) -> (
   (high, a - high)
 )
 
-# `a + b` as a sum and its error, for `|a| >= |b|`.
-fast_two_sum : (F64, F64) -> (F64, F64)
-fast_two_sum(a, b) -> (
-  s = a + b
-  (s, b - (s - a))
-)
-
-# The double-double product `(xh + xl)(ch + cl)`, without `xl * cl`.
-mul_dd : (F64, F64, F64, F64) -> (F64, F64)
-mul_dd(xh, xl, ch, cl) -> (
-  h = xh * ch
-  (h, (xh * cl + xl * ch) + xh.product_error(ch))
-)
-
 # `x/(2pi) = (j + r)/2^15` with `|r| < 2^-13.339` for `2^-27 <= x < 2^31`,
 # with `j` an integer: returns `r` in radians and `j`.
 reduce_moderate : F64 -> (F64, U64)
@@ -825,17 +812,6 @@ cosine_table(j) -> (
     entry64(coarse, i1, 0) * entry64(fine, i2, 2)
       + entry64(coarse, i1, 2) * entry64(fine, i2, 0),
   )
-)
-
-# Rounds `(-1)^negative (high + low)`, or returns `Error(Unsettled)` when
-# `low - bound` and `low + bound` round differently. Rounding to nearest is
-# symmetric, so the sign is applied afterwards.
-settled : (F64, F64, Bool, F64) -> Result(F64, [Unsettled])
-settled(high, low, negative, bound) -> (
-  F64(below) = high + (low - bound)
-  F64(above) = high + (low + bound)
-  if below != above then Error(Unsettled)
-  else Ok(if negative then -F64(below) else F64(below))
 )
 
 # `sin x` for `2^-26 <= |x| < 2^31`.
