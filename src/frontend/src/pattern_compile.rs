@@ -263,10 +263,18 @@ struct Clauses {
 }
 
 mod bodies;
+mod conditions;
+mod exports;
 mod joins;
+mod lifting;
+mod names;
 mod shared;
 pub(crate) use bodies::{Bodies, BodyId};
+use conditions::{binds, guard_tests, tested};
+use exports::{branches_leave, exported};
 use joins::Joins;
+use lifting::hoisted;
+use names::{free_in_body, free_in_rows, live_in};
 use shared::share;
 
 #[derive(Clone)]
@@ -1109,12 +1117,6 @@ impl Compiler<'_> {
         Ok(pattern)
     }
 }
-
-mod scrutinees;
-use scrutinees::{
-    binds, branches_leave, exported, free_in_body, free_in_rows, guard_tests, hoisted, live_in,
-    tested,
-};
 
 impl GuardTest {
     fn new(test: Expr) -> Rc<Self> {
