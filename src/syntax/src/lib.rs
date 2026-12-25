@@ -31,7 +31,6 @@ macro_rules! listed {
 
 pub mod ast;
 mod block_line;
-mod brackets;
 mod code;
 mod discarded;
 mod error;
@@ -47,6 +46,7 @@ mod placement;
 mod reordered;
 mod token;
 pub mod ungrouped;
+mod unpaired;
 pub mod visit;
 
 #[cfg(test)]
@@ -168,7 +168,7 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
     if errors.is_empty() {
         errors.extend(first_item_error.or_else(|| validate_module(&module, &tokens, source).err()));
     } else {
-        brackets::blame(&mut errors, &tokens, source);
+        unpaired::correct(&mut errors, &tokens, source);
     }
     let mut discarded = Vec::new();
     if errors.is_empty() {
