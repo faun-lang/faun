@@ -1388,7 +1388,12 @@ impl Writer<'_, '_> {
     fn ctor(&mut self, out: &mut Program, ctor: CtorId, leaves: &[Node]) -> CtorId {
         let owner = self.program.ctor(ctor).owner;
         let ty = self.ty(out, owner, leaves);
-        if ty == owner {
+        self.ctor_of(out, ctor, ty)
+    }
+
+    /// `ctor` as `ty` has it, which is its owner or a copy of that.
+    fn ctor_of(&self, out: &Program, ctor: CtorId, ty: TypeId) -> CtorId {
+        if ty == self.program.ctor(ctor).owner {
             return ctor;
         }
         out.ctor_at(ty, self.program.tag(ctor))
@@ -1419,18 +1424,19 @@ impl Writer<'_, '_> {
                 None => self.program.expr(id),
             },
             (Expr::Match(on, arms), site) => {
-                let arms: Vec<Arm> = self.program.arms(arms).to_vec();
+                let program = self.program;
+                let arms = program.arms(arms);
+                let matched = match (&site, arms.first()) {
+                    (Some(Site::Value(leaves)), Some(arm)) => {
+                        Some(self.ty(out, program.ctor(arm.ctor).owner, leaves))
+                    }
+                    _ => None,
+                };
                 let arms: Vec<Arm> = arms
-                    .into_iter()
-                    .map(|arm| {
-                        let ctor = match &site {
-                            Some(Site::Value(leaves)) => self.ctor(out, arm.ctor, leaves),
-                            _ => arm.ctor,
-                        };
-                        Arm {
-                            ctor,
-                            body: self.body(out, arm.body),
-                        }
+                    .iter()
+                    .map(|arm| Arm {
+                        ctor: matched.map_or(arm.ctor, |ty| self.ctor_of(out, arm.ctor, ty)),
+                        body: self.body(out, arm.body),
                     })
                     .collect();
                 Expr::Match(on, out.terms.store_arms(&arms))
