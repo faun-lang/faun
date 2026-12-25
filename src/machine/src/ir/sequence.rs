@@ -22,7 +22,6 @@ use runtime::define_concat;
 use runtime::define_copies;
 use runtime::define_grow;
 use runtime::define_own;
-use runtime::define_release;
 use runtime::define_reserve;
 use runtime::define_room;
 use runtime::define_takers;
@@ -33,6 +32,7 @@ use runtime::scalar_workspace;
 use runtime::{
     CopyOrder, Destination, ElementLayout, Mover, Room, Runtime, Walkers, least_room, room_for,
 };
+use runtime::{define_free, define_release};
 
 use std::collections::BTreeMap;
 
@@ -1897,9 +1897,18 @@ fn define_releases(
             .families
             .elements(family)
             .any(|shape| !objects.holds_claims(family, shape));
-        match objects.families.list_form(family).expect("a buffer family") {
-            ListForm::Slice => define_release(program, runtime, release, (&elements, scalars)),
-        }
+        let Some((nest, member)) = objects.releases.nest(release) else {
+            match objects.families.list_form(family).expect("a buffer family") {
+                ListForm::Slice => define_release(program, runtime, release, (&elements, scalars)),
+            }
+            continue;
+        };
+        nest.define_release(program, runtime.claims, release, None);
+        let elements: Vec<Element<'_>> = objects
+            .claimed(family)
+            .map(|shape| objects.element(held, family, shape))
+            .collect();
+        define_free(program, runtime, (nest, member), (&elements, scalars));
     }
 }
 

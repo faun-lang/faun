@@ -330,6 +330,45 @@ impl Counting {
         );
     }
 
+    /// Gives up a claim to `object`. Returns what `last` does if it may have
+    /// been the last claim, and `otherwise` if not.
+    pub(super) fn give_or(
+        self,
+        b: &mut Builder<'_>,
+        object: Counted,
+        otherwise: ValueId,
+        last: impl FnOnce(&mut Builder<'_>) -> ValueId,
+    ) -> ValueId {
+        let refs = b.load(Width::Word, object.at, object.count);
+        let ended = Self::is_ended(b, refs);
+        b.if_(
+            ended,
+            &[Class::Word],
+            |b| {
+                let result = last(b);
+                b.yield_(&[result]);
+            },
+            |b| {
+                self.count_down(b, object, refs);
+                b.yield_(&[otherwise]);
+            },
+        )[0]
+    }
+
+    /// Gives up a claim to `object`. If it may have been the last claim, runs
+    /// `last`, which must close its region.
+    pub(super) fn give_or_exit(
+        self,
+        b: &mut Builder<'_>,
+        object: Counted,
+        last: impl FnOnce(&mut Builder<'_>),
+    ) {
+        let refs = b.load(Width::Word, object.at, object.count);
+        let ended = Self::is_ended(b, refs);
+        b.exit_if(ended, last);
+        self.count_down(b, object, refs);
+    }
+
     /// Does the same as [`Self::give`]. The code for replacing a list element
     /// calls it.
     pub(super) fn give_held(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
@@ -341,10 +380,7 @@ impl Counting {
     /// The call to `last` is a tail call. A release that recurses into its last
     /// child therefore uses no stack for that child.
     pub(super) fn give_and_return(self, b: &mut Builder<'_>, object: Counted, last: FunctionId) {
-        let refs = b.load(Width::Word, object.at, object.count);
-        let ended = Self::is_ended(b, refs);
-        b.exit_if(ended, |b| b.tail_call(last, &[object.passed]));
-        self.count_down(b, object, refs);
+        self.give_or_exit(b, object, |b| b.tail_call(last, &[object.passed]));
         b.ret(&[]);
     }
 
