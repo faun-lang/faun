@@ -160,7 +160,7 @@ fn read(program: &mut Program) -> Vec<Vec<bool>> {
 
 struct Reader<'a> {
     program: &'a Program,
-    inert: Inert,
+    inert: Inert<'a>,
     /// Indexed by definition, then parameter: whether it is read so far.
     read: Vec<Vec<bool>>,
 }
@@ -216,7 +216,7 @@ impl Reader<'_> {
                 }
             }
             Expr::Match(on, arms) => {
-                if use_result == ResultUse::Required || !self.inert.is(program, id) {
+                if use_result == ResultUse::Required || !self.inert.is(id) {
                     locals[on.0.index()] = true;
                     for arm in program.arms(arms) {
                         let fields = program.fields(arm.ctor).len();

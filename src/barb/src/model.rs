@@ -21,6 +21,18 @@ index!(pub ExprId, FnId, TypeId, CtorId, ConstId, Local, Symbol; at pub(crate));
 #[cfg(feature = "test-support")]
 index!(pub ExprId, FnId, TypeId, CtorId, ConstId, Local, Symbol; at pub);
 
+impl Local {
+    /// The local `count` levels further in.
+    pub(super) fn offset(self, count: usize) -> Self {
+        Self::at(self.index() + count)
+    }
+
+    /// How many levels past `base` this is, or `None` where it comes before.
+    pub(super) fn since(self, base: Self) -> Option<usize> {
+        self.index().checked_sub(base.index())
+    }
+}
+
 /// An argument: a local, and nothing else. That is what A-normal form buys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Atom(pub Local);

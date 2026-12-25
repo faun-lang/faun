@@ -3,21 +3,22 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::facts::Recognised;
-use super::{Expr, ExprId, FnId, Program, SequenceOperation};
+use super::{Expr, ExprId, FnId, Program};
 
-/// Which expressions may go unevaluated where nothing reads them.
-pub(super) struct Inert {
+/// An expression is inert where returning is all it does: it reaches no
+/// observable routine, in any arm.
+pub(super) struct Inert<'a> {
+    program: &'a Program,
     /// Indexed by definition: see [`super::calls::Graph::pure`].
     pure: Vec<bool>,
-    sequences: Vec<Option<SequenceOperation>>,
     known: HashMap<ExprId, bool>,
 }
 
-impl Inert {
-    pub(super) fn of(program: &Program, recognised: &Recognised) -> Self {
+impl<'a> Inert<'a> {
+    pub(super) fn of(program: &'a Program, recognised: &Recognised) -> Self {
         Self {
+            program,
             pure: program.graph().pure(program, recognised),
-            sequences: recognised.sequences.clone(),
             known: HashMap::default(),
         }
     }
@@ -26,29 +27,11 @@ impl Inert {
         self.pure[called.index()]
     }
 
-    pub(super) fn writes(&self, called: FnId) -> bool {
-        matches!(
-            self.sequences[called.index()],
-            Some(
-                SequenceOperation::Replace
-                    | SequenceOperation::Append
-                    | SequenceOperation::Prepend
-                    | SequenceOperation::ReverseOnto
-            )
-        )
-    }
-
-    pub(super) fn views(&self, called: FnId) -> bool {
-        matches!(
-            self.sequences[called.index()],
-            Some(SequenceOperation::Drop | SequenceOperation::Take)
-        )
-    }
-
-    pub(super) fn is(&mut self, program: &Program, id: ExprId) -> bool {
+    pub(super) fn is(&mut self, id: ExprId) -> bool {
         if let Some(&known) = self.known.get(&id) {
             return known;
         }
+        let program = self.program;
         let inert = match program.expr(id) {
             Expr::Call(called, _) => self.is_pure(called),
             Expr::Match(_, arms) => program.arms(arms).iter().all(|arm| {
@@ -56,7 +39,7 @@ impl Inert {
                     .bindings(arm.body.bindings)
                     .iter()
                     .chain([&arm.body.tail])
-                    .all(|&inner| self.is(program, inner))
+                    .all(|&inner| self.is(inner))
             }),
             Expr::Atom(..) | Expr::Static(..) | Expr::Con(..) => true,
         };

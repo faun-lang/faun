@@ -121,6 +121,28 @@ pub enum SequenceOperation {
     Replace,
 }
 
+impl SequenceOperation {
+    /// Whether the result is a list the operation makes by changing one it
+    /// is passed, whose buffer it reuses where nothing else holds it.
+    pub(super) const fn writes(self) -> bool {
+        match self {
+            Self::ReverseOnto | Self::Prepend | Self::Append | Self::Replace => true,
+            Self::Length | Self::Drop | Self::Take => false,
+        }
+    }
+
+    /// Whether the result is a run of the first parameter's elements, held
+    /// in the same buffer.
+    pub(super) const fn views(self) -> bool {
+        match self {
+            Self::Drop | Self::Take => true,
+            Self::Length | Self::ReverseOnto | Self::Prepend | Self::Append | Self::Replace => {
+                false
+            }
+        }
+    }
+}
+
 /// Which definitions are recognized, one entry per function in each table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Recognised {
