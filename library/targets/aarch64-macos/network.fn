@@ -183,7 +183,7 @@ TcpListener : [TcpListener(Handle)].(
 
 # A listener that a watcher watches, which never waits.
 WatchedTcpListener : [WatchedTcpListener(Handle)].(
-  # Returns the next connection, or `Error(WouldWait)` where none has come.
+  # Returns the next connection, or `Error(WouldWait)` when none has come.
   accept! :
     WatchedTcpListener => Result(TcpStream, [WouldWait, TooManyOpen, Other(Nat)])
   accept!(WatchedTcpListener(socket)) -> accepted!(socket) is (
@@ -215,8 +215,8 @@ accepted!(socket) -> accept!(socket) is (
 
 # The capability to connect to TCP servers.
 Connections : [Connections].(
-  # Connects to the address. Returns `Error(TimedOut)` where that takes longer
-  # than the duration.
+  # Connects to the address. Returns `Error(TimedOut)` when connecting takes
+  # longer than the duration.
   open! : (Connections, Address, Duration) => Result(TcpStream, ConnectError)
   open!(_, address, within) -> (
     deadline = now!({}).shift(within)
@@ -451,7 +451,7 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   )
 
   # Returns up to the requested number of bytes, `Ok(End)` when the peer
-  # finishes sending, or `Error(WouldWait)` where none have come. A request
+  # finishes sending, or `Error(WouldWait)` when none have come. A request
   # for zero returns `Ok(Data([]))`.
   read_some! :
     (WatchedTcpStream, Nat) => Result(Chunk, [WouldWait, Reset, TimedOut, Other(Nat)])
@@ -461,9 +461,10 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
     filled(bytes, read)
   )
 
-  # Reads up to the requested number of bytes onto the end of the list, and
-  # returns it and how many there were. None is the end of what the peer sends,
-  # where more than zero were requested.
+  # Reads up to the requested number of bytes onto the end of the list. Returns
+  # the list and how many bytes were read, or `Error(WouldWait)` when none have
+  # come. If the request was for more than zero, `Ok(0)` means that the peer has
+  # finished sending.
   read_onto! : (WatchedTcpStream, List(U8), Nat) =>
     (List(U8), Result(Nat, [WouldWait, Reset, TimedOut, Other(Nat)]))
   read_onto!(_, bytes, 0) -> (bytes, Ok(0))
@@ -473,13 +474,13 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   )
 
   # Writes a prefix of the bytes and returns the number written, or
-  # `Error(WouldWait)` where there is no room.
+  # `Error(WouldWait)` when there is no room.
   write_some! : (WatchedTcpStream, List(U8)) =>
     Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
   write_some!(WatchedTcpStream(socket), bytes) -> sent(outcome(socket.write!(bytes)))
 
   # Writes a prefix of the pieces in order and returns the total number of
-  # bytes written, or `Error(WouldWait)` where there is no room. The write may
+  # bytes written, or `Error(WouldWait)` when there is no room. The write may
   # end partway through a piece.
   write_some_pieces! : (WatchedTcpStream, List(List(U8))) =>
     Result(Nat, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
@@ -562,13 +563,13 @@ UdpSocket : [UdpSocket(Handle)].(
 
 # A socket for datagrams that a watcher watches, which never waits.
 WatchedUdpSocket : [WatchedUdpSocket(Handle)].(
-  # Returns the next datagram whole, or `Error(WouldWait)` where none has come.
+  # Returns the next datagram whole, or `Error(WouldWait)` when none has come.
   receive! :
     WatchedUdpSocket => Result(Datagram, [WouldWait, Reset, TimedOut, Other(Nat)])
   receive!(WatchedUdpSocket(socket)) -> received(datagram!(socket))
 
   # Sends the bytes to the address as one datagram, or returns
-  # `Error(WouldWait)` where there is no room.
+  # `Error(WouldWait)` when there is no room.
   send! : (WatchedUdpSocket, Address, List(U8)) =>
     Result({}, [WouldWait, Reset, BrokenPipe, TimedOut, Stalled, Other(Nat)])
   send!(WatchedUdpSocket(socket), address, bytes) ->
@@ -634,8 +635,8 @@ Watchers : [Watchers].(
 # )
 # ```
 Watcher : [Watcher(Queue)].(
-  # Waits for changes and returns them. An empty list says only that nothing is
-  # known to have changed, as after a signal or a day.
+  # Waits for changes and returns them. The wait can also end with an empty list,
+  # as after a signal or a day, so call it in a loop.
   wait! : Watcher => List(Change)
   wait!(Watcher(queue)) -> changes!(queue, longest_wait)
 

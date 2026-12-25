@@ -206,7 +206,7 @@ big_endian : (List(U8), Nat, Nat) -> Nat
 big_endian(bytes, at, count) ->
   bytes.slice(at, count).fold(0, |number, byte| number * 256 + byte.to_nat())
 
-# Bytes received whole, and where they came from.
+# The bytes of one datagram and the address that sent them.
 Datagram = {from: Address, bytes: List(U8)}
 
 # A failure to open a socket at an address.

@@ -1,6 +1,6 @@
 # What a program can do outside itself. `main!` is passed a `Host`, whose
 # fields are capabilities: a function can open a file or read the time only
-# where it is passed the one for that.
+# if it is passed the capability to.
 #
 # To name a type from here in a signature, import it from `faun.host`.
 #
