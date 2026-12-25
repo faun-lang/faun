@@ -414,6 +414,7 @@ impl rewrite::Pass for Simplify<'_> {
                     || self.moved(rebuild, b, Binary::ShiftDown, left, right, results[0])
                     || self.divided(rebuild, b, left, right, results[0], Divided::Quotient)
                     || self.high_half(rebuild, b, left, right, results[0])
+                    || self.moved_words(rebuild, b, left, right, results[0])
                     || self.divided_by_natural(
                         rebuild,
                         b,

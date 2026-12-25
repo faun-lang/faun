@@ -113,13 +113,13 @@ fn runtime_naturals_write_all_result_bytes() {
     });
 }
 
-/// Ordinary repeated squaring builds 2^128, then divides it back out of a
+/// Ordinary repeated squaring builds 3^128, then divides it back out of a
 /// product with the argument count: the result is 1 exactly when the count is.
 const SQUARES: &str = "square : Nat -> Nat
                        square(n) -> n * n
 
                        main!(host) -> (
-                         a = square(2)
+                         a = square(3)
                          b = square(a)
                          c = square(b)
                          d = square(c)

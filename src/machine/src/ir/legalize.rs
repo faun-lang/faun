@@ -699,8 +699,6 @@ struct ConstantFactor {
     factor: u64,
 }
 
-/// The helper a natural operation calls: one dividing by a word where the
-/// divisor is known to be one.
 /// The factor of a product known before the program runs, and the other,
 /// where one of the two is a word-sized constant.
 fn constant_factor(
@@ -721,11 +719,29 @@ fn constant_factor(
     }
 }
 
-fn helper_for(op: Binary, right: ValueId, divisors: &BTreeMap<ValueId, Word>) -> Helper {
+/// The helper a natural operation calls: one dividing by a word where the
+/// divisor is known to be one, or shifting by it where `shifts` says that a
+/// power of two divides that way.
+fn helper_for(
+    op: Binary,
+    right: ValueId,
+    divisors: &BTreeMap<ValueId, Word>,
+    shifts: bool,
+) -> Helper {
     match op {
+        Binary::Div if shifts && places(divisors.get(&right)).is_some() => Helper::ShiftDown,
         Binary::Div if divisors.contains_key(&right) => Helper::DivWord,
         Binary::Mod if divisors.contains_key(&right) => Helper::ModWord,
         _ => Helper::arithmetic(op),
+    }
+}
+
+/// How many places a division by `divisor` moves its dividend down, where
+/// that is a power of two known before the program runs.
+const fn places(divisor: Option<&Word>) -> Option<u32> {
+    match divisor {
+        Some(&Word::Constant(number)) if number.is_power_of_two() => Some(number.ilog2()),
+        _ => None,
     }
 }
 
@@ -743,7 +759,7 @@ fn inspect(
         for (op, results) in source.walk_within(body) {
             match *op {
                 Op::Binary { op, left, right } if source.class(left) == Class::Natural => {
-                    needs.insert(helper_for(op, right, divisors));
+                    needs.insert(helper_for(op, right, divisors, config.inline_small));
                     // A shift's distance may be a machine value, read as a
                     // natural to be passed in.
                     if matches!(op, Binary::ShiftUp | Binary::ShiftDown)

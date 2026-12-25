@@ -2,7 +2,7 @@ use super::{
     Binary, Builder, CellForm, CellLibrary, Chunks, Class, Exit, Helper, Inline, Known, Library,
     Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes, Terminator,
     Unit, ValueId, Width, Word, always_small, constant_factor, helper_for, managed, natural,
-    region, representation, sequence, word,
+    places, region, representation, sequence, word,
 };
 use crate::ir::cell::{Built, CodeTag, Families, Family};
 use crate::ir::data_layout::{Chosen, StorageSite as Storage};
@@ -2639,7 +2639,7 @@ impl Pass<'_> {
                 }
                 Binary::Mul => self.library.product(b, v(left), v(right)),
                 Binary::ShiftUp | Binary::ShiftDown => {
-                    let function = self.library.require(helper_for(op, right, &self.divisors));
+                    let function = self.library.require(Helper::arithmetic(op));
                     // A distance read as a natural here is this call's own,
                     // and let go after it.
                     let (by, own) = match self.source.class(right) {
@@ -2661,7 +2661,9 @@ impl Pass<'_> {
                     moved
                 }
                 _ => {
-                    let function = self.library.require(helper_for(op, right, &self.divisors));
+                    let shifts = self.library.divides_by_shifting();
+                    let helper = helper_for(op, right, &self.divisors, shifts);
+                    let function = self.library.require(helper);
                     let divisor = match self.divisors.get(&right) {
                         Some(&Word::Scalar(value)) if matches!(op, Binary::Div | Binary::Mod) => {
                             word(b, v(value))
@@ -2694,8 +2696,18 @@ impl Pass<'_> {
                                     high: Some(most),
                                 })
                             });
-                        self.library
-                            .by_word(b, op, function, v(left), divisor, small)
+                        let long = match places(self.divisors.get(&right)) {
+                            Some(by) if helper == Helper::ShiftDown => {
+                                let by = b.constant(Class::Word, u64::from(by));
+                                Library::small_word(b, by)
+                            }
+                            _ => divisor,
+                        };
+                        let called = natural::CalledDivision {
+                            helper: function,
+                            by: long,
+                        };
+                        self.library.by_word(b, op, called, v(left), divisor, small)
                     } else {
                         b.call_one(function, &[v(left), divisor])
                     }
