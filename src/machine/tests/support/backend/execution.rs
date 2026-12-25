@@ -234,7 +234,7 @@ fn bit_counts_program(bits: u16) -> String {
            read = host.stdin.read_some!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
            w = {}
-           host.print!(\"${{w.count_ones()}} ${{w.count_zeros()}} ${{w.leading_zeros()}} ${{w.leading_ones()}} ${{w.trailing_zeros()}} ${{w.trailing_ones()}}\")
+           host.print!(\"${{w.count_ones()}} ${{(!w).count_ones()}} ${{w.leading_zeros()}} ${{(!w).leading_zeros()}} ${{w.trailing_zeros()}} ${{(!w).trailing_zeros()}}\")
            host.exit!(0)
          )",
         bits / 8,
@@ -354,7 +354,7 @@ fn widened_counts_program(read: u16, counted: u16) -> String {
            read = host.stdin.read_some!({})
            read is Ok(Data(bytes)) else return host.exit!(1)
            w = U{counted}.of_u{read}({})
-           host.print!(\"${{w.count_ones()}} ${{w.count_zeros()}} ${{w.leading_zeros()}} ${{w.leading_ones()}} ${{w.trailing_zeros()}} ${{w.trailing_ones()}}\")
+           host.print!(\"${{w.count_ones()}} ${{(!w).count_ones()}} ${{w.leading_zeros()}} ${{(!w).leading_zeros()}} ${{w.trailing_zeros()}} ${{(!w).trailing_zeros()}}\")
            host.exit!(0)
          )",
         read / 8,
