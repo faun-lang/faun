@@ -180,8 +180,9 @@ pick(x, y, swap) -> (if swap then y else x, if swap then x else y)  # does not
 The checker reads each body. A function that starts or stops closing the file
 it is passed breaks its callers under the same signature. A generic function
 can stop accepting resources though it returns the same values, and the error
-is then inside `pick`, whose author tested it with numbers. In `std`, a list of
-files can be mapped and reversed, but not sorted, and a `Map` accepts none.
+is then inside `pick`, whose author tested it with numbers. In the standard
+library, a list of files can be mapped and reversed, but not sorted, and a
+`Map` accepts none.
 
 - **Live with it:** document what a function consumes, and test a generic
   function with a file if files are meant to work.
@@ -210,8 +211,8 @@ fits : U16 -> Bool
 fits(size) -> size < chunk
 ```
 
-Uses across the program decide [the one type](types.md#inference) of an
-unsigned constant. `fits` makes `chunk` a `U16`, which has no 65536. The use
+Uses across the program decide [the one type](types.md#inference) of a constant
+without a signature. `fits` makes `chunk` a `U16`, which has no 65536. The use
 may be in another package, so a library that passes its own tests can fail to
 compile in the program that imports it.
 

@@ -4,15 +4,14 @@ export {Color.*, color_letter, color_of_letter}
 
 # A side: White, who moves first, or Black.
 Color : [White, Black].(
-  # The other side.
+  # Returns the other side.
   other : Color -> Color
   other(White) -> Black
   other(Black) -> White
   expect White.other() == Black
   expect Black.other() == White
 
-  # The other side, as `!` writes it: a side has two values, as a `Bool`
-  # does, and `!` flips between them.
+  # Returns the other side, so that `!` flips a side as it flips a `Bool`.
   not : Color -> Color
   not(color) -> color.other()
   expect !White == Black
@@ -23,13 +22,13 @@ Color : [White, Black].(
   inspect : Color -> Str
 )
 
-# The side's letter in FEN, `w` or `b`.
+# Returns the side's letter in FEN, `w` or `b`.
 color_letter : Color -> U8
 color_letter(White) -> 'w'
 color_letter(Black) -> 'b'
 expect color_letter(Black) == 'b'
 
-# The side a FEN letter names, `w` or `b`.
+# Returns the side of a FEN letter, `w` or `b`.
 color_of_letter : U8 -> Result(Color, [Malformed])
 color_of_letter('w') -> Ok(White)
 color_of_letter('b') -> Ok(Black)

@@ -550,7 +550,7 @@ impl<'a> Unexpected<'a> {
     }
 }
 
-/// The code at `span`, where a help can show it.
+/// Returns the code at `span` if it's short enough to show in an error.
 pub(crate) fn short(span: Span, source: &str) -> Option<&str> {
     Some(span.text(source)).filter(|code| is_short(code))
 }

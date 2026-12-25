@@ -1,5 +1,4 @@
-# The smallest server: every request returned "Hello, world!", the same
-# response a C server returns in the benchmark beside it.
+# A minimal server that returns "Hello, world!" for every request.
 #
 #     faun run hello.fn 8080
 
@@ -14,7 +13,7 @@ main!(host) -> (
   host.exit!(started!(host, port))
 )
 
-# Serve on `port`, or say why there is no such port.
+# Serves on `port`, or prints an error when the argument is not a port.
 started! : (Host, Result(U16, [Malformed, TooBig])) => U8
 started!(host, Ok(port)) -> (
   (_, status) = serve!(host, {ip: Ip.loopback, port}, {}, hello)

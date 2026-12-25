@@ -841,7 +841,7 @@ const LATE: &[(LateCheck, &str)] = &[
         LateCheck::UngroupedAlternative,
         "f(a, x) -> a | x is A | B\n",
     ),
-    // The first mistake in the order written is the one reported.
+    // `g(x)?` is an error too, but `_` comes first.
     (LateCheck::PatternAsValue, "f(x) -> _ & g(x)?\n"),
     (
         LateCheck::UngroupedAlternative,

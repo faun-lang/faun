@@ -1,8 +1,7 @@
-# A move, as cozy-chess has it: the square a piece leaves, the square it
-# lands on, and what a pawn becomes, if it does. Which piece moves, what
-# it takes, and whether the move castles or takes in passing are the
-# position's to say, so a move cannot disagree with itself, and
-# `Position.play` checks it is legal where it is played.
+# A move, as in cozy-chess: the square a piece leaves, the square it reaches,
+# and the role that a pawn becomes, if any. The position determines which piece
+# moves, what it takes, and whether the move is a castle or an en passant
+# capture. `Position.play` checks that a move is legal.
 
 import square {Square.*}
 import role {Role.*, promotions, role_letter, role_of_letter}
@@ -10,36 +9,38 @@ import role {Role.*, promotions, role_letter, role_of_letter}
 export {Move.*}
 
 Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
-  # The move from `from` to `to`, nothing promoted. A castle is the king's
-  # move of two squares, `e1` to `g1`.
+  # Returns the move from `from` to `to`, without a promotion. A castle is the
+  # king's move of two squares, such as `e1` to `g1`.
   of_squares : (Square, Square) -> Move
   of_squares(from, to) -> Move({from, to, promotion: Error(NoPromotion)})
   expect Move.from_uci("g1f3") == Ok(Move.of_squares(G1, F3))
 
-  # A pawn's move from `from` to `to`, on the last rank, becoming `role`.
+  # Returns a pawn's move from `from` to `to` on the last rank, where it becomes
+  # `role`.
   of_promotion : (Square, Square, Role) -> Move
   of_promotion(from, to, role) -> Move({from, to, promotion: Ok(role)})
   expect Move.from_uci("e7e8q") == Ok(Move.of_promotion(E7, E8, Queen))
 
-  # The square the piece moves from: for a castle, the king's.
+  # Returns the square that the piece leaves, which is the king's for a castle.
   from : Move -> Square
   from(Move({from, *})) -> from
   expect Move.from_uci("g1f3").map(.from().name()) == Ok("g1")
 
-  # The square the piece lands on: for a castle, the king's.
+  # Returns the square that the piece reaches, which is the king's for a castle.
   to : Move -> Square
   to(Move({to, *})) -> to
   expect Move.from_uci("g1f3").map(.to().name()) == Ok("f3")
 
-  # The role a pawn becomes on the last rank, if it does.
+  # Returns the role that a pawn becomes on the last rank, or
+  # `Error(NoPromotion)`.
   promotion : Move -> Result(Role, [NoPromotion])
   promotion(Move({promotion, *})) -> promotion
   expect Move.from_uci("e7e8n").map(Move.promotion) == Ok(Ok(Knight))
   expect Move.from_uci("e2e4").map(Move.promotion) == Ok(Error(NoPromotion))
 
-  # The move UCI's `text` writes: the squares it goes from and to, and the
-  # small letter of a role a pawn may become, as `e2e4` or `e7e8q`.
-  # Whether it is legal is asked where it is played.
+  # Parses a move in UCI: the squares it goes from and to, and the small letter
+  # of the role that a pawn becomes, as in `e2e4` or `e7e8q`. It does not check
+  # that the move is legal, which `Position.play` does.
   from_uci : Str -> Result(Move, [Malformed])
   from_uci(text) -> text.to_utf8() is (
     [a, b, c, d] then Ok(of_squares(square(a, b)?, square(c, d)?))
@@ -56,8 +57,8 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
   expect Move.from_uci("e2") == Error(Malformed)
   expect Move.from_uci("e2e9") == Error(Malformed)
 
-  # The move as UCI writes it: the squares it goes from and to, and the
-  # small letter of the role a pawn becomes.
+  # Returns the move in UCI: the squares it goes from and to, and the small
+  # letter of the role that a pawn becomes.
   to_uci : Move -> Str
   to_uci(Move(move)) -> (
     promoted = move.promotion is (
@@ -71,7 +72,7 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
   equals : (Move, Move) -> Bool
 )
 
-# The square a file's letter and a rank's digit name.
+# Returns the square with a file's letter and a rank's digit.
 square : (U8, U8) -> Result(Square, [Malformed])
 square(letter, digit) ->
   Square.from_str(Str.from_ascii([letter, digit]).set_error(Malformed)?)

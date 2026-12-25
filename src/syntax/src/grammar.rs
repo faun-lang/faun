@@ -1,15 +1,15 @@
 //! A recursive-descent parser for the grammar in `grammar.ebnf`.
 //!
-//! A file is a sequence of lines, and each line is one item. The token after
-//! a line's leading name and arguments decides what the line is.
-//! [`lines`](super::lines) makes an item of each, and
-//! [`patterns`](super::patterns) makes patterns of the expressions that turn
-//! out to be some. A
-//! body of several lines is a block, `(` … `)`, parsed as an expression. The
-//! next token decides every choice, and the `ebnf` tests check that the
-//! grammar is LL(1). Each grammar rule is a method here.
+//! Each grammar rule is a method here, and the `ebnf` tests check that the
+//! next token is always enough to choose between rules.
 //!
-//! Parsing resumes at the line after an error, so one run finds them all.
+//! Each line of a file is one item, such as `f(x) -> x + 1`. A body with
+//! several lines is in parentheses, which makes it a single expression. This
+//! module reads a line's parts, [`lines`](super::lines) converts it to an item
+//! and [`patterns`](super::patterns) converts expressions to patterns.
+//!
+//! After an error, parsing continues at the next line, so one run can report
+//! several.
 
 pub(super) mod operators;
 
@@ -83,10 +83,10 @@ pub(crate) fn parse(tokens: &[Token], source: &str) -> File {
 
 pub(crate) struct File {
     pub(crate) module: Module,
-    /// Lines that could not be read.
+    /// Lines that could not be parsed.
     pub(crate) errors: Vec<SyntaxError>,
-    /// The first line that was read and is no item, which matters only where
-    /// `errors` is empty.
+    /// The first line that was parsed but isn't a valid item, such as
+    /// `f() -> 1`. It is reported only if `errors` is empty.
     pub(crate) first_item_error: Option<SyntaxError>,
     pub(crate) joints: Joints,
 }

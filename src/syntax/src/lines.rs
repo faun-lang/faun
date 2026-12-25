@@ -1,16 +1,12 @@
-//! Builds a file's items from its lines, one item per line.
+//! Converts each line of a file to an item, such as an import or a clause.
 //!
-//! A keyword begins a directive or an example. On any other line, the token
-//! after the name and its arguments decides: `:` declares a type or a
-//! signature, `=` names a value, a type or bounds, and `->` or `if` begins a
-//! clause's results. A body of several lines is a block, and `&` joins a
-//! `where` list's constraints, so each line is a whole item. The parser reads
-//! a [`Line`] with its head still an expression, `f(Some(n))`. [`ItemBuilder`]
-//! finds the name in the head, and what is a parameter's
-//! [pattern](super::patterns) or a type's variable.
+//! For `f(Some(n)) -> n`, the parser returns a [`Line::Clause`] whose head,
+//! `f(Some(n))`, is still an expression. [`ItemBuilder`] takes the name `f` from
+//! the head and converts `Some(n)` to a [pattern](super::patterns). In the head
+//! of a type, `Pair(a, b) : …`, it takes `a` and `b` as type variables.
 //!
-//! A line that is no item is an error in its place, and the lines after it
-//! are still read.
+//! A line with an error becomes an [`Item::Error`], and the lines after it are
+//! still converted. `f() -> 1` is one, because a function needs a parameter.
 
 use super::ast::{
     AliasDecl, Clause, Constraint, ConstraintAliasDecl, DataDecl, DataRepresentation, ExportsDecl,
@@ -48,8 +44,8 @@ pub(crate) struct WhereList {
     pub(crate) end: Span,
 }
 
-/// What a line was read as, and where. `line` is `None` where the line could
-/// not be parsed, which the parser has reported.
+/// A line and its position. `line` is `None` if the parser has already
+/// reported an error in it.
 #[derive(Debug)]
 pub(crate) struct Read {
     pub(crate) line: Option<Line>,
@@ -63,6 +59,7 @@ pub(crate) struct MethodBlock {
     pub(crate) end: Span,
 }
 
+/// The part of a type or a signature after the `:`.
 #[derive(Debug)]
 pub(crate) struct Typed {
     /// The first token after the `:`.
@@ -75,8 +72,7 @@ pub(crate) struct Typed {
 }
 
 impl Typed {
-    /// From the first parameter's type, or the parentheses around several, to
-    /// the result.
+    /// The span of `(Nat, Nat) -> Nat`, without any `where` or methods after it.
     fn types(&self, tree: &Tree) -> Span {
         self.start.through(tree[self.result].span())
     }
@@ -93,14 +89,13 @@ impl Typed {
     }
 }
 
-/// Builds items from lines, and keeps the first error in the lines that were
-/// read and are no item.
+/// Converts lines, and keeps the first error it finds.
 pub(crate) struct ItemBuilder<'s> {
     source: &'s str,
     first_error: Option<SyntaxError>,
 }
 
-/// What a method block may not contain.
+/// An item that a method block can't contain, such as an import.
 struct Misplaced {
     span: Span,
     item: FileItem,
@@ -128,13 +123,14 @@ impl<'s> ItemBuilder<'s> {
         self.first_error
     }
 
-    /// The item that `read` is, or an [`Item::Error`] in its place.
+    /// Returns an [`Item::Error`] if the line has an error.
     pub(crate) fn item(&mut self, tree: &mut Tree, read: Read) -> Item {
         let item = read.line.map(|line| self.build(tree, line));
         self.kept(item).unwrap_or(Item::Error(read.span))
     }
 
-    /// The method that `read` is, or a [`MethodItem::Error`] in its place.
+    /// Returns a [`MethodItem::Error`] if the line has an error or can't be in a
+    /// method block.
     fn method(&mut self, tree: &mut Tree, read: Read) -> MethodItem {
         let item = read.line.map(|line| {
             let item = self.build(tree, line)?;
@@ -149,7 +145,8 @@ impl<'s> ItemBuilder<'s> {
         self.kept(item).unwrap_or(MethodItem::Error(read.span))
     }
 
-    /// What was built, if a line was read and it could be.
+    /// Returns the item. If there was an error, stores it and returns `None`.
+    /// `built` is `None` if the parser has already reported one.
     fn kept<T>(&mut self, built: Option<Result<T, SyntaxError>>) -> Option<T> {
         match built? {
             Ok(item) => Some(item),
@@ -214,7 +211,8 @@ impl<'s> ItemBuilder<'s> {
         })
     }
 
-    /// The body of a clause with no guards, where it is short.
+    /// Returns the body of `f(n) -> n + 1`, to quote in an error, or `None` if it
+    /// is long or has guards.
     fn only_result(&self, tree: &Tree, results: Results) -> Option<&'s str> {
         let body = results.otherwise.filter(|_| results.guarded.is_empty())?;
         self.short(tree[body].span)
@@ -324,8 +322,7 @@ impl<'s> ItemBuilder<'s> {
         }
     }
 
-    /// The head of a type or an alias, which has no parentheses or has a
-    /// parameter in them.
+    /// Reads the head `Pair(a, b)` or `Unit`, and rejects `Unit()`.
     fn declared_type(&self, tree: &Tree, head: ExprId) -> Result<TypeHead, SyntaxError> {
         let declared = self.type_head(tree, head)?;
         if declared.params.as_ref().is_some_and(Vec::is_empty) {
@@ -421,7 +418,8 @@ impl<'s> ItemBuilder<'s> {
         }
     }
 
-    /// The error for `name(x) : A -> B`, whose head is at `head`.
+    /// Returns the error for `add(x) : Nat -> Nat`, which names a parameter in a
+    /// signature.
     fn typed_parameters(&self, tree: &Tree, name: Name, head: Span, typed: &Typed) -> SyntaxError {
         let whole = self
             .short(typed.types(tree))
@@ -482,7 +480,6 @@ impl<'s> ItemBuilder<'s> {
     }
 }
 
-/// `item` as a method block's, where it may contain it.
 const fn method_item(item: Item) -> Result<MethodItem, Misplaced> {
     let (span, item) = match item {
         Item::Signature(signature) => return Ok(MethodItem::Signature(signature)),
@@ -505,7 +502,8 @@ fn representation(
     name: &str,
 ) -> Result<DataRepresentation, SyntaxError> {
     match tree[result] {
-        // No caller may add constructors to a declared type.
+        // The `*` in `[A, B, *]` means there can be other tags, but a type has to
+        // declare all of its own.
         Type::Variants {
             span, open: true, ..
         } => Err(SyntaxError::late(

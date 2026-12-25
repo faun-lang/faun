@@ -10,16 +10,16 @@ fresh(memo, n) -> (n + 1, memo)
 stale : (Numbers, Nat) -> (Nat, Numbers)
 stale(memo, n) -> (n + 100, memo)
 
-# A miss computes and records; a hit returns the recorded value without using
-# the second computation's answer.
+# A miss computes the value and records it. The second call is a hit, so it
+# returns the recorded value and does not call `stale`.
 expect (
   (first, memo) = Memo.empty.memoize(4, 4, fresh)
   (second, _) = memo.memoize(4, 4, stale)
   first == 5 & second == 5
 )
 
-# A statically supplied computation may recurse back through the memoizer,
-# through the specialised higher-order adapters.
+# The computation can call `memoize` again, so a recursive function can share
+# one table.
 memo_len : List(Nat) -> Nat
 memo_len(items) -> (
   (length, _) = memo_walk(items, Memo.empty)

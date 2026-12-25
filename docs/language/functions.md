@@ -92,7 +92,9 @@ Suit : [Clubs, Hearts, Spades].(
 expect Clubs < Spades & "${Hearts}" == "Hearts"
 ```
 
-Only four members can be derived, each with this signature for a type `T`:
+Only four members can be derived, each with this signature for a type `T`.
+What the type contains must have the member. A type with parameters says so:
+`equals : (Tree(a), Tree(a)) -> Bool where Equatable(a)`.
 
 ```ruby ignore
 equals : (T, T) -> Bool

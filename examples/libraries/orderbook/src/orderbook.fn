@@ -1,24 +1,24 @@
-# A price-time-priority limit order book, after Rust's `lobster` and its
-# `FlatLevelBook`. Each side keeps its prices in a sorted list, worst first,
-# so the best is last and a sweep takes from the end. Each price names a level,
-# a queue of orders in time priority, linked through their slots so a cancel
-# unlinks one without a search. An index by identifier finds any order.
+# A limit order book with price-time priority, after the `FlatLevelBook` of
+# Rust's `lobster`. Each side has its prices in a sorted list with the best
+# last, so a sweep takes them from the end. Each price has a level, a queue of
+# orders in time priority. The orders are linked through their slots, so a
+# cancel unlinks one without a search. An index finds any order by its
+# identifier.
 
 package {}
 
 export {Book, LimitOrder, Fill}
 
-# What the book requires of an order: an identifier to find it by, a quantity
-# that a smaller one can be taken from, a price, and a side. The book changes
-# an order only through `with_quantity`, and keeps the rest of it as it came.
+# The members that the book needs from an order: an identifier, a quantity, a
+# price and a side. The book changes an order only through `with_quantity`.
 LimitOrder(o, i, q, p) =
   where o.id : o -> i & o.quantity : o -> q & o.price : o -> p & o.is_buy : o -> Bool
     & o.with_quantity : (o, q) ->
     o & Hashable(i) & Ordered(q) & q.sub : (q, q) -> q & Ordered(p) & Equatable(p)
 
-# A resting order executed against an incoming one. The order's quantity is
-# the quantity executed. A full fill's order has left the book, and a
-# partial fill's order rests on with the rest.
+# A resting order that was executed against an incoming one. Its quantity is the
+# quantity executed. `Full` means that the order has left the book, and
+# `Partial` that the rest of it still rests.
 Fill(o) = [Full(o), Partial(o)]
 
 Link = [At(Nat), End]
@@ -42,7 +42,7 @@ Parts(o, i, p) = {
 }
 
 Book(o, i, p) : Parts(o, i, p).(
-  # Returns the book with no orders.
+  # The book with no orders.
   empty : Book(o, i, p)
   empty = Book({
     orders: [],
@@ -58,7 +58,7 @@ Book(o, i, p) : Parts(o, i, p).(
   size : Book(o, i, p) -> Nat
   size(Book(parts)) -> parts.by_id.size()
 
-  # Returns whether no order rests in the book.
+  # Returns whether the book has no orders.
   is_empty : Book(o, i, p) -> Bool
   is_empty(Book(parts)) -> parts.by_id.is_empty()
 
@@ -153,8 +153,8 @@ best_order(parts, prices) -> (
   Ok(node.order)
 )
 
-# The fills so far and the book once the taker has met every maker it
-# crosses, resting whatever of it is left.
+# Matches the taker against every maker it crosses, and rests what is left of
+# it. Returns the fills and the book.
 matching : (Parts(o, i, p), o, List(Fill(o))) -> (List(Fill(o)), Parts(o, i, p))
   where LimitOrder(o, i, q, p)
 matching(parts, taker, fills) -> (
@@ -197,7 +197,7 @@ remove(parts, key, node) -> (
   {by_id: unlinked.by_id.remove(node.order.id()), *unlinked}
 )
 
-# The book with an order resting at the back of its price's level.
+# Returns the book with an order at the back of its price's level.
 rest : (Parts(o, i, p), o) -> Parts(o, i, p) where LimitOrder(o, i, q, p)
 rest(parts, order) -> (
   price = order.price()
@@ -241,15 +241,15 @@ rest(parts, order) -> (
   )
 )
 
-# Where a price is, or would be, among a side's prices, worst first: bids
-# ascend and asks descend.
+# Returns the index of a price in a side's prices, or the index where it would
+# go. The worst price is first, so bids ascend and asks descend.
 position : (Prices(p), p, Bool) -> Nat where Ordered(p)
 position(prices, price, buying) ->
   if buying then prices.bisect(|(at, _)| at < price)
   else prices.bisect(|(at, _)| at > price)
 
-# The slots with a value at a key, which is either a slot freed earlier or
-# the next past the end.
+# Returns the slots with a value at a key. The key is a slot freed earlier, or
+# the next one past the end.
 claim : (List(a), Nat, a) -> List(a)
 claim(slots, key, value) ->
   if key < slots.size() then slots.set(key, value) else slots.append(value)
@@ -262,9 +262,9 @@ with_previous : (List(Node(o)), Link, Link) -> List(Node(o))
 with_previous(orders, End, _) -> orders
 with_previous(orders, At(key), previous) -> orders.update(key, |node| {previous, *node})
 
-# The book with an order unlinked from its level, its slot freed and the
-# level gone where the order was its last. The identifier index is the
-# caller's to change.
+# Returns the book with an order unlinked from its level and its slot freed. A
+# level with no orders left is removed. The caller updates the index of
+# identifiers.
 unlink : (Parts(o, i, p), Nat, Node(o)) -> Parts(o, i, p) where LimitOrder(o, i, q, p)
 unlink(parts, key, node) -> (
   orders = with_previous(
@@ -320,7 +320,7 @@ buy(id, quantity, price) -> Simple({id, quantity, price, side: Buy})
 sell : (Nat, Nat, Nat) -> Simple
 sell(id, quantity, price) -> Simple({id, quantity, price, side: Sell})
 
-# A book with each order submitted in turn.
+# Returns a book with each order submitted in turn.
 placed : List(Simple) -> Book(Simple, Nat, Nat)
 placed(orders) -> orders.fold(Book.empty, |book, order| (
   (_, next) = book.submit(order)

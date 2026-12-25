@@ -16,9 +16,9 @@
 
 **Steps run left to right, inner first.** A step is a call with `!` or a `?`,
 and may stand anywhere in an expression except where it might be skipped: to
-the right of `&` or `|`, and in a guard. An effect alone on a line discards
-its result, and discarding a `Result` is a warning. `_ = call!()` says it was
-meant.
+the right of `&` or `|`, whatever their type, and in a guard. An effect alone
+on a line discards its result, and discarding a `Result` is a warning.
+`_ = call!()` says it was meant.
 
 ## Host and capabilities
 
@@ -88,7 +88,8 @@ not a number.
   passing it down each call on the way.
 
 **A program that runs out of memory exits with status 2,** and one that runs
-out of stack with status 3 ([memory](../memory.md)).
+out of stack with status 3 ([memory](../memory.md)). On WASI the engine ends
+one that is out of stack, with a message of its own.
 
 **A target omits what it cannot do,** and a program that needs it is rejected
 when compiled. [Targets](../targets.md) says how a host is supplied, and
@@ -138,8 +139,9 @@ file, a use after closing, and a `?` that would leave one open.
 
 `dbg(value)` returns `value`. In `faun run` and `faun test` it also
 writes the source location, expression and value to standard error, and then
-the small locals that the expression reads: numbers, short strings and
-constructors without fields. In a program from `faun build` it writes
+the small locals that the expression reads: numbers, short strings, and values
+of a declared type whose constructors all have no fields. One whose type the
+function leaves open is not shown. In a program from `faun build` it writes
 nothing. The compiler warns about every call, so that none is left in.
 
 ```text

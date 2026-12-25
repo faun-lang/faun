@@ -1,31 +1,28 @@
-# IEEE 754 binary floating point, as bit patterns: `F32` is binary32 over a
-# `U32`, and the core beneath it takes its format as a record, so binary64
-# is the same definitions with other widths.
+# IEEE 754 binary floating point, on bit patterns. Every definition takes the
+# format it works in as a record, so binary32 and binary64 share the code.
 #
-# This file is the core: every definition takes the format it works in.
-# `f32.fn` and `f64.fn` are the two words over it, and the only readers of
-# what this file exports; the root republishes none of it.
+# `f32.fn` and `f64.fn` define `F32` on a `U32` and `F64` on a `U64`. They are
+# the only modules that use this one, and the standard library doesn't export
+# it.
 #
-# A float is a representation-private nominal word holding the pattern:
-# sign, a biased exponent field, and a fraction. The word supplies the
-# pattern and its width and nothing more: none of the word's arithmetic
-# applies to a float, as none of `Nat`'s monus applies to a word.
-# Arithmetic is the standard's *specification* written down rather than a
-# port of a machine algorithm: unpack the operands into sign, mantissa, and
-# exponent, perform the operation exactly on unbounded naturals, and round
-# the exact result once, to nearest with ties to even. `fused` alone works on
-# words, since a product and a sum fit in two of them. Every operation is
-# total; the standard's default results stand in for the exceptions it would
-# raise: invalid operations answer NaN, and overflow returns an infinity.
+# A float is a sealed type around a word. The word stores the bit pattern: a
+# sign, a biased exponent field and a fraction.
 #
-# There is one NaN. A NaN's sign and payload are not part of its value: the
-# methods that read a pattern, `to_bits`, `compare`, and `sign_bit`, read every
-# NaN as the canonical one through `observe`, and no other method reads the
-# bits, so nothing a program can do tells two NaN patterns apart. Arithmetic
-# here produces that pattern; a hardware backend may produce any NaN and skip
-# the fixup. Rounding is round-to-nearest-even only; there is no rounding
-# mode and no status flag, both being state a pure function cannot hold. The
-# contract as a whole is stated in docs/language/numbers.md.
+# Arithmetic follows the definitions in the standard. An operation unpacks its
+# operands into sign, mantissa and exponent, computes the exact result on
+# naturals, and rounds it once, to nearest with ties to even. `fused` works on
+# words instead, because its product and sum fit in two of them. Where the
+# standard would raise an exception, an operation returns the standard's default
+# result, such as NaN for an invalid operation and an infinity for overflow.
+#
+# There is one NaN, and its sign and payload are not part of its value.
+# `to_bits`, `sign_bit` and `compare` treat every NaN pattern as the canonical
+# one, so a program can't tell two of them apart. Arithmetic here produces the
+# canonical pattern. A processor's instructions may produce any other, and the
+# compiler doesn't have to correct it.
+#
+# There are no other rounding modes and no status flags, because both are state
+# that a pure function can't have. See docs/language/numbers.md.
 
 import float.wide {Wide, add, sub, less, product}
 
@@ -62,11 +59,10 @@ export {
   Unpacked.*,
 }
 
-# A binary format, by the numbers the core reads: the precision in bits
-# with the hidden one, the hidden bit itself, the largest exponent field,
-# the field's offset (its bias plus the precision less one, so a value is
-# `mantissa * 2^(field - offset)`), the rounder's scale of three offsets, and
-# the sign bit.
+# A binary format. `precision` is in bits and includes the hidden bit, `hidden`
+# is that bit, `field_max` is the largest exponent field and `sign` is the sign
+# bit. `offset` is the bias plus the precision less one, so a value is
+# `mantissa * 2^(field - offset)`. `scale` is three offsets (see `round_pack`).
 Format = {
   precision: Nat, hidden: Nat, field_max: Nat, offset: Nat, scale: Nat, sign: Nat
 }
@@ -91,9 +87,9 @@ binary64 = {
   sign: 0x8000000000000000,
 }
 
-# A pattern destructured. A finite value is `mantissa * 2^(field - offset)`
-# with `field >= 1`; a subnormal has field `1` and a mantissa below the hidden
-# bit, a normal has its hidden bit set and the field as written.
+# The parts of a pattern. A finite value is `mantissa * 2^(field - offset)` with
+# `field >= 1`. A normal number has its hidden bit set in the mantissa. A
+# subnormal has field `1` and a mantissa below the hidden bit.
 Unpacked : [NaN, Inf(Bool), Finite(Bool, Nat, Nat)]
 
 unpack : (Format, Nat) -> Unpacked
@@ -121,26 +117,24 @@ nan_bits({hidden, field_max, *}) -> field_max * hidden + hidden / 2
 inf_bits : (Format, Bool) -> Nat
 inf_bits(fmt, negative) -> pack(fmt, negative, fmt.field_max, 0)
 
-# The canonical view of a pattern: itself for a number, the canonical NaN
-# for the NaN. Every method whose answer is read off the bits reads them
-# here, which is what keeps a NaN's sign and payload out of the value; a
-# method that unwraps the pattern directly must be one whose answer no NaN
-# pattern can change, as `magnitude` and the sign operations are.
+# Returns the pattern, or the canonical NaN for any NaN pattern. A method may
+# skip this and read the pattern directly only if its result is the same for
+# every NaN pattern.
 observe : (Format, Nat) -> Nat
 observe(fmt, bits) ->
   if bits % fmt.sign > fmt.field_max * fmt.hidden then nan_bits(fmt) else bits
 
-# A pattern's place in the total order, as a natural: negative patterns are
-# complemented so larger magnitudes come first and all of them precede the
-# non-negative ones, which are lifted above them. The NaN is viewed first.
+# Returns the pattern's position in the total order, as a natural. Negative
+# patterns are complemented, so that larger magnitudes come first. The others
+# are moved above them. Every NaN is first replaced by the canonical one.
 rank : (Format, Nat) -> Nat
 rank(fmt, bits) -> place_of(fmt.sign, observe(fmt, bits))
 
 place_of : (Nat, Nat) -> Nat
 place_of(sign, bits) -> if bits >= sign then (sign * 2 - 1) - bits else bits + sign
 
-# The sum of two unpacked operands, as a pattern. Infinities of opposite sign
-# have no sum; every other infinite case is the infinity itself.
+# Adds two unpacked operands and returns a pattern. Infinities of opposite sign
+# give the NaN. Any other sum with an infinity is that infinity.
 add_unpacked : (Format, Unpacked, Unpacked) -> Nat
 add_unpacked(fmt, NaN, _) -> nan_bits(fmt)
 add_unpacked(fmt, _, NaN) -> nan_bits(fmt)
@@ -152,10 +146,10 @@ add_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) -> (
   add_exact(fmt, s, ma, ea + lift, t, mb, eb + lift)
 )
 
-# An unpacked value of one format as the nearest pattern of another, ties to
-# even. A finite value is `mantissa * 2^(field - from.offset)`, which is the
-# target's `mantissa * 2^(exponent - to.scale)` at `exponent = field +
-# to.scale - from.offset`. Where that is below zero the value is under
+# Converts an unpacked value of one format to the nearest pattern of another,
+# ties to even. A finite value is `mantissa * 2^(field - from.offset)`, which is
+# the target's `mantissa * 2^(exponent - to.scale)` at `exponent = field +
+# to.scale - from.offset`. When that exponent is below zero, the value is under
 # `2^(from.precision - to.scale)`, far below half the target's smallest
 # subnormal, so it rounds to a zero of its sign.
 convert : (Format, Format, Unpacked) -> Nat
@@ -166,9 +160,9 @@ convert(from, to, Finite(negative, mantissa, field))
     round_pack(to, negative, mantissa, (field + to.scale) - from.offset)
   else pack(to, negative, 0, 0)
 
-# The product of two unpacked operands, as a pattern. An infinity times zero
-# has no product; every other infinite case is an infinity with the product's
-# sign.
+# Multiplies two unpacked operands and returns a pattern. An infinity times zero
+# gives the NaN. Any other product with an infinity is an infinity with the
+# product's sign.
 mul_unpacked : (Format, Unpacked, Unpacked) -> Nat
 mul_unpacked(fmt, NaN, _) -> nan_bits(fmt)
 mul_unpacked(fmt, _, NaN) -> nan_bits(fmt)
@@ -180,15 +174,14 @@ mul_unpacked(fmt, Finite(s, _, _), Inf(t)) -> inf_bits(fmt, s ^ t)
 mul_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) ->
   round_pack(fmt, s ^ t, ma * mb, ea + eb + fmt.scale - fmt.offset * 2)
 
-# `x * y + z` on patterns of finite nonzero `x`, `y` and `z`, as a pattern:
-# the exact result rounded once, as musl's `fma` computes it on words. Each
-# significand is lifted to `precision + 1` bits with a clear lowest bit, so
-# their product, at most `2 * precision + 2` bits in two words, has two clear
-# low bits. The addend is aligned to it, and whichever operand is shifted
-# down keeps a sticky bit for what it loses. The sticky bit makes the
-# shifted operand odd and the other is even, so no sum lands on a rounding
-# boundary that the exact one is beside. The sum is normalized to 63 bits,
-# its lowest sticky, and rounded once to the format.
+# Computes `x * y + z` for patterns of finite nonzero numbers, rounded once. The
+# method is that of musl's `fma`. Each significand is shifted to `precision + 1`
+# bits with a clear lowest bit, so the product has at most `2 * precision + 2`
+# bits and two clear low bits. The addend is aligned to the product. If either
+# is shifted down, its lowest bit is set when any bit shifted out was. That
+# operand is then odd and the other even, so the sum can't land on a rounding
+# boundary when the exact sum is only near it. The sum is normalized to 63 bits,
+# keeps a sticky lowest bit, and is rounded to the format.
 #
 # An exponent `e` here is a natural: a lifted significand `m` is
 # `m * 2^(e - lift(fmt))`, and a two-word sum `r` is `r * 2^(e - 2 lift(fmt))`.
@@ -202,12 +195,13 @@ fused(fmt, x, y, z) -> (
   rounded_words(fmt, negative, magnitude, e)
 )
 
-# `offset + 1` for the lift and 128 more to keep every exponent natural.
+# Returns the offset of the exponents in `fused`: `offset + 1` for the shifted
+# significand, plus 128 so that no exponent goes below zero.
 lift : Format -> Nat
 lift(fmt) -> fmt.offset + 129
 
-# The sign, the significand shifted to `precision + 1` bits, and its
-# exponent; a subnormal's significand is normalized.
+# Returns the sign, the significand shifted to `precision + 1` bits, and its
+# exponent. The significand of a subnormal is normalized.
 lifted : (Format, U64) -> (Bool, U64, Nat)
 lifted(fmt, w) -> (
   hidden = U64.wrap(fmt.hidden)
@@ -221,9 +215,9 @@ lifted(fmt, w) -> (
   else (negative, (fraction | hidden) << 1, field + 128)
 )
 
-# The product `p` at exponent `e` and the addend `mz` at `ez`, both in the
-# product's units, summed exactly but for a sticky bit: the sign of the sum,
-# its magnitude, and its exponent.
+# Adds the product `p` at exponent `e` and the addend `mz` at `ez`. Returns the
+# sign, magnitude and exponent of the sum. It is exact except that a sticky bit
+# stands for any bits shifted out.
 aligned : (Wide, Nat, U64, Nat, Bool, Bool) -> ((Bool, Wide), Nat)
 aligned(p, e, mz, ez, sp, sz)
   if ez > e & ez - e < 64 then
@@ -237,7 +231,7 @@ signed_sum(a, sa, b, sb)
   if less(a, b) then (sb, sub(b, a))
   else (sa, sub(a, b))
 
-# `w` shifted down by `n`, its lowest bit set if any bit shifted out was.
+# Shifts `w` down by `n` and sets the lowest bit if any bit shifted out was set.
 sticky_word : (U64, Nat) -> U64
 sticky_word(w, 0) -> w
 sticky_word(w, n) -> if n < 64 then (w >> n) | nonzero(w << (64 - n)) else nonzero(w)
@@ -251,8 +245,9 @@ sticky_down((high, low), n)
 nonzero : U64 -> U64
 nonzero(w) -> if w == 0 then 0 else 1
 
-# The sum `r * 2^(e - 2 lift)` rounded once to the format, with the sign
-# `negative`. An exact zero is `+0`, as round to nearest makes it.
+# Rounds the sum `r * 2^(e - 2 lift)` once to the format, with the sign
+# `negative`. An exact zero gives `+0`, as the standard requires when rounding
+# to nearest.
 rounded_words : (Format, Bool, Wide, Nat) -> U64
 rounded_words(_, _, (0, 0), _) -> 0
 rounded_words(fmt, negative, (0, low), e)
@@ -268,10 +263,11 @@ rounded_words(fmt, negative, (high, low), e) -> (
   rounded_top(fmt, negative, top, (e + 64) - shift)
 )
 
-# `r * 2^(e - 2 lift)` for `2^62 <= r < 2^63`, whose lowest bit is sticky,
-# rounded to nearest, ties to even. The value's biased exponent field is
-# `e + 63 + offset - precision - 2 lift`; at the maximum or past it the
-# result is infinite, and below one it is subnormal and rounds lower.
+# Rounds `r * 2^(e - 2 lift)` to nearest, ties to even, for `2^62 <= r < 2^63`
+# with a sticky lowest bit. The biased exponent field is
+# `e + 63 + offset - precision - 2 lift`. The result is infinite when that is
+# `field_max` or more. When it is below one, the result is subnormal and keeps
+# fewer bits.
 rounded_top : (Format, Bool, U64, Nat) -> U64
 rounded_top(fmt, negative, r, e) -> (
   sign = if negative then U64.wrap(fmt.sign) else 0
@@ -289,7 +285,8 @@ rounded_top(fmt, negative, r, e) -> (
   else sign
 )
 
-# Whether `r` with its low `n` bits dropped rounds up, ties to even.
+# Returns 1 if `r` rounds up when its low `n` bits are dropped, ties to even,
+# and 0 otherwise.
 round_up : (U64, Nat) -> U64
 round_up(r, n) -> (
   half = 1 << (n - 1)
@@ -297,10 +294,10 @@ round_up(r, n) -> (
   if dropped > half | (dropped == half & ((r >> n) & 1) == 1) then 1 else 0
 )
 
-# The quotient of two unpacked operands, as a pattern. Two infinities or two
-# zeros have no quotient; an infinity over a finite is infinite, a finite over
-# an infinity is zero, and a nonzero finite over zero is infinite, each with
-# the quotient's sign.
+# Divides two unpacked operands and returns a pattern. Two infinities or two
+# zeros give the NaN. An infinity divided by a finite number is infinite, a
+# finite number divided by an infinity is zero, and a nonzero finite number
+# divided by zero is infinite, each with the quotient's sign.
 div_unpacked : (Format, Unpacked, Unpacked) -> Nat
 div_unpacked(fmt, NaN, _) -> nan_bits(fmt)
 div_unpacked(fmt, _, NaN) -> nan_bits(fmt)
@@ -310,11 +307,10 @@ div_unpacked(fmt, Finite(s, _, _), Inf(t)) -> pack(fmt, s ^ t, 0, 0)
 div_unpacked(fmt, Finite(_, 0, _), Finite(_, 0, _)) -> nan_bits(fmt)
 div_unpacked(fmt, Finite(s, _, _), Finite(t, 0, _)) -> inf_bits(fmt, s ^ t)
 div_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) -> (
-  # The dividend is scaled up to the working width, so a divisor of the
-  # precision leaves a quotient with three bits to spare, and
-  # `with_remainder` puts the inexactness two or more places below the last
-  # kept bit. Scaling to a width rather than by a fixed amount keeps every
-  # intermediate within it.
+  # The dividend is scaled up to `width`, so the quotient has at least three
+  # more bits than the precision. The bit that `with_remainder` adds is then two
+  # or more places below the last kept bit. Scaling to a width instead of by a
+  # fixed amount limits the size of every intermediate.
   lift = width(fmt) - bit_length(ma)
   scaled = ma * 2.pow(lift)
   quotient = scaled / mb
@@ -326,10 +322,10 @@ div_unpacked(fmt, Finite(s, ma, ea), Finite(t, mb, eb)) -> (
   )
 )
 
-# The square root of an unpacked operand, as a pattern. A negative value other
-# than `-0` has no root; `-0` is its own root, as is `+Inf`. The power of two
-# must be even before it halves, so an odd `field - offset` moves one factor
-# of two into the mantissa.
+# Computes the square root of an unpacked operand and returns a pattern. A
+# negative value other than `-0` gives the NaN, and `-0` and `+Inf` are returned
+# unchanged. The exponent must be even so that it can be halved, so an odd
+# `field - offset` moves one factor of two into the mantissa.
 sqrt_unpacked : (Format, Unpacked) -> Nat
 sqrt_unpacked(fmt, NaN) -> nan_bits(fmt)
 sqrt_unpacked(fmt, Inf(False)) -> inf_bits(fmt, False)
@@ -399,16 +395,18 @@ add_aligned(fmt, s, xa, t, xb, e)
 with_remainder : (Nat, Nat) -> Nat
 with_remainder(truncated, remainder) -> truncated * 2 + (remainder > 0).to_nat()
 
-# The pattern nearest to `mantissa * 2^(exponent - scale)`, ties to even. The
-# scale is three offsets so that no exact result's exponent goes negative: a
-# sum's is its field plus two offsets, a product's the fields' sum plus one,
-# and a quotient's, with the dividend scaled up, stays above one offset.
+# Returns the pattern nearest to `mantissa * 2^(exponent - scale)`, ties to
+# even. The scale is three offsets so that no exact result has an exponent below
+# zero. The exponent of a sum is its field plus two offsets, and that of a
+# product is the sum of the fields plus one offset. The exponent of a quotient,
+# whose dividend is scaled up, stays above one offset.
 round_pack : (Format, Bool, Nat, Nat) -> Nat
 round_pack(fmt, negative, 0, _) -> pack(fmt, negative, 0, 0)
 round_pack(fmt, negative, mantissa, exponent) ->
   fit(fmt, negative, mantissa, exponent, bit_length(mantissa))
 
-# Subnormals round at the position of the smallest subnormal.
+# Rounds to the format. A subnormal is rounded to a multiple of the smallest
+# subnormal.
 fit : (Format, Bool, Nat, Nat, Nat) -> Nat
 fit(fmt, negative, mantissa, exponent, w)
   if exponent + w + bias(fmt) >= fmt.scale + 2 then
@@ -422,9 +420,9 @@ fit(fmt, negative, mantissa, exponent, w)
 bias : Format -> Nat
 bias(fmt) -> (fmt.offset + 1) - fmt.precision
 
-# A normal result at field `exponent + width - (scale - bias + 1)`: the
-# precision's bits of mantissa, rounded when the exact one is wider and
-# shifted up when it is narrower.
+# Builds a normal result with the field `exponent + w - (scale - bias + 1)`,
+# where `w` is the number of bits in the mantissa. The mantissa is rounded when
+# it is wider than the precision and shifted up when it is narrower.
 normal : (Format, Bool, Nat, Nat, Nat) -> Nat
 normal(fmt, negative, mantissa, exponent, w)
   if w > fmt.precision then carry(
@@ -454,7 +452,7 @@ carry(fmt, negative, kept, field)
   if kept == fmt.hidden * 2 then overflow(fmt, negative, fmt.hidden, field + 1)
   else overflow(fmt, negative, kept, field)
 
-# A field at the maximum has no finite pattern: the result is infinite.
+# Returns an infinity when the field is at or above the maximum.
 overflow : (Format, Bool, Nat, Nat) -> Nat
 overflow(fmt, negative, kept, field)
   if field >= fmt.field_max then inf_bits(fmt, negative)
@@ -483,7 +481,8 @@ halved(n, low, middle, high)
   if n >= 2.pow(middle) then narrow(n, middle, high)
   else narrow(n, low, middle)
 
-# The integer root is twice the root of `n / 4`, or one more.
+# Returns the integer square root, which is twice the root of `n / 4`, or one
+# more.
 isqrt : Nat -> Nat
 isqrt(n) -> root(n)
 
@@ -494,11 +493,12 @@ root(n) -> (
   if (r + 1) * (r + 1) <= n then r + 1 else r
 )
 
-# How a fractional part rounds when the value becomes an integer.
+# A rule for rounding to an integer.
 Rounding : [Toward, Down, Up, Away, Even]
 
-# A finite value below the offset, rounded to an integer under a rule,
-# keeping the sign of a zero; one at or past it is already an integer.
+# Rounds a finite value to an integer by a rule and keeps the sign of a zero.
+# The field must be below the offset. A value whose field is the offset or more
+# is already an integer.
 rounded : (Format, Bool, Nat, Nat, Rounding) -> Nat
 rounded(fmt, negative, mantissa, field, rule) -> (
   unit = 2.pow(fmt.offset - field)
@@ -516,9 +516,9 @@ bump(Away, _, _, rest, unit) -> (rest * 2 >= unit).to_nat()
 bump(Even, _, whole, rest, unit) ->
   ((rest * 2 > unit) | ((rest * 2 == unit) & (whole % 2 == 1))).to_nat()
 
-# Truncation maps every magnitude below one, including subnormals, to zero,
-# and so every infinity and the NaN, which `integer` refuses. Above that
-# threshold every finite value has the hidden bit set.
+# Returns the magnitude of the integer part. A magnitude below one, including
+# any subnormal, gives zero. So do the infinities and the NaN, which `integer`
+# rejects. Every other value has the hidden bit set.
 truncated : (Format, Nat) -> Nat
 truncated({hidden, field_max, offset, precision, *}, bits) -> (
   field = bits / hidden % (field_max + 1)
@@ -528,8 +528,8 @@ truncated({hidden, field_max, offset, precision, *}, bits) -> (
   else mantissa / 2.pow(offset - field)
 )
 
-# The integer part of the value `bits`, given its magnitude cut to a whole
-# number, which `truncated` computes.
+# Returns the integer part of the value `bits`. `magnitude` is the result of
+# `truncated`.
 integer : (Format, Nat, Nat) -> Result(Int, [NotFinite])
 integer({hidden, field_max, sign, *}, bits, magnitude)
   if bits / hidden % (field_max + 1) == field_max then Error(NotFinite)
@@ -551,9 +551,9 @@ signed : (Bool, List(U8)) -> List(U8)
 signed(True, bytes) -> bytes.prepend('-')
 signed(False, bytes) -> bytes
 
-# The shortest decimal that rounds back to a positive value, and of those the
-# closest, ties to even: its digits, and the place of its point after the
-# first of them, offset by 1000.
+# Finds the shortest decimal that rounds back to a positive value. If several
+# are equally short, it takes the closest, ties to even. Returns the digits and
+# the position of the point, counted from the start of the digits, plus 1000.
 shortest : (Format, Nat, Nat) -> (List(U8), Nat)
 shortest(fmt, mantissa, field) -> (
   (n, power) = whole_or_shortest(fmt, mantissa, field)
@@ -561,8 +561,8 @@ shortest(fmt, mantissa, field) -> (
   (digits, digits.size() + power + 600)
 )
 
-# The decimal as `n * 10^(power - 400)`. A whole number below `2^precision` is
-# its own.
+# Returns the decimal `n * 10^(power - 400)` as `(n, power)`. A whole number
+# below `2^precision` is returned as it is.
 whole_or_shortest : (Format, Nat, Nat) -> (Nat, Nat)
 whole_or_shortest(fmt, mantissa, field) -> (
   places = fmt.offset - field
@@ -575,20 +575,21 @@ without_zeros : ((Nat, Nat)) -> (Nat, Nat)
 without_zeros((n, power)) ->
   if n % 10 == 0 & n > 0 then without_zeros((n / 10, power + 1)) else (n, power)
 
-# Raffaello Giulietti's Schubfach, "The Schubfach way to render doubles"
-# (2021). The value and the ends of the interval that rounds back to it are
-# scaled by one power of ten, so that the interval is wider than one and
-# narrower than ten. The answer is then a multiple of ten in it, if there is
-# one, or the integer beside the value.
+# Raffaello Giulietti's Schubfach, "The Schubfach way to render doubles" (2021).
+# The value and the ends of the interval that rounds back to it are scaled by
+# one power of ten, so that the interval is wider than one and narrower than
+# ten. The result is a multiple of ten in the interval if there is one, and
+# otherwise the integer next to the value.
 #
-# The value is lifted to four times its mantissa, so the ends are integers too.
-# An end is in the interval where the mantissa is even. A power of two has a
-# smaller gap below.
+# The mantissa is multiplied by four so that the ends are integers too. The ends
+# belong to the interval when the mantissa is even. Below a power of two the gap
+# to the next float is smaller.
 schubfach : (Format, Nat, Nat) -> (Nat, Nat)
 schubfach(fmt, mantissa, field) -> (
   closer = mantissa == fmt.hidden & field > 1
   lifted = field + 1075 - fmt.offset
-  # `floor(log10(2^(lifted - 1075)))`, or of three quarters of it, plus 400.
+  # `floor(log10(2^(lifted - 1075)))` plus 400, with three quarters of that
+  # power of two if `closer`.
   power = (lifted * 1262611 + 320414775 - (if closer then 524031 else 0)) / 4194304
   scale = add(power_of_ten(800 - power), (0, 3))
   shift = lifted + power_width(800 - power) - 2403
@@ -600,7 +601,8 @@ schubfach(fmt, mantissa, field) -> (
   chosen(below + open, middle, above - open, power)
 )
 
-# The decimal beside `middle / 4` that lies in `low / 4` to `high / 4`.
+# Returns the decimal next to `middle / 4` that is between `low / 4` and
+# `high / 4`.
 chosen : (U64, U64, U64, Nat) -> (Nat, Nat)
 chosen(low, middle, high, power) -> (
   floor = middle / 4
@@ -618,9 +620,10 @@ chosen(low, middle, high, power) -> (
   ((if up then floor + 1 else floor).to_nat(), power)
 )
 
-# `scale * n / 2^128`, its lowest bit set if anything was dropped. `scale` is a
-# little above the power of ten it stands for, and no value of either format
-# comes close enough above an integer for that to matter.
+# Computes `scale * n / 2^128` and sets the lowest bit if anything was dropped.
+# `scale` is slightly larger than the power of ten that it stands for. That
+# doesn't change the result, because no value of either format is close enough
+# above an integer.
 scaled_odd : (Wide, U64) -> U64
 scaled_odd((high, low), n) -> (
   (carried, _) = product(low, n)
@@ -628,8 +631,8 @@ scaled_odd((high, low), n) -> (
   whole | (if rest > 1 then 1 else 0)
 )
 
-# The top 128 bits of `10^(power - 400)`, or up to three less, for `power`
-# from 49 to 750. The highest bit is set.
+# Returns the top 128 bits of `10^(power - 400)`, or up to three less, for
+# `power` from 49 to 750. The highest bit is set.
 power_of_ten : Nat -> Wide
 power_of_ten(power) -> (
   place = power - 49
@@ -736,10 +739,10 @@ zeros(n) -> List.repeat('0', n)
 
 # --- Text at a chosen precision ---
 #
-# The three notations that take a digit count. `to_fixed` rounds at a
-# decimal place; `to_exponent` and `to_precision` round at a place relative
-# to the leading digit. Each rounds the exact value once, to nearest with
-# ties to even, as printf does, and writes no point when nothing follows it.
+# `to_fixed` rounds at a decimal place. `to_exponent` and `to_precision` round
+# at a place relative to the leading digit. Each rounds the exact value once, to
+# nearest with ties to even, as printf does, and omits the point when no digits
+# follow it.
 
 fixed : (Format, Unpacked, Nat) -> List(U8)
 fixed(fmt, Finite(negative, mantissa, field), places) -> (
@@ -759,8 +762,8 @@ exponent(fmt, Finite(negative, mantissa, field), places) -> (
 )
 exponent(fmt, other, _) -> text(fmt, other)
 
-# Plain from `0.0001` up to `10^count`, where every digit sits beside the
-# point, and in scientific notation outside that range.
+# Uses plain notation from `0.0001` up to `10^count`, and scientific notation
+# outside that range.
 precision : (Format, Unpacked, Nat) -> List(U8)
 precision(fmt, Finite(negative, mantissa, field), count) -> (
   wanted = count.max(1)
@@ -771,7 +774,8 @@ precision(fmt, Finite(negative, mantissa, field), count) -> (
 )
 precision(fmt, other, _) -> text(fmt, other)
 
-# Monus places each power on the correct side for either exponent sign.
+# Subtraction on `Nat` stops at zero, so each power is 1 on the side of the
+# division where it isn't needed.
 scaled : (Format, Nat, Nat, Nat, Nat) -> Nat
 scaled(fmt, mantissa, field, up, down) -> round_div(
   mantissa * 2.pow(field - fmt.offset) * 10.pow(up),
@@ -839,13 +843,13 @@ digits_of(n, width) -> (
   zeros(width - digits.size()).concat(digits)
 )
 
-# What a number's text spells. `Times(negative, digits, power)` is
-# `digits * 10^power` and `Over` is `digits / 10^power`, each negated where
+# A number parsed from text, before rounding. `Times(negative, digits, power)`
+# is `digits * 10^power` and `Over` is `digits / 10^power`, each negated if
 # `negative`.
 Spelled : [NotNumber, Infinite(Bool), Times(Bool, Nat, Nat), Over(Bool, Nat, Nat)]
 
-# Parsing: `NaN`, or an optional sign and then `Infinity` or digits with at
-# most one point among them and an optional exponent.
+# Parses `NaN`, or an optional sign followed by `Infinity` or by digits with at
+# most one point and an optional exponent.
 parse : List(U8) -> Result(Spelled, [Malformed])
 parse(['N', 'a', 'N']) -> Ok(NotNumber)
 parse(['-', *rest]) -> parse_magnitude(rest, True)
@@ -857,9 +861,10 @@ parse_magnitude(['I', 'n', 'f', 'i', 'n', 'i', 't', 'y'], negative) ->
   Ok(Infinite(negative))
 parse_magnitude(bytes, negative) -> parse_digits(bytes, negative, 0, 0, False, False)
 
-# `mark` is the count of bytes after the point, or zero before one. Subtracting
-# the bytes after the digits from it counts the digits after the point. The
-# digits stop at `word_digits` so that a short number's digits fit a word.
+# `mark` is the number of bytes after the point, or zero before a point is read.
+# Subtracting the bytes left after the digits gives the number of digits after
+# the point. This function stops at `word_digits` so that the digits of a short
+# number fit in a word.
 parse_digits : (List(U8), Bool, Nat, Nat, Bool, Bool) -> Result(Spelled, [Malformed])
 parse_digits([b, *rest], negative, n, mark, _, point)
   if n < word_digits & b.is_ascii_digit() then
@@ -870,7 +875,7 @@ parse_digits(bytes, negative, n, mark, True, point) ->
   parse_long_digits(bytes, negative, n, mark, point)
 parse_digits(_, _, _, _, _, _) -> Error(Malformed)
 
-# `10^18`, below which one more digit fits 64 bits.
+# `10^18`. A number below it still fits in 64 bits after one more digit.
 word_digits : Nat
 word_digits = 1000000000000000000
 
@@ -908,12 +913,12 @@ parse_exponent_digits([], negative, n, after, False, e, True) ->
   Ok(raised(negative, n, after, e))
 parse_exponent_digits(_, _, _, _, _, _, _) -> Error(Malformed)
 
-# `n * 10^e / 10^after`, as one power of ten.
+# Combines `n * 10^e / 10^after` into one power of ten.
 raised : (Bool, Nat, Nat, Nat) -> Spelled
 raised(negative, n, after, e)
   if e >= after then Times(negative, n, e - after) else Over(negative, n, after - e)
 
-# The nearest pattern to what a text spells, ties to even.
+# Returns the pattern nearest to a parsed number, ties to even.
 nearest : (Format, Spelled) -> Nat
 nearest(fmt, NotNumber) -> nan_bits(fmt)
 nearest(fmt, Infinite(negative)) -> inf_bits(fmt, negative)
@@ -921,7 +926,8 @@ nearest(fmt, Times(negative, n, power)) ->
   from_decimal(fmt, negative, n, 0, False, power)
 nearest(fmt, Over(negative, n, power)) -> from_decimal(fmt, negative, n, 0, True, power)
 
-# The nearest pattern to `n * 10^(e - after)`, the exponent's sign apart.
+# Returns the pattern nearest to `n * 10^(e - after)`, or to
+# `n * 10^(-e - after)` if `below`.
 from_decimal : (Format, Bool, Nat, Nat, Bool, Nat) -> Nat
 from_decimal(fmt, negative, 0, _, _, _) -> pack(fmt, negative, 0, 0)
 from_decimal(fmt, negative, n, after, below, e) -> (
@@ -931,9 +937,10 @@ from_decimal(fmt, negative, n, after, below, e) -> (
   else fraction(fmt, negative, n, down - up)
 )
 
-# The pattern nearest to `n * 10^(power - 400)`, for a normal value whose
-# product with 128 bits of the power decides the rounding. The exact product
-# is at least `floor` and less than four above it.
+# Returns the pattern nearest to `n * 10^(power - 400)`, or `Error(Unsure)` when
+# only an exact computation can decide it. This uses the top 128 bits of the
+# power, and it works only when `n` fits in a word and the result is normal. The
+# exact product is at least `floor` and less than four above it.
 estimate : (Format, Bool, Nat, Nat) -> Result(Nat, [Unsure])
 estimate(fmt, negative, n, power) -> (
   if n >= 0x10000000000000000 | power < 58 | power > 750 return Error(Unsure)
@@ -951,7 +958,7 @@ estimate(fmt, negative, n, power) -> (
   Ok(carry(fmt, negative, kept.to_nat(), raised_field - 1329 - shift))
 )
 
-# The high word without its lowest `n` bits, rounded to nearest, halves up.
+# Shifts the high word down by `n` bits, rounding to nearest with halves up.
 cut : (Wide, Nat) -> U64
 cut((high, _), n) -> ((high >> (n - 1)) + 1) >> 1
 
@@ -963,7 +970,8 @@ agrees(n, power) -> estimate(binary64, False, n, power) == Ok(
 )
 expect agrees(123456789012345678, 383) & agrees(1, 377) & agrees(7, 460)
 expect agrees(18446744073709551615, 480) & agrees(3, 400)
-# Halfway between two floats, too small to be normal, and past a word.
+# The first is halfway between two floats, the second is too small to be normal,
+# and the third doesn't fit in a word.
 expect estimate(binary64, False, 9007199254740993, 400) == Error(Unsure)
 expect estimate(binary64, False, 5, 76) == Error(Unsure)
 expect estimate(binary64, False, 18446744073709551616, 400) == Error(Unsure)

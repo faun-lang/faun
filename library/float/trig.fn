@@ -1,12 +1,11 @@
-# The integer half of `F64.sin` and `F64.cos`: the tables, the reductions
-# of a large argument, and the accurate path. `f64.fn` has the fast path,
-# which runs on the recognized float operations. This is a port of
-# CORE-MATH's correctly rounded binary64 sine and cosine
-# (https://core-math.gitlabpages.inria.fr/, `src/binary64/sin/sin.c` and
-# `src/binary64/cos/cos.c`); the tables, constants and the order of every
-# operation are theirs, which is what their error bounds are proved for.
-# Their 128-bit words are pairs of `U64` halves here, wrapping where C's
-# `u128` would.
+# The integer half of `F64.sin` and `F64.cos`: the tables, the reductions of a
+# large argument, and the accurate path. `f64.fn` has the fast path, which runs
+# on the recognized float operations. This is a port of CORE-MATH's correctly
+# rounded binary64 sine and cosine (https://core-math.gitlabpages.inria.fr/,
+# `src/binary64/sin/sin.c` and `src/binary64/cos/cos.c`). The tables, the
+# constants and the order of operations are theirs, because their proofs of the
+# error bounds depend on them. Their 128-bit words are pairs of `U64` halves
+# here, which wrap where C's `u128` would.
 #
 # Copyright (c) 2026 Paul Zimmermann and Alexei Sibidanov
 #
@@ -34,14 +33,15 @@ export {accurate, coarse, fine, reduce_large, Wave.*}
 
 Wave : [Sine, Cosine]
 
-# The bits of `x` from `n` up, for `n < 128`.
+# Shifts the value down by `n` bits, for `n < 128`.
 shift_down : (Wide, Nat) -> Wide
 shift_down((high, low), n)
   if n >= 64 then (0, high >> (n - 64))
   else (high >> n, (low >> n) | (high << (64 - n)))
 
-# CORE-MATH's `mhUU`: the high half of a 128-bit product, without the
-# product of the low halves or the carries out of the cross terms.
+# Computes the high half of the product of two 128-bit words. Like CORE-MATH's
+# `mhUU`, it ignores the product of the low halves and the carries out of the
+# cross terms.
 high : (Wide, Wide) -> Wide
 high((ah, al), (bh, bl)) -> (
   (cross1, _) = product(ah, bl)
@@ -49,8 +49,8 @@ high((ah, al), (bh, bl)) -> (
   add(add(product(ah, bh), (0, cross1)), (0, cross2))
 )
 
-# A word of `inverse_two_pi` shifted up by `f` bits, taking the top of the
-# next word, for `f < 64`.
+# Shifts a word of `inverse_two_pi` up by `f` bits, for `f < 64`, and fills the
+# bottom from the top of the next word.
 window : (U64, U64, Nat) -> U64
 window(word, next, f) -> (word << f) | (next >> (64 - f))
 
@@ -157,8 +157,8 @@ cosine_sum(field, m, c, s, False, sign) if !less(s, c) then
   cosine_round(field, m, sub(s, c), !sign)
 cosine_sum(field, m, c, s, False, sign) -> cosine_round(field, m, sub(c, s), sign)
 
-# The four arguments where the cosine is too close to halfway for the
-# accurate path, with their correctly rounded results.
+# Rounds the cosine. For four arguments the exact cosine is too close to halfway
+# for the accurate path, so `cosine_exception` has their results.
 cosine_round : (Nat, U64, Wide, Bool) -> U64
 cosine_round(field, m, c is (_, low), sign)
   if low + 5 > 3 then to_pattern(c, sign)

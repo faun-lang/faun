@@ -144,7 +144,8 @@ export {
   PresentError,
 }
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here.
+# A program runs as `start!(main!)`, so this signature gives the type of
+# `main!`.
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
   stdin: Stdin,
@@ -176,9 +177,9 @@ Host : {
   stdin: Stdin,
   stdout: Stdout,
   stderr: Stderr,
-  # The files beneath where the program runs.
+  # The files under the working directory.
   files: Files,
-  # The directories beneath where the program runs, to list and inspect.
+  # The directories under the working directory, to list and inspect.
   directories: Directories,
   # Cryptographically secure random bytes.
   entropy: Entropy,
@@ -192,7 +193,7 @@ Host : {
   watchers: Watchers,
   # Requests to stop the program, for a watcher.
   stop_requests: StopRequests,
-  # The monotonic clock: moments to measure between, never the time of day.
+  # The clock for measuring elapsed time.
   monotonic_clock: MonotonicClock,
   # The clock for reading the date and time of day.
   wall_clock: WallClock,

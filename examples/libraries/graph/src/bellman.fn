@@ -1,18 +1,17 @@
-# Bellman and Ford's cheapest paths, which allow negative weights: every
-# edge relaxed once a round, as many rounds as there are nodes less one,
-# after which no cheapest path can improve; a round more that still
-# improves one has found a cycle whose weights sum below zero, and no
-# path through it has a cheapest cost.
+# The Bellman-Ford algorithm for cheapest paths, which allows negative weights.
+# Each round relaxes every edge once. After as many rounds as there are nodes, a
+# cost that can still fall shows that a cycle has weights that sum below zero,
+# and then the paths through it have no cheapest cost.
 
 import edge {Walkable}
 import dijkstra {Weight}
 
 export {bellman_ford}
 
-# The least cost of a path from `source` to each node, with
-# `Error(Unreachable)` for nodes that have no path from the source.
-# Returns `Error(InvalidSource)` if the source does not exist, or
-# `Error(NegativeCycle)` if a cycle the source reaches costs less than zero.
+# Returns the least cost of a path from `source` to each node, with
+# `Error(Unreachable)` for nodes that have no path from it. Returns
+# `Error(InvalidSource)` if the source does not exist, or `Error(NegativeCycle)`
+# if a cycle that the source reaches costs less than zero.
 bellman_ford :
   (g, Nat) -> Result(List(Result(e, [Unreachable])), [InvalidSource, NegativeCycle])
     where Walkable(g, e) & Weight(e)
@@ -24,7 +23,7 @@ bellman_ford(graph, source) -> (
   if relaxed(graph, costs).changed then Error(NegativeCycle) else Ok(costs)
 )
 
-# Every edge relaxed once, in order, and whether any cost fell.
+# Relaxes every edge once, in order, and returns the costs and whether any fell.
 relaxed : (g, List(Result(e, [Unreachable]))) ->
   {costs: List(Result(e, [Unreachable])), changed: Bool}
     where Walkable(g, e) & Weight(e)

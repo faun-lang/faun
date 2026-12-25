@@ -1,5 +1,5 @@
-# Throws whatever would have beaten the opponent's last throw, and opens
-# with Rock. The only bot whose opener differs from its answer.
+# Throws whatever would have beaten the opponent's last throw, and opens with
+# Rock.
 
 export {BeatLast}
 

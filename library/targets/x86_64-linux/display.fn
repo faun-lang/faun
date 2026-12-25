@@ -1,5 +1,5 @@
-# A connection to the Wayland compositor, and memory to share with it, over what
-# the system provides. The `wayland` library opens windows with them.
+# Connections to the Wayland compositor, and memory to share with it. The
+# `wayland` library opens windows with them.
 
 import shared.types {Chunk, CloseError, WatchError, WriteError}
 import shared.streams {filled}
@@ -44,9 +44,9 @@ Display : [Display].(
   share!(_, size) -> sized!(opened(memory_file!("faun".to_utf8().append(0))), size)
 )
 
-# The value of the environment's entry that starts with `prefix`, from the
-# entry at `index`.
-# Linux keeps no more entries than this, and none longer.
+# Returns the value of the environment's entry that starts with `prefix`,
+# searching from the entry at `index`. The search stops after 131072 entries.
+# Linux limits an entry to as many bytes.
 variable! : (List(U8), Nat) => Result(List(U8), [Missing])
 variable!(_, index) if index >= 131072 then Error(Missing)
 variable!(prefix, index) -> (
@@ -105,8 +105,8 @@ display_error(13) -> Denied
 display_error(111) -> Refused
 display_error(code) -> Other(code)
 
-# A connection to the Wayland compositor, which never waits but in `wait!`.
-# Close it with `close!`.
+# A connection to the Wayland compositor. Only `wait!` waits. Call `close!` when
+# finished.
 DisplaySocket : [DisplaySocket(Handle)].(
   # Has the watcher report under the key when the compositor sends something or
   # has room for more. Closes the connection on failure.
@@ -174,23 +174,24 @@ SharedMemory : [SharedMemory(Handle)].(
   resize!(SharedMemory(file), size) ->
     outcome(file.resize!(within(size))).map(|_| {}).map_error(write_error)
 
-  # Closes the program’s handle to the shared memory.
+  # Closes the program's handle to the shared memory.
   close! : SharedMemory => Result({}, CloseError)
   close!(SharedMemory(file)) ->
     outcome(file.close!()).map(|_| {}).map_error(close_error)
 )
 
-# The most memory a program shares, a terabyte, which keeps a size within what
-# Linux reads.
+# The most memory that a program can share: 2^40 bytes, a size that Linux
+# accepts.
 largest_memory : Nat
 largest_memory = 1099511627776
 
-# A size or place, which the caller has checked is no larger than
-# `largest_memory`, as a number the system reads.
+# Converts a size or position to a number that the system reads. The caller has
+# checked that it is at most `largest_memory`.
 within : Nat -> Nat
 within(value) -> value.min(largest_memory)
 
-# A write that ends within a number writes that number again with the rest.
+# If a write ends partway through a number, writes that number again with the
+# rest.
 written! : (Handle, Nat, List(U32)) => Result({}, WriteError)
 written!(_, _, []) -> Ok({})
 written!(_, place, _) if place > largest_memory then Error(NoSpace)

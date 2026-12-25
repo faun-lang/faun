@@ -1,25 +1,21 @@
-//! Rejects an expression that the grammar reads where it cannot stand.
+//! Rejects expressions that the grammar allows but the language doesn't.
 //!
-//! What an expression is for shows only after it, or around it, so the
-//! grammar reads more than the language has. Once a tree is whole, one walk
-//! over it holds these rules:
+//! The parser reads patterns as expressions, so it also accepts `x = _`. Once
+//! the tree is complete, [`validate`] walks it and rejects:
 //!
-//! - **A pattern's form is no value.** `_`, `==name`, `1..3` and a `*` alone
-//!   are in the tree only because a pattern is read as an expression.
-//! - **A step is not skipped unseen.** `f(x)?`, `f!(x)` and a `return` may not
-//!   be on the right of `&` or `|`, or in a guard. A branch of an `if` or an
-//!   arm may have one, since a reader sees there that it is chosen.
-//! - **A `return` leaves a line,** never an expression inside one: a block may
-//!   return early only where it is itself the whole value of a line or a body.
-//! - **Arms belong to an `is`.** `(A then 1)` alone has no value to match.
-//! - **Alternatives are grouped.** `x is A | B` reads `B` as a condition, and
-//!   `|A(n) | B(n, _)| n` reads it as the lambda's body.
+//! - a pattern used as a value, such as `x = _` or `x = 1..3`
+//! - a `?`, an effect or a `return` that is easy to miss because it might not
+//!   run: on the right of `&` or `|`, as in `is_ready & save!(x)`, or in a guard
+//! - a `return` inside a larger expression, as in `1 + (if x > 0 return 2 …)`
+//! - arms without a value to match: `(A then 1)` instead of `x is (A then 1)`
+//! - alternatives without parentheses, as in `x is A | B`, where `B` is read as
+//!   a separate condition
 //!
-//! One error is reported, the first the walk meets: what is wrong with a form
-//! comes before what is wrong inside it, and then the order is the one
-//! written, but for a type's examples, which come after its methods. A line
-//! whose value nothing reads is reported apart, by [`discarded_values`], since
-//! most follow from an error in a name or a type.
+//! It stops at the first error. It checks an expression before the ones inside
+//! it, from left to right, and a type's methods before its `expect` lines.
+//!
+//! [`discarded_values`] finds lines of a block that do nothing, such as `a + 1`.
+//! A misspelled name can cause one, so the compiler reports unknown names first.
 
 use super::ast::{
     BinaryOp, Bound, Clause, Expr, ExprId, ExprKind, Item, MethodItem, Name, NumeralKind, Results,
@@ -34,25 +30,28 @@ use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::conditions::{self, Skipped, Test};
 use faun_diagnostics::syntax::patterns as pattern_errors;
 
-/// Whether an expression is the whole value of a line or a body, as the
-/// branches of one that is are too. Only there may a block return early.
+/// Whether an expression is all of a line or of a function's body. A block
+/// can return early only if it is: `x = (…)` can, and `x = 1 + (…)` can't.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Extent {
     Whole,
     Inner,
 }
 
-/// Where an expression stands, which decides what it may be.
+/// The context of an expression. It decides whether a `return`, a `?` or an
+/// effect is allowed there.
 #[derive(Clone, Copy, Debug)]
 struct Place {
     extent: Extent,
-    /// The outermost reason that a step here might be skipped.
+    /// Why the expression might not run, for example because it's on the right
+    /// of `&`. If there are several reasons, this is the outermost.
     skipped: Option<Skipped>,
 }
 
 impl Place {
-    /// The body of a clause or a lambda, whose steps are its own: they are
-    /// taken where it is called.
+    /// The body of a function or a lambda. What surrounds a lambda doesn't
+    /// matter: `a & xs.all(|x| f(x)?)` is allowed, because the `?` returns from
+    /// the lambda.
     const BODY: Self = Self {
         extent: Extent::Whole,
         skipped: None,
@@ -79,8 +78,8 @@ impl Place {
         }
     }
 
-    /// The error for a `return` here, `inside` where it is inside another
-    /// expression.
+    /// Returns the error for a `return` in this place, if it isn't allowed.
+    /// `inside` creates the error for one that is part of a larger expression.
     fn refuses_return(self, inside: fn() -> Message) -> Option<Message> {
         match (self.skipped, self.extent) {
             (Some(Skipped::ClauseGuard | Skipped::ArmGuard), _) => {
@@ -94,7 +93,6 @@ impl Place {
 
 type Checked = Result<(), SyntaxError>;
 
-/// Checks the expressions of every clause and example in `items`.
 pub(crate) fn validate(items: &[Item], tree: &Tree, source: &str) -> Checked {
     let walk = Walk { tree, source };
     items.iter().try_for_each(|item| match item {
@@ -110,8 +108,8 @@ pub(crate) fn validate(items: &[Item], tree: &Tree, source: &str) -> Checked {
     })
 }
 
-/// Whether `expr` takes a step, which no guard may. A lambda's steps are its
-/// own, taken where it is called.
+/// Whether evaluating `expr` can run an effect or a `?`. Those in a lambda
+/// don't count, because they run when the lambda is called.
 pub(crate) fn takes_step(tree: &Tree, expr: ExprId, source: &str) -> bool {
     if matches!(tree[expr].kind, ExprKind::Lambda(..) | ExprKind::Section(_)) {
         return false;
@@ -126,11 +124,12 @@ pub(crate) fn takes_step(tree: &Tree, expr: ExprId, source: &str) -> bool {
     Walk { tree, source }.step(expr).is_some() || tree.try_for_each_child(expr, within).is_err()
 }
 
-/// The lines of the tree's blocks whose values nothing reads, in source order.
+/// Returns the lines of blocks that compute a value and don't use it, in
+/// source order.
 pub(crate) fn discarded_values(tree: &Tree, source: &str) -> Vec<Discard> {
     let mut discards: Vec<_> = tree
         .blocks()
-        // The last line's value is the block's.
+        // The last line is the block's result.
         .filter_map(|lines| tree[lines].split_last())
         .flat_map(|(_, before)| before)
         .filter_map(|&line| match line {
@@ -151,7 +150,6 @@ struct Walk<'a> {
 }
 
 impl<'a> Walk<'a> {
-    /// Errors in a type's examples are reported after those in its methods.
     fn methods(self, methods: &[MethodItem]) -> Checked {
         let clauses = methods.iter().filter_map(|method| match method {
             MethodItem::Clause(clause) => Some(clause),
@@ -170,8 +168,9 @@ impl<'a> Walk<'a> {
         self.results(clause.results, Skipped::ClauseGuard, Place::BODY)
     }
 
-    /// `guard` says whose guards these are. The parser gives only an arm a
-    /// `return` as its result.
+    /// Checks the guards and results of a clause or an arm. `guard` is the reason
+    /// to give for a `?` or an effect in a guard. Only an arm can have a `return`
+    /// as its result, as in `None return 0`.
     fn results(self, results: Results, guard: Skipped, place: Place) -> Checked {
         for branch in self.tree.branches(results) {
             if let Some(condition) = branch.guard {
@@ -218,7 +217,7 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// Checks the `return` that an arm or a line at `place` is.
+    /// Checks the `return` of an arm, or of a line such as `if n > 9 return 9`.
     fn returned(self, early_return: ExprId, place: Place, inside: fn() -> Message) -> Checked {
         let Expr { span, kind } = self.tree[early_return];
         let ExprKind::Return(value) = kind else {
@@ -269,7 +268,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Checks `expr` itself, and not what is inside it.
+    /// Checks `expr` but not the expressions inside it.
     fn itself(self, expr: ExprId, place: Place) -> Checked {
         if let Some(error) = self.no_value(expr) {
             return Err(error);
@@ -287,7 +286,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The error for `expr` itself where it is a form that has no value.
+    /// Returns an error if `expr` is a pattern, or arms without an `is`.
     fn no_value(self, expr: ExprId) -> Option<SyntaxError> {
         let Expr { span, kind } = self.tree[expr];
         let ExprKind::Arms(arms) = kind else {
@@ -301,7 +300,8 @@ impl<'a> Walk<'a> {
         ))
     }
 
-    /// The error for `expr` itself where only a pattern may be written so.
+    /// Returns an error if `expr` can only be a pattern, such as `_`, `1..3` or
+    /// `[a, *]`.
     fn pattern_as_value(self, expr: ExprId) -> Option<SyntaxError> {
         let Expr { span, kind } = self.tree[expr];
         let text = || span.text(self.source);
@@ -335,7 +335,7 @@ impl<'a> Walk<'a> {
         Some(SyntaxError::late(LateCheck::PatternAsValue, at, message))
     }
 
-    /// The call that lists the numbers of a range with two natural ends.
+    /// Returns `List.range(3).map(|x| x + 1)` for `1..3`, to suggest in an error.
     fn listed_range(self, start: Option<Bound>, end: Option<Bound>) -> Option<String> {
         let natural = |bound: Bound| {
             (!bound.negative && bound.numeral.kind == NumeralKind::Number)
@@ -354,7 +354,8 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// The call for `[0..9]`, which lists a range's numbers in other languages.
+    /// Returns `List.range(3).map(|x| x + 1)` for `[1..3]`, which is how some
+    /// languages write that list.
     fn lone_range(self, elements: Run<ExprId>) -> Option<String> {
         let &[only] = &self.tree[elements] else {
             return None;
@@ -365,7 +366,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The first `*` in a list's rest with no list after it.
+    /// Finds the first `*` with no list after it, as in `[a, *]`.
     fn unnamed_copy(self, rest: ExprId) -> Option<Span> {
         let (front, last) = match self.tree[rest].kind {
             ExprKind::Ending(front, last) => (front, &self.tree[last]),
@@ -383,7 +384,7 @@ impl<'a> Walk<'a> {
             .map(|star| self.tree[star].span)
     }
 
-    /// The code at `whole` with `name` after the `*` at `star`.
+    /// Returns the code with `name` after the star: `[a, *list]` for `[a, *]`.
     fn named_copy(self, whole: Span, star: Span, name: &str) -> Option<String> {
         let mut code = short(whole, self.source)?.to_owned();
         let after_star = usize::try_from(star.end - whole.start).expect("u32 fits usize");
@@ -391,8 +392,7 @@ impl<'a> Walk<'a> {
         Some(code)
     }
 
-    /// Rejects `test | tag`, whose tag was to be another alternative of the
-    /// test.
+    /// Rejects `x is A | B`, where `B` was probably meant as an alternative.
     fn no_alternative(self, left: ExprId, right: ExprId) -> Checked {
         let Some(test) = self.last_test(left) else {
             return Ok(());
@@ -408,7 +408,7 @@ impl<'a> Walk<'a> {
         ))
     }
 
-    /// The test that `expr` ends in: `x is A` in `y & x is A`.
+    /// Returns the `is` at the end of `expr`: `x is A` for `y & x is A`.
     fn last_test(self, expr: ExprId) -> Option<Test<'a>> {
         match self.tree[self.tree.bare(expr)].kind {
             ExprKind::Is(value, pattern) => Some(Test {
@@ -424,8 +424,9 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `|A(n) | B(n, _)| n`, where `error` is that an alternative, read as
-    /// the start of the body, has what only a pattern can.
+    /// `|A(n) | B(n, _)| n` is read as a lambda with the parameter `A(n)` and the
+    /// body `B(n, _) | n`, where `_` is an error. Returns a better error, which
+    /// suggests `|(A(n) | B(n, _))| n`.
     fn ungrouped_parameter(self, lambda: ExprId, error: &SyntaxError) -> Option<SyntaxError> {
         if error.late != Some(LateCheck::PatternAsValue) {
             return None;
@@ -435,7 +436,7 @@ impl<'a> Walk<'a> {
             .then(|| SyntaxError::late(LateCheck::UngroupedAlternative, at, message))
     }
 
-    /// The step that `expr` itself is.
+    /// Returns the `?` or effect call that `expr` is, ignoring any inside it.
     fn step(self, expr: ExprId) -> Option<Step> {
         let Expr { span, kind } = self.tree[expr];
         if matches!(kind, ExprKind::Try(_)) {
@@ -446,8 +447,7 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// A `?` or an effect's call, which a reader counts on running where it is
-/// written.
+/// A `?` or a call to an effect, as in `f(x)?` and `print!(x)`.
 #[derive(Clone, Copy)]
 enum Step {
     Try(Span),
@@ -455,7 +455,7 @@ enum Step {
 }
 
 impl Step {
-    /// The error for this step where `place` might skip it.
+    /// Returns the error for a step that might not run. `place` says why.
     fn error(self, place: Skipped, source: &str) -> SyntaxError {
         let (span, message) = match self {
             Self::Try(span) => (span, conditions::skipped_try(place)),

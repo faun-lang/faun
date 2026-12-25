@@ -69,8 +69,8 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 - A name is relative to where the program starts. A zero byte returns
   `Error(Malformed)` before the system sees the name. A path that leaves the
-  working directory returns `Error(Escapes)`. On sim65 the check covers
-  absolute paths and `..` components only.
+  working directory returns `Error(Escapes)`, or `Error(Denied)` on macOS 15.
+  On sim65 the check covers absolute paths and `..` components only.
 - What a file is opened for is its type: `open!` returns an `InputFile`,
   `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
   method that opening it that way would refuse.

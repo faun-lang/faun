@@ -26,10 +26,12 @@ export {
   split,
 }
 
-# A match in a `Str`: its byte offsets, `end` past its last, and its text.
+# A match in a `Str`: the byte offset where it starts, the one after its last
+# byte, and its text.
 Found = {start: Nat, end: Nat, text: Str}
 
-# Why a pattern could not be read, and the byte offset where reading stopped.
+# The reason that a pattern could not be read, and the byte offset of the
+# problem.
 InvalidPattern = [InvalidPattern({at: Nat, problem: Problem})]
 
 # A pattern that is ready to match.
@@ -39,7 +41,7 @@ InvalidPattern = [InvalidPattern({at: Nat, problem: Problem})]
 # known only as the program runs.
 Regex : {source: Str, search: Search, groups: Groups}.(
   # Compiles the pattern, or returns `Error(InvalidPattern(_))` with the place
-  # and the cause where the text is not a pattern.
+  # and the cause when it is not valid.
   compile : Str -> Result(Regex, InvalidPattern)
   compile(source) -> (
     tree = parse(source.to_utf8()).map_error(InvalidPattern)?
@@ -82,8 +84,8 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   expect Regex.compile("[0-9]+").map(.is_match("route 66")) == Ok(True)
   expect Regex.compile("^[0-9]+").map(.is_match("route 66")) == Ok(False)
 
-  # Returns the leftmost-longest match in `text`, or `Error(Missing)` where
-  # there is none.
+  # Returns the leftmost-longest match in `text`, or `Error(Missing)` when there
+  # is none.
   find : (Regex, Str) -> Result(Found, [Missing])
   find(regex, text) -> (
     bytes = text.to_utf8()
@@ -134,14 +136,14 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   expect Regex.compile("(\\w+)=(\\d+)").map(.capture_all("a=1, b=22"))
     == Ok([["a", "1"], ["b", "22"]])
 
-  # Returns how many matches `find_all` finds.
+  # Returns the number of matches that `find_all` finds.
   count : (Regex, Str) -> Nat
   count(regex, text) -> regex.count_utf8(text.to_utf8())
   expect Regex.compile("agggtaaa|tttaccct").map(.count("agggtaaatttaccctagggtaa"))
     == Ok(2)
 
-  # Returns `text` with every match replaced by `with`, in which no character
-  # is special. See also `map_matches`.
+  # Returns `text` with every match replaced by `with`, which is inserted
+  # exactly as it is. See also `map_matches`.
   replace_all : (Regex, Str, Str) -> Str
   replace_all(regex, text, with) ->
     Str.from_utf8(regex.replace_all_utf8(text.to_utf8(), with.to_utf8())).ok_or(text)
@@ -149,10 +151,10 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   expect Regex.compile("<[^>]*>").map(.replace_all("<b>bold</b> text", ""))
     == Ok("bold text")
 
-  # Returns `text` with every match replaced by what `change` returns for it.
+  # Returns `text` with every match replaced by the result of `change`.
   #
-  # `change` runs from left to right. It takes the text of the match and of
-  # each group, as `capture` returns them.
+  # `change` runs on the matches from left to right. It takes the text of the
+  # match and of each group, as `capture` returns them.
   map_matches : (Regex, Str, (Str, List(Str)) -> Str) -> Str
   map_matches(regex, text, change) -> (
     bytes = text.to_utf8()
@@ -184,21 +186,21 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   is_match_utf8(regex, bytes) -> regex.find_utf8(bytes).is_ok()
   expect Regex.compile("b").map(.is_match_utf8("abba".to_utf8())) == Ok(True)
 
-  # Returns the place of the leftmost-longest match in the UTF-8 `bytes`, or
-  # `Error(Missing)` when there is none.
+  # Returns the byte offsets of the leftmost-longest match in the UTF-8 `bytes`,
+  # or `Error(Missing)` when there is none.
   find_utf8 : (Regex, List(U8)) -> Result(Match, [Missing])
   find_utf8(Regex({search, *}), bytes) -> first(search, bytes)
   expect Regex.compile("b+").map(.find_utf8("abba".to_utf8()))
     == Ok(Ok({start: 1, end: 3}))
 
-  # Returns the place of every match in the UTF-8 `bytes`, as `find_all` finds
-  # them.
+  # Returns the byte offsets of every match in the UTF-8 `bytes`, the same ones
+  # that `find_all` finds.
   find_all_utf8 : (Regex, List(U8)) -> List(Match)
   find_all_utf8(regex, bytes) ->
     regex.fold_matches_utf8(bytes, [], |all, place| all.append(place))
   expect Regex.compile("b").map(.find_all_utf8("abba".to_utf8()).size()) == Ok(2)
 
-  # Returns how many matches the UTF-8 `bytes` have, as `count` counts them.
+  # Returns the number of matches in the UTF-8 `bytes`, as `count` does.
   count_utf8 : (Regex, List(U8)) -> Nat
   count_utf8(regex, bytes) -> regex.fold_matches_utf8(bytes, 0, |count, _| count + 1)
   expect Regex.compile("\\n").map(.count_utf8("a\nb\nc".to_utf8())) == Ok(2)
@@ -241,7 +243,7 @@ replaced(regex, bytes, change) -> (
 found : (List(U8), Match) -> Found
 found(bytes, {start, end}) -> {start, end, text: text_at(bytes, {start, end})}
 
-# The text at `place`, whose ends are between scalars.
+# Returns the text at `place`, whose ends must be between scalars.
 text_at : (List(U8), Match) -> Str
 text_at(bytes, {start, end}) ->
   Str.from_utf8(bytes.slice(start, end - start)).ok_or("")
@@ -255,9 +257,9 @@ is_special(byte) -> "\\.+*?()|[]{}^$&~".to_utf8().contains(byte)
 
 # -- With the pattern written where it is used --------------------------
 #
-# Each of these compiles `pattern` and calls the method of its name. A
+# Each of these compiles `pattern` and calls the method with the same name. A
 # pattern written as a literal is compiled once, however often the call runs.
-# One that is not a pattern fails with `InvalidPattern`.
+# Text that is not a valid pattern fails with `InvalidPattern`.
 
 # Returns whether `pattern` matches the whole of `text`, or
 # `Error(InvalidPattern(_))`.
@@ -296,7 +298,7 @@ capture :
 capture(pattern, text) -> Regex.compile(pattern)?.capture(text)
 expect capture("(\\d+)-(\\d+)", "in 2026-12") == Ok(["2026", "12"])
 
-# Returns how many matches of `pattern` are in `text`.
+# Returns the number of matches of `pattern` in `text`.
 count : (Str, Str) -> Result(Nat, InvalidPattern)
 count(pattern, text) -> Regex.compile(pattern).map(.count(text))
 expect count("a[NSt]|BY", "aNaStBYx") == Ok(3)
@@ -337,8 +339,8 @@ expect matching("[à-é]+", "àçé")
   & matching("[a-\u{1f600}]{3}", "z€😀")
 expect matching("\\x{e9}", "é") & Regex.compile("\\x{110000}").is_error()
 
-# A scalar of several bytes is one character: repeated whole, and one
-# member of a class.
+# A scalar of several bytes is one character, which a repetition repeats whole
+# and a class can contain.
 expect matching("é+", "ééé") & !matching("é+", "é\u{301}") & matching("[éa]{2}", "aé")
 expect Regex.compile("[^é]").map(.find_all("aéb€").map(.text)) == Ok(["a", "b", "€"])
 

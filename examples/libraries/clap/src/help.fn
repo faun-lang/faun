@@ -1,4 +1,4 @@
-# Documentation metadata and generated help rendering for clap.
+# The entries of the generated help, and their text.
 
 import parse {ArgSpec, ResolvedShort, spec_long, resolve_short}
 
@@ -23,14 +23,14 @@ OptionInfo = {
 
 HelpItem = [Option(OptionInfo), Rest(Nat)]
 
-# Custom parsers have no runtime type reflection, so derive their metavar from
-# the option name while preserving the type-based NAT and STR built-ins.
+# Returns the name of a custom value in the help, which is the long name in
+# capitals. `nat` and `str` use `NAT` and `STR`.
 spec_metavar : ArgSpec -> Str
 spec_metavar(spec) ->
   Str.from_utf8(spec_long(spec).to_utf8().map(.to_ascii_upper())).ok_or("")
 
-# A spec whose short name fails to resolve documents itself long-only; the
-# scan reports the real error, so help never has to.
+# Returns an option's entry. An option whose short name is not valid is listed
+# by its long name only, since the scan reports the error.
 help_option : (ArgSpec, HelpValue, HelpMode) -> HelpItem
 help_option(ArgSpec({long, short, about, *}), shape, mode) -> (
   resolved = resolve_short(long, short).ok_or(LongOnly)

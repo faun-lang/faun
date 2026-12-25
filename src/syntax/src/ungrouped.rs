@@ -110,8 +110,8 @@ fn unnamed(tree: &Tree, pattern: PatternId) -> PatternId {
     }
 }
 
-/// Whether `operand` is another constructor or tag than `matched`. One in
-/// parentheses is meant as an operand.
+/// Whether `operand` is a constructor other than `matched`. Returns false for
+/// `(B(n))`, because the parentheses show it belongs to the lambda's body.
 fn is_other(tree: &Tree, operand: ExprId, matched: Name, source: &str) -> bool {
     !matches!(tree[operand].kind, ExprKind::Paren(_))
         && tree

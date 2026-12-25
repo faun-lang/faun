@@ -1,10 +1,9 @@
-# What macOS provides on AArch64: the routines the target performs, each a
-# definition without a body. What their numbers mean, and what is made of
-# them, is Faun, in `calls`.
+# The routines that the target implements for macOS on AArch64, each declared
+# without a body. `calls` interprets their results and builds on them in Faun.
 #
-# Most answer a number: how many bytes moved, a descriptor or an error, as
-# `calls` reads it. Bytes are passed where they lie, and a read fills the
-# room after the list it is passed, returned beside its number.
+# Most return a number: a count of bytes, a descriptor or an error. Bytes are
+# passed by their address, without a copy. A read fills the room after the list
+# it is passed, and returns that list beside the number.
 
 export {
   Handle.*,
@@ -41,36 +40,38 @@ export {
   invalidate!,
 }
 
-# Something open, by Darwin's number for it, until it is closed.
+# An open descriptor on macOS, which can be used until it is closed.
 Handle : [Handle(U32)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   write! : (Handle, List(U8)) => Nat
-  # The same at a place in a file, counted in bytes from its start.
+  # Reads or writes at an offset in the file, in bytes from its start.
   read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
   write_at! : (Handle, List(U8), U64) => Nat
   write_pieces! : (Handle, List(List(U8))) => Nat
   size! : Handle => Nat
   close! : Handle => Nat
-  # A name in the directory given a name in another, and one removed. Neither
-  # follows a link. A name of several parts could leave the directory.
+  # Renames a name in the first directory to a name in the second, or removes a
+  # name. Neither follows a link. Each name must have a single part, because a
+  # longer one could leave the directory.
   rename_in! : (Handle, List(U8), Handle, List(U8)) => Nat
   remove_in! : (Handle, List(U8)) => Nat
   bind! : (Handle, List(U8)) => Nat
   listen! : (Handle, Nat) => Nat
-  # A socket connected to the address, or asked to be where it does not wait.
+  # Connects the socket to the address, or starts to if the socket never waits.
   connect! : (Handle, List(U8)) => Nat
-  # The number of the error that connecting met, or zero.
+  # Returns the number of the error that connecting failed with, or zero.
   connection_error! : Handle => Nat
-  # The socket's own address, as `sockaddr` lays it out.
+  # Returns the socket's own address, as `sockaddr` lays it out.
   address! : (Handle, List(U8), Nat) => (List(U8), Nat)
-  # Bytes sent to an address.
+  # Sends bytes to an address.
   send_to! : (Handle, List(U8), List(U8)) => Nat
-  # The sender's address, 28 bytes long, then what it sent.
+  # Receives a datagram. Returns the sender's address, 28 bytes long, then the
+  # datagram's bytes.
   receive_from! : (Handle, List(U8), Nat) => (List(U8), Nat)
-  # A connection ended the ways `shutdown` names.
+  # Ends one or both directions of the connection, as `shutdown` numbers them.
   shut! : (Handle, Nat) => Nat
-  # How many of the ways `poll` names it is ready, waiting some milliseconds
-  # at most.
+  # Waits, up to a number of milliseconds, for any of the `poll` events in the
+  # mask. Returns one if the handle is ready, or zero if the time ran out.
   wait_ready! : (Handle, Nat, Nat) => Nat
 )
 
@@ -87,43 +88,43 @@ open! : (List(U8), Nat, Nat) => Nat
 random! : (List(U8), Nat) => (List(U8), Nat)
 clock! : Nat => U64
 
-# Darwin's `select` on no descriptors, waiting the seconds and microseconds
-# it is passed at most.
+# Waits at most the given seconds and microseconds, with Darwin's `select` on no
+# descriptors.
 wait! : (Nat, Nat) => Nat
 
 exit! : U8 => []
 
-# How many arguments the program was run with, its own name first, and the byte
-# at a place in one, which ends with a zero byte. Nothing checks the place.
-# They come from outside the program, so reading them is an effect.
+# Return the number of arguments, including the program's own name, and the byte
+# at a position in one of them. Each argument ends with a zero byte, and the
+# position isn't checked. The arguments come from outside the program, so
+# reading them is an effect.
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
 
-# What these take is an address, or is read past its end where it is short, so
-# only `calls` calls them.
+# Some of these take an address, and others read past the end of a list that is
+# too short. So only `calls` calls them.
 socket! : (Nat, Nat, Nat) => Nat
 option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat
 control! : (Handle, Nat, Nat) => Nat
 poller! : Nat => Nat
 watch! : (Handle, Nat, Nat, List(U8)) => Nat
-# Waits some nanoseconds at most.
+# Waits for events, up to a number of nanoseconds.
 events! : (Handle, Nat, Nat) => (List(U8), Nat)
 signal_action! : (Nat, List(U8)) => Nat
 
-# An object of AppKit or Core Graphics that the program owns, by its address
-# or zero, until it is released.
+# The address of an AppKit or Core Graphics object, or zero. The program owns
+# the object until it is released.
 Object : [Object(U64)].(
   release! : Object => {}
 )
 
-# Calls of AppKit, Core Graphics and the Objective-C runtime, which take and
-# return objects by their addresses, so only `appkit` and
-# `windows` call them. A name
-# passed to `class!` or `selector!` ends in a zero byte. A message is
-# passed four words, a rectangle's four floats as their patterns and three
-# words, or bytes and a word; `measure!` writes the rectangle a message
-# returns as 32 bytes.
+# Call AppKit, Core Graphics and the Objective-C runtime. They take and return
+# objects by their addresses, so only `appkit` and `windows` call them. A name
+# passed to `class!` or `selector!` ends in a zero byte. A message is passed
+# four words, a rectangle's four floats as their bit patterns and three words,
+# or bytes and a word. `measure!` writes the rectangle that a message returns as
+# 32 bytes.
 class! : List(U8) => U64
 selector! : List(U8) => U64
 send! : (U64, U64, U64, U64, U64, U64) => U64
@@ -136,9 +137,9 @@ drain! : U64 => {}
 bitmap! : (U64, U64) => Object
 draw! : (Object, List(U32)) => Object
 
-# What ends a wait of the program's run loop, in the mode it is passed, once a
-# descriptor has something to read, each time it is armed. It is invalidated
-# before it is released.
+# Creates an object that ends a wait of the program's run loop, in the mode it
+# is passed, when a descriptor has something to read. It does so once each time
+# it is armed. Invalidate it before releasing it.
 waker! : (Handle, U64) => Object
 arm! : Object => {}
 invalidate! : Object => {}
