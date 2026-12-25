@@ -42,6 +42,13 @@ impl Joints {
         }
     }
 
+    /// Removes the joints from the token `at` on, before the parser reads
+    /// those tokens again.
+    pub(crate) fn truncate(&mut self, at: usize) {
+        let kept = self.0.partition_point(|joint| joint.at < at);
+        self.0.truncate(kept);
+    }
+
     /// Sets `is_meant` on the joint at the token `start`, if there is one.
     pub(crate) fn mark_meant(&mut self, start: usize) {
         if let Ok(joint) = self.0.binary_search_by_key(&start, |joint| joint.at) {

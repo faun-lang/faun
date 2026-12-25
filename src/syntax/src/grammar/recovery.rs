@@ -105,6 +105,7 @@ impl Parser<'_> {
         self.seek(start);
         self.stacks.truncate(marks);
         self.pass_line(enclosing);
+        self.joints.truncate(self.at);
     }
 
     /// Returns the span from the token `start` to the last one parsed.
