@@ -28,13 +28,15 @@
 //! starting aligned took a sixth longer than words did, and this a tenth less.
 //!
 //! A search takes its start in `rdi`, its count in `rsi` and its byte in
-//! `rdx`, returns in `rax`, and writes `rcx`, `r8` and `xmm0` to `xmm2`.
+//! `rdx`, returns in `rax`, and writes `rcx`, `r8` and `xmm0` to `xmm2`. A
+//! search among runs of bytes writes `xmm3` to `xmm10` too.
 
 use super::machine::{
     Alu, Assembler, ByteVector, Condition, IndexedAddress, Label, Lanes, MemoryWidth, Reg,
     RegisterWidth, ScanDirection, ShiftDirection, StringMove,
 };
 use crate::features::Level;
+use barb::{ByteRun, ByteSet};
 use faun_machine::ir::block::{Block, BlockKind, Match, Overlap};
 
 /// Below this, a run is copied by vectors rather than by `rep movsb`.
@@ -192,7 +194,40 @@ fn vectors(asm: &mut Assembler, source: Source) {
 const PAGE: i32 = 4096;
 
 /// The registers of a search, besides its operands and its result.
-pub(crate) const FIND_SCRATCH: [Reg; 5] = [Reg::Rcx, Reg::R8, Reg::Xmm0, Reg::Xmm1, Reg::Xmm2];
+pub(crate) const fn find_scratch(matching: Match) -> &'static [Reg] {
+    const SCRATCH: [Reg; 13] = [
+        Reg::Rcx,
+        Reg::R8,
+        Reg::Xmm0,
+        Reg::Xmm1,
+        Reg::Xmm2,
+        Reg::Xmm3,
+        Reg::Xmm4,
+        Reg::Xmm5,
+        Reg::Xmm6,
+        Reg::Xmm7,
+        Reg::Xmm8,
+        Reg::Xmm9,
+        Reg::Xmm10,
+    ];
+    match matching {
+        Match::Equal | Match::Above => SCRATCH.split_at(5).0,
+        Match::Among(_) => &SCRATCH,
+    }
+}
+
+/// The bounds a search among runs of bytes compares with, each in every
+/// byte of a register: one of a run that is one byte or ends the range.
+const BOUNDS: [Reg; 8] = [
+    Reg::Xmm3,
+    Reg::Xmm4,
+    Reg::Xmm5,
+    Reg::Xmm6,
+    Reg::Xmm7,
+    Reg::Xmm8,
+    Reg::Xmm9,
+    Reg::Xmm10,
+];
 
 /// The index in `rax` of the first byte from `rdi` that matches `dl`, or
 /// `rsi` where none of the `rsi` bytes does. `rcx` holds the index of the
@@ -233,6 +268,14 @@ fn find(asm: &mut Assembler, matching: Match, lanes: Lanes) {
 /// the byte itself.
 fn broadcast_key(asm: &mut Assembler, matching: Match, lanes: Lanes) {
     let key = match matching {
+        Match::Among(set) => {
+            for (dst, bound) in BOUNDS.into_iter().zip(bounds(&set)) {
+                asm.mov_imm32(Reg::Rcx, bound.into());
+                let src = Reg::Rcx;
+                asm.bytes(ByteVector::Broadcast { dst, src }, lanes);
+            }
+            return;
+        }
         Match::Equal => Reg::Rdx,
         Match::Above => {
             asm.add3(Reg::Rcx, Reg::Rdx, None, 1);
@@ -346,25 +389,87 @@ fn matches(asm: &mut Assembler, matching: Match, lanes: Lanes, base: Reg, aligne
         },
         lanes,
     );
-    let other = match matching {
-        Match::Equal => key,
-        Match::Above => larger(asm, lanes, loaded),
+    let src = match matching {
+        Match::Equal => {
+            asm.bytes(equal_bytes(loaded, loaded, key), lanes);
+            loaded
+        }
+        Match::Above => {
+            let larger = larger(asm, lanes, loaded);
+            asm.bytes(equal_bytes(loaded, loaded, larger), lanes);
+            loaded
+        }
+        Match::Among(set) => among(asm, &set, lanes, loaded),
     };
-    asm.bytes(
-        ByteVector::Equal {
-            dst: loaded,
-            left: loaded,
-            right: other,
-        },
-        lanes,
-    );
-    asm.bytes(
-        ByteVector::MoveMask {
-            dst: Reg::Rax,
-            src: loaded,
-        },
-        lanes,
-    );
+    let dst = Reg::Rax;
+    asm.bytes(ByteVector::MoveMask { dst, src }, lanes);
+}
+
+/// The bounds of each run in turn, as [`within`] reads them.
+fn bounds(set: &ByteSet) -> impl Iterator<Item = u8> + '_ {
+    set.runs().iter().flat_map(|run| {
+        let is_one = run.low == run.high;
+        let low = (is_one || run.low > 0).then_some(run.low);
+        let high = (!is_one && run.high < u8::MAX).then_some(run.high);
+        low.into_iter().chain(high)
+    })
+}
+
+/// `xmm1`, each byte all ones where `loaded` has one of `set`.
+fn among(asm: &mut Assembler, set: &ByteSet, lanes: Lanes, loaded: Reg) -> Reg {
+    let (found, next) = (Reg::Xmm1, Reg::Xmm2);
+    let mut bounds = BOUNDS.into_iter();
+    for (at, &run) in set.runs().iter().enumerate() {
+        let to = if at == 0 { found } else { next };
+        within(asm, run, lanes, [loaded, to], &mut bounds);
+        if at > 0 {
+            let (dst, left, right) = (found, found, next);
+            asm.bytes(ByteVector::Or { dst, left, right }, lanes);
+        }
+    }
+    found
+}
+
+/// `dst`, each byte all ones where `loaded` has one of `run`: where holding
+/// it to the run's bounds, the next of `bounds`, leaves it as it is.
+fn within(
+    asm: &mut Assembler,
+    run: ByteRun,
+    lanes: Lanes,
+    [loaded, dst]: [Reg; 2],
+    bounds: &mut impl Iterator<Item = Reg>,
+) {
+    let mut bound = || bounds.next().expect("a register for each bound");
+    let mut left = loaded;
+    let mut write = |op: fn(Reg, Reg, Reg) -> ByteVector, right| {
+        if lanes == Lanes::Sixteen && left != dst {
+            asm.bytes(ByteVector::Copy { dst, src: left }, lanes);
+            left = dst;
+        }
+        asm.bytes(op(dst, left, right), lanes);
+        left = dst;
+    };
+    if run.low == run.high {
+        write(equal_bytes, bound());
+        return;
+    }
+    if run.low > 0 {
+        write(
+            |dst, left, right| ByteVector::Max { dst, left, right },
+            bound(),
+        );
+    }
+    if run.high < u8::MAX {
+        write(
+            |dst, left, right| ByteVector::Min { dst, left, right },
+            bound(),
+        );
+    }
+    write(equal_bytes, loaded);
+}
+
+const fn equal_bytes(dst: Reg, left: Reg, right: Reg) -> ByteVector {
+    ByteVector::Equal { dst, left, right }
 }
 
 /// `xmm2`, set to the larger of each byte of `loaded` and of the key in

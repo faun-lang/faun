@@ -774,7 +774,7 @@ fn already_bound(name: &str, again: Again) -> Message {
         ),
         Again::Unread => (
             format!("this line does not read the earlier `{name}`"),
-            another.to_owned(),
+            format!("{another}, or read the earlier `{name}` in this line"),
         ),
     };
     Message::new(format!("`{name}` is already bound"))

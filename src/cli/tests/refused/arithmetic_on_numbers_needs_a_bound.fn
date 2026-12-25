@@ -1,0 +1,2 @@
+f : a -> a where a.from_nat : Nat -> Result(a, e) & a.add : (a, a) -> a
+f(x) -> x + 2 * 3

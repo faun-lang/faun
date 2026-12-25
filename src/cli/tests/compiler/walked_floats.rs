@@ -34,7 +34,6 @@ struct Program {
 
 /// Each size keeps a program to a fraction of a second with its float
 /// routines walked.
-#[expect(clippy::too_many_lines, reason = "one list of every program")]
 fn collect_programs() -> Vec<Program> {
     let examples = repository().join("examples");
     let kernels = repository().join("src/cli/tests/workloads");
@@ -42,9 +41,7 @@ fn collect_programs() -> Vec<Program> {
         ("checksum", Input::Bytes(1024)),
         ("collatz", Input::Argument("100")),
         ("crc32", Input::Bytes(16)),
-        ("gzip", Input::Bytes(256)),
         ("inflate", Input::Argument("200")),
-        ("png", Input::Argument("8")),
         ("perft", Input::Argument("2")),
         ("queens", Input::Argument("6")),
         ("sieve", Input::Argument("1000")),

@@ -1,0 +1,6 @@
+show! : (Nat) => Result({}, [])
+show!(n) -> Ok({})
+main!(host) -> (
+  _ = Nat.from_str("1").try_map(|n| show!(n))
+  host.exit!(0)
+)

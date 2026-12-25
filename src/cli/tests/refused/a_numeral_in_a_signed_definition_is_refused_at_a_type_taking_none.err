@@ -3,5 +3,8 @@ error: this number cannot be a `Money`
    |
 13 | bumped(x) -> x + 3
    |                  ^
+...
+15 | main!(host) -> host.exit!(U8.wrap(bumped(Money(4)).cents()))
+   |                                   ------ this uses `bumped` with a `Money`
    |
    = note: a number is a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`

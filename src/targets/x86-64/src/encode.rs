@@ -1641,6 +1641,8 @@ impl RawEncoder {
             ByteVector::Copy { dst, src } => self.packed_binary(0x6f, dst, src),
             ByteVector::Equal { dst, right, .. } => self.packed_binary(0x74, dst, right),
             ByteVector::Max { dst, right, .. } => self.packed_binary(0xde, dst, right),
+            ByteVector::Min { dst, right, .. } => self.packed_binary(0xda, dst, right),
+            ByteVector::Or { dst, right, .. } => self.packed_binary(0xeb, dst, right),
             ByteVector::MoveMask { dst, src } => self.packed_binary(0xd7, dst, src),
             ByteVector::ZeroUpper => unreachable!("SSE2 leaves the upper halves alone"),
         }
@@ -1671,20 +1673,22 @@ impl RawEncoder {
                 self.vex(MAP_0F, true, dst, None, src);
                 self.emit(&[0x6f, modrm(dst, src)]);
             }
-            ByteVector::Equal { dst, left, right } => {
-                self.vex(MAP_0F, true, dst, Some(left), right);
-                self.emit(&[0x74, modrm(dst, right)]);
-            }
-            ByteVector::Max { dst, left, right } => {
-                self.vex(MAP_0F, true, dst, Some(left), right);
-                self.emit(&[0xde, modrm(dst, right)]);
-            }
+            ByteVector::Equal { dst, left, right } => self.vex_binary(0x74, dst, left, right),
+            ByteVector::Max { dst, left, right } => self.vex_binary(0xde, dst, left, right),
+            ByteVector::Min { dst, left, right } => self.vex_binary(0xda, dst, left, right),
+            ByteVector::Or { dst, left, right } => self.vex_binary(0xeb, dst, left, right),
             ByteVector::MoveMask { dst, src } => {
                 self.vex(MAP_0F, true, dst, None, src);
                 self.emit(&[0xd7, modrm(dst, src)]);
             }
             ByteVector::ZeroUpper => self.emit(&[0xc5, 0xf8, 0x77]),
         }
+    }
+
+    /// `opcode` of `left` and `right`, vectors of 32 bytes.
+    fn vex_binary(&mut self, opcode: u8, dst: Reg, left: Reg, right: Reg) {
+        self.vex(1, true, dst, Some(left), right);
+        self.emit(&[opcode, modrm(dst, right)]);
     }
 
     fn vex(&mut self, map: u8, wide: bool, reg: Reg, left: Option<Reg>, rm: Reg) {

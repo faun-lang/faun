@@ -607,6 +607,11 @@ impl Checker<'_> {
         if !names_member(pending) || pending.required_by.is_some() {
             return error;
         }
+        let is_host = self.symbols.spelling(owner) == "Host"
+            && (self.declaration(owner)).is_some_and(|data| !self.package.contains(&data.module));
+        if is_host {
+            return methods::lacks_on_target(error);
+        }
         let is_sealed = self.sealed_record(receiver, reader(pending)).is_some();
         let fields = if is_sealed {
             Vec::new()

@@ -210,6 +210,19 @@ pub enum Match {
     Equal,
     /// Above an operand below 128, as a byte past ASCII is above 127.
     Above,
+    /// Any of a set. The operand is not read.
+    Among(barb::ByteSet),
+}
+
+impl Match {
+    /// How a search stops at the bytes of `set`, and its operand.
+    pub(super) fn among(set: barb::ByteSet) -> (Self, u8) {
+        match *set.runs() {
+            [barb::ByteRun { low, high }] if low == high => (Self::Equal, low),
+            [barb::ByteRun { low, high: u8::MAX }] if low > 0 => (Self::Above, low - 1),
+            _ => (Self::Among(set), 0),
+        }
+    }
 }
 
 /// How a copy's source and destination may lie.
@@ -234,6 +247,13 @@ impl std::fmt::Display for Block {
             BlockKind::Equal => "equal",
             BlockKind::Find(Match::Equal) => "find",
             BlockKind::Find(Match::Above) => "find_above",
+            BlockKind::Find(Match::Among(set)) => {
+                formatter.write_str("find_among")?;
+                for run in set.runs() {
+                    write!(formatter, " {}..{}", run.low, run.high)?;
+                }
+                return Ok(());
+            }
         };
         match self.unit {
             Width::Byte => formatter.write_str(kind),
@@ -585,6 +605,7 @@ fn scan(b: &mut Builder<'_>, scan: Scan, bytes: ValueId, words: Words) -> ValueI
                 let stop = match kind {
                     Match::Equal => b.compare(Relation::Equal, byte, key),
                     Match::Above => b.compare(Relation::Less, key, byte),
+                    Match::Among(set) => is_among(b, byte, set),
                 };
                 b.exit_if(stop, found);
             }
@@ -713,7 +734,7 @@ fn repeated(b: &mut Builder<'_>, scan: Scan, ones: u64) -> Option<ValueId> {
             let most = b.constant(Class::Word, 0x7f);
             b.binary(Binary::Sub, most, bound)
         }
-        Scan::Difference(..) => return None,
+        Scan::Find(_, _, Match::Among(_)) | Scan::Difference(..) => return None,
     };
     let ones = b.constant(Class::Word, ones);
     Some(b.binary(Binary::Mul, byte, ones))
@@ -726,14 +747,87 @@ fn stop_mask(b: &mut Builder<'_>, scan: Scan, at: ValueId, pattern: Pattern) -> 
             let right = word_at(b, right, at);
             b.binary(Binary::Xor, left, right)
         }
+        (Scan::Find(start, _, Match::Among(set)), _) => {
+            let x = word_at(b, start, at);
+            let mask = bytes_among(b, x, set, pattern.ones);
+            let highs = b.constant(Class::Word, pattern.ones * 128);
+            b.binary(Binary::And, mask, highs)
+        }
         (Scan::Find(start, _, kind), Some(key)) => {
             let x = word_at(b, start, at);
-            matching_bytes(b, x, kind, key, pattern.ones)
+            let mask = matching_bytes(b, x, kind, key, pattern.ones);
+            let highs = b.constant(Class::Word, pattern.ones * 128);
+            b.binary(Binary::And, mask, highs)
         }
         (Scan::Find(..), None) => unreachable!("a search has a pattern"),
     }
 }
 
+/// Whether `byte` is in `set`.
+fn is_among(b: &mut Builder<'_>, byte: ValueId, set: barb::ByteSet) -> ValueId {
+    either(b, set.runs(), |b, run| {
+        let [low, high] =
+            [run.low, run.high].map(|bound| b.constant(Class::fixed(8), u64::from(bound)));
+        if run.low == run.high {
+            return b.compare(Relation::Equal, byte, low);
+        }
+        let outside = match (run.low, run.high) {
+            (0, _) => b.compare(Relation::Less, high, byte),
+            (_, u8::MAX) => b.compare(Relation::Less, byte, low),
+            _ => {
+                let below = b.compare(Relation::Less, byte, low);
+                let above = b.compare(Relation::Less, high, byte);
+                b.binary(Binary::Or, below, above)
+            }
+        };
+        let zero = b.constant(Class::Word, 0);
+        b.compare(Relation::Equal, outside, zero)
+    })
+}
+
+/// A word whose bytes have their high bits set where those of `x` are in
+/// `set`. Their other bits say nothing.
+fn bytes_among(b: &mut Builder<'_>, x: ValueId, set: barb::ByteSet, ones: u64) -> ValueId {
+    either(b, set.runs(), |b, run| {
+        // At or past `from`, for a byte `x` holds or any past ASCII.
+        let reaches = |b: &mut Builder<'_>, from: u8| {
+            let added = b.constant(Class::Word, ones * u64::from(128 - from));
+            raised(b, x, added, ones)
+        };
+        if run.low == run.high {
+            let key = b.constant(Class::Word, ones * u64::from(run.low));
+            return matching_bytes(b, x, Match::Equal, key, ones);
+        }
+        match (run.low, run.high) {
+            (low, u8::MAX) => reaches(b, low),
+            (0, high) => {
+                let past = reaches(b, high + 1);
+                let highs = b.constant(Class::Word, ones * 128);
+                b.binary(Binary::Xor, past, highs)
+            }
+            (low, high) => {
+                let past = reaches(b, high + 1);
+                let from = reaches(b, low);
+                b.binary(Binary::Xor, from, past)
+            }
+        }
+    })
+}
+
+fn either(
+    b: &mut Builder<'_>,
+    runs: &[barb::ByteRun],
+    mut test: impl FnMut(&mut Builder<'_>, barb::ByteRun) -> ValueId,
+) -> ValueId {
+    let (&first, rest) = runs.split_first().expect("a set has a run");
+    let first = test(b, first);
+    rest.iter().fold(first, |so_far, &run| {
+        let this = test(b, run);
+        b.binary(Binary::Or, so_far, this)
+    })
+}
+
+/// A word whose bytes have their high bits set where those of `x` match.
 // A zero byte has its high bit clear in (x & lows) + lows | x.
 fn matching_bytes(
     b: &mut Builder<'_>,
@@ -742,17 +836,17 @@ fn matching_bytes(
     pat: ValueId,
     ones: u64,
 ) -> ValueId {
-    let highs = b.constant(Class::Word, ones * 128);
-    let mask = match kind {
+    match kind {
         Match::Equal => {
             let x = b.binary(Binary::Xor, x, pat);
             let lows = b.constant(Class::Word, ones * 127);
             let marked = raised(b, x, lows, ones);
+            let highs = b.constant(Class::Word, ones * 128);
             b.binary(Binary::Xor, marked, highs)
         }
         Match::Above => raised(b, x, pat, ones),
-    };
-    b.binary(Binary::And, mask, highs)
+        Match::Among(_) => unreachable!("a set is tested a run at a time"),
+    }
 }
 
 /// `(x & 0x7f7f…) + added | x`, where no byte of `added` is above 0x7f, so

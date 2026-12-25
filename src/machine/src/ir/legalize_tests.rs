@@ -760,7 +760,11 @@ fn check_field_claim(placed: &Program, read: FunctionId, usage: FieldUse) {
         });
         assert!(claim.unwrap() < release.unwrap() && release.unwrap() < last_use.unwrap());
     }
-    let reuse = reuse::Reuse::of(placed, &|old, new| old == new, &|_| false);
+    let rules = reuse::Rules {
+        fits: &|old, new| old == new,
+        copies: &|_, _| false,
+    };
+    let reuse = reuse::Reuse::of(placed, &rules, &|_| false);
     assert_eq!(!reuse.built.is_empty(), usage == FieldUse::AfterReuse);
 }
 

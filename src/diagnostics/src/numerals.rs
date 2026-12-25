@@ -73,6 +73,18 @@ pub fn would_be(error: PassError, ModuleSite { module, span }: ModuleSite, ty: &
     error.also(module, span, label)
 }
 
+/// `definition` is called at the marked place, where its numeral is a `ty`.
+#[must_use]
+pub fn because_of_call(
+    error: PassError,
+    ModuleSite { module, span }: ModuleSite,
+    definition: &str,
+    ty: &str,
+) -> PassError {
+    let label = format!("this uses `{definition}` with {}", with_article(ty));
+    error.also(module, span, label)
+}
+
 #[must_use]
 pub fn defaults_to(
     error: PassError,
