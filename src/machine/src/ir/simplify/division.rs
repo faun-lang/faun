@@ -485,7 +485,7 @@ impl Simplify<'_> {
             .high?
             .checked_add(1)?
             .checked_next_power_of_two()?;
-        (limit <= crate::ir::natural::half(self.immediate_bits?)).then_some(limit)
+        (limit <= crate::ir::natural::half(self.word.bits())).then_some(limit)
     }
 
     /// Divides a bounded number by a natural of unknown size without dividing
@@ -553,9 +553,7 @@ impl Simplify<'_> {
         divisor: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some(word_bits) = self.immediate_bits else {
-            return false;
-        };
+        let word_bits = self.word.bits();
         let Some(Op::Binary {
             op: Binary::Mul,
             left,
@@ -864,14 +862,15 @@ mod tests {
         divisor: &BigUint,
         word_bits: u16,
     ) -> (Program, FunctionId) {
-        let (p, test) = split_tests::program(&params, &[Class::fixed(64)], |b, args| {
+        let (mut p, test) = split_tests::program(&params, &[Class::fixed(64)], |b, args| {
             let [x, y] = [args[0], args[1]].map(|value| b.convert(Class::Natural, value));
             let product = b.binary(Binary::Mul, x, y);
             let divisor = b.natural(divisor);
             let quotient = b.binary(Binary::Div, product, divisor);
             vec![b.convert(Class::fixed(64), quotient)]
         });
-        let simplified = super::super::simplify(&p, Optimization::Lowered { word_bits });
+        p.bind_word(crate::ir::WordWidth::new(word_bits)).unwrap();
+        let simplified = super::super::simplify(&p, Optimization::Lowered);
         validate(&simplified).expect("a sound program");
         (simplified, test)
     }
@@ -914,7 +913,7 @@ mod tests {
                         params: &params,
                         results: &[whole],
                     };
-                    split_tests::same(&p, test, signature, &cases);
+                    split_tests::same_at(word_bits, &p, test, signature, &cases);
                 }
             }
         }

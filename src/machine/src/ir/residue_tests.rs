@@ -172,5 +172,8 @@ fn optimizing_leaves_no_value_nothing_reads() {
     });
     validate(&program).unwrap();
     assert_eq!(super::residue::unused_values(&program), 3);
-    assert_eq!(super::residue::unused_values(&super::optimize(&program)), 0);
+    assert_eq!(
+        super::residue::unused_values(&super::optimize(&program, 64)),
+        0
+    );
 }

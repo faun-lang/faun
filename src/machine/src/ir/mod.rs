@@ -185,11 +185,11 @@ pub use model::{
     Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span, Termination,
     Terminator, Type, TypeId, ValueId, Width, WordWidth,
 };
+pub use optimize::optimize;
 pub(crate) use optimize::{
     Lowered, Optimization, Pass, optimize_lowering, pass_names, report_unused, rewritten, run,
     settle_constants, swept,
 };
-pub use optimize::{optimize, optimize_lowered};
 pub use pretty::{Detail, Rendering};
 pub use program::Program;
 pub(crate) use prune::{prune, undefine_uncalled};

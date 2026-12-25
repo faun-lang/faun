@@ -157,8 +157,8 @@ fn keeps_a_loop_holding_another() {
 #[test]
 fn keeps_loops_for_a_small_word() {
     let p = summing(5, Sum::Counted);
-    assert_eq!(count(&super::optimize_lowered(&p, 16), is_loop), 1);
-    assert_eq!(count(&super::optimize_lowered(&p, 64), is_loop), 0);
+    assert_eq!(count(&super::optimize(&p, 16), is_loop), 1);
+    assert_eq!(count(&super::optimize(&p, 64), is_loop), 0);
 }
 
 /// Builds a loop of three iterations that adds each index to a list. The result

@@ -399,7 +399,7 @@ fn tests_that_two_naturals_are_small_at_once() {
         });
         let config = fixed_heap(64, 512);
         let scalar = legalize(&p, config).unwrap();
-        let scalar = simplify(&scalar, Optimization::Unspecified);
+        let scalar = simplify(&scalar, Optimization::Lowered);
         let scalar = prune(scalar);
         validate(&scalar).unwrap();
         let body = scalar.function(main).body().unwrap();

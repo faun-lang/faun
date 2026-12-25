@@ -69,24 +69,19 @@ pub(super) fn simplify_orders(source: &Program, optimization: Optimization) -> O
 
 /// Returns the simplified program, and whether a float's order was rewritten.
 fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
-    let lowered_for = match optimization {
-        Optimization::Lowered { word_bits } => Some(word_bits),
-        _ => None,
-    };
     let word_bits = source.layout.map(|layout| layout.word_bits);
     let (constant_division_bits, software_division) = match optimization {
+        Optimization::Lowered => (0, false),
         Optimization::Legalized {
             constant_division_bits,
             software_division,
         } => (constant_division_bits, software_division),
-        _ => (0, false),
     };
     let wrote = Wrote::of(source);
     let implied = guarded::implied(source, &wrote);
     let uses = source.use_counts();
     let spare = spare_differences(source, &wrote, &uses);
     let mut pass = Simplify {
-        immediate_bits: lowered_for.or(word_bits),
         comparisons: HashMap::default(),
         pushes: temporary_pushes(source, &uses),
         pieces: Pieces::of(source, &wrote, &uses),
@@ -97,7 +92,7 @@ fn simplified(source: &Program, optimization: Optimization) -> (Program, bool) {
         constant_division_bits,
         software_division,
         legalized: matches!(optimization, Optimization::Legalized { .. }),
-        word: lowered_for.map_or_else(|| source.word(), super::WordWidth::new),
+        word: source.word(),
         uses,
         spare,
         implied,
@@ -126,11 +121,8 @@ struct Simplify<'a> {
     /// Whether all passes that find a value's bounds from the comparisons
     /// around it have already run.
     legalized: bool,
-    /// The program's word: see [`Program::word`].
+    /// The size of a word: see [`Program::word`].
     word: super::WordWidth,
-    /// The width of the target's word. It is known from lowering onwards,
-    /// before the program has a layout.
-    immediate_bits: Option<u16>,
     uses: Vec<usize>,
     /// Whether each value is only needed for tests against constants. See
     /// [`spare_differences`].
@@ -209,7 +201,7 @@ impl rewrite::Pass for Simplify<'_> {
             rebuild.stands_for(results[0], rebuild.value(chosen));
             return true;
         }
-        if self.immediate_bits.is_some_and(|bits| bits >= 32)
+        if self.word.bits() >= 32
             && let Op::Compare {
                 relation,
                 left,
@@ -737,10 +729,9 @@ impl Simplify<'_> {
             },
         };
         // Steps can be combined only if their sum fits in the width that the
-        // additions were computed at. For a word, that is the target's word,
-        // which is at least 16 bits.
+        // additions were computed at. For a word, that is the target's word.
         let bits = match class {
-            Class::Word => self.immediate_bits.unwrap_or(16),
+            Class::Word => self.word.bits(),
             _ => class.width().unwrap_or(64),
         };
         (bits >= 64 || bounded.by >> bits == 0).then_some(bounded)

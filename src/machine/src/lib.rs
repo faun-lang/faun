@@ -86,8 +86,7 @@ fn lower_watching(
     ir::validate_between_passes(&lowered)?;
     watch("lower", &lowered);
     let machine = ir::Lowered {
-        word: Some(routines.word()),
-        longest_list: routines.length().high,
+        longest_list: routines.longest_list(),
     };
     Ok(ir::optimize_lowering(lowered, machine, watch))
 }

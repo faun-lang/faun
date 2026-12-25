@@ -35,7 +35,7 @@ impl Joins {
     pub(super) fn of(
         source: &Program,
         uses: &[usize],
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         word_bits: u16,
     ) -> Self {
         let mut joins = Self::default();
@@ -263,7 +263,7 @@ impl Joins {
         uses: &[usize],
         fixed: &Fixed<'_>,
         region: RegionId,
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         decimal_words: bool,
     ) {
         if !source.walk(region).any(|(op, results)| match op {
@@ -303,7 +303,7 @@ impl Joins {
         }
     }
 
-    fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: Option<u64>) {
+    fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: u64) {
         let mut pieces = scan.coalesced(&joined.parts, end.run);
         keep_repeated_decimals(&mut pieces);
         let concat = Concat {
@@ -846,7 +846,7 @@ impl<'a> Scan<'a> {
     fn maximum(
         &self,
         parts: &[BufferSlice],
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         run: usize,
     ) -> Option<NonZeroU64> {
         parts
@@ -855,7 +855,7 @@ impl<'a> Scan<'a> {
                 let maximum = self
                     .number(part.len)
                     .or_else(|| self.decimal(*part, run).and_then(Decimal::maximum))
-                    .or(sequence_limit)?;
+                    .unwrap_or(sequence_limit);
                 sum.checked_add(maximum)
             })
             .and_then(NonZeroU64::new)
