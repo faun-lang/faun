@@ -108,7 +108,7 @@ impl<'a, X: Copy + Eq, R: Register> Assigned<'a, X, R> {
             let owner = self.selected.blocks[layout.block].owner.index();
             for at in layout.entry.index()..=layout.terminator.index() {
                 let point = Point::at(at).expect("a point");
-                used[owner] = used[owner].union(self.allocation.occupied(point));
+                used[owner] |= self.allocation.occupied(point);
             }
         }
         (0..functions)

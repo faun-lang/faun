@@ -21,8 +21,8 @@ impl Register for Reg {
     }
 }
 
-const GP: RegSet = RegSet(3);
-const FP: RegSet = RegSet(3 << 32);
+const GP: RegSet = RegSet::numbered(0, 1);
+const FP: RegSet = RegSet::numbered(32, 33);
 
 fn spec(allowed: RegSet, constraint: Constraint<Reg>) -> OperandSpec<Reg> {
     OperandSpec {
@@ -371,7 +371,7 @@ fn rejects_unsatisfiable_masks_and_ties() {
         ),
         (
             spec(GP, Constraint::Any),
-            spec(RegSet(1 << 63), Constraint::Any),
+            spec(RegSet::numbered(63, 63), Constraint::Any),
         ),
     ] {
         let mut code = code(2);
@@ -397,7 +397,7 @@ fn rejects_unsatisfiable_masks_and_ties() {
 #[test]
 fn tied_chain_takes_consumer_bank() {
     let mut code = code(3);
-    let both = RegSet(GP.0 | FP.0);
+    let both = GP.union(FP);
     inst(
         &mut code,
         Some(0),
@@ -440,7 +440,7 @@ fn tied_chain_takes_consumer_bank() {
 )]
 fn passed_to_a_float_parameter(read_as_integer: bool) -> Option<Location<Reg>> {
     let mut code = code(2);
-    let both = RegSet(GP.0 | FP.0);
+    let both = GP.union(FP);
     inst(
         &mut code,
         Some(0),
@@ -521,7 +521,7 @@ fn made_and_read(made: RegSet, reads: &[RegSet]) -> Option<Location<Reg>> {
 /// would otherwise cross over at every comparison.
 #[test]
 fn a_value_is_made_in_the_bank_its_first_read_takes() {
-    let both = RegSet(GP.0 | FP.0);
+    let both = GP.union(FP);
     for (made, reads, kept) in [
         (both, &[FP, GP][..], FP),
         (both, &[GP, FP], GP),
@@ -548,7 +548,7 @@ fn loop_head_spills_unread_mixed_bank_value() {
         &mut code,
         Some(0),
         &[],
-        &[spec(RegSet(GP.0 | FP.0), Constraint::Any)],
+        &[spec(GP.union(FP), Constraint::Any)],
         RegSet::EMPTY,
     );
     inst(
@@ -593,7 +593,7 @@ fn loop_head_spills_unread_mixed_bank_value() {
         &mut code,
         None,
         &[0, 1],
-        &[spec(RegSet(GP.0 | FP.0), Constraint::Any); 2],
+        &[spec(GP.union(FP), Constraint::Any); 2],
         RegSet::EMPTY,
     );
     block(&mut code, &[], 3, 4, Terminator::Halt);
@@ -644,7 +644,7 @@ fn loop_calling_on_rare_arm(bank: RegSet, read_in_loop: bool) -> Code<Reg> {
     }
     block(&mut code, &[], 0, 2, jump(1, Range::EMPTY));
     block(&mut code, &[], 2, 2, branch(1, bank, [to(2), to(4)]));
-    inst(&mut code, None, &[], &[], RegSet(GP.0 | FP.0));
+    inst(&mut code, None, &[], &[], GP.union(FP));
     block(&mut code, &[], 2, 3, jump(3, Range::EMPTY));
     if read_in_loop {
         for _ in 0..ENTRY_RELOAD_DISTANCE {
@@ -671,7 +671,7 @@ fn at_entry(code: &Code<Reg>, block: usize, value: usize) -> Option<Location<Reg
 
 #[test]
 fn loop_keeps_register_past_rare_spill() {
-    let kept = at_entry(&loop_calling_on_rare_arm(RegSet(GP.0 | FP.0), true), 3, 0);
+    let kept = at_entry(&loop_calling_on_rare_arm(GP.union(FP), true), 3, 0);
     assert!(matches!(kept, Some(Location::Register(_))), "{kept:?}");
 }
 
@@ -686,7 +686,7 @@ fn rare_spill_stays_in_memory_without_a_spare_register() {
 #[test]
 fn value_unread_in_a_loop_overwriting_its_register_starts_in_memory() {
     let head = |read_in_loop| {
-        let code = loop_calling_on_rare_arm(RegSet(GP.0 | FP.0), read_in_loop);
+        let code = loop_calling_on_rare_arm(GP.union(FP), read_in_loop);
         at_entry(&code, 1, 0)
     };
     assert!(matches!(head(false), Some(Location::Spill(_))));

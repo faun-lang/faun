@@ -145,7 +145,7 @@ fn frames(
         let owner = block.owner.index();
         for at in layout.entry.index()..=layout.terminator.index() {
             let point = Point::at(at).expect("a point the allocator numbered");
-            occupied[owner] = occupied[owner].union(allocation.occupied(point));
+            occupied[owner] |= allocation.occupied(point);
         }
         for &inst in &selected.code.order[block.instructions.range()] {
             let operation = selected.instructions[inst].operation;

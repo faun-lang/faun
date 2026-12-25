@@ -423,9 +423,9 @@ fn raw_operand(raw: Raw, use_at: usize) -> Option<Reg> {
     }
 }
 
-pub(crate) const GPRS: RegSet = RegSet(0xFFFF);
-const XMMS: RegSet = RegSet(0xFFFF_0000);
-const SCALARS: RegSet = RegSet(0xFFFF_FFFF);
+pub(crate) const GPRS: RegSet = RegSet::numbered(0, 15);
+const XMMS: RegSet = RegSet::numbered(16, 31);
+const SCALARS: RegSet = GPRS.union(XMMS);
 
 /// Where the registers may place an instruction's operands.
 trait Placed {
