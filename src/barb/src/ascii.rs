@@ -200,6 +200,118 @@ struct Scan {
     branch: Body,
 }
 
+/// One round of a walk, worked out from what its locals are.
+struct Round<'a> {
+    ascii: &'a Ascii<'a>,
+    function: FnId,
+}
+
+impl Round<'_> {
+    /// What the call to itself that `body` ends in passes, given what each
+    /// local is.
+    fn call_reached(&self, body: Body, known: &mut Vec<Passed>) -> Option<Vec<Passed>> {
+        let p = self.ascii.program;
+        for &binding in p.bindings(body.bindings) {
+            let passed = self.passed(binding, known)?;
+            known.push(passed);
+        }
+        match p.expr(body.tail) {
+            Expr::Call(callee, args) if callee == self.function => Some(
+                p.atoms(args)
+                    .iter()
+                    .map(|arg| known[arg.0.index()])
+                    .collect(),
+            ),
+            Expr::Match(on, arms) => {
+                let arm = self.chosen(on, arms, known)?;
+                self.call_reached(arm, known)
+            }
+            _ => None,
+        }
+    }
+
+    fn passed(&self, expr: ExprId, known: &mut Vec<Passed>) -> Option<Passed> {
+        let p = self.ascii.program;
+        match p.expr(expr) {
+            Expr::Atom(atom) => Some(known[atom.0.index()]),
+            Expr::Static(_) => scoped::literal(p, expr)
+                .map(Passed::Number)
+                .or_else(|| self.bare(expr)),
+            Expr::Con(_, fields) if fields.is_empty() => self.bare(expr),
+            Expr::Con(ctor, fields) => {
+                let &[field] = p.atoms(fields) else {
+                    return None;
+                };
+                let Passed::Param(at) = known[field.0.index()] else {
+                    return None;
+                };
+                let ty = p.params(self.function)[at];
+                matches!(crate::type_shape(p, ty), TypeShape::Natural { push, .. } if push == ctor)
+                    .then_some(Passed::Next(at))
+            }
+            Expr::Call(callee, args) => self.computed(callee, p.atoms(args), known),
+            Expr::Match(on, arms) => {
+                let level = known.len();
+                let arm = self.chosen(on, arms, known)?;
+                for &binding in p.bindings(arm.bindings) {
+                    let passed = self.passed(binding, known)?;
+                    known.push(passed);
+                }
+                let passed = self.passed(arm.tail, known);
+                known.truncate(level);
+                passed
+            }
+        }
+    }
+
+    /// A constructor without fields.
+    fn bare(&self, expr: ExprId) -> Option<Passed> {
+        let ctor = self.ascii.program.constructor_of(expr)?;
+        (self.ascii.program.fields(ctor).is_empty()).then_some(Passed::Constructor(ctor))
+    }
+
+    fn computed(&self, callee: FnId, args: &[Atom], known: &[Passed]) -> Option<Passed> {
+        let &[left, right] = args else {
+            return None;
+        };
+        let answer = |holds, yes, no| Some(Passed::Constructor(if holds { yes } else { no }));
+        match (
+            self.ascii.operations[callee.index()]?,
+            known[left.0.index()],
+            known[right.0.index()],
+        ) {
+            (Operation::Equals { yes, no }, Passed::Number(left), Passed::Number(right)) => {
+                answer(left == right, yes, no)
+            }
+            (Operation::LessThan { yes, no }, Passed::Number(left), Passed::Number(right)) => {
+                answer(left < right, yes, no)
+            }
+            (Operation::Add, Passed::Number(0), same)
+            | (Operation::Add, same, Passed::Number(0)) => Some(same),
+            (Operation::Add, Passed::Param(at), Passed::Number(1))
+            | (Operation::Add, Passed::Number(1), Passed::Param(at)) => Some(Passed::Next(at)),
+            _ => None,
+        }
+    }
+
+    /// The arm that a constructor without fields or the element takes, whose
+    /// field `known` gains.
+    fn chosen(&self, on: Atom, arms: Range, known: &mut Vec<Passed>) -> Option<Body> {
+        let arms = self.ascii.program.arms(arms);
+        match known[on.0.index()] {
+            Passed::Constructor(ctor) => {
+                arms.iter().find(|arm| arm.ctor == ctor).map(|arm| arm.body)
+            }
+            Passed::Wrapped(number) => {
+                let &[arm] = arms else { return None };
+                known.push(Passed::Number(number));
+                Some(arm.body)
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Ascii<'_> {
     /// The search a walk is that takes one same step for most of ASCII: what
     /// it does for each byte says which, however its tests are written.
@@ -219,7 +331,7 @@ impl Ascii<'_> {
             let mut fields = [head; 2];
             fields[list.recursive] = Passed::Rest;
             known.extend(fields);
-            Step::of(&self.call_reached(function, cons, &mut known)?)
+            Step::of(&self.round(function).call_reached(cons, &mut known)?)
         };
         let steps: Vec<_> = (0..=u8::MAX).map(step).collect();
         let (ascii, _) = steps.split_at(128);
@@ -237,6 +349,13 @@ impl Ascii<'_> {
             key: SearchKey::Among(keys),
             counter: miss.counter,
         })
+    }
+
+    const fn round(&self, function: FnId) -> Round<'_> {
+        Round {
+            ascii: self,
+            function,
+        }
     }
 
     /// Whether every path through `body` computes with numbers and goes on to
@@ -281,116 +400,11 @@ impl Ascii<'_> {
             })
             .collect();
         known.push(Passed::Constructor(no));
-        Step::of(&self.call_reached(scan.function, scan.branch, &mut known)?)
-    }
-
-    /// What the call to itself that `body` ends in passes, given what each
-    /// local is.
-    fn call_reached(
-        &self,
-        function: FnId,
-        body: Body,
-        known: &mut Vec<Passed>,
-    ) -> Option<Vec<Passed>> {
-        let p = self.program;
-        for &binding in p.bindings(body.bindings) {
-            let passed = self.passed(function, binding, known)?;
-            known.push(passed);
-        }
-        match p.expr(body.tail) {
-            Expr::Call(callee, args) if callee == function => Some(
-                p.atoms(args)
-                    .iter()
-                    .map(|arg| known[arg.0.index()])
-                    .collect(),
-            ),
-            Expr::Match(on, arms) => {
-                let arm = self.chosen(on, arms, known)?;
-                self.call_reached(function, arm, known)
-            }
-            _ => None,
-        }
-    }
-
-    fn passed(&self, function: FnId, expr: ExprId, known: &mut Vec<Passed>) -> Option<Passed> {
-        let p = self.program;
-        match p.expr(expr) {
-            Expr::Atom(atom) => Some(known[atom.0.index()]),
-            Expr::Static(_) => scoped::literal(p, expr)
-                .map(Passed::Number)
-                .or_else(|| self.bare(expr)),
-            Expr::Con(_, fields) if fields.is_empty() => self.bare(expr),
-            Expr::Con(ctor, fields) => {
-                let &[field] = p.atoms(fields) else {
-                    return None;
-                };
-                let Passed::Param(at) = known[field.0.index()] else {
-                    return None;
-                };
-                let ty = p.params(function)[at];
-                matches!(crate::type_shape(p, ty), TypeShape::Natural { push, .. } if push == ctor)
-                    .then_some(Passed::Next(at))
-            }
-            Expr::Call(callee, args) => self.computed(callee, p.atoms(args), known),
-            Expr::Match(on, arms) => {
-                let level = known.len();
-                let arm = self.chosen(on, arms, known)?;
-                for &binding in p.bindings(arm.bindings) {
-                    let passed = self.passed(function, binding, known)?;
-                    known.push(passed);
-                }
-                let passed = self.passed(function, arm.tail, known);
-                known.truncate(level);
-                passed
-            }
-        }
-    }
-
-    /// A constructor without fields.
-    fn bare(&self, expr: ExprId) -> Option<Passed> {
-        let ctor = self.program.constructor_of(expr)?;
-        (self.program.fields(ctor).is_empty()).then_some(Passed::Constructor(ctor))
-    }
-
-    fn computed(&self, callee: FnId, args: &[Atom], known: &[Passed]) -> Option<Passed> {
-        let &[left, right] = args else {
-            return None;
-        };
-        let answer = |holds, yes, no| Some(Passed::Constructor(if holds { yes } else { no }));
-        match (
-            self.operations[callee.index()]?,
-            known[left.0.index()],
-            known[right.0.index()],
-        ) {
-            (Operation::Equals { yes, no }, Passed::Number(left), Passed::Number(right)) => {
-                answer(left == right, yes, no)
-            }
-            (Operation::LessThan { yes, no }, Passed::Number(left), Passed::Number(right)) => {
-                answer(left < right, yes, no)
-            }
-            (Operation::Add, Passed::Number(0), same)
-            | (Operation::Add, same, Passed::Number(0)) => Some(same),
-            (Operation::Add, Passed::Param(at), Passed::Number(1))
-            | (Operation::Add, Passed::Number(1), Passed::Param(at)) => Some(Passed::Next(at)),
-            _ => None,
-        }
-    }
-
-    /// The arm that a constructor without fields or the element takes, whose
-    /// field `known` gains.
-    fn chosen(&self, on: Atom, arms: Range, known: &mut Vec<Passed>) -> Option<Body> {
-        let arms = self.program.arms(arms);
-        match known[on.0.index()] {
-            Passed::Constructor(ctor) => {
-                arms.iter().find(|arm| arm.ctor == ctor).map(|arm| arm.body)
-            }
-            Passed::Wrapped(number) => {
-                let &[arm] = arms else { return None };
-                known.push(Passed::Number(number));
-                Some(arm.body)
-            }
-            _ => None,
-        }
+        Step::of(
+            &self
+                .round(scan.function)
+                .call_reached(scan.branch, &mut known)?,
+        )
     }
 
     // Match the list and any wrapper around its head. Only the comparison
