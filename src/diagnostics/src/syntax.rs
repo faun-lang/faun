@@ -1,4 +1,4 @@
-//! What the parser says of a source it cannot read.
+//! The messages for source that the parser cannot read.
 
 pub mod blocks;
 pub mod conditions;

@@ -1,18 +1,22 @@
-//! Scenes in `main!` that share cells and drop them in an order chosen:
-//! a tree of a recursive type held by two parents or twice by one, a child
-//! kept after its parent is dropped, a spine walked down and dropped as it
-//! goes, trees deep enough that a recursive release runs out of stack, and
-//! an element kept after the list that held it is dropped.
+//! Generates scenes, which are groups of bindings in `main!`. They share heap
+//! cells and drop them in a random order. For example:
+//!
+//! - Two parents hold the same tree, or one parent holds it twice.
+//! - A child is still used after its parent is dropped.
+//! - A walk down a tree drops each node as it goes.
+//! - A tree is so deep that a recursive release would run out of stack.
+//! - An element is still used after its list is dropped.
 
 use super::{Generator, Scope};
 use crate::program::{Arm, Expr, Kind, Pattern, SIZE, Ty, constructor_name};
 
-/// How deep a deep tree is for each unit of the program's size: a 6502's
-/// stack holds a recursion a hundred deep, a wasm32 one some thousands.
+/// The depth of a deep tree for each unit of the program's size. The 6502's
+/// stack has room for a recursion a hundred deep, and wasm32's for some
+/// thousands.
 const DEPTHS: [u128; 3] = [5, 40, 300];
 
-/// What a scene binds, in order, and which of its names the rest of the
-/// program sees.
+/// The bindings of a scene, in order, and the names that the rest of the
+/// program can use.
 #[derive(Default)]
 pub(super) struct Scene {
     pub(super) bindings: Vec<(String, Expr)>,
@@ -45,13 +49,13 @@ pub(super) enum Shown {
 struct Holder {
     declared: usize,
     variant: usize,
-    /// Its fields of the type itself.
+    /// The positions of the fields that have the type itself.
     at: Vec<usize>,
 }
 
 impl Generator {
-    /// A tree built, held by a parent or two, and taken apart and walked in
-    /// an order chosen; where the program declares no recursive type, none.
+    /// Builds a tree, stores it in one or two parents, and then uses them in a
+    /// random order. Returns `None` if the program declares no recursive type.
     pub(super) fn shared_trees(&mut self, scope: &Scope) -> Option<Scene> {
         let holders = self.holders();
         if holders.is_empty() {
@@ -94,7 +98,8 @@ impl Generator {
         Some(scene)
     }
 
-    /// How long a tree's spine is, and how far down it a walk goes.
+    /// Returns the length of a tree's spine, and the number of steps to walk
+    /// down it.
     fn tree_lengths(&mut self, deep: bool) -> (Expr, Expr) {
         if !deep {
             return (self.short_length(), self.short_length());
@@ -105,8 +110,8 @@ impl Generator {
         (length, half)
     }
 
-    /// The size, or a few: a tree printed whole stays shallow enough for
-    /// the 6502's stack at size 0.
+    /// The program's size, or a small number. A tree of this length is printed
+    /// whole, so at size 0 it must be shallow enough for the 6502's stack.
     fn short_length(&mut self) -> Expr {
         let few = Expr::number(Ty::Nat, *self.rng.pick(&[0, 1, 2, 3, 5, 8]));
         if self.rng.chance(50) { size() } else { few }
@@ -132,7 +137,7 @@ impl Generator {
         holders
     }
 
-    /// `start` wrapped `length` times in `holder`'s variant.
+    /// Wraps `start` in `holder`'s variant `length` times.
     fn built_tree(
         &mut self,
         holder: &Holder,
@@ -158,8 +163,8 @@ impl Generator {
         Expr::apply(tree, "{0}.fold({1}, {2})", vec![range, start, step])
     }
 
-    /// A node of `holder`'s variant whose first field of its own type is
-    /// `inner`, and whose others are `inner` again where `twice`.
+    /// A node of `holder`'s variant. Its first field of its own type is
+    /// `inner`. If `twice` is set, so are its other fields of that type.
     fn wrapped_in(
         &mut self,
         holder: &Holder,
@@ -185,9 +190,9 @@ impl Generator {
         Expr::new(inner.ty.clone(), Kind::Construct(name, fields))
     }
 
-    /// Bindings that take `parent` apart: a child of it, or the tree a
-    /// walk down it reaches, and what its top says, which is all a deep
-    /// tree shows.
+    /// Bindings that use `parent`: one of its children, the tree at the end of
+    /// a walk down it, or a summary of its top node. For a deep tree, only the
+    /// summary is shown.
     fn taken_apart(
         &mut self,
         holders: &[Holder],
@@ -219,7 +224,8 @@ impl Generator {
         uses
     }
 
-    /// A child of `tree` of its own type, or `tree` where it has none.
+    /// Returns a child of `tree` that has the same type, or `tree` itself if it
+    /// has none.
     fn child(&mut self, holders: &[Holder], tree: &Expr) -> Expr {
         let mut arms: Vec<Arm> = holders
             .iter()
@@ -254,7 +260,7 @@ impl Generator {
         Expr::new(tree.ty.clone(), Kind::Match(Box::new(tree.clone()), arms))
     }
 
-    /// `tree` with `steps` of its tops dropped, each replaced by a child.
+    /// Walks `steps` levels down `tree` and returns the tree there.
     fn walk(&mut self, holders: &[Holder], tree: &Expr, steps: &Expr) -> Expr {
         let (carried, each) = (self.name("a"), self.name("x"));
         let child = self.child(holders, &Expr::var(&carried, tree.ty.clone()));
@@ -268,7 +274,8 @@ impl Generator {
         )
     }
 
-    /// A number saying which variant `tree` is, and its first number.
+    /// A number that shows the variant of `tree` and the value of its first
+    /// number field.
     fn top(&mut self, tree: &Expr) -> Expr {
         let Ty::Named(declared) = tree.ty else {
             unreachable!("only a declared type has variants")
@@ -315,8 +322,8 @@ impl Generator {
         }
     }
 
-    /// A list built, an element of it kept, and the list dropped: a string
-    /// as often as not, then added to.
+    /// Builds a list, keeps one of its elements and drops the list. About half
+    /// the time the element is a string, which may then be extended.
     pub(super) fn kept_element(&mut self, scope: &Scope) -> Scene {
         let element = if self.rng.chance(55) {
             Ty::Str
@@ -343,7 +350,8 @@ impl Generator {
         scene
     }
 
-    /// An element of `list`, or another value where it has none there.
+    /// An element of `list`, or another value if the list has none at the
+    /// chosen position.
     pub(super) fn element_of(&mut self, list: &Expr, scope: &Scope) -> Expr {
         let Ty::List(element) = &list.ty else {
             unreachable!("only a list has elements")
@@ -404,9 +412,8 @@ impl Generator {
         }
     }
 
-    /// A list of type `list` grown by an element for each of `range`.
-    /// `start`, a list, grown by an element for each of `range`: at its
-    /// end as often as not.
+    /// Grows `start`, a list, by one element for each element of `range`. The
+    /// new elements go at the end or at the front.
     fn appended(&mut self, start: Expr, range: Expr, scope: &Scope) -> Expr {
         let list = start.ty.clone();
         let Ty::List(element) = &list else {
@@ -432,9 +439,9 @@ impl Generator {
         Expr::apply(list, "{0}.fold({1}, {2})", vec![range, start, step])
     }
 
-    /// A list grown in a loop while something else holds it too: the list
-    /// read again after the loop, a tuple holding it, or a second loop
-    /// growing it as well.
+    /// Grows a list in a loop while something else still holds it. The list is
+    /// always shown after the loop. A tuple may also hold it, or a second loop
+    /// may grow it too.
     pub(super) fn appended_while_held(&mut self, scope: &Scope) -> Scene {
         let element = if self.rng.chance(30) {
             Ty::Str
@@ -455,8 +462,8 @@ impl Generator {
             scene.bind(self.name("l"), pair, Shown::Yes);
         }
         for _ in 0..=usize::from(self.rng.chance(30)) {
-            // A length a buffer grows at, but no more than a few a unit
-            // of size, so that the 6502 holds the copies at size 0.
+            // A length at which a buffer grows, but at most nine for each unit
+            // of size, so that the 6502 has room for the copies at size 0.
             let most = Expr::apply(Ty::Nat, "({0} * 9)", vec![size()]);
             let length = Expr::apply(Ty::Nat, "{0}.min({1})", vec![self.grown_length(), most]);
             let range = Expr::apply(Ty::list(Ty::Nat), "List.range({0})", vec![length]);

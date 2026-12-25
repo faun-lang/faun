@@ -52,6 +52,8 @@ pub enum Opcode<X> {
     ShiftDown,
     RotateLeft,
     CountBits,
+    /// [`faun_machine::ir::Op::SwapBytes`], whose immediate gives the bits.
+    SwapBytes,
     Equal,
     Below,
     Load,

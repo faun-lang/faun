@@ -2,12 +2,13 @@
 
 use crate::diagnostic::{Advised, HasAdvice, Message, PassError, listed, with_article};
 
-/// What a module writes to use a constructor it has not imported.
+/// The code that a module needs for a constructor that it has not imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingImport {
     /// `import faun {Succ}`
     pub import: String,
-    /// The syntax that nearly always replaces the constructor.
+    /// A literal that is usually better than the constructor. For `Zero`, it is
+    /// `0`.
     pub literal: Option<&'static str>,
 }
 
@@ -25,7 +26,7 @@ pub fn wrap_in_error(error: Message, tag: &str) -> Message {
 /// The most constructors that a note names.
 const FEW: usize = 6;
 
-/// Name every constructor of the type that lacks one, unless there are many.
+/// Adds a note that lists the type's constructors, unless there are many.
 #[must_use]
 pub fn name_constructors(error: Message, constructors: &[&str]) -> Message {
     match constructors {
@@ -66,7 +67,8 @@ impl Sealed<'_> {
         ))
     }
 
-    /// Say how to do without what is private, or how to export it.
+    /// Adds a help that suggests a method of the type, or exporting the
+    /// constructors if the package can.
     pub(crate) fn advise<E: Advised>(self, error: E) -> E {
         let owner = self.owner;
         let error = self.explain(error);
@@ -92,7 +94,8 @@ pub fn private(constructor: &str, sealed: Sealed<'_>) -> Message {
     )))
 }
 
-/// A type lacks a constructor, and none that it has can be named here.
+/// The type has no such constructor, and its module does not export the ones
+/// that it has.
 #[must_use]
 pub fn name_no_constructor(error: Message, sealed: Sealed<'_>) -> Message {
     sealed.explain(error)
@@ -103,7 +106,8 @@ pub fn not_imported(constructor: &str, missing: &MissingImport) -> Message {
     import_constructor(Message::new(not_imported_text(constructor)), missing)
 }
 
-/// The constructor explains `error`, which is about something else.
+/// Adds to `error` that the constructor is not imported, which is probably the
+/// cause.
 #[must_use]
 pub fn because_not_imported(
     error: PassError,
@@ -127,8 +131,8 @@ fn import_constructor<E: Advised>(
     ))
 }
 
-/// The constructor is written after the name of its type, which is imported
-/// from elsewhere.
+/// The code writes `T.C`, where the type `T` that has the constructor `C` is
+/// not imported.
 #[must_use]
 pub fn import_type<E: HasAdvice>(error: E, MissingImport { import, literal }: &MissingImport) -> E {
     error.help(literal.map_or_else(
@@ -137,7 +141,7 @@ pub fn import_type<E: HasAdvice>(error: E, MissingImport { import, literal }: &M
     ))
 }
 
-/// How a module comes to own the words of a type's constructors.
+/// The way that a type's constructors came into scope in a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ownership {
     /// Every module imports them.
@@ -146,7 +150,8 @@ pub enum Ownership {
     Imported,
 }
 
-/// `word` is written as a tag in a module that owns it through `owner`.
+/// `word` is written as a tag, in a module where it is a constructor of
+/// `owner`.
 #[derive(Clone, Copy, Debug)]
 pub struct OwnedWord<'a> {
     pub word: &'a str,

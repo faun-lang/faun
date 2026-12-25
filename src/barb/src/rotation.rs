@@ -1,4 +1,5 @@
 //! Recognize rotation from natural arithmetic before choosing a word size.
+use super::recognised::Recognised;
 use num_traits::ToPrimitive;
 use std::rc::Rc;
 
@@ -20,7 +21,7 @@ enum Term {
 
 struct Reader<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     remaining: usize,
 }
 
@@ -47,7 +48,7 @@ impl Reader<'_> {
             Expr::Atom(a) => Some(atom(a)),
             Expr::Static(value) => self.constant(value),
             Expr::Call(callee, args) => {
-                let operation = self.operations[callee.index()]?;
+                let operation = self.recognised.operation(callee)?;
                 let &[a, b] = self.program.atoms(args) else {
                     return None;
                 };
@@ -88,29 +89,21 @@ fn call(term: &Term, operation: Operation) -> Option<(&Term, &Term)> {
 }
 
 /// Only bounded structural matching runs here. Names and machine widths are absent.
-pub(super) fn recognize(
-    program: &Program,
-    operations: &[Option<Operation>],
-) -> Vec<Option<Rotation>> {
-    (0..program.functions().len())
-        .map(|at| {
-            let id = FnId::at(at);
-            if operations[at].is_some() || program.params(id).len() != 2 {
-                return None;
-            }
-            let mut reader = Reader {
-                program,
-                operations,
-                remaining: 128,
-            };
-            let result = reader.body(
-                program.function(id).body()?,
-                vec![Rc::new(Term::Parameter(0)), Rc::new(Term::Parameter(1))],
-            )?;
-            let (left, right) = call(&result, Operation::Add)?;
-            recognize_parts(left, right).or_else(|| recognize_parts(right, left))
-        })
-        .collect()
+pub(super) fn recognise(program: &Program, recognised: &Recognised, id: FnId) -> Option<Rotation> {
+    if program.params(id).len() != 2 {
+        return None;
+    }
+    let mut reader = Reader {
+        program,
+        recognised,
+        remaining: 128,
+    };
+    let result = reader.body(
+        program.function(id).body()?,
+        vec![Rc::new(Term::Parameter(0)), Rc::new(Term::Parameter(1))],
+    )?;
+    let (left, right) = call(&result, Operation::Add)?;
+    recognize_parts(left, right).or_else(|| recognize_parts(right, left))
 }
 
 fn recognize_parts(low: &Term, high: &Term) -> Option<Rotation> {

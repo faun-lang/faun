@@ -540,12 +540,19 @@ fn len16(count: usize) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use faun_machine::targets::Target;
+    use faun_machine::programs;
+    use faun_machine::targets::{Accepted, prepare};
 
     use super::*;
 
     fn hello() -> Vec<u8> {
-        crate::X86_64_LINUX.emit(&faun_machine::programs::hello_world())
+        programs::image(&crate::X86_64_LINUX, &programs::hello_world())
+    }
+
+    fn with_symbols(program: &Program) -> Vec<u8> {
+        let target = &crate::X86_64_LINUX;
+        let accepted = Accepted::by(target, program.clone()).unwrap();
+        accepted.emit(SymbolTable::Written).unwrap()
     }
 
     #[test]
@@ -566,8 +573,7 @@ mod tests {
     #[test]
     fn appends_symbol_table_after_segment() {
         let plain = hello();
-        let named = crate::X86_64_LINUX
-            .emit_with(&faun_machine::programs::hello_world(), SymbolTable::Written);
+        let named = with_symbols(&programs::hello_world());
 
         assert!(named.len() > plain.len());
         assert_eq!(&named[96..104], &plain[96..104], "the segment is unchanged");
@@ -592,12 +598,12 @@ mod tests {
 
     #[test]
     fn describes_only_a_function_with_a_site() {
-        let hello = faun_machine::programs::hello_world();
+        let hello = programs::hello_world();
         let mut sited = hello.clone();
         let place = sited.places().on_line("hello.fn", 3);
         sited.note_written(sited.entry(), place);
-        let named = crate::X86_64_LINUX.emit_with(&hello, SymbolTable::Written);
-        let described = crate::X86_64_LINUX.emit_with(&sited, SymbolTable::Written);
+        let named = with_symbols(&hello);
+        let described = with_symbols(&sited);
 
         assert_eq!(&described[58..64], &[64, 0, 8, 0, 4, 0]); // shentsize, shnum, shstrndx
         let section_names = section_bytes(&described, 4);
@@ -614,7 +620,7 @@ mod tests {
         // written without symbols.
         let loaded = self::hello().len();
         assert_eq!(&described[64..loaded], &named[64..loaded]);
-        assert_eq!(crate::X86_64_LINUX.emit(&sited), self::hello());
+        assert_eq!(programs::image(&crate::X86_64_LINUX, &sited), self::hello());
     }
 
     /// The x86 code of the regex example, and the program it is of.
@@ -625,9 +631,9 @@ mod tests {
         let target = &crate::X86_64_LINUX;
         let machine =
             faun_driver::lower_to_machine_ir(&faun_driver::optimize(barb, target), target);
-        let mut program = target
-            .prepare(&machine.map_err(String::from).unwrap())
-            .unwrap();
+        let mut program = prepare(target, &machine.map_err(String::from).unwrap())
+            .unwrap()
+            .into_program();
         let options = crate::Options {
             level: crate::Level::DEFAULT,
             frame_pointers: crate::FramePointers::Kept,
@@ -683,7 +689,7 @@ mod tests {
 
     #[test]
     fn globals_keep_their_place_in_a_page_as_the_code_grows() {
-        let program = faun_machine::programs::branches_on_a_flag_it_read();
+        let program = programs::branches_on_a_flag_it_read();
         let (offset, _, len) = writable_segment(&grown_by(&program, 0));
         for bytes in [1, 63, 4000, 9000] {
             let image = grown_by(&program, bytes);

@@ -1,9 +1,10 @@
-//! What can be wrong with a definition as a whole: a value that needs itself,
-//! a member that cannot be derived, a type that no call determines.
+//! Mistakes in a definition as a whole, such as a value that needs itself, a
+//! member that cannot be derived, or a type that no call determines.
 
 use crate::diagnostic::{Advised, Message, ModuleSite, PassError};
 
-/// `reads` are the values that lead from `name` back to it, itself the last.
+/// `reads` lists the values that lead from `name` back to itself, and ends with
+/// `name`.
 #[must_use]
 pub fn circular_value(name: &str, reads: &[&str]) -> Message {
     let error = Message::new(format!("value `{name}` needs itself"));
@@ -69,7 +70,8 @@ pub fn needs_signature(name: &str) -> Message {
         .help(format!("write one above the definition: `{name} : … -> …`"))
 }
 
-/// Marks the package's own definition that needs the one `error` is in.
+/// `error` is in a dependency. This also marks the definition in the reader's
+/// own package that needs that code.
 #[must_use]
 pub fn needed_by(definition: ModuleSite, error: PassError) -> PassError {
     error.also(

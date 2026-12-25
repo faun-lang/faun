@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::support::Package;
 use faun_machine::ir::Residue;
-use faun_machine::targets::Target;
+use faun_machine::targets::{Target, prepare_watched};
 use faun_x86_64::X86_64_LINUX;
 
 const TOTAL: &str = r#"
@@ -39,7 +39,7 @@ impl Counted {
         let machine =
             faun_machine::lower_to_machine_ir_watched(&barb, &X86_64_LINUX.routines(), &mut row)
                 .unwrap();
-        X86_64_LINUX.prepare_watched(&machine, &mut row).unwrap();
+        prepare_watched(&X86_64_LINUX, &machine, &mut row).unwrap();
         Self(rows)
     }
 

@@ -1,9 +1,9 @@
 //! Recognises another language's declaration by the words its line begins with.
 
 use super::error::SyntaxError;
-use super::grammar::{is_name, snake_case};
 use super::lex::Kind;
 use super::nearby::is_short;
+use super::nearby::snake_case;
 use super::unexpected::Unexpected;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::fixes::{self, Fix};
@@ -65,7 +65,7 @@ impl Unexpected<'_> {
             "trait" | "interface" | "protocol" if self.kind_at(first + 1) == Kind::TypeIdent => {
                 fixes::name_bounds(next)
             }
-            "module" | "mod" | "namespace" if is_name(self.kind_at(first + 1)) => {
+            "module" | "mod" | "namespace" if self.kind_at(first + 1).is_name() => {
                 fixes::remove_module_name()
             }
             _ => return None,
@@ -94,9 +94,9 @@ impl Unexpected<'_> {
     /// The name that a declaration at `first` declares, past its keywords.
     pub(crate) fn declared_name(&self, first: usize) -> Option<&str> {
         let name = (first..self.row_end(first)).find(|&at| {
-            !DECLARATORS.contains(&self.text_at(at)) || !is_name(self.kind_at(at + 1))
+            !DECLARATORS.contains(&self.text_at(at)) || !self.kind_at(at + 1).is_name()
         })?;
-        is_name(self.kind_at(name)).then(|| self.text_at(name))
+        self.kind_at(name).is_name().then(|| self.text_at(name))
     }
 
     /// `T` of `impl T` and of `impl Trait for T`.
@@ -171,7 +171,7 @@ impl Unexpected<'_> {
             Kind::Dot | Kind::Slash if self.at == first || self.touches(-1) => {
                 self.import_of_path(first, end)
             }
-            kind if is_name(kind)
+            kind if kind.is_name()
                 && self.at > first
                 && !self.is_first_on_line(self.tokens[self.at]) =>
             {

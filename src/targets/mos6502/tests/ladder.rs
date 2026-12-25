@@ -28,7 +28,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use faun_machine::targets::Target;
+use faun_machine::targets::{SymbolTable, compile};
 use faun_mos6502::Mos6502Sim65;
 
 /// What every rung but the first is measured past, for a rung that asks
@@ -633,9 +633,7 @@ fn compare(name: &str, now: (u64, u64), held: (u64, u64)) {
 fn measure(source: &str, input: &[u8], expected: Option<(i32, &[u8])>) -> (u64, u64) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let program = faun::lower(source, &Mos6502Sim65).expect("a rung that compiles");
-    let image = Mos6502Sim65
-        .compile_machine_ir(&program)
-        .expect("an image for sim65");
+    let image = compile(&Mos6502Sim65, &program, SymbolTable::Omitted).expect("an image for sim65");
     let at = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("faun-ladder-{}-{at}", std::process::id()));
     fs::create_dir_all(&dir).expect("a scratch directory");

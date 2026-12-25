@@ -1,29 +1,31 @@
 # The host API
 
-What a program may ask of the machine, why each contract has its shape, and
-what comes next. [`library/targets`](../../library/targets) has what is built.
+A program reaches the machine only through its host. This note gives the reasons
+for the shape of each contract, and the plans for new ones. The code is in
+[`library/targets`](../../library/targets).
 
 ## Choosing a contract
 
-1. **Write down the cheapest primitive on each family:** Linux system calls,
-   macOS, Windows's libraries, WASI, a browser, and a board or the 6502.
-2. **Take what all of them guarantee.** A target that would need a loop, a
+1. Write down the cheapest primitive on each family of targets: Linux system
+   calls, macOS, Windows's libraries, WASI, a browser, and a board or the 6502.
+2. Promise only what all of them guarantee. A target that would need a loop, a
    thread or a shadow structure to do it omits the contract.
-3. **Keep the host weak and put strength in Faun.** A write may be partial.
-   Writing everything is a loop in Faun, written once.
-4. **Split a capability where someone would grant only half,** such as
-   reading a clock and drawing random bytes.
-5. **Name what is not portable,** such as case in file names.
+3. Keep the host simple and add the stronger guarantees in Faun. A host's write
+   may be partial, for example, and one loop in Faun writes the rest.
+4. Split a capability if someone might want to grant only half of it. Reading a
+   clock and drawing random bytes are separate for this reason.
+5. Say which behaviour is not portable, such as case in file names.
 
-And in every contract:
+These rules apply to every contract:
 
-- **Bytes cross where they lie,** with no copy at the boundary.
-- **Every call returns.** The program owns its loop. No platform callback
-  enters Faun.
-- **Each operation has its own small row of errors.** `?` joins them.
+- The system reads and writes a program's bytes in place, with no copy at the
+  boundary.
+- Every call returns, so the program runs its own loop. The platform never calls
+  into Faun.
+- Each operation has its own small row of errors, and `?` joins them.
   Reuse [error tags](../STYLE.md#error-tags) for the same cause across
-  targets. `Other(Nat)` preserves an unclassified platform code.
-- **Capabilities are used by their methods,** so a test can pass a fake.
+  targets. `Other(Nat)` contains a platform code that has no tag.
+- A program uses a capability through its methods, so a test can pass a fake.
 
 ## What is built
 
@@ -39,66 +41,71 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 **Streams**
 
-- A read returns `End`, since an empty list could be a short read.
-- Arguments are bytes. `Nat.from_utf8` reads a number from them directly.
-- A broken pipe is `Error(BrokenPipe)` everywhere, and never a signal.
-- The host does not buffer. A `Reader` is a value that holds what was read
-  and not yet returned, and each read returns the reader to continue with.
-- `read_all!`, `read_text!`, `read_lines!`, `write!` and `write_pieces!` do the
-  whole job. `read_some!`, `write_some!` and `write_some_pieces!` may move
-  fewer bytes than asked, and return what they moved.
-- `map_lines!` and `flat_map_lines!` take a pure step from a line to the lines
-  to write, so a program has no buffer to flush. They write lines together,
-  and always before a read that may wait, so a person or another program can
-  answer each line. `fold_lines!` writes nothing, and `each_line!` runs any
-  effect.
-- `Stdin.read_line!` is for a question to a person. It takes nothing after the
-  line, so there is no buffer to keep and any other read can follow. A buffer
-  would be a trap: a program that drops its `Reader` between questions works at
-  a terminal, which returns a line to a read, and loses lines from a pipe.
-- The price is a read for each byte, 2 s for 10 MB from a pipe on Linux where a
-  `Reader` takes 10 ms. Only `Stdin` has the method, since nobody types into a
-  file or a socket. A Windows console is read a typed line at a time, as a read
-  of one byte cannot return a character of several.
+- A read returns `End` at the end of the input. An empty list there could be
+  mistaken for a short read.
+- Arguments are bytes, and `Nat.from_utf8` reads a number from them directly.
+- On every target but sim65, writing to a broken pipe returns
+  `Error(BrokenPipe)`, and no signal ends the program.
+- The host does not buffer. A `Reader` is a value that contains the bytes that
+  were read and not yet returned. Each read returns the reader to continue with.
+- `read_all!`, `read_text!` and `read_lines!` read to the end of the input, and
+  `write!` and `write_pieces!` write all that they are passed. `read_some!`,
+  `write_some!` and `write_some_pieces!` may move fewer bytes than asked.
+  `read_some!` returns the bytes, and the other two return how many were written.
+- `map_lines!` and `flat_map_lines!` take a pure function from a line to the lines
+  to write. They write lines together, and always before a read that may wait, so
+  a person or another program can answer each line. The program has no buffer to
+  flush. `fold_lines!` computes a value from the lines, and `each_line!` runs an
+  effect on each.
+- `Stdin.read_line!` is for asking a person a question. It takes nothing after
+  the line, so any other read can follow. If questions needed a `Reader`, a
+  program could drop it between two of them. That works at a terminal, where
+  each read returns one line, and loses lines from a pipe.
+- To stop at the end of a line, `read_line!` reads a byte at a time. That takes
+  2 s for 10 MB from a pipe on Linux, where a `Reader` takes 10 ms. Only `Stdin`
+  has the method, since nobody types into a file or a socket. A Windows console
+  is read a typed line at a time instead, because a read of one byte cannot
+  return a character of several.
 - `Reader` is for input that is not all lines, such as a header and a body.
-- Join a read to a list with `concat`. The compiler reads into the list's
-  own storage where nothing else holds it, and `faun emit storage
-  --facts` says where each read lands.
+- Join a read to a list with `concat`. If nothing else uses the list, the compiler
+  reads into the list's own storage. `faun emit storage --facts` shows where each
+  read puts its bytes.
 
 **Files**
 
-- A name is relative to where the program starts. A zero byte returns
-  `Error(Malformed)` before the system sees the name. A path that leaves the
+- A name is relative to where the program starts. A name with a zero byte returns
+  `Error(Malformed)` and is not passed to the system. A path that leaves the
   working directory returns `Error(Escapes)`, or `Error(Denied)` on macOS 15.
   On sim65 the check covers absolute paths and `..` components only.
-- What a file is opened for is its type: `open!` returns an `InputFile`,
-  `open_output!` an `OutputFile` and `open_edit!` an `EditFile`, and none has a
-  method that opening it that way would refuse.
+- The type of an open file says how it was opened: `open!` returns an `InputFile`,
+  `open_output!` an `OutputFile` and `open_edit!` an `EditFile`. Each has only the
+  methods that work on a file opened that way.
 - `rename!` replaces what is at the new path in one step, so a program that
   writes a new file and renames it over the old one never leaves half a file.
-  It and `remove!` act on a link itself. They do not flush the disk, so a power
-  cut can still lose what was just written.
-- `read_at!` and `write_at!` take a place, and leave alone where the next read in
-  order starts. sim65 has neither, since its system only reads and writes in order.
-- A `Directory` takes names of one part and does not follow links, so a walk
-  cannot leave its tree.
+  `rename!` and `remove!` act on a link itself. They do not flush the disk, so a
+  power cut can still lose what was just written.
+- `read_at!` and `write_at!` take an offset, and do not change where the next
+  sequential read starts. sim65 has neither, since its system only reads and
+  writes in order.
+- The methods of a `Directory` take a name of one part and do not follow links, so
+  a walk cannot leave its tree.
 
 **Time and chance**
 
-- `Timestamp` is wall time and may go backwards. `Instant` only increases,
-  means something within one run, and shows no number.
+- `Timestamp` is wall time and may go backwards. `Instant` never does. It has
+  meaning only within one run, and a program cannot read its number.
 - `sleep_until!` takes a deadline, so a loop does not drift.
-- `Entropy` returns bytes. Draw every secret from it. For anything
-  repeatable, seed a generator once and stay pure.
+- `Entropy` returns random bytes from the system. Draw every secret from it. For
+  anything repeatable, seed a generator once and stay pure.
 
 **Sockets**
 
 - Listening, connecting and datagrams are three capabilities, so a program that
-  only serves cannot call out.
-- Whether an operation waits is in the socket's type. A `TcpStream` waits.
-  `watch_with!` consumes it and returns a `WatchedTcpStream`, whose operations return
-  `Error(WouldWait)` instead. So blocking code has no `WouldWait` to handle, and
-  code with many sockets cannot block on one.
+  is passed only the first can serve and cannot call out.
+- The type of a socket says whether its operations wait. Those of a `TcpStream`
+  do. `watch_with!` consumes it and returns a `WatchedTcpStream`, whose operations
+  return `Error(WouldWait)` instead. So blocking code has no `WouldWait` to
+  handle, and code with many sockets cannot block on one.
 - `duplicate!` returns another stream of the same connection, so that one part of a
   program can send while another receives.
 - `read_onto!` reads onto the end of a list it is passed and returns it, so one
@@ -107,52 +114,56 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 **Many at once**
 
-- The host has only a watcher. Each thing is registered by its own `watch_with!`, under
-  a key the program picks, and the watcher returns the keys of what changed.
-- It reports each change once, which costs one registration for a socket's life. In
-  return a program must use what changed until it returns `Error(WouldWait)`.
-- The [poller](../../examples/libraries/poller/README.md) is a library that does so.
-  It owns the sockets, performs the operations in turn and returns each finished one
-  as an event. So a program cannot touch a socket while an operation is under way,
-  and a busy socket does not keep the others waiting.
-- The value kept with an operation says what to do next. That is what `async`
-  generates and Faun writes down. Protocol libraries are pure steps, and
-  runners such as [http](../../examples/libraries/http/README.md) hide the
-  events.
-- `StopRequests` is a capability, since keeping a program from stopping is authority
-  over it. Once what it returns is closed, the next Ctrl-C ends the program.
+- The host's only way to wait for many things is a watcher. A program registers
+  each thing with its own `watch_with!`, under a key that the program picks, and
+  the watcher returns the keys of what changed.
+- The watcher reports each change once, so a socket is registered once in its
+  life. In return a program must use what changed until it returns
+  `Error(WouldWait)`.
+- The [poller](../../examples/libraries/poller/README.md) library does this for
+  a program. It owns the sockets, performs the operations in turn and returns each
+  finished one as an event. So a program cannot touch a socket while an operation
+  is under way, and a busy socket does not keep the others waiting.
+- A program stores a value with each operation, which says what to do next. In
+  a language with `async` the compiler generates that value, and in Faun the
+  program defines it. Protocol libraries are pure functions, and runners such as
+  [http](../../examples/libraries/http/README.md) hide the events.
+- `StopRequests` is a capability, because it lets a program ignore a request to
+  stop. Once the value that its `watch_with!` returns is closed, the next Ctrl-C
+  ends the program.
 
 **Windows**
 
-- Each target opens a window its own way. macOS's host calls AppKit. Linux's
-  has only a connection to the Wayland compositor and memory to share with it,
-  and the [wayland](../../examples/libraries/wayland/README.md) library speaks
-  the protocol.
-- What they share is four methods, and none waits. `events!` returns what has
-  happened, `present!` shows a picture, `close!` closes the window, and
-  `watch_with!` has a watcher say when there may be events. So one loop waits for
-  windows, sockets, timers and Ctrl-C.
+- Each target opens a window differently. The host on macOS calls AppKit. The one
+  on Linux has only a connection to the Wayland compositor and memory to share
+  with it, and the [wayland](../../examples/libraries/wayland/README.md) library
+  implements the protocol.
+- Both kinds of window have the same four methods, and none of them waits.
+  `events!` returns what has happened, `present!` shows a picture, `close!`
+  closes the window, and `watch_with!` has a watcher report when there may be
+  events. So one loop waits for windows, sockets, timers and Ctrl-C.
 - `Draw` is an event, sent once the window can show another picture. A game
   presents one each time. An editor presents when something changed, and sleeps
   between. `present!` returns an error for a picture that cannot be shown, such as
   one of an earlier size.
 - The [pixels](../../examples/libraries/pixels/README.md) library runs a pure
-  program in anything with those methods.
-- A picture is a `List(U32)`, one `0xAARRGGBB` to a pixel, which the system
-  reads as it lies. A program never holds the address of shared memory.
+  program in any value with those methods.
+- A picture is a `List(U32)` with one `0xAARRGGBB` for each pixel, which is the
+  format that both systems read. A program never gets the address of the shared
+  memory.
 - AppKit reads its events from a run loop, so with a window open the watcher
   waits in that loop, and its kqueue wakes the loop. A program without a window
   waits on the kqueue alone and never loads AppKit.
-- AppKit's callbacks stop in the target. The close button adds itself to an
-  array that `events!` reads.
-- A window is a resource on both. On Linux it contains a connection, and on
-  macOS the AppKit objects it owns, so a program closes it exactly once.
+- The target handles AppKit's callbacks itself. The close button, for example,
+  adds itself to an array that `events!` reads.
+- A window is a resource on both, so a program closes it exactly once. On Linux
+  it contains a connection, and on macOS the AppKit objects that it owns.
 
 **A program for several targets**
 
-- It has an entry for each: a file that defines `main!`, opens what that target
-  has, and calls the modules every entry shares. There is no conditional
-  compilation, so a module means the same on every target.
+- It has an entry for each target: a file that defines `main!`, opens what that
+  target has, and calls the modules that every entry shares. Faun has no
+  conditional compilation, so a module means the same on every target.
 
 **A console**
 
@@ -162,29 +173,31 @@ The NES has a picture and a controller, and the board has pins and a timer.
 
 ## Decided for what comes next
 
-- **Environment:** a snapshot with a pure lookup, and nothing to set.
-- **Files:** atomic replacement as a library over `rename`, and directories on
-  every target with files. No working directory, absolute paths, `mmap` or locks.
+- **Environment:** a program gets a snapshot with a pure lookup, and cannot set
+  a variable.
+- **Files:** a library will replace a file atomically with `rename`, and every
+  target with files will have directories. There will be no working directory,
+  absolute paths, `mmap` or locks.
 - **Networking:** resolving names is a capability of its own. TLS and HTTP are
   libraries.
-- **Processes:** a complete description and no `fork`. Nothing is inherited
-  unless it says so. One call runs a child and collects its output, since
-  reading two pipes in turn deadlocks.
+- **Processes:** a program describes the whole child, and there is no `fork`. The
+  child inherits only what the description names. One call runs a child and
+  collects its output, since reading two pipes in turn deadlocks.
 - **Audio:** the program pushes frames when the poller asks. A render
   callback would need Faun to run on a real-time thread.
-- **Graphics:** more layers that a target may offer separately: a GPU
-  contract shaped like WebGPU, and what is native. Drawing and widgets are
+- **Graphics:** a target may offer more layers, each on its own: a GPU contract
+  shaped like WebGPU, and the platform's native graphics. Drawing and widgets are
   libraries.
-- **C libraries:** wrapped inside a target, copying at the edge. No
-  pointers, layouts or callbacks reach a program.
+- **C libraries:** a target wraps them and copies data at the edge. Pointers,
+  layouts and callbacks do not reach a program.
 
-The order: environment and files, then resolving names, then processes, and then
+Environment and files come first, then resolving names, then processes, and then
 what needs C symbols.
 
 ## Open questions
 
-- Whether a deadline belongs on every blocking call, and not only on connecting
-  and the poller's.
-- Whether a target for browsers, which cannot block, calls the program once
-  for each event.
-- Whether `exit!` offers only success and failure on targets with no codes.
+- Should every blocking call take a deadline? Connecting and the poller have
+  them now.
+- Should a target for browsers, which cannot block, call the program once for
+  each event?
+- Should `exit!` offer only success and failure on targets with no codes?

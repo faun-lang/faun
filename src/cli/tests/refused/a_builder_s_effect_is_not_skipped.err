@@ -1,0 +1,8 @@
+error: effect `pair!` cannot run on the right side of `&` or `|`
+ --> a_builder_s_effect_is_not_skipped.fn:5:22
+  |
+5 | f!(ready) -> ready & pair!.{a: 1, b: 2}
+  |                      ^^^^^^^^^^^^^^^^^^
+  |
+  = note: the rule is one for every type, because a `Bool` on the left can decide alone
+  = help: call it on the line above, and use its result here

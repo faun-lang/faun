@@ -66,7 +66,7 @@ pub fn empty_character() -> Message {
     Message::new("this character is empty").help("write an empty string in double quotes: `\"\"`")
 }
 
-/// `'text'`, where `string` is the text escaped as a string needs.
+/// `'text'`. `string` is the same text with the escapes that a string needs.
 #[must_use]
 pub fn several_characters(text: &str, string: &str) -> Message {
     Message::new(format!("`'{text}'` is more than one character"))
@@ -89,7 +89,7 @@ pub fn number_needs_digits(prefix: &str) -> Message {
     Message::new(format!("this number needs digits after its `{prefix}`"))
 }
 
-/// `1.5e`, which is `written`.
+/// `1.5e`, where `written` is all of that code.
 #[must_use]
 pub fn number_needs_exponent(written: &str) -> Message {
     Message::new("this number needs digits after its `e`")
@@ -156,8 +156,8 @@ pub fn decimal_needs_fraction(whole: &str, exponent: &str) -> Message {
         .help(format!("write `{whole}.0{exponent}`"))
 }
 
-/// A string's closing quote with other code against it, `"a "b" c"`. The
-/// quoted text is after a `{` in `"{f("b")}"`.
+/// A quote that ends a string too early, as in `"a "b" c"`. `is_in_braces` is
+/// true if the string has a `{` before the quote, as in `"{f("b")}"`.
 #[must_use]
 pub fn quote_ends_string(is_in_braces: bool) -> Message {
     Message::new("this quote ends the string").help(if is_in_braces {

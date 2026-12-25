@@ -6,6 +6,7 @@
 
 use faun_machine::ir::{DataId, FunctionId, Line, Program};
 use faun_machine::targets::code::Code;
+use faun_machine::targets::jumps::{Flow, Transfer};
 pub(crate) use faun_regalloc::selection::Bitwise;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,7 +320,46 @@ pub(crate) enum Packed {
     },
     Shift(faun_machine::ir::Direction, u8),
     Pack,
+    /// A 256-bit operation of the lanes of the register named and the
+    /// source's, whichever way it divides them.
+    Joined(Joined, Reg),
+    /// The source with each of its lanes of this many bits shifted.
+    ShiftLanes {
+        direction: faun_machine::ir::Direction,
+        bits: LaneBits,
+        by: u8,
+    },
+    /// The upper 128 bits of the source, and nothing above them.
+    UpperHalf,
+    /// The low 128 bits of the source with their two halves exchanged.
+    SwapWords,
 }
+
+/// What two vectors of 256 bits are joined into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Joined {
+    /// Sums of lanes of 32 bits.
+    Add32,
+    /// Sums of lanes of 64 bits.
+    Add64,
+    /// Products of signed lanes of 16 bits, added to their neighbours' in
+    /// lanes of 32.
+    PairProducts,
+    /// The least of lanes of 16 bits, unsigned.
+    Least,
+    /// The most of lanes of 16 bits, unsigned.
+    Most,
+    And,
+    Or,
+    Xor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LaneBits {
+    ThirtyTwo,
+    SixtyFour,
+}
+
 /// What each lane of 16 bits becomes, of itself and the source's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Words {
@@ -590,6 +630,11 @@ pub(crate) enum Inst {
     PopCount {
         dst: Reg,
         src: Reg,
+        width: RegisterWidth,
+    },
+    /// `bswap`, which has no form with a source of its own.
+    SwapBytes {
+        dst: Reg,
         width: RegisterWidth,
     },
     /// Signed and unsigned multiplication agree on the low word, and no
@@ -876,7 +921,7 @@ impl Inst {
             }
             | Self::LoadConstant { dst, .. } => dst.is_xmm(),
             Self::Packed {
-                op: Packed::Float(_, left),
+                op: Packed::Float(_, left) | Packed::Joined(_, left),
                 dst,
                 src,
             } => left.is_xmm() && dst.is_xmm() && src.is_xmm(),
@@ -1003,6 +1048,7 @@ impl Inst {
             | Self::ShiftByCount { dst, .. }
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
+            | Self::SwapBytes { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
             Self::PushRegister { src }
             | Self::Divide { divisor: src, .. }
@@ -1054,6 +1100,40 @@ impl Inst {
             | Self::Call { .. }
             | Self::Return
             | Self::Jump { .. } => true,
+        }
+    }
+}
+
+impl Transfer for Inst {
+    fn flow(&self) -> Flow {
+        match *self {
+            Self::Jump {
+                condition: None,
+                target,
+            } => Flow::Jump(target),
+            Self::Jump {
+                condition: Some(_),
+                target,
+            } => Flow::Branch(target),
+            Self::Call { target } => Flow::Names(target),
+            Self::Return => Flow::Leaves,
+            _ => Flow::Next,
+        }
+    }
+
+    fn retarget(&mut self, label: Label) {
+        if let Self::Jump { target, .. } = self {
+            *target = label;
+        }
+    }
+
+    fn invert(&mut self) {
+        if let Self::Jump {
+            condition: Some(condition),
+            ..
+        } = self
+        {
+            *condition = condition.inverse();
         }
     }
 }
@@ -1267,7 +1347,7 @@ impl Assembler {
             return Err(format!("x86 label l{} is not bound", label.index()));
         }
         let mut code = self.code;
-        crate::jumps::thread(&mut code);
+        crate::jumps::finish(&mut code);
         let program = Allocated {
             code,
             functions: self.functions,
@@ -1545,6 +1625,10 @@ impl Assembler {
 
     pub(crate) fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::PopCount { dst, src, width });
+    }
+
+    pub(crate) fn swap_bytes(&mut self, dst: Reg, width: RegisterWidth) {
+        self.push(Inst::SwapBytes { dst, width });
     }
 
     pub(crate) fn multiply(&mut self, dst: Reg, src: Reg) {

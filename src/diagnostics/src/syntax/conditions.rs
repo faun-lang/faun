@@ -304,15 +304,13 @@ pub struct Test<'a> {
 
 /// `value is pattern | alternative`.
 #[must_use]
-pub fn ungrouped_alternative(test: Option<Test<'_>>, alternative: &str) -> Message {
-    let error = Message::new("this alternative is outside the `is` before it")
-        .label("this is read as a condition");
-    match test {
-        Some(Test { value, pattern }) => error.help(format!(
+pub fn ungrouped_alternative(test: Test<'_>, alternative: &str) -> Message {
+    let Test { value, pattern } = test;
+    Message::new("this alternative is outside the `is` before it")
+        .label("this is read as a condition")
+        .help(format!(
             "group the alternatives: `{value} is ({pattern} | {alternative})`"
-        )),
-        None => error.help("group the alternatives: `x is (A | B)`"),
-    }
+        ))
 }
 
 /// Where a step might be skipped, and so may not stand.

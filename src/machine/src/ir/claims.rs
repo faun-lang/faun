@@ -10,6 +10,7 @@ use super::contract;
 use super::data_layout::{packed, regions};
 use super::inactive::Inactive;
 use super::legalize::immortal;
+use super::natural::{Config, ReferenceCounts};
 use super::ownership::{self, Liveness, managed};
 use super::region::{Candidates, Plan};
 use super::rewrite::{Declarations, Rebuild, skeleton};
@@ -18,22 +19,15 @@ use super::{Binary, Class, Exit, FunctionId, Op, Program, RegionId, Terminator, 
 mod lent;
 use lent::Lent;
 
-/// Insert claims.
-/// `walks_borrow` says whether the target gives up a chain of cells in no
-/// stack, which a loop walking down cells it borrows relies on.
-pub(crate) fn insert(
-    source: &Program,
-    word_bits: u16,
-    heap: super::natural::Heap,
-    walks_borrow: bool,
-    watch: super::Watch<'_>,
-) -> Program {
+/// Adds the operations that count references to `source`.
+///
+/// If the runtime counts references inline, it frees a long list of cells in a
+/// loop and needs no stack for it. A loop over such a list can then read its
+/// cells without counting them.
+pub(crate) fn insert(source: &Program, config: &Config) -> Program {
     let mut source = source.clone();
-    source.walks_borrow = walks_borrow;
-    let source = &source;
-    let placed = place(source, word_bits, heap);
-    watch("place", &placed);
-    placed
+    source.walks_borrow = config.reference_counts == ReferenceCounts::Inline;
+    place(&source, config.word_bits, config.heap)
 }
 
 /// Make ownership transfers explicit before legalizing managed values.
@@ -756,6 +750,7 @@ fn region_bits(source: &Program, region: RegionId, nonzero: &[bool], bits: &mut 
             Op::Constant { value } => Some(value.bit_width()),
             Op::Convert { value } => value_bits(source, bits, value),
             Op::Count { count, .. } => Some(count.bits.bit_width()),
+            Op::SwapBytes { bits, .. } => Some(u32::from(bits)),
             Op::Truncate { .. } => Some(63),
             Op::Binary { op, left, right } => {
                 // A remainder by zero is the dividend, however narrow the divisor.

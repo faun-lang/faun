@@ -27,7 +27,7 @@ use faun_machine::ir::natural::Heap;
 use faun_machine::ir::{DataId, FunctionId, Program, RegisterShifts};
 use faun_machine::platform::Fused;
 use faun_machine::targets::{
-    CallAbi, ImageFile, Instructions, SymbolTable, Target, Tuning, find_routine,
+    Accepted, CallAbi, ImageFile, Instructions, SymbolTable, Target, Tuning, find_routine,
 };
 use features::Level;
 use selected::{FramePointers, select};
@@ -141,7 +141,9 @@ impl Target for X86_64 {
             shifts: RegisterShifts::Supported,
             wide_product: true,
             digit_runs: true,
+            swaps_bytes: true,
             select: true,
+            frame_slots: true,
             floats: true,
             // Where FMA3 may be missing, a program that calls `fma` asks the
             // processor once as it starts, as Go's `math.FMA` does.
@@ -190,11 +192,7 @@ impl Target for X86_64 {
         }
     }
 
-    fn emit(&self, program: &Program) -> Vec<u8> {
-        self.emit_with(program, SymbolTable::Omitted)
-    }
-
-    fn emit_with(&self, program: &Program, symbols: SymbolTable) -> Vec<u8> {
+    fn emit(&self, program: Accepted<'_>, symbols: SymbolTable) -> Result<Vec<u8>, String> {
         match self.system {
             OperatingSystem::Linux => linux::emit(program, self.level, symbols),
             OperatingSystem::Windows => windows::emit(program, self.level),

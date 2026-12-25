@@ -1,10 +1,12 @@
-//! What a program does with memory, by the definitions its source has.
+//! Reports what a program does with memory, for each definition in its source.
 //!
-//! For tools: `faun emit storage` prints it, and an editor can show it where
-//! a name is hovered. The compiler makes several copies of a definition,
-//! inlines some and drops others, so a definition gets the costliest that
-//! any of them does with storage. What a library function does is told of the
-//! expression that calls it.
+//! `faun emit storage` prints the report, and an editor can show it where the
+//! pointer hovers over a name.
+//!
+//! The compiler makes several copies of some definitions, inlines some and
+//! removes others. The report says what the costliest copy of each does with
+//! storage. Storage that a library function uses is reported at the expression
+//! that calls the function.
 
 mod doubts;
 mod tags;
@@ -27,64 +29,65 @@ use doubts::Doubts;
 pub use tags::{Tag, Tone};
 use uses::{Storage, Use, Uses};
 
-/// Every definition and type of a program, those of its dependencies and of
-/// the standard library included.
+/// Every definition and type of a program, including those of its dependencies
+/// and the standard library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Memory {
     pub functions: Vec<Function>,
     pub types: Vec<Type>,
 }
 
-/// Where source has something.
+/// A position in the source.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
-    /// The file, as the frontend read it. The standard library's are in
-    /// `library/`.
+    /// The path of the file, as the frontend read it. The standard library's
+    /// files are in `library/`.
     pub file: Rc<str>,
-    /// Where it is named: the `append` of `list.append(x)`. Lines and
-    /// columns count from one.
+    /// The position of the name, such as the `append` of `list.append(x)`.
+    /// Lines and columns count from one.
     pub line: u32,
     pub column: u32,
-    /// The bytes of that name's start and of the whole expression.
+    /// The byte at which the name starts. `span` covers the whole expression.
     pub offset: u32,
     pub span: TextSpan,
 }
 
-/// A definition, whether or not a function of the program is still one.
+/// A definition in the source, even if the compiled program has no function for
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
-    /// As its callers spell it: `total`, or `List.fold` for a method.
+    /// The name that callers write: `total`, or `List.fold` for a method.
     pub name: Box<str>,
     pub at: Place,
-    /// Its type, as its signature writes it.
+    /// The type that the signature gives it.
     pub signature: Box<str>,
-    /// Whether the package being compiled has it.
+    /// True if the package being compiled defines it, rather than a dependency.
     pub in_package: bool,
-    /// How many functions of the compiled program are copies of it.
+    /// The number of functions in the compiled program that are copies of it.
     pub copies: usize,
     pub tags: Vec<Tag>,
     pub parameters: Vec<Parameter>,
     pub result: Vec<Tag>,
-    /// What in it uses storage, in the order written.
+    /// The operations in it that use storage, in source order.
     pub operations: Vec<Operation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parameter {
-    /// The name source gives it, if only a name is written there.
+    /// The name in the source, or `None` if the source has a pattern there.
     pub name: Option<Box<str>>,
-    /// Its type, as the signature writes it.
     pub ty: Box<str>,
-    /// None for a definition with no function of its own.
+    /// Empty if the definition has no function of its own.
     pub tags: Vec<Tag>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
-    /// None where a pass lost it, though not the definition it is in.
+    /// `None` if a pass lost the place of the expression.
     pub at: Option<Place>,
-    /// The first line of its text, from what it is named by: `append(x)`.
-    /// In brackets, what it is where it is no expression.
+    /// The first line of the expression, starting at the name: `append(x)`. An
+    /// operation without an expression has a description in parentheses, such
+    /// as `(on entry)`.
     pub text: Box<str>,
     pub tags: Vec<Tag>,
 }
@@ -98,9 +101,11 @@ pub struct Type {
     pub tags: Vec<Tag>,
 }
 
-/// Compiles the package whose root module is `source` for `target` and says
-/// what it does with memory. A library is compiled as its expectations use
-/// it.
+/// Compiles the package whose root module is `source` for `target` and reports
+/// what it does with memory.
+///
+/// A library has no `main!`, so the program that runs its expectations is
+/// compiled instead.
 ///
 /// # Errors
 /// Reports a frontend error, or what the target cannot represent.
@@ -123,8 +128,8 @@ pub fn of_package(
     of_program(barb, target)
 }
 
-/// [`of_package`], for what the frontend made of a program for a platform
-/// with source locations.
+/// Like [`of_package`], for a program that the frontend has already lowered.
+/// Its platform must have source locations.
 ///
 /// # Errors
 /// Reports what the machine tier or the target cannot represent.
@@ -153,8 +158,9 @@ impl Memory {
     }
 }
 
-/// The host's start and the runner of expectations, which no source wrote.
-/// No name in source has a space.
+/// Returns whether the compiler generated the definition, as it does the host's
+/// start and the runner of expectations. The names of these contain a space,
+/// which no name in source does.
 fn is_generated(written: &Written) -> bool {
     written.name.contains(' ')
 }
@@ -176,7 +182,8 @@ fn ty(report: &Report, written: &WrittenType) -> Option<Type> {
     })
 }
 
-/// A type as source applies it, which Barb writes `Stack<U8>`.
+/// Writes a type as source does. For example, Barb's `Stack<U8>` becomes
+/// `Stack(U8)`.
 fn applied(name: &str) -> Box<str> {
     let mut shown = String::with_capacity(name.len());
     for character in name.chars() {
@@ -199,8 +206,9 @@ fn place(places: &Places, text: &Text) -> Place {
     }
 }
 
-/// The first line of what `at` spans, from the word that names it, with an
-/// ellipsis for the rest. An operator is quoted from its left operand.
+/// Returns the first line of the expression at `at`, starting at the word that
+/// names it. An operator starts at its left operand instead. An ellipsis
+/// replaces any further lines.
 fn quoted(places: &Places, at: &Place) -> Box<str> {
     let index = |offset| usize::try_from(offset).expect("a file in memory");
     let source = places.source(places.file(&at.file)).unwrap_or_default();
@@ -219,27 +227,31 @@ fn quoted(places: &Places, at: &Place) -> Box<str> {
     }
 }
 
-/// Where a definition's body is in the compiled program: the function, by
-/// its number, and the call it was inlined at there.
+/// One place where a definition's code is in the compiled program. The number
+/// is the index of a function. The call is where the definition was inlined in
+/// that function, or `None` if it wasn't inlined.
 type Body = (usize, Option<PlaceId>);
 
 #[derive(Default)]
 struct Definition {
-    /// What each does, with all that it calls.
+    /// The use of storage by each body, including everything it calls.
     bodies: BTreeMap<Body, Use>,
-    /// The functions that are copies of the whole of it, not of a lambda.
+    /// The functions compiled from the whole definition, without those compiled
+    /// from a lambda inside it.
     copies: Vec<usize>,
-    /// What each part of it does by itself.
+    /// The use of storage by each part, without code of the package that it
+    /// calls.
     rows: BTreeMap<Part, Use>,
 }
 
-/// A part of a definition, in the order listed.
+/// A part of a definition. The report lists parts in this order.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
-    /// What a definition that runs as a loop does once, before the loop.
+    /// The work that a definition compiled to a loop does once, before the
+    /// loop.
     Entry,
     At(Place),
-    /// A pass lost which.
+    /// An expression whose place a pass lost.
     Unknown,
 }
 
@@ -254,7 +266,7 @@ impl Part {
     }
 }
 
-/// Everything the compiled program does, by definition.
+/// The storage that the compiled program uses, by definition.
 struct Found<'a> {
     report: &'a Report,
     uses: Uses,
@@ -284,7 +296,7 @@ impl<'a> Found<'a> {
         self.definitions.entry(id).or_default()
     }
 
-    /// Find the bodies in the function numbered `at`.
+    /// Records each definition that has code in the function numbered `at`.
     fn bodies(&mut self, at: usize, function: &FunctionReport) {
         let places = self.report.places();
         if let Some(written) = function.written() {
@@ -306,9 +318,9 @@ impl<'a> Found<'a> {
         }
     }
 
-    /// Count `action` of the function numbered `at` as part of every
-    /// definition it is in, and as what the innermost expression of the
-    /// package does. A library definition has it by its own expression too.
+    /// Adds `action`, in the function numbered `at`, to every definition that
+    /// contains it. It also gets a row in the innermost of these that belongs
+    /// to the package, and in any library definitions inlined inside that one.
     fn act(&mut self, at: usize, action: &Action) {
         let places = self.report.places();
         let mut is_inside = true;
@@ -377,7 +389,8 @@ impl<'a> Found<'a> {
             tags.retain(|tag| *tag == Tag::CallsHost);
             tags.insert(0, Tag::AllocationUnknown);
         }
-        // Only the host calls `main!`, and no caller of the program's has it.
+        // Only the host calls `main!`, so no function in the source contains
+        // its body.
         let is_own = |&(_, within): &Body| within.is_none() || &*written.name == "main!";
         if !found.bodies.keys().any(is_own) {
             tags.push(Tag::Inlined);
@@ -387,7 +400,8 @@ impl<'a> Found<'a> {
 }
 
 impl Definition {
-    /// What each part does that uses storage, for a definition at `whole`.
+    /// Returns the parts that use storage. `whole` is the place of the
+    /// definition itself, which is shown for the work it does on entry.
     fn operations(&self, places: &Places, whole: &Place) -> Vec<Operation> {
         let rows = self.rows.iter();
         let rows = rows.filter(|(_, used)| used.storage != Storage::Nowhere);
@@ -407,13 +421,13 @@ impl Definition {
     }
 }
 
-/// How each of `copies` returns its result.
+/// Returns the tags of the result. A tag must be true of every copy.
 fn returned(written: &Written, copies: &[&FunctionReport]) -> Vec<Tag> {
     let held = copies
         .iter()
         .filter_map(|copy| parts(copy.returned().iter().copied()));
     let mut tags = agreed(held);
-    // Every result with storage is its caller's.
+    // The caller always owns a result that has storage, so no tag says so.
     tags.retain(|tag| matches!(tag, Tag::ByValue | Tag::Unshared));
     for (at, parameter) in written.parameters.iter().enumerate() {
         let shares = !copies.is_empty()
@@ -428,7 +442,8 @@ fn returned(written: &Written, copies: &[&FunctionReport]) -> Vec<Tag> {
     tags
 }
 
-/// How the parameter numbered `at` is passed to each of `copies`.
+/// Returns the tags of the parameter numbered `at`. A tag must be true of every
+/// copy.
 fn passed<'a>(copies: impl Iterator<Item = &'a FunctionReport> + Clone, at: usize) -> Vec<Tag> {
     let taken = copies.clone().filter_map(|copy| {
         let passed = copy.passed().iter().filter(|part| part.parameter == at);
@@ -441,8 +456,9 @@ fn passed<'a>(copies: impl Iterator<Item = &'a FunctionReport> + Clone, at: usiz
     tags
 }
 
-/// The tags of a value held in these parts, unless it has none. The scalar
-/// parts say nothing where another has storage.
+/// Returns the tags of a value that is passed as `parts`, or `None` if there
+/// are no parts. If any part has storage, the parts without storage are
+/// ignored.
 fn parts(parts: impl Iterator<Item = Held>) -> Option<Vec<Tag>> {
     let (values, holds): (Vec<_>, Vec<_>) = parts.partition(|part| *part == Held::Value);
     if holds.is_empty() {
@@ -456,7 +472,8 @@ fn parts(parts: impl Iterator<Item = Held>) -> Option<Vec<Tag>> {
     })))
 }
 
-/// The tags in all of `sets`, or `unknown` where they have none in common.
+/// Returns the tags that all of `sets` contain, or `unknown` if they have none
+/// in common.
 fn agreed(mut sets: impl Iterator<Item = Vec<Tag>>) -> Vec<Tag> {
     let Some(first) = sets.next() else {
         return Vec::new();

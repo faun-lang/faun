@@ -1,9 +1,10 @@
-//! Two compilers on the same programs: a program the candidate builds to
-//! far more work or memory than the incumbent does is a cliff, which the
-//! benchmark suite sees only in the programs someone wrote.
+//! Compares two compilers on the same programs. It reports a program if the
+//! candidate's build prints something else, or uses far more fuel or memory
+//! than the incumbent's. The benchmark suite only finds this in programs that
+//! someone wrote.
 //!
-//! Each program is built for wasm32 by both and run under `wasm.py`, which
-//! counts fuel and the memory touched exactly.
+//! Both compilers build each program for wasm32. `wasm.py` runs the modules,
+//! and measures the fuel and the memory they use exactly.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -24,7 +25,8 @@ pub(crate) struct Comparison {
     pub(crate) incumbent: PathBuf,
     /// The size every program runs at.
     pub(crate) size: u64,
-    /// How many times the incumbent's cost is too much.
+    /// A program is reported if the candidate's cost is more than this many
+    /// times the incumbent's.
     pub(crate) factor: u64,
     /// The bytes of linear memory a module may grow to.
     pub(crate) memory: u64,
@@ -33,7 +35,7 @@ pub(crate) struct Comparison {
 const MEASURER: &str = include_str!("../wasm.py");
 
 /// # Errors
-/// Where `python3` on the path does not start or has no `wasmtime`.
+/// Reports that `python3` does not start or has no `wasmtime`.
 pub(crate) fn find_measurer() -> Result<(), String> {
     let found = Command::new("python3")
         .args(["-c", "import wasmtime"])
@@ -46,7 +48,7 @@ pub(crate) fn find_measurer() -> Result<(), String> {
     }
 }
 
-/// What one run of a module took.
+/// The result and the cost of one run of a module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Cost {
     status: i32,
@@ -55,7 +57,7 @@ struct Cost {
     output: Vec<u8>,
 }
 
-/// How the candidate's program is worse.
+/// The way in which the candidate's program is worse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Excess {
     Output,
@@ -63,7 +65,8 @@ pub(crate) enum Excess {
     Memory,
 }
 
-/// Below these a ratio is noise: a few thousand instructions, a few pages.
+/// A smaller cost of the incumbent counts as this much. Otherwise a few
+/// thousand instructions or a few pages more would be a large ratio.
 const FUEL_FLOOR: u64 = 20_000;
 const MEMORY_FLOOR: u64 = 4 * 65_536;
 const FUEL: u64 = 2_000_000_000;
@@ -71,7 +74,8 @@ const FUEL: u64 = 2_000_000_000;
 #[derive(Debug, Default)]
 pub(crate) struct Compared {
     pub(crate) programs: u64,
-    /// Programs one compiler did not build or run to its end.
+    /// Programs that one of the compilers did not build, or that did not run to
+    /// the end.
     pub(crate) unmeasured: u64,
     pub(crate) worse: Vec<(u64, Excess)>,
 }
@@ -96,7 +100,8 @@ impl Comparison {
         compared.into_inner().expect("no worker panicked")
     }
 
-    /// The candidate's cost and the incumbent's, where both ran to the end.
+    /// Returns the candidate's cost and the incumbent's, or `None` if either
+    /// program did not run to its end.
     fn costs(&self, program: &Program, work: &Path) -> Option<[Cost; 2]> {
         let subject = Subject::new(work, &program.render());
         let candidate = self.cost(&self.candidate, &subject, "candidate")?;

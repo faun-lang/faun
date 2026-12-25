@@ -114,6 +114,31 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub(crate) const fn is_name(self) -> bool {
+        matches!(self, Self::Ident | Self::EffectIdent | Self::TypeIdent)
+    }
+
+    pub(crate) const fn begins_expression(self) -> bool {
+        matches!(
+            self,
+            Self::Minus
+                | Self::Bang
+                | Self::EqEq
+                | Self::Number
+                | Self::Char
+                | Self::Decimal
+                | Self::Wild
+                | Self::StrStart
+                | Self::LBracket
+                | Self::LBrace
+                | Self::LParen
+                | Self::TypeIdent
+                | Self::Ident
+                | Self::EffectIdent
+                | Self::KwIf
+        )
+    }
+
     pub(crate) const fn is_opening(self) -> bool {
         matches!(
             self,
@@ -155,16 +180,12 @@ pub struct Token {
 }
 
 impl Token {
-    /// Returns this token's byte range.
-    ///
-    /// # Panics
-    ///
-    /// Panics only on a target whose address space cannot represent a `u32`.
     #[must_use]
-    pub fn span(self) -> Span {
-        let start = usize::try_from(self.start).expect("u32 fits usize");
-        let end = usize::try_from(self.end).expect("u32 fits usize");
-        Span::new(start, end)
+    pub const fn span(self) -> Span {
+        Span {
+            start: self.start,
+            end: self.end,
+        }
     }
 
     #[must_use]

@@ -1,5 +1,5 @@
-//! What targets' tests share: compiling Faun source, and checking a target's
-//! table of routines against its Faun package.
+//! Helpers for the targets' tests. They compile Faun source, and check that a
+//! target's routines match its Faun package.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -13,7 +13,7 @@ use faun_syntax::ast::{Item, MethodItem, Name};
 /// Lowers a Faun application to the machine IR `target` compiles.
 ///
 /// # Errors
-/// Reports source the compiler refuses.
+/// Reports any error in the source.
 pub fn lower(text: &str, target: &dyn Target) -> Result<Program, String> {
     let barb = application(text, target)?;
     Ok(crate::lower_to_machine_ir(
@@ -22,8 +22,8 @@ pub fn lower(text: &str, target: &dyn Target) -> Result<Program, String> {
     )?)
 }
 
-/// [`lower`], with every count of a word's bits answered by its body, as
-/// on a target with no instruction for any.
+/// Like [`lower`], but counts the bits of a word as on a target that has no
+/// instructions for it. Each count runs the body of its Faun definition.
 ///
 /// # Errors
 /// As [`lower`].
@@ -33,8 +33,8 @@ pub fn walking_counts(text: &str, target: &dyn Target) -> Result<Program, String
     faun_machine::lower_to_machine_ir(&faun_machine::optimize(barb, &routines), &routines)
 }
 
-/// [`lower`] without optimizing Barb, for a test of shapes the optimizer
-/// would have removed.
+/// Like [`lower`], but doesn't optimize Barb, so that a test can use shapes
+/// that the optimizer would remove.
 ///
 /// # Errors
 /// As [`lower`].
@@ -45,8 +45,8 @@ pub fn unoptimized(text: &str, target: &dyn Target) -> Result<Program, String> {
     Ok(crate::lower_to_machine_ir(&built, target)?)
 }
 
-/// Lowers a Faun package's expectations as `faun test` builds them: an
-/// application printing the number of each that does not hold.
+/// Lowers a program that runs a Faun package's expectations and prints the
+/// number of each one that fails.
 ///
 /// # Errors
 /// As [`lower`].
@@ -54,8 +54,10 @@ pub fn expectations(text: &str, target: &dyn Target) -> Result<Program, String> 
     with_source(text, |path| expectations_at(path, target))
 }
 
-/// Lowers the program that `faun test` runs next, which prints what the parts
-/// of each `failed` expectation were. The other result reads what it printed.
+/// Lowers the program that `faun test` runs second. It evaluates the `failed`
+/// expectations again and prints the values of their parts.
+///
+/// The other result reads what the program prints.
 ///
 /// # Errors
 /// As [`lower`].
@@ -106,8 +108,8 @@ fn application(text: &str, target: &dyn Target) -> Result<barb::Program, String>
     })
 }
 
-/// Calls `compile` with the path of a scratch file holding `text`, as the
-/// frontend reads applications from files.
+/// Calls `compile` with the path of a temporary file that contains `text`,
+/// because the frontend reads applications from files.
 fn with_source<T>(text: &str, compile: impl FnOnce(&Path) -> T) -> T {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let at = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -120,12 +122,15 @@ fn with_source<T>(text: &str, compile: impl FnOnce(&Path) -> T) -> T {
     compiled
 }
 
-/// Checks that `table`, the names of the routines `target` performs, is
-/// exactly what the target's Faun package declares without a body and what
-/// the compiler calls itself at some level, each named once.
+/// Checks a target's routines against its Faun package. The target must provide
+/// every function that the package declares without a body.
+///
+/// Each name in `table`, the routines that `target` performs, must be listed
+/// once. It must be one of those functions, or a routine that the compiler
+/// calls itself at some level of the target.
 ///
 /// # Panics
-/// Panics if it is not.
+/// Panics if a check fails.
 pub fn check_routines(target: &dyn Target, table: impl IntoIterator<Item = &'static str>) {
     let package = target.name();
     let declared = declared(package);
@@ -147,8 +152,8 @@ pub fn check_routines(target: &dyn Target, table: impl IntoIterator<Item = &'sta
     }
 }
 
-/// What a target's Faun package declares without a body, at the top or as
-/// a method, by the name the compiler calls it.
+/// Returns the functions and methods that a target's Faun package declares
+/// without a body, by the name the compiler calls them.
 fn declared(package: &str) -> BTreeSet<String> {
     let path: PathBuf = [
         env!("CARGO_MANIFEST_DIR"),
@@ -179,7 +184,7 @@ fn declared(package: &str) -> BTreeSet<String> {
     names
 }
 
-/// The names `items` sign without defining.
+/// Returns the names that have a signature in `items` but no clause.
 fn bodyless(
     source: &str,
     items: impl Iterator<Item = (Option<Name>, Option<Name>)>,

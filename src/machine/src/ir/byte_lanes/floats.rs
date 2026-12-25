@@ -1,7 +1,7 @@
 //! Map adjacent independent IEEE operations without changing the order inside a lane.
 use super::{
-    Binary, Builder, Chunk, Class, Direction, Format, Kind, Offset, Op, Program, Relation, Step,
-    ValueId, W, Width, word_limit,
+    Binary, Builder, Chunk, Class, Direction, Format, Goal, Kind, Offset, Op, Program, Relation,
+    Step, ValueId, W, Width, word_limit,
 };
 use barb::float::Operation;
 
@@ -66,6 +66,9 @@ pub(super) fn memory(f: Format) -> Width {
 impl Chunk {
     // The scalar expansion is also the fallback when selection declines a batch.
     pub(super) fn floats(&self, b: &mut Builder, f: Format) {
+        let Goal::Map { dest, stored } = self.goal else {
+            unreachable!("a map")
+        };
         // Fetch the whole batch before writing, just like the vector.
         let mut stores = Vec::new();
         let output = if self.paired {
@@ -82,21 +85,23 @@ impl Chunk {
             };
             let index = b.binary(Binary::Add, self.index, source);
             let bytes = b.shift(W, Direction::Up, index, scale(f));
-            let value = self.lane(b, f, bytes, lane);
+            let value = self.lane(b, f, bytes, lane)[stored];
             let bytes = if self.paired {
                 let to = b.binary(Binary::Add, output, delta);
                 b.shift(W, Direction::Up, to, scale(f))
             } else {
                 bytes
             };
-            let dest = address(b, self.dest, bytes);
+            let dest = address(b, dest, bytes);
             stores.push((dest, value));
         }
         for (dest, value) in stores {
             b.store(memory(f), dest, self.offset, value);
         }
     }
-    fn lane(&self, b: &mut Builder, f: Format, bytes: ValueId, lane: u64) -> ValueId {
+
+    /// What each step gives in `lane`.
+    fn lane(&self, b: &mut Builder, f: Format, bytes: ValueId, lane: u64) -> Vec<ValueId> {
         let mut data = Vec::new();
         for &step in &self.steps {
             let value = match step {
@@ -119,7 +124,7 @@ impl Chunk {
             };
             data.push(value);
         }
-        data[self.stored]
+        data
     }
 }
 

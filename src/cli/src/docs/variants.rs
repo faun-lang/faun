@@ -1,9 +1,10 @@
-//! What a package documented for several targets has on each. What is the same
-//! on several is one thing, and what is not says where it is.
+//! Combines a package's documentation for several targets. A part that is the
+//! same on several targets is shown once. Other parts are marked with their
+//! targets.
 
 use std::mem;
 
-/// A value, and the titles of the targets it is on, in the order they are
+/// A value, and the titles of the targets that have it, in the order they are
 /// documented.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct On<T> {
@@ -11,7 +12,7 @@ pub(crate) struct On<T> {
     pub value: T,
 }
 
-/// One thing as each of its targets has it. There is always one.
+/// The variants of one thing on its targets. There is always at least one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Variants<T>(Vec<On<T>>);
 
@@ -23,7 +24,7 @@ impl<T> Variants<T> {
         }])
     }
 
-    /// The first target's, for what need not be shown for each.
+    /// Returns the first target's variant, for a place that shows only one.
     pub(crate) fn first(&self) -> &T {
         &self.0[0].value
     }
@@ -50,7 +51,8 @@ impl<T> Variants<T> {
         Variants(variants.collect())
     }
 
-    /// The parts that `split` finds in each, equal ones as one part.
+    /// Splits each variant with `split`. A part that several variants have is
+    /// returned once, with the targets of them all.
     pub(crate) fn parts<P: PartialEq>(&self, split: impl Fn(&T) -> Vec<P>) -> Vec<On<P>> {
         let mut parts = Vec::new();
         for On { targets, value } in &self.0 {
@@ -61,7 +63,8 @@ impl<T> Variants<T> {
             merge(
                 &mut parts,
                 more.collect(),
-                // A part repeated in one variant is as many parts.
+                // A part that is twice in one variant is also twice in the
+                // result.
                 |known, found| {
                     known.value == found.value
                         && known
@@ -76,9 +79,9 @@ impl<T> Variants<T> {
     }
 }
 
-/// Merges `more` into `list`, joining what is the `same` in both. What only
-/// `more` has goes before what follows it there, or last, so both keep their
-/// order.
+/// Merges `more` into `list`, and joins the items that are the `same` in both.
+/// An item that only `more` has goes before the next item they share, or at the
+/// end. This keeps the order of both lists.
 pub(crate) fn merge<T>(
     list: &mut Vec<T>,
     more: Vec<T>,
@@ -98,7 +101,7 @@ pub(crate) fn merge<T>(
     list.append(&mut waiting);
 }
 
-/// Neighbours on the same targets, together.
+/// Groups neighbouring parts that are on the same targets.
 pub(crate) fn runs<T>(parts: Vec<On<T>>) -> Vec<On<Vec<T>>> {
     let mut runs: Vec<On<Vec<T>>> = Vec::new();
     for On { targets, value } in parts {

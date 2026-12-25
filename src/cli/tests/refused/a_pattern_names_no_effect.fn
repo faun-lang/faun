@@ -1,0 +1,2 @@
+f : (Nat => Nat) -> Nat
+f(g! is _) -> 1

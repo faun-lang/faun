@@ -1,6 +1,6 @@
-//! Strings around the byte-list inline limits, 16 bytes on a 64-bit word
-//! and 8 on a 32-bit one. They can be kept in other values after their
-//! source has gone away.
+//! Generates strings near the length that a list can store inline, which is 16
+//! bytes on a 64-bit machine and 8 on a 32-bit one. Some are still used in
+//! other values after the string or list they came from is gone.
 
 use super::cells::{Scene, Shown};
 use super::{Generator, Scope};
@@ -25,15 +25,15 @@ pub(super) const NEAR_INLINE: [&str; 12] = [
 /// Widths to pad to, in characters, on either side of each limit.
 const WIDTHS: [u128; 8] = [7, 8, 9, 14, 15, 16, 17, 18];
 
-/// What a string is cut at or tested for.
+/// Pieces to split a string at, remove from its ends or test it for.
 const PIECES: [&str; 6] = ["e", "k", "w", " ", "\u{e9}", "abc"];
 
 /// How many strings a list starts with.
 const COUNTS: [u128; 6] = [1, 2, 3, 5, 9, 17];
 
 impl Generator {
-    /// A list of strings near the inline limit, changed once or twice, and
-    /// an element of it kept after it is dropped, or the list shown.
+    /// A list of strings near the inline limit, changed once or twice. The
+    /// scene then shows the list, or drops it and keeps one element.
     pub(super) fn inline_texts(&mut self, scope: &Scope) -> Scene {
         if self.rng.chance(25) {
             return self.crosses_inline_limit();
@@ -111,7 +111,8 @@ impl Generator {
         )
     }
 
-    /// `value` bound in `scene` to a new name, and read by that name.
+    /// Binds `value` to a new name in `scene`, and returns a variable of that
+    /// name.
     fn named(&mut self, scene: &mut Scene, value: Expr, shown: Shown) -> Expr {
         let name = self.name("q");
         let ty = value.ty.clone();
@@ -169,7 +170,7 @@ impl Generator {
         }
     }
 
-    /// A string near the inline limit that differs with `at`, a `Nat`.
+    /// A string near the inline limit that depends on `at`, a `Nat`.
     fn near_inline_at(&mut self, at: Expr) -> Expr {
         if self.rng.chance(50) {
             return Expr::apply(
@@ -190,8 +191,8 @@ impl Generator {
         )
     }
 
-    /// `list` sorted, filtered, each element cut to a part of itself, or
-    /// some replaced by shorter or longer strings.
+    /// Sorts or filters `list`, shortens each element, or makes some or all
+    /// elements shorter or longer.
     fn changed_texts(&mut self, list: Expr) -> Expr {
         let texts = list.ty.clone();
         let each = self.name("s");
@@ -206,7 +207,7 @@ impl Generator {
         Expr::apply(texts, template, vec![list, lambda(&each, body)])
     }
 
-    /// Whether `text` is long, short, even or begins or ends with a piece.
+    /// A test of the size of `text`, or of the piece it starts or ends with.
     fn tested(&mut self, text: Expr) -> Expr {
         let piece = self.piece();
         match self.rng.below(5) {
@@ -218,8 +219,8 @@ impl Generator {
         }
     }
 
-    /// A part of `text`: what a split, a dropped prefix or suffix or a trim
-    /// leaves of it.
+    /// A part of `text`: one side of a split, or the text without a prefix, a
+    /// suffix or surrounding space.
     fn cut(&mut self, text: Expr) -> Expr {
         if self.rng.chance(15) {
             return Expr::apply(Ty::Str, "{0}.trim()", vec![text]);
@@ -233,7 +234,8 @@ impl Generator {
         Expr::apply(Ty::Str, template, vec![text, self.piece()])
     }
 
-    /// `list` with an element put in its place or changed where it lies.
+    /// Replaces one element of `list` with a new string, or changes it with a
+    /// function.
     fn replaced_in(&mut self, list: Expr, each: &str) -> Expr {
         let texts = list.ty.clone();
         let at = Expr::number(Ty::Nat, *self.rng.pick(&[0, 1, 2, 4, 16]));

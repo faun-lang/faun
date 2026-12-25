@@ -9,8 +9,8 @@ use faun_wasm32::Wasm32Wasi;
 use faun_x86_64::X86_64_LINUX;
 use faun_x86_64::X86_64_WINDOWS;
 
-/// In the order that documentation names them: those that run programs under
-/// an operating system, then the others.
+/// The order in which documentation names the targets. Those that run programs
+/// under an operating system come first.
 const TARGETS: [&dyn Target; 7] = [
     &X86_64_LINUX,
     &Aarch64Macos,
@@ -39,15 +39,16 @@ pub(crate) fn named(name: &str) -> Result<&'static dyn Target, String> {
         .ok_or_else(|| commands::unknown_choice(&TARGETS.map(Target::name)))
 }
 
-/// Where `target` comes in the order that documentation names them.
+/// The position of `target` in the order in which documentation names the
+/// targets.
 pub(crate) fn place(target: &dyn Target) -> Option<usize> {
     TARGETS
         .iter()
         .position(|known| known.name() == target.name())
 }
 
-/// `target` at the instruction set level named `level`, or at this
-/// machine's highest for `native`.
+/// Returns `target` at the instruction set level named `level`. For `native`,
+/// this is the highest level that this machine supports.
 pub(crate) fn at_level(
     target: &'static dyn Target,
     level: &str,
@@ -78,8 +79,9 @@ pub(crate) fn at_level(
         })
 }
 
-/// The highest of `levels` this machine has, by the x86-64 psABI's list of
-/// each level's features, or nothing where it is not x86-64.
+/// Returns the highest of `levels` that this machine supports, or `None` if it
+/// isn't an x86-64 machine. The features of each level are from the x86-64
+/// psABI.
 #[cfg(target_arch = "x86_64")]
 fn native(levels: &'static [&'static dyn Target]) -> Option<&'static dyn Target> {
     use std::arch::is_x86_feature_detected as has;

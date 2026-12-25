@@ -8,37 +8,38 @@
 | `F32`, `F64`              | IEEE 754 binary32 and binary64 | an infinity              |
 
 Use `Nat` for a count, `Int` where a sign matters, and a word where the
-width is part of the problem: hashes, ciphers, formats. A small `Nat` runs
-as a machine word ([ranges](../ranges.md)).
+width is part of the problem, as in hashes, ciphers and formats. A small `Nat`
+runs as a machine word ([ranges](../ranges.md)).
 
-They are ordinary types in `faun`. `Nat : [Zero, Succ(Nat)]` is a natural's
-definition and not how it runs, since the compiler recognizes arithmetic
-[by its shape](../../src/barb/README.md#recognized-not-blessed).
+These are ordinary types in the `faun` package. `Nat` is defined as
+`Nat : [Zero, Succ(Nat)]`, and `+` on it is a recursive function. It does not run
+that way, because the compiler can tell that the function is
+[addition](../../src/barb/README.md#recognized-not-blessed).
 
 ## Numerals
 
-- **Context decides an integer's type.** So does a method that only one
-  integer type has: the `97` in `97.is_ascii_letter()` is a `U8`. Otherwise
+- The context decides the type of an integer numeral. So does a method that only
+  one integer type has: the `97` in `97.is_ascii_letter()` is a `U8`. Otherwise
   it is a `Nat`, or an `Int` if negated. It must fit: `300` at a `U8` is an
   error.
-- **Arithmetic between numerals is exact,** or it is an error: `+`, `-`, `*`
-  and `<<` where both sides are numerals, such arithmetic, or a name bound to
-  either. Each step must fit the type, so `1 - 3 + 4` is an error at a `Nat`
-  and `2` at an `Int`, and after `n = 3` so is `n - 5`. A use elsewhere may
-  decide the type of `chunk = 64 * 1024`, and never its value. To wrap, write
-  `U16.wrap(64 * 1024)`.
-- **A numeral with a point or an exponent is a float.** It rounds to the
+- Arithmetic between numerals must be exact, or it is an error. This covers `+`,
+  `-`, `*` and `<<` where both sides are numerals, such arithmetic, or a name
+  bound to either. Each step must fit the type, so `1 - 3 + 4` is an error at a
+  `Nat` and `2` at an `Int`. After `n = 3`, `n - 5` is an error at a `Nat` too.
+  A use elsewhere may decide the type of `chunk = 64 * 1024`, but it cannot
+  change the value. To wrap, write `U16.wrap(64 * 1024)`.
+- A numeral with a point or an exponent is a float. It rounds to the
   nearest `F64` or, where context requires it, `F32`, with ties to even.
   For example, `1e-4` at an `F64` means `F64.round_of_decimal(1, 4)`.
   An integer numeral never gives a float. Write `3.0` for three as a float.
-- **`0x` and `0b`** write base 16 and base 2.
-- **A character, `'a'`, is a numeral,** its scalar value. At a `U8` it must
+- `0x` and `0b` start a numeral in base 16 and base 2.
+- A character such as `'a'` is a numeral for its scalar value. At a `U8` it must
   be ASCII, since any other is several bytes of UTF-8.
-- **A type of your own takes no numeral.** A type variable in a signature
+- A type of your own takes no numeral. A type variable in a signature
   takes one if its bounds include `a.from_nat : Nat -> Result(a, e)`. The
   definition can then be called only at an integer type.
 
-How conversions are named is in the [style guide](../STYLE.md#conversions).
+The [style guide](../STYLE.md#conversions) describes how conversions are named.
 
 ## Byte order
 
@@ -60,26 +61,25 @@ byte first. The target's byte order has no effect.
 | `U8.wrap(3) - 5`   | `254`             | words wrap                                 |
 | `1.0 / 0.0`        | infinity          | IEEE 754                                   |
 
-`a == (a / b) * b + a % b` holds for all integers, zero included. `&`, `|`,
-`^` and the shifts work on `Nat` and the words, and `!` and the rotations on
-words alone. A shift by a word's width or more is zero.
+`a == (a / b) * b + a % b` holds for all integers, including when `b` is zero.
+`&`, `|`, `^` and the shifts work on `Nat` and the words, and `!` and the
+rotations only on words. A shift by a word's width or more is zero.
 
 ## Floats
 
-- **Correctly rounded.** `+`, `-`, `*`, `/`, `sqrt`, `fma`, `exp`, `log`,
-  `tanh`, `sin` and `cos` return the exact result rounded once, ties to even.
-- **The same bits everywhere,** on every target and at compile time. `a * b +
-  c` is never fused: `fma` asks for that.
-- **No modes and no flags.** An invalid operation returns the NaN.
-- **One NaN.** Its sign and payload cannot be read, so machines that differ
-  about them agree.
-- **A total order.** `==` and `<` read `compare`, which is IEEE 754's
-  `totalOrder`: the NaN equals itself and comes last, and `-0.0 < 0.0`. So a
-  float works as a key. The standard's own comparisons are `numeric_equals`
-  and `partial_compare`.
-- **`inspect` writes the shortest text that reads back** as the same value.
-- **A float is never a pattern.** Test it in a guard.
-- `F64` alone has `sin` and `cos`, and nothing has `tan` or `pow`.
+- `+`, `-`, `*`, `/`, `sqrt`, `fma`, `exp`, `log`, `tanh`, `sin` and `cos` return
+  the exact result rounded once, with ties to even.
+- A result has the same bits on every target and at compile time. `a * b + c` is
+  never fused into one operation. Call `fma` for that.
+- There are no rounding modes and no flags. An invalid operation returns the NaN.
+- There is one NaN. A program cannot read its sign or payload, so a program gives
+  the same result on machines whose NaNs differ in them.
+- `==` and `<` use `compare`, which is IEEE 754's `totalOrder`: the NaN equals
+  itself and comes last, and `-0.0 < 0.0`. So a float works as a key. The
+  standard's own comparisons are `numeric_equals` and `partial_compare`.
+- `inspect` writes the shortest text that reads back as the same value.
+- A float cannot be a pattern. Test it in a guard.
+- Only `F64` has `sin` and `cos`, and neither type has `tan` or `pow`.
 
 ```ruby
 expect F64.nan == F64.nan & !F64.nan.numeric_equals(F64.nan)
@@ -96,21 +96,22 @@ expect 0.125.to_fixed(2) == "0.12"
 
 ## Why?
 
-- **Why does `Nat` have any size?** Overflow is a silent wrong result, and
-  Faun has no trap to report it. The cost is a test of a tag wherever no
-  range is proved.
+- **Why does `Nat` have any size?** With a fixed size, a result that overflows
+  would be silently wrong, because Faun has no trap to report it. The cost is a
+  test of a tag wherever no range is proved.
 - **Why does subtraction stop at zero?** It must return a `Nat`. An `Int`
   would change the type of every countdown, and a `Result` would put a `?` on
   each. The cost is a silent `0` where the operands were swapped.
-- **Why must arithmetic between numerals be exact?** Nothing in it depends on
-  a run, so a wrapped or stopped result is a mistake that can be reported. A
-  type decided in another package would otherwise change a constant.
+- **Why must arithmetic between numerals be exact?** Its result is known when the
+  program is compiled. If it wraps or stops at zero, that is a mistake, and the
+  compiler can report it. Otherwise a type decided in another package could change
+  a constant.
 - **Why is division by zero zero?** There are no panics, and zero keeps the
   identity above. The compiler may also drop or move a division. The cost is
   a plausible number where there was a mistake, so test the divisor.
-- **Why Euclidean?** `i % n` is then always an index. C and Rust truncate, so
-  `-7 / 2` is `-3` there and `-4` here.
+- **Why Euclidean?** A remainder is then never negative, so `i % n` can be used as
+  an index. C and Rust truncate, so `-7 / 2` is `-3` there and `-4` here.
 - **Why is `3` never a float?** An integer numeral is exact, and an `F64` is
-  exact only to `2^53`. `x * 2.0` says that it rounds.
+  exact only to `2^53`. The `2.0` in `x * 2.0` shows that the result may round.
 - **Why does the NaN equal itself?** `Map`, `Set` and a record's equality
-  need an equivalence. The cost is that `-0.0 == 0.0` is false.
+  need every value to equal itself. The cost is that `-0.0 == 0.0` is false.

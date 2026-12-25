@@ -26,8 +26,8 @@ pub(crate) const SHARED: [(&str, &[u8]); 8] = [
     ("fonts/LICENSE.md", include_bytes!("fonts/LICENSE.md")),
 ];
 
-/// What every page shares: the package's name, the pages, what links to
-/// each name, and the site the header leads back to, if any.
+/// The data that every page uses. `links` has the address of each name, and
+/// `home` is the site that the header links to, if any.
 pub(crate) struct Site<'a> {
     package: PackageName<'a>,
     home: Option<&'a str>,
@@ -70,7 +70,7 @@ impl<'a> Site<'a> {
             package = escape(self.package.title),
             searched = escape(self.package.in_sentence),
             home = self.home.map_or_else(String::new, |url| {
-                // Shown as its address, without the scheme or a final slash.
+                // Shows the address without its scheme and final slash.
                 let shown = url.split_once("://").map_or(url, |(_, rest)| rest);
                 format!(
                     r#"<a class="home" href="{}">{}</a>"#,
@@ -112,9 +112,9 @@ impl<'a> Site<'a> {
         format!("const searchIndex = [\n{}\n];\n", rows.join(",\n"))
     }
 
-    /// The package's pages, then what this one defines. Both lists are open in
-    /// the page as written, and `menu.js` folds the first where the two share a
-    /// column.
+    /// Writes the links beside a page: the package's pages, then the page's own
+    /// definitions. Both lists are open in the HTML. If a narrow screen puts
+    /// them in one column, `menu.js` folds the first.
     fn navigation(&self, page: &Page, root: &str) -> String {
         let mut html = String::new();
         if self.pages.len() > 1 {
@@ -126,7 +126,8 @@ impl<'a> Site<'a> {
         html
     }
 
-    /// The package's pages. What a module holds is listed only on its own.
+    /// Writes links to the package's pages. What a module contains is listed
+    /// only on the pages of that module.
     fn list_pages(&self, page: &Page, root: &str, html: &mut String) {
         let _ = write!(
             html,
@@ -150,7 +151,8 @@ impl<'a> Site<'a> {
         html.push_str("</details>");
     }
 
-    /// `child`, and what it holds where `page` is within it.
+    /// Writes the link to `child`. If `page` is in that module, also writes
+    /// links to what the module contains.
     fn list_child(&self, page: &Page, child: &Child, root: &str, html: &mut String) {
         list_page(page, &child.path, &child.name, root, html);
         let directory = child.path.strip_suffix("index.html");
@@ -207,8 +209,9 @@ impl<'a> Site<'a> {
         html
     }
 
-    /// The names of `targets`, where they are not all of `whole`, the targets
-    /// of what this is a part of. A package documented for one has no tags.
+    /// Returns a label with the names of `targets`. It's empty if they equal
+    /// `whole`, the targets of the surrounding part, or if the package is
+    /// documented for only one target.
     fn tag(&self, targets: &[&str], whole: &[&str]) -> String {
         let is_told = targets != whole && self.pages[0].comment.targets().len() > 1;
         if !is_told {
@@ -218,8 +221,9 @@ impl<'a> Site<'a> {
         format!(r#"<span class="targets">{names}</span>"#)
     }
 
-    /// `html`, on `targets` alone, in an `element` that shows how far that
-    /// goes, or as it is where they are all of `whole`.
+    /// Marks `html` as being on only some targets, by wrapping it in an
+    /// `element` with a label. If `targets` equals `whole`, returns `html`
+    /// unchanged.
     fn only(&self, element: &str, targets: &[&str], whole: &[&str], html: &str) -> String {
         let tag = self.tag(targets, whole);
         if tag.is_empty() {
@@ -228,8 +232,9 @@ impl<'a> Site<'a> {
         format!(r#"<{element} class="only">{tag}{html}</{element}>"#)
     }
 
-    /// A declaration, whose fields or constructors are marked where a target
-    /// has others.
+    /// Writes a declaration, and marks the fields or constructors that only
+    /// some targets have. If the first or last lines differ, it writes each
+    /// variant whole.
     fn declaration(&self, declaration: &Variants<String>, root: &str) -> String {
         let targets = declaration.targets();
         let mut parts = declaration.parts(|text| members(text));
@@ -283,8 +288,8 @@ impl<'a> Site<'a> {
         }
     }
 
-    /// A definition on a page for `whole`: each signature it has, with the way
-    /// to its source, the comment, then the examples.
+    /// Writes a definition for a page on the targets `whole`. It has each
+    /// signature with its source, then the comment, then the examples.
     fn definition(
         &self,
         definition: &Variants<Definition>,
@@ -330,7 +335,7 @@ impl<'a> Site<'a> {
         format!(r#"<pre class="examples"><code>{code}</code></pre>"#)
     }
 
-    /// The signature, its name a link to this definition.
+    /// Writes the signature. The name in it links to this definition.
     fn signature(&self, definition: &Definition, root: &str) -> String {
         let signature = definition.signature.as_deref().unwrap_or(&definition.name);
         let end = signature.find([' ', ':']).unwrap_or(signature.len());
@@ -343,8 +348,8 @@ impl<'a> Site<'a> {
         )
     }
 
-    /// The way to the source: a link to its lines online or, where they have
-    /// no address, the source itself, folded under the same `file.fn:12`.
+    /// Writes a link to the definition's lines online. If they have no address,
+    /// writes the source itself, folded. Both are labelled like `file.fn:12`.
     fn source(&self, definition: &Definition, root: &str) -> String {
         let Origin { file, link } = &definition.origin;
         let place = escape(&format!("{file}:{}", definition.lines.first));
@@ -364,8 +369,9 @@ impl<'a> Site<'a> {
         )
     }
 
-    /// A comment as paragraphs, lists and code, with its code spans linked. On
-    /// a type's page, `prefix` names the type, so a bare name finds a method.
+    /// Writes a comment as paragraphs, lists and code, and links its code
+    /// spans. On the page of `List`, `prefix` is `List.`, so that `map` links
+    /// to `List.map`.
     fn prose(
         &self,
         comment: &Variants<String>,
@@ -447,8 +453,8 @@ impl<'a> Site<'a> {
     }
 }
 
-/// What a module's page leads to under each heading of its export list, after
-/// what comes before the first, which may be nothing.
+/// Groups what a module's page links to by the headings in its export list. The
+/// first group has no heading and may be empty.
 fn under_headings(page: &Page) -> Vec<(Option<&str>, Vec<&Child>)> {
     let mut lists: Vec<(Option<&str>, Vec<&Child>)> = vec![(None, Vec::new())];
     for child in &page.children {
@@ -461,7 +467,7 @@ fn under_headings(page: &Page) -> Vec<(Option<&str>, Vec<&Child>)> {
     lists
 }
 
-/// The entry of the page at `path` in the navigation of `page`.
+/// Writes the link to the page at `path` in the navigation of `page`.
 fn list_page(page: &Page, path: &str, title: &str, root: &str, html: &mut String) {
     let within = if path.trim_end_matches("/index.html").contains('/') {
         r#" class="within""#
@@ -480,7 +486,8 @@ fn list_page(page: &Page, path: &str, title: &str, root: &str, html: &mut String
     );
 }
 
-/// How a definition on `page` is named from outside it: `List.` for a method.
+/// Returns the prefix that names a definition from outside `page`, such as
+/// `List.` for a method.
 fn qualified_prefix(page: &Page) -> String {
     match page.kind {
         PageKind::Type => format!("{}.", page.title),
@@ -500,8 +507,9 @@ enum DefinitionKind {
 impl DefinitionKind {
     const ALL: [Self; 3] = [Self::Constant, Self::Function, Self::Method];
 
-    /// The kind that a type as a signature writes it gives a definition on the
-    /// page of the type `owner`, or on a module's page.
+    /// Returns the kind of a definition whose type is `ty`, as a signature
+    /// writes it. `owner` is the type whose page the definition is on, or
+    /// `None` on a module's page.
     fn of_type(ty: &str, owner: Option<&str>) -> Self {
         let arrow = |rest: &str| rest.starts_with("->") || rest.starts_with("=>");
         let ty =
@@ -543,7 +551,8 @@ impl DefinitionKind {
     }
 }
 
-/// Where the rest of `text` first satisfies `found`, outside any brackets.
+/// Returns the first position outside brackets where the rest of `text`
+/// satisfies `found`.
 fn outside_brackets(text: &str, found: impl Fn(&str) -> bool) -> Option<usize> {
     let mut depth = 0_usize;
     for (at, character) in text.char_indices() {
@@ -559,7 +568,8 @@ fn outside_brackets(text: &str, found: impl Fn(&str) -> bool) -> Option<usize> {
     None
 }
 
-/// The page's definitions of each kind it has, in source order.
+/// Returns the page's definitions by kind, in source order. Kinds without a
+/// definition are left out.
 fn by_kind(page: &Page) -> Vec<(DefinitionKind, Vec<&Variants<Definition>>)> {
     let owner = (page.kind == PageKind::Type).then_some(page.title.as_str());
     DefinitionKind::ALL
@@ -574,7 +584,8 @@ fn by_kind(page: &Page) -> Vec<(DefinitionKind, Vec<&Variants<Definition>>)> {
         .collect()
 }
 
-/// A signature without the name before it, which the result already shows.
+/// Returns a signature without the name before it, since search results already
+/// show the name.
 fn signature_type(definition: &Definition) -> String {
     let signature = definition.signature.as_deref().unwrap_or("");
     let written = signature

@@ -1,0 +1,5 @@
+pair! : (Nat, Nat, (Nat, Nat) -> {a: Nat, b: Nat}) => Bool
+pair!(a, b, build) -> build(a, b).a == 1
+
+f! : Bool => Bool
+f!(ready) -> ready & pair!.{a: 1, b: 2}

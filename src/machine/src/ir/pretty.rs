@@ -489,6 +489,7 @@ impl<'a> Printer<'a> {
             Op::Float { float, operands } => {
                 format!("{float} {}", self.arguments(program.values(operands)))
             }
+            Op::SwapBytes { bits, value } => format!("swap{bits} {}", self.value(value)),
             Op::Count { count, value } => format!("{count} {}", self.value(value)),
             Op::Truncate { format, value } => format!("{format} truncate {}", self.value(value)),
             Op::Block { block, operands } => {

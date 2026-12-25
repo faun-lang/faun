@@ -1,0 +1,7 @@
+error: `== x` is a pattern, not a value
+ --> a_comparison_without_its_left_side_keeps_no_space.fn:1:10
+  |
+1 | f(x) -> [== x]
+  |          ^^^^
+  |
+  = help: write a value on both sides to compare: `value == x`

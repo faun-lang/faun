@@ -2,58 +2,80 @@
 //! its carry until the lane is wrapped to the byte stored.
 
 use super::{
-    Binary, Builder, Chunk, Class, Direction, EVEN, HashMap, Kind, Lane, Map, Offset, Op, Program,
-    Relation, Step, Steps, ValueId, W, Width, word_limit,
+    Binary, Builder, Chunk, Class, Direction, EVEN, Goal, HashMap, Held, Kept, Kind, Lane, Map, Op,
+    Program, Relation, Step, Steps, ValueId, W, Walk, Width, word_limit,
 };
 
 /// The most a lane holds, and the most one compared as signed does.
-const LANE: u64 = 0xffff;
+pub(super) const LANE: u64 = 0xffff;
 const SIGNED: u64 = 0x7fff;
 const EACH: u64 = 0x0001_0001_0001_0001;
 
-/// The most each lane of a value holds: a byte's, or that of a number the
-/// loop does not change.
-fn most(p: &Program, v: ValueId, kind: Kind) -> Option<u64> {
+/// What each lane of a value holds: a byte, or a number the loop does not
+/// change.
+pub(super) fn held(p: &Program, v: ValueId, kind: Kind) -> Option<Held> {
     match kind {
-        Kind::Bytes(most) => Some(most),
+        Kind::Bytes(held) => Some(held),
         Kind::Scalar => {
-            let most = p
-                .constant_value(v)
-                .unwrap_or_else(|| word_limit(p.class(v)));
-            (most <= LANE).then_some(most)
+            let any = || Held::up_to(word_limit(p.class(v)));
+            let held = p.constant_value(v).map_or_else(any, Held::exactly);
+            (held.most <= LANE).then_some(held)
         }
         _ => None,
     }
 }
 
+/// Whether lanes can be tested as signed numbers, one of the two being of
+/// bytes.
+pub(super) fn tested(
+    p: &Program,
+    tests: [ValueId; 2],
+    get: impl Fn(ValueId) -> Kind,
+) -> Option<()> {
+    let mut bytes = false;
+    for v in tests {
+        let kind = get(v);
+        bytes |= matches!(kind, Kind::Bytes(_) | Kind::Past(..));
+        if !matches!(kind, Kind::Past(..)) && held(p, v, kind)?.most > SIGNED {
+            return None;
+        }
+    }
+    bytes.then_some(())
+}
+
 pub(super) fn classify(
     p: &Program,
     op: Op,
-    offset: Offset,
+    out: ValueId,
+    walk: &Walk,
     get: impl Fn(ValueId) -> Kind,
 ) -> Option<Kind> {
-    let most = |v| most(p, v, get(v));
+    let held = |v| held(p, v, get(v));
     let bytes = |values: &[ValueId]| values.iter().any(|&v| matches!(get(v), Kind::Bytes(_)));
     match op {
         Op::Constant { .. } => Some(Kind::Scalar),
-        Op::Convert { value } => Some(get(value)),
-        Op::Binary { op, left, right } => combined(p, op, [left, right], get),
+        Op::Convert { value } => match get(value) {
+            Kind::Past(..) => None,
+            kind => Some(kind),
+        },
+        Op::Binary { op, left, right } => {
+            combined(op, [left, right], walk, &get, held).or_else(|| {
+                (op == Binary::Sub && word_limit(p.class(out)) == u64::MAX)
+                    .then(|| past(p, left, get(left), right))?
+            })
+        }
         Op::Load {
             width: Width::Byte,
             address,
-            offset: o,
-        } if o == offset && matches!(get(address), Kind::Index) => Some(Kind::Bytes(255)),
+            offset,
+        } if offset == walk.offset && matches!(get(address), Kind::Index) => {
+            Some(Kind::Bytes(Held::BYTE))
+        }
         Op::Shift {
             direction,
             value,
             by,
-        } if by < 16 && bytes(&[value]) => {
-            let most = most(value)?;
-            Some(Kind::Bytes(match direction {
-                Direction::Up => most << by,
-                Direction::Down => most >> by,
-            }))
-        }
+        } if by < 16 && bytes(&[value]) => Some(Kind::Bytes(held(value)?.shifted(direction, by))),
         Op::Select {
             condition,
             then,
@@ -62,20 +84,29 @@ pub(super) fn classify(
             let Kind::Test(_, left, right) = get(condition) else {
                 return None;
             };
-            (most(left)?.max(most(right)?) <= SIGNED && bytes(&[left, right, then, otherwise]))
-                .then_some(Kind::Bytes(most(then)?.max(most(otherwise)?)))
+            tested(p, [left, right], &get)?;
+            Some(Kind::Bytes(held(then)?.or(held(otherwise)?)))
         }
         _ => None,
     }
 }
 
+/// A byte less a number a byte can be.
+fn past(p: &Program, byte: ValueId, kind: Kind, number: ValueId) -> Option<Kind> {
+    let by = p.constant_value(number)?;
+    ((1..=255).contains(&by) && matches!(kind, Kind::Bytes(held) if held.most <= 255))
+        .then_some(Kind::Past(byte, by))
+}
+
 /// What `op` gives of two values, unless a lane would carry into the next
-/// or borrow from it.
+/// or borrow from it. A map may be left to words, which cannot multiply lane
+/// by lane.
 fn combined(
-    p: &Program,
     op: Binary,
     [left, right]: [ValueId; 2],
+    walk: &Walk,
     get: impl Fn(ValueId) -> Kind,
+    held: impl Fn(ValueId) -> Option<Held>,
 ) -> Option<Kind> {
     let kinds = [get(left), get(right)];
     match (op, kinds) {
@@ -84,31 +115,41 @@ fn combined(
         _ if !kinds.iter().any(|kind| matches!(kind, Kind::Bytes(_))) => return None,
         _ => {}
     }
-    let scaled = kinds.iter().any(|kind| matches!(kind, Kind::Scalar));
-    let least = p.constant_value(left).unwrap_or(0);
-    let (left, right) = (most(p, left, kinds[0])?, most(p, right, kinds[1])?);
+    let multiplies = walk.dest.is_none() || kinds.iter().any(|kind| matches!(kind, Kind::Scalar));
+    let (left, right) = (held(left)?, held(right)?);
     Some(Kind::Bytes(match op {
-        Binary::Add => left + right,
-        Binary::Mul if scaled => left * right,
-        Binary::Sub if least >= right => left,
-        Binary::And => left.min(right),
-        Binary::Or | Binary::Xor => (left.max(right) + 1).next_power_of_two() - 1,
+        Binary::Add => Held {
+            least: left.least + right.least,
+            most: left.most + right.most,
+        },
+        Binary::Mul if multiplies => Held {
+            least: left.least * right.least,
+            most: left.most * right.most,
+        },
+        Binary::Sub if left.least >= right.most => Held {
+            least: left.least - right.most,
+            most: left.most - right.least,
+        },
+        Binary::And => Held::up_to(left.most.min(right.most)),
+        Binary::Or | Binary::Xor => {
+            Held::up_to((left.most.max(right.most) + 1).next_power_of_two() - 1)
+        }
         _ => return None,
     }))
 }
 
 impl Map {
-    /// Record `op`, which gives lanes of up to `most`, wrapped to the
-    /// `limit` its class holds, and answer the most each then holds.
+    /// Record `op`, which gives lanes of `held`, wrapped to the `limit` its
+    /// class holds, and answer what each then holds.
     pub(super) fn bytes(
         &mut self,
         kinds: &HashMap<ValueId, Kind>,
         op: Op,
-        most: u64,
+        held: Held,
         limit: u64,
         out: ValueId,
-    ) -> Option<u64> {
-        if most > LANE {
+    ) -> Option<Held> {
+        if held.most > LANE {
             return None;
         }
         let lane = match op {
@@ -125,10 +166,11 @@ impl Map {
             _ => Lane::Plain(op),
         };
         self.lanes.push((lane, out));
-        if most > limit {
-            self.lanes.push((Lane::Wrapped(out, limit), out));
+        if held.most <= limit {
+            return Some(held);
         }
-        Some(most.min(limit))
+        self.lanes.push((Lane::Wrapped(out, limit), out));
+        Some(Held::up_to(limit))
     }
 }
 
@@ -145,20 +187,47 @@ impl Steps<'_> {
         self.push(Step::Binary(Binary::And, value, limit))
     }
 
+    /// All ones in the lanes where `left` is related to `right`, and
+    /// otherwise zero.
+    fn test(&mut self, relation: Relation, left: ValueId, right: ValueId) -> usize {
+        let (left, right) = (self.input(left), self.input(right));
+        if relation == Relation::Equal {
+            let differ = self.push(Step::Binary(Binary::Xor, left, right));
+            let one = self.constant(1);
+            self.push(Step::Less(differ, one))
+        } else {
+            self.push(Step::Less(left, right))
+        }
+    }
+
+    pub(super) fn kept(&mut self, kept: Kept) -> usize {
+        let mut test = self.test(kept.relation, kept.left, kept.right);
+        if !kept.when {
+            let ones = self.constant(LANE);
+            test = self.push(Step::Binary(Binary::Xor, test, ones));
+        }
+        let term = match kept.term {
+            Some(term) => self.input(term),
+            None => self.constant(1),
+        };
+        self.push(Step::Binary(Binary::And, test, term))
+    }
+
+    pub(super) fn past(&mut self, byte: ValueId, by: u64) -> usize {
+        let byte = self.ids[&byte];
+        let up = self.constant(256 - by);
+        let past = self.push(Step::Binary(Binary::Add, byte, up));
+        let mask = self.constant(255);
+        self.push(Step::Binary(Binary::And, past, mask))
+    }
+
     /// `otherwise ^ ((then ^ otherwise) & test)`.
     pub(super) fn chosen(
         &mut self,
         relation: Relation,
         [left, right, then, otherwise]: [ValueId; 4],
     ) -> usize {
-        let (left, right) = (self.input(left), self.input(right));
-        let test = if relation == Relation::Equal {
-            let differ = self.push(Step::Binary(Binary::Xor, left, right));
-            let one = self.constant(1);
-            self.push(Step::Less(differ, one))
-        } else {
-            self.push(Step::Less(left, right))
-        };
+        let test = self.test(relation, left, right);
         let source = self.rebuild.source();
         let constant = |v| source.constant_value(v);
         let changed = if let Some((a, b)) = constant(then).zip(constant(otherwise)) {
@@ -180,15 +249,18 @@ impl Chunk {
     /// Eight bytes from `i`: the even ones in the lanes of one word and the
     /// odd ones in those of another.
     pub(super) fn word(&self, b: &mut Builder, i: ValueId) {
+        let Goal::Map { dest, stored } = self.goal else {
+            unreachable!("a map")
+        };
         let mut data = Vec::with_capacity(self.steps.len());
         for &step in &self.steps {
             let pair = self.pair(b, i, &data, step);
             data.push(pair);
         }
-        let [lo, hi] = data[self.stored];
+        let [lo, hi] = data[stored];
         let hi = b.shift(W, Direction::Up, hi, 8);
         let combined = b.binary(Binary::Or, lo, hi);
-        let dest = b.binary(Binary::Add, self.dest, i);
+        let dest = b.binary(Binary::Add, dest, i);
         let dest = b.convert(Class::Address, dest);
         b.store(Width::Word, dest, self.offset, combined);
     }

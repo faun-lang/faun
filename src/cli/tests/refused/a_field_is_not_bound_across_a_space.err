@@ -1,0 +1,7 @@
+error: this binding cannot change `point.x`
+ --> a_field_is_not_bound_across_a_space.fn:3:3
+  |
+3 |   point .x = 3
+  |   ^^^^^^^^
+  |
+  = help: bind a changed copy: `point = {x: 3, *point}`

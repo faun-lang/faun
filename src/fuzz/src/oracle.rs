@@ -1,8 +1,9 @@
-//! Runs one program every way and says where two ways disagree.
+//! Runs one program in every configuration and reports where the results
+//! disagree.
 //!
-//! Enter at [`Oracle::check`]. The reference is the interpreter with
-//! Barb's schedule skipped; every other configuration must print the same
-//! bytes and exit with the same status.
+//! Start at [`Oracle::check`]. The reference is the interpreter, running the
+//! program without Barb's schedule. Every other configuration must print the
+//! same bytes and exit with the same status.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -58,7 +59,7 @@ impl fmt::Display for Configuration {
     }
 }
 
-/// What one run of a program did.
+/// The outcome of one run of a program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Observation {
     Ran {
@@ -67,26 +68,30 @@ pub(crate) enum Observation {
     },
     /// The compiler reported an error in the program.
     Rejected(String),
-    /// The compiler or the program stopped as neither should.
+    /// The compiler or the program stopped in a way that neither should.
     Crashed(String),
     TimedOut,
-    /// The reference ran past its fuel, its numbers' size or its output.
+    /// The reference used too much fuel, made too large a number, or printed
+    /// too much.
     OverLimit,
     /// The image is larger than the machine.
     TooLarge,
-    /// This many heap blocks still held a claim when the program exited.
+    /// The number of heap blocks that still had a claim when the program
+    /// exited.
     Held(usize),
 }
 
 impl Observation {
-    /// Whether the program ran to its own end: a status below the first a
-    /// program gives itself is the runtime's, such as a full heap's.
+    /// Returns whether the program ran to its own end. A status below
+    /// [`FIRST_STATUS`], other than 0, comes from the runtime, for example when
+    /// the heap is full.
     const fn is_normal(&self) -> bool {
         matches!(self, Self::Ran { status, .. } if *status == 0 || *status >= FIRST_STATUS)
     }
 
-    /// What two observations of one failure share: how the run ended, and
-    /// its message without the names and numbers in it.
+    /// Describes how the run ended. Two observations of the same failure have
+    /// the same description, because the names and numbers in the message are
+    /// left out.
     fn kind(&self) -> String {
         let (Self::Rejected(message) | Self::Crashed(message)) = self else {
             return match self {
@@ -123,19 +128,20 @@ impl fmt::Display for Observation {
     }
 }
 
-/// How two observations of one program differ.
+/// The kind of difference between two observations of one program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Difference {
     /// Other output, another status, a crash or a hang.
     Wrong,
-    /// One ran out of memory or stack where the reference did not: a
-    /// machine's limit, or a leak.
+    /// The program ran out of memory or stack where the reference did not.
+    /// Either the machine is too small or the program leaks.
     Exhausted,
-    /// The interpreter left another number of heap blocks claimed at exit
-    /// with Barb's schedule run than skipped, or the reference left
-    /// another than the program holds.
+    /// The number of heap blocks claimed at exit is wrong. Either running
+    /// Barb's schedule changed it, or it isn't the number that the program
+    /// should still hold.
     Live,
-    /// The frontend rejected a generated program, or panicked on it.
+    /// The reference failed: the frontend rejected the generated program, or
+    /// the reference crashed or timed out.
     Unchecked,
 }
 
@@ -143,7 +149,7 @@ pub(crate) enum Difference {
 pub(crate) struct Disagreement {
     pub(crate) difference: Difference,
     pub(crate) size: u64,
-    /// The configuration that says what the program must print.
+    /// The configuration that gave the expected result.
     pub(crate) reference: Configuration,
     pub(crate) configuration: Configuration,
     pub(crate) expected: Observation,
@@ -151,8 +157,8 @@ pub(crate) struct Disagreement {
 }
 
 impl Disagreement {
-    /// The way this failed, the same for every program that fails so: the
-    /// kind of difference, the machine, and what was said.
+    /// Describes the failure by its kind, the machine and the message. Every
+    /// program that fails in the same way has the same description.
     pub(crate) fn way(&self) -> String {
         let place = match self.configuration {
             Configuration::Interpreted(Schedule::RunAt32) => "interpreter at 32 bits",
@@ -170,18 +176,19 @@ pub(crate) enum Skip {
     ImageTooLarge,
     /// The frontend could not infer a type the generator left open.
     NotInferred,
-    /// Lowering needed what Barb's schedule recognizes, so the reference
-    /// ran it.
+    /// The program could not be lowered without Barb's schedule, so the
+    /// reference ran the schedule.
     ScheduleNeeded,
-    /// The 6502 ran out of heap or stack past size 0, where x86-64 and
-    /// wasm32 printed what the reference did: its 64 KiB is the limit.
+    /// The 6502 ran out of heap or stack, but x86-64 and wasm32 agreed with the
+    /// reference. At a size above 0, this is the limit of its 64 KiB.
     SmallMachineFull,
 }
 
-/// What a build says of a program the machine has no room for.
+/// The parts of a build's error that show that the program is too large for the
+/// machine.
 const TOO_LARGE: [&str; 2] = ["past the 64 KiB", "bytes left for the heap"];
 
-/// How the reference says that it could not lower a program.
+/// The start of the reference's message when it could not lower a program.
 pub(crate) const NOT_LOWERED: &str = "not lowered";
 
 #[derive(Debug, Default)]
@@ -198,19 +205,21 @@ pub(crate) struct Oracle {
     pub(crate) limits: Limits,
     /// How long one build or one run of an image may take.
     pub(crate) patience: Duration,
-    /// How many heap blocks a program holds a claim to when it exits,
-    /// where that is known: none, for a generated program, since nothing
-    /// is used after its `exit!`.
+    /// The number of heap blocks that a program should still hold when it
+    /// exits, if that is known. It's 0 for a generated program, which uses
+    /// nothing after its `exit!`.
     pub(crate) held_at_exit: Option<usize>,
     /// The bytes of address space one run of an image may map.
     pub(crate) memory: u64,
 }
 
-/// What a build may map: the compiler reserves half a gigabyte of stack.
+/// The address space that a build may use. The compiler reserves half a
+/// gigabyte of stack.
 pub(crate) const BUILD_MEMORY: u64 = 4 << 30;
 
-/// `program` started by a shell that first limits its address space to
-/// `memory` bytes, so that one gone wrong fails rather than the machine.
+/// Runs `program` through a shell that limits its address space to `memory`
+/// bytes. A program that takes too much memory then fails before it can exhaust
+/// the machine's.
 pub(crate) fn limited(program: &Path, memory: u64) -> Command {
     let mut command = Command::new("sh");
     let limit = format!("ulimit -v {}; exec \"$0\" \"$@\"", memory / 1024);
@@ -218,28 +227,28 @@ pub(crate) fn limited(program: &Path, memory: u64) -> Command {
     command
 }
 
-/// The sizes a program is run at: one any machine holds, and a larger one
-/// for the machines with room.
+/// The sizes to run a program at. Every machine has room for the small one, and
+/// the 6502 runs only that one.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sizes {
     pub(crate) small: u64,
     pub(crate) large: u64,
 }
 
-/// A program in its own directory, with what has been built of it so far.
+/// A program in its own directory, with the images built from it so far.
 pub(crate) struct Subject {
     directory: PathBuf,
     images: HashMap<Configuration, Result<PathBuf, Observation>>,
-    /// The heap blocks claimed at exit, by interpreter and size.
+    /// The heap blocks claimed at exit, by schedule and size.
     live: HashMap<(Schedule, u64), usize>,
 }
 
 impl Subject {
-    /// A directory of the program's own under `work`: the frontend
-    /// remembers what it read at a path, so no two programs share one.
+    /// Writes the program to a new directory under `work`. Programs can't share
+    /// one, because the frontend remembers what it read at a path.
     ///
     /// # Panics
-    /// Where the directory cannot be written.
+    /// Panics if the directory cannot be written.
     pub(crate) fn new(work: &Path, source: &str) -> Self {
         static CREATED: AtomicU64 = AtomicU64::new(0);
         let directory = &work.join(CREATED.fetch_add(1, Ordering::Relaxed).to_string());
@@ -268,7 +277,7 @@ impl Drop for Subject {
 }
 
 impl Oracle {
-    /// Runs `source` every way at both sizes.
+    /// Runs `source` in every configuration, at both sizes.
     pub(crate) fn check(&self, directory: &Path, source: &str, sizes: Sizes) -> Report {
         let mut subject = Subject::new(directory, source);
         let mut report = Report::default();
@@ -305,11 +314,10 @@ impl Oracle {
         report
     }
 
-    /// How the heap blocks claimed at exit differ from what they should be,
-    /// where the interpreters printed the same: those the program holds,
-    /// and with the schedule run as many as skipped. At 32 bits the count
-    /// is compared only with what the program holds, since another word
-    /// lays out other blocks.
+    /// Compares the numbers of heap blocks claimed at exit, for interpreters
+    /// that printed the same. The reference must have `held_at_exit` blocks,
+    /// and running the schedule must not change the number. At 32 bits, where
+    /// the blocks differ, it's compared only with `held_at_exit`.
     fn live_difference(
         &self,
         subject: &Subject,
@@ -348,9 +356,10 @@ impl Oracle {
             })
     }
 
-    /// What the program must print at `size` and the configuration that
-    /// says so, where there is one: the schedule is run where lowering
-    /// needs what it recognizes. Otherwise the report says why not.
+    /// Returns the expected result at `size` and the configuration that gave
+    /// it. If the program can't be lowered without Barb's schedule, the
+    /// schedule is run. If there is no result to compare with, `report` gets
+    /// the reason.
     fn expected(
         &self,
         subject: &mut Subject,
@@ -387,8 +396,8 @@ impl Oracle {
         None
     }
 
-    /// Every configuration but the reference that runs at `size`: the 6502
-    /// only at the small one.
+    /// Returns the configurations to compare with the reference at `size`. The
+    /// 6502 runs only the small size.
     fn configurations(
         &self,
         reference: Configuration,
@@ -408,8 +417,8 @@ impl Oracle {
             .collect()
     }
 
-    /// Whether the program still differs at `size` as `found` did: the same
-    /// kind of difference, and the same message where there is one.
+    /// Returns whether the program still fails at `size` as `found` did, with
+    /// the same kind of difference and the same message.
     pub(crate) fn differs(&self, subject: &mut Subject, found: &Disagreement, size: u64) -> bool {
         let expected = self.observe(subject, found.reference, size);
         if found.difference == Difference::Live {
@@ -500,8 +509,8 @@ impl Oracle {
         let size = size.to_string();
         let mut command = match machine {
             Machine::X86 => limited(image, self.memory),
-            // The runtime reserves far more address space than the module
-            // may use, so the limit is on the module's own memory.
+            // `wasmtime` reserves far more address space than the module may
+            // use, so the limit is on the module's own memory.
             Machine::Wasm => {
                 let mut command = Command::new("wasmtime");
                 let limit = format!("max-memory-size={}", self.memory);
@@ -535,15 +544,15 @@ impl Oracle {
     }
 }
 
-/// The status of a full stack, as the other machines' runtimes exit.
+/// The status that the other machines' runtimes exit with when the stack is
+/// full.
 const STACK_FULL: i32 = 3;
 
-/// What `wasmtime` says of a module whose stack is full.
+/// Part of `wasmtime`'s message for a module whose stack is full.
 const WASM_STACK_FULL: &str = "call stack exhausted";
 
-/// Whether a full heap or stack seen in `configuration` at `size` is the
-/// 6502's limit: past size 0, after x86-64 and wasm32 agreed with the
-/// reference.
+/// Returns whether a full heap or stack is only the 6502's limit. This needs a
+/// size above 0, and x86-64 and wasm32 must have agreed with the reference.
 fn is_small_machine_full(
     configuration: Configuration,
     size: u64,
@@ -555,8 +564,8 @@ fn is_small_machine_full(
         && others.iter().all(|other| agreed.contains(other))
 }
 
-/// How `observed` differs from what the reference printed, or why it is
-/// not compared; `None` where they agree.
+/// Returns how `observed` differs from what the reference printed, or why the
+/// two aren't compared. Returns `None` if they agree.
 fn difference(expected: &Observation, observed: &Observation) -> Option<Result<Difference, Skip>> {
     match observed {
         _ if observed == expected => None,
@@ -585,14 +594,14 @@ fn first_error(errors: &str) -> String {
 }
 
 pub(crate) struct Done {
-    /// `None` where a signal ended it.
+    /// `None` if a signal ended it.
     pub(crate) status: Option<i32>,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
 }
 
-/// Runs `command` to its end, or stops it after `patience` and returns
-/// `None`.
+/// Runs `command` to its end. If that takes longer than `patience`, stops it
+/// and returns `None`.
 pub(crate) fn finished(command: &mut Command, patience: Duration) -> Option<Done> {
     let mut child = command
         .stdin(Stdio::null())
@@ -615,8 +624,8 @@ pub(crate) fn finished(command: &mut Command, patience: Duration) -> Option<Done
         }
     };
     let (stdout, stderr) = (stdout.join().ok()?, stderr.join().ok()?);
-    // The statuses of a shell that could not run what it was given: every
-    // later run would fail alike, so the run stops rather than record them.
+    // A shell exits with these statuses if it could not run the program. Every
+    // later run would fail the same way, so the fuzzer stops here.
     if let Some(code @ (126 | 127)) = status.and_then(|status| status.code()) {
         panic!(
             "{command:?} could not be run (status {code}): {}",
@@ -630,8 +639,8 @@ pub(crate) fn finished(command: &mut Command, patience: Duration) -> Option<Done
     })
 }
 
-/// Reads a child's stream to its end on a thread of its own, so that a
-/// full pipe never stops the child.
+/// Reads a child's stream to its end on another thread. Otherwise the child
+/// would block as soon as the pipe was full.
 fn collected(stream: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -650,8 +659,6 @@ mod tests {
     use crate::reference::Schedule;
     use std::time::Duration;
 
-    /// An image that allocates without end is stopped at the limit and
-    /// seen to fail, and the next run goes on.
     #[test]
     fn stops_image_at_memory_limit() {
         let work = std::env::temp_dir().join(format!("faun-fuzz-limit-{}", std::process::id()));
@@ -680,8 +687,6 @@ mod tests {
         );
     }
 
-    /// A full 6502 is its limit only past size 0 and where the other
-    /// machines printed what the reference did.
     #[test]
     fn full_6502_skipped_only_where_others_agree() {
         let [x86, wasm, mos] = Machine::ALL.map(Configuration::Built);
@@ -691,9 +696,6 @@ mod tests {
         assert!(!is_small_machine_full(x86, 3, &[x86, wasm]));
     }
 
-    /// Claimed blocks at exit differ where the reference's count is not
-    /// what the program holds, or where the scheduled interpreter printed
-    /// the same and left another count.
     #[test]
     fn finds_blocks_claimed_at_exit() {
         let work = std::env::temp_dir().join(format!("faun-fuzz-live-{}", std::process::id()));
@@ -725,7 +727,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&work);
     }
 
-    /// A program's own status is a normal end; the runtime's are not.
     #[test]
     fn only_program_statuses_are_normal() {
         let ran = |status| Observation::Ran {
@@ -745,7 +746,6 @@ mod tests {
         assert!(!Observation::TimedOut.is_normal());
     }
 
-    /// A program the frontend rejects is the generator's mistake.
     #[test]
     fn frontend_accepts_generated_programs() {
         reference::prepare();

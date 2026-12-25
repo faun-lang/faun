@@ -1,8 +1,9 @@
-//! What an operation may be of, where its place does not settle that.
+//! Records operations that may belong to one of several definitions.
 //!
-//! A pass that loses an operation's own place leaves it that of the
-//! expression around it, or none. So a definition inlined in that expression
-//! may be the one that has it, and cannot be said to do without.
+//! A pass can lose the place of an operation. The operation then has the place
+//! of the expression around it, or none. If a definition was inlined in that
+//! expression, the operation may be part of the definition. The report then
+//! can't say that the definition uses no storage.
 
 use std::collections::HashMap;
 
@@ -16,20 +17,23 @@ type Placed = HashMap<(usize, Option<Place>), Use>;
 
 #[derive(Default)]
 pub(super) struct Doubts {
-    /// What is at an expression, or anywhere in a function.
+    /// The operations at each expression, with `None` for those that are
+    /// somewhere in the function.
     operations: Placed,
-    /// What readies a list for a loop called at an expression.
+    /// The operations that prepare a list for a loop, by the expression that
+    /// calls the loop.
     loops: Placed,
 }
 
 impl Doubts {
-    /// Note what the function numbered `at` does.
+    /// Records what the function numbered `at` does.
     pub(super) fn note(&mut self, report: &Report, at: usize, uses: &Uses) {
         let functions = report.functions();
         for action in functions[at].actions() {
             let place = action.at.map(|id| report.places().outward(id)[0]);
-            // The compiler makes one function of several loops of the
-            // library, which has a place only for what they call.
+            // The compiler can make one function of several loops of the
+            // library. That function has no place, and neither do its own
+            // operations. Only what the loops call has one.
             let is_made = place.is_none() && functions[at].written().is_none();
             let is_of_loop = match action.kind {
                 ActionKind::Site(StorageSite::LoopCopy | StorageSite::LoopReserve) => {
@@ -40,7 +44,8 @@ impl Doubts {
                 }
                 _ => false,
             };
-            // The loop of a definition is placed in it, with no text.
+            // The loop of a definition has the definition's place, without
+            // text. Its operations are known to belong to the definition.
             if is_of_loop && place.is_none_or(|place| place.frame.text.is_none()) {
                 continue;
             }
@@ -54,7 +59,8 @@ impl Doubts {
         }
     }
 
-    /// What may be of a definition with this body.
+    /// Returns the operations that may belong to a definition with this body,
+    /// as one use.
     pub(super) fn of(&self, places: &Places, (at, within): Body) -> Use {
         let around = within.map_or_else(Vec::new, |call| places.outward(call));
         let called = around
@@ -87,7 +93,7 @@ mod tests {
         }
     }
 
-    /// Doubts about an operation of function 0 at `at`.
+    /// Doubts about an allocation in function 0 at `at`.
     fn doubts(places: &Places, at: Option<PlaceId>) -> Doubts {
         let mut doubts = Doubts::default();
         let place = at.map(|id| places.outward(id)[0]);
