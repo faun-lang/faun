@@ -1,8 +1,10 @@
-# A*, Hart, Nilsson and Raphael's: Dijkstra's search toward one goal, its
-# heap ordered by the cost so far plus a guess of the cost still to go, so
-# it settles first the nodes that look nearest the goal and stops there.
-# Where the guess never overestimates, the path found is a cheapest one;
-# a guess of zero everywhere is Dijkstra's algorithm.
+# The A* search of Hart, Nilsson and Raphael. It is Dijkstra's algorithm with
+# one goal, and its heap is ordered by the cost so far plus a guess of the cost
+# left. It settles the nodes that look nearest the goal first, and stops at the
+# goal. Each node is settled only once, so the path found is sure to be a
+# cheapest one only if the guess is zero at the goal and never falls by more
+# than an edge's weight along that edge. With a guess of zero everywhere it is
+# Dijkstra's algorithm.
 
 import edge {Walkable}
 import heap {Heap}
@@ -10,12 +12,13 @@ import dijkstra {Weight}
 
 export {astar, Route}
 
-# A cheapest route found: what it costs, and its nodes from the source to
-# the goal.
+# A route: its cost, and its nodes from the source to the goal.
 Route(e) = {cost: e, path: List(Nat)}
 
-# A cheapest route from `source` to `goal`, `guess` saying how far a node
-# looks from the goal. The weights must not be negative.
+# Returns a cheapest route from `source` to `goal`, or `Error(Unreachable)`.
+# `guess` estimates the cost from a node to the goal. It must be zero at the
+# goal and never fall by more than an edge's weight along that edge. The weights
+# must not be negative.
 astar : (g, Nat, Nat, Nat -> e) -> Result(Route(e), [Unreachable])
   where Walkable(g, e) & Weight(e)
 astar(graph, source, goal, guess) -> (
@@ -26,12 +29,12 @@ astar(graph, source, goal, guess) -> (
   )
 )
 
-# Every node settled so far, as `Ok` of the node it was reached from, or
-# `Error(Unreachable)`.
+# The result for every node so far: `Ok` with the node it was reached from once
+# it is settled, or `Error(Unreachable)`.
 Reached = List(Result(Nat, [Unreachable]))
 
-# The search from `open`, cheapest-looking first: a node's first entry
-# settles it, and the goal's ends the search.
+# Searches from the entries in `open`, those with the lowest estimate first. A
+# node's first entry settles it, and the goal's first entry ends the search.
 searched : (g, Nat, Nat -> e, Heap(e, {node: Nat, from: Nat, cost: e}), Reached) ->
   Result(Route(e), [Unreachable]) where Walkable(g, e) & Weight(e)
 searched(graph, goal, guess, open, reached) -> (
@@ -47,7 +50,8 @@ searched(graph, goal, guess, open, reached) -> (
   searched(graph, goal, guess, rest.push_all(onward), reached)
 )
 
-# The path back from `node` to the node reached from itself, onto `path`.
+# Returns `path` after the path from the source to `node`. The source is the
+# node reached from itself.
 traced : (Reached, Nat, List(Nat)) -> List(Nat)
 traced(reached, node, path) -> (
   walked = [node, *path]

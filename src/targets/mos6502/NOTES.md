@@ -3,8 +3,8 @@
 ## Two machines
 
 Both `mos6502-sim65` and `mos6502-nes` use the same lowering in
-`faun-mos6502`. [Machine](src/machine.rs) describes where the two systems
-differ. [NES](src/nes.rs) builds the cartridge header, startup routines
+`faun-mos6502`. [Machine](src/machine.rs) lists the differences between the
+two systems. [NES](src/nes.rs) builds the cartridge header, startup routines
 and interrupt vectors.
 
 | What           | sim65                     | NES                      |
@@ -17,29 +17,30 @@ and interrupt vectors.
 | Hardware stack | a page                    | a page, less 8 bytes     |
 | A program asks | streams, files, arguments | `poke!`, `peek!`, frames |
 
-The console's memory is two kilobytes: zero page is the code generator's,
-`$0100` the hardware stack, `$0200` the sprites as the program last set
-them, and `$0300` to `$033F` the cartridge's own. The eight bytes of stack
-are an interrupt's: it pushes where it arrives. A program's globals, heap
-and frames share the 1,216 bytes after.
+The console has two kilobytes of memory. The code generator uses the zero page,
+and the hardware stack is at `$0100`. The sprites are at `$0200`, as the program
+last set them, and the cartridge uses `$0300` to `$033F` for itself. The eight
+bytes that the table takes off the hardware stack are what an interrupt pushes,
+since it can arrive at any time. A program's globals, heap and frames share the
+1,216 bytes after that.
 
-The heap and the frames are given their shares where the program is laid
-out, in `src/split.rs`. The frames keep what the deepest calls need. Calls
-that recur can go as deep as the hardware stack, and where that would be
-more than a quarter of the memory, the frames keep a quarter and each
-function checks that it has one.
+`src/split.rs` divides the free memory between the heap and the frames when the
+program is laid out. The frames get what the deepest calls need. Recursive calls
+can go as deep as the hardware stack allows. If that would take more than a
+quarter of the memory, the frames get a quarter, and each function checks that
+there is room for its frame.
 
-A store to a register of the console goes by `sta` to the address itself.
-`sta (pair),y` reads the byte it is about to write, and the PPU's data
-register steps on at every read, so `poke!` to a known address never goes
-through a pointer.
+A store to one of the console's registers uses `sta` with the address itself.
+`sta (pair),y` reads the byte that it is about to write, and the PPU's data
+register advances on every read. For that reason, `poke!` to an address known at
+compile time never goes through a pointer.
 
 ### Running a cartridge
 
-[Mesen](https://github.com/nesdev-org/MesenCE), the emulator, must be on
-the path as `Mesen`. `faun run` opens a cartridge in its window, where the
-first controller's keys are set; the tests that play a cartridge run it
-without one, a script holding the controller:
+You need the emulator [Mesen](https://github.com/nesdev-org/MesenCE) on your
+path as `Mesen`. `faun run` opens a cartridge in Mesen's window, where you can
+set the keys for the first controller. The tests that play a cartridge run
+Mesen without a window, and a script works the controller:
 
 ```sh
 cargo run --release -- run --target mos6502-nes examples/nes/bricks/main.fn
@@ -50,73 +51,77 @@ cargo test -p faun --test nes -- --include-ignored
 
 [The kernels](../../../examples/nes/kernels/README.md) are measured beside
 [NESFab](https://pubby.games/nesfab.html), a language made for the NES.
-The aim for a game is a breakout written by hand in assembly,
-[NES-Breakout](https://github.com/rsandor/NES-Breakout): 2,289 bytes of
-program and 742 cycles a frame.
+For a whole game, we want to come close to a breakout written by hand in
+assembly, [NES-Breakout](https://github.com/rsandor/NES-Breakout): 2,289 bytes
+of program and 742 cycles a frame.
 
-What moved the 6502 most, for whoever works on it next:
+These changes made the most difference. The last two entries are ideas that
+gained nothing.
 
-- **Ranges do what NESFab's types do.** A count never past 255 is a byte,
-  a comparison of two numbers within one stretch of 256 compares low
-  bytes, and nothing is computed above the bits that a reader reads.
-- **An edge carries every value in a place of its own.** Packing a
-  loop's values past two into a cell cost 61% of the suite's cycles.
-- **A call that returns a list returns its words in pairs.** A cell on
-  the heap for each call cost some 4,500 cycles.
-- **A call passes up to sixteen arguments in pairs of their own.** With
-  four, a cell for the rest cost 6% of the suite's cycles, and inflate
-  did not fit the machine.
-- **A frame at a fixed address where nothing recurs.** A function no
-  cycle of calls reaches again has one call live at most, so its frame
-  lies in the zero page past every frame a chain of calls to it holds,
-  and its slots are pairs. In `tests/ladder.rs` that took two thirds or
-  more of the cycles from the rungs without a loop, and a third to a
-  half of every rung's bytes. Loops gained little: their slots were
-  already copied to pairs around them.
-- **A number below twice a constant divisor is divided by comparing.**
-  The 6502 divides sixteen bits with a routine of some 600 cycles,
-  where a remainder of a sum of two remainders, as in Fletcher's
-  checksum, needs one comparison and a subtraction: the ladder's
-  checksum went from 1,670 cycles a byte to 132.
-- **Reading small programs side by side** found what the suite's totals
-  did not: a byte less one computed in sixteen bits, routines nothing
-  calls written into the image, and code after a jump that nothing
-  reaches.
-- **A loop entered by a jump to its question at the bottom measured as
-  nothing.** The loops that take the time are already written with the
-  question at the bottom, and going round was already one branch. It
-  would count only if the flags a stepped byte leaves were kept past a
-  label, which the assembler does not do.
-- **A loop that may leave from its step keeps its question at the top.**
-  Writing its header twice made every image larger for no gain.
+- Ranges do the job of NESFab's types. A count that never passes 255 is stored
+  in a byte. If two numbers are within the same stretch of 256, comparing them
+  compares only the low bytes. Bits that no reader uses aren't computed.
+- Each value that is passed along an edge has a place of its own. When a loop
+  packed all its values after the second into a cell, the suite took 61% more
+  cycles.
+- A call that returns a list returns its words in pairs of zero-page bytes.
+  Allocating a cell on the heap for each call cost about 4,500 cycles.
+- A call passes up to sixteen arguments in pairs of their own. With a limit of
+  four, the cell for the rest cost 6% of the suite's cycles, and inflate didn't
+  fit the machine.
+- A function that isn't part of a cycle of calls has at most one call running
+  at a time. Its frame therefore has a fixed address in the zero page, if there
+  is room, after every frame that a chain of calls to it can hold, and its slots
+  are pairs. In `tests/ladder.rs`, that saved at least two thirds of the cycles
+  in the rungs without a loop, and between a third and a half of the bytes in
+  every rung. Loops gained little, because their slots were already copied to
+  pairs around them.
+- If a number is less than twice a constant divisor, it is divided with a
+  comparison. The 6502 divides sixteen bits with a routine of about 600 cycles.
+  The remainder of a sum of two remainders, as in Fletcher's checksum, needs
+  only a comparison and a subtraction. The checksum in the ladder went from
+  1,670 cycles a byte to 132.
+- Reading small programs side by side showed problems that the suite's totals
+  hid. A byte less one was computed in sixteen bits, the image included
+  routines that were never called, and there was code after a jump that could
+  never run.
+- Entering a loop with a jump to a test at its bottom saved nothing. The loops
+  that take the most time already have their test at the bottom, and each round
+  already took one branch. It would only help if the flags from stepping a byte
+  were kept past a label, which the assembler doesn't do.
+- A loop that can leave from its step keeps its test at the top. Writing the
+  loop's header twice made every image larger and gained nothing.
 
-What costs most now:
+These cost the most now:
 
-- **A loop that may not go round has its question twice**, once before
-  it, where machine IR wrote it again with the question at the bottom.
-  Machine IR has no jump into a loop, so having it once is a layout for
-  each code generator, which this one has only for the loops machine IR
-  leaves as written: see "A loop begun at its question" above.
-- **A walk that does not know how long its list is** counts by sixteen
-  bits and works each element's address out afresh, where a pointer
-  stepped from one to the next would do: a fold, a search past 256.
-- **A list is on the heap**, where one whose length never changes could
-  lie at an address known before the program runs, each field reached by
-  `X` alone.
-- **A field changed down one arm of a branch** is copied to where the
-  branch answers, where the unchanged one could give up its place.
-- **A function that calls itself keeps what a call outlives in its
-  frame on the stack**, reached through `FP`, even where the call is down
-  an arm seldom taken. One that never does keeps it in the zero page.
-- **A count kept in a place** is read from it and written back each turn,
-  where `X` could hold it.
-- **A small list built each turn** costs 5,300 cycles, nearly all of it
-  the heap's.
-- **A call past sixteen arguments or four answers** still packs the rest
-  into a cell.
-- **Every cartridge that builds a list carries the heap and the
-  counting**, some 6 KiB. NESFab has neither: every variable has an
-  address of its own, and nothing calls itself.
+- If a loop may run zero times, its test is in the image twice. Machine IR
+  writes the loop with the test at the bottom and puts a copy before it. Machine
+  IR can't jump into a loop, so each code generator would have to arrange for a
+  single test. This one does that only for the loops that machine IR leaves as
+  written.
+- If a walk doesn't know how long its list is, it counts in sixteen bits and
+  computes the address of each element from the start. A pointer that steps from
+  one element to the next would be enough. A fold does this, and so does a
+  search past 256 elements.
+- Lists are on the heap. A list whose length never changes could have an address
+  that is known before the program runs, and `X` alone could then index each
+  field.
+- If a field changes in one arm of a branch, it is copied to the place where the
+  branch returns its result, although the unchanged field could give up its
+  place.
+- A function that calls itself keeps the values it needs after a call in its
+  frame on the stack, and reaches them through `FP`. It does so even if the call
+  is in an arm that is seldom taken. A function that never calls itself keeps
+  them in the zero page, if there is room.
+- A count that is kept in a place is read from it and written back in every
+  round, although `X` could hold it.
+- Building a small list in each round costs 5,300 cycles, nearly all of them in
+  the heap's routines.
+- If a call has more than sixteen arguments or four results, the rest are still
+  packed into a cell.
+- Every cartridge that builds a list includes the code for the heap and for
+  counting, about 6 KiB. NESFab has neither, because every variable has its own
+  address and no function calls itself.
 
 ## Potential optimizations
 
@@ -125,6 +130,7 @@ What costs most now:
 Two paths that load different constants into `A` and then jump to the same place
 can share one jump: the first load is followed by `$2C`, the opcode of `bit abs`,
 which reads the second load's two bytes as an address and so skips it. That saves
-a byte per shared tail, but the skipping path pays four cycles for the `bit`. It
-also needs the skipped instruction to be exactly two bytes and `bit`'s flag changes
-to be dead. Not worth it unless size is to be traded for cycles.
+a byte per shared tail, but the skipping path pays four cycles for the `bit`. The
+skipped instruction must be exactly two bytes, and no later code may read the
+flags that `bit` changes. This is only worth doing to save bytes at the cost of
+cycles.

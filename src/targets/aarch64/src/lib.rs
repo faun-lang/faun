@@ -7,7 +7,6 @@
 
 mod encode;
 mod import;
-mod jumps;
 mod machine;
 mod macho;
 mod runs;

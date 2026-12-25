@@ -2,29 +2,31 @@
 
 ## Effects
 
-- **A name ending in `!` is an effect,** and its type has `=>`:
-  `greet! : Host => {}`. A definition that calls one is one.
-- **Pure code cannot call an effect.** So `map(words, shout!)` is rejected,
-  since `map` may call its function in any order or not at all.
-- **Whatever comes from outside the program comes through an effect,** the
-  arguments and the clock included.
-- **An effect may take an effectful callback,** `each!(words, |word|
+- End a function's name with `!` if it does input or output, or if it calls
+  another function with a `!`. Its type uses `=>` instead of `->`, as in
+  `greet! : Host => {}`. Such a function is called an effect.
+- Pure code cannot call an effect. So `map(words, shout!)` is rejected, since
+  `map` may call its function in any order or not at all.
+- A program needs an effect to read anything from outside, including its
+  arguments and the clock.
+- An effect may take an effectful callback, `each!(words, |word|
   host.println!(word))`. Its parameter's type has `=>` and its name a `!`.
   `each!` discards the callback's result. Use
   `chunks.try_each!(|chunk| file.write!(chunk))` to stop at the first write
   error and return it. The caller still closes the file.
 
-**Steps run left to right, inner first.** A step is a call with `!` or a `?`,
-and may stand anywhere in an expression except where it might be skipped: to
-the right of `&` or `|`, and in a guard. An effect alone on a line discards
-its result, and discarding a `Result` is a warning. `_ = call!()` says it was
-meant.
+Calls with a `!` and uses of `?` run left to right, inner first. They may stand
+anywhere in an expression except where they might be skipped: to the right of
+`&` or `|`, whatever their type, and in a guard. An effect alone on a line
+discards its result, and discarding a `Result` is a warning. Write
+`_ = call!()` to show that you meant to.
 
 ## Host and capabilities
 
-`main!` is passed the program's `Host`, and returns `[]`, so every path ends
-in `exit!` or in a runner. A runner calls a pure function with the program's
-input, prints what it returns and exits:
+`main!` is passed the program's `Host`. It returns `[]`, a type with no values,
+so every path must end in `exit!`, a runner or another call that never returns.
+A runner calls a pure function with the program's input, prints what it returns
+and exits:
 
 ```ruby
 main!(host) -> host.try_run_stdin!(total)
@@ -56,8 +58,8 @@ main!(host) -> (
 )
 ```
 
-To ask a question, print it and read one line. `Ok(End)` says that the input has
-ended, so nobody will answer:
+To ask a question, print it and read one line. `Ok(End)` means that the input
+has ended, so there will be no reply:
 
 ```ruby
 import faun.host {Host}
@@ -70,44 +72,47 @@ confirm!(host, question) -> (
 )
 ```
 
-[A quiz](../../examples/quiz.fn) asks several, and asks again where the answer is
-not a number.
+[A quiz](../../examples/quiz.fn) asks several, and asks again where the answer
+is not a number.
 
-- **The host's fields and methods have [pages](https://faun-lang.org/host/) of
-  their own,** which say what is only on some targets.
-- **`main!` needs no signature.** Import `Host` only to pass it on.
-- **What a program is handed is a field; what it does is a `!` method.**
-  `host.stdout` and `host.files` are capabilities, and `host.args!()` reads
+- The host's fields and methods have [pages](https://faun-lang.org/host/) of
+  their own, which say what is only on some targets.
+- `main!` needs no signature. Import `Host` only to pass it on.
+- Capabilities are fields of the host, such as `host.stdout` and `host.files`.
+  Anything the host does is a `!` method, such as `host.args!()`, which reads
   the arguments.
-- **A program can touch only what it was passed.** A capability's
-  constructor is private to the target, and importing grants nothing. A
-  library passed `Stdout` cannot open a file. `host.files` reaches only what is
-  beneath the working directory, so `/etc/passwd` and `../x` are
+- A program can use only the capabilities it was passed. Their constructors are
+  private to the target, and importing one grants nothing. A library that is
+  passed only `Stdout` cannot open a file. `host.files` reaches only what is
+  beneath the working directory, so opening `/etc/passwd` or `../x` returns
   `Error(Escapes)`.
-- **Pass the narrowest value:** `copy!(host.files, host.stdout)`. The cost is
-  passing it down each call on the way.
+- Pass a function only the capabilities it needs, as in
+  `copy!(host.files, host.stdout)`. The cost is that every call on the way has
+  to pass them on.
 
-**A program that runs out of memory exits with status 2,** and one that runs
-out of stack with status 3 ([memory](../memory.md)).
+A program that runs out of memory exits with status 2, and one that runs
+out of stack with status 3 ([memory](../memory.md)). On WASI the engine ends
+a program that is out of stack, with a message of its own.
 
-**A target omits what it cannot do,** and a program that needs it is rejected
+A target omits what it cannot do, and a program that needs it is rejected
 when compiled. [Targets](../targets.md) says how a host is supplied, and
 [the host API](host.md) why each contract has its shape.
 
 ## Resources
 
-An `InputFile` is a resource. Whoever opens one must part with it exactly once on
-every path, by closing it or returning it. The checker rejects a dropped
-file, a use after closing, and a `?` that would leave one open.
+An `InputFile` is a resource. Code that opens one must close it or return it
+exactly once on every path. The checker rejects a dropped file, a use after
+closing, and a `?` that would leave a file open.
 
-- **Nothing is written about borrowing.** The compiler reads each function's
-  body: one that only reads or writes a file borrows it, and one that closes
-  or returns it on every path takes it.
-- **Which of the two a function does is part of its interface,** though its
-  signature does not show it. A library that starts closing a file it used to
-  borrow, or stops, breaks its callers. So does one that starts using a file
-  after passing it to a callback, or adds a resource to a sealed type.
-- **`close_after!` closes a resource once a function has used it,** whatever
+- You don't write anything about borrowing, because the compiler reads each
+  function's body. A function that only reads or writes a file borrows it. A
+  function that closes or returns it on every path takes it.
+- Whether a function borrows or takes a file is part of its interface, though
+  its signature does not show it. A library breaks its callers if it starts
+  closing a file it used to borrow, or stops closing one. It also breaks them if
+  it starts using a file after passing it to a callback, or adds a resource to a
+  sealed type.
+- `close_after!` closes a resource once a function has used it, whatever
   the function returned, so the function can return early with `?`:
 
   ```ruby
@@ -121,26 +126,29 @@ file, a use after closing, and a `?` that would leave one open.
   ))
   ```
 
-  It returns the function's error, or the one from closing where only that
-  failed. The function cannot close or return the resource itself.
-- **Without it, close before applying `?`.** Keep both results, as in
-  `read = file.read_all!()` and `closed = file.close!()`, and then apply `?`.
-- **A value that contains a resource is one,** such as a `List(InputFile)`.
-- **A `_` holds nothing where only an `Error` reaches it.** After
-  `Ok(file) then …`, an arm `_ then …` has no file to close, and nor has a
-  later clause.
-- **A record update moves the fields it keeps.** Close a resource before
-  replacing the field that holds it, as in `{file: next, *log}`.
-- **A type is a resource because a target's `close!` or `release!` consumes
-  it.** Capabilities are not, and are copied freely.
+  It returns the function's error. If only closing failed, it returns that
+  error. The function cannot close or return the resource itself.
+- Without `close_after!`, close the file before applying `?`. Keep both results,
+  as in `read = file.read_all!()` and `closed = file.close!()`, and then apply
+  `?`.
+- A value that contains a resource is a resource too, such as a
+  `List(InputFile)`.
+- An arm or a clause with `_` has no resource to close if only an `Error` can
+  reach it. For example, `_ then …` after `Ok(file) then …` has no file to
+  close.
+- A record update moves the fields it keeps. Close a resource before
+  replacing the field that contains it, as in `{file: next, *log}`.
+- A type is a resource because a target's `close!` or `release!` consumes
+  it. Capabilities are not resources, and are copied freely.
 
 ## `dbg`
 
 `dbg(value)` returns `value`. In `faun run` and `faun test` it also
 writes the source location, expression and value to standard error, and then
-the small locals that the expression reads: numbers, short strings and
-constructors without fields. In a program from `faun build` it writes
-nothing. The compiler warns about every call, so that none is left in.
+the small locals that the expression reads: numbers, short strings, and values
+of a declared type whose constructors all have no fields. It doesn't show a
+local whose type the function leaves open. In a program from `faun build` it
+writes nothing. The compiler warns about every call, so that none is left in.
 
 ```text
 [main.fn:2] sum + x * 2 = 6  (sum = 2, x = 2)
@@ -154,25 +162,26 @@ when the output is part of the program's behaviour.
 
 - **Why `!` and `=>`?** The `!` shows an effect where it is called. A
   callback's type has no name to mark, so the arrow shows it there.
-- **Why one mark, and not a set of effects in each type?** A callee's new
-  effect would change every caller's signature. The capabilities passed say
-  what can be reached.
+- **Why one mark, and not a set of effects in each type?** If types listed
+  effects, a new effect in one function would change the signature of every
+  caller. The capabilities passed to a function already show what it can reach.
 - **Why no handlers, monad or `async`?** Each needs functions stored as
   values ([functions](functions.md#why-are-functions-never-stored)).
-- **Why no destructors?** Closing can fail and can be done more than one way,
-  and a hidden call has nowhere to put its error, which `close_after!` returns.
-  Memory is freed implicitly because that cannot fail and runs no code.
+- **Why no destructors?** Closing can fail and can be done more than one way. A
+  destructor would be a hidden call with nowhere to put its error, which
+  `close_after!` returns. Memory is freed implicitly because that cannot fail
+  and runs no code.
 - **Why does `?` close nothing?** An early return would then hide effects.
 - **Why does a failed `println!` end the program?** It returns `{}`, and
-  exits with status 1 where its output cannot be written. A `Result` would
-  cost every program, hello world first. Use `host.stdout.write!` to see
-  the failure.
+  exits with status 1 where its output cannot be written. If it returned a
+  `Result`, every program would have to handle it, even hello world. Use
+  `host.stdout.write!` to see the failure.
 
 ## Open questions
 
 - **Calling C.** A binding would be trusted code in a target, generated from
   a small annotation beside a header. Faun source would see no pointer.
-- **Concurrency.** Only a value, or a resource passed whole, would cross
-  between pieces running at once, so there is nothing shared to lock.
-  Waiting for many sockets at once is built, as the
+- **Concurrency.** Code that runs at once could exchange only values, or
+  resources passed whole. With nothing shared, it would need no locks. Waiting
+  for many sockets at once already works, as in the
   [poller](../../examples/libraries/poller/README.md).

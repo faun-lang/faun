@@ -10,7 +10,7 @@ main!(host) -> (
   host.exit!(0)
 )
 
-# The score once every question is answered, or the input ends.
+# Returns the score once every question is answered or the input ends.
 ask_each! : (Host, List((Str, Nat)), Nat) => Nat
 ask_each!(_, [], score) -> score
 ask_each!(host, questions is [(question, answer), *rest], score) -> (

@@ -3,6 +3,9 @@
 //! `main!` makes it an application, whose Barb starts there; without one it
 //! is a library, which the frontend checks and which never reaches Barb.
 
+use std::path::Path;
+use std::process::Command;
+
 use crate::support::Package;
 
 use faun_machine::targets::{SymbolTable, Target};
@@ -237,4 +240,21 @@ fn bool_operators_short_circuit() {
     let branching = body("branching");
     assert!(branching.starts_with("  match v0\n"), "{branching}");
     assert!(!branching.contains("Bool.and"), "{branching}");
+}
+
+/// The folder of `main.fn` is empty, where that of `./main.fn` is `.`.
+#[test]
+fn finds_a_clash_from_a_bare_file_name() {
+    let case = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/refused/an_import_names_a_module_or_a_dependency");
+    let output = Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["check", "main.fn"])
+        .current_dir(case)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("this import names both a module and a dependency"),
+        "{error}"
+    );
 }

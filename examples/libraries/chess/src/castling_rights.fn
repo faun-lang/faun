@@ -1,5 +1,5 @@
-# Which castles each side may still make: a right is lost for good once
-# its king or its rook moves, or its rook is taken.
+# The castles that each side may still make. A side loses a right when its king
+# or that rook moves, or when that rook is taken.
 
 import color {Color.*}
 import castling_side {CastlingSide.*}
@@ -11,21 +11,21 @@ export {CastlingRights.*, untouched}
 CastlingRights : {
   white_king: Bool, white_queen: Bool, black_king: Bool, black_queen: Bool
 }.(
-  # No right left, FEN's `-`.
+  # No rights at all, `-` in FEN.
   none : CastlingRights
   none = CastlingRights({
     white_king: False, white_queen: False, black_king: False, black_queen: False
   })
   expect CastlingRights.none.to_fen() == "-"
 
-  # Every right, as at the start, FEN's `KQkq`.
+  # Every right, as at the start of a game, `KQkq` in FEN.
   all : CastlingRights
   all = CastlingRights({
     white_king: True, white_queen: True, black_king: True, black_queen: True
   })
   expect CastlingRights.all.to_fen() == "KQkq"
 
-  # Whether `color` may still castle on `side`.
+  # Returns whether `color` may still castle on `side`.
   has : (CastlingRights, Color, CastlingSide) -> Bool
   has(CastlingRights(rights), White, KingSide) -> rights.white_king
   has(CastlingRights(rights), White, QueenSide) -> rights.white_queen
@@ -34,7 +34,7 @@ CastlingRights : {
   expect CastlingRights.all.has(Black, QueenSide)
   expect !CastlingRights.none.has(White, KingSide)
 
-  # The rights with `color`'s right on `side` gone.
+  # Returns the rights without `color`'s right on `side`.
   without : (CastlingRights, Color, CastlingSide) -> CastlingRights
   without(rights, White, KingSide) -> CastlingRights({white_king: False, *rights})
   without(rights, White, QueenSide) -> CastlingRights({white_queen: False, *rights})
@@ -42,7 +42,7 @@ CastlingRights : {
   without(rights, Black, QueenSide) -> CastlingRights({black_queen: False, *rights})
   expect CastlingRights.all.without(White, QueenSide).to_fen() == "Kkq"
 
-  # The rights with `color`'s right on `side` granted.
+  # Returns the rights with `color`'s right on `side`.
   with : (CastlingRights, Color, CastlingSide) -> CastlingRights
   with(rights, White, KingSide) -> CastlingRights({white_king: True, *rights})
   with(rights, White, QueenSide) -> CastlingRights({white_queen: True, *rights})
@@ -50,8 +50,8 @@ CastlingRights : {
   with(rights, Black, QueenSide) -> CastlingRights({black_queen: True, *rights})
   expect CastlingRights.none.with(Black, KingSide).to_fen() == "k"
 
-  # The rights FEN's castling field writes: `-`, or some of `KQkq`, each
-  # at most once, in that order.
+  # Parses a FEN's castling field: `-`, or some of `KQkq`, each at most once and
+  # in that order. Anything else is `Error(Malformed)`.
   from_str : Str -> Result(CastlingRights, [Malformed])
   from_str("-") -> Ok(none)
   from_str(text) -> (
@@ -68,8 +68,8 @@ CastlingRights : {
   expect CastlingRights.from_str("KK") == Error(Malformed)
   expect CastlingRights.from_str("") == Error(Malformed)
 
-  # The rights as FEN's castling field writes them: `-`, or some of
-  # `KQkq`, in that order.
+  # Returns the rights as a FEN's castling field: `-`, or some of `KQkq`, in
+  # that order.
   to_fen : CastlingRights -> Str
   to_fen(rights) -> (
     letters = [
@@ -88,7 +88,7 @@ CastlingRights : {
   equals : (CastlingRights, CastlingRights) -> Bool
 )
 
-# The right a letter of FEN's castling field grants.
+# Returns the right that a letter of a FEN's castling field grants.
 granted : U8 -> Result((Color, CastlingSide), [Malformed])
 granted('K') -> Ok((White, KingSide))
 granted('Q') -> Ok((White, QueenSide))
@@ -96,8 +96,8 @@ granted('k') -> Ok((Black, KingSide))
 granted('q') -> Ok((Black, QueenSide))
 granted(_) -> Error(Malformed)
 
-# `rights` without the right whose rook starts on `square`: one moved from
-# there or taken there loses it.
+# Returns `rights` without the right of the rook that starts on `square`,
+# because a move from there or to there ends that right.
 untouched : (CastlingRights, Square) -> CastlingRights
 untouched(rights, A1) -> rights.without(White, QueenSide)
 untouched(rights, H1) -> rights.without(White, KingSide)

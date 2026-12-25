@@ -1,27 +1,26 @@
 # HTTP
 
-HTTP/1.1 as values, and a server that runs them.
+HTTP/1.1 requests and responses as values, and a server.
 
 The API and its `expect` examples are in [`src/`](src).
 
 ## Decisions
 
-- **Parsing and encoding do no input or output.** Parsing takes the bytes
-  a connection has delivered and returns a request, or says that more
-  must come. Encoding turns a response into bytes. So the protocol is
-  tested without a network.
-- **The server is one loop over the [poller](../poller/README.md),** which
-  owns every connection. A connection is kept alive between requests and
-  closed after ten idle seconds.
-- **A route is a function the program writes, with its state threaded
-  through it.** It may be pure, or an effect that reads a file or writes
-  a log line, with what it needs stored in the state. A route is tested
+- Parsing and encoding are pure, so they are tested without a network. Parsing
+  takes the bytes that a connection has received, and returns a request or says
+  that more bytes are needed. Encoding turns a response into bytes.
+- The server is one loop over the [poller](../poller/README.md), which owns
+  every connection. A connection stays open between requests, and is closed
+  after ten idle seconds.
+- A route is a function that the program writes. It takes the program's state
+  and returns the next one. It can be pure, or an effect that reads a file or
+  writes a log line, with what it needs stored in the state. A route is tested
   by calling it with a request value.
-- **A request costs the kernel one `read` and one `write`.** The poller
-  registers each connection once, edge-triggered, and does an operation
-  whenever the kernel last said it would not wait.
-- **A response is sent as its head and its body,** which are never joined, so a
-  large body is not copied.
+- A request takes one `read` and one `write` system call. The poller registers
+  each connection once, edge-triggered, and tries an operation without asking
+  first when the kernel last reported the connection as ready.
+- The head and the body of a response are sent as two pieces and never joined,
+  so a large body is not copied.
 
 ## Limits
 
@@ -35,8 +34,8 @@ The API and its `expect` examples are in [`src/`](src).
 
 - [`examples/hello.fn`](examples/hello.fn) returns "Hello, world!" for
   every request. It was measured against a minimal C `epoll` server that
-  returns the same bytes. What Faun spends beyond the C server is mostly
-  the runtime's allocating and freeing, and the parsing.
-- [`examples/site.fn`](examples/site.fn) serves the files beneath the
-  directory it runs in:
+  returns the same bytes. Most of the time that Faun takes beyond the C
+  server goes to allocating and freeing memory, and to parsing.
+- [`examples/site.fn`](examples/site.fn) serves the files in the
+  directory where it runs:
   `cd examples/site && faun run ../site.fn 8080`.

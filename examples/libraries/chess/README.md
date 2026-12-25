@@ -7,88 +7,81 @@ that checks a move generator.
 The export list of [`src/chess.fn`](src/chess.fn) is the whole public API.
 Each definition in [`src/`](src) has its `expect` examples beneath it.
 
-Not here yet: SAN, Chess960, the draw rules (repetition, fifty moves,
-insufficient material) and Zobrist hashing.
+The library does not have SAN, Chess960, the draw rules (repetition, fifty
+moves, insufficient material) or Zobrist hashing yet.
 
 ## Decisions
 
 The design follows two Rust crates, [shakmaty](https://docs.rs/shakmaty)
-and [cozy-chess](https://docs.rs/cozy-chess), where Faun allows it, and
-departs where Faun makes something simpler.
+and [cozy-chess](https://docs.rs/cozy-chess), and differs where Faun allows
+something simpler.
 
-- **One position type.** shakmaty has a `Position` trait for its
-  variants, and cozy-chess has one `Board`. Faun has no traits and this
-  library has no variants, so `Position` is the one type.
-- **Every `Position` is one a game could reach.** Reading a FEN rejects a
-  malformed field, and also a side without exactly one king, a pawn on
-  the first or last rank, a castling right whose king or rook has left
-  its square, an en passant square no pawn just passed, and the side not
-  to move in check. So no method needs an error of its own for a board
-  without a king.
-- **A move is two squares and a promotion,** as cozy-chess's `Move` is.
-  shakmaty's also says which role moves, what it takes and what kind of
-  move it is, which a move read from text cannot know until it meets a
-  position. Here the position computes those when the move is played. So
-  UCI is read without a position, and a move cannot disagree with itself.
-- **Playing is checked.** As in shakmaty, `play` checks a move and
-  returns a `Result`, and `play_unchecked` trusts the caller. Most moves
-  come from outside, so the check belongs where they are played. A loop
-  that generates moves and then plays each, as `perft` does, needs no
-  second check. An illegal move played unchecked still returns a
-  position, since nothing in Faun panics, but possibly one no game
-  reaches.
-- **A small surface.** What a GUI, an engine, a puzzle or PGN tool or a
-  perft needs is public. A square gives its file and rank as numbers from
-  zero, not as types of their own. Castling rights, the en passant square
-  and the clocks are read through FEN.
-- **A square is one of 64 cases,** `A1` to `H8`, as both crates have it,
-  so none is off the board. Squares are numbered as both crates number
-  them, `a1` 0 to `h8` 63.
-- **No flags.** A side is a `Color`, never a `Bool`, and a piece is a
-  color and a role, as shakmaty's is. A side flips with `!`.
-- **Errors are tags.** FEN's errors are shakmaty's `ParseFenError` and
-  `PositionError` in one row of tags, each named for its cause, so a
-  caller's own errors join it through `?`.
-- **A board of bitboards, with moves found plainly.** The board is a
-  bitboard for each side and one for each role, as in both crates. Playing
-  a move rewrites eight words, not a list of 64 squares. Knights' and
-  kings' attacks are computed once for every square. A slider's run is
-  walked square by square, where both crates look it up in magic tables.
-  Magic tables would be the one part written for speed and not to be
-  read. Each move is still played and the king checked, so pins,
-  discovered checks and the en passant capture that uncovers its king are
-  not cases of their own.
-- **FEN's en passant square.** A pawn's double step always leaves its
-  square, as FEN's own rule says, whether or not a pawn could take it
-  there. shakmaty writes it only where a capture is legal. Moves are the
-  same either way, and a FEN that is read is written back unchanged.
-- **A castle is the king's move of two squares,** `e1g1`, as standard UCI
-  writes it.
+- `Position` is the only position type. shakmaty has a trait for its variants,
+  and cozy-chess has one `Board`. Faun has no traits, and this library has no
+  variants.
+- Reading a FEN rejects malformed fields and some impossible positions: a side
+  without exactly one king, a pawn on the first or last rank, a castling right
+  whose king or rook has left its square, an en passant square that no pawn just
+  passed, and a check on the side that is not to move. So a method does not need
+  an error for a board without a king. Other positions that no game reaches,
+  such as one with nine white pawns, are accepted.
+- A move is two squares and a promotion, like cozy-chess's `Move`. shakmaty's
+  move also has the role that moves, the piece it takes and the kind of move,
+  which text alone does not give. Here the position computes those when the move
+  is played, so UCI is read without a position.
+- As in shakmaty, `play` checks a move and returns a `Result`, and
+  `play_unchecked` trusts the caller. Most moves come from outside the program,
+  so they are checked where they are played. A loop that generates moves and
+  then plays each, as `perft` does, needs no second check. An illegal move that
+  is played unchecked still returns a position, but possibly one that no game
+  can reach.
+- The public API has what a GUI, an engine, a puzzle or PGN tool or a perft
+  needs. A square gives its file and rank as numbers from zero, which have no
+  types of their own. Castling rights, the en passant square and the clocks are
+  read through FEN.
+- A square is one of 64 cases, `A1` to `H8`, as in both crates, so every square
+  is on the board. They are numbered as in both crates, from 0 for `a1` to 63
+  for `h8`.
+- A side is a `Color`, which `!` flips. A piece is a color and a role, as in
+  shakmaty.
+- The errors of FEN are those of shakmaty's `ParseFenError` and `PositionError`,
+  as one row of tags. Each is named for its cause, and `?` combines them with a
+  caller's own errors.
+- The board is a bitboard for each side and one for each role, as in both
+  crates, so playing a move rewrites eight words and not a list of 64 squares.
+  The attacks of knights and kings are computed once for every square. The
+  attacks of a sliding piece are found by walking square by square, which is
+  easier to read than the magic tables of both crates. Each move is played
+  before the king is checked, so pins, discovered checks and an en passant
+  capture that exposes the king need no cases of their own.
+- A pawn's double step always sets the en passant square, as FEN's rule says,
+  whether or not a pawn could capture there. shakmaty writes it only where a
+  capture is legal. The legal moves are the same either way.
+- A castle is the king's move of two squares, `e1g1`, as in standard UCI.
 
 ## Perft
 
-Perft counts the paths of a given number of legal moves from a position.
-Tables of it check a move generator, since every legal move must be found
-once and nothing else. `divide` gives each first move with its share, so
-two generators that disagree can be followed down to the move they first
-differ on.
+Perft counts the paths of a given number of legal moves from a position. Known
+counts test a move generator, since they are right only if it finds every legal
+move once and no others. `divide` gives the count for each first move, so when
+two generators disagree, you can follow the difference down to a single move.
 
-The library is checked against the
-[Chess Programming Wiki's counts](https://www.chessprogramming.org/Perft_Results)
-for all six of its positions. Its `expect` lines check the shallow counts
-on the reference interpreter.
-[`src/cli/tests/programs/chess.rs`](../../../src/cli/tests/programs/chess.rs) checks deeper
-ones with the example built for the machine.
+The library is checked against the [Chess Programming Wiki's
+counts](https://www.chessprogramming.org/Perft_Results) for all six of its
+positions. Its `expect` lines check the shallow counts on the reference
+interpreter.
+[`src/cli/tests/programs/chess.rs`](../../../src/cli/tests/programs/chess.rs)
+checks deeper ones with the example built for the machine.
 
 ## Speed
 
-The library is written as one would teach it, in the most natural Faun.
-Where that runs slowly, the compiler has a bug to fix.
+The library is written to be read, in the most natural Faun. Where that is
+slow, we treat it as a bug in the compiler.
 
 ## Example
 
-[`examples/perft.fn`](examples/perft.fn) prints a perft divided by first
-move, as engines' `go perft` does, for a depth and a FEN:
+[`examples/perft.fn`](examples/perft.fn) prints the perft of each first
+move, as the `go perft` command of engines does, for a depth and a FEN:
 
 ```sh
 faun run examples/perft.fn 1 "4k3/8/8/8/8/8/8/4K2R w K - 0 1"

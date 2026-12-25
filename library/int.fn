@@ -1,7 +1,7 @@
-# Signed integers, without bound.
+# Positive and negative whole numbers and zero, of any size.
 
-# Written over Nat. Mixed-sign addition delegates to a structural magnitude
-# walk, avoiding ordering and guards in the bootstrap subset.
+# An `Int` is built from a `Nat`. Adding numbers of opposite signs uses
+# `difference`, which recurses on both magnitudes at once.
 
 import nat {Succ}
 import hasher {Hasher}
@@ -79,8 +79,8 @@ Int : [Pos(Nat), NegSucc(Nat)].(
 
   # Returns the integer itself.
   #
-  # It lets code generic over anything with a `to_int`, such as a word's
-  # `wrap`, take an `Int`: `U8.wrap(-1)` is 255.
+  # Generic code that requires a `to_int` can then take an `Int`. For example,
+  # `U8.wrap(-1)` is 255.
   to_int : Int -> Int
   to_int(i) -> i
   expect Int.to_int(-3) == -3
@@ -192,7 +192,7 @@ Int : [Pos(Nat), NegSucc(Nat)].(
 
   # Compares two integers in the order of the number line.
   #
-  # Every negative is before zero and every positive.
+  # Negative integers come before zero, and zero comes before positive integers.
   compare : (Int, Int) -> Order
   compare(Pos(a), Pos(b)) -> a.compare(b)
   compare(NegSucc(a), NegSucc(b)) -> b.compare(a)
@@ -228,9 +228,9 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   hash_into : (Int, h) -> h where Hasher(h)
   hash_into(a, hasher) -> abs(a).hash_into(is_negative(a).hash_into(hasher))
 
-  # Returns the integer as decimal text, with a `-` before a negative one.
+  # Returns the integer as decimal text, starting with `-` when it is negative.
   #
-  # A positive one has no sign, and zero is `"0"`.
+  # A positive integer has no sign, and zero is `"0"`.
   inspect : Int -> Str
   inspect(Pos(n)) -> n.inspect()
   inspect(NegSucc(n)) -> "-${n + 1}"

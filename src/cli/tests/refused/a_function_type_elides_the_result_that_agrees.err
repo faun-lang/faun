@@ -3,7 +3,7 @@ error: the argument of `try_map` has the wrong type
     |
 7   | parse(bytes) -> bytes.try_map(parse_cmd)
     |                               ^^^^^^^^^ expected `U8 -> …`, found `Str -> …`
-   ::: faun/list.fn:101:3
+   ::: faun/list.fn:102:3
     |
-101 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
+102 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
     |   ------------------------------------------------------------ method defined here

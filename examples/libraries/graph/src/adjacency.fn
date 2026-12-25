@@ -1,7 +1,7 @@
-# How both graphs build their lists: each node's edges in the order they
-# were given, by one stable sort of the edges by source, which is how a
-# compressed sparse row is built; each graph's representation is private, so
-# it can become one.
+# Builds each node's list of edges for both kinds of graph. One stable sort of
+# the edges by source keeps the order they were given in. A compressed sparse
+# row is built the same way, and because each graph's representation is private,
+# it could become one.
 
 import edge {Edge, Unweighted}
 
@@ -10,13 +10,12 @@ export {unweighted, node_bound, adjacency_of, both_ways, turned_round, arcs}
 unweighted : ((Nat, Nat)) -> (Nat, Nat, Unweighted)
 unweighted((source, target)) -> (source, target, {})
 
-# `count` nodes, or enough for every node an edge names where that is
-# more.
+# Returns `count`, or a larger number when an edge names a node past it.
 node_bound : (Nat, List((Nat, Nat, e))) -> Nat
 node_bound(count, edges) ->
   edges.fold(count, |most, (source, target, _)| most.max(source + 1).max(target + 1))
 
-# An edge followed either way: from each end, and a loop once.
+# Returns an edge in both directions, or once when it is a loop.
 both_ways : ((Nat, Nat, e)) -> List((Nat, Nat, e))
 both_ways(edge is (source, ==source, _)) -> [edge]
 both_ways(edge is (source, target, weight)) -> [edge, (target, source, weight)]
@@ -24,8 +23,8 @@ both_ways(edge is (source, target, weight)) -> [edge, (target, source, weight)]
 turned_round : ((Nat, Nat, e)) -> (Nat, Nat, e)
 turned_round((source, target, weight)) -> (target, source, weight)
 
-# Each node's edges, in the order given: the sort is stable, so grouping
-# the sorted edges by source keeps each group's order.
+# Returns each node's edges, in the order given. The sort is stable, so each
+# source's edges stay in order.
 adjacency_of : (List((Nat, Nat, e)), Nat) -> List(List(Edge(e)))
 adjacency_of(edges, nodes) -> (
   sorted = edges.sort_on(|(source, _, _)| source)
@@ -41,7 +40,7 @@ grouped(sorted, node, left) -> (
   [edges, *grouped(rest, node + 1, left - 1)]
 )
 
-# Every listed edge as `(source, target, weight)`.
+# Returns every edge in the lists as `(source, target, weight)`.
 arcs : List(List(Edge(e))) -> List((Nat, Nat, e))
 arcs(adjacency) -> adjacency
   .with_index()

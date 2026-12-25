@@ -47,30 +47,29 @@ diamond = DiGraph.of_weighted_edges(4, [
 expect diamond.node_count() == 4 & diamond.edge_count() == 5
 expect diamond.neighbors(0) == [1, 2] & diamond.neighbors(3) == []
 expect diamond.in_degree(0) == 0 & diamond.in_degree(2) == 2 & diamond.in_degree(9) == 0
-# A graph has the nodes it is given, even with no edges, and grows to hold
-# an edge that names one past them.
+# A graph has the number of nodes it is given, even without edges. It has more
+# when an edge names a node past them.
 expect UnGraph.of_edges(3, []).node_count() == 3
   & DiGraph.of_edges(2, [(0, 3)]).node_count() == 4
 expect bfs(diamond, 0) == [0, 1, 2, 3] & dfs(diamond, 0) == [0, 1, 2, 3]
-# Direction matters: nothing leaves the sink, and a node the graph does not
-# have reaches nothing.
+# No edge leaves the sink, and a node that is not in the graph reaches nothing.
 expect bfs(diamond, 3) == [3] & bfs(diamond, 9) == []
 expect (
   paths = dijkstra(diamond, 0)
   paths.cost(3) == Ok(4) & paths.path(3) == Ok([0, 1, 2, 3]) & paths.path(0) == Ok([0])
 )
 expect dijkstra(diamond, 3).cost(0) == Error(Unreachable)
-# A source the graph does not have reaches nothing, itself included.
+# A source that is not in the graph reaches nothing, not even itself.
 expect dijkstra(diamond, 9).cost(9) == Error(Unreachable)
   & dijkstra(diamond, 9).path(0) == Error(Unreachable)
-# Turned round, the sink reaches everything and the source nothing, and
-# what came in goes out.
+# In the reversed graph the sink reaches everything and the source nothing, and
+# incoming edges become outgoing ones.
 expect bfs(diamond.reversed(), 3) == [3, 1, 2, 0] & bfs(diamond.reversed(), 0) == [0]
 expect diamond.reversed().in_degree(0) == 2
   & diamond.reversed().reversed().neighbors(0) == [1, 2]
 
-# Depth first goes to the end of the first edge before trying the second;
-# breadth first takes both before either's targets.
+# Depth first follows the first edge to its end before trying the second.
+# Breadth first takes both targets before either's own.
 expect (
   tree = DiGraph.of_edges(5, [(0, 1), (0, 2), (1, 3), (2, 4)])
   dfs(tree, 0) == [0, 1, 3, 2, 4] & bfs(tree, 0) == [0, 1, 2, 3, 4]
@@ -86,13 +85,13 @@ expect (
     & bfs(line, 2) == [2, 1, 0]
 )
 
-# A cycle ends the walk where it comes back round.
+# A walk stops where a cycle comes back to a node it has entered.
 expect dfs(DiGraph.of_edges(3, [(0, 1), (1, 2), (2, 0)]), 1) == [1, 2, 0]
 
-# Components are what edges join, whichever way they were given: a
-# directed graph's weakly connected components are its undirected graph's.
-# A node with no edges is its own, and a group is in increasing order
-# however its edges came.
+# An edge joins its ends in either direction, so a directed graph's weakly
+# connected components are those of its undirected graph. A node without edges
+# is a group of its own. Each group is in increasing order, whatever the order
+# of the edges.
 expect (
   pointing = DiGraph.of_edges(6, [(1, 0), (2, 3), (4, 3)])
   components(pointing.undirected()) == [[0, 1], [2, 3, 4], [5]]
@@ -100,15 +99,16 @@ expect (
 expect components(UnGraph.of_edges(3, [(2, 2)])) == [[0], [1], [2]]
 expect components(UnGraph.of_edges(5, [(3, 4), (4, 0), (2, 1)])) == [[0, 3, 4], [1, 2]]
 
-# Strongly connected components follow edges one way: a cycle is one, and
-# the groups come so that every edge between two goes forwards.
+# A cycle is one strongly connected component, and an edge between two groups
+# goes from the earlier to the later.
 expect strong_components(DiGraph.of_edges(5, [
   (0, 1), (1, 2), (2, 0), (2, 3), (3, 4), (4, 3)
 ])) == [[0, 2, 1], [3, 4]]
 expect strong_components(diamond) == [[0], [1], [2], [3]]
 expect strong_components(DiGraph.of_edges(2, [(1, 0)])) == [[1], [0]]
 
-# Every node before what its edges reach: edged's example, in its order.
+# Every node comes before the targets of its edges. The example and its order
+# are edged's.
 expect toposort(DiGraph.of_edges(6, [
   (0, 1), (1, 2), (0, 3), (3, 1), (3, 5), (3, 4), (4, 5)
 ])) == Ok([0, 3, 4, 5, 1, 2])

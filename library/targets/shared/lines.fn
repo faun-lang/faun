@@ -1,4 +1,4 @@
-# Folding over the lines of a stream, and writing what they become to another.
+# Folding over the lines of a stream, and writing transformed lines to another.
 
 import types {Chunk, LinesError}
 import reader {Unread, part_line}
@@ -45,7 +45,8 @@ flat_map_every_line! : (r, w, Str -> List(Str)) => Result({}, LinesError(e, f))
 flat_map_every_line!(input, output, step) ->
   (write_lines!(input, output, |pending, line| step(line).fold(pending, with_line)))
 
-# Writes what `add` builds from each line, before each read that may wait.
+# Adds each line to the pending output with `add`, and writes the output before
+# each read that may wait.
 write_lines! : (r, w, (List(U8), Str) -> List(U8)) => Result({}, LinesError(e, f))
   where r.read_some! :
   (r, Nat) => Result(Chunk, e) & w.write! : (w, List(U8)) => Result({}, f)
@@ -61,7 +62,7 @@ flush! : (w, List(U8)) => Result(List(U8), LinesError(e, f))
 flush!(_, []) -> Ok([])
 flush!(output, pending) -> output.write!(pending).map(|_| []).map_error(Writing)
 
-# Writes each line after `pending`, some 64 KiB at a time.
+# Writes `pending` and then each line, about 64 KiB at a time.
 write_every_line! : (w, List(U8), List(Str)) => Result({}, f)
   where w.write! : (w, List(U8)) => Result({}, f)
 write_every_line!(output, pending, []) -> output.write!(pending)
@@ -75,9 +76,9 @@ write_every_line!(output, pending, [line, *rest]) -> (
 with_line : (List(U8), Str) -> List(U8)
 with_line(bytes, line) -> bytes.concat(line.to_utf8()).append('\n')
 
-# Runs `step!` on each line after `unread`, whose first `searched` bytes
-# contain no line's end. `settle!` runs before each read, and before returning.
-# One call to `step!` keeps a program from having two copies of it.
+# Runs `step!` on each line after `unread`, whose first `searched` bytes contain
+# no line ending. `settle!` runs before each read, and before returning. `step!`
+# is called in only one place, so a program has one copy of its code.
 walk! : (
   r,
   Unread,
@@ -110,8 +111,8 @@ walk!(input, {bytes, ended}, searched, state, step!, settle!) -> next_line(
   )
 )
 
-# The first line of `bytes` and what follows it. The last line of a stream
-# that has ended needs no line's end.
+# Returns the first line of `bytes` and the bytes after it. Once the stream has
+# ended, the last line needs no line ending.
 next_line : (List(U8), Bool, Nat) -> Result((List(U8), List(U8)), [Missing])
 next_line(bytes, ended, searched) -> part_line(bytes, searched) is (
   Ok(parted) then Ok(parted)

@@ -43,8 +43,8 @@ export {F64}
 F64 : U64.(
   # Positive zero.
   #
-  # As a value of the type it satisfies a `where a.zero : a` bound, so a list
-  # of floats sums.
+  # `List.sum` starts from the `zero` of the element type, so it works on a list
+  # of floats.
   zero : F64
   zero = F64(0)
   expect [1.5, 2.0].sum() == 3.5
@@ -82,16 +82,17 @@ F64 : U64.(
 
   # Positive infinity.
   #
-  # `infinity.neg()` is negative infinity. A finite result too large for the
-  # format rounds to it, as `1.0 / 0.0` does.
+  # `infinity.neg()` is negative infinity. A positive result too large for the
+  # format rounds to infinity, and `1.0 / 0.0` returns it.
   infinity : F64
   infinity = F64(0x7ff0000000000000)
   expect 1.0 / 0.0 == F64.infinity
 
   # The NaN, the value that is not a number.
   #
-  # Every invalid operation, such as `0.0 / 0.0`, returns it, and every NaN
-  # pattern reads as it. See also `is_nan`.
+  # Every invalid operation, such as `0.0 / 0.0`, returns this value. The sign
+  # and payload of a NaN bit pattern are ignored, so there is only one NaN. See
+  # also `is_nan`.
   nan : F64
   nan = F64(0x7ff8000000000000)
   expect 0.0 / 0.0 == F64.nan
@@ -99,10 +100,10 @@ F64 : U64.(
   # Parses decimal text, rounding to the nearest `F64` with ties to even.
   # Returns `Error(Malformed)` for invalid text.
   #
-  # Accepts an optional sign, ASCII digits and an optional decimal point.
-  # Digits on either side of the point suffice, as in `.5` and `5.`.
-  # An exponent starts with `e` or `E` followed by an optional sign and
-  # one or more digits. Spaces are invalid.
+  # Accepts an optional sign, ASCII digits and an optional decimal point. There
+  # must be a digit on at least one side of the point, as in `.5` and `5.`. An
+  # exponent starts with `e` or `E` followed by an optional sign and one or more
+  # digits. Spaces are invalid.
   #
   # Also accepts `NaN`, `Infinity`, `+Infinity` and `-Infinity`. Overflow
   # gives an infinity with the sign of the input. See also `from_utf8`.
@@ -231,7 +232,7 @@ F64 : U64.(
 
   # Converts the integer to the nearest value, rounding ties to even.
   #
-  # See also `from_int`, which rejects what it would round.
+  # See also `from_int`, which returns `Error(Inexact)` instead of rounding.
   round_of_int : Int -> F64
   round_of_int(Pos(n)) -> round_of_nat(n)
   round_of_int(NegSucc(n)) -> neg(round_of_nat(n + 1))
@@ -261,16 +262,17 @@ F64 : U64.(
 
   # Converts the `U32` to an `F64`, exactly.
   #
-  # Generic code can require `round_of_u32` of either float, although only `F32`
-  # ever rounds a `U32`. See also `of_u32`.
+  # It never rounds. It exists so that generic code can call `round_of_u32` on
+  # both float types, because `F32` has to round some `U32` values. See also
+  # `of_u32`.
   round_of_u32 : U32 -> F64
   round_of_u32(w) -> of_u32(w)
   expect F64.round_of_u32(0xffffffff) == 4294967295.0
 
   # Converts the `U64` to the nearest `F64`, rounding ties to even.
   #
-  # A value above `2^53` may not be exact. See also `from_nat`, which rejects
-  # what it would round.
+  # A value above `2^53` may not be exact. To get an error instead of a rounded
+  # value, call `to_nat` and then `from_nat`.
   round_of_u64 : U64 -> F64
   round_of_u64(w) -> round_of_nat(U64.to_nat(w))
   expect F64.round_of_u64(7) == 7.0
@@ -278,8 +280,8 @@ F64 : U64.(
 
   # Converts the `F32` to an `F64`, exactly.
   #
-  # Every `F32` is an `F64`: the wider format has more precision and range,
-  # and the NaN stays the NaN. See also `F32.round_of_f64`.
+  # An `F64` has more precision and range, so it can represent every `F32`. The
+  # NaN stays the NaN. See also `F32.round_of_f64`.
   of_f32 : F32 -> F64
   of_f32(x) ->
     wrap64(convert(binary32, binary64, unpack(binary32, U32.to_nat(F32.to_bits(x)))))
@@ -328,8 +330,8 @@ F64 : U64.(
 
   # Returns whether the number's sign bit is set.
   #
-  # It is set for `-0.0` and every negative value, and never for the NaN, which
-  # reads as positive.
+  # It is set for `-0.0` and every negative value. It is always clear for the
+  # NaN.
   sign_bit : F64 -> Bool
   sign_bit(F64(word)) -> observe(binary64, U64.to_nat(word)) >= 0x8000000000000000
   expect (-0.0).sign_bit()
@@ -338,7 +340,7 @@ F64 : U64.(
   # Returns the number with the opposite sign.
   #
   # A zero changes sign, so `0.0.neg()` is `-0.0`, and each infinity becomes the
-  # other. The NaN negated is the NaN. See also `abs` and `copy_sign`.
+  # other. Negating the NaN gives the NaN. See also `abs` and `copy_sign`.
   neg : F64 -> F64
   neg(F64(word)) -> F64(word ^ 0x8000000000000000)
   expect 1.5.neg() < 0.0
@@ -356,7 +358,7 @@ F64 : U64.(
 
   # Returns the first number's magnitude with the second number's sign.
   #
-  # The NaN's sign reads as positive, and `-0.0`'s as negative.
+  # As the second number, `-0.0` counts as negative and the NaN as positive.
   copy_sign : (F64, F64) -> F64
   copy_sign(F64(x), y) ->
     F64(x.and(0x7fffffffffffffff).or(y.sign_bit().select(0x8000000000000000, 0)))
@@ -369,8 +371,8 @@ F64 : U64.(
 
   # Adds the two numbers, rounding to nearest, ties to even.
   #
-  # A result too large rounds to infinity. Infinities of opposite signs return
-  # the NaN, and a NaN operand returns the NaN.
+  # A result too large rounds to an infinity of its sign. Adding infinities of
+  # opposite signs returns the NaN, and so does adding the NaN to any number.
   add : (F64, F64) -> F64
   add(x, y) -> wrap64(add_unpacked(binary64, unpack64(x), unpack64(y)))
   expect 1.5 + 2.0 == 3.5
@@ -378,8 +380,8 @@ F64 : U64.(
   # Subtracts the second number from the first, rounding to nearest, ties to
   # even.
   #
-  # The standard defines it as adding the second number negated, zeros and NaN
-  # included.
+  # The result is always the same as adding the negated second number, including
+  # for zeros and the NaN.
   sub : (F64, F64) -> F64
   sub(x, y) -> add(x, neg(y))
   expect 1.5 - 2.0 == -0.5
@@ -430,8 +432,8 @@ F64 : U64.(
   # the product of finite inputs overflows, the result is the opposite
   # infinity.
   product_error : (F64, F64) -> F64
-  # Where neither the product nor its parts overflow or underflow, the
-  # clauses compute Dekker's product, which needs no `fma`.
+  # When neither the product nor its parts overflow or underflow, this uses
+  # Dekker's product, which needs no `fma`.
   product_error(x, y)
     if splits(field64(x), field64(y)) then dekker(x, y, x * y) else x.fma(y, -(x * y))
   expect 3.0.product_error(0.1) == -2.7755575615628914e-17
@@ -541,17 +543,17 @@ F64 : U64.(
   # The integer is exact. See also `truncate`, which rounds the same way and
   # returns an `F64`.
   integer_part : F64 -> Result(Int, [NotFinite])
-  # It is a noun rather than `to_int`, since a `to_` conversion cannot fail, and
-  # is here rather than on `Int`, since only this module reads the fields it is
-  # computed from.
+  # This is not called `to_int` because a `to_` conversion can't fail. It is not
+  # on `Int` because it reads the word inside the float, which is private to
+  # this module.
   integer_part(F64(word)) -> integer(binary64, U64.to_nat(word), truncated64(F64(word)))
   expect (-2.5).integer_part() == Ok(-2)
   expect F64.nan.integer_part() == Error(NotFinite)
 
   # Rounds the number toward zero, to an integer value.
   #
-  # The result is still an `F64`, and NaN, infinities and zeros return
-  # themselves. See also `floor`, `ceil`, `round` and `integer_part`.
+  # The result is an `F64`, and the NaN, infinities and zeros are returned
+  # unchanged. See also `floor`, `ceil`, `round` and `integer_part`.
   truncate : F64 -> F64
   truncate(x) -> integral64(x, Toward)
   expect (-2.5).truncate() == -2.0
@@ -593,8 +595,8 @@ F64 : U64.(
 
   # Returns the float with the given bit pattern.
   #
-  # Every NaN pattern, of any sign or payload, reads as the NaN: no two values
-  # differ only in a NaN's bits. See also `to_bits`.
+  # Every NaN pattern gives the same NaN, whatever its sign or payload. See also
+  # `to_bits`.
   of_bits : U64 -> F64
   of_bits(word) -> F64(word)
   expect F64.of_bits(0x3ff8000000000000) == 1.5
@@ -602,9 +604,8 @@ F64 : U64.(
 
   # Returns the float's bit pattern.
   #
-  # Every NaN gives the same pattern, `0x7ff8000000000000`. Every other value
-  # gives its own pattern, which `of_bits` reads back as the value. See also
-  # `of_bits`.
+  # The NaN always gives `0x7ff8000000000000`. See also `of_bits`, which
+  # converts the pattern back to the same number.
   to_bits : F64 -> U64
   to_bits(F64(word)) -> U64.wrap(observe(binary64, U64.to_nat(word)))
   expect 1.5.to_bits() == 0x3ff8000000000000
@@ -613,8 +614,8 @@ F64 : U64.(
   # Formats the number with the given number of digits after the point.
   #
   # Rounds once, breaking ties to even. A negative number that rounds to zero
-  # keeps its sign. Zero places omit the point. NaN and infinities have the
-  # same spelling as in `inspect`.
+  # keeps its sign. With zero digits after the point, the point is omitted. NaN
+  # and infinities have the same spelling as in `inspect`.
   to_fixed : (F64, Nat) -> Str
   to_fixed(x, places) -> Str.from_ascii(fixed(binary64, unpack64(x), places)).ok_or("")
   expect 1.5.to_fixed(2) == "1.50"
@@ -648,19 +649,19 @@ F64 : U64.(
 
   # Returns the hasher after writing the number's bit pattern.
   #
-  # All NaNs hash alike. The two zeros have different bit patterns. See also
-  # `to_bits`.
+  # The two zeros have different bit patterns, so they write different values.
+  # See also `to_bits`.
   hash_into : (F64, h) -> h where Hasher(h)
   hash_into(x, hasher) -> hasher.write_u64(to_bits(x))
 
-  # Returns decimal text that `from_str` reads back as the same number.
+  # Returns decimal text that `from_str` parses to the same number.
   #
   # For a finite number, chooses the closest decimal with the fewest
   # significant digits that round back to the number, ties to an even digit.
   # The text always includes a point. Nonzero magnitudes below `0.0001` or at
   # least `1.0e16` use scientific notation.
   #
-  # The other values read as `NaN`, `Infinity` or `-Infinity`. See also
+  # The other values are written as `NaN`, `Infinity` or `-Infinity`. See also
   # `to_fixed`, `to_exponent` and `to_precision`.
   inspect : F64 -> Str
   inspect(x) -> Str.from_ascii(text(binary64, unpack64(x))).ok_or("")
@@ -680,10 +681,10 @@ F64 : U64.(
 )
 
 # The sine and cosine follow CORE-MATH (see `trig.fn`). A fast path in
-# double-double arithmetic gives the result with an error bound; where the
-# bound leaves the rounding open, `accurate` decides it in 128-bit fixed
-# point. CORE-MATH's exact products, `fma(a, b, -a * b)`, are
-# `product_error` here.
+# double-double arithmetic computes the result with an error bound. When the
+# bound isn't tight enough to round correctly, `accurate` computes the result
+# again in 128-bit fixed point. `product_error` replaces CORE-MATH's
+# `fma(a, b, -a * b)`.
 
 field64 : F64 -> U64
 field64(F64(w)) -> (w >> 52) & 0x7ff
@@ -691,7 +692,8 @@ field64(F64(w)) -> (w >> 52) & 0x7ff
 is_negative64 : F64 -> Bool
 is_negative64(F64(w)) -> w >= 0x8000000000000000
 
-# The exponent field and the mantissa with its hidden bit, of a normal `x`.
+# Returns the exponent field of a normal number and its mantissa with the hidden
+# bit.
 fields64 : F64 -> (Nat, U64)
 fields64(F64(w)) ->
   (((w >> 52) & 0x7ff).to_nat(), (w & 0xfffffffffffff) | 0x10000000000000)
@@ -699,11 +701,12 @@ fields64(F64(w)) ->
 entry64 : (List(U64), U64, Nat) -> F64
 entry64(table, index, part) -> F64(table.get(index.to_nat() * 4 + part).ok_or(0))
 
-# Whether Dekker's product of factors with exponent fields `fx` and `fy`
-# is exact: both normal, each below `2^996` so that Veltkamp's split does
-# not overflow, and the exponents summing to at least `-970`, where the
-# error is a float, and at most `1021`, where no part of the product
-# overflows. Each test wraps below its least value.
+# Returns whether Dekker's product is exact for factors with exponent fields
+# `fx` and `fy`. Both must be normal and below `2^996`, so that Veltkamp's split
+# doesn't overflow. The exponents must add to at least `-970`, so that the error
+# is a float, and at most `1021`, so that no part of the product overflows. A
+# number below the start of its range wraps to a large word, so one comparison
+# tests both ends.
 splits : (U64, U64) -> Bool
 splits(fx, fy) -> fx - 1 <= 2017 & fy - 1 <= 2017 & fx + fy - 1076 <= 1991
 
@@ -824,9 +827,9 @@ cosine_table(j) -> (
   )
 )
 
-# `(-1)^negative (high + low)` rounded, where the rounding is the same at
-# `low - bound` and `low + bound`, or nothing. Rounding to nearest is
-# symmetric, so the sign is applied after it.
+# Rounds `(-1)^negative (high + low)`, or returns `Error(Unsettled)` when
+# `low - bound` and `low + bound` round differently. Rounding to nearest is
+# symmetric, so the sign is applied afterwards.
 settled : (F64, F64, Bool, F64) -> Result(F64, [Unsettled])
 settled(high, low, negative, bound) -> (
   F64(below) = high + (low - bound)
@@ -934,12 +937,13 @@ cosine_accurate(x) -> (
   F64(accurate(Cosine, field, mantissa, False))
 )
 
-# This is the smallest magnitude with unit spacing.
+# From this magnitude on, neighbouring floats are at least 1 apart.
 two_to_52 : F64
 two_to_52 = F64(0x4330000000000000)
 
-# The spacing at this magnitude is `2^32`, so a word's high half added to its
-# pattern is exact, as its low half is at `two_to_52`.
+# Neighbouring floats are `2^32` apart at this magnitude. Adding the high half
+# of a word to this pattern is therefore exact, as adding the low half is at
+# `two_to_52`.
 two_to_84 : F64
 two_to_84 = F64(0x4530000000000000)
 
@@ -1008,7 +1012,7 @@ expect agree64([
 ])
 expect agree64([NotNumber, Infinite(False), Infinite(True)])
 
-# Whether the fast path returns the pattern that the exact rounding does.
+# Returns whether the fast path gives the same patterns as exact rounding.
 agree64 : List(Spelled) -> Bool
 agree64(cases) ->
   cases.all(|spelled| nearest64(spelled).to_bits() == exactly64(spelled).to_bits())
@@ -1043,9 +1047,9 @@ rounded64(_, _, x) -> x
 exact_int64 : (F64, Int) -> Result(F64, [Inexact])
 exact_int64(x, i) -> if F64.integer_part(x) == Ok(i) then Ok(x) else Error(Inexact)
 
-# The magnitude of the integer part, and zero for an infinity or the NaN.
-# Barb knows this definition by its code, so a target with the instruction
-# converts in its place.
+# Returns the magnitude of the integer part, or zero for an infinity or the NaN.
+# Barb recognizes this definition, and a target that has a conversion
+# instruction uses it instead.
 truncated64 : F64 -> Nat
 truncated64(F64(word)) -> truncated(binary64, U64.to_nat(word))
 

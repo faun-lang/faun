@@ -2,10 +2,11 @@
 //!
 //! Each backend supplies its host contracts, acceptance limits, emission,
 //! and image format through [`Target`]. Legalization is shared machine IR.
-//! Targets share [`bytes`] and [`code`].
+//! Targets share [`bytes`], [`code`] and [`jumps`].
 
 pub mod bytes;
 pub mod code;
+pub mod jumps;
 mod prepare;
 
 pub use prepare::pass_names;

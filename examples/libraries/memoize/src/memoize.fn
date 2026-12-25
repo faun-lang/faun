@@ -1,26 +1,25 @@
-# A persistent memo table for explicitly state-threaded recursion.
+# A table of results for functions that pass their state explicitly.
 #
-# `memoize` looks up `key`; on a miss it invokes the statically supplied
-# computation with the current table and an arbitrary context, then remembers
-# the returned value in the returned table. The computation is consumed by the
-# call rather than stored, preserving the language's second-class function rule.
-# Passing the table into and out of the computation lets recursive branches
-# share everything earlier branches learned without hidden mutation.
+# `memoize` looks up a key. On a miss it calls the computation with the current
+# table and a context, and records the value in the table that the computation
+# returns. A recursive computation passes the table along, so each branch can
+# use the results of the earlier ones.
 
 package {}
 
 export {Memo}
 
 Memo(k, v) : Map(k, v).(
-  # A table with no recorded results.
+  # The table with no results.
   empty : Memo(k, v)
   empty = Memo(Map.empty)
 
   # Returns the value under `key` and the table to use next.
-  # On a miss, invokes `compute` with the current table and `context`, then
-  # adds the value to the table that computation returns. On a hit it does
-  # not invoke `compute`; include everything that distinguishes results in
-  # `key`, since neither the context nor the computation is part of it.
+  #
+  # On a miss, it calls `compute` with the current table and `context`, and adds
+  # the value to the table that `compute` returns. On a hit it does not call
+  # `compute`. The key must include everything that the result depends on,
+  # because `context` and `compute` are not part of it.
   memoize : (Memo(k, v), k, c, (Memo(k, v), c) -> (v, Memo(k, v))) -> (v, Memo(k, v))
     where Hashable(k)
   memoize(memo, key, context, compute) -> (

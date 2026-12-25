@@ -1,16 +1,15 @@
-# The heap observed from outside: jobs taken cheapest first, however they
-# were queued, and a pop leaving the rest to queue onto again.
+# Takes jobs from a heap, cheapest first, whatever order they were queued in,
+# and queues more after a pop.
 
 package {uses: {heap: "../src/heap"}}
 
 import heap {Heap}
 
-# The jobs in the order they were queued, each by its urgency: the lower,
-# the sooner.
+# The jobs in the order they were queued. A lower number is more urgent.
 queued : Heap(Nat, Str)
 queued = Heap.of_list([(3, "sweep"), (1, "fire"), (2, "post"), (1, "leak")])
 
-# The name of every job, soonest first.
+# Returns the name of every job, the most urgent first.
 names : Heap(Nat, Str) -> List(Str)
 names(jobs) -> jobs.to_list().map(|(_, name)| name)
 

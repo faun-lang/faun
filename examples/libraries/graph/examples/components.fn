@@ -1,7 +1,6 @@
-# Connected components observed from outside: people are the caller's,
-# kept in a list the graph's nodes index, and each friendship is an
-# undirected edge. The components are the circles of friends, each reached
-# from its first member through friends of friends.
+# Finds circles of friends as connected components. The caller keeps the names
+# in a list, whose indices are the graph's nodes. Each friendship is an
+# undirected edge.
 
 package {uses: {graph: "../src/graph"}}
 
@@ -10,12 +9,12 @@ import graph {UnGraph, Unweighted, components}
 people : List(Str)
 people = ["Ada", "Bea", "Cy", "Dot", "Eli", "Fay", "Gus"]
 
-# Gus has no friends here: his node is there only because the graph is
-# given one for each person.
+# Gus has no friends here. The graph has a node for Gus because it is created
+# with one for each person.
 friendships : UnGraph(Unweighted)
 friendships = UnGraph.of_edges(people.size(), [(0, 1), (1, 2), (3, 4), (5, 3)])
 
-# The person at `node`, or their number where the caller has no name.
+# Returns the person at `node`, or their number where the caller has no name.
 name : Nat -> Str
 name(node) -> people.get(node).ok_or(node.inspect())
 
@@ -23,5 +22,6 @@ circles : List(List(Str))
 circles = components(friendships).map(.map(name))
 
 expect circles == [["Ada", "Bea", "Cy"], ["Dot", "Eli", "Fay"], ["Gus"]]
-# A friendship goes both ways: Fay befriended Dot, and Dot's circle has her.
+# A friendship goes both ways, so Dot's neighbors include Fay, who is given
+# first in the edge.
 expect friendships.neighbors(3) == [4, 5]

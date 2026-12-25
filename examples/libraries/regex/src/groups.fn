@@ -1,8 +1,8 @@
-# What each group of a pattern matched.
+# Finds the text that each group of a pattern matched.
 #
-# The search has found where the whole match lies. This divides it among the
-# parts of the pattern, from the outside in. Of two parts in sequence, the
-# first takes as much as it can while the second still matches the rest.
+# The search has already found the whole match. This module divides it among the
+# parts of the pattern, from the outside in. Of two parts in sequence, the first
+# takes as much as it can while the second still matches the rest.
 
 import node {Node.*, backwards}
 import tree {Tree.*, tree_node, width, leaves, group_offsets}
@@ -18,7 +18,7 @@ Groups = {automata: Automata, plan: Plan, count: Nat}
 
 Automata = {forward: Automaton, backward: Automaton}
 
-# How to divide the match of a part. `Whole` has no group in it.
+# The way to divide the match of a part. `Whole` has no group in it.
 Plan : [
   Whole,
   Numbered(Nat, Plan),
@@ -29,8 +29,9 @@ Plan : [
   Rounds({one: Entries, rest: Entries, round: Plan}),
 ]
 
-# Where the first of two parts ends: a number of bytes from the start or
-# back from the end, or where a match of one meets a match of the other.
+# The place where the first of two parts ends. When one part has a fixed size,
+# it is a number of bytes from the start or from the end. Otherwise it is a
+# place where a match of the first part ends and one of the second begins.
 Middle = [From(Nat), Back(Nat), Between({first: Entries, rest: Entries})]
 
 groups : Tree -> Groups
@@ -111,8 +112,8 @@ reading_back({forward, backward}, node) -> (
   ({forward, backward}, entries)
 )
 
-# Where each group matched last in the match at `whole`, in the order the
-# groups open.
+# Returns the last match of each group within the match at `whole`, in the order
+# the groups open.
 group_matches : (Groups, List(U8), Match) -> List(Result(Match, [Missing]))
 group_matches({automata, plan, count}, bytes, whole) ->
   divided(automata, plan, bytes, whole, List.repeat(Error(Missing), count))
@@ -169,7 +170,8 @@ starts_of : (Automata, Entries, List(U8), Nat, Nat) -> List(Nat)
 starts_of({backward, *}, entries, bytes, start, end) ->
   starts(backward, entries, bytes, end, start).reverse()
 
-# The last number in both lists, which are in order, or `missing`.
+# Returns the last number that is in both lists, which are in order, or
+# `missing`.
 last_shared : (List(Nat), List(Nat), Nat) -> Nat
 last_shared([a, *rest], [b, *others], missing)
   if a == b then last_shared(rest, others, a)

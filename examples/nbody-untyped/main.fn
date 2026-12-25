@@ -76,8 +76,8 @@ bodies = [
   },
 ]
 
-# The sun, first in the list, set moving so the system's total momentum is
-# zero: it takes the opposite of each planet's momentum, in its own mass.
+# Gives the sun, which is first in the list, the velocity that makes the
+# system's total momentum zero.
 offset_momentum([]) -> []
 offset_momentum([sun, *planets]) -> (
   velocity = planets.fold(Vec3.zero, |v, body| v - body.vel.scale(body.mass / sun.mass))
@@ -86,8 +86,8 @@ offset_momentum([sun, *planets]) -> (
 
 system = offset_momentum(bodies)
 
-# The head and one other body after their mutual pull, the pair's factor
-# computed once and shared between them, as the game's programs do.
+# Returns the first body and one other after their mutual pull. The factor they
+# share is computed once, as in the game's programs.
 pair(b, other, dt) -> (
   d = b.pos - other.pos
   d2 = d.dot(d)
@@ -98,9 +98,9 @@ pair(b, other, dt) -> (
   )
 )
 
-# Every velocity after every pair has pulled on each other for `dt`: the head
-# is paired with each body after it, carrying its own updates along through
-# `map_with_state`, and the rest, as many as before, then kick each other.
+# Updates every velocity for the pull of every other body over `dt`. The first
+# body is paired with each body after it, and `map_with_state` carries its
+# velocity from pair to pair. The rest are then updated the same way.
 kick([body, *rest], dt) -> (
   (pulled, others) = rest.map_with_state(body, |b, other| pair(b, other, dt))
   [pulled, *kick(others, dt)]
@@ -112,7 +112,8 @@ advance(bodies, dt) ->
 
 steps(bodies, n) -> n.times(bodies, |system| advance(system, 0.01))
 
-# Kinetic energy of each body, less the potential energy of each pair.
+# Returns the kinetic energy of each body, less the potential energy of each
+# pair.
 energy([]) -> 0.0
 energy([body, *rest]) -> (
   kinetic = 0.5 * body.mass * body.vel.dot(body.vel)
@@ -122,9 +123,8 @@ energy([body, *rest]) -> (
   kinetic + potential + energy(rest)
 )
 
-# How many steps to take, held in 32 bits as a C program would hold it in
-# a fixed word: the game's workload is 50,000,000. A count past that word
-# is rejected rather than wrapped.
+# Converts the number of steps to 32 bits, as a C program would store it. The
+# game's workload is 50,000,000. A larger count than fits is an error.
 step_count(n) -> if n < 4294967296 then Ok(U32.wrap(n)) else Error(OutOfBounds)
 
 app(input) -> (

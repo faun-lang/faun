@@ -1,6 +1,7 @@
-# An undirected graph built once and then searched, petgraph's `UnGraph`:
-# each edge as it was given, once, and each node's edges from either end, so
-# a walk follows an edge both ways and a loop once.
+# An undirected graph that is built once and then searched, like petgraph's
+# `UnGraph`. It stores each edge once as it was given, and each node's edges
+# from both ends. A walk can follow an edge in either direction, and a loop is
+# listed once.
 
 import edge {Edge, Unweighted, targets}
 import adjacency {unweighted, node_bound, adjacency_of, both_ways}
@@ -8,13 +9,13 @@ import adjacency {unweighted, node_bound, adjacency_of, both_ways}
 export {UnGraph}
 
 UnGraph(e) : {adjacency: List(List(Edge(e))), given: List((Nat, Nat, e))}.(
-  # The graph of `pairs`, each `(one end, other end)`, over `count` nodes, or
-  # more where an edge names one past them. Its edges weigh nothing.
+  # Creates a graph from `pairs`, each `(one end, other end)`. It has `count`
+  # nodes, or more when an edge names one past them. The edges have no weight.
   of_edges : (Nat, List((Nat, Nat))) -> UnGraph(Unweighted)
   of_edges(count, pairs) -> of_weighted_edges(count, pairs.map(unweighted))
 
-  # The graph of `edges`, each `(one end, other end, weight)`, over `count`
-  # nodes, or more where an edge names one past them.
+  # Creates a graph from `edges`, each `(one end, other end, weight)`. It has
+  # `count` nodes, or more when an edge names one past them.
   of_weighted_edges : (Nat, List((Nat, Nat, e))) -> UnGraph(e)
   of_weighted_edges(count, edges) -> (
     nodes = node_bound(count, edges)
@@ -29,16 +30,16 @@ UnGraph(e) : {adjacency: List(List(Edge(e))), given: List((Nat, Nat, e))}.(
   edge_count : UnGraph(e) -> Nat
   edge_count(UnGraph({given, *})) -> given.size()
 
-  # Every edge once, as it was given: `(one end, other end, weight)`.
+  # Returns every edge once, as it was given: `(one end, other end, weight)`.
   edges : UnGraph(e) -> List((Nat, Nat, e))
   edges(UnGraph({given, *})) -> given
 
-  # The edges at `node`, each as `node` sees it, in the order they were
-  # given, and none at a node the graph does not have.
+  # Returns the edges at `node`, each with its other end as the target, in the
+  # order they were given. A node that is not in the graph has none.
   edges_from : (UnGraph(e), Nat) -> List(Edge(e))
   edges_from(UnGraph({adjacency, *}), node) -> adjacency.get(node).ok_or([])
 
-  # The other ends of the edges at `node`, one for each edge.
+  # Returns the other ends of the edges at `node`, one for each edge.
   neighbors : (UnGraph(e), Nat) -> List(Nat)
   neighbors(graph, node) -> targets(edges_from(graph, node))
 )

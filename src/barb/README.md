@@ -1,9 +1,9 @@
 # Barb
 
-Barb is Faun's main IR, where GHC's Core would be: first-order, monomorphic,
-in A-normal form, with values and no memory. Types are still constructors,
-iteration is still recursion, and a list is still a list, so the patterns
-worth optimizing are easy to find.
+Barb is Faun's main IR, with the same role as Core in GHC. It is first-order,
+monomorphic and in A-normal form, and it describes values without saying how
+they are stored. Types are still constructors, iteration is still recursion,
+and a list is still a list, so the patterns worth optimizing are easy to find.
 
 ```
 body ::= (x = expr)* expr         bindings, then the result
@@ -19,98 +19,115 @@ arm  ::= Ctor(x*) -> body         fields bound as the next locals
 
 ## The rules every pass keeps
 
-- **Values only.** There is no identity, address or layout. A value may be
-  copied, shared or rebuilt, and a program cannot observe which.
-- **A definition without a body is computed by the target.** If its name
-  ends in `!`, the call is observable: its order, its count and its paths
-  are kept as written. A function that reaches one is observable too. There
-  is no world value.
-- **Everything else is pure.** Pure work may be moved, or left out where
-  the source does not need it, even if it would never have returned. Nothing
-  is ever concluded from a call having returned.
-- **A range holds once a call has returned.** One that replaces a read of the
-  result leaves the call unread but needed, so machine IR drops a call only
-  where `Facts::returns` knows that it returns.
-- **A pass does no more work on any path than its input did.** This is an
-  aim under budgets, not a promise to the frontend.
-- **A call of an uninhabited type fits an arm of any type.**
-- **One entry.** What it does not reach is dropped, and only its parameters
-  and the results of routines come from outside. A library has no entry, so
-  it never becomes Barb.
+- Values have no identity, address or layout. A pass may copy, share or
+  rebuild a value, because a program can't observe the difference.
+- The target computes a definition that has no body. If its name ends in `!`,
+  its calls are observable: a pass must keep their order, how often they run
+  and the paths they are on. A function that can reach such a call is
+  observable too. The IR has no world value to order the calls.
+- All other work is pure. A pass may move it, or remove it if the source
+  doesn't need the result, even if it would never have returned. So no pass
+  may rely on a pure call having returned.
+- The range of a result is true only once the call has returned. If a pass
+  uses the range instead of reading the result, the call looks unused but is
+  still needed. Machine IR therefore drops an unused call only if
+  `Facts::returns` shows that it returns.
+- A pass should do no more work on any path than its input did. The budgets
+  allow exceptions, so the frontend can't rely on it.
+- A call whose result type has no values can be the body of an arm of any
+  type.
+- A program has one entry. Definitions it doesn't reach are dropped. Values
+  enter the program only through the entry's parameters and the results of
+  routines. A library has no entry, so it never becomes Barb.
 
 The frontend must pass a complete program, with no function values, no type
-variables, and every match exhaustive. Validation checks structure, not
-types.
+variables, and every match exhaustive. The validator checks that each call and
+construction has the right number of arguments, that every local is bound, and
+that each match has all its arms. It doesn't check types.
 
 ## Recognized, not blessed
 
-Barb has no built-in numbers, lists or strings. It works out what a
-definition computes from its code, never its name, and records it as a fact:
-arithmetic on naturals, walks of a sequence, rotations and bit counts, tree
-builders and readers. A program's own counting type runs as `Nat` does.
+Barb has no built-in numbers, lists or strings. For example, `+` on `Nat` is
+a recursive function, and Barb infers from its body that it is addition. It
+also recognizes other arithmetic on naturals, operations on sequences,
+rotations, bit counts, and functions that build or read trees. The names of
+the definitions don't matter, so if a program defines its own counting type,
+its arithmetic can run as fast as `Nat`'s.
 
-- **The definition keeps its body,** which is its meaning. The fact lets a
-  pass fold the call and a target use an instruction. A miss costs speed.
-- **Recognition reads no target,** so every target is told the same.
-- **Float routines are matched by a hash of their code**
-  ([floats](../../docs/ranges.md#floats)).
+A recognized definition keeps its body, which still defines what it computes.
+Barb records the operation as a fact, which lets a pass fold the call and a
+target use an instruction. If Barb doesn't recognize a definition, the program
+gives the same result but may run slower. Recognition doesn't depend on the
+target. Float routines are matched by a hash of their code
+([floats](../../docs/ranges.md#floats)).
 
-`Facts` and `TypeShape` list what is recognized. `optimize` is the one way
-in, and returns the program with its facts.
+`Facts` and `TypeShape` list what is recognized. Call `optimize` to run the
+passes. It returns the program with its facts.
 
 ## The schedule
 
-One fixed list of passes, run once, with no switches: `faun emit barb f.fn
---after help`. They shape the program, remove list work, fold what is known
-and tidy up. [Ranges](../../docs/ranges.md) are read at the end.
+The passes run once, in a fixed order that `faun emit barb f.fn --after help`
+prints. There are no options to turn one off. They remove intermediate lists,
+fold known values and clean up. The [ranges](../../docs/ranges.md) of numbers
+are computed at the end.
 
-What a program gains:
+The passes make these improvements:
 
-- **A list built by one walk and read once by another is never built.** Nor
-  are lines read and folded once, a list reversed and read once, one read only
-  by position and length, or a literal that is only compared.
-- **A fold stops** when its result can no longer change, in three shapes:
-  the step matches the state first and returns it unchanged; a chain of `&`
-  or `|` starts with the state; or a test that ignores the state returns the
-  state or one constant.
-- **A value one match builds and the next destructures is never built,**
-  such as a `Result` a call returned.
-- **Bytes read and joined to a list are read after that list,** not into a
-  buffer that the join then copies.
-- **A constant is evaluated once,** at compile time within a budget, or
-  before what reads it.
-- **A function that adds to its own result,** `x + summed(xs)`, carries a
-  running total, where all the operations are sums, products, or one bitwise
-  operation.
-- **A recursion that branches makes fewer calls.** Where one round calls
-  itself twice, each call first asks whether what it is passed is a leaf, and
-  returns what a leaf returns. A recursion on numbers is also written into
-  itself a few levels deep, where the target has room for it.
+- If one function builds a list and another reads it once, the two are
+  combined and the list isn't built. The same goes for lines that are read and
+  folded once, a list that is reversed and read once, a list that is read only
+  by position and length, and a literal that is only compared.
+- A fold stops early once its result can no longer change. Barb finds this if
+  the step first matches the state and returns it unchanged, if the step is a
+  chain of `&` or `|` that starts with the state, or if the step tests
+  something else and returns either the state or one constant.
+- If one match builds a value, such as the `Result` of a call, and the next
+  match destructures it, the value isn't built.
+- If a program reads bytes and joins them to a list, the bytes are read
+  directly onto the end of the list, which saves a copy.
+- A constant is evaluated once. If that takes too long at compile time, the
+  program computes it before the code that reads it.
+- If a function calls itself twice in one round, or from a loop, a test for a
+  leaf is put before each call. A leaf's result is returned directly, and only
+  other values need the call. If the function works on numbers and the target
+  has room for the code, it is also inlined into itself a few levels deep.
+
+A function that adds to its own result, such as `x + summed(xs)`, becomes a
+loop with a running total later, in machine IR. Every step must use the same
+operation: a sum, a product or one bitwise operation.
 
 ## Why
 
-- **Why is a type shaped as a list sometimes made a chain first?** Every
-  list operation is recognized by that shape and stored as a buffer, so a
-  program that extends a value it still uses would copy it at each step.
-  Only a type nothing reads as a list qualifies ([memory](../../docs/memory.md)).
-- **Why does a loop look at its helpers again after simplifying?** A helper
-  is priced early by code that folds away later. Only innermost loops do
-  this: elsewhere it grew programs and made nothing faster.
-- **Why derive facts again in each pass?** A rewrite can make them false.
-  Only recognition is cached, since a rewrite keeps what a body means.
-- **Why evaluate an element where it is read only sometimes?** It must not
-  run more often than building the list ran it. So the reader must count up
-  through positions, once each, and be the list's only reader.
-- **Why copy a recursive definition for a known argument?** Inlining stops
-  at recursion, and most readers of lists recurse. A copy is kept only where
-  it decides a match and stays small.
-- **Why does a walk that returns the type it takes apart keep its calls?**
-  Asking about a subtree at the call reads it there and again in the walk,
-  so an insert into a tree could no longer update a node in place.
-- **Why does Barb choose the list a read fills?** Machine IR sees a read,
-  then a copy onto a list with later uses. Barb sees the join, makes those
-  uses slices of the result, and so makes the read the list's last use.
-  Machine IR still decides whether it fills in place.
-- **Why not LLVM's design?** LLVM makes a frontend choose a layout before
-  the target is known, needs alias analysis for its pointers, and has
-  undefined behavior. Barb has none of the three.
+- **Why is a type shaped as a list sometimes stored as a chain?** A type of
+  this shape is normally stored in a buffer, like a `List`. If a program
+  extends a value that it still uses, it would copy the buffer at each step.
+  A chain of cells shares the rest instead. Barb chooses it only for a type
+  that no list operation reads ([memory](../../docs/memory.md)).
+- **Why does a loop consider inlining its helpers again after simplifying?**
+  The first decision counts code that later folds away, so a helper can look
+  too large. Only innermost loops do this, because elsewhere it made programs
+  larger and none of them faster.
+- **Why does each pass derive its facts again?** A rewrite can make a fact
+  false. Only recognition is cached, since a rewrite doesn't change what a
+  definition computes.
+- **Why is an element sometimes evaluated only where it is read?** This
+  avoids building a list that is read only by position. An element must not
+  be evaluated more often than before, so the list must have a single reader
+  that counts up through the positions and visits each one once.
+- **Why copy a recursive definition for a known argument?** A recursive
+  definition can't be inlined, and most functions that read lists are
+  recursive. A copy is kept only if the known argument decides a match and the
+  copy is small.
+- **Why does a recursion that returns the type it destructures keep its
+  calls?** Testing for a leaf before the call would read the subtree there and
+  again inside the call. An insert into a tree could then no longer update a
+  node in place.
+- **Why does Barb choose the list that a read appends to?** Machine IR only
+  sees a read followed by a copy onto a list that is used again later. Barb
+  can replace those later uses with slices of the joined list, which makes the
+  read the last use of the original list. Machine IR still decides whether to
+  write in place.
+- **Why is Barb so different from LLVM IR?** With LLVM, the frontend has to
+  choose a layout before the target is known, passes need alias analysis for
+  pointers, and some operations have undefined behavior. Barb avoids all
+  three.

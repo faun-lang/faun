@@ -1,14 +1,13 @@
-# What sim65 provides: the routines the target performs, each a definition
-# without a body. What their numbers mean, and what is made of them, is Faun,
-# in `calls`.
+# The routines that the target implements for sim65, each declared without a
+# body. `calls` interprets their results and builds on them in Faun.
 #
-# Most answer a number: how many bytes moved, a descriptor or an error, as
-# `calls` reads it. Bytes are passed where they lie, and a read fills the
-# room after the list it is passed, returned beside its number.
+# Most return a number: a count of bytes, a descriptor or an error. Bytes are
+# passed by their address, without a copy. A read fills the room after the list
+# it is passed, and returns that list beside the number.
 
 export {Opened.*, Stream.*, open!, exit!, argument_count!, argument_byte!}
 
-# Something open, by sim65's number for it, until it is closed.
+# An open descriptor on sim65, which can be used until it is closed.
 Opened : [Opened(U16)].(
   read! : (Opened, List(U8), Nat) => (List(U8), Nat)
   write! : (Opened, List(U8)) => Nat
@@ -24,8 +23,9 @@ Stream : [Stream(U16)].(
 open! : (List(U8), Nat, Nat) => Nat
 exit! : U8 => []
 
-# How many arguments the program was run with, its own name first, and the byte
-# at a place in one, which ends with a zero byte. Nothing checks the place.
-# They come from outside the program, so reading them is an effect.
+# Return the number of arguments, including the program's own name, and the byte
+# at a position in one of them. Each argument ends with a zero byte, and the
+# position isn't checked. The arguments come from outside the program, so
+# reading them is an effect.
 argument_count! : {} => Nat
 argument_byte! : (Nat, Nat) => U8
