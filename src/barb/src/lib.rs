@@ -69,6 +69,7 @@ mod prefix;
 mod pretty;
 mod program;
 mod ranges;
+mod recognised;
 mod repeat;
 mod repeated;
 mod returned_lengths;

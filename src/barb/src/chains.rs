@@ -40,7 +40,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::walk;
 use super::{Atom, Body, Expr, ExprId, FnId, Program, TypeId, TypeShape, type_shape};
 
@@ -93,7 +93,7 @@ impl Candidates {
     /// Decline every type a recognized sequence operation takes or returns.
     fn decline_listed(&mut self, program: &Program, recognised: &Recognised) {
         for id in program.function_ids() {
-            if recognised.sequences[id.index()].is_some() {
+            if recognised.sequence(id).is_some() {
                 for &ty in signature(program, id) {
                     self.decline(ty);
                 }

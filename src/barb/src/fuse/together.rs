@@ -221,7 +221,7 @@ impl Fusion<'_> {
     }
 
     pub(super) fn length(&self, id: FnId) -> bool {
-        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Length))
+        self.recognised.sequence(id) == Some(SequenceOperation::Length)
     }
 
     // Carry all accumulators in one worker. Only its last step may

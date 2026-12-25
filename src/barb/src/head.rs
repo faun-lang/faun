@@ -26,8 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::sequence::{SequenceConstructors, sequence};
 use super::walk;
 use super::{
@@ -363,7 +363,7 @@ impl Steps<'_> {
         let Expr::Call(callee, args) = self.program.expr(binding) else {
             return false;
         };
-        self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
+        self.recognised.sequence(callee) == Some(SequenceOperation::Append)
             && self.program.atoms(args)[0].0.index() == built
     }
 }
@@ -373,7 +373,7 @@ fn joined(program: &Program, recognised: &Recognised, id: ExprId) -> Option<[Ato
     let Expr::Call(callee, args) = program.expr(id) else {
         return None;
     };
-    (recognised.sequences.get(callee.index()) == Some(&Some(SequenceOperation::Prepend)))
+    (recognised.sequence(callee) == Some(SequenceOperation::Prepend))
         .then(|| program.atoms(args).try_into().ok())?
 }
 

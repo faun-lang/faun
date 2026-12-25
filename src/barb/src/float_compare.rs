@@ -1,4 +1,5 @@
 //! Recognize a comparison observed through a canonicalized floating difference.
+use super::recognised::Recognised;
 use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Operation, Program, TypeShape};
 use crate::float::{Float, Format, Operation as FloatOp};
 
@@ -30,29 +31,25 @@ struct FloatLimits {
 
 struct Analysis<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     values: Vec<Value>,
     found: Vec<Option<FloatComparison>>,
     visited: Vec<bool>,
 }
 
-pub(super) fn analyze(
-    program: &Program,
-    operations: &[Option<Operation>],
-) -> Vec<Option<FloatComparison>> {
+pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Option<FloatComparison>> {
     if !program.functions().iter().any(|f| f.float.is_some()) {
         return Vec::new();
     }
     let mut analysis = Analysis {
         program,
-        operations,
+        recognised,
         values: Vec::new(),
         found: vec![None; program.exprs_count()],
         visited: vec![false; program.exprs_count()],
     };
-    for (at, operation) in operations.iter().enumerate() {
-        let id = FnId::at(at);
-        if program.function(id).float.is_some() || operation.is_some() {
+    for id in program.function_ids() {
+        if program.function(id).float.is_some() || recognised.operation(id).is_some() {
             continue;
         }
         if let Some(body) = program.function(id).body() {
@@ -106,7 +103,7 @@ impl Analysis<'_> {
             .collect();
         if let Some(float) = self.program.function(callee).float {
             Value::Float(float, args)
-        } else if let (Some(op), &[a, b]) = (self.operations[callee.index()], args.as_slice()) {
+        } else if let (Some(op), &[a, b]) = (self.recognised.operation(callee), args.as_slice()) {
             Value::Natural(op, a, b)
         } else {
             Value::Unknown

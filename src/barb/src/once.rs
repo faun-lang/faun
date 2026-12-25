@@ -131,12 +131,12 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
     let mut budget = Budget::new(FoldLimits::default());
     let mut left = Vec::new();
     for id in candidates {
-        let operations = program.recognised().operations.clone();
+        let recognised = program.recognised().clone();
         let body = program.function(id).body().expect("a constant has a body");
         budget.begin_definition();
         let evaluator = Evaluator {
             program,
-            operations: &operations,
+            recognised: &recognised,
         };
         let result = evaluator.body(body, Vec::new(), &mut budget);
         match result {
@@ -171,7 +171,7 @@ fn finishes(program: &Program, id: FnId, remaining: &mut u64) -> bool {
     });
     let evaluator = Evaluator {
         program,
-        operations: &program.recognition().operations,
+        recognised: &program.recognition(),
     };
     let body = program.function(id).body().expect("a constant has a body");
     let result = evaluator.body(body, Vec::new(), &mut budget);

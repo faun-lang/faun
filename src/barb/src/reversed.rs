@@ -15,7 +15,7 @@
 mod bounded;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
 use super::sequence::SequenceConstructors;
 use super::terms::TermArena;
@@ -267,8 +267,8 @@ impl Reader<'_> {
             Expr::Call(_, args) if calls_itself => self.passing(self.program.atoms(args), origins),
             Expr::Call(callee, args) => {
                 // A definition written since recognition has no entry.
-                let reverses = self.recognised.sequences.get(callee.index())
-                    == Some(&Some(SequenceOperation::ReverseOnto));
+                let reverses =
+                    self.recognised.sequence(callee) == Some(SequenceOperation::ReverseOnto);
                 match self.program.atoms(args) {
                     &[_, onto] if reverses && is_empty(self.program, origins, onto) => {
                         Reading::Changed(Change::Built)

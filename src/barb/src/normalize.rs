@@ -18,8 +18,8 @@ use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow
 use super::budget::{Budget, FoldLimits, outgrows};
 use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
-use super::facts::Recognised;
 use super::inline::{InlineLimits, Inlining};
+use super::recognised::Recognised;
 use super::rules::{self, Step::Again, Step::Done};
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
@@ -838,7 +838,7 @@ impl Rewrite<'_> {
     fn counted(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
         let (Some(SequenceOperation::Length), &[sequence]) =
-            (self.recognised.sequences[called.index()], args)
+            (self.recognised.sequence(called), args)
         else {
             return None;
         };
@@ -973,7 +973,7 @@ impl Rewrite<'_> {
         if super::split::as_length(self.program, called) && self.is_checked_length(args[0]) {
             return Some(Done(args[0]));
         }
-        if let Some(op) = self.recognised.sequences[called.index()] {
+        if let Some(op) = self.recognised.sequence(called) {
             return self.sequence_identity(op, called, args, scope).map(Done);
         }
         let (op, &[a, b]) = (self.op(called)?, args) else {
@@ -1255,7 +1255,7 @@ impl Rewrite<'_> {
         let right = self.program.constant(right).to_owned(budget).ok()?;
         let value = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         }
         .arithmetic(
             op,
@@ -1314,7 +1314,7 @@ impl Rewrite<'_> {
         let given = self.budget.remaining;
         let evaluator = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         };
         let mut given_bytes = 0;
         let evaluation = self.budget.evaluate(|budget| {
@@ -1375,7 +1375,7 @@ impl Rewrite<'_> {
             .collect();
         let evaluator = Evaluator {
             program: self.program,
-            operations: &self.recognised.operations,
+            recognised: &self.recognised,
         };
         let value = self.budget.evaluate(|budget| {
             let mut env = Vec::with_capacity(known.len());
@@ -1407,7 +1407,7 @@ impl Rewrite<'_> {
             })
             .collect();
         if matches!(
-            self.recognised.operations[called.index()],
+            self.recognised.operation(called),
             Some(Add | Mul | And | Or | Xor | Equals { .. })
         ) {
             operands.sort();
@@ -1532,7 +1532,7 @@ impl Rewrite<'_> {
     }
 
     fn op(&self, called: FnId) -> Option<Operation> {
-        self.recognised.operations[called.index()]
+        self.recognised.operation(called)
     }
 
     fn op_call(&self, scope: &Scope, atom: Atom) -> Option<BinaryCall> {

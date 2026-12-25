@@ -26,7 +26,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::scoped::{self, Origin};
 use super::walk::{TopMatch, split_arms, top_match};
 use super::{
@@ -193,7 +193,7 @@ fn divided_by(program: &Program, recognised: &Recognised, id: FnId, body: Body) 
                 if let &[left, right] = args {
                     let left = of[left.0.index()];
                     let right = of[right.0.index()];
-                    match recognised.operations[called.index()] {
+                    match recognised.operation(called) {
                         Some(Operation::Div) => divisors.extend(right),
                         Some(Operation::Mod) => {
                             divisors.extend(right);
@@ -231,7 +231,7 @@ fn nought_with(
         return false;
     };
     let next = |count: Atom| nought_with(program, recognised, origins, count, by);
-    match (program.atoms(args), recognised.operations[called.index()]) {
+    match (program.atoms(args), recognised.operation(called)) {
         (&[length], _) if super::split::as_length(program, called) => next(length),
         (&[left, right], Some(Operation::Mul)) => next(left) || next(right),
         (&[left, _], Some(Operation::Div | Operation::Mod)) => next(left),

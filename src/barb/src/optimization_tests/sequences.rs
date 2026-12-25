@@ -530,7 +530,7 @@ fn recognizes_reversals_and_prepends() {
         b.call(w.reverse, &[reversed, args[1]])
     });
     let recognised = p.recognised().clone();
-    let of = |id: FnId| recognised.sequences[id.index()];
+    let of = |id: FnId| recognised.sequence(id);
     assert_eq!(of(w.reverse), Some(crate::SequenceOperation::ReverseOnto));
     assert_eq!(of(extend), Some(crate::SequenceOperation::Prepend));
     assert_eq!(of(w.bump), None);
@@ -573,7 +573,7 @@ fn recognizes_replacements() {
     crate::fixture::enter(&mut p, &[put, bumped]);
     validate(&p).unwrap();
     let recognised = p.recognised().clone();
-    let of = |id: FnId| recognised.sequences[id.index()];
+    let of = |id: FnId| recognised.sequence(id);
     assert_eq!(of(put), Some(crate::SequenceOperation::Replace));
     assert_eq!(of(bumped), None);
 }
@@ -1252,9 +1252,11 @@ fn combines_two_reversals_into_prepend() {
     let called = callees(&p, joined);
     assert!(!called.contains(&w.reverse), "{}", p.render());
     let recognised = p.recognised().clone();
-    assert!(called.iter().any(|&id| {
-        recognised.sequences[id.index()] == Some(crate::SequenceOperation::Prepend)
-    }));
+    assert!(
+        called
+            .iter()
+            .any(|&id| { recognised.sequence(id) == Some(crate::SequenceOperation::Prepend) })
+    );
     for (left, right) in [(&[][..], &[][..]), (&[0, 0, 3], &[5]), (&[0], &[0, 0, 2])] {
         let args = vec![w.list_of(&original, left), w.list_of(&original, right)];
         let expected = run(&original, joined, args.clone(), &mut vec![]);

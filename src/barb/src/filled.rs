@@ -16,8 +16,8 @@
 //! number, and takes such a list just before its last argument.
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
 use super::program::FunctionBody;
+use super::recognised::Recognised;
 use super::sequence::{write_drop, write_length, write_reverse_onto, write_take};
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId};
 
@@ -228,7 +228,7 @@ fn joins<'a>(
         let Expr::Call(callee, args) = program.expr(expr) else {
             return None;
         };
-        if recognised.sequences.get(callee.index()) != Some(&Some(SequenceOperation::Prepend)) {
+        if recognised.sequence(callee) != Some(SequenceOperation::Prepend) {
             return None;
         }
         match program.atoms(args) {
@@ -424,8 +424,7 @@ impl Filling<'_> {
         let mut join = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
             Expr::Call(callee, args)
                 if program.atoms(args) == [kept, chunk]
-                    && recognised.sequences.get(callee.index())
-                        == Some(&Some(SequenceOperation::Prepend)) =>
+                    && recognised.sequence(callee) == Some(SequenceOperation::Prepend) =>
             {
                 Expr::Atom(all)
             }

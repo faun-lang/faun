@@ -11,12 +11,13 @@ use super::calls::Graph;
 use super::constant::{
     self, Constant, ConstantPool, ConstructionError, OwnedConstant, Shape, Value,
 };
-use super::facts::{Facts, Recognised};
+use super::facts::Facts;
 use super::model::{
     Arm, Atom, Body, ConstId, Ctor, CtorId, Expr, ExprId, Field, FieldDetail, FnId, Function,
     Origin, Parameter, Symbol, Type, TypeDefinition, TypeDisplay, TypeId,
 };
 use super::places::{DefinitionId, PlaceId, Places};
+use super::recognised::{Meaning, Recognised};
 use super::terms::TermArena;
 use super::types::{TypeInfo, TypeShape};
 use crate::index::{Pool, Range, append_range};
@@ -288,34 +289,25 @@ impl Program {
 
     /// Redefinition clears recognition even if the function count stays fixed.
     const fn has_cached_recognition(&self) -> bool {
-        self.recognised.0.operations.len() == self.functions.len()
+        self.recognised.0.len() == self.functions.len()
     }
 
     fn recognise(&self) -> Recognised {
-        let operations = super::arithmetic::recognise(self);
-        let sequences = super::arithmetic::recognise_sequences(self, &operations);
-        let floats = self
-            .functions
-            .iter()
-            .map(|function| function.float)
-            .collect();
-        let truncations = self
-            .functions
-            .iter()
-            .map(|function| function.truncation)
-            .collect();
-        let rotations = super::rotation::recognize(self, &operations);
-        let counts = super::counting::recognize(self, &operations);
-        let tags = super::tags::recognize(self, &operations);
-        Recognised {
-            operations,
-            sequences,
-            floats,
-            truncations,
-            rotations,
-            counts,
-            tags,
+        let mut found = super::arithmetic::recognise(self);
+        for (id, operation) in (self.function_ids()).zip(super::sequence::recognise(self, &found)) {
+            if let Some(operation) = operation {
+                found.insert(id, Meaning::Sequence(operation));
+            }
         }
+        found.search(|found, id| {
+            let function = self.function(id);
+            (function.float.map(Meaning::Float))
+                .or_else(|| function.truncation.map(Meaning::Truncation))
+                .or_else(|| super::rotation::recognise(self, found, id).map(Meaning::Rotation))
+                .or_else(|| super::counting::recognise(self, found, id).map(Meaning::BitCount))
+                .or_else(|| super::tags::recognise(self, found, id).map(Meaning::TagConversion))
+        });
+        found
     }
 
     #[cfg(test)]

@@ -3,11 +3,12 @@
 use num_bigint::BigUint;
 use num_traits::Zero;
 
+use super::recognised::Recognised;
 use crate::float::Float;
 
 use super::Bounds;
 use super::affine::Affine;
-use super::model::{CtorId, ExprId, FnId, TypeId};
+use super::model::{CtorId, ExprId, FnId};
 use super::program::Program;
 use super::ranges::Ranges;
 
@@ -142,77 +143,6 @@ impl SequenceOperation {
     }
 }
 
-/// Which definitions are recognized, one entry per function in each table.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Recognised {
-    pub operations: Vec<Option<Operation>>,
-    pub sequences: Vec<Option<SequenceOperation>>,
-    /// The IEEE 754 operation a definition's code is the standard's
-    /// routine for.
-    pub floats: Vec<Option<Float>>,
-    /// The format a definition's code is the standard's truncation of.
-    pub truncations: Vec<Option<crate::float::Format>>,
-    pub rotations: Vec<Option<super::Rotation>>,
-    /// The count of a word's bits a definition evaluates.
-    pub counts: Vec<Option<super::BitCount>>,
-    pub tags: Vec<Option<super::TagConversion>>,
-}
-
-impl Recognised {
-    /// Nothing recognized, of `functions` definitions.
-    pub(super) fn none(functions: usize) -> Self {
-        Self {
-            operations: vec![None; functions],
-            sequences: vec![None; functions],
-            floats: vec![None; functions],
-            truncations: vec![None; functions],
-            rotations: vec![None; functions],
-            counts: vec![None; functions],
-            tags: vec![None; functions],
-        }
-    }
-
-    /// Whether a call to `id` is answered as what it was recognized as,
-    /// rather than by walking its body.
-    pub(super) fn is_recognised(&self, id: FnId) -> bool {
-        self.operations[id.index()].is_some()
-            || self.sequences[id.index()].is_some()
-            || self.floats[id.index()].is_some()
-            || self.truncations[id.index()].is_some()
-            || self.rotations[id.index()].is_some()
-            || self.counts[id.index()].is_some()
-            || self.tags[id.index()].is_some()
-    }
-
-    /// The first definition recognized as `operation` over `params`,
-    /// answering `result`.
-    pub(super) fn operation_over(
-        &self,
-        program: &Program,
-        operation: Operation,
-        params: &[TypeId],
-        result: TypeId,
-    ) -> Option<FnId> {
-        (0..self.operations.len()).map(FnId::at).find(|&id| {
-            self.operations[id.index()] == Some(operation)
-                && program.params(id) == params
-                && program.function(id).result == result
-        })
-    }
-
-    /// The first definition recognized as `operation` over `params`.
-    pub(super) fn sequence_over(
-        &self,
-        program: &Program,
-        operation: SequenceOperation,
-        params: &[TypeId],
-    ) -> Option<FnId> {
-        (0..self.sequences.len()).map(FnId::at).find(|&id| {
-            self.sequences[id.index()] == Some(operation) && program.params(id) == params
-        })
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     recognised: Recognised,
@@ -306,21 +236,12 @@ impl Facts {
 
     #[must_use]
     pub fn operation(&self, id: FnId) -> Option<Operation> {
-        self.recognised
-            .operations
-            .get(id.index())
-            .copied()
-            .flatten()
+        self.recognised.operation(id)
     }
     /// A structurally recognized rotation whose input range fits its width.
     #[must_use]
     pub fn rotation(&self, id: FnId) -> Option<super::Rotation> {
-        let rotation = self
-            .recognised
-            .rotations
-            .get(id.index())
-            .copied()
-            .flatten()?;
+        let rotation = self.recognised.rotation(id)?;
         let high = self.parameter_bounds(id).first()?.high?;
         (rotation.bits == 64 || high < (1u64 << rotation.bits)).then_some(rotation)
     }
@@ -332,7 +253,7 @@ impl Facts {
     /// the machine tier's to say.
     #[must_use]
     pub fn bit_count(&self, id: FnId) -> Option<super::BitCount> {
-        let count = self.recognised.counts.get(id.index()).copied().flatten()?;
+        let count = self.recognised.bit_count(id)?;
         let high = self.parameter_bounds(id).first()?.high?;
         (count.bits == 64 || high < (1u64 << count.bits)).then_some(count)
     }
@@ -341,7 +262,7 @@ impl Facts {
     /// where each constructor stands for its own place.
     #[must_use]
     pub fn tag_conversion(&self, id: FnId) -> Option<super::TagConversion> {
-        self.recognised.tags.get(id.index()).copied().flatten()
+        self.recognised.tag_conversion(id)
     }
 
     /// The IEEE 754 operation `id`'s code is recognized as: a result a
@@ -349,23 +270,19 @@ impl Facts {
     /// by walking the body.
     #[must_use]
     pub fn float(&self, id: FnId) -> Option<Float> {
-        self.recognised.floats.get(id.index()).copied().flatten()
+        self.recognised.float(id)
     }
     /// The format `id`'s code is recognized as truncating: a target with
     /// the instruction converts in its place, and one without it walks the
     /// body.
     #[must_use]
     pub fn truncation(&self, id: FnId) -> Option<crate::float::Format> {
-        self.recognised
-            .truncations
-            .get(id.index())
-            .copied()
-            .flatten()
+        self.recognised.truncation(id)
     }
 
     #[must_use]
     pub fn sequence_operation(&self, id: FnId) -> Option<SequenceOperation> {
-        self.recognised.sequences.get(id.index()).copied().flatten()
+        self.recognised.sequence(id)
     }
     #[must_use]
     pub fn expression_bounds(&self, id: ExprId) -> Bounds {
@@ -448,13 +365,13 @@ pub(super) fn analyze(
     assumed: &super::Assumed,
 ) -> Facts {
     let ranges = super::ranges::analyze(program, &recognised, assumed);
-    let affine = super::affine::analyze(program, &recognised.operations);
+    let affine = super::affine::analyze(program, &recognised);
     let graph = program.graph();
     let pure = graph.pure(program, &recognised);
     let returns = graph.returns(&recognised, |id| ranges.counts_down[id.index()]);
-    let comparisons = super::float_compare::analyze(program, &recognised.operations);
+    let comparisons = super::float_compare::analyze(program, &recognised);
     let trees = super::tree::analyze(program, &recognised);
-    let prefixes = super::prefix::analyze(program, &recognised.operations);
+    let prefixes = super::prefix::analyze(program, &recognised);
     let repeats = super::repeat::analyze(program);
     Facts {
         recognised,

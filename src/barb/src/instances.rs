@@ -588,7 +588,7 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
         }
         for &id in round {
             followed(program, layouts, &within, &mut flow, id);
-            if (recognised.sequences.get(id.index())).is_some_and(Option::is_some) {
+            if recognised.sequence(id).is_some() {
                 flow.join_lists(layouts, id);
             }
         }
@@ -669,10 +669,7 @@ fn copy_policies(program: &Program) -> Vec<CopyPolicy> {
             let Some(body) = program.function(id).body() else {
                 return CopyPolicy::Shared;
             };
-            if recognised
-                .sequences
-                .get(id.index())
-                .is_some_and(Option::is_some)
+            if recognised.sequence(id).is_some()
                 || super::walk::within(program, body).take(COPIED + 1).count() <= COPIED
             {
                 CopyPolicy::PerFamily

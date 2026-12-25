@@ -3,6 +3,7 @@
 
 use super::budget::{Budget, LimitExceeded};
 use super::constant::{ConstantView, ConstructionError, OwnedConstant, natural_size};
+use super::recognised::Recognised;
 use super::{Body, Expr, ExprId, Operation, Program, TypeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,7 +23,7 @@ pub(super) type Evaluation = Result<OwnedConstant, CannotFold>;
 
 pub(super) struct Evaluator<'a> {
     pub program: &'a Program,
-    pub operations: &'a [Option<Operation>],
+    pub recognised: &'a Recognised,
 }
 
 impl Evaluator<'_> {
@@ -120,7 +121,7 @@ impl Evaluator<'_> {
                 return result;
             }
         }
-        let op = self.operations[called.index()]?;
+        let op = self.recognised.operation(called)?;
         Some(self.arithmetic(op, function.result, fields, budget))
     }
 

@@ -33,7 +33,7 @@ use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, SequenceOperation, TypeId};
 use super::{TypeShape, type_shape};
 

@@ -72,7 +72,7 @@ impl ConstEvaluator {
         let recognised = self.program.recognition();
         let evaluator = Evaluator {
             program: &self.program,
-            operations: &recognised.operations,
+            recognised: &recognised,
         };
         let mut budget = Budget::new(FoldLimits::default());
         match evaluator.call(function, fields, &mut budget) {

@@ -4,6 +4,7 @@
 //! language. They stop at nonlinear products and at a small term count, so
 //! analysis never expands a general polynomial.
 
+use super::recognised::Recognised;
 use super::{Atom, ConstantView, Expr, ExprId, FnId, Local, Operation, Program};
 
 use std::fmt;
@@ -86,15 +87,14 @@ impl Affine {
 }
 
 /// Derive one summary per expression where every lexical occurrence agrees.
-pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Vec<Option<Affine>> {
+pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Option<Affine>> {
     let mut analysis = Analysis {
         program,
-        operations,
+        recognised,
         found: vec![Finding::Unseen; program.exprs_count()],
     };
-    for (at, operation) in operations.iter().enumerate() {
-        let id = FnId::at(at);
-        if operation.is_some() {
+    for id in program.function_ids() {
+        if recognised.operation(id).is_some() {
             continue;
         }
         let Some(body) = program.function(id).body() else {
@@ -123,7 +123,7 @@ enum Finding {
 
 struct Analysis<'a> {
     program: &'a Program,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     found: Vec<Finding>,
 }
 
@@ -173,7 +173,7 @@ impl Analysis<'_> {
             scope[left.0.index()].clone(),
             scope[right.0.index()].clone(),
         );
-        match self.operations[called.index()]? {
+        match self.recognised.operation(called)? {
             Operation::Add => left.plus(right),
             Operation::Mul => match (left.number(), right.number()) {
                 (Some(coefficient), _) => right.scaled(coefficient),

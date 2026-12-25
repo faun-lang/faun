@@ -8,7 +8,7 @@ use crate::parameter;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::copy::{self, Scope};
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
     TypeShape,
@@ -414,7 +414,7 @@ impl Steps<'_> {
                 None
             }
             Expr::Call(callee, args)
-                if self.recognised.sequences[callee.index()] == Some(SequenceOperation::Append)
+                if self.recognised.sequence(callee) == Some(SequenceOperation::Append)
                     && program.atoms(args)[0].0.index() == self.acc =>
             {
                 // An unbound append cannot participate in the recursive step.
