@@ -100,6 +100,7 @@ mod late_release;
 mod late_steps;
 mod layout;
 mod legalize;
+mod liveness;
 mod lower;
 mod merge_ifs;
 mod model;

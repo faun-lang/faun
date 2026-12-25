@@ -312,7 +312,7 @@ fn calls_back(program: &Program, within: FnId, cycle: &[FnId]) -> Vec<Site> {
     let Some(body) = program.function(within).body() else {
         return Vec::new();
     };
-    let last = super::flow::tails(program, body);
+    let last: HashSet<ExprId> = super::flow::tails(program, body).into_iter().collect();
     super::walk::within(program, body)
         .filter(|call| !last.contains(call))
         .filter_map(|call| match program.expr(call) {

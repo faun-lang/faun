@@ -138,13 +138,13 @@ enum Head {
     Constructor(Symbol),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Subject {
     value: Value,
     ty: Type,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     patterns: Vec<Pattern>,
     guard: Vec<Rc<GuardTest>>,
@@ -1115,6 +1115,15 @@ use scrutinees::{
     binds, branches_leave, exported, free_in_body, free_in_rows, guard_tests, hoisted, live_in,
     tested,
 };
+
+/// A test is the same only as itself.
+impl PartialEq for GuardTest {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for GuardTest {}
 
 impl GuardTest {
     fn new(test: Expr) -> Rc<Self> {

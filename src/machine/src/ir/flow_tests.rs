@@ -1,4 +1,5 @@
 use super::evaluate::{Config, Error, Host, HostResult, Memory, RejectHost};
+use super::test_support::{BUFFERS, program};
 use super::*;
 use barb::constructor;
 use barb::parameter;
@@ -373,8 +374,8 @@ fn lists_operands_in_order_with_repeats() {
     }
 }
 
-#[test]
-fn excludes_nested_region_operands() {
+/// A branch and a loop that read a zero and a one, inside and out.
+fn nested_reads() -> (Program, RegionId) {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -396,6 +397,12 @@ fn excludes_nested_region_operands() {
     });
     validate(&p).unwrap();
     let body = p.function(main).body().unwrap();
+    (p, body)
+}
+
+#[test]
+fn excludes_nested_region_operands() {
+    let (p, body) = nested_reads();
     let zero = p.outgoing(body)[0];
     let one = p.walk(body).nth(1).unwrap().1[0];
     let branch = &p.ops(body)[2];
@@ -408,8 +415,56 @@ fn excludes_nested_region_operands() {
     uses.clear();
     ownership::deep_uses(&p, loop_, &mut uses);
     assert_eq!(uses, [zero, one, zero, one, zero]);
-    let live = ownership::Liveness::of(&p, body, &ownership::Addresses::of(&p));
+}
+
+/// A region reads what the regions in it read, and its exit reads last.
+#[test]
+fn finds_the_last_reading_in_each_region() {
+    let (p, body) = nested_reads();
+    let zero = p.outgoing(body)[0];
+    let one = p.walk(body).nth(1).unwrap().1[0];
+    let readings = liveness::Readings::of(&p, &ownership::Addresses::of(&p));
+    let live = readings.liveness(&p, body);
     assert!(!live.last_times(one, 3, 1), "the loop reads one twice");
+    assert_eq!(live.last(zero), Some(4), "the exit is after them all");
+    assert_eq!(live.last_single_use(zero), None);
+
+    let Op::If {
+        then_region,
+        else_region,
+        ..
+    } = p.ops(body)[2]
+    else {
+        panic!("the third instruction is a branch");
+    };
+    let then = readings.liveness(&p, then_region);
+    assert_eq!(then.last(zero), Some(1), "its own exit, not the body's");
+    assert_eq!(then.last(one), None, "only the region around reads it");
+    let otherwise = readings.liveness(&p, else_region);
+    assert_eq!(otherwise.last(zero), Some(0), "a region of an exit alone");
+}
+
+/// Reading an address taken in a buffer reads the buffer, but a region that
+/// leaves with the address gives the buffer up.
+#[test]
+fn reads_a_buffer_through_its_address() {
+    let (mut p, main) = program("main");
+    p.define(main, |b, _| {
+        let shape = b.shape(&[Class::Word]);
+        let count = b.constant(Class::Word, 4);
+        let buffer = b.buffer_room(BUFFERS, count, shape);
+        let start = b.constant(Class::Word, 0);
+        let address = b.buffer_at(BufferPosition { buffer, start }, shape);
+        b.keep(address);
+        b.ret(&[address]);
+    });
+    let body = p.function(main).body().unwrap();
+    let results: Vec<_> = p.walk(body).map(|(_, results)| results).collect();
+    let (buffer, address) = (results[1][0], results[3][0]);
+    let readings = liveness::Readings::of(&p, &ownership::Addresses::of(&p));
+    let live = readings.liveness(&p, body);
+    assert_eq!(live.last(address), Some(5));
+    assert_eq!(live.last(buffer), Some(4));
 }
 
 #[test]

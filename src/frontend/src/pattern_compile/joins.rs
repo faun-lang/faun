@@ -1,13 +1,28 @@
 //! Share the work after early returns and failed guards in generated functions.
 
 use super::{
-    Body, Clauses, Compiler, Decision, Definition, Expr, ExprKind, Function, FunctionKey, HashMap,
-    LiveLocal, LocalId, ModuleSite, Pattern, Row, RunOut, StepError, Subject, Symbol, Type, Value,
-    branches_leave, d, defect, free_in_rows, hoisted, irrefutable, live_in,
+    Body, BodyId, Clauses, Compiler, Decision, Definition, Expr, ExprKind, Function, FunctionKey,
+    HashMap, LiveLocal, LocalId, ModuleSite, Pattern, Row, RunOut, StepError, Subject, Symbol,
+    Type, Value, branches_leave, d, defect, free_in_rows, hoisted, irrefutable, live_in,
 };
 use crate::Symbols;
 use crate::specialize::{Instance, Signature};
 use std::cell::{Cell, RefCell};
+
+/// What a failed test leaves of a function: the clauses after it, and the
+/// inputs they are tested on. The inputs take the first values.
+#[derive(PartialEq, Eq)]
+struct Remaining {
+    inputs: Vec<Type>,
+    result: Type,
+    rows: Vec<Row>,
+    subjects: Vec<Subject>,
+}
+
+struct RemainingJoin {
+    remaining: Remaining,
+    key: FunctionKey,
+}
 
 struct JoinContinuation {
     key: FunctionKey,
@@ -19,6 +34,9 @@ struct JoinContinuation {
 #[derive(Default)]
 pub(super) struct Joins {
     functions: RefCell<Vec<Function>>,
+    /// The joins for the clauses after a failed test, by the body of the
+    /// first.
+    remaining: RefCell<HashMap<BodyId, Vec<RemainingJoin>>>,
     next_join: Cell<u32>,
     hoisted: Cell<u32>,
     minted: Cell<u32>,
@@ -43,6 +61,14 @@ impl Joins {
             site,
             definition: Definition::Body(Box::new(decision)),
         });
+    }
+
+    /// The join another failed test has for the clauses `remaining`.
+    fn join_of(&self, remaining: &Remaining) -> Option<FunctionKey> {
+        let joins = self.remaining.borrow();
+        let same_first = joins.get(&remaining.rows[0].body)?;
+        let same = same_first.iter().find(|join| join.remaining == *remaining);
+        same.map(|join| join.key.clone())
     }
 
     fn minted_local(&self) -> LocalId {
@@ -261,14 +287,8 @@ impl Compiler<'_> {
             return Ok(rest.to_vec());
         }
         let inputs = clauses.inputs(rest, subjects)?;
-        let key = self.joins.key(
-            self.name,
-            inputs.iter().map(|entry| entry.ty).collect(),
-            clauses.result,
-        );
-        let decision = self.fallthrough(clauses, rest, subjects, &inputs)?;
         let site = self.bodies.borrow()[rest[0].body].result.site();
-        self.joins.define(key.clone(), site, decision);
+        let key = self.fallthrough(clauses, rest, subjects, &inputs)?;
         let (arguments, locals) = inputs
             .iter()
             .map(|entry| {
@@ -289,26 +309,29 @@ impl Compiler<'_> {
         }])
     }
 
+    /// The join for the clauses `rest`. Several failed tests can leave the
+    /// same clauses to the same inputs, as a clause for each of several first
+    /// bytes does, and they share one.
     fn fallthrough(
         &self,
         clauses: &Clauses,
         rest: &[Row],
         subjects: &[Subject],
         inputs: &[Subject],
-    ) -> Result<Decision, StepError> {
+    ) -> Result<FunctionKey, StepError> {
         let renumbered: HashMap<Value, Value> = inputs
             .iter()
             .enumerate()
             .map(|(at, entry)| (entry.value, Value(u32::try_from(at).expect("a sane arity"))))
             .collect();
-        let join_subjects: Vec<Subject> = subjects
+        let subjects: Vec<Subject> = subjects
             .iter()
             .map(|subject| Subject {
                 value: renumbered[&subject.value],
                 ty: subject.ty,
             })
             .collect();
-        let join_rows: Vec<Row> = rest
+        let rows: Vec<Row> = rest
             .iter()
             .map(|row| Row {
                 locals: row
@@ -319,9 +342,18 @@ impl Compiler<'_> {
                 ..row.clone()
             })
             .collect();
+        let remaining = Remaining {
+            inputs: inputs.iter().map(|entry| entry.ty).collect(),
+            result: clauses.result,
+            rows,
+            subjects,
+        };
+        if let Some(key) = self.joins.join_of(&remaining) {
+            return Ok(key);
+        }
         // Earlier rows already cover the missing case if a fallthrough plan
         // cannot see them.
-        let run_out = join_subjects.first().map_or_else(
+        let run_out = remaining.subjects.first().map_or_else(
             || self.run_out.clone(),
             |subject| RunOut::Unreachable(subject.clone()),
         );
@@ -329,8 +361,23 @@ impl Compiler<'_> {
             run_out,
             ..self.clone()
         };
-        let parameters = inputs.iter().map(|entry| entry.ty).collect();
-        planning.plan_function(parameters, clauses.result, &join_rows, &join_subjects)
+        let Remaining {
+            inputs,
+            result,
+            rows,
+            subjects,
+        } = &remaining;
+        let key = self.joins.key(self.name, inputs.clone(), *result);
+        let decision = planning.plan_function(inputs.clone(), *result, rows, subjects)?;
+        let first = rows[0].body;
+        let site = self.bodies.borrow()[first].result.site();
+        self.joins.define(key.clone(), site, decision);
+        let mut joins = self.joins.remaining.borrow_mut();
+        joins.entry(first).or_default().push(RemainingJoin {
+            remaining,
+            key: key.clone(),
+        });
+        Ok(key)
     }
 
     /// Plan the rows of a function, whose parameters take the first values.
