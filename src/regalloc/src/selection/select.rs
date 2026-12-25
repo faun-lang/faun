@@ -17,9 +17,7 @@ use super::arguments::{Passed, parameters};
 use super::in_turn::Asked;
 use super::{BlockDraft, Callee, Draft, Function, Immediate, Inst, Lends, Opcode, append, rounds};
 use crate::FunctionId as Owner;
-use crate::registers::{
-    Block, BlockId, Constraint, InstId, OperandSpec, Role, Rounds, Terminator, Timing, VReg,
-};
+use crate::registers::{Block, BlockId, Constraint, InstId, OperandSpec, Rounds, Terminator, VReg};
 use crate::{RegSet, Register};
 
 /// What a target tells the selector of itself.
@@ -873,8 +871,6 @@ impl<M: Machine> Selector<'_, M> {
             params: params.to_vec(),
             param_specs: vec![
                 OperandSpec {
-                    role: Role::Def,
-                    timing: Timing::Late,
                     constraint: Constraint::Any,
                     allowed: M::SCALARS,
                 };

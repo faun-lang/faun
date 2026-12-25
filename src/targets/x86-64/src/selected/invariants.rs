@@ -235,8 +235,8 @@ impl Loop {
         self.wide
             .extend(reads_wide(draft, inst, literals).map(|(_, literal)| literal));
         let clobbers = inst.opcode.clobbers();
-        self.calls_vector |= clobbers.0 & XMMS.0 != 0;
-        self.calls_general |= (clobbers.0 & GPRS.0).count_ones() > 1;
+        self.calls_vector |= clobbers.intersects(XMMS);
+        self.calls_general |= clobbers.intersection(GPRS).len() > 1;
     }
 }
 
@@ -412,9 +412,8 @@ fn most_in(
             })
             .count();
         let taken = live.len() + usize::from(result.is_some()) + operands_taken;
-        let busy = (inst.opcode.clobbers().0 | inst.opcode.scratch().0) & GPRS.0;
-        most =
-            most.max(taken + busy.count_ones().try_into().unwrap_or(0) - usize::from(overwritten));
+        let busy = inst.opcode.clobbers().union(inst.opcode.scratch());
+        most = most.max(taken + busy.intersection(GPRS).len() - usize::from(overwritten));
         live.extend(operands.iter().copied().filter(counted));
     }
     most
