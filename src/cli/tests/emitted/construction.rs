@@ -250,7 +250,8 @@ fn a_join_reserves_for_the_slice_and_its_separator_together() {
         let join = Pattern::CallPrefix("seq.join.");
         assert!(main.count(join) <= 1);
         let narrow = Emitted::of_target(Stage::Target, "wasm32-wasi", &source);
-        assert!(narrow.function("main!").count(join) >= 2);
+        // The separator is written where it goes, in a step of its own.
+        assert!(narrow.function("main!").count(join) >= 1);
         let program = support::Package::new("separator", &source);
         let run = program.compile().run(b"\x02\x04ab");
         assert_eq!(run.status, 0);
@@ -260,6 +261,86 @@ fn a_join_reserves_for_the_slice_and_its_separator_together() {
             "ab::::::"
         };
         assert_eq!(run.written, expected);
+    }
+}
+
+/// A short text known before the program runs is stored after the list, and
+/// a long one is copied by the routine. Where a word holds the sum of the
+/// lengths, the line between two short ones is copied in the same step.
+#[test]
+fn a_short_literal_joins_without_the_routine() {
+    let quoted = |literal: &str| {
+        format!(
+            r#"
+        main!(host) -> (
+          text = host.stdin.read_text!().ok_or("")
+          joined = text.lines().fold("", |out, line| out.concat({literal:?}).concat(line).concat({literal:?}))
+          host.print!(joined)
+          host.exit!(0)
+        )
+    "#
+        )
+    };
+    for (literal, joins) in [
+        ("|", [0, 1]),
+        ("<=>", [0, 1]),
+        ("a literal past two words", [3, 3]),
+    ] {
+        let source = quoted(literal);
+        for (target, joins) in ["x86_64-linux", "wasm32-wasi"].into_iter().zip(joins) {
+            let emitted = Emitted::of_target(Stage::Target, target, &source);
+            let main = emitted.function("main!");
+            assert_eq!(
+                main.count(Pattern::CallPrefix("seq.join.")),
+                joins,
+                "{target} {literal}"
+            );
+        }
+        let run = support::Package::new("literal-join", &source)
+            .compile()
+            .run(b"ab\ncd\n");
+        assert_eq!(run.status, 0);
+        assert_eq!(
+            run.written,
+            format!("{literal}ab{literal}{literal}cd{literal}")
+        );
+    }
+}
+
+/// A run of appends makes room once. A text nothing else holds goes to the
+/// routine, which may write the list before it instead of copying it.
+#[test]
+fn a_run_of_appends_leaves_an_unshared_text_to_the_routine() {
+    let joined = |piece: &str| {
+        format!(
+            r#"
+        main!(host) -> (
+          text = host.stdin.read_text!().ok_or("")
+          joined = text.lines().fold("", |out, line| (
+            written = if line.is_empty() then out else out.concat("<").concat({piece}).concat(">")
+            written.concat("
+")
+          ))
+          host.print!(joined)
+          host.exit!(0)
+        )
+    "#
+        )
+    };
+    let turned = r#"Str.from_utf8(line.to_utf8().reverse()).ok_or("")"#;
+    for (piece, joins, written) in [("line", 0, "<ab>\n\n<cd>\n"), (turned, 1, "<ba>\n\n<dc>\n")] {
+        let source = joined(piece);
+        let main = Emitted::of(Stage::Target, &source);
+        assert_eq!(
+            main.count(Pattern::CallPrefix("seq.join.")),
+            joins,
+            "{piece}"
+        );
+        let run = support::Package::new("runs", &source)
+            .compile()
+            .run(b"ab\n\ncd\n");
+        assert_eq!(run.status, 0);
+        assert_eq!(run.written, written);
     }
 }
 

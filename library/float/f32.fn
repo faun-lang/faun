@@ -609,9 +609,9 @@ F32 : U32.(
   # Returns decimal text that `from_str` reads back as the same number.
   #
   # For a finite number, chooses the closest decimal with the fewest
-  # significant digits that round back to the number. The text always includes
-  # a point. Nonzero magnitudes below `0.0001` or at least `1.0e16` use
-  # scientific notation.
+  # significant digits that round back to the number, ties to an even digit.
+  # The text always includes a point. Nonzero magnitudes below `0.0001` or at
+  # least `1.0e16` use scientific notation.
   #
   # The other values read as `NaN`, `Infinity` or `-Infinity`. See also
   # `to_fixed`, `to_exponent` and `to_precision`.
@@ -623,6 +623,8 @@ F32 : U32.(
 
   expect F32.inspect(0.1) == "0.1"
   expect F32.inspect(1.0e16) == "1.0e16"
+  expect F32.smallest_subnormal.inspect() == "1.0e-45"
+  expect F32.largest.inspect() == "3.4028235e38"
   expect F32.nan.inspect() == "NaN"
   expect F32.infinity.neg().inspect() == "-Infinity"
 )
