@@ -63,6 +63,8 @@ pub(super) struct Selection<'a> {
 pub(super) enum Part<'a> {
     Unpack(&'a Unpack),
     Expression(&'a Expr),
+    /// The value that a `?` takes apart.
+    Try(&'a Expr),
     Selection(Selection<'a>),
 }
 
@@ -73,6 +75,7 @@ impl Body {
             visit(Part::Unpack(&binding.unpack));
             match &binding.value {
                 Bound::Value(value) => visit(Part::Expression(value)),
+                Bound::Try(value) => visit(Part::Try(value)),
                 Bound::If { condition, yes, no } => {
                     visit(Part::Expression(condition));
                     yes.for_each_part(visit);

@@ -442,46 +442,71 @@ fn emit_body(
 }
 
 /// Emits the bindings in order, then the result.
-///
-/// A binding `x = value?` becomes a match on the value. The rest of the body
-/// goes in the `Ok` arm, and the `Error` arm returns the error at once.
 fn emit_bindings(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
-    bindings: &[p::Binding],
+    mut bindings: &[p::Binding],
     result: &Expr,
     mut locals: HashMap<LocalId, Atom>,
 ) -> Atom {
-    let Some((binding, rest)) = bindings.split_first() else {
-        return emit_expr(context, builder, result, &locals);
-    };
-    let bind = |locals: &mut HashMap<LocalId, Atom>, value| match binding.unpack {
-        Unpack::Ignore => {}
-        Unpack::Bind(local) => {
-            locals.insert(local, value);
-        }
-        Unpack::Fields { .. } => unreachable!("an unpack is emitted by `destructure`"),
-    };
-    let p::Bound::Value(Expr {
-        kind: ExprKind::Try(taken),
-        ..
-    }) = &binding.value
-    else {
-        let value = emit_bound(context, builder, &binding.value, &locals);
-        if !matches!(binding.unpack, Unpack::Ignore | Unpack::Bind(_)) {
-            return destructure(
+    while let Some((p::Binding { unpack, value }, rest)) = bindings.split_first() {
+        bindings = rest;
+        let unpacked = |builder: &mut Builder<'_>, value, locals| {
+            destructure(
                 context,
                 builder,
                 value,
-                &binding.unpack,
+                unpack,
                 locals,
                 &|builder, locals| emit_bindings(context, builder, rest, result, locals),
-            );
+            )
+        };
+        let value = match value {
+            p::Bound::Value(value) => emit_expr(context, builder, value, &locals),
+            p::Bound::Try(value) => {
+                return emit_try(context, builder, value, &locals, |builder, value| {
+                    unpacked(builder, value, locals.clone())
+                });
+            }
+            p::Bound::If { condition, yes, no } => {
+                let test = emit_expr(context, builder, condition, &locals);
+                branch(context, builder, test, |builder, matched| {
+                    let body = if matched { yes } else { no };
+                    emit_body(context, builder, body, locals.clone())
+                })
+            }
+            // `Value(0)` stands for the subject in the decision. The bodies in
+            // it can use the locals of the enclosing body.
+            p::Bound::Match { subject, decision } => {
+                let tested = emit_expr(context, builder, subject, &locals);
+                let scope = Scope {
+                    values: std::iter::once((Value(0), tested)).collect(),
+                    outer: &locals,
+                };
+                emit_decision(context, builder, decision, &scope)
+            }
+        };
+        match unpack {
+            Unpack::Ignore => {}
+            Unpack::Bind(local) => {
+                locals.insert(*local, value);
+            }
+            Unpack::Fields { .. } => return unpacked(builder, value, locals),
         }
-        bind(&mut locals, value);
-        return emit_bindings(context, builder, rest, result, locals);
-    };
-    let value = emit_expr(context, builder, taken, &locals);
+    }
+    emit_expr(context, builder, result, &locals)
+}
+
+/// Emits `value?` as a match on the value. `then` emits the rest of the body in
+/// the `Ok` arm, and the `Error` arm returns the error at once.
+fn emit_try(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    taken: &Expr,
+    locals: &HashMap<LocalId, Atom>,
+    mut then: impl FnMut(&mut Builder<'_>, Atom) -> Atom,
+) -> Atom {
+    let value = emit_expr(context, builder, taken, locals);
     let (TypeKind::Named(_, taken_types), TypeKind::Named(_, result_types)) =
         (taken.ty.kind(), context.result_type.kind())
     else {
@@ -493,9 +518,7 @@ fn emit_bindings(
         context.type_ids[&taken.ty],
         |builder, built, fields| {
             if built == ok {
-                let mut locals = locals.clone();
-                bind(&mut locals, fields[0]);
-                emit_bindings(context, builder, rest, result, locals)
+                then(builder, fields[0])
             } else {
                 let error = context.widen(builder, fields[0], taken_types[1], result_types[1]);
                 context.construct(
@@ -507,41 +530,6 @@ fn emit_bindings(
             }
         },
     )
-}
-
-/// Emits the value of a binding. An `if` becomes a match on its condition, and
-/// each arm evaluates only its own branch.
-fn emit_bound(
-    context: &EmitContext<'_>,
-    builder: &mut Builder<'_>,
-    bound: &p::Bound,
-    locals: &HashMap<LocalId, Atom>,
-) -> Atom {
-    match bound {
-        p::Bound::Value(value) => emit_expr(context, builder, value, locals),
-        // `Value(0)` stands for the subject in the decision. The bodies in it
-        // can use the locals of the enclosing body.
-        p::Bound::Match { subject, decision } => {
-            let tested = emit_expr(context, builder, subject, locals);
-            let values = std::iter::once((Value(0), tested)).collect();
-            emit_decision(
-                context,
-                builder,
-                decision,
-                &Scope {
-                    values,
-                    outer: locals,
-                },
-            )
-        }
-        p::Bound::If { condition, yes, no } => {
-            let test = emit_expr(context, builder, condition, locals);
-            branch(context, builder, test, |builder, matched| {
-                let body = if matched { yes } else { no };
-                emit_body(context, builder, body, locals.clone())
-            })
-        }
-    }
 }
 
 /// Binds the parts of `value` that `unpack` names, then calls `then`. Pattern
@@ -612,14 +600,6 @@ fn emit_value(
     locals: &HashMap<LocalId, Atom>,
 ) -> Atom {
     match &expression.kind {
-        ExprKind::Function(_, never)
-        | ExprKind::ConstructorFunction(_, never)
-        | ExprKind::Invoke(.., never)
-        | ExprKind::Lambda(.., never) => never.absurd(),
-        ExprKind::Block(_) => unreachable!("pattern compiling takes a block's bindings out"),
-        ExprKind::If(..) | ExprKind::Is(..) | ExprKind::Match(..) => {
-            unreachable!("pattern compiling binds each `if` on its own")
-        }
         ExprKind::Local(local) => locals[local],
         ExprKind::Natural(magnitude) => {
             let nat = context.type_ids[&Type::named(context.prelude.nat, Vec::new())];
@@ -759,7 +739,6 @@ fn emit_value(
             let atom = emit_expr(context, builder, value, locals);
             context.widen(builder, atom, value.ty, expression.ty)
         }
-        ExprKind::Try(_) => unreachable!("every `?` is bound on its own before emission"),
         // Pattern compilation leaves a `return` only where the function ends,
         // so the value is the function's result.
         ExprKind::Return(value) => emit_expr(context, builder, value, locals),

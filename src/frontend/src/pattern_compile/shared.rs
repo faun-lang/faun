@@ -67,6 +67,10 @@ pub(super) fn emitted_expressions(body: &Body, expressions: &[usize]) -> usize {
     body.for_each_part(&mut |part| match part {
         Part::Unpack(_) => {}
         Part::Expression(expression) => expression.for_each_within(&mut |_| count += 1),
+        Part::Try(value) => {
+            count += 1;
+            value.for_each_within(&mut |_| count += 1);
+        }
         Part::Selection(selection) => {
             count = count.saturating_add(expressions[selection.body.index()]);
         }
@@ -78,7 +82,7 @@ pub(super) fn emitted_expressions(body: &Body, expressions: &[usize]) -> usize {
 fn outline(id: BodyId, name: Symbol, bodies: &mut Bodies, joins: &Joins) {
     let live = free_in_body(id, bodies);
     let result = bodies.result(id);
-    let site = bodies[id].result.site();
+    let site = bodies[id].result.site;
     let key = joins.key(name, live.iter().map(|entry| entry.ty).collect(), result);
     let locals = live
         .iter()

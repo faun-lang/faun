@@ -6,12 +6,12 @@ fn checked() -> crate::Checked {
     crate::checked_for_test(&entry)
 }
 
-fn zero(checked: &crate::Checked) -> Expr {
-    Expr {
+fn zero(checked: &crate::Checked) -> d::Expr {
+    d::Expr {
         module: checked.program.functions[0].module,
         span: crate::ast::Span::default(),
         ty: Type::named(checked.cx.prelude.nat, Vec::new()),
-        kind: ExprKind::Natural(0u32.into()),
+        kind: d::ExprKind::Natural(0u32.into()),
     }
 }
 
@@ -60,9 +60,9 @@ fn preserves_numeral_and_guard_decisions() {
         assert_eq!(matches!(plan, Decision::Match { .. }), !tested);
     }
     let mut guarded = row(Pattern::Wild, body);
-    guarded.guard = vec![GuardTest::new(Expr {
+    guarded.guard = vec![GuardTest::new(d::Expr {
         ty: Type::named(prelude.bool_, Vec::new()),
-        kind: ExprKind::Construct(prelude.bool_false, Vec::new()),
+        kind: d::ExprKind::Construct(prelude.bool_false, Vec::new()),
         ..zero(&checked)
     })];
     let plan = compiler
@@ -114,13 +114,16 @@ fn orders_unpacks_and_locates_errors() {
     let constructor = compiler.data[&prelude.nat].representation.sum()[0].name;
     let failure = compiler
         .selected(
-            d::Body {
-                bindings: vec![d::Binding {
-                    pattern: Pattern::Constructor(constructor, Vec::new()),
-                    value: value.clone(),
-                }],
-                result: value.clone(),
-            },
+            compiler.joins.hoist(
+                d::Body {
+                    bindings: vec![d::Binding {
+                        pattern: Pattern::Constructor(constructor, Vec::new()),
+                        value: value.clone(),
+                    }],
+                    result: value.clone(),
+                },
+                &checked.cx.symbols,
+            ),
             nat,
         )
         .unwrap_err();

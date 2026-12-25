@@ -1,9 +1,9 @@
 //! Turn each condition that matches patterns into branches of its own.
 
 use super::{
-    Connective, Expr, ExprKind, GuardTest, HashSet, LiveLocal, LocalId, Pattern, PreludeIds, Rc,
-    Symbols, Type, d,
+    Connective, GuardTest, HashSet, LiveLocal, LocalId, Pattern, PreludeIds, Rc, Symbols, Type, d,
 };
+use crate::first_order::{Expr, ExprKind};
 
 /// Give each pattern test its own branch. Place the bindings in scope for
 /// following tests and the successful arm.

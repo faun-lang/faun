@@ -20,7 +20,7 @@ use crate::blessed::PreludeIds;
 use crate::context::Context;
 use crate::declarations::Data;
 use crate::diagnostic::{Defect, LocateDefect, ModuleSite, PassError, StepError, defect};
-use crate::first_order::{self as d, Expr, ExprKind};
+use crate::first_order as d;
 use crate::hir::LocalId;
 use crate::specialize::{Connective, FunctionKey, Pattern, Signature, Split, Type, TypeKind};
 use crate::{Symbol, Symbols};
@@ -61,6 +61,8 @@ pub(crate) struct Binding {
 #[derive(Clone, Debug)]
 pub(crate) enum Bound {
     Value(Expr),
+    /// `value?`, which can end the function.
+    Try(Expr),
     If {
         condition: Expr,
         yes: Box<Body>,
@@ -155,7 +157,7 @@ struct Row {
 /// A test of a guard, whose value is compiled once for every path.
 #[derive(Debug)]
 struct GuardTest {
-    test: Expr,
+    test: d::Expr,
     value: OnceCell<BodyId>,
 }
 
@@ -266,14 +268,16 @@ mod bodies;
 mod conditions;
 mod exports;
 mod joins;
+mod lifted;
 mod lifting;
 mod names;
 mod shared;
 pub(crate) use bodies::{Bodies, BodyId};
 use conditions::{binds, guard_tests, tested};
-use exports::{branches_leave, exported};
+use exports::exported;
 use joins::Joins;
-use lifting::hoisted;
+pub(crate) use lifted::{Expr, ExprKind};
+use lifted::{Step, StepKind};
 use names::{free_in_body, free_in_rows, live_in};
 use shared::share;
 
@@ -357,7 +361,7 @@ impl Compiler<'_> {
         self.selected(body, key.signature.result)
     }
 
-    fn value(&self, value: Expr) -> Result<BodyId, StepError> {
+    fn value(&self, value: d::Expr) -> Result<BodyId, StepError> {
         let ty = value.ty;
         let body = self.normalize_tests(d::Body {
             bindings: Vec::new(),
@@ -367,7 +371,7 @@ impl Compiler<'_> {
     }
 
     /// Compile a body for decisions to select.
-    fn selected(&self, body: d::Body, result: Type) -> Result<BodyId, StepError> {
+    fn selected(&self, body: lifted::Body, result: Type) -> Result<BodyId, StepError> {
         let body = self.compiled(body)?;
         Ok(self.bodies.borrow_mut().add(body, result))
     }
@@ -376,8 +380,8 @@ impl Compiler<'_> {
         &self,
         subject: Expr,
         alternatives: Vec<d::GuardedPattern>,
-        yes: d::Body,
-        no: d::Body,
+        yes: lifted::Body,
+        no: lifted::Body,
         result: Type,
     ) -> Result<Bound, StepError> {
         let yes = self.selected(yes, result)?;
@@ -400,13 +404,15 @@ impl Compiler<'_> {
     }
 
     /// Arms are already known to cover the scrutinee.
-    fn arms(&self, subject: Expr, arms: Vec<d::Arm>, result: Type) -> Result<Bound, StepError> {
+    fn arms(
+        &self,
+        subject: Expr,
+        arms: Vec<lifted::Arm>,
+        result: Type,
+    ) -> Result<Bound, StepError> {
         let mut rows = Vec::new();
         for arm in arms {
-            let ExprKind::Block(body) = arm.body.kind else {
-                unreachable!("a hoisted arm must have a block body")
-            };
-            let body = self.selected(*body, result)?;
+            let body = self.selected(arm.body, result)?;
             for d::GuardedPattern { pattern, guard } in arm.rows {
                 rows.push(Row {
                     patterns: vec![pattern],
@@ -442,44 +448,38 @@ impl Compiler<'_> {
         })
     }
 
-    fn compiled(&self, body: d::Body) -> Result<Body, StepError> {
-        let bindings = body
-            .bindings
-            .into_iter()
-            .map(|binding| {
-                let (site, ty) = (binding.value.site(), binding.value.ty);
-                let unpack = self
-                    .unpack(binding.pattern, binding.value.ty)
-                    .or_defect_at(site)?;
-                let value = match binding.value.kind {
-                    ExprKind::If(condition, yes, no) => {
-                        let (ExprKind::Block(yes), ExprKind::Block(no)) = (yes.kind, no.kind)
-                        else {
-                            unreachable!("a hoisted branch must have a block body")
-                        };
-                        match condition.kind {
-                            ExprKind::Is(subject, alternatives) => self
-                                .test(*subject, alternatives, *yes, *no, ty)
-                                .or_defect_at(site)?,
-                            _ => Bound::If {
-                                condition: *condition,
-                                yes: Box::new(self.compiled(*yes)?),
-                                no: Box::new(self.compiled(*no)?),
-                            },
-                        }
-                    }
-                    ExprKind::Match(subject, arms) => {
-                        self.arms(*subject, arms, ty).or_defect_at(site)?
-                    }
-                    _ => Bound::Value(binding.value),
-                };
-                Ok(Binding { unpack, value })
-            })
-            .collect::<Result<_, StepError>>()?;
+    fn compiled(&self, body: lifted::Body) -> Result<Body, StepError> {
+        let bindings = body.bindings.into_iter().map(|binding| {
+            let site = binding.value.site;
+            let unpack = self
+                .unpack(binding.pattern, binding.value.ty)
+                .or_defect_at(site)?;
+            let value = self.compiled_step(binding.value).or_defect_at(site)?;
+            Ok(Binding { unpack, value })
+        });
         Ok(Body {
-            bindings,
+            bindings: bindings.collect::<Result<_, StepError>>()?,
             result: body.result,
         })
+    }
+
+    fn compiled_step(&self, step: Step) -> Result<Bound, StepError> {
+        match step.kind {
+            StepKind::Value(value) => Ok(Bound::Value(value)),
+            StepKind::Try(value) => Ok(Bound::Try(value)),
+            StepKind::If { condition, yes, no } => Ok(Bound::If {
+                condition,
+                yes: Box::new(self.compiled(yes)?),
+                no: Box::new(self.compiled(no)?),
+            }),
+            StepKind::Test {
+                subject,
+                alternatives,
+                yes,
+                no,
+            } => self.test(subject, alternatives, yes, no, step.ty),
+            StepKind::Match { subject, arms } => self.arms(subject, arms, step.ty),
+        }
     }
 
     fn unpack(&self, pattern: Pattern, ty: Type) -> Result<Unpack, Defect> {
@@ -600,7 +600,7 @@ impl Compiler<'_> {
         }
         let condition = first.guard.remove(0);
         match &condition.test.kind {
-            ExprKind::Is(subject, alternatives) => {
+            d::ExprKind::Is(subject, alternatives) => {
                 let subject = LetSubject {
                     value: self.guard_value(&condition, subject)?,
                     ty: subject.ty,
@@ -608,7 +608,7 @@ impl Compiler<'_> {
                 let matrix = PatternMatrix { rows, subjects };
                 self.let_test(first, subject, alternatives, matrix, next)
             }
-            ExprKind::Connective(Connective::Or, left, right) if binds(&condition.test) => {
+            d::ExprKind::Connective(Connective::Or, left, right) if binds(&condition.test) => {
                 let mut either = Vec::with_capacity(rows.len() + 1);
                 for side in [left, right] {
                     let mut row = first.clone();
@@ -652,7 +652,7 @@ impl Compiler<'_> {
     }
 
     /// `value`, the part of a guard's test evaluated first.
-    fn guard_value(&self, guard: &GuardTest, value: &Expr) -> Result<BodyId, StepError> {
+    fn guard_value(&self, guard: &GuardTest, value: &d::Expr) -> Result<BodyId, StepError> {
         if let Some(value) = guard.value.get() {
             return Ok(*value);
         }
@@ -1119,7 +1119,7 @@ impl Compiler<'_> {
 }
 
 impl GuardTest {
-    fn new(test: Expr) -> Rc<Self> {
+    fn new(test: d::Expr) -> Rc<Self> {
         Rc::new(Self {
             test,
             value: OnceCell::new(),

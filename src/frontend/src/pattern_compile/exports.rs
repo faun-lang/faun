@@ -1,169 +1,75 @@
 //! Return the assignments of a branch along with its value.
 
-use super::{BTreeMap, Expr, ExprKind, HashSet, LocalId, Pattern, Type, d};
+use super::lifted::{Binding, Body, Expr, ExprKind, Step};
+use super::names::Names;
+use super::{BTreeMap, LocalId, Pattern, Type};
+use std::iter::once;
 
 /// Export branch assignments read by later bindings. An `if` or match that
 /// always continues returns its value and its live assignments together.
-pub(super) fn exported(mut body: d::Body) -> d::Body {
-    let read_by = |expression: &Expr| {
-        let mut read = Vec::new();
-        expression.for_each_within(&mut |inner| {
-            if let ExprKind::Local(local) = inner.kind {
-                read.push(local);
-            }
-        });
-        read
-    };
-    let mut after: HashSet<LocalId> = read_by(&body.result).into_iter().collect();
+pub(super) fn exported(body: Body) -> Body {
+    let mut after = Names::default();
+    after.expression(&body.result);
     let mut bindings = Vec::with_capacity(body.bindings.len());
-    for binding in body.bindings.into_iter().rev() {
-        let read = read_by(&binding.value);
-        bindings.push(export_binding(binding, &after));
+    for Binding { pattern, value } in body.bindings.into_iter().rev() {
+        let mut read = Names::default();
+        read.step(&value);
+        let value = value.map_branches(exported);
+        let assigned = assigned_in_branches(&value, &after);
+        bindings.push(if assigned.is_empty() {
+            Binding { pattern, value }
+        } else {
+            with_assigned(pattern, value, &assigned)
+        });
         after.extend(read);
     }
     bindings.reverse();
-    body.bindings = bindings;
-    body
+    Body {
+        bindings,
+        result: body.result,
+    }
 }
 
-fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
-    let inner = |branch: Expr| match branch.kind {
-        ExprKind::Block(body) => Expr {
-            kind: ExprKind::Block(Box::new(exported(*body))),
-            ..branch
-        },
-        kind => Expr { kind, ..branch },
+/// Returns the locals that every branch of `step` assigns and that `after`
+/// reads. If a branch can end the function, a join takes the locals.
+fn assigned_in_branches(step: &Step, after: &Names) -> BTreeMap<LocalId, Type> {
+    let branches = step.branches();
+    let Some((first, others)) = branches.split_first() else {
+        return BTreeMap::new();
     };
-    let value = binding.value;
-    let value = match value.kind {
-        ExprKind::If(condition, yes, no) => Expr {
-            kind: ExprKind::If(condition, Box::new(inner(*yes)), Box::new(inner(*no))),
-            ..value
-        },
-        ExprKind::Match(subject, arms) => Expr {
-            kind: ExprKind::Match(
-                subject,
-                arms.into_iter()
-                    .map(|arm| d::Arm {
-                        rows: arm.rows,
-                        body: inner(arm.body),
-                    })
-                    .collect(),
-            ),
-            ..value
-        },
-        kind => {
-            return d::Binding {
-                pattern: binding.pattern,
-                value: Expr { kind, ..value },
-            };
-        }
-    };
-    if branches_leave(&value) {
-        return d::Binding {
-            pattern: binding.pattern,
-            value,
-        };
+    if step.branches_leave() {
+        return BTreeMap::new();
     }
-    let branches: Vec<&Expr> = match &value.kind {
-        ExprKind::If(_, yes, no) => vec![yes, no],
-        ExprKind::Match(_, arms) => arms.iter().map(|arm| &arm.body).collect(),
-        _ => unreachable!("matched above"),
-    };
-    let bound_last = |branch: &Expr| -> BTreeMap<LocalId, Type> {
-        let ExprKind::Block(body) = &branch.kind else {
-            return BTreeMap::new();
-        };
-        body.bindings
+    let mut assigned: BTreeMap<_, _> = first.assigned().collect();
+    assigned.retain(|local, _| after.reads(*local));
+    for other in others {
+        let other: BTreeMap<_, _> = other.assigned().collect();
+        assigned.retain(|local, _| other.contains_key(local));
+    }
+    assigned
+}
+
+/// Makes each branch of `step` return its value and `assigned` as a tuple,
+/// which the binding takes apart.
+fn with_assigned(pattern: Pattern, step: Step, assigned: &BTreeMap<LocalId, Type>) -> Binding {
+    let site = step.site;
+    let ty = Type::tuple(once(step.ty).chain(assigned.values().copied()).collect());
+    let value = step.map_branches(|Body { bindings, result }| {
+        let locals = assigned
             .iter()
-            .filter_map(|binding| match binding.pattern {
-                Pattern::Bind(local) => Some((local, binding.value.ty)),
-                _ => None,
-            })
-            .collect()
-    };
-    let mut exports: BTreeMap<LocalId, Type> = branches
-        .first()
-        .map(|branch| bound_last(branch))
-        .unwrap_or_default();
-    for branch in branches.iter().skip(1) {
-        let bound = bound_last(branch);
-        exports.retain(|local, _| bound.contains_key(local));
-    }
-    exports.retain(|local, _| after.contains(local));
-    if exports.is_empty() {
-        return d::Binding {
-            pattern: binding.pattern,
-            value,
-        };
-    }
-    let mut members = vec![value.ty];
-    members.extend(exports.values().copied());
-    let tuple = Type::tuple(members);
-    let export_branch = |branch: Expr| {
-        let ExprKind::Block(mut body) = branch.kind else {
-            unreachable!("a hoisted branch must have a block body")
-        };
-        let mut members = vec![body.result];
-        members.extend(exports.iter().map(|(local, ty)| Expr {
-            module: branch.module,
-            span: branch.span,
-            ty: *ty,
-            kind: ExprKind::Local(*local),
-        }));
-        body.result = Expr {
-            module: branch.module,
-            span: branch.span,
-            ty: tuple,
-            kind: ExprKind::Tuple(members),
-        };
-        Expr {
-            ty: tuple,
-            kind: ExprKind::Block(body),
-            ..branch
+            .map(|(&local, &ty)| Expr::local(site, ty, local));
+        Body {
+            bindings,
+            result: Expr {
+                site,
+                ty,
+                kind: ExprKind::Tuple(once(result).chain(locals).collect()),
+            },
         }
-    };
-    let kind = match value.kind {
-        ExprKind::If(condition, yes, no) => ExprKind::If(
-            condition,
-            Box::new(export_branch(*yes)),
-            Box::new(export_branch(*no)),
-        ),
-        ExprKind::Match(subject, arms) => ExprKind::Match(
-            subject,
-            arms.into_iter()
-                .map(|arm| d::Arm {
-                    rows: arm.rows,
-                    body: export_branch(arm.body),
-                })
-                .collect(),
-        ),
-        _ => unreachable!("matched above"),
-    };
-    let mut parts = vec![binding.pattern];
-    parts.extend(exports.keys().map(|local| Pattern::Bind(*local)));
-    d::Binding {
-        pattern: Pattern::Product(parts),
-        value: Expr {
-            ty: tuple,
-            kind,
-            ..value
-        },
-    }
-}
-
-pub(super) fn branches_leave(value: &Expr) -> bool {
-    match &value.kind {
-        ExprKind::If(_, yes, no) => leaves(yes) || leaves(no),
-        ExprKind::Match(_, arms) => arms.iter().any(|arm| leaves(&arm.body)),
-        _ => false,
-    }
-}
-
-fn leaves(expression: &Expr) -> bool {
-    let mut found = false;
-    expression.for_each_within(&mut |inner| {
-        found |= matches!(inner.kind, ExprKind::Try(_) | ExprKind::Return(_));
     });
-    found
+    let locals = assigned.keys().map(|&local| Pattern::Bind(local));
+    Binding {
+        pattern: Pattern::Product(once(pattern).chain(locals).collect()),
+        value: Step { ty, ..value },
+    }
 }
