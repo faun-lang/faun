@@ -1,0 +1,3 @@
+f : [Nat] -> Nat
+f(xs) -> xs.size()
+expect f([1, 2]) == 2

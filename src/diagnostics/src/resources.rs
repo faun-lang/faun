@@ -278,12 +278,21 @@ impl ResourceError {
             | Self::SharedByTasks { resource }
             | Self::NamedWhole { resource } => (resource, "it copies or drops the value"),
         };
-        Message::new(format!(
+        let error = Message::new(format!(
             "`{callee}` cannot take {}",
             resource.with_article()
         ))
         .note(note)
-        .note("a resource is closed or returned once")
+        .note("a resource is closed or returned once");
+        match callee.split_once('.') {
+            Some(("List", _)) => error.help(
+                "take the list apart with the pattern `[first, *rest]`, or visit it with `each!`",
+            ),
+            Some(("Map" | "Set", _)) => error.help(format!(
+                "keep each {resource} in a record or a list, which a pattern can take apart"
+            )),
+            _ => error,
+        }
         .at(call.module, call.span)
     }
 
@@ -513,7 +522,9 @@ fn close_before(
     }
     let Some(call) = close else {
         return error.help(match leaving {
-            Leaving::Return => format!("name the {resource}, then close it or return it"),
+            Leaving::Return => format!(
+                "name the {resource}, or take apart the value that contains it, then close or return it"
+            ),
             Leaving::PropagateError => {
                 format!("name the {resource}, and close it before applying `?`")
             }

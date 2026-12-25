@@ -116,6 +116,18 @@ pub fn path_through_wrapper(field: &str, ty: &str, constructor: &str) -> Message
 
 /// A field is read from the type `owner`, whose one constructor has another
 /// name.
+/// The record with the field is the value at `at` of the `count` that
+/// `constructor` holds.
+#[must_use]
+pub fn take_record_out(error: PassError, constructor: &str, at: usize, count: usize) -> PassError {
+    let mut held = vec!["_"; count];
+    held[at] = "fields";
+    error.help(format!(
+        "take the record out of `{constructor}` first: `{constructor}({}) = …`",
+        held.join(", ")
+    ))
+}
+
 #[must_use]
 pub fn misnamed_wrapper(error: PassError, owner: &str, constructor: &str) -> PassError {
     error

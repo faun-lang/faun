@@ -80,12 +80,21 @@ impl Lowered {
     }
 }
 
+/// Pieces are added as one only where a length of several fits a word.
+fn unnest_joins(program: Program, machine: &Lowered) -> Program {
+    rewritten(program, |p| {
+        let is_wide = machine.word == Some(64);
+        is_wide.then(|| super::unnest_joins::unnest_joins(p))?
+    })
+}
+
 const SHAPES: &[Pass<Lowered>] = &[
     ("unbuilt-joins", |program, machine| {
         rewritten(program, |p| {
             super::unbuilt_joins::limit_lengths(p, machine.longest_list?)
         })
     }),
+    ("unnest-joins", unnest_joins),
     ("fronts", |program, machine| {
         rewritten(program, |p| {
             super::fronts::fronts(p, machine.word, machine.longest_list)
@@ -298,6 +307,8 @@ fn reduced(program: Program, machine: Lowered, watch: Watch<'_>) -> Program {
                 program = pass(program, &machine);
             }
         }
+        // A loop over a few pieces is now a join of each.
+        program = prune(unnest_joins(program, &machine));
     }
     super::drop_unwritten(&mut program);
     watch("reduce", &program);

@@ -36,7 +36,7 @@ error: `pair.0` does not read a member of a tuple
 5 | position(pair) -> pair.0
   |                        ^
   |
-  = help: name the members on the line above: `(first, _) = pair`
+  = help: name the member in the parameter: `position((first, _)) -> first`
 
 error: field `asm.macros` needs a value
  --> a_list_or_record_written_as_in_other_languages.fn:6:23

@@ -1,0 +1,8 @@
+error: effect `T.v!` needs a parameter
+ --> an_effect_declared_without_parameters.fn:2:3
+  |
+2 |   v! : T
+  |   ^^^^^^
+  |
+  = note: a value runs nothing, so only a function can be an effect
+  = help: give it one, and define it: `v!(host) -> …`

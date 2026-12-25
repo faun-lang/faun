@@ -1,0 +1,9 @@
+error: `List.get` cannot take an `InputFile`
+ --> a_list_s_methods_take_no_file.fn:6:3
+  |
+6 |   files.get(0) is Ok(opened) else return 2
+  |   ^^^^^^^^^^^^
+  |
+  = note: it drops the value on some path
+  = note: a resource is closed or returned once
+  = help: take the list apart with the pattern `[first, *rest]`, or visit it with `each!`

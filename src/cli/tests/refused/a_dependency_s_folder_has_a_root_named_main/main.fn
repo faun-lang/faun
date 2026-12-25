@@ -1,0 +1,4 @@
+package {uses: {dep: "lib/dep"}}
+import dep {twice}
+
+expect twice(1) == 2

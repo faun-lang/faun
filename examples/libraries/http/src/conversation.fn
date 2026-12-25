@@ -1,6 +1,6 @@
 # The server's side of a connection, over the stream it is on.
 
-import datetime {to_rfc9110}
+import date {date_of_second}
 import faun.host {Host, TcpStream}
 import header {Header, header}
 import limits {Limits, default_limits}
@@ -281,7 +281,7 @@ Stamp : {second: Int, text: Str}.(
   read!(stamp, host) -> (
     second = host.wall_clock.now!().to_unix_nanoseconds() / 1000000000
     if second == stamp.second then stamp
-    else Stamp({second, text: to_rfc9110(Timestamp.of_unix_seconds(second))})
+    else Stamp({second, text: date_of_second(second)})
   )
 
   apply : (Stamp, Response) -> Response

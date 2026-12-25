@@ -69,7 +69,6 @@ fn expectations_hold() {
         "syntax/main.fn",
         "floats/f64.fn",
         "floats/f32.fn",
-        "libraries/datetime/src/datetime.fn",
         "libraries/flate/src/flate.fn",
     ] {
         let entry = repository("examples").join(package);

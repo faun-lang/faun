@@ -82,6 +82,7 @@ pub use parse::{ParseError, parse, parse_in, parse_module};
 pub use platform::Platform;
 pub use resolve::uses;
 pub use source::{Source, SourceId, Sources};
+pub use spelling::closest;
 pub use standard::built_in_shown;
 pub use symbol::{Symbol, Symbols};
 

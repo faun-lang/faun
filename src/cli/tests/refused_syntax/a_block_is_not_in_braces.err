@@ -43,6 +43,8 @@ error: expected `,` or `}`, found `y`
    |
 11 | point(x, y) -> {x: x y: y}
    |                      ^
+   |
+   = help: write a comma between them
 
 error: field `y` needs `:`, not `=`
   --> a_block_is_not_in_braces.fn:12:22

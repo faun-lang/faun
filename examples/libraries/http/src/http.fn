@@ -1,11 +1,7 @@
 # HTTP/1.1: requests and responses, each side of a connection as a value, a
 # server and a client.
 
-package {
-  uses: {
-    datetime: "../../datetime/src/datetime",
-  },
-}
+package {}
 
 import client {fetch!, fetch_with!, ClientSettings, default_client_settings, FetchError}
 import client_connection {ClientConnection, ResponseEvent, ResponseFailure}

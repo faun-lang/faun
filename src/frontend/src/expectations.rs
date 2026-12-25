@@ -97,11 +97,15 @@ impl Selection {
         cx: &Context,
     ) -> Result<Vec<Indexed>, Diagnostic> {
         let module = canonical(&self.module);
-        let named = (program.modules.iter())
-            .filter(|other| cx.package.contains(&other.source))
-            .any(|other| canonical(cx.source(other.source).name()) == module);
-        if !named {
-            return Err(foreign_module(&self.module));
+        let modules = || {
+            (program.modules.iter())
+                .filter(|other| cx.package.contains(&other.source))
+                .map(|other| canonical(cx.source(other.source).name()))
+        };
+        if !modules().any(|other| other == module) {
+            let file = self.module.with_extension("fn");
+            let is_module = file != self.module && modules().any(|other| other == canonical(&file));
+            return Err(foreign_module(&self.module, is_module.then_some(&*file)));
         }
         expectations.retain(|indexed| canonical(&indexed.expectation.location.path) == module);
         let Some(line) = self.line else {

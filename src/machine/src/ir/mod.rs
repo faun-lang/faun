@@ -60,6 +60,7 @@
 //! layout is not part of the public API.
 
 mod accumulate;
+mod accumulators;
 mod agreed;
 mod append_arms;
 mod arithmetic;
@@ -134,6 +135,7 @@ mod thread;
 mod types;
 mod unbuilt_joins;
 mod uniqueness;
+mod unnest_joins;
 mod unread_params;
 mod unroll;
 mod validate;

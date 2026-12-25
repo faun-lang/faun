@@ -1,0 +1,8 @@
+error: unknown type `Int32`
+ --> a_repeated_mistake_is_reported_once.fn:1:5
+  |
+1 | f : Int32 -> Int32
+  |     ^^^^^
+  |
+  = note: lines 4 and 7 have the same error
+  = help: did you mean `Int`?

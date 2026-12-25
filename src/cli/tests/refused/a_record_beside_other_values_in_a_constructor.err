@@ -1,0 +1,7 @@
+error: `P` has no field `x`
+ --> a_record_beside_other_values_in_a_constructor.fn:4:14
+  |
+4 | across(p) -> p.x
+  |              ^^^
+  |
+  = help: take the record out of `P` first: `P(fields, _) = …`

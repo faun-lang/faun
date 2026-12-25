@@ -7,6 +7,9 @@
 //! copied the list to a larger buffer each time it ran out. The count says
 //! how many elements are coming, so the buffer is made its own with room
 //! for all of them before the loop, and each time round only writes one.
+//! A loop walking several lists at once, as `List.map2` does, counts each
+//! of them down, and leaves when the first runs out: the least count is the
+//! room to make.
 //!
 //! Only elements holding no claims qualify: room never written then holds
 //! nothing to give up, should the loop be left early.
@@ -33,13 +36,12 @@ impl End {
     }
 }
 
-/// The loop writes `count` rows of `width` elements (one if absent).
-/// Both refer to loop parameters. The three starting at `sequence`
-/// hold the output buffer, start and length.
-#[derive(Clone, Copy)]
+/// The loop writes as many rows of `width` elements (one if absent) as the
+/// least of `counts`. Both refer to loop parameters. The three starting at
+/// `sequence` hold the output buffer, start and length.
 pub(super) struct Counted {
     pub(super) sequence: usize,
-    pub(super) count: usize,
+    pub(super) counts: Vec<usize>,
     pub(super) width: Option<usize>,
     pub(super) end: End,
     pub(super) shape: ShapeId,
@@ -95,14 +97,14 @@ impl Reserved {
                 && let Some((plan, written)) = self.builder(source, body, &c, uses)
                 && plain(plan.shape)
             {
-                self.loops.insert(body, plan);
-                self.written.insert(written);
                 if plan.end == End::Back
                     && results.len() == 2
-                    && returns_builder(source, body, c.done, plan.sequence, 2)
+                    && returns_builder(source, body, &c, plan.sequence, 2)
                 {
                     room.insert(results[0], (results[1], body));
                 }
+                self.loops.insert(body, plan);
+                self.written.insert(written);
             } else if !room.is_empty() {
                 let uses = uses.get_or_init(|| source.use_counts());
                 if let Op::BufferPush { operands, shape } = op
@@ -128,7 +130,7 @@ impl Reserved {
         &mut self,
         p: &Program,
         body: RegionId,
-        c: &Countdown,
+        c: &Countdown<'_>,
         uses: &std::cell::OnceCell<Vec<usize>>,
     ) -> Option<(Counted, ValueId)> {
         if let Some(single) = counted(p, body, c) {
@@ -205,7 +207,13 @@ fn placement(
     None
 }
 
-fn returns_builder(p: &Program, body: RegionId, done: RegionId, at: usize, fields: usize) -> bool {
+fn returns_builder(
+    p: &Program,
+    body: RegionId,
+    c: &Countdown<'_>,
+    at: usize,
+    fields: usize,
+) -> bool {
     let params = p.values(p.region(body).params);
     let Some((_, results)) = p.walk(body).last() else {
         return false;
@@ -213,7 +221,9 @@ fn returns_builder(p: &Program, body: RegionId, done: RegionId, at: usize, field
     if p.class(params[at + 1]) != Class::Word {
         return false;
     }
-    p.yielded(done) == Some(&params[at..at + fields])
+    c.done
+        .iter()
+        .all(|&done| p.yielded(done) == Some(&params[at..at + fields]))
         && p.region(body)
             .terminator
             .is_some_and(|t| t.exit == Exit::Break)
@@ -388,10 +398,13 @@ impl<'a> Flat<'a> {
 
     fn of(source: &'a Program, region: RegionId) -> Option<Self> {
         let flat = Self::collect(source, region);
-        flat.ops
+        flat.unbranched(source).then_some(flat)
+    }
+
+    fn unbranched(&self, source: &Program) -> bool {
+        self.ops
             .iter()
             .all(|(op, _)| !nests(op) || reckons(source, op))
-            .then_some(flat)
     }
 
     fn wrote(&self, value: ValueId) -> Option<Op> {
@@ -423,21 +436,23 @@ impl<'a> Flat<'a> {
 
 /// The loop of `body` as a counted one, and the buffer its write answers.
 ///
-/// The body asks last whether the count is zero. Where it is, the loop is
-/// left; where it is not, one element is written to the list, and the loop
-/// continues with one fewer to come. The element may be worked out from
-/// those already there. Nothing else in the loop reads the list.
-fn counted(source: &Program, body: RegionId, c: &Countdown) -> Option<(Counted, ValueId)> {
+/// The body asks whether each count is zero. Where one is, the loop is
+/// left; where none is, one element is written to the list, and the loop
+/// continues with one fewer to come of each. The element may be worked out
+/// from those already there. Nothing else in the loop reads the list.
+fn counted(source: &Program, body: RegionId, c: &Countdown<'_>) -> Option<(Counted, ValueId)> {
     let params = source.values(source.region(body).params);
-    let Countdown { count, done, step } = *c;
     let leaves = |region: RegionId| source.region(region).terminator.map(|end| end.exit);
-    if leaves(done) == Some(Exit::Continue) || leaves(step) != Some(Exit::Continue) {
+    if c.done
+        .iter()
+        .any(|&done| leaves(done) == Some(Exit::Continue) || Flat::of(source, done).is_none())
+        || leaves(c.step) != Some(Exit::Continue)
+        || !c.ops.unbranched(source)
+    {
         return None;
     }
-    let next = source.outgoing(step);
-    Flat::of(source, done)?;
-    let step = Flat::of(source, step)?;
-    let (counted, written) = written(source, &step, params, count)?;
+    let next = source.outgoing(c.step);
+    let (counted, written) = written(source, c, params)?;
     let list = params[counted.sequence];
     // Include reads in branches computing the element. After the write
     // nothing may use the old buffer, and its result goes straight to
@@ -450,22 +465,62 @@ fn counted(source: &Program, body: RegionId, c: &Countdown) -> Option<(Counted, 
         && uses.next().is_none();
     let at = counted.sequence;
     let carried = next[at] == written
-        && step.wrote(next[at + 1]) == step.wrote(written)
-        && step.steps(next[at + 2], Binary::Add, params[at + 2])
-        && step.steps(next[count], Binary::Sub, params[count]);
+        && c.ops.wrote(next[at + 1]) == c.ops.wrote(written)
+        && c.ops.steps(next[at + 2], Binary::Add, params[at + 2])
+        && c.counts
+            .iter()
+            .all(|&count| c.ops.steps(next[count], Binary::Sub, params[count]));
     (only_elements_read && carried).then_some((counted, written))
 }
 
-/// A loop asking last whether its parameter `count` is zero.
-struct Countdown {
-    count: usize,
-    done: RegionId,
+/// A loop leaving once one of its parameters `counts` is zero, asking each
+/// in turn.
+struct Countdown<'a> {
+    counts: Vec<usize>,
+    /// Where each count is zero.
+    done: Vec<RegionId>,
+    /// Where none is.
     step: RegionId,
+    /// What runs where none is: `step`, after what comes between the
+    /// questions.
+    ops: Flat<'a>,
 }
 
-fn countdown(source: &Program, body: RegionId) -> Option<Countdown> {
-    let params = source.values(source.region(body).params);
+fn countdown(source: &Program, body: RegionId) -> Option<Countdown<'_>> {
     let mut asked = Flat::collect(source, body);
+    let (count, done, step) = question(source, body, &mut asked)?;
+    let mut found = Countdown {
+        counts: vec![count],
+        done: vec![done],
+        step,
+        ops: Flat::collect(source, step),
+    };
+    // The answer to one question must be that of the last.
+    while let Some(&(_, results)) = found.ops.ops.last()
+        && source.yielded(found.step) == Some(results)
+    {
+        let mut before = Flat::collect(source, found.step);
+        let Some((count, done, step)) = question(source, body, &mut before) else {
+            break;
+        };
+        found.ops.ops.pop();
+        found.ops.ops.extend(Flat::collect(source, step).ops);
+        found.counts.push(count);
+        found.done.push(done);
+        found.step = step;
+    }
+    Some(found)
+}
+
+/// Whether a parameter of `body` is zero, asked last in the region `asked`
+/// holds: the parameter, and where it is and is not. Takes the question off
+/// `asked`.
+fn question(
+    source: &Program,
+    body: RegionId,
+    asked: &mut Flat<'_>,
+) -> Option<(usize, RegionId, RegionId)> {
+    let params = source.values(source.region(body).params);
     let (
         Op::If {
             condition,
@@ -491,21 +546,12 @@ fn countdown(source: &Program, body: RegionId) -> Option<Countdown> {
     let count = params.iter().position(|&param| {
         (param == left && asked.is_number(right, 0)) || (param == right && asked.is_number(left, 0))
     })?;
-    (source.class(params[count]) != Class::Natural).then_some(Countdown {
-        count,
-        done: then_region,
-        step: else_region,
-    })
+    (source.class(params[count]) != Class::Natural).then_some((count, then_region, else_region))
 }
 
-/// The one element `step` writes to a list three of `params` hold.
-fn written(
-    source: &Program,
-    step: &Flat<'_>,
-    params: &[ValueId],
-    count: usize,
-) -> Option<(Counted, ValueId)> {
-    let mut writes = step.ops.iter().filter_map(|&(op, results)| {
+/// The one element `c` writes each time round to a list three of `params` hold.
+fn written(source: &Program, c: &Countdown<'_>, params: &[ValueId]) -> Option<(Counted, ValueId)> {
+    let mut writes = c.ops.ops.iter().filter_map(|&(op, results)| {
         let (operands, shape, end) = match op {
             Op::BufferPush { operands, shape } => (operands, shape, End::Front),
             Op::BufferAppend { operands, shape } => (operands, shape, End::Back),
@@ -515,7 +561,7 @@ fn written(
         let sequence = params.windows(3).position(|held| held == list)?;
         let counted = Counted {
             sequence,
-            count,
+            counts: c.counts.clone(),
             end,
             width: None,
             prefix: 0,
@@ -525,7 +571,8 @@ fn written(
         Some((counted, results[0]))
     });
     let write = writes.next()?;
-    let apart = write.0.sequence > count || write.0.sequence + 2 < count;
+    let held = write.0.sequence..write.0.sequence + 3;
+    let apart = c.counts.iter().all(|count| !held.contains(count));
     (writes.next().is_none() && apart).then_some(write)
 }
 
@@ -535,23 +582,29 @@ fn written(
 fn nested(
     p: &Program,
     body: RegionId,
-    c: &Countdown,
+    c: &Countdown<'_>,
     uses: &std::cell::OnceCell<Vec<usize>>,
 ) -> Option<(Counted, ValueId, RegionId)> {
     let params = p.values(p.region(body).params);
     let next = p.outgoing(c.step);
-    let (inner, args, results) = inner_loop(p, c, params)?;
+    let ([count], [done]) = (&c.counts[..], &c.done[..]) else {
+        return None;
+    };
+    let (inner, args, results) = inner_loop(p, c.step, *count, params)?;
     let inner_countdown = countdown(p, inner)?;
     let (mut plan, written) = counted(p, inner, &inner_countdown)?;
 
-    let width = params.iter().position(|&x| x == args[plan.count])?;
+    let [cols] = plan.counts[..] else {
+        return None;
+    };
+    let width = params.iter().position(|&x| x == args[cols])?;
     let at = params
         .windows(3)
         .position(|s| s == &args[plan.sequence..plan.sequence + 3])?;
     if next[width] != params[width]
         || &next[at..at + 3] != results
-        || !returns_builder(p, inner, inner_countdown.done, plan.sequence, 3)
-        || p.yielded(c.done) != Some(&params[at..at + 3])
+        || !returns_builder(p, inner, &inner_countdown, plan.sequence, 3)
+        || p.yielded(*done) != Some(&params[at..at + 3])
         || !matches!(p.region(body).terminator?.exit, Exit::Return | Exit::Break)
     {
         return None;
@@ -565,7 +618,7 @@ fn nested(
     {
         return None;
     }
-    plan.count = c.count;
+    plan.counts = vec![*count];
     plan.width = Some(width);
     plan.sequence = at;
     Some((plan, written, inner))
@@ -573,11 +626,12 @@ fn nested(
 
 fn inner_loop<'a>(
     p: &'a Program,
-    c: &Countdown,
+    outer: RegionId,
+    count: usize,
     params: &[ValueId],
 ) -> Option<(RegionId, &'a [ValueId], &'a [ValueId])> {
-    let next = p.outgoing(c.step);
-    let mut step = Flat::collect(p, c.step);
+    let next = p.outgoing(outer);
+    let mut step = Flat::collect(p, outer);
     let (
         Op::Loop {
             initial,
@@ -588,8 +642,8 @@ fn inner_loop<'a>(
     else {
         return None;
     };
-    if p.region(c.step).terminator?.exit != Exit::Continue
-        || !step.steps(next[c.count], Binary::Sub, params[c.count])
+    if p.region(outer).terminator?.exit != Exit::Continue
+        || !step.steps(next[count], Binary::Sub, params[count])
         || !step.ops.iter().all(|(op, _)| reckons(p, op))
         || results.len() != 3
     {

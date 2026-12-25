@@ -1,0 +1,35 @@
+error: `game` is already bound
+ --> a_name_bound_again_in_an_arm_or_by_a_pattern.fn:3:6
+  |
+1 | play(game, line) -> line is (
+  |      ---- bound here
+...
+3 |     (game, said) = (game + 1, 1)
+  |      ^^^^ the `game` outside this block would not change
+  |
+  = note: `game = f(game)` gives `game` its next value, in its own block
+  = help: give this value another name
+
+error: `game` is already bound
+ --> a_name_bound_again_in_an_arm_or_by_a_pattern.fn:7:5
+  |
+1 | play(game, line) -> line is (
+  |      ---- bound here
+...
+7 |     game = game + 0
+  |     ^^^^ the `game` outside this block would not change
+  |
+  = note: `game = f(game)` gives `game` its next value, in its own block
+  = help: give this value another name
+
+error: `a` is already bound
+  --> a_name_bound_again_in_an_arm_or_by_a_pattern.fn:15:6
+   |
+13 | swapped(a, more) -> (
+   |         - bound here
+...
+15 |     (a, c) = (a + 1, 2)
+   |      ^ the `a` outside this block would not change
+   |
+   = note: `a = f(a)` gives `a` its next value, in its own block
+   = help: give this value another name

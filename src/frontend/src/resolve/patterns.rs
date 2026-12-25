@@ -209,7 +209,10 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         *span,
-                        NameError::EqualityInAlternative { written },
+                        NameError::EqualityInAlternative {
+                            written,
+                            in_parameters: self.in_parameters,
+                        },
                     ));
                 }
                 if self.compared.is_none() {
