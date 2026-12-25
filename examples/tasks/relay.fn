@@ -5,7 +5,9 @@
 #     faun run examples/tasks/relay.fn -- 8080 9090
 
 import faun {Ip}
-import faun.host {Host, Address, TcpStream, Shared, both!, first!, each_at_once!, with_shared!}
+import faun.host {
+  Host, Address, TcpStream, Shared, both!, first!, each_at_once!, with_shared!
+}
 import news {News}
 
 main!(host) -> (
@@ -15,9 +17,9 @@ main!(host) -> (
     first!(
       |_| host.stop_requests.wait!(),
       |_| both!(
-        |_| Error(each_at_once!(1000, |_| listener.accept!(), |client|
+        |_| each_at_once!(1000, |_| listener.accept!(), |client|
           serve!(host, news, client)
-        )),
+        ),
         |_| both!(
           |_| relay_typed!(host, news),
           |_| watch!(host, news, at_port(args, 2, 9090), False),

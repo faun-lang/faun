@@ -130,12 +130,14 @@ draw!(host, room, out, number, view) -> (
   (ended, _) = with_shared!(tiles(view), |left|
     each_at_once!(cores, |_| left.change_when!(take_first), |tile| (
       shades = host.cores.run!(tile, render)
-      room.change!(|state| (state.count(|counts| {tiles: counts.tiles + 1, *counts}), {}))
+      room.change!(|state|
+        (state.count(|counts| {tiles: counts.tiles + 1, *counts}), {})
+      )
       _ = send!(out, Binary([U8.wrap(number), *place_of(tile), *shades]))
       {}
     ))
   )
-  if ended is Stopped return Error(Stopped)
+  if ended is Error(Stopped) return Error(Stopped)
   took = milliseconds(host.monotonic_clock.now!().since(started))
   send!(out, Text("{\"kind\":\"drawn\",\"took\":${took},\"cores\":${cores}}"))
 )

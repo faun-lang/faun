@@ -375,10 +375,10 @@ Crew = {
 }
 
 # Starts `run!(item)` for each item `next!` returns, at most `limit` at once. Ends, once
-# the tasks have, with the error `next!` returned.
-each_at_once! : (Nat, {} => Result(a, e), a => {}) => e
+# the tasks have, with the error `next!` returned, and never with `Ok`.
+each_at_once! : (Nat, {} => Result(a, e), a => {}) => Result(r, e)
 each_at_once!(limit, next!, run!) ->
-  in_task!({}, |_, standing| each_in_task!(limit, standing, next!, run!))
+  Error(in_task!({}, |_, standing| each_in_task!(limit, standing, next!, run!)))
 
 each_in_task! : (Nat, Standing, {} => Result(a, e), a => {}) => e
 each_in_task!(limit, standing, next!, run!) -> (

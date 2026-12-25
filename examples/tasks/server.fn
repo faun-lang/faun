@@ -17,9 +17,9 @@ main!(host) -> (
   (ended, tally) = with_shared!({begun: 0, answered: 0, cut: 0, open: 0}, |tally|
     first!(
       |_| host.stop_requests.wait!(),
-      |_| Error(each_at_once!(10000, |_| listener.accept!(), |client|
+      |_| each_at_once!(10000, |_| listener.accept!(), |client|
         serve!(host, tally, times, client)
-      )),
+      ),
     )
   )
   _ = listener.close!()

@@ -65,14 +65,12 @@ live!(host, room, pages, terminals, port) -> (
 
 # Everyone who connects.
 serve! : (Host, Shared(Room), TcpListener, TcpListener) => Result({}, _)
-serve!(host, room, pages, terminals) -> both!(
-  |_| Error(each_at_once!(1000, |_| pages.accept!(), |client|
-    serve_web!(host, room, client)
-  )),
-  |_| Error(each_at_once!(1000, |_| terminals.accept!(), |client|
+serve!(host, room, pages, terminals) -> first!(
+  |_| each_at_once!(1000, |_| pages.accept!(), |client| serve_web!(host, room, client)),
+  |_| each_at_once!(1000, |_| terminals.accept!(), |client|
     serve_terminal!(host, room, client)
-  )),
-).map(|_| {})
+  ),
+)
 
 # What the server does itself, in the terminal where it was started and over HTTP.
 attend! : (Host, Shared(Room), U16) => Result({}, _)

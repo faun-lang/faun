@@ -117,7 +117,7 @@ at_most!(host) -> (
       ),
     )
   )
-  "${ended == Finished} ${work}"
+  "${ended == Error(Finished)} ${work}"
 )
 
 abandoned! : Host => Str
@@ -172,9 +172,9 @@ count_up!((sender, count)) -> (
   sender.close!().size()
 )
 
-add_all! : (Host, Receiver(Nat), Nat) => Result(Nat, _)
-add_all!(host, receiver, total) -> receiver.receive!() is (
-  Ok(n) then add_all!(host, receiver, total + n)
+add_all! : (Receiver(Nat), Nat) => Result(Nat, _)
+add_all!(receiver, total) -> receiver.receive!() is (
+  Ok(n) then add_all!(receiver, total + n)
   Error(Ended) then Ok(total)
   Error(error) then Error(error)
 )
@@ -185,7 +185,7 @@ messages!(host) -> (
   host.workers.channel!() is Ok((sender, receiver)) else return "no channel"
   host.workers.start!((sender, 20000), count_up!) is (
     Ok(worker) then (
-      added = both!(|_| add_all!(host, receiver, 0), |_| after!(host, 1, "other"))
+      added = both!(|_| add_all!(receiver, 0), |_| after!(host, 1, "other"))
       _ = receiver.close!()
       left = worker.join!()
       "${added} ${left}"
@@ -246,7 +246,7 @@ exchanged!(host) -> (
   host.workers.channel!() is Ok((sender, receiver)) else return 0
   host.workers.start!((sender, 10), count_up!) is (
     Ok(worker) then (
-      added = add_all!(host, receiver, 0).ok_or(0)
+      added = add_all!(receiver, 0).ok_or(0)
       _ = receiver.close!()
       worker.join!()
       added

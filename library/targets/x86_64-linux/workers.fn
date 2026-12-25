@@ -84,11 +84,11 @@ Workers : [Workers].(
   )
 
   # Starts `run!(item)` for each item `next!` returns, at most `limit` at once. Ends, once
-  # they all have, with the error `next!` returned.
+  # they all have, with the error `next!` returned, and never with `Ok`.
   #
   # Does as `each_at_once!` does, but on every processor: each item goes to the one that
   # has the fewest. `next!` runs here.
-  each_at_once! : (Workers, Nat, {} => Result(a, e), a => {}) => e
+  each_at_once! : (Workers, Nat, {} => Result(a, e), a => {}) => Result(r, e)
   each_at_once!(workers, limit, next!, run!) ->
     on_every_processor!(workers, limit, next!, run!)
 
@@ -160,7 +160,7 @@ run_told!(told, value, work!) -> run_apart!((told, value), |(event, given)|
 
 # ---- Items for every processor
 
-on_every_processor! : (Workers, Nat, {} => Result(a, e), a => {}) => e
+on_every_processor! : (Workers, Nat, {} => Result(a, e), a => {}) => Result(r, e)
 on_every_processor!(workers, limit, next!, run!) -> (
   count = if is_tried!({}) then 1 else Cores.count!(Cores).min(limit)
   tally = if count < 2 then Error(0) else open_tally!(count)
@@ -168,9 +168,9 @@ on_every_processor!(workers, limit, next!, run!) -> (
     Error(_) then each_at_once!(limit, next!, run!)
     Ok(address) then (
       crews = {limit, tally: address, crews: []}
-      error = with_crews!(workers, crews, count, next!, run!)
+      ended = with_crews!(workers, crews, count, next!, run!)
       close_tally!(address, count)
-      error
+      ended
     )
   )
 )
@@ -179,7 +179,7 @@ on_every_processor!(workers, limit, next!, run!) -> (
 Crews = {limit: Nat, tally: U64, crews: List(U64)}
 
 # Starts so many more threads, and hands out the items once they have.
-with_crews! : (Workers, Crews, Nat, {} => Result(a, e), a => {}) => e
+with_crews! : (Workers, Crews, Nat, {} => Result(a, e), a => {}) => Result(r, e)
 with_crews!(_, crews, 0, next!, run!) ->
   if crews.crews == [] then each_at_once!(crews.limit, next!, run!)
   else handed_out!(crews, crews.crews.map(|_| 0), next!)
@@ -189,7 +189,7 @@ with_crews!(workers, crews, more, next!, run!) -> workers.channel!() is (
   Ok((Sender(to_crew), items)) then (
     at = crews.crews.size()
     channel = where_is(to_crew)
-    (_, error, _) = pair!(
+    (_, ended, _) = pair!(
       items,
       |given| workers.run!(given, |Receiver(from)| crew!(crews, at, from, run!)),
       |_| (
@@ -200,7 +200,7 @@ with_crews!(workers, crews, more, next!, run!) -> workers.channel!() is (
       |_| False,
     )
     close_empty!(Sender(to_crew).close!())
-    error
+    ended
   )
 )
 
@@ -232,7 +232,7 @@ next_item!(channel) -> try_receive!(channel) is (
 
 # Sends each item to the thread that has the fewest, given how many each was sent. Returns
 # the error that comes after the last, once each thread knows that there are no more.
-handed_out! : (Crews, List(Nat), {} => Result(a, e)) => e
+handed_out! : (Crews, List(Nat), {} => Result(a, e)) => Result(r, e)
 handed_out!(crews, sent, next!) -> (
   at = with_room!(crews, sent)
   next!({}) is (
@@ -243,7 +243,7 @@ handed_out!(crews, sent, next!) -> (
     )
     Error(error) then (
       for_each!(crews.crews, say_closed!)
-      error
+      Error(error)
     )
   )
 )

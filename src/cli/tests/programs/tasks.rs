@@ -110,19 +110,19 @@ fn each_item_runs_once_on_some_processor() {
     let source = "import faun.host {with_shared!}
 
         main!(host) -> (
-          (error, _) = with_shared!(0, |count| host.workers.each_at_once!(
+          (ended, _) = with_shared!(0, |count| host.workers.each_at_once!(
             7,
             |_| count.change!(|n| (n + 1, if n < 500 then Ok(n) else Error(Last(n)))),
             |n| host.println!(\"ran ${n}\"),
           ))
-          host.println!(\"${error}\")
+          host.println!(\"${ended}\")
           host.exit!(0)
         )";
     let package = Package::new("tasks-everywhere", source);
     let ran = support::faun(&["run"], &package.entry(), &[], b"");
     let expected: Vec<_> = (0..500).collect();
     assert_eq!(numbers_after("ran ", &ran.stdout), expected);
-    assert!(ran.stdout.ends_with("\nLast(500)\n"), "{}", ran.stdout);
+    assert!(ran.stdout.ends_with("\nError(Last(500))\n"), "{}", ran.stdout);
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn stop_reaches_items_on_every_processor() {
               clock.sleep!(Duration.of_milliseconds(50))?
               Error(Broken)
             ),
-            |_| Error(host.workers.each_at_once!(
+            |_| host.workers.each_at_once!(
               9,
               |_| (
                 clock.sleep!(Duration.zero)?
@@ -146,7 +146,7 @@ fn stop_reaches_items_on_every_processor() {
                 slept = clock.sleep!(Duration.of_seconds(60))
                 host.println!(\"${slept} ${n}\")
               ),
-            )),
+            ),
           ))
           host.println!(\"${started}\")
           host.println!(\"${ended}\")

@@ -25,11 +25,11 @@ main!(host) -> (
     else return host.exit!(1)
   _ = first!(
     |_| host.stop_requests.wait!(),
-    |_| Error(host.workers.each_at_once!(10000, |_| listener.accept!(), |client| (
+    |_| host.workers.each_at_once!(10000, |_| listener.accept!(), |client| (
       _ = converse!(host, client, ServerConnection.with_limits(default_limits))
       _ = client.close!()
       {}
-    ))),
+    )),
   )
   _ = listener.close!()
   host.exit!(0)
