@@ -11,6 +11,7 @@
 //! known and calls to recognized operations, so a skipped round can have
 //! had no effect and cannot have failed to finish.
 
+use super::recognised::Recognised;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -35,13 +36,13 @@ pub struct SequenceEquality {
 
 /// For each function, whether it passes over its two sequences' common
 /// first elements.
-pub(super) fn analyze(program: &Program, operations: &[Option<Operation>]) -> Vec<Prefix> {
+pub(super) fn analyze(program: &Program, recognised: &Recognised) -> Vec<Prefix> {
     (0..program.functions().len())
-        .map(|at| prefix(program, FnId::at(at), operations))
+        .map(|at| prefix(program, FnId::at(at), recognised))
         .collect()
 }
 
-fn prefix(program: &Program, id: FnId, operations: &[Option<Operation>]) -> Prefix {
+fn prefix(program: &Program, id: FnId, recognised: &Recognised) -> Prefix {
     let function = program.function(id);
     let (Some(body), &[left, right]) = (function.body(), program.params(id)) else {
         return Prefix::default();
@@ -63,7 +64,7 @@ fn prefix(program: &Program, id: FnId, operations: &[Option<Operation>]) -> Pref
         push,
         recursive,
     };
-    let proof = Proof::new(program, id, operations);
+    let proof = Proof::new(program, id, recognised);
     let skips = matches!(
         proof.clone().run(body, shape, Pair::Heads(Ordering::Equal)),
         Some(Value::Recursed)
@@ -134,7 +135,7 @@ struct Symbol(u32);
 struct Proof<'a> {
     program: &'a Program,
     id: FnId,
-    operations: &'a [Option<Operation>],
+    recognised: &'a Recognised,
     locals: Vec<Value>,
     /// The constructor and fields of each opaque value a match took apart.
     known: HashMap<Symbol, (CtorId, Vec<Value>)>,
@@ -308,7 +309,7 @@ impl Proof<'_> {
             let rests = self.rests.map(Value::Opaque);
             return (args == rests).then_some(Value::Recursed);
         }
-        let operation = self.operations.get(callee.index()).copied().flatten()?;
+        let operation = self.recognised.operation(callee)?;
         if args.contains(&Value::Recursed) {
             return None;
         }
@@ -351,11 +352,11 @@ impl Proof<'_> {
 }
 
 impl<'a> Proof<'a> {
-    fn new(program: &'a Program, id: FnId, operations: &'a [Option<Operation>]) -> Self {
+    fn new(program: &'a Program, id: FnId, recognised: &'a Recognised) -> Self {
         Self {
             program,
             id,
-            operations,
+            recognised,
             locals: Vec::new(),
             known: HashMap::new(),
             applied: HashMap::new(),

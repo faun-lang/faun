@@ -98,8 +98,8 @@ pub(super) fn once(program: &mut Program) {
 /// taking nothing, calling something, and not reaching themselves. One
 /// answering a type no value has never answers at all, and stands where
 /// the program cannot go, so it is left there.
-fn constants(program: &mut Program, entry: FnId, reached: &[bool]) -> Vec<FnId> {
-    let recognised = program.recognised().clone();
+fn constants(program: &Program, entry: FnId, reached: &[bool]) -> Vec<FnId> {
+    let recognised = program.recognised();
     let graph = program.graph();
     let pure = graph.pure(program, &recognised);
     let recursive = graph.recursive();
@@ -131,12 +131,12 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
     let mut budget = Budget::new(FoldLimits::default());
     let mut left = Vec::new();
     for id in candidates {
-        let operations = program.recognised().operations.clone();
+        let recognised = program.recognised();
         let body = program.function(id).body().expect("a constant has a body");
         budget.begin_definition();
         let evaluator = Evaluator {
             program,
-            operations: &operations,
+            recognised: &recognised,
         };
         let result = evaluator.body(body, Vec::new(), &mut budget);
         match result {
@@ -171,7 +171,7 @@ fn finishes(program: &Program, id: FnId, remaining: &mut u64) -> bool {
     });
     let evaluator = Evaluator {
         program,
-        operations: &program.recognition().operations,
+        recognised: &program.recognised(),
     };
     let body = program.function(id).body().expect("a constant has a body");
     let result = evaluator.body(body, Vec::new(), &mut budget);

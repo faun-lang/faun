@@ -1007,9 +1007,11 @@ fn operators_and_their_levels_are_counted() {
         .iter()
         .filter(|spelling| !spelling.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'));
     assert_eq!(punctuation.count(), 30, "{INVARIANT}");
-    let mut levels: Vec<u8> = spellings
+    let mut levels: Vec<_> = spellings
         .iter()
-        .filter_map(|spelling| super::grammar::precedence(terminal(&format!("\"{spelling}\""))))
+        .filter_map(|spelling| {
+            super::grammar::operators::level(terminal(&format!("\"{spelling}\"")))
+        })
         .collect();
     assert_eq!(levels.len(), 17, "infix operators: {INVARIANT}");
     levels.sort_unstable();
@@ -1050,7 +1052,7 @@ fn operands_stand_side_by_side_only_in_an_import() {
     }
     let grammar = Grammar::read(&parted);
     let begins_operand = |kind: Kind| {
-        super::grammar::can_begin_expr(kind)
+        kind.begins_expression()
             && !matches!(kind, Kind::Minus | Kind::Bang | Kind::EqEq | Kind::KwIf)
     };
     let mut pairs = Vec::new();

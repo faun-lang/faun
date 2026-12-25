@@ -26,7 +26,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::scoped::{self, Origin, is_empty};
 use super::walk::{TopMatch, split_arms, top_match};
 use super::{
@@ -36,7 +36,7 @@ use super::{
 
 /// Rewrite every reversal onto nothing of such a walk started on nothing.
 pub(crate) fn downward(program: &mut Program) {
-    let recognised = program.recognised().clone();
+    let recognised = program.recognised();
     let ids: Vec<FnId> = program
         .function_ids()
         .filter(|&id| !recognised.is_recognised(id))
@@ -109,7 +109,7 @@ fn reversed_walk(
     let Expr::Call(reverse, args) = program.expr(expr) else {
         return None;
     };
-    if recognised.sequences[reverse.index()] != Some(SequenceOperation::ReverseOnto) {
+    if recognised.sequence(reverse) != Some(SequenceOperation::ReverseOnto) {
         return None;
     }
     let &[list, onto] = program.atoms(args) else {
@@ -218,7 +218,7 @@ impl Counted {
         let unchanged = (0..arity)
             .filter(|at| !kept.contains(at))
             .all(|at| args[at].0.index() == at);
-        (recognised.sequences[append.index()] == Some(SequenceOperation::Append)
+        (recognised.sequence(append) == Some(SequenceOperation::Append)
             && onto.0.index() == built
             && unchanged
             && bindings.len() == worked_out)
@@ -260,7 +260,7 @@ fn added(
         by if kept.contains(&by) => return None,
         by => Step::Parameter(by, multiply(program, recognised, number)?),
     };
-    (recognised.operations[add.index()] == Some(Operation::Add)).then_some((add, step))
+    (recognised.operation(add) == Some(Operation::Add)).then_some((add, step))
 }
 
 /// The constant step `wrote` binds.

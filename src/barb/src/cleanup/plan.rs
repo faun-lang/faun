@@ -2,9 +2,9 @@
 
 use std::collections::VecDeque;
 
-use super::super::facts::Recognised;
 use super::super::index::Pool;
 use super::super::inert::Inert;
+use super::super::recognised::Recognised;
 use super::super::walk::operands;
 use super::super::{Body, Expr, ExprId, Local, Program};
 use super::order::{BodyAt, Lists, Writes};

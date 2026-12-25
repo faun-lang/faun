@@ -2,7 +2,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::facts::Recognised;
+use super::recognised::Recognised;
 use super::{Expr, ExprId, FnId, Program};
 
 /// Finds inert expressions, which can be removed if nothing uses their result.

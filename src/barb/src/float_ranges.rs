@@ -15,9 +15,10 @@ use std::collections::{HashMap, VecDeque};
 
 pub(crate) use magnitude::Magnitude;
 
-use super::facts::{Operation, Recognised, SequenceOperation};
+use super::facts::{Operation, SequenceOperation};
 use super::model::{Arm, Body, ConstId, Expr, ExprId, FnId, Local, Range, TypeId};
 use super::program::Program;
+use super::recognised::{Meaning, Recognised};
 use super::{Bounds, ConstantView, TypeShape};
 use crate::float::{Float, Format, Operation as FloatOp};
 
@@ -63,7 +64,10 @@ pub(crate) fn analyze(
     recognised: &Recognised,
     bounds: &dyn Fn(ExprId) -> Bounds,
 ) -> FloatRanges {
-    if recognised.floats.iter().all(Option::is_none) {
+    if !recognised
+        .iter()
+        .any(|(_, meaning)| matches!(meaning, Meaning::Float(_)))
+    {
         return FloatRanges::default();
     }
     let mut analysis = Analysis::new(program, recognised, bounds);
@@ -105,12 +109,7 @@ fn parameters(
     // A type is a float where a float operation returns it.
     let formats: HashMap<TypeId, Format> = program
         .function_ids()
-        .filter_map(|id| {
-            Some((
-                program.function(id).result,
-                recognised.floats[id.index()]?.format,
-            ))
-        })
+        .filter_map(|id| Some((program.function(id).result, recognised.float(id)?.format)))
         .collect();
     program
         .function_ids()
@@ -505,15 +504,15 @@ impl<'a> Walk<'a, '_> {
             .map(|atom| scope[atom.0.index()])
             .collect();
         let recognised = self.analysis.recognised;
-        if let Some(float) = recognised.floats[callee.index()] {
+        if let Some(float) = recognised.float(callee) {
             return self.float(id, float, &args, scope);
         }
-        if let (Some(operation), &[a, b]) = (recognised.operations[callee.index()], &args[..]) {
+        if let (Some(operation), &[a, b]) = (recognised.operation(callee), &args[..]) {
             let value = self.add(Value::Natural(operation, a, b), Magnitudes::ANY);
             self.magnitudes[value] = self.preserved(value);
             return value;
         }
-        if recognised.sequences[callee.index()] == Some(SequenceOperation::Drop)
+        if recognised.sequence(callee) == Some(SequenceOperation::Drop)
             && let Value::List(list) | Value::Dropped(list) = self.values[args[0]]
         {
             return self.add(Value::Dropped(list), Magnitudes::ANY);

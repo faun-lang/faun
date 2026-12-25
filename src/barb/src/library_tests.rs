@@ -1,6 +1,7 @@
 use super::budget::Budget;
 use super::constant::OwnedConstant;
 use super::evaluate::Evaluator;
+use super::recognised::Recognised;
 use super::*;
 use num_bigint::BigUint;
 
@@ -8,7 +9,7 @@ use num_bigint::BigUint;
 /// magnitude) and a pair of numbers (a product) over it.
 struct Library {
     program: Program,
-    operations: Vec<Option<Operation>>,
+    recognised: Recognised,
 }
 
 impl Library {
@@ -121,10 +122,10 @@ impl Library {
         p.set_entry(main);
 
         validate(&p).unwrap();
-        let operations = arithmetic::recognise(&p);
+        let recognised = arithmetic::recognise(&p);
         Self {
             program: p,
-            operations,
+            recognised,
         }
     }
 
@@ -146,7 +147,7 @@ impl Library {
         );
         Evaluator {
             program: &self.program,
-            operations: &self.operations,
+            recognised: &self.recognised,
         }
         .body(
             self.program.function(id).body().unwrap(),
@@ -212,7 +213,7 @@ fn same(actual: &OwnedConstant, expected: &OwnedConstant) {
 #[test]
 fn evaluates_without_arithmetic_recognition() {
     let mut lib = Library::new();
-    lib.operations.fill(None);
+    lib.recognised = Recognised::default();
     for a in -3i64..=3 {
         for b in -3i64..=3 {
             let args = [lib.integer(a), lib.integer(b)];
@@ -429,7 +430,7 @@ fn naming_probe(names: ProbeNames) -> (Program, FnId) {
 /// counted up and put before `rest`, one element at a time.
 struct Lists {
     program: Program,
-    operations: Vec<Option<Operation>>,
+    recognised: Recognised,
     list: TypeId,
     nth: FnId,
     count_down: FnId,
@@ -451,10 +452,10 @@ impl Lists {
         p.define(main, |b, _| b.con(zero, &[]));
         p.set_entry(main);
         validate(&p).unwrap();
-        let operations = arithmetic::recognise(&p);
+        let recognised = arithmetic::recognise(&p);
         Self {
             program: p,
-            operations,
+            recognised,
             list,
             nth,
             count_down,
@@ -505,7 +506,7 @@ impl Lists {
     ) -> Result<OwnedConstant, evaluate::CannotFold> {
         Evaluator {
             program: &self.program,
-            operations: &self.operations,
+            recognised: &self.recognised,
         }
         .call(function, args.to_vec(), budget)
     }
