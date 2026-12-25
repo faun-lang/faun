@@ -1833,8 +1833,10 @@ impl FunctionWalk<'_> {
         self.defined.truncate(level);
         self.coordinates.truncate(level);
         self.exact.truncate(level);
-        self.destructured
-            .retain(|arm| arm.fields.iter().all(|&field| field < level));
+        // The arms still open bind their fields in order of level.
+        while (self.destructured.last()).is_some_and(|arm| arm.fields.last() >= Some(&level)) {
+            self.destructured.pop();
+        }
     }
 
     fn record_of(&self, value: Var) -> Option<Rc<Record>> {
