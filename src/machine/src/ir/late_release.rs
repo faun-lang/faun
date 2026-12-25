@@ -12,7 +12,8 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::ownership::{Addresses, Liveness};
+use super::liveness::{Liveness, Readings};
+use super::ownership::Addresses;
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Op, Program, RegionId, Terminator, ValueId};
 
@@ -20,11 +21,11 @@ use super::{Binary, Builder, Op, Program, RegionId, Terminator, ValueId};
 /// if any can.
 #[must_use]
 pub(crate) fn late_releases(source: &Program) -> Option<Program> {
-    let addresses = Addresses::of(source);
+    let readings = Readings::of(source, &Addresses::of(source));
     let uses = source.use_counts();
     let mut waits = HashMap::default();
     for region in source.regions.ids() {
-        waits_in(source, region, (&addresses, &uses), &mut waits);
+        waits_in(source, region, (&readings, &uses), &mut waits);
     }
     if waits.is_empty() {
         return None;
@@ -45,7 +46,7 @@ pub(crate) fn late_releases(source: &Program) -> Option<Program> {
 fn waits_in(
     source: &Program,
     region: RegionId,
-    (addresses, uses): (&Addresses, &[usize]),
+    (readings, uses): (&Readings, &[usize]),
     waits: &mut HashMap<ValueId, (ValueId, ValueId)>,
 ) {
     let steps: Vec<(&Op, &[ValueId])> = source.walk(region).collect();
@@ -54,7 +55,7 @@ fn waits_in(
         let Some(address) = released(source, op) else {
             continue;
         };
-        let live = live.get_or_insert_with(|| Liveness::of(source, region, addresses));
+        let live = live.get_or_insert_with(|| readings.liveness(source, region));
         let (mut first, mut last) = (None, None);
         for (past, &(op, results)) in steps.iter().enumerate().skip(at + 1) {
             // A constant is written where it is read, and what nothing
@@ -105,7 +106,7 @@ fn waits_past(
     source: &Program,
     op: &Op,
     at: usize,
-    live: &Liveness,
+    live: &Liveness<'_>,
     address: ValueId,
     steps: &[(&Op, &[ValueId])],
 ) -> Wait {

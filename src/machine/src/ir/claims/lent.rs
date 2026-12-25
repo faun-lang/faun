@@ -14,7 +14,8 @@
 //! it.
 
 use super::{Placing, Scope, Site, top};
-use crate::ir::ownership::{self, Liveness, managed};
+use crate::ir::liveness::Liveness;
+use crate::ir::ownership::{self, managed};
 use crate::ir::{Builder, Op, RegionId, ValueId};
 
 /// A value that needs no claim while the function's claim to `root` lasts.
@@ -54,13 +55,13 @@ struct Entered {
 }
 
 impl Entered {
-    fn idle(live: &Liveness, held: &Lent) -> bool {
+    fn idle(live: &Liveness<'_>, held: &Lent) -> bool {
         live.dead(held.value, None) && live.dead(held.root, None)
     }
 
     /// Whether `holder` holds a value to claim, itself or through holders
     /// the region does not read.
-    fn holds(&self, live: &Liveness, holder: ValueId) -> bool {
+    fn holds(&self, live: &Liveness<'_>, holder: ValueId) -> bool {
         self.lent.iter().any(|held| {
             held.holder == holder
                 && (self.claimed.contains(&held.value)
@@ -70,7 +71,7 @@ impl Entered {
 
     /// Note the holders to take apart: those holding a value to claim,
     /// down from each root given up on entry.
-    fn take_apart(&mut self, live: &Liveness) {
+    fn take_apart(&mut self, live: &Liveness<'_>) {
         loop {
             let reached =
                 |held: &Lent| held.holder == held.root || self.apart.contains(&held.holder);
@@ -89,7 +90,7 @@ impl Entered {
 
     /// Whether the region gives `holder` up on entry: a root it does not
     /// read, or a holder taken apart.
-    fn gives_up(&self, live: &Liveness, holder: ValueId) -> bool {
+    fn gives_up(&self, live: &Liveness<'_>, holder: ValueId) -> bool {
         let root = |lent: &Lent| lent.root == holder && live.dead(holder, None);
         self.apart.contains(&holder) || self.lent.iter().any(root)
     }
@@ -102,7 +103,7 @@ impl Placing<'_> {
         &self,
         b: &mut Builder,
         scopes: &mut [Scope],
-        live: &Liveness,
+        live: &Liveness<'_>,
         holder: ValueId,
         value: ValueId,
     ) {
@@ -153,7 +154,7 @@ impl Placing<'_> {
     fn lender(
         &self,
         scopes: &[Scope],
-        live: &Liveness,
+        live: &Liveness<'_>,
         holder: ValueId,
         value: ValueId,
     ) -> Option<ValueId> {
@@ -176,7 +177,7 @@ impl Placing<'_> {
     fn lends_built(
         &self,
         scopes: &[Scope],
-        live: &Liveness,
+        live: &Liveness<'_>,
         at: usize,
         built: ValueId,
         old: ValueId,
@@ -194,7 +195,13 @@ impl Placing<'_> {
     /// Whether `region`, holding a claim to `root`, reads `value` only
     /// while it still does: before its last use of `root`, or in the arms
     /// of the branch that is that last use, which each decide on entry.
-    fn outlasts(&self, region: RegionId, live: &Liveness, root: ValueId, value: ValueId) -> bool {
+    fn outlasts(
+        &self,
+        region: RegionId,
+        live: &Liveness<'_>,
+        root: ValueId,
+        value: ValueId,
+    ) -> bool {
         let branches = |at: usize| matches!(self.source().ops(region).get(at), Some(Op::If { .. }));
         match (live.last(value), live.last(root)) {
             (None, _) => true,
@@ -206,7 +213,7 @@ impl Placing<'_> {
     /// Whether the last use of `value` in `region` is an instruction of
     /// its own that takes a claim to it: the value is then claimed where
     /// it is met, and that use moves the claim, as for a borrowed one.
-    fn taken_last(&self, region: RegionId, live: &Liveness, value: ValueId) -> bool {
+    fn taken_last(&self, region: RegionId, live: &Liveness<'_>, value: ValueId) -> bool {
         let source = self.source();
         let last = live.last_single_use(value);
         let Some((op, results)) = last.and_then(|last| source.walk(region).nth(last)) else {
@@ -224,7 +231,12 @@ impl Placing<'_> {
     /// Claim, on entering a region, each lent value it reads after giving
     /// up or handing on the claim that lent it. The claims come first, so
     /// that claim is still held where they are taken.
-    pub(super) fn claim_outlasting(&self, b: &mut Builder, scopes: &mut [Scope], live: &Liveness) {
+    pub(super) fn claim_outlasting(
+        &self,
+        b: &mut Builder,
+        scopes: &mut [Scope],
+        live: &Liveness<'_>,
+    ) {
         let (scope, outer) = scopes.split_last_mut().expect("a region being walked");
         if scope.claim.is_empty() {
             return;
@@ -267,7 +279,7 @@ impl Placing<'_> {
         &self,
         b: &mut Builder,
         scope: &mut Scope,
-        live: &Liveness,
+        live: &Liveness<'_>,
         entered: &Entered,
     ) {
         let held_in = |holder: ValueId| {
