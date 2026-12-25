@@ -812,15 +812,40 @@ with_index_from([head, *tail], at) -> [(at, head), *with_index_from(tail, at + 1
 # neighbouring sorted runs of `width` out of one list into the other, and the
 # two change places. No element is read from the list it is written to: a list
 # of short strings keeps them in its own buffer, and a write to it while one
-# of them is held copies the list. Sorting runs of 8 by insertion first ran 9%
-# to 13% fewer instructions on numbers, and copied such a list at every move.
+# of them is held copies the list. Sorting runs of 8 by insertion copied such a
+# list at every move.
 #
 # The first pass reads and writes the same list, so it makes a copy. It is kept
 # out of the loop, where the list would still count as shared in the second pass
-# and be copied again.
+# and be copied again. Asking whether fewer than 16 elements are in order takes
+# too many of the comparisons that sorting them does.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
+merge_sort(values, key) if values.size() >= 16 & rises(values, key, 1) then values
+merge_sort(values, key) if values.size() >= 16 & falls(values, key, 1) then values.reverse()
 merge_sort(values, key) ->
-  merge_runs(merge_pass(values, values, key, 1, 0), values, key, 2)
+  merge_runs(sort_pairs(values, values, key, 0), values, key, 2)
+
+rises : (List(a), a -> k, Nat) -> Bool where Ordered(k)
+rises(values, key, next) -> (
+  values.get(next - 1) is Ok(before) & values.get(next) is Ok(after) else return True
+  if key(before) <= key(after) then rises(values, key, next + 1) else False
+)
+
+# Whether each element is less than the one before. Then no two are equal, and
+# reversing the list is a stable sort.
+falls : (List(a), a -> k, Nat) -> Bool where Ordered(k)
+falls(values, key, next) -> (
+  values.get(next - 1) is Ok(before) & values.get(next) is Ok(after) else return True
+  if key(before) > key(after) then falls(values, key, next + 1) else False
+)
+
+sort_pairs : (List(a), List(a), a -> k, Nat) -> List(a) where Ordered(k)
+sort_pairs(from, into, key, start) -> (
+  from.get(start) is Ok(lower) & from.get(start + 1) is Ok(upper) else return into
+  into = if key(lower) <= key(upper) then into
+    else into.set(start, upper).set(start + 1, lower)
+  sort_pairs(from, into, key, start + 2)
+)
 
 merge_runs : (List(a), List(a), a -> k, Nat) -> List(a) where Ordered(k)
 merge_runs(values, _, _, width) if width >= values.size() then values
@@ -873,6 +898,17 @@ expect ["a"].join(", ") == "a"
   & [[1], [], [2]].join([0]) == [1, 0, 0, 2]
 expect [0].drop(1).sort().is_empty()
 expect [5, 3, 9, 1, 5, 6, 2, 8, 7, 4, 0].sort() == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9]
+expect List.range(20).sort() == List.range(20)
+  & List.range(20).reverse().sort() == List.range(20)
+  & List.range(19).map(|n| n * 7 % 19).sort() == List.range(19)
+# Equal elements keep their order in lists that rise and that nearly fall.
+expect List.range(20).sort_on(|n| n / 3) == List.range(20)
+  & List.range(20).sort_on(|n| 1 - n / 10) == [
+    10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
+  ]
+  & List.range(18).reverse().sort_on(|n| n / 9) == [
+    8, 7, 6, 5, 4, 3, 2, 1, 0, 17, 16, 15, 14, 13, 12, 11, 10, 9
+  ]
 expect [1, 20, 3].inspect() == "[1, 20, 3]"
   & [0].drop(1).inspect() == "[]"
   & "${[[1], []]}" == "[[1], []]"
