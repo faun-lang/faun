@@ -288,7 +288,11 @@ impl Environment {
     }
 
     /// Snapshots store resolved types.
+    ///
+    /// # Panics
+    /// Panics if a definition's type has a variable that a use could still bind.
     pub(crate) fn close(&mut self) {
+        assert!(self.open.is_empty(), "a library's types are all known");
         let infer = &self.infer;
         let close = |scheme: &mut Scheme| scheme.ty = infer.resolve(scheme.ty);
         self.values.values_mut().for_each(close);

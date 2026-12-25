@@ -129,11 +129,33 @@ pub(super) struct Scheme {
     pub(super) ty: Ty,
 }
 
+/// What each variable is bound to. Those of a library read from a snapshot are
+/// generic, so nothing binds them and they have no place here.
+#[derive(Debug, Default)]
+struct Links {
+    generic: usize,
+    links: Vec<Option<Ty>>,
+}
+
+impl Links {
+    const fn len(&self) -> usize {
+        self.generic + self.links.len()
+    }
+
+    fn get(&self, id: u32) -> Option<Ty> {
+        self.links[index(id).checked_sub(self.generic)?]
+    }
+
+    fn set(&mut self, id: u32, link: Option<Ty>) {
+        self.links[index(id) - self.generic] = link;
+    }
+}
+
 /// A resolved snapshot needs only the next variable IDs to resume inference.
 #[derive(Debug, Default)]
 pub(super) struct Infer {
     /// Cache resolved links so a chain is walked once.
-    links: RefCell<Vec<Option<Ty>>>,
+    links: RefCell<Links>,
     next_rigid: u32,
     /// Row tails that only callers could fill: each ends a row that some
     /// expression built, so the value has none but the tags already there.
@@ -156,9 +178,10 @@ impl Infer {
         self.mode = BindingMode::Probe;
         let result = trial(self);
         for id in self.trail.drain(bound..) {
-            self.links.get_mut()[index(id)] = None;
+            self.links.get_mut().set(id, None);
         }
-        self.links.get_mut().truncate(variables);
+        let links = self.links.get_mut();
+        links.links.truncate(variables - links.generic);
         self.forget_marked_since(marked, variables);
         if let (Some(labels), Some(merged)) = (&mut self.labels, merged) {
             labels.merged.truncate(merged);
@@ -197,13 +220,13 @@ impl Infer {
         if self.mode == BindingMode::Probe {
             self.trail.push(id);
         }
-        self.links.get_mut()[index(id)] = Some(ty);
+        self.links.get_mut().set(id, Some(ty));
     }
 
     pub(super) fn fresh(&mut self) -> Ty {
         let links = self.links.get_mut();
         let id = u32::try_from(links.len()).expect("fewer than 2^32 inference variables");
-        links.push(None);
+        links.links.push(None);
         Ty::var(id)
     }
 
@@ -231,13 +254,13 @@ impl Infer {
         }
         match ty.view() {
             View::Var(id) => {
-                let Some(link) = self.links.borrow()[index(id)] else {
+                let Some(link) = self.links.borrow().get(id) else {
                     return ty;
                 };
                 let resolved = self.resolve(link);
                 // Do not cache a link resolved through temporary bindings.
                 if self.mode == BindingMode::Commit && resolved != link {
-                    self.links.borrow_mut()[index(id)] = Some(resolved);
+                    self.links.borrow_mut().set(id, Some(resolved));
                 }
                 resolved
             }
@@ -724,9 +747,12 @@ impl Serialize for Infer {
 
 impl<'de> Deserialize<'de> for Infer {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let (variables, next_rigid) = <(usize, u32)>::deserialize(deserializer)?;
+        let (generic, next_rigid) = <(usize, u32)>::deserialize(deserializer)?;
         Ok(Self {
-            links: RefCell::new(vec![None; variables]),
+            links: RefCell::new(Links {
+                generic,
+                links: Vec::new(),
+            }),
             next_rigid,
             trail: Vec::new(),
             marked: Vec::new(),
