@@ -267,63 +267,80 @@ impl Infer {
             View::Rigid(_) => ty,
             View::Named(name, arguments) => {
                 let resolved = self.resolve_all(arguments);
-                if resolved == arguments {
-                    return ty;
-                }
-                Ty::named(name, resolved)
+                resolved.map_or(ty, |resolved| Ty::named(name, resolved))
             }
             View::Function(parameters, result) => {
-                let (resolved, resolved_result) =
-                    (self.resolve_all(parameters), self.resolve(result));
-                if resolved == parameters && resolved_result == result {
+                let resolved = self.resolve_all(parameters);
+                let resolved_result = self.resolve(result);
+                if resolved.is_none() && resolved_result == result {
                     return ty;
                 }
+                let resolved = resolved.unwrap_or_else(|| parameters.to_vec());
                 Ty::function(resolved, ty.arrow(), resolved_result)
             }
             // Flatten a linked tail into the row so only an unbound tail can
             // remain.
             View::Variants(tags, tail) => {
+                let resolved_tail = tail.map(|tail| self.resolve(tail));
+                let resolved = tags.iter().map(|(_, fields)| self.resolve_all(fields));
+                let resolved: Vec<_> = resolved.collect();
+                if resolved_tail == tail && resolved.iter().all(Option::is_none) {
+                    return ty;
+                }
                 let mut tags: Vec<_> = tags
                     .iter()
-                    .map(|(name, fields)| (*name, self.resolve_all(fields)))
+                    .zip(resolved)
+                    .map(|((name, fields), resolved)| {
+                        (*name, resolved.unwrap_or_else(|| fields.to_vec()))
+                    })
                     .collect();
-                let tail = tail.map(|tail| self.resolve(tail));
-                let tail = match tail.map(Ty::view) {
+                let tail = match resolved_tail.map(Ty::view) {
                     Some(View::Variants(more, rest)) => {
                         tags.extend(more.iter().map(|(name, fields)| (*name, fields.to_vec())));
                         rest
                     }
-                    _ => tail,
+                    _ => resolved_tail,
                 };
                 Ty::variants(tags, tail)
             }
             View::Record(fields, tail) => {
-                let mut fields: Vec<_> = fields
+                let resolved_tail = tail.map(|tail| self.resolve(tail));
+                let resolved = fields
                     .iter()
-                    .map(|(name, field)| (*name, self.resolve(*field)))
-                    .collect();
-                let tail = tail.map(|tail| self.resolve(tail));
-                let tail = match tail.map(Ty::view) {
+                    .map(|(name, field)| (*name, self.resolve(*field)));
+                let resolved: Vec<_> = resolved.collect();
+                if resolved_tail == tail && resolved == fields {
+                    return ty;
+                }
+                let mut fields = resolved;
+                let tail = match resolved_tail.map(Ty::view) {
                     Some(View::Record(more, rest)) => {
                         fields.extend_from_slice(more);
                         rest
                     }
-                    _ => tail,
+                    _ => resolved_tail,
                 };
                 Ty::record(fields, tail)
             }
-            View::Tuple(members) => {
-                let resolved = self.resolve_all(members);
-                if resolved == members {
-                    return ty;
-                }
-                Ty::tuple(resolved)
-            }
+            View::Tuple(members) => self.resolve_all(members).map_or(ty, Ty::tuple),
         }
     }
 
-    fn resolve_all(&self, types: &[Ty]) -> Vec<Ty> {
-        types.iter().map(|ty| self.resolve(*ty)).collect()
+    /// The types resolved, unless they all are already.
+    fn resolve_all(&self, types: &[Ty]) -> Option<Vec<Ty>> {
+        let mut resolved: Option<Vec<Ty>> = None;
+        for (at, &old) in types.iter().enumerate() {
+            let new = self.resolve(old);
+            if new != old && resolved.is_none() {
+                let mut before = Vec::with_capacity(types.len());
+                before.extend_from_slice(&types[..at]);
+                resolved = Some(before);
+            }
+            if let Some(resolved) = &mut resolved {
+                resolved.push(new);
+            }
+        }
+        resolved
     }
 
     pub(super) fn unify(
