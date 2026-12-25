@@ -224,7 +224,7 @@ Nat : [Zero, Succ(Nat)].(
 
   # Computes the bitwise or of two naturals, setting each bit that either has.
   #
-  # Written `|`. Like `and`, it is one instruction on a word.
+  # Written `|`. See also `and` and `xor`.
   or : (Nat, Nat) -> Nat
   or(a, b) -> or_bits(a, b, 1, 0)
   expect (12 | 10) == 14
@@ -232,7 +232,7 @@ Nat : [Zero, Succ(Nat)].(
   # Computes the bitwise exclusive or of two naturals, setting each bit that
   # exactly one has.
   #
-  # Written `^`. Like `and`, it is one instruction on a word.
+  # Written `^`. See also `and` and `or`.
   xor : (Nat, Nat) -> Nat
   xor(a, b) -> xor_bits(a, b, 1, 0)
   expect (12 ^ 10) == 6
