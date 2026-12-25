@@ -1,12 +1,12 @@
-//! The rules of `docs/diagnostics.md` that need no judgement, checked as a
-//! message is made, so that a debug build stops at one that breaks them.
+//! Checks the rules of `docs/diagnostics.md` that code can check, such as the
+//! length of a message. A debug build panics when a message breaks one.
 
 /// The most characters of a message, without its code.
 pub(super) const MESSAGE: usize = 80;
 /// The most characters of a label, a note or a help, without its code.
 pub(super) const DETAIL: usize = 120;
 
-/// Words that no message has a use for.
+/// Words and phrases that no message may contain.
 const UNUSED_WORDS: [&str; 24] = [
     "answers",
     "asks",
@@ -68,8 +68,9 @@ fn broken_rule(sentence: &str, longest: usize) -> Option<String> {
     }
 }
 
-/// The sentence without its code, and without what a colon joins to it, which
-/// is a program or the system's own words.
+/// Returns the sentence without the code in backticks, and without anything
+/// after a colon. The text after a colon is a program or the operating system's
+/// words.
 fn prose(sentence: &str) -> String {
     let mut prose = String::new();
     for part in sentence.split('`').step_by(2) {

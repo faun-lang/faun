@@ -43,6 +43,8 @@ mod likely;
 mod lines;
 pub mod literal;
 mod nearby;
+mod patterns;
+mod placement;
 mod reordered;
 mod unexpected;
 pub mod ungrouped;
@@ -158,20 +160,20 @@ pub fn parse_file(source: &str) -> Result<ParsedFile<'_>, lex::SourceTooLarge> {
 
 fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> ParsedFile<'_> {
     let grammar::File {
-        mut module,
-        first_error,
+        module,
+        first_item_error,
         mut errors,
         joints,
     } = file;
     // Broken lines take precedence over errors that need a complete tree.
     if errors.is_empty() {
-        errors.extend(first_error.or_else(|| validate_module(&mut module, &tokens, source).err()));
+        errors.extend(first_item_error.or_else(|| validate_module(&module, &tokens, source).err()));
     } else {
         brackets::blame(&mut errors, &tokens, source);
     }
     let mut discarded = Vec::new();
     if errors.is_empty() {
-        for discard in lines::discarded_values(&module.tree, source) {
+        for discard in placement::discarded_values(&module.tree, source) {
             let mistake = foreign_line(&discard.error, &joints, &tokens, source);
             if mistake.is_some() || discard.is_certain {
                 errors.push(mistake.unwrap_or(discard.error));
@@ -207,11 +209,11 @@ fn foreign_line(
 }
 
 fn validate_module(
-    module: &mut Module,
+    module: &Module,
     tokens: &[lex::Token],
     source: &str,
 ) -> Result<(), SyntaxError> {
-    lines::validate(&module.items, &mut module.tree, source)?;
+    placement::validate(&module.items, &module.tree, source)?;
     reordered::validate(tokens, source)?;
     literal::validate(tokens, source)
 }

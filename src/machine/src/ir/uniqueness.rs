@@ -1234,6 +1234,7 @@ const fn is_buffer_read_barrier(op: Op) -> bool {
             | Op::Convert { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::SwapBytes { .. }
             | Op::Truncate { .. }
             | Op::If { .. }
     )

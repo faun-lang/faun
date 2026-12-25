@@ -1,5 +1,5 @@
-//! The `faun-fuzz` command: generate random Faun programs, run each every
-//! way the compiler can, and write down where two ways disagree.
+//! The `faun-fuzz` command. It generates random Faun programs, runs each one in
+//! every configuration, and writes down those whose results disagree.
 
 mod campaign;
 mod compare;
@@ -52,7 +52,8 @@ fn show(seed: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// What a run starts to evaluate one program apart from itself.
+/// Evaluates one program. A run starts this command as a separate process, so
+/// that it can stop an evaluation that hangs or takes too much memory.
 fn interpret(source: &str, schedule: &str, size: &str, fuel: &str) -> Result<ExitCode, String> {
     let schedule = match schedule {
         "run" => reference::Schedule::Run,
@@ -68,7 +69,7 @@ fn number(text: &str) -> Result<u64, String> {
         .map_err(|_| format!("`{text}` is not a number\n{USAGE}"))
 }
 
-/// A command's options: each a name, then its value.
+/// A command's options, each with a name and a value.
 struct Options(Vec<(String, String)>);
 
 impl Options {
@@ -93,7 +94,7 @@ impl Options {
         self.take(name).map_or(Ok(default), |value| number(&value))
     }
 
-    /// The bytes one run of a generated program may hold.
+    /// The bytes that one run of a generated program may use.
     fn memory(&mut self) -> Result<u64, String> {
         Ok(self.number("--memory-mb", 256)? << 20)
     }
@@ -120,7 +121,7 @@ impl Options {
     }
 
     /// # Errors
-    /// Names an option the command does not have.
+    /// Reports an option that the command does not have.
     fn finish(self) -> Result<(), String> {
         self.0.first().map_or(Ok(()), |(name, _)| {
             Err(format!("unknown option `{name}`\n{USAGE}"))
@@ -128,8 +129,8 @@ impl Options {
     }
 }
 
-/// Checks the compiler's targets against each other, or, given an
-/// incumbent, the compiler against the incumbent.
+/// Checks the compiler's targets against the reference. With `--incumbent`,
+/// compares the compiler with another one instead.
 fn run(mut options: Options) -> Result<ExitCode, String> {
     let beside = std::env::current_exe().map_err(|error| error.to_string())?;
     let faun = options
@@ -141,8 +142,8 @@ fn run(mut options: Options) -> Result<ExitCode, String> {
     }
 }
 
-/// A copy of the compiler at `faun` in `work`, so that a build of the
-/// checkout during a run neither removes it nor changes it.
+/// Copies the compiler at `faun` into `work`. The run uses the copy, so
+/// building the checkout meanwhile doesn't affect it.
 fn kept(faun: &Path, work: &Path, name: &str) -> Result<PathBuf, String> {
     let copy = work.join(name);
     std::fs::create_dir_all(work)

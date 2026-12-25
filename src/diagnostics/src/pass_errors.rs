@@ -4,7 +4,7 @@ use crate::diagnostic::{Advised as _, Diagnostic, PassError};
 use crate::{ModuleId, Source};
 use std::collections::BTreeSet;
 
-/// How many errors of a file or a pass are shown.
+/// The most errors that are shown for a file or a pass.
 pub const ERRORS_SHOWN: usize = 20;
 
 #[derive(Debug, Default)]
@@ -59,8 +59,9 @@ impl PassErrors {
         first
     }
 
-    /// Keeps the first of the errors that one change mends, and names the
-    /// lines of the others. A rewrite is of its own error's code.
+    /// Joins errors that one change fixes. The first error is kept and gets a
+    /// note with the lines of the others. An error with a rewrite is not joined
+    /// to an earlier one, because the rewrite shows that error's own code.
     fn join_repeated<'s>(&mut self, source: impl Fn(ModuleId) -> &'s Source) {
         let mut kept: Vec<PassError> = Vec::with_capacity(self.0.len());
         let mut repeats: Vec<Vec<PassError>> = Vec::with_capacity(self.0.len());
@@ -89,7 +90,7 @@ impl PassErrors {
     }
 }
 
-/// Notes the lines of `repeats`, where they are not the error's own.
+/// Adds a note with the lines of `repeats`, except the line of `error` itself.
 fn name_lines(error: PassError, repeats: &[PassError], text: &str) -> PassError {
     let line = |error: &PassError| {
         let start = usize::try_from(error.at.span.start).expect("u32 fits usize");

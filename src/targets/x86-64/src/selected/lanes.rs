@@ -2,7 +2,7 @@
 //! it is known to need no more than there are.
 
 use faun_machine::ir::Binary;
-use faun_machine::ir::byte_lanes::{Chunk, Step};
+use faun_machine::ir::byte_lanes::{Chunk, Goal, Run, Step, Taken};
 
 use super::VECTORS;
 use crate::machine::{Packed, Reg, Words};
@@ -69,15 +69,114 @@ const fn reads_none(step: Step) -> bool {
 ///
 /// A number of float lanes that is the same in all of them has its register
 /// to itself if it can, so that a loop may set it once.
-pub(in crate::selected) fn registers(chunk: &Chunk) -> Option<Vec<Reg>> {
-    let assigned = |steady| assigned(&chunk.steps, chunk.stored, steady);
-    let steady = chunk.format.and_then(|_| assigned(true));
-    steady.or_else(|| assigned(false))
+pub(in crate::selected) fn registers(chunk: &Chunk, stored: usize) -> Option<Vec<Reg>> {
+    let assigned = |steady| assigned(&chunk.steps, &[stored], &VECTORS, steady);
+    let floats = |step: &Step| matches!(step, Step::Broadcast(_));
+    let steady = chunk.format.and_then(|_| assigned(floats));
+    steady.or_else(|| assigned(|_| false))
+}
+
+/// The most general registers a run of totals reads at once.
+const MOST_TOTALED: usize = 10;
+
+/// Every register the instruction for `chunk` writes, where there are enough
+/// for it and the `read` registers it reads.
+pub(in crate::selected) fn written(chunk: &Chunk, read: usize) -> Option<Vec<Reg>> {
+    match &chunk.goal {
+        Goal::Map { stored, .. } => {
+            let crowded = chunk.format.is_some() && read > VECTORS.len() + 2;
+            let mut written = registers(chunk, *stored).filter(|_| !crowded)?;
+            written.push(ZERO);
+            Some(written)
+        }
+        Goal::Totals(run) => {
+            let registers = Totaling::of(chunk, run).filter(|_| read <= MOST_TOTALED)?;
+            Some(registers.written())
+        }
+    }
+}
+
+/// The registers of a run of totals, each set before its loop but those of
+/// the steps that change.
+pub(in crate::selected) struct Totaling {
+    pub(in crate::selected) steps: Vec<Reg>,
+    /// Where each total is kept.
+    pub(in crate::selected) totals: Vec<Reg>,
+    /// For each total of prefixes, what the terms of a batch add up to.
+    pub(in crate::selected) within: Vec<Option<Reg>>,
+    /// One in each lane, to add neighbours with.
+    pub(in crate::selected) ones: Reg,
+    pub(in crate::selected) weights: Option<Reg>,
+    pub(in crate::selected) scratch: Reg,
+}
+
+/// Every vector register, those a batch prefers first.
+const ALL: [Reg; 16] = [
+    Reg::Xmm0,
+    Reg::Xmm1,
+    Reg::Xmm2,
+    Reg::Xmm3,
+    Reg::Xmm4,
+    Reg::Xmm5,
+    Reg::Xmm6,
+    Reg::Xmm7,
+    Reg::Xmm8,
+    Reg::Xmm9,
+    Reg::Xmm10,
+    Reg::Xmm11,
+    Reg::Xmm12,
+    Reg::Xmm13,
+    Reg::Xmm14,
+    Reg::Xmm15,
+];
+
+/// Whether `step` gives the same lanes in every batch.
+pub(in crate::selected) const fn is_steady(step: &Step) -> bool {
+    matches!(step, Step::Broadcast(_) | Step::Constant(_))
+}
+
+impl Totaling {
+    /// The registers of `run`, where there are enough.
+    pub(in crate::selected) fn of(chunk: &Chunk, run: &Run) -> Option<Self> {
+        let mut free = ALL.iter().rev().copied();
+        let mut take = || free.next().expect("more registers than a run may take");
+        if run.totals.len() > 4 {
+            return None;
+        }
+        let ones = take();
+        let scratch = take();
+        let weights = run.weights.map(|_| take());
+        let totals: Vec<_> = run.totals.iter().map(|_| take()).collect();
+        let within = (run.totals.iter())
+            .map(|total| (total.taken == Taken::Prefixes).then(&mut take))
+            .collect();
+        let left = free.len();
+        let wanted: Vec<_> = run.totals.iter().map(|total| total.step).collect();
+        let steps = assigned(&chunk.steps, &wanted, &ALL[..left], is_steady)?;
+        Some(Self {
+            steps,
+            totals,
+            within,
+            ones,
+            weights,
+            scratch,
+        })
+    }
+
+    /// Every register the run writes.
+    pub(in crate::selected) fn written(&self) -> Vec<Reg> {
+        let mut written = self.steps.clone();
+        written.extend(&self.totals);
+        written.extend(self.within.iter().flatten());
+        written.extend(self.weights);
+        written.extend([self.ones, self.scratch]);
+        written
+    }
 }
 
 /// The last step to read each of `steps`, itself where none does, and one
-/// past them all for the stored one.
-fn last_reads(steps: &[Step], stored: usize) -> Vec<usize> {
+/// past them all for those in `wanted`.
+fn last_reads(steps: &[Step], wanted: &[usize]) -> Vec<usize> {
     let mut last: Vec<usize> = (0..steps.len()).collect();
     for (at, &step) in steps.iter().enumerate() {
         if !reads_none(step) {
@@ -86,7 +185,9 @@ fn last_reads(steps: &[Step], stored: usize) -> Vec<usize> {
             last[right.unwrap_or(left)] = at;
         }
     }
-    last[stored] = steps.len();
+    for &step in wanted {
+        last[step] = steps.len();
+    }
     last
 }
 
@@ -102,18 +203,23 @@ fn overwritten(step: Step, dying: &[usize]) -> Option<usize> {
     }
 }
 
-fn assigned(steps: &[Step], stored: usize, steady: bool) -> Option<Vec<Reg>> {
-    let mut last = last_reads(steps, stored);
-    let mut free = VECTORS.to_vec();
+/// Registers among `vectors` for the steps, with one to itself for each that
+/// is `steady`.
+fn assigned(
+    steps: &[Step],
+    wanted: &[usize],
+    vectors: &[Reg],
+    steady: fn(&Step) -> bool,
+) -> Option<Vec<Reg>> {
+    let mut last = last_reads(steps, wanted);
+    let mut free = vectors.to_vec();
     free.reverse();
     // Taken before any other, so that no step writes one before it is set.
     let mut kept = vec![];
-    if steady {
-        for (step, last) in steps.iter().zip(&mut last) {
-            if matches!(step, Step::Broadcast(_)) {
-                kept.push(free.pop()?);
-                *last = steps.len();
-            }
+    for (step, last) in steps.iter().zip(&mut last) {
+        if steady(step) {
+            kept.push(free.pop()?);
+            *last = steps.len();
         }
     }
     let mut kept = kept.into_iter();
@@ -132,7 +238,7 @@ fn assigned(steps: &[Step], stored: usize, steady: bool) -> Option<Vec<Reg>> {
         let reg = match reused {
             Some(read) => regs[read],
             None if matches!(step, Step::Positive(_)) => return None,
-            None if matches!(step, Step::Broadcast(_)) => kept.next().or_else(|| free.pop())?,
+            None if steady(&step) => kept.next()?,
             None => free.pop()?,
         };
         free.extend(dying.into_iter().map(|read| regs[read]));
@@ -173,7 +279,7 @@ mod tests {
     #[test]
     fn no_other_step_writes_the_register_of_a_steady_number() {
         let steps = scaled_sum(4, 2);
-        let regs = assigned(&steps, steps.len() - 1, true).unwrap();
+        let regs = assigned(&steps, &[steps.len() - 1], &VECTORS, is_steady).unwrap();
         for (at, step) in steps.iter().enumerate() {
             if matches!(step, Step::Broadcast(_)) {
                 let writers = regs.iter().filter(|&&reg| reg == regs[at]);
@@ -185,7 +291,8 @@ mod tests {
     #[test]
     fn shares_registers_where_steady_numbers_would_need_too_many() {
         let steps = scaled_sum(2, VECTORS.len());
-        assert!(assigned(&steps, steps.len() - 1, true).is_none());
-        assert!(assigned(&steps, steps.len() - 1, false).is_some());
+        let assigned = |steady| assigned(&steps, &[steps.len() - 1], &VECTORS, steady);
+        assert!(assigned(is_steady).is_none());
+        assert!(assigned(|_| false).is_some());
     }
 }

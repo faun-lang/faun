@@ -7,7 +7,7 @@ use rustc_hash::FxHashSet;
 
 use super::{
     Batch, Beside, Binary, Builder, Chunk, Class, Definitions, Exit, Map, Op, Program, Rebuild,
-    RegionId, Relation, Target, ValueId, W, Walk,
+    RegionId, Relation, Target, ValueId, W, Walk, rounds::Head,
 };
 
 pub(super) struct Row {
@@ -34,7 +34,7 @@ impl Row {
         one: ValueId,
     ) -> (ValueId, ValueId) {
         let index = r.value(self.map.walk.index);
-        let end = r.value(self.map.walk.end);
+        let end = r.value(self.map.walk.ends[0]);
         // Saturating distances turn out-of-range starts into empty runs.
         // A single test after rounding covers either exhausted dimension.
         let mut count = b.binary_at(W, Binary::Monus, end, index);
@@ -130,8 +130,10 @@ fn iteration<'a>(
     body: RegionId,
     index: ValueId,
 ) -> Option<Iteration<'a>> {
-    let (end, region, back, tail) = if let Some((end, region)) = header(p, body, index) {
-        (end, region, region, 0)
+    // A row reads what the region it works in defines, not what the head does.
+    let head = Head::read(p, body, index).filter(|_| p.ops(body).len() == 2);
+    let (end, region, back, tail) = if let Some(Head { end, inside }) = head {
+        (end, inside, inside, 0)
     } else {
         let (end, back) = back_edge(p, defs, body)?;
         (end, body, back, 2)
@@ -324,28 +326,6 @@ fn locals(p: &Program, body: RegionId) -> FxHashSet<ValueId> {
     local
 }
 
-/// Where the index ends and the arm for every index before it, where a
-/// loop starts each round with nothing but that test.
-fn header(p: &Program, body: RegionId, index: ValueId) -> Option<(ValueId, RegionId)> {
-    let [
-        Op::Compare {
-            relation,
-            left,
-            right: end,
-        },
-        Op::If {
-            condition,
-            then_region,
-            else_region,
-        },
-    ] = *p.ops(body)
-    else {
-        return None;
-    };
-    let [region, _] = super::index_arms(relation, then_region, else_region)?;
-    (left == index && p.walk(body).next()?.1 == [condition]).then_some((end, region))
-}
-
 impl Grid {
     fn check(
         self,
@@ -404,7 +384,7 @@ pub(super) fn read(
         Some(late) if leaf != pass.region => late.chosen(p, leaf, *followed.last()?),
         _ => stored(p, &pass, leaf)?,
     };
-    let walk = Walk::store(index, pass.end, store)?;
+    let walk = Walk::store(index, vec![pass.end], store)?;
     if walk.format.is_some() && batch != Batch::Sixteen || !in_step(p, &ops, local, &indices) {
         return None;
     }

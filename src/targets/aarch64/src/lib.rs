@@ -7,7 +7,6 @@
 
 mod encode;
 mod import;
-mod jumps;
 mod machine;
 mod macho;
 mod runs;
@@ -65,6 +64,7 @@ impl Target for Aarch64Macos {
             counts: barb::Counts::NONE
                 .with(barb::Count::TrailingZeros)
                 .with(barb::Count::LeadingZeros),
+            swaps_bytes: false,
             blocks: faun_machine::ir::block::Native::Nothing,
             truncates: false,
             integral: false,

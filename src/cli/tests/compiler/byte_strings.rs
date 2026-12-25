@@ -252,8 +252,9 @@ fn misses_that_only_pass_the_rest_on_skip_to_the_first_matching_byte() {
 }
 
 /// However a test says which few bytes stop a walk, it skips to the first
-/// of them, and a walk that counts them skips to the next. One that stops
-/// at many bytes is a plain loop, since its runs are short.
+/// of them. A walk that counts them skips to the next where they are no more
+/// than four, since a count of one costs less than starting a search. One
+/// that stops at many bytes is a plain loop, since its runs are short.
 #[test]
 fn a_walk_skips_to_the_first_of_a_few_bytes() {
     let is_mark = |byte: u8| b",;\n".contains(&byte);
@@ -282,7 +283,8 @@ fn a_walk_skips_to_the_first_of_a_few_bytes() {
     let plain = searches("byte.is_ascii_letter()");
     assert_eq!(searches("byte is ('a' | 'c' | 'e' | 'g' | 'i')"), plain);
     for (test, stops) in tests {
-        assert_eq!(searches(test), plain + 3, "{test}");
+        let few = (0..=u8::MAX).filter(|&byte| stops(byte)).count() <= 4;
+        assert_eq!(searches(test), plain + 2 + usize::from(few), "{test}");
         let program = Package::new("search", &SKIPPING.replace("TEST", test)).compile();
         for input in &inputs {
             let at = input.iter().position(|&byte| stops(byte));

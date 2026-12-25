@@ -1571,10 +1571,11 @@ impl rewrite::Pass for Split {
             | Op::Store { .. }
             | Op::Float { .. }
             | Op::Count { .. }
+            | Op::SwapBytes { .. }
             | Op::Truncate { .. } => {
                 assert!(
                     !wide_result && !source.operands(&op).any(|v| self.wide(rebuild, v)),
-                    "nothing wider than a word is loaded, stored, computed as a float or counted"
+                    "nothing wider than a word is loaded, stored, computed as a float, counted or swapped"
                 );
                 return false;
             }
@@ -1583,8 +1584,7 @@ impl rewrite::Pass for Split {
                 None => return self.copied(rebuild, op),
             },
         };
-        let classes = rebuild.classes(results);
-        self.grouped(rebuild, results, &classes, &fresh);
+        self.grouped(rebuild, results, &rebuild.classes(results), &fresh);
         true
     }
 

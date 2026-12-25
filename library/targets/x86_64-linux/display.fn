@@ -1,4 +1,5 @@
-# The Wayland compositor, which the `wayland` library opens windows with.
+# Connections to the Wayland compositor, and memory to share with it. The
+# `wayland` library opens windows with them.
 
 import local {LocalSocket, SharedMemory, LocalError, connected!, shared!, variable!}
 

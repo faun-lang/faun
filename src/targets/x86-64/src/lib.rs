@@ -141,6 +141,7 @@ impl Target for X86_64 {
             shifts: RegisterShifts::Supported,
             wide_product: true,
             digit_runs: true,
+            swaps_bytes: true,
             select: true,
             floats: true,
             // Where FMA3 may be missing, a program that calls `fma` asks the

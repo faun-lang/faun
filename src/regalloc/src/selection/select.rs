@@ -1411,6 +1411,13 @@ impl<M: Machine> Selector<'_, M> {
                     &[value],
                     Immediate::Count(count),
                 ),
+                SourceOp::SwapBytes { bits, value } => self.emit(
+                    block,
+                    Opcode::SwapBytes,
+                    results.first().copied(),
+                    &[value],
+                    Immediate::Bits(bits),
+                ),
                 SourceOp::Truncate { format, value } => self.emit(
                     block,
                     Opcode::Truncate,

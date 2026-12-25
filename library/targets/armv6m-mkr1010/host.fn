@@ -5,10 +5,10 @@
 # To name a type from here in a signature, import it from `faun.host`.
 #
 # On an Arduino MKR WiFi 1010, `--target armv6m-mkr1010`. The board has no
-# operating system, so there are no streams, files or arguments: a program gets
-# the board's light, its pins and a timer, and can sleep until one of them has
-# something to say. `host.bus` is for the chip's other devices, which a package
-# can support with it.
+# operating system, so there are no streams, files or arguments. A program gets
+# the board's light, its pins and a timer, and can sleep until a pin changes or
+# a time has passed. A package can support the chip's other devices through
+# `host.bus`.
 
 package {
   uses: {
@@ -43,7 +43,8 @@ export {
   Bus,
 }
 
-# A program is `start!` of its `main!`, so what `main!` takes is said here.
+# A program runs as `start!(main!)`, so this signature gives the type of
+# `main!`.
 start! : (Host => []) => []
 start!(main!) -> main!(Host({
   led: Led,
@@ -85,7 +86,7 @@ Host : {
     start_ticks!(if sources.any(is_timed) then tick_waking else 0)
     ready = ready!(sources, soonest(sources), 0)
     poke32!(tick_control, 0)
-    # A line left on would keep the next sleep from sleeping.
+    # A line that stays enabled would keep the next sleep from sleeping.
     poke32!(line_disable, all_lines)
     poke32!(interrupt_pending_clear, line_interrupt)
     ready
@@ -193,7 +194,7 @@ Pin : [Pin({port: U32, number: U32, line: U32})].(
   )
 )
 
-# The value an input reads when nothing drives it. A switch to ground wants
+# The value that an input reads when nothing drives it. A switch to ground needs
 # `Up`, and reads low while it is closed.
 Pull : [Floating, Up, Down]
 
@@ -218,9 +219,9 @@ Output : [Output({port: U32, number: U32})].(
 # The registers of the chip's devices. Each is read or written once, at the
 # width asked for, and its address must be a multiple of that width.
 #
-# Devices are at 0x40000000 and above, and that bit of an address is set
-# whatever is asked for. So the program's own memory, which is below, is out
-# of reach, except to a device told to write there.
+# Devices are at 0x40000000 and above, and each read or write sets that bit of
+# its address. So a program can't reach its own memory, which is below, unless
+# it tells a device to write there.
 Bus : [Bus].(
   # Reads an 8-bit value from the given address.
   read8! : (Bus, U32) => U8
@@ -265,8 +266,8 @@ start_ticks!(control) -> (
   poke32!(tick_control, control)
 )
 
-# Sleep until something is pending, and return the thousandths of a second
-# that passed: none or one. Reading the counted flag clears it.
+# Sleeps until an interrupt is pending, and returns how many milliseconds
+# passed: zero or one. Reading the counted flag clears it.
 ticked! : {} => U32
 ticked!(_) -> (
   system_wait_interrupt!({})
@@ -275,7 +276,8 @@ ticked!(_) -> (
   if control.and(tick_counted) == 0 then 0 else 1
 )
 
-# Rounded up, so that a wait never ends early, and no more than about 49 days.
+# Rounds up, so that a wait never ends early. The result is at most about 49
+# days.
 milliseconds : Duration -> U32
 milliseconds(duration)
   if duration <= Duration.zero then 0
@@ -293,8 +295,8 @@ ticks! : U32 => {}
 ticks!(0) -> {}
 ticks!(left) -> ticks!(left - ticked!({}))
 
-# The interrupt is marked as dealt with before the lines are read, so a
-# change after they are read is pending when the processor next sleeps.
+# Clears the pending interrupt before reading the lines, so a change after they
+# are read is pending when the processor next sleeps.
 ready! : (List(Source(c)), U32, U32) => c
 ready!(sources, soonest, elapsed) -> (
   poke32!(interrupt_pending_clear, line_interrupt)
@@ -314,13 +316,14 @@ finish!(_, _, _, Ready(line, value)) -> (
 finish!(sources, soonest, elapsed, Waiting) ->
   ready!(sources, soonest, elapsed + ticked!({}))
 
-# The first time in the sources, found once rather than at every tick.
+# Returns the shortest time in the sources, which is found once instead of at
+# every tick.
 soonest : List(Source(c)) -> U32
 soonest(sources) -> sources.fold(0xFFFFFFFF, |found, source|
   if source is After(within, _) then found.min(milliseconds(within)) else found
 )
 
-# The first source that is ready, and the line it is done with.
+# The value of the first source that is ready, and the line to clear for it.
 Readiness(c) : [Ready(U32, c), Waiting]
 
 first_ready : (List(Source(c)), U32, Bool, U32) -> Readiness(c)
@@ -332,7 +335,8 @@ first_ready([After(within, value), *], _, True, elapsed)
 first_ready([_, *rest], changed, is_time_up, elapsed) ->
   first_ready(rest, changed, is_time_up, elapsed)
 
-# Only a wait for a time wakes the processor to count it.
+# Returns whether the source is a time. Only a wait for a time wakes the
+# processor to count ticks.
 is_timed : Source(c) -> Bool
 is_timed(After(_, _)) -> True
 is_timed(Changed(_, _)) -> False
@@ -342,7 +346,7 @@ lines([], found) -> found
 lines([Changed(Input(pin), _), *rest], found) -> lines(rest, found | bit(pin.line))
 lines([After(_, _), *rest], found) -> lines(rest, found)
 
-# The clock of the interrupt controller for pins, then the controller.
+# Starts the clock of the interrupt controller for pins, then the controller.
 start_lines! : {} => {}
 start_lines!(_) -> (
   poke16!(generator_users, lines_on_processor_clock)
@@ -351,16 +355,18 @@ start_lines!(_) -> (
   settled!(line_status)
 )
 
-# The top bit of a status is set while what was written takes effect.
+# Waits while the top bit of a status is set, which means that a write has not
+# taken effect yet.
 settled! : U32 => {}
 settled!(status) -> (if peek8!(status) >= 128 then settled!(status) else {})
 
-# Four bits say what a line is ready for, and three is a change either way.
+# Makes a line ready on a change in either direction, which is 3 in the line's
+# four bits.
 sense! : (U32, U32) => {}
 sense!(register, place) -> poke32!(register, peek32!(register).or(3 << place.to_nat()))
 
-# Half a byte says which device a pin is for, and none is the interrupt
-# controller.
+# Connects a pin to the interrupt controller. Half a byte selects the pin's
+# device, and zero is the controller.
 route! : (U32, U32) => {}
 route!(register, half) ->
   poke8!(register, peek8!(register).and(if half == 0 then 0xF0 else 0x0F))
@@ -468,8 +474,9 @@ line_changed = 0x40001810
 line_senses : U32
 line_senses = 0x40001818
 
-# Which clock a device uses, in the datasheet's GCLK chapter. The interrupt
-# controller, the fifth, sees a change only while it has one.
+# The clock that each device uses, in the datasheet's GCLK chapter. The
+# interrupt controller, the fifth device, detects a change only while it has a
+# clock.
 generator_status : U32
 generator_status = 0x40000C01
 
@@ -479,7 +486,7 @@ generator_users = 0x40000C02
 lines_on_processor_clock : U16
 lines_on_processor_clock = 0x4005
 
-# What `dbg(value)` is in `faun run` and `faun test`: `value`. The
-# board has nowhere to write it.
+# The version of `dbg(value)` in `faun run` and `faun test`. Returns `value`
+# without writing it, because the board has nowhere to write to.
 dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
 dbg_shown(_, value, _) -> value

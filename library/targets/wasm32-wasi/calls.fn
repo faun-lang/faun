@@ -1,5 +1,5 @@
-# What WASI's results mean, and functions over the calls `system` declares:
-# everything here is Faun.
+# WASI's error numbers and flags, and functions over the routines that `system`
+# declares.
 
 import shared.types {
   OutputMode.*,
@@ -38,7 +38,8 @@ export {
 input : Stream
 input = Stream(0)
 
-# Reads onto `bytes` without passing a line's end, which takes a byte at a time.
+# Reads the next byte onto `bytes`. Reading one byte at a time leaves the bytes
+# after a line's end unread.
 read_in_line! : List(U8) => (List(U8), Nat)
 read_in_line!(bytes) -> input.read!(bytes, 1)
 
@@ -48,18 +49,20 @@ output = Stream(1)
 errors : Stream
 errors = Stream(2)
 
-# No error is more than 4095, so a result that near the top of a word is one.
+# The system returns an error as its number negated, and no error is more than
+# 4095. So a result in the last 4095 values of a word is an error.
 outcome : Nat -> Result(Nat, Nat)
 outcome(result) ->
   if result < 4294963201 then Ok(result) else Error(4294967295 - (result - 1))
 
-# The size of something open, which may be past a word.
+# Converts the result of asking for a size, which may be larger than a word, to
+# the size or an error.
 sized : U64 -> Result(Nat, Nat)
 sized(result)
   if result < U64.wrap(9223372036854775808) then Ok(result.to_nat())
   else Error((U64.zero - result).to_nat())
 
-# What the system opened, whose number its result is.
+# Converts the result of a call that opens something to its handle, or an error.
 opened : Nat -> Result(Handle, Nat)
 opened(result) -> handled(outcome(result))
 
@@ -67,30 +70,31 @@ handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(U32.wrap(number)))
 handled(Error(code)) -> Error(code)
 
-# The most bytes one read asks for.
+# The most bytes that one read requests.
 longest_read : Nat
 longest_read = 65536
 
-# The most one read onto a list asks for.
+# The most bytes that one read onto a list requests.
 longest_append : Nat
 longest_append = 2147479552
 
-# A name as WASI reads it, to its length. The runner may read a zero byte as
-# ending it, so none may be in it.
+# Returns the bytes of a name for WASI, which is also passed their length. The
+# runner may treat a zero byte as the end, so the name can't contain one.
 path : Str -> Result(List(U8), [Malformed])
 path(name) ->
   if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8())
 
-# Whether an error says only to ask again: a signal came first, or the name was
-# moving.
+# Returns whether the call can be tried again: a signal interrupted it, or the
+# name was being moved.
 is_passing : Nat -> Bool
 is_passing(code) -> code == 27 | code == 6
 
-# What a file is opened for.
+# The access that a file is opened with.
 Access : [Reading, Writing(OutputMode), Editing(EditMode)]
 
-# WASI's `path_open` flags for each mode, with its descriptor flags above
-# the low byte. WASI starts no programs, so nothing need be kept from one.
+# WASI's `path_open` flags for each mode, with its descriptor flags above the
+# low byte. A WASI program can't start others, so there is no flag against
+# inheriting the file.
 flags : Access -> Nat
 flags(Reading) -> 0
 flags(Writing(Overwrite)) -> 9
@@ -99,8 +103,7 @@ flags(Writing(CreateNew)) -> 5
 flags(Editing(Existing)) -> 0
 flags(Editing(ExistingOrNew)) -> 1
 
-# What may be done with what a mode opens, as WASI's rights: read it, or
-# write it, or both.
+# WASI's rights for each mode: to read, to write, or both.
 rights : Access -> Nat
 rights(Reading) -> 2097190
 rights(Writing(Overwrite | Append | CreateNew)) -> 6291829

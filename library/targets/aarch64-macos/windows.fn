@@ -1,6 +1,6 @@
-# Windows on the screen, made of AppKit's objects, which only this module
-# holds. The program asks for the application's events itself, so nothing calls into
-# it.
+# Windows on the screen, built from AppKit objects that only this module stores.
+# The program requests the application's events itself, so AppKit never calls
+# into it.
 
 import shared.types {WindowEvent.*, PresentError, WatchError}
 import system {
@@ -96,9 +96,9 @@ Window : [Window(Parts)].(
     offered!(sized, events, clock!(monotonic).to_nat())
   )
 
-  # Shows a picture of the size that the latest `Draw` asked for: a number to a
-  # pixel, its bytes from the least significant blue, green, red and one ignored,
-  # in rows from the top. Each `Draw` is for one picture.
+  # Shows a picture of the size that the latest `Draw` gave. Each number is one
+  # pixel. Its bytes, from the least significant, are blue, green, red and one
+  # that is ignored. The rows start at the top. Each `Draw` allows one picture.
   present! : (Window, List(U32)) => (Window, Result({}, PresentError))
   present!(Window(parts), pixels)
     if !parts.is_offered then (Window(parts), Error(NotReady))
@@ -109,7 +109,8 @@ Window : [Window(Parts)].(
   present!(Window(parts), pixels) -> (
     pool = pool!({})
     image = draw!(parts.bitmap, pixels)
-    # A layer fades between its contents unless the change disables it.
+    # A layer fades from one picture to the next unless the change disables
+    # that.
     transaction = class!(name("CATransaction"))
     message!(transaction, "begin")
     message_with!(transaction, "setDisableActions:", 1)
@@ -138,8 +139,8 @@ Window : [Window(Parts)].(
   )
 )
 
-# The window and its events, with `Draw` where it is due and not asked for, or its timer
-# started where it is not due yet.
+# Returns the window and its events. Adds a `Draw` if it is due and has not been
+# reported yet. If it isn't due yet, starts the timer.
 offered! : (Parts, List(WindowEvent), Nat) => (Window, List(WindowEvent))
 offered!(parts, events, _) if parts.is_offered then (Window(parts), events)
 offered!(parts, events, now) if now >= parts.due then
@@ -149,10 +150,11 @@ offered!(parts, events, now) -> (
   (Window(parts), events)
 )
 
-# What wakes the program for a window's next picture, once a watcher watches it: another
-# descriptor of the watcher's kqueue, and the window's key.
+# A timer that wakes the program for a window's next picture. When a watcher
+# watches the window, this has another descriptor of the watcher's kqueue, and
+# the window's key.
 Timer : [Unwatched, Watched(Handle, U64)].(
-  # Have the watcher report the window after some nanoseconds.
+  # Makes the watcher report the window after a number of nanoseconds.
   start! : (Timer, Nat) => {}
   start!(Unwatched, _) -> {}
   start!(Watched(kqueue, key), nanoseconds) -> tick!(kqueue, key, nanoseconds)
@@ -165,10 +167,10 @@ Timer : [Unwatched, Watched(Handle, U64)].(
   )
 )
 
-# The objects a window is made of, the size of the bitmap it draws into, whether it
-# has asked for a picture, and when it next may, in nanoseconds. `held_keys` are those
-# reported as pressed and not yet as released.
-# The application and the view are AppKit's own, each by its address.
+# The objects of a window, the size of the bitmap it draws into, whether a
+# `Draw` is waiting for a picture, and the earliest time of the next `Draw` in
+# nanoseconds. AppKit owns the application and the view, which are stored by
+# address.
 Parts = {
   application: U64,
   view: U64,
@@ -211,8 +213,8 @@ opening!(application_class, title, width, height) -> (
   message_with!(address(window), "setTitle:", address(named))
   named.release!()
   view = message!(address(window), "contentView")
-  # A view that hosts a layer it is given leaves the layer's contents to
-  # the program; one that backs its own draws over them.
+  # If the program sets a view's layer first, the view leaves the layer's
+  # contents alone. A view that creates its own layer draws over them.
   layer = created!("CALayer")
   message_with!(view, "setLayer:", address(layer))
   message_with!(view, "setWantsLayer:", 1)
@@ -245,8 +247,8 @@ opening!(application_class, title, width, height) -> (
   }))
 )
 
-# The close button adds itself to `closes`, which `events!` counts: a
-# request to close that leaves the window open.
+# The close button adds itself to `closes`, which `events!` counts. The window
+# stays open.
 #
 # `NSApplicationActivationPolicyRegular`: a window and a place in the Dock.
 regular_policy : U64
@@ -285,8 +287,9 @@ with_held((held, events), event) -> (held, events.append(event))
 expect [KeyDown(4), KeyUp(5), KeyUp(4)].fold(([], []), with_held)
   == ([], [KeyDown(4), KeyUp(4)])
 
-# Each event of the window's that has come, up to one of another window's, reported,
-# and passed on to AppKit so that the window can be moved, resized and closed.
+# Reports each waiting event of the window, up to the first one of another
+# window. Also passes the events on to AppKit, so that the window can be moved,
+# resized and closed.
 pumped! : (Parts, List(WindowEvent)) => List(WindowEvent)
 pumped!(parts, events) -> (
   next = next_event!(address(parts.mode))
@@ -299,7 +302,8 @@ pumped!(parts, events) -> (
   pumped!(parts, reported)
 )
 
-# A key AppKit is passed and no menu takes is answered with a beep.
+# Passes the event on to AppKit, except for a key press. AppKit beeps for a key
+# press that no menu uses.
 forwarded! : (Parts, U64, Nat) => {}
 forwarded!(_, _, 10) -> {}
 forwarded!(parts, event, _) -> (
@@ -331,8 +335,8 @@ translated!(parts, event, 26) ->
 translated!(parts, event, kind)
   if kind is (5 | 6 | 7 | 27) then [pointer!(parts, event)] else []
 
-# Where the pointer is, from the top left of the picture. AppKit measures
-# from the bottom left.
+# Returns the position of the pointer from the top left of the picture. AppKit
+# measures from the bottom left.
 pointer! : (Parts, U64) => WindowEvent
 pointer!(parts, event) -> (
   (location, _) = measure!(event, selector!(name("locationInWindow")), [], 32)
@@ -341,8 +345,8 @@ pointer!(parts, event) -> (
   Pointer(x, y)
 )
 
-# The text a key typed. The keys that move and edit type characters of
-# the private use area, and control characters, which are not text.
+# Returns the text that a key typed. Keys that move or edit produce characters
+# of the private use area and control characters, which are not text.
 typed! : U64 => List(WindowEvent)
 typed!(0) -> []
 typed!(characters) -> (
@@ -364,8 +368,8 @@ is_private_use([238, *]) -> True
 is_private_use([239, second, *]) -> second <= 163
 is_private_use(_) -> False
 
-# A modifier pressed or released: AppKit says which key changed, and
-# which modifiers are now held.
+# Reports a modifier as pressed or released. AppKit gives the key that changed
+# and the modifiers that are now down.
 modifier : (Nat, U64) -> List(WindowEvent)
 modifier(code, flags) ->
   key(code).map(|usage| if is_held(code, flags) then KeyDown(usage) else KeyUp(usage))
@@ -381,8 +385,8 @@ modifier_flag(55 | 54) -> 1048576
 modifier_flag(57) -> 65536
 modifier_flag(_) -> 0
 
-# The USB HID usage of a key macOS numbers by its place, or none for a
-# key this table leaves out.
+# Returns the USB HID usage of the key with macOS's number for its position, or
+# an empty list for a key that the table leaves out.
 key : Nat -> List(Nat)
 key(code) -> usages.find(|(mac, _)| mac == code).map(|(_, usage)| [usage]).ok_or([])
 expect key(0) == [4]
@@ -410,8 +414,8 @@ usages = [
   # fmt: on
 ]
 
-# The parts with a bitmap of the size measured, made again where it
-# changed.
+# Returns the parts with a bitmap of the measured size, creating a new one if
+# the size changed.
 resized! : (Parts, Nat, Nat) => Parts
 resized!(parts, width, height) if width == parts.width & height == parts.height then
   parts
@@ -429,7 +433,7 @@ resized!(parts, width, height) -> (
 float : Nat -> U64
 float(number) -> F64.round_of_nat(number).to_bits()
 
-# The float at a place in the bytes a rectangle is measured into.
+# Reads the float at an index in the bytes that a rectangle is measured into.
 float_at : (List(U8), Nat) -> F64
 float_at(bytes, at) -> F64.of_bits(U64.wrap(little_endian(bytes.slice(at * 8, 8))))
 

@@ -1,5 +1,5 @@
-//! Faun source as HTML, coloured by the compiler's own lexer, with each
-//! documented type linked to its page.
+//! Writes Faun source as HTML. The compiler's own lexer decides the colours,
+//! and each documented type links to its page.
 
 use std::fmt::Write;
 
@@ -7,7 +7,8 @@ use faun_frontend::highlight::{self, Class};
 
 use super::Links;
 
-/// `code` as HTML spans. `root` leads from the page to the site's root.
+/// Returns `code` as HTML. `root` is the path from the page to the site's root,
+/// such as `../`.
 pub(crate) fn highlight(code: &str, links: &Links, root: &str) -> String {
     let mut html = String::new();
     for (class, text) in highlight::highlight(code) {
@@ -19,7 +20,8 @@ pub(crate) fn highlight(code: &str, links: &Links, root: &str) -> String {
                 let class = name(class);
                 let _ = write!(html, r#"<span class="{class}">{}</span>"#, escape(text));
             }
-            // A browser may break a line after the arrow's hyphen.
+            // A browser may break a line after the hyphen in `->`. The style
+            // sheet keeps the `arrow` class on one line.
             (None, _) => {
                 let arrow = r#"<span class="arrow">-&gt;</span>"#;
                 html.push_str(&escape(text).replace("-&gt;", arrow));

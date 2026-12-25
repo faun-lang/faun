@@ -1,0 +1,15 @@
+# `both!.{a: {}, b: {}}` calls `both!`, so it can be a line of a block like
+# any other effect call.
+both! : ({}, {}, ({}, {}) -> {a: {}, b: {}}) => {}
+both!(_, _, _) -> {}
+
+run! : Nat => Nat
+run!(n) -> (
+  both!.{a: {}, b: {}}
+  n + 1
+)
+
+main!(host) -> (
+  host.println!("${run!(1)}")
+  host.exit!(0)
+)

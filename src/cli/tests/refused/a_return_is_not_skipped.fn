@@ -1,0 +1,8 @@
+f : (Nat, Nat) -> Bool
+f(n, m) -> n > 0 & (
+  y = (
+    m > 1 else return False
+    True
+  )
+  y
+)

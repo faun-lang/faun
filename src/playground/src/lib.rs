@@ -1,5 +1,5 @@
-//! The compiler as <https://faun-lang.org/play/> calls it: `faun run` and
-//! `faun test` on one file, for the page to run what they build.
+//! The compiler as <https://faun-lang.org/play/> calls it. It builds a single
+//! file as `faun run` and `faun test` do, and the page runs the result.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,7 @@ use faun_wasm32::Wasm32Wasi;
 mod page;
 
 const TARGET: &dyn Target = &Wasm32Wasi;
-/// What diagnostics call the program.
+/// The name of the program in diagnostics.
 const NAME: &str = "main.fn";
 
 /// The bytes before a module's first section.
@@ -28,7 +28,7 @@ const LARGEST_MEMORY: [u8; 2] = [0x80, 0x20];
 pub trait Page {
     /// Runs a WebAssembly module.
     fn execute(&mut self, module: &[u8]) -> Ran;
-    /// Shows what the command would write to standard error.
+    /// Shows text that the command would write to standard error.
     fn report(&mut self, text: &str);
 }
 
@@ -80,8 +80,8 @@ fn run_expectations(source: &str, page: &mut impl Page) -> Result<(), Diagnostic
     Ok(())
 }
 
-/// Caps what the module's memory can grow to, since a browser ends the whole
-/// page when it has none left. The target writes one memory with no maximum.
+/// Limits how far the module's memory can grow, because a browser that runs out
+/// of memory ends the whole page. The target writes one memory with no maximum.
 fn limit_memory(module: &[u8]) -> Vec<u8> {
     let mut at = HEADER;
     while let Some(&section) = module.get(at) {
@@ -101,7 +101,8 @@ fn limit_memory(module: &[u8]) -> Vec<u8> {
     module.to_vec()
 }
 
-/// An unsigned LEB128 number, and where the byte after it is.
+/// Reads an unsigned LEB128 number at `at`. Returns the number and the position
+/// after it.
 fn uleb(bytes: &[u8], mut at: usize) -> (usize, usize) {
     let mut number = 0;
     let mut shift = 0;
@@ -144,7 +145,8 @@ impl Fetch for NoNetwork {
 mod tests {
     use super::*;
 
-    /// Keeps what it is given, and runs every program to the same end.
+    /// Records the modules and the text that it receives. Every module it runs
+    /// prints `prints` and succeeds.
     struct Recorded {
         prints: &'static str,
         modules: Vec<Vec<u8>>,

@@ -1,10 +1,10 @@
-//! Fetching URL dependencies into the user's cache.
+//! Downloads the packages that a program names by URL into the user's cache.
 //!
-//! A bundle is downloaded once, checked against the hash its URL names, and
-//! unpacked into a staging directory that is moved into place with a
-//! rename, so a directory named by a hash always holds a whole package.
-//! Everything a build reads is then on disk; the compiler itself never
-//! reaches the network.
+//! A bundle is downloaded once and checked against the hash in its URL. It's
+//! unpacked into a staging directory, which is then renamed into place. A
+//! directory named by a hash therefore always contains a whole package.
+//!
+//! The compiler itself reads packages from disk and never uses the network.
 
 use std::fmt::Display;
 use std::fs;
@@ -20,13 +20,13 @@ use faun_frontend::packages::{self, Fetch, PackageUrl, Packages};
 
 const BUNDLE_LIMIT: u64 = 10 << 20;
 
-/// Applies to all the bundles one command fetches, together.
+/// The limit on the unpacked size of all the bundles that one command fetches.
 const TOTAL_LIMIT: u64 = 100 << 20;
 
 const REDIRECTS: usize = 3;
 
-/// A staging directory older than this is taken for one a killed process
-/// left.
+/// A staging directory older than this was probably left by a process that was
+/// killed, so it's deleted.
 const STALE: Duration = Duration::from_hours(24);
 
 #[derive(Debug)]
@@ -59,15 +59,17 @@ pub fn cache_directory() -> Result<PathBuf, Diagnostic> {
         .ok_or_else(commands::no_cache_directory)
 }
 
-/// The packages downloaded already. An editor opens folders its user may not
-/// trust, and asks again at each edit, so it downloads nothing.
+/// The packages that are already downloaded. This never downloads anything.
+///
+/// An editor uses it, because the user may not trust the folder they opened,
+/// and because the editor asks again at each edit.
 #[derive(Debug)]
 pub struct Downloaded {
     root: PathBuf,
 }
 
 impl Downloaded {
-    /// Those under a [`cache_directory`].
+    /// The packages under `root`, a [`cache_directory`].
     #[must_use]
     pub const fn under(root: PathBuf) -> Self {
         Self { root }
@@ -80,7 +82,7 @@ impl Fetch for Downloaded {
     }
 }
 
-/// Where the package at `url` is in the cache at `root`.
+/// Returns the directory for the package at `url` in the cache at `root`.
 fn cached(root: &Path, url: &PackageUrl) -> PathBuf {
     root.join("packages").join(url.hash_text())
 }
@@ -107,7 +109,7 @@ impl Fetcher {
         })
     }
 
-    /// Fetches what the package at `source` depends on.
+    /// Fetches the packages that the package at `source` depends on.
     ///
     /// # Errors
     /// Reports a package that cannot be read, downloaded or unpacked.
@@ -182,7 +184,7 @@ impl Fetcher {
             fs::create_dir_all(parent).map_err(|error| reject(BundleError::Unpacking(error)))?;
         }
         if fs::rename(&staging, into).is_err() {
-            // Another process put the same package in place first.
+            // Another process may have put the same package in place first.
             let _ = fs::remove_dir_all(&staging);
             if !into.join("main.fn").is_file() {
                 return Err(reject(BundleError::Unmovable));
@@ -250,7 +252,8 @@ impl Fetch for Fetcher {
     }
 }
 
-/// A redirect keeps the rule a dependency's URL keeps.
+/// Returns whether a redirect may lead to `url`. The rule is the same as for a
+/// dependency's URL: `https`, or `http` on this machine.
 fn is_allowed_redirect(url: &str) -> bool {
     url.strip_prefix("http://").map_or_else(
         || url.starts_with("https://"),

@@ -326,6 +326,7 @@ fn is_calculation(source: &Program, op: &Op, results: &[ValueId], small: u64) ->
         | Op::Compare { .. }
         | Op::Shift { .. }
         | Op::Count { .. }
+        | Op::SwapBytes { .. }
         | Op::Truncate { .. } => true,
         Op::Convert { value } => {
             let is_natural = |&result: &ValueId| source.class(result) == Class::Natural;

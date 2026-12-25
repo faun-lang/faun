@@ -1,5 +1,6 @@
-//! A run of many seeds: each program generated, checked every way, and a
-//! disagreement shrunk and written down.
+//! Checks many seeds. Each seed gives a program, which is run in every
+//! configuration. If the results disagree, the program is shrunk and written
+//! down.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,11 +14,12 @@ use crate::oracle::{Difference, Disagreement, Observation, Oracle, Report, Sizes
 use crate::rng::Rng;
 use crate::shrink::shrink;
 
-/// The most findings one run writes down: past them the summary still
-/// counts each failing seed.
+/// The most findings that one run writes down. The summary still counts every
+/// failing seed.
 pub(crate) const WRITTEN_AT_MOST: usize = 300;
 
-/// The compiler's passes recurse as deep as a program nests.
+/// The compiler's passes are recursive, so a deeply nested program needs a
+/// large stack.
 const STACK: usize = 512 << 20;
 
 pub(crate) struct Campaign {
@@ -26,15 +28,15 @@ pub(crate) struct Campaign {
     pub(crate) known: Known,
 }
 
-/// The ways of failing already reported: each a part of a way as the
-/// summary prints it, read from a `# fails: ` line of a program in `known`.
+/// The failures that are already reported. Each is part of a failure's
+/// description in the summary, from a `# fails: ` line of a program in `known`.
 pub(crate) struct Known(Vec<String>);
 
 impl Known {
     const MARK: &str = "# fails: ";
 
-    /// The ways the programs in `directory` say they fail; none where it
-    /// cannot be read.
+    /// Reads the `# fails: ` lines of the programs in `directory`. There are
+    /// none if the directory can't be read.
     pub(crate) fn read(directory: &Path) -> Self {
         let programs = std::fs::read_dir(directory).into_iter().flatten().flatten();
         let ways = programs
@@ -48,7 +50,8 @@ impl Known {
         Self(ways.collect())
     }
 
-    /// The known ways `disagreements` fail, where every one is known.
+    /// Returns the known failures that match `disagreements`. Returns none if
+    /// any of `disagreements` is new.
     fn ways(&self, disagreements: &[Disagreement]) -> Vec<String> {
         let known = disagreements.iter().map(|found| {
             let way = found.way();
@@ -63,8 +66,7 @@ impl Known {
     }
 }
 
-/// Which seeds a run checks, with how much work at once, and where what
-/// it finds goes.
+/// The seeds that a run checks, its limits, and the directories it writes to.
 pub(crate) struct Seeds {
     pub(crate) first: u64,
     pub(crate) count: u64,
@@ -72,13 +74,13 @@ pub(crate) struct Seeds {
     pub(crate) jobs: usize,
     pub(crate) findings: PathBuf,
     pub(crate) work: PathBuf,
-    /// How long one finding may be shrunk for.
+    /// The longest time to spend shrinking one finding.
     pub(crate) shrinking: Duration,
 }
 
 impl Seeds {
-    /// Calls `check` with each seed and a directory of the caller's own,
-    /// from the first seed until the count or the time runs out.
+    /// Calls `check` with each seed, until the count or the time runs out. Each
+    /// worker thread passes a directory of its own.
     pub(crate) fn each(&self, check: &(dyn Fn(u64, &Path) + Sync)) {
         let next = AtomicU64::new(self.first);
         let started = Instant::now();
@@ -109,12 +111,12 @@ impl Seeds {
 pub(crate) struct Summary {
     pub(crate) programs: u64,
     pub(crate) compared: usize,
-    /// The seeds that failed each way: a way is a kind of difference, where
-    /// it showed and what was said.
+    /// The seeds that failed, by [`Disagreement::way`].
     pub(crate) found: BTreeMap<String, Vec<u64>>,
-    /// How many findings were written down.
+    /// The number of findings written down.
     pub(crate) written: usize,
-    /// The seeds that failed only in ways already reported, by the way.
+    /// The seeds that failed only in known ways, by the text of the `# fails: `
+    /// line.
     pub(crate) known: BTreeMap<String, Vec<u64>>,
     pub(crate) skips: BTreeMap<Skip, usize>,
 }
@@ -143,8 +145,9 @@ impl Summary {
         }
     }
 
-    /// Counts `report`, whose worst disagreement is `worst`, and returns
-    /// whether it is to be written down, and if so whether shrunk.
+    /// Counts `report`, whose worst disagreement is `worst`. Returns `None` if
+    /// there is nothing to write down, and otherwise whether to shrink the
+    /// program first.
     fn noted(&mut self, seed: u64, report: &Report, worst: Option<&Disagreement>) -> Option<bool> {
         let is_new = worst.map(|worst| self.is_new(worst));
         self.count(seed, report);
@@ -155,8 +158,9 @@ impl Summary {
         })
     }
 
-    /// Whether `found` is worth shrinking: the first to fail its way, or a
-    /// run that ended as a right one does, which no message tells apart.
+    /// Returns whether `found` is worth shrinking. The first failure of each
+    /// kind is. So is every run that exited or timed out, because it has no
+    /// message that would show whether the cause is the same.
     fn is_new(&self, found: &Disagreement) -> bool {
         let seen = self.found.get(&found.way()).map_or(0, Vec::len);
         seen == 0
@@ -228,9 +232,9 @@ impl Campaign {
         eprintln!("seed {seed}: {}, in {}", worst.way(), written.display());
     }
 
-    /// `program` shrunk while it still differs as `found` did, and the
-    /// smallest size it differs at. A full heap is not shrunk: nearly any
-    /// smaller program has a smaller heap.
+    /// Shrinks `program` while it still fails as `found` did. Also returns the
+    /// smallest size at which it fails. A full heap isn't shrunk, because
+    /// almost any smaller program uses less of the heap.
     fn minimized(
         &self,
         program: &crate::program::Program,
@@ -274,7 +278,6 @@ mod tests {
         }
     }
 
-    /// A program is known only where every way it fails is.
     #[test]
     fn known_only_where_every_way_is() {
         let known = Known(vec!["the build stopped".to_owned()]);

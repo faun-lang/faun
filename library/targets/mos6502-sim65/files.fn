@@ -1,5 +1,5 @@
-# Files beneath where the program runs. What may be done with one is its
-# type, so a file opened to be read has nothing that writes it.
+# Files under the working directory. The type of an open file limits what a
+# program can do with it: a file opened to read has no methods that write.
 
 import shared.types {
   Chunk, OutputMode, OpenError, ReadError, LinesError, WriteError, CloseError
@@ -71,7 +71,8 @@ Files : [Files].(
   open_output!(_, name, mode) -> opening!(path(name)?, Writing(mode), 8).map(OutputFile)
 )
 
-# Open `path`, asking again, up to `tries` times, where the error is passing.
+# Opens `path`. Tries again, up to `tries` times, after an error that
+# `is_passing` accepts.
 opening! : (List(U8), Access, Nat) => Result(Handle, OpenError)
 opening!(path, access, tries) -> (
   opened(open!(path, flags(access), rights(access))) is (
@@ -81,7 +82,7 @@ opening!(path, access, tries) -> (
   )
 )
 
-# A file open to be read, from its start on. Call `close!` when finished.
+# A file open for reading, from its start. Call `close!` when finished.
 #
 # ```faun
 # import faun {close_after!}
@@ -169,7 +170,7 @@ InputFile : [InputFile(Handle)].(
   close!(InputFile(handle)) -> closing!(handle)
 )
 
-# A file open to be written. Call `close!` when finished.
+# A file open for writing. Call `close!` when finished.
 OutputFile : [OutputFile(Handle)].(
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (OutputFile, List(U8)) => Result(Nat, WriteError)

@@ -4,7 +4,8 @@ import calls {sleep!, outcome, is_passing}
 
 export {WallClock.*, MonotonicClock.*}
 
-# The clocks every system here numbers alike, each in nanoseconds.
+# The numbers of the clocks, which are the same on every system here. Each clock
+# counts nanoseconds.
 wall : Nat
 wall = 0
 
@@ -51,9 +52,8 @@ MonotonicClock : [MonotonicClock].(
   sleep!(clock, duration) -> clock.sleep_until!(clock.now!().shift(duration))
 )
 
-# Sleep until the monotonic clock reads `deadline`, asking again with the
-# same deadline where something woke the sleep sooner: since the deadline is
-# absolute, that adds no time.
+# Sleeps until the monotonic clock reaches `deadline`. If something ends the
+# sleep early, sleeps again until the same deadline, which adds no time.
 sleeping! : U64 => {}
 sleeping!(deadline) -> woke!(deadline, outcome(sleep!(monotonic, deadline)))
 

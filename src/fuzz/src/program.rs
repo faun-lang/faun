@@ -1,9 +1,9 @@
-//! A generated program as the generator and the shrinker see it: typed
-//! expressions, so that every rewrite of one keeps it well-typed.
+//! The generated program as a tree. Every expression has a type, so the
+//! generator and the shrinker can replace one by another of the same type.
 
 use std::fmt::Write as _;
 
-/// The error row every generated `Result` carries, declared in each program.
+/// The error type of every generated `Result`. Each program declares it.
 pub(crate) const FAULT: &str = "Fault";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,12 +45,13 @@ pub(crate) enum Ty {
     Str,
     List(Box<Self>),
     Tuple(Vec<Self>),
-    /// A closed record, its fields named by [`field_name`] in order.
+    /// A closed record. [`field_name`] gives the names of its fields.
     Record(Vec<Self>),
-    /// `Result` of the type and the program's `Fault` row.
+    /// A `Result` with this type for `Ok` and the program's `Fault` for
+    /// `Error`.
     Result(Box<Self>),
     Fault,
-    /// The program's declared type of this index.
+    /// The declared type at this index in [`Program::types`].
     Named(usize),
 }
 
@@ -63,7 +64,8 @@ impl Ty {
         Self::Result(Box::new(value))
     }
 
-    /// Whether no value of the type can grow: it holds no list and no tree.
+    /// Returns whether the type contains no list, string or declared type. A
+    /// loop can make values of those types larger and larger.
     pub(crate) fn is_flat(&self) -> bool {
         match self {
             Self::Nat | Self::Int | Self::Word(_) | Self::Bool | Self::Fault => true,
@@ -98,8 +100,8 @@ pub(crate) fn type_name(index: usize) -> String {
     format!("T{index}")
 }
 
-/// The constructor of a declared type's variant: a letter for the variant
-/// and the type's index.
+/// The name of a variant's constructor, such as `B0`. The letter is for the
+/// variant, and the number is the type's index.
 pub(crate) fn constructor_name(declared: usize, variant: usize) -> String {
     let letter = char::from(b'A' + u8::try_from(variant).expect("a few variants"));
     format!("{letter}{declared}")
@@ -109,13 +111,14 @@ fn joined(parts: impl Iterator<Item = String>) -> String {
     parts.collect::<Vec<_>>().join(", ")
 }
 
-/// The name of a record's field at `at`: the names sort as the positions
-/// do, so a record prints its fields in the order they are generated.
+/// The name of a record's field at position `at`. The names sort in the order
+/// of their positions, so a record prints its fields in the order they were
+/// generated.
 pub(crate) fn field_name(at: usize) -> char {
     char::from(b'a' + u8::try_from(at).expect("a few fields"))
 }
 
-/// A record's fields written out, each after its name.
+/// Writes the fields of a record, each after its name.
 fn labelled(fields: impl Iterator<Item = String>) -> String {
     joined(
         fields
@@ -124,8 +127,8 @@ fn labelled(fields: impl Iterator<Item = String>) -> String {
     )
 }
 
-/// A declared type: each variant's fields. The first variant has no field
-/// of the type itself, so a value of every type can be written.
+/// A declared type, as the field types of each variant. The first variant never
+/// contains the type itself, so every type has a value that can be written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Declared {
     pub(crate) variants: Vec<Vec<Ty>>,
@@ -143,8 +146,8 @@ pub(crate) enum Kind {
     Truth(bool),
     Text(&'static str),
     Var(String),
-    /// A library function or an operator: its text, with `{0}`, `{1}` where
-    /// its operands go and `{T}` where its own type's name goes.
+    /// A library function or an operator, as source text. `{0}` and `{1}` are
+    /// its operands, and `{T}` is the type of the expression.
     Apply(&'static str, Vec<Expr>),
     /// A call of one of the program's helpers.
     Call(String, Vec<Expr>),
@@ -155,7 +158,8 @@ pub(crate) enum Kind {
     Record(Vec<Expr>),
     List(Vec<Expr>),
     Construct(String, Vec<Expr>),
-    /// Stands only as an operand of an `Apply`; its type is its body's.
+    /// Used only as an operand of an `Apply`. The type of the expression is the
+    /// type of the lambda's body.
     Lambda(Vec<Pattern>, Box<Expr>),
 }
 
@@ -207,7 +211,7 @@ pub(crate) enum Statement {
     Exit(Expr),
 }
 
-/// The size a program reads is its one argument, bound to this name.
+/// The variable that contains the program's size, which is its one argument.
 pub(crate) const SIZE: &str = "n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,8 +239,8 @@ impl Expr {
     }
 }
 
-/// A list of no elements whose element is `{0}`: a bare `[]` has no type
-/// where nothing around it gives it one.
+/// The source of an empty list, where `{0}` is an element that shows the type.
+/// A bare `[]` has no type unless the code around it gives one.
 pub(crate) const EMPTY: &str = "List.repeat({0}, 0)";
 
 impl Expr {
@@ -260,7 +264,8 @@ impl Expr {
             Ty::Result(value) => construct("Ok", vec![Self::least(value, types)]),
             Ty::Fault => construct("Bad", Vec::new()),
             Ty::Named(declared) => {
-                // A type the shrinker dropped has no fields left to write.
+                // The shrinker may have removed the type. It then has no fields
+                // to write.
                 let fields = types.get(*declared).map_or(&[][..], |ty| &ty.variants[0]);
                 let fields = fields.iter().map(|field| Self::least(field, types));
                 construct(&constructor_name(*declared, 0), fields.collect())
@@ -269,8 +274,9 @@ impl Expr {
         Self::new(ty.clone(), kind)
     }
 
-    /// This, its whole type given by what it says: a bare `Error(Bad)` has no
-    /// type for its `Ok` where nothing around it gives it one.
+    /// Adds what the expression needs to have a type without the code around
+    /// it. A bare `Error(Bad)` doesn't say what `Ok` contains, so it becomes
+    /// `if False then Ok(0) else Error(Bad)` for a `Result` of a `Nat`.
     pub(crate) fn typed(self, types: &[Declared]) -> Self {
         let first_typed = |mut parts: Vec<Self>| {
             if !parts.is_empty() {
@@ -304,8 +310,8 @@ impl Expr {
         Self::new(self.ty, kind)
     }
 
-    /// This, written `[]` if it is an empty list: for where a signature
-    /// says what the list holds.
+    /// Writes an empty list as `[]`, for a place where a signature gives its
+    /// type.
     pub(crate) fn bare(self) -> Self {
         match self.kind {
             Kind::Apply(EMPTY, _) => Self::new(self.ty, Kind::List(Vec::new())),
@@ -405,12 +411,13 @@ fn render_statement(index: usize, statement: &Statement) -> String {
     }
 }
 
-/// The least status a program's own exit takes: those below are the
-/// runtime's, such as a full heap's.
+/// The lowest status that a program's own `Exit` can have. The runtime uses
+/// lower ones, for example when the heap is full.
 pub(crate) const FIRST_STATUS: i32 = 16;
 
-/// How many statuses a program's own exit takes: `wasmtime` reports any
-/// from 126 up as 1, and a shell's 126 and 127 say it could not run one.
+/// The number of statuses that a program's own `Exit` can have. All are below
+/// 126, because `wasmtime` reports 126 and above as 1, and a shell uses 126 and
+/// 127 if it couldn't run the program.
 const STATUSES: i32 = 100;
 
 fn render_binding(binding: &Binding, depth: usize) -> String {
@@ -440,7 +447,7 @@ fn indent(depth: usize) -> String {
     "  ".repeat(depth)
 }
 
-/// `expr` as source, written at `depth` levels of blocks.
+/// Writes `expr` as source, inside `depth` levels of blocks.
 pub(crate) fn render(expr: &Expr, depth: usize) -> String {
     match &expr.kind {
         Kind::Number(value) => render_number(&expr.ty, *value),
@@ -481,7 +488,8 @@ fn render_all(parts: &[Expr], depth: usize) -> String {
     joined(parts.iter().map(|part| render(part, depth)))
 }
 
-/// A word's numeral says its type, since a numeral alone is a `Nat`.
+/// Writes a numeral with its type, as in `U8.wrap(3)`, because a numeral alone
+/// is a `Nat`.
 fn render_number(ty: &Ty, value: u128) -> String {
     match ty {
         Ty::Word(word) => format!("{}.wrap({value})", word.name()),
@@ -490,7 +498,8 @@ fn render_number(ty: &Ty, value: u128) -> String {
     }
 }
 
-/// A numeral where what is around it decides its type.
+/// Writes a numeral without its type, for a place where the code around it
+/// gives one.
 fn render_bare(expr: &Expr, depth: usize) -> String {
     match expr.kind {
         Kind::Number(value) if expr.ty != Ty::Int => value.to_string(),
@@ -498,8 +507,8 @@ fn render_bare(expr: &Expr, depth: usize) -> String {
     }
 }
 
-/// Whether `expr` may be arithmetic between numerals alone, perhaps through
-/// names, which the compiler refuses where a step does not fit the type.
+/// Returns whether `expr` may be arithmetic on numerals alone, perhaps through
+/// names. The compiler rejects such arithmetic if a step doesn't fit the type.
 fn may_be_plain(expr: &Expr) -> bool {
     match &expr.kind {
         Kind::Number(_) | Kind::Var(_) => true,
@@ -512,10 +521,12 @@ fn may_be_plain(expr: &Expr) -> bool {
 }
 
 fn render_apply(ty: &Ty, template: &str, operands: &[Expr], depth: usize) -> String {
-    // A natural's difference may stop at zero, which numerals ask for by name.
+    // The compiler rejects `1 - 2` between numerals, because the result is not
+    // a `Nat`. `1.sub(2)` stops at zero.
     let stops = *ty == Ty::Nat && template == "({0} - {1})" && operands.iter().all(may_be_plain);
     let template = if stops { "{0}.sub({1})" } else { template };
-    // An operator's right side takes its type from a left side that has one.
+    // The right side of an operator gets its type from the left side, unless
+    // the left side is a numeral.
     let infix = template.starts_with("({0} ") && template.ends_with(" {1})");
     let typed_left = operands
         .first()

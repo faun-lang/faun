@@ -1,10 +1,10 @@
-//! `faun bundle`: a package as one file, named by its hash, for a URL
-//! dependency to name.
+//! `faun bundle` writes a package as one file for other packages to depend on
+//! by URL. The file's name is its hash.
 //!
-//! Each entry is written alike wherever it is made, so a package bundled
-//! twice is the same bytes. The root's header gets the compiler's language
-//! version where it names none, since a bundle never changes. The package's
-//! license files go in too, so its license travels with it.
+//! Entries have no times or owners, so bundling the same package again gives
+//! the same bytes. If the root's header has no language version, the compiler's
+//! version is added, because a bundle never changes. The bundle also contains
+//! the package's license files.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use faun_frontend::modules::LoadedProgram;
 use faun_frontend::packages::{self, DependencySpec, PackageUrl};
 use faun_machine::targets::Target;
 
-/// The highest zstd level short of its slowest ones.
+/// The highest zstd level below its slowest ones.
 const COMPRESSION_LEVEL: i32 = 19;
 
 pub(crate) fn bundle(
@@ -82,8 +82,9 @@ fn collect_files(program: &LoadedProgram) -> Result<Vec<File>, Diagnostic> {
     Ok(files)
 }
 
-/// The nearest directory with license files wins, up to the repository's
-/// root, so a library in a repository of its own carries the repository's.
+/// Returns the license files of the nearest directory that has any, up to the
+/// repository's root. A library in a subdirectory without its own license
+/// therefore gets the repository's.
 fn find_licenses(base: &Path) -> Vec<File> {
     for directory in base.ancestors() {
         let mut found: Vec<File> = fs::read_dir(directory)

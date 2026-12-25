@@ -5,8 +5,8 @@
 
 use super::machine::{
     Address, Against, Allocated, Alu, Bitwise, ByteVector, Condition, FloatTest, IndexedAddress,
-    Inst, Lanes, Memory, MemoryWidth, Narrowing, Reg, RegisterWidth, ScanDirection, ShiftDirection,
-    SlotOffset, StringMove, Words,
+    Inst, Joined, LaneBits, Lanes, Memory, MemoryWidth, Narrowing, Reg, RegisterWidth,
+    ScanDirection, ShiftDirection, SlotOffset, StringMove, Words,
 };
 use super::{Code, Reloc, Run};
 use barb::index::Range;
@@ -146,6 +146,7 @@ pub(crate) fn encode(program: &Allocated, base: usize) -> Code {
             Inst::PopCount { dst, src, width } => {
                 asm.pop_count(dst, src, width);
             }
+            Inst::SwapBytes { dst, width } => asm.swap_bytes(dst, width),
             Inst::MultiplyImmediate {
                 dst,
                 src,
@@ -1149,6 +1150,12 @@ impl RawEncoder {
         self.emit(&[0x0F, 0xB8, modrm(dst, src)]);
     }
 
+    fn swap_bytes(&mut self, dst: Reg, width: RegisterWidth) {
+        self.step();
+        self.rex(width, None, dst);
+        self.emit(&[0x0F, 0xC8 | dst.low()]);
+    }
+
     /// This form keeps the low 64 bits and leaves every other register alone.
     fn multiply(&mut self, dst: Reg, src: Reg) {
         self.step();
@@ -1583,6 +1590,50 @@ impl RawEncoder {
             Packed::Zero => self.packed_binary(0xef, dst, src),
             Packed::Extend => self.packed_binary(0x60, dst, src),
             Packed::Pack => self.packed_binary(0x67, dst, src),
+            Packed::Joined(..)
+            | Packed::ShiftLanes { .. }
+            | Packed::UpperHalf
+            | Packed::SwapWords => self.packed_total(op, dst, src),
+        }
+    }
+
+    /// The operations that add up lanes of 256 bits.
+    fn packed_total(&mut self, op: super::machine::Packed, dst: Reg, src: Reg) {
+        use super::machine::Packed;
+        match op {
+            Packed::Joined(op, left) => {
+                let (map, opcode) = joined_opcode(op);
+                self.vex(map, true, dst, Some(left), src);
+                self.emit(&[opcode, modrm(dst, src)]);
+            }
+            Packed::ShiftLanes {
+                direction,
+                bits,
+                by,
+            } => {
+                // The instruction names its result where others name their
+                // left operand.
+                let opcode = match bits {
+                    LaneBits::ThirtyTwo => 0x72,
+                    LaneBits::SixtyFour => 0x73,
+                };
+                let extension = match direction {
+                    faun_machine::ir::Direction::Up => 6,
+                    faun_machine::ir::Direction::Down => 2,
+                };
+                self.vex(1, true, Reg::Rax, Some(dst), src);
+                self.emit(&[opcode, 0xc0 | (extension << 3) | src.low(), by]);
+            }
+            Packed::UpperHalf => {
+                // vextracti128, which names its result last.
+                self.vex(3, true, src, None, dst);
+                self.emit(&[0x39, modrm(src, dst), 1]);
+            }
+            Packed::SwapWords => {
+                self.vex(1, false, dst, None, src);
+                self.emit(&[0x70, modrm(dst, src), 0x4e]);
+            }
+            _ => unreachable!("an operation of a total"),
         }
     }
 
@@ -1932,6 +1983,20 @@ impl RawEncoder {
     }
 }
 
+/// The map and the opcode of an AVX2 instruction.
+const fn joined_opcode(op: Joined) -> (u8, u8) {
+    match op {
+        Joined::Add32 => (1, 0xfe),
+        Joined::Add64 => (1, 0xd4),
+        Joined::PairProducts => (1, 0xf5),
+        Joined::Least => (2, 0x3a),
+        Joined::Most => (2, 0x3e),
+        Joined::And => (1, 0xdb),
+        Joined::Or => (1, 0xeb),
+        Joined::Xor => (1, 0xef),
+    }
+}
+
 struct ImmediateStore {
     opcode: u8,
     width: RegisterWidth,
@@ -2252,6 +2317,67 @@ mod tests {
                 0xc4, 0x61, 0x3d, 0xd5, 0xc2, 0xc4, 0x41, 0x35, 0x65, 0xca, 0x66, 0x45, 0x0f, 0x6e,
                 0xcb, 0xf2, 0x45, 0x0f, 0x70, 0xc9, 0x00, 0x66, 0x45, 0x0f, 0x70, 0xc9, 0x00, 0xc4,
                 0x41, 0x79, 0x6e, 0xcb, 0xc4, 0x42, 0x7d, 0x79, 0xc9
+            ]
+        );
+    }
+
+    #[test]
+    fn joined_lanes_are_encoded_with_extended_registers() {
+        use crate::machine::Packed;
+        use Reg::{Xmm1, Xmm2, Xmm3, Xmm8, Xmm9, Xmm10, Xmm15};
+        let bytes = encoded(|a| {
+            for (op, dst, left, right) in [
+                (Joined::Add32, Xmm8, Xmm9, Xmm1),
+                (Joined::Add64, Xmm1, Xmm2, Xmm10),
+                (Joined::PairProducts, Xmm9, Xmm1, Xmm3),
+                (Joined::Least, Xmm1, Xmm8, Xmm9),
+                (Joined::Most, Xmm9, Xmm2, Xmm3),
+                (Joined::And, Xmm1, Xmm2, Xmm3),
+                (Joined::Or, Xmm1, Xmm2, Xmm3),
+                (Joined::Xor, Xmm15, Xmm15, Xmm15),
+            ] {
+                a.packed(Packed::Joined(op, left), dst, right);
+            }
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 0x61, 0x35, 0xfe, 0xc1, 0xc4, 0xc1, 0x6d, 0xd4, 0xca, 0xc4, 0x61, 0x75, 0xf5,
+                0xcb, 0xc4, 0xc2, 0x3d, 0x3a, 0xc9, 0xc4, 0x62, 0x6d, 0x3e, 0xcb, 0xc4, 0xe1, 0x6d,
+                0xdb, 0xcb, 0xc4, 0xe1, 0x6d, 0xeb, 0xcb, 0xc4, 0x41, 0x05, 0xef, 0xff
+            ]
+        );
+    }
+
+    #[test]
+    fn shifted_lanes_name_their_result_where_others_name_an_operand() {
+        use crate::machine::Packed;
+        use Reg::{Xmm1, Xmm2, Xmm8, Xmm9, Xmm10};
+        use faun_machine::ir::Direction::{Down, Up};
+        let bytes = encoded(|a| {
+            for (direction, bits, by, dst, src) in [
+                (Up, LaneBits::ThirtyTwo, 16, Xmm9, Xmm1),
+                (Down, LaneBits::ThirtyTwo, 16, Xmm1, Xmm9),
+                (Up, LaneBits::SixtyFour, 4, Xmm1, Xmm2),
+                (Down, LaneBits::SixtyFour, 32, Xmm9, Xmm10),
+            ] {
+                let shift = Packed::ShiftLanes {
+                    direction,
+                    bits,
+                    by,
+                };
+                a.packed(shift, dst, src);
+            }
+            a.packed(Packed::UpperHalf, Xmm9, Xmm1);
+            a.packed(Packed::UpperHalf, Xmm1, Xmm9);
+            a.packed(Packed::SwapWords, Xmm8, Xmm9);
+        });
+        assert_eq!(
+            bytes,
+            [
+                0xc4, 0xe1, 0x35, 0x72, 0xf1, 0x10, 0xc4, 0xc1, 0x75, 0x72, 0xd1, 0x10, 0xc4, 0xe1,
+                0x75, 0x73, 0xf2, 0x04, 0xc4, 0xc1, 0x35, 0x73, 0xd2, 0x20, 0xc4, 0xc3, 0x7d, 0x39,
+                0xc9, 0x01, 0xc4, 0x63, 0x7d, 0x39, 0xc9, 0x01, 0xc4, 0x41, 0x79, 0x70, 0xc1, 0x4e
             ]
         );
     }
@@ -2647,6 +2773,18 @@ mod tests {
         assert_eq!(
             encoded(|a| a.pop_count(Reg::Rax, Reg::R8, RegisterWidth::Word)),
             [0xF3, 0x49, 0x0F, 0xB8, 0xC0]
+        );
+    }
+
+    #[test]
+    fn encodes_byte_swaps() {
+        assert_eq!(
+            encoded(|a| a.swap_bytes(Reg::Rdx, RegisterWidth::Low32)),
+            [0x0F, 0xCA]
+        );
+        assert_eq!(
+            encoded(|a| a.swap_bytes(Reg::R9, RegisterWidth::Word)),
+            [0x49, 0x0F, 0xC9]
         );
     }
 

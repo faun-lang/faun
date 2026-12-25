@@ -1,5 +1,5 @@
 # Renaming and removing by path. The directory of each path is opened first,
-# as only opening can be told to stay beneath where the program runs.
+# because only opening can be limited to the working directory.
 
 import shared.types {OpenError}
 import calls {

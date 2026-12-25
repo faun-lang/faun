@@ -1,5 +1,5 @@
-# What Linux's results mean, and functions over the calls `system` declares:
-# everything here is Faun.
+# Linux's error numbers and flags, and functions over the routines that `system`
+# declares.
 
 import faun {Ip.*}
 import shared.types {
@@ -120,17 +120,19 @@ output = Stream(1)
 errors : Stream
 errors = Stream(2)
 
-# The number of an open handle. Nothing makes a handle from one.
+# Returns the number of an open handle. A caller can't convert it back to a
+# handle.
 number : Handle -> Nat
 number(Handle(number)) -> number.to_nat()
 
-# No error is more than 4095, so a result that near the top of a word is one.
+# The system returns an error as its number negated, and no error is more than
+# 4095. So a result in the last 4095 values of a word is an error.
 outcome : Nat -> Result(Nat, Nat)
 outcome(result)
   if result < 18446744073709547521 then Ok(result)
   else Error(18446744073709551615 - (result - 1))
 
-# The size of something open.
+# Converts the result of asking for a size to the size, or an error.
 sized : Nat -> Result(Nat, Nat)
 sized(result) -> outcome(result)
 
@@ -151,29 +153,30 @@ opened!(result) -> (
 handle_of : Nat -> Handle
 handle_of(number) -> Handle(U32.wrap(number))
 
-# The most bytes one read asks for, and the most one read onto a list asks
-# for, which is all Linux reads at once.
+# The most bytes that one read requests. A read onto a list can request up to
+# `longest_append`, the most that Linux reads at once.
 longest_read : Nat
 longest_read = 65536
 
 longest_append : Nat
 longest_append = 2147479552
 
-# A name as the system reads it, ended by a zero byte, so none may be in it.
+# Adds the zero byte that ends a name for the system. The name itself can't
+# contain one.
 path : Str -> Result(List(U8), [Malformed])
 path(name) ->
   if name.to_utf8().contains(0) then Error(Malformed) else Ok(name.to_utf8().append(0))
 
-# Whether an error says only to ask again: a signal came first, or the name was
-# moving.
+# Returns whether the call can be tried again: a signal interrupted it, or the
+# name was being moved.
 is_passing : Nat -> Bool
 is_passing(code) -> code == 4 | code == 11
 
-# What a file is opened for.
+# The access that a file is opened with.
 Access : [Reading, Writing(OutputMode), Editing(EditMode)]
 
-# The flags to open a file with, each with `O_CLOEXEC`, so that no program
-# this one starts inherits it.
+# The flags to open a file with. `O_CLOEXEC` keeps programs that this one starts
+# from inheriting the file.
 flags : Access -> Nat
 flags(Reading) -> 524288
 flags(Writing(Overwrite)) -> 524865
@@ -182,13 +185,14 @@ flags(Writing(CreateNew)) -> 524481
 flags(Editing(Existing)) -> 524290
 flags(Editing(ExistingOrNew)) -> 524354
 
-# The flags to open a directory with, to name something in it:
-# `O_PATH | O_DIRECTORY | O_CLOEXEC`, which needs no permission to list it.
+# The flags to open a directory with before naming something in it:
+# `O_PATH | O_DIRECTORY | O_CLOEXEC`. They don't require permission to list the
+# directory.
 folder_flags : Nat
 folder_flags = 2686976
 
-# Who may read and write a file a mode makes, before the umask: anyone, and
-# zero for a mode that makes none, which is what Linux asks of one.
+# The permissions for a file that a mode creates, before the umask: everyone can
+# read and write it. Linux requires zero for a mode that creates no file.
 rights : Access -> Nat
 rights(Reading | Editing(Existing)) -> 0
 rights(_) -> 438
@@ -224,15 +228,15 @@ open_error(95) -> Unsupported
 open_error(122) -> NoSpace
 open_error(code) -> Other(code)
 
-# What renaming met. Each directory is open already, so 18 is only that they
-# are on different file systems.
+# The reason that a rename failed. Both directories are already open, so error
+# 18 can only mean that they are on different file systems.
 rename_error : Nat -> OpenError
 rename_error(18) -> Unsupported
 rename_error(39) -> AlreadyExists
 rename_error(code) -> open_error(code)
 
-# What listing or inspecting a directory met: an entry or the directory
-# removed, or not the program's to read.
+# The reason that listing or inspecting a directory failed. `Missing` also
+# covers a directory that was removed after it was opened.
 directory_error : Nat -> [Missing, Denied, Other(Nat)]
 directory_error(2) -> Missing
 directory_error(13) -> Denied
@@ -243,8 +247,8 @@ read_error(21) -> IsADirectory
 read_error(125) -> Stopped
 read_error(code) -> Other(code)
 
-# Writing to a pipe nobody reads returns an error: the target ignores
-# `SIGPIPE`, which would end the program.
+# Writing to a pipe that has no reader returns error 32, because the target
+# ignores `SIGPIPE`. By default that signal would end the program.
 write_error : Nat -> WriteError
 write_error(28) -> NoSpace
 write_error(32) -> BrokenPipe
@@ -261,10 +265,11 @@ close_error : Nat -> CloseError
 close_error(28 | 122) -> NoSpace
 close_error(code) -> Other(code)
 
-# What carries a socket's bytes: a connection, or each on its own.
+# The kind of a socket: a TCP connection or UDP datagrams.
 Transport : [Connection, Datagrams]
 
-# A socket for an address of this kind, closed in any program this one starts.
+# Opens a socket for the address's version of IP. Programs that this one starts
+# don't inherit it.
 open_socket! : (Transport, Address) => Result(Handle, Nat)
 open_socket!(transport, address) -> (
   kind = if transport is Connection then 524289 else 524290
@@ -275,27 +280,29 @@ family : Address -> Nat
 family({ip: V4(_), *}) -> 2
 family({ip: V6(_, _), *}) -> 10
 
-# The address a system call filled in.
+# Returns the address that a system call filled in.
 address_in : List(U8) -> Address
 address_in(bytes) -> address_at(bytes, if bytes.first() == Ok(2) then IsV4 else IsV6)
 
-# Connects a socket that never waits, which goes on after this returns.
+# Starts to connect a socket that never waits. Connecting continues after this
+# returns.
 connect! : (Handle, Address) => Result({}, Nat)
 connect!(socket, address) -> outcome(socket.connect!(sockaddr(address))) is (
   Ok(_) | Error(4) | Error(115) then Ok({})
   Error(code) then Error(code)
 )
 
-# Lets a socket take an address whose last connections are still ending.
+# Lets a socket take an address whose previous connections are still closing.
 reuse! : Handle => Nat
 reuse!(socket) -> option!(socket, 1, 2, [1, 0, 0, 0])
 
-# Sends what is written at once, rather than wait to join it to what is
-# written next (`TCP_NODELAY`). A connection has this from its listener.
+# Sends written bytes immediately, instead of waiting to join them to later ones
+# (`TCP_NODELAY`). A connection inherits this from its listener.
 send_at_once! : Handle => Nat
 send_at_once!(socket) -> option!(socket, 6, 1, [1, 0, 0, 0])
 
-# Makes a socket's operations never wait, or wait again.
+# Makes a socket's operations return instead of waiting. `wait_again!` undoes
+# this.
 never_wait! : Handle => {}
 never_wait!(socket) -> (
   control!(socket, 4, 2048)
@@ -308,8 +315,8 @@ wait_again!(socket) -> (
   {}
 )
 
-# Another descriptor for what `handle` is one of, closed in any program this one
-# starts.
+# Returns another descriptor of what `handle` has open. Programs that this one
+# starts don't inherit it.
 duplicate! : Handle => Result(Handle, Nat)
 duplicate!(handle) -> opened!(control!(handle, 1030, 3))
 
@@ -321,7 +328,7 @@ accept_blocking!(socket) -> opened!(accept_from!(socket, 0, 0, 524288))
 accept_nonblocking! : Handle => Result(Handle, Nat)
 accept_nonblocking!(socket) -> opened!(accept_from!(socket, 0, 0, 526336))
 
-# Whether an error says only that an operation would wait.
+# Returns whether an error means that the operation would have to wait.
 is_waiting : Nat -> Bool
 is_waiting(code) -> code == 11
 
@@ -407,7 +414,7 @@ send_datagram_error(code) -> Other(code)
 # Linux's `epoll`.
 Queue = Handle
 
-# One closed in any program this one starts.
+# Opens a watcher. Programs that this one starts don't inherit it.
 open_watcher! : {} => Result(Queue, Nat)
 open_watcher!(_) -> opened!(poller!(524288))
 
@@ -419,13 +426,14 @@ either_way = 2147491847
 to_read : Nat
 to_read = 2147483649
 
-# Has `watcher` report each change to a descriptor under `key`.
+# Makes `watcher` report each change to a descriptor under `key`.
 register! : (Queue, Handle, U64) => Result({}, Nat)
 register!(watcher, handle, key) ->
   registered!(watcher, number(handle), epoll_event(either_way, key))
 
-# Registers standard input, though a regular file, which `epoll` refuses with
-# `EPERM`, is always ready and has nothing to report.
+# Registers standard input. `epoll` rejects a regular file with `EPERM`, which
+# counts as success here, because such a file is always ready and has no changes
+# to report.
 register_input! : (Queue, U64) => Result({}, Nat)
 register_input!(watcher, key) -> registered!(watcher, 0, epoll_event(to_read, key)) is (
   Error(1) then Ok({})
@@ -437,16 +445,16 @@ register_event! : (Queue, Nat, U64) => Result({}, Nat)
 register_event!(watcher, number, key) ->
   registered!(watcher, number, epoll_event(to_read, key))
 
-# A descriptor closed while a duplicate of it is open leaves its registration
-# behind, which the next of the same number replaces.
+# If a descriptor is closed while a duplicate is still open, `epoll` keeps its
+# registration. The next descriptor with the same number replaces it.
 registered! : (Queue, Nat, List(U8)) => Result({}, Nat)
 registered!(watcher, number, event) -> outcome(watch!(watcher, 1, number, event)) is (
   Error(17) then outcome(watch!(watcher, 3, number, event)).map(|_| {})
   answer then answer.map(|_| {})
 )
 
-# What changed, waiting some nanoseconds at most for something: as many as 64
-# events at once, twelve bytes each, which the target counts on.
+# Waits for changes, up to a number of nanoseconds, and returns them. The target
+# requires room for 64 events of twelve bytes each.
 changes! : (Queue, Nat) => List(Change)
 changes!(watcher, nanoseconds) -> (
   (events, answer) = events!(watcher, nanoseconds, 768)
@@ -461,7 +469,8 @@ changes!(watcher, nanoseconds) -> (
   )
 )
 
-# What `events` says from the event at `at`, after `found`.
+# Returns `found` followed by the changes in `events`, starting with the event
+# at `at`.
 changes_from : (List(U8), Nat, List(Change)) -> List(Change)
 changes_from(events, at, found)
   if at + 12 > events.size() then found
@@ -484,7 +493,9 @@ expect changes_from(epoll_event(1, 5).concat(epoll_event(4, 6 << 40)), 0, []) ==
   },
 ]
 
-# Something to read, or the peer finished, or an error; and room, or an error.
+# Errors and hangups (`EPOLLERR`, `EPOLLHUP`) count as readable, writable and
+# ended. `EPOLLRDHUP` means that the peer has finished sending, and counts as
+# readable and ended.
 change : (Nat, U64) -> Change
 change(bits, key) -> {
   key,
@@ -498,21 +509,21 @@ expect change(8193, 5)
 expect change(8, 5)
   == {key: 5, is_readable: True, is_writable: True, is_ended: True, is_urgent: False}
 
-# The little-endian word of four bytes at `at`.
+# Reads the four little-endian bytes at `at` as a number.
 word_at : (List(U8), Nat) -> Nat
 word_at(bytes, at) -> [3, 2, 1, 0]
   .fold(0, |word, k| (word << 8) | U32.of_u8(bytes.get(at + k).ok_or(0)))
   .to_nat()
 
-# Linux's `struct epoll_event`, packed: what to wait for, then what its events
-# carry.
+# Builds Linux's packed `struct epoll_event`: the events to wait for, then the
+# key to report them with.
 epoll_event : (Nat, U64) -> List(U8)
 epoll_event(events, key) -> [0, 8, 16, 24]
   .map(|at| U8.wrap(events >> at))
   .concat([0, 8, 16, 24, 32, 40, 48, 56].map(|at| U8.wrap(key >> at)))
 
-# Has `watcher` report `SIGINT` and `SIGTERM`, which no longer stop the
-# program, by a descriptor they are read from.
+# Makes `watcher` report `SIGINT` and `SIGTERM` through a descriptor. The
+# signals then no longer stop the program.
 watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (
   signal_mask!(0, stop_signals)
@@ -533,10 +544,10 @@ caught!(watcher, key, Ok(signals)) ->
     )
   )
 
-# Requests to stop that a watcher reports, in place of stopping the program,
-# until this is closed.
+# Requests to stop the program that a watcher reports. Until this is closed,
+# they don't stop the program themselves.
 WatchedStopRequests : [WatchedStopRequests(Handle)].(
-  # Lets the next request stop the program. Those already made are dropped.
+  # Drops the requests already made and lets the next one stop the program.
   close! : WatchedStopRequests => {}
   close!(WatchedStopRequests(signals)) -> (
     signals.read!([], 256)
@@ -579,7 +590,7 @@ leave_stops_to_others!(_) -> (
   {}
 )
 
-# `SIGINT` and `SIGTERM`, as Linux's signal set has them: bits 1 and 14.
+# `SIGINT` and `SIGTERM` in the layout of Linux's signal sets: bits 1 and 14.
 stop_signals : List(U8)
 stop_signals = [2, 64, 0, 0, 0, 0, 0, 0]
 

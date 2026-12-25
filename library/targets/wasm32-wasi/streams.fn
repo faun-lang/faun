@@ -152,14 +152,15 @@ Stderr : [Stderr].(
   write_pieces!(output, pieces) -> write_every_piece!(output, pieces, Stalled)
 )
 
-# How much the first read to a stream's end asks for: the size the system
-# gave and a byte more, which finds the end, or a chunk where it gave none.
+# Returns how many bytes to request in the first read to a stream's end. This is
+# the size that the system gave and one byte more, which finds the end, or
+# `longest_read` if it gave none.
 room : Result(Nat, Nat) -> Nat
 room(Error(_) | Ok(0)) -> longest_read
 room(Ok(size)) -> (size + 1).min(longest_append)
 
-# A read of lines that writes nothing fails only where reading does, or where
-# a line is not UTF-8.
+# Removes `Writing` from the errors of an operation on lines that writes no
+# output.
 without_writing :
   Result(s, LinesError(ReadError, [])) ->
     Result(s, [IsADirectory, Stopped, Other(Nat), NotUtf8])
@@ -168,14 +169,15 @@ without_writing(Error(NotUtf8)) -> Error(NotUtf8)
 without_writing(Error(Reading(error))) -> Error(error)?
 without_writing(Error(Writing(never))) -> never
 
-# How many bytes the system says a read returned.
+# Converts the system's result of a read to a count of bytes, or an error.
 read_count : Nat -> Result(Nat, ReadError)
 read_count(result) -> outcome(result).map_error(read_error)
 
-# What `dbg(value)` is in `faun run` and `faun test`: `value`, after writing
-# it on standard error, behind `at`, which says where the `dbg` is written,
-# and before the `locals` it reads. It writes though it is pure, which
-# only it may, and only on a best effort: see `docs/language/effects.md`.
+# The version of `dbg(value)` in `faun run` and `faun test`. Returns `value`
+# after writing to standard error: `at`, which gives the location and the
+# expression, then the value and the `locals` that the expression reads. No
+# other pure function can write, and a failure to write is ignored. See
+# `docs/language/effects.md`.
 dbg_shown : (Str, a, List((Str, Str))) -> a where Printable(a)
 dbg_shown(at, value, locals) -> (
   errors.write!("${at}${value}${beside(locals)}\n".to_utf8())

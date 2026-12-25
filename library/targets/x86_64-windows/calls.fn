@@ -1,5 +1,5 @@
-# What Windows's results mean, and functions over the routines `system`
-# declares: everything here is Faun.
+# Windows's error numbers and flags, and functions over the routines that
+# `system` declares.
 
 import shared.types {
   OutputMode.*,
@@ -36,8 +36,8 @@ export {
   read_environment!,
 }
 
-# Something open, until it is closed. Adds to the system's routines the ones
-# that this target makes of them, so that files use it as on other targets.
+# An open file, with the methods that reading and writing files need. It can be
+# used until it is closed.
 Handle : [Handle(Opened)].(
   read! : (Handle, List(U8), Nat) => (List(U8), Nat)
   read!(Handle(held), bytes, count) -> held.read!(bytes, count)
@@ -60,16 +60,16 @@ Handle : [Handle(Opened)].(
   close! : Handle => Nat
   close!(Handle(held)) -> held.close!()
 
-  # Some of the bytes of `pieces`: each in turn, while each goes whole, as
-  # Windows writes one run of bytes at a time.
+  # Writes `pieces` in order until one isn't written whole, because Windows
+  # writes one run of bytes at a time.
   write_pieces! : (Handle, List(List(U8))) => Nat
   write_pieces!(Handle(held), pieces) -> pieces_written!(held, pieces, 0)
 )
 
-# Standard input. What is typed into a console is UTF-16, which makes at most
-# three bytes of each unit. Only fewer than four bytes are read as the console's
-# own code page has them, as a character may take four. Anything but a console
-# is read as it is.
+# Standard input. Text typed into a console is UTF-16, and each unit becomes at
+# most three bytes of UTF-8. A character can take four bytes, so a read of fewer
+# than four gets bytes in the console's own code page instead. Input that isn't
+# from a console is read unchanged.
 Input : [Input].(
   read! : (Input, List(U8), Nat) => (List(U8), Nat)
   read!(_, bytes, count) if count < 4 then Stream(0).read!(bytes, count)
@@ -83,15 +83,16 @@ Input : [Input].(
 )
 
 # Reads onto `bytes` without passing a line's end. A console returns at most the
-# line that was typed, and anything else is read a byte at a time.
+# line that was typed. Any other input is read a byte at a time.
 read_in_line! : List(U8) => (List(U8), Nat)
 read_in_line!(bytes) -> (
   (units, answer) = Stream(0).read_console!(longest_read / 3 * 2)
   typed!(bytes, 1, units, outcome(answer))
 )
 
-# What was typed after `bytes`, and how many bytes it made. Control-Z at the
-# start of a line ends it.
+# Returns `bytes` followed by the typed text, and how many bytes were added.
+# Control-Z at the start of a line ends the input. If the console can't be read,
+# reads up to `count` bytes as they are.
 typed! : (List(U8), Nat, List(U8), Result(Nat, Nat)) => (List(U8), Nat)
 typed!(bytes, count, _, Error(_)) -> Stream(0).read!(bytes, count)
 typed!(bytes, _, [26, 0, *], _) -> (bytes, 0)
@@ -105,14 +106,15 @@ Output : [Output(Stream)].(
   write! : (Output, List(U8)) => Nat
   write!(Output(stream), bytes) -> stream.write!(bytes)
 
-  # Some of the bytes of `pieces`: each in turn, while each goes whole, as
-  # Windows writes one run of bytes at a time.
+  # Writes `pieces` in order until one isn't written whole, because Windows
+  # writes one run of bytes at a time.
   write_pieces! : (Output, List(List(U8))) => Nat
   write_pieces!(Output(stream), pieces) -> pieces_written!(stream, pieces, 0)
 )
 
-# How many bytes writing `pieces` in turn moves after `went` did: until one
-# does not go whole. An error is returned only where nothing went before it.
+# Writes `pieces` in order and returns `went` plus the bytes written. Stops at a
+# piece that isn't written whole. Returns an error only if nothing was written
+# before it.
 pieces_written! : (w, List(List(U8)), Nat) => Nat where w.write! : (w, List(U8)) => Nat
 pieces_written!(_, [], went) -> went
 pieces_written!(output, [piece, *rest], went) ->
@@ -136,17 +138,18 @@ output = Output(Stream(1))
 errors : Output
 errors = Output(Stream(2))
 
-# No error is more than 65535, so a result that near the top of a word is one.
+# The target returns an error as its number negated, and no error is more than
+# 65535. So a result in the last 65535 values of a word is an error.
 outcome : Nat -> Result(Nat, Nat)
 outcome(result)
   if result < 18446744073709486081 then Ok(result)
   else Error(18446744073709551615 - (result - 1))
 
-# The size of something open.
+# Converts the result of asking for a size to the size, or an error.
 sized : Nat -> Result(Nat, Nat)
 sized(result) -> outcome(result)
 
-# What the system opened, whose number its result is.
+# Converts the result of a call that opens something to its handle, or an error.
 opened : Nat -> Result(Handle, Nat)
 opened(result) -> handled(outcome(result))
 
@@ -154,31 +157,31 @@ handled : Result(Nat, Nat) -> Result(Handle, Nat)
 handled(Ok(number)) -> Ok(Handle(Opened(U32.wrap(number))))
 handled(Error(code)) -> Error(code)
 
-# The most bytes one read asks for, and one read onto a list, which is
-# below the most Windows reads at once.
+# The most bytes that one read requests. A read onto a list can request up to
+# `longest_append`, which is below the most that Windows reads at once.
 longest_read : Nat
 longest_read = 65536
 
 longest_append : Nat
 longest_append = 2147479552
 
-# No error here says only to ask again.
+# Returns `False`, because no error here means that the call can be tried again.
 is_passing : Nat -> Bool
 is_passing(_) -> False
 
-# What a file is opened for.
+# The access that a file is opened with.
 Access : [Reading, Writing(OutputMode), Editing(EditMode)]
 
-# What opening does with a file that is there, or is not: open it, make it,
-# either, or empty or make it.
+# The disposition that `NtCreateFile` takes for each mode: open a file, create
+# one, open or create one, or empty or create one.
 flags : Access -> Nat
 flags(Reading | Editing(Existing)) -> 1
 flags(Writing(CreateNew)) -> 2
 flags(Writing(Append) | Editing(ExistingOrNew)) -> 3
 flags(Writing(Overwrite)) -> 5
 
-# What may be done with what a mode opens: to read it, to write it, to write
-# only past its end, or to read and write it, as Windows's generic rights.
+# Windows's access rights for each mode: to read, to write, to append, or to
+# read and write.
 rights : Access -> Nat
 rights(Reading) -> 0x120089
 rights(Writing(Overwrite)) -> 0x120116
@@ -191,8 +194,9 @@ open_file! : (Str, Access) => Result(Handle, OpenError)
 open_file!(name, access) ->
   opened(open!(located(name)?, flags(access), rights(access))).map_error(open_error)
 
-# An error opening a file is the low half of an `NTSTATUS`, as the lower layer
-# of Windows opens it. A file another program holds to itself is `Denied`.
+# An error from opening, renaming or removing a file is the low half of an
+# `NTSTATUS`. A file that another program has opened without sharing it is
+# `Denied`.
 open_error : Nat -> OpenError
 open_error(34) -> Denied
 open_error(52) -> Missing
@@ -206,7 +210,7 @@ open_error(259) -> NotADirectory
 open_error(1291) -> Escapes
 open_error(code) -> Other(code)
 
-# Any other error is one of Windows's own numbers.
+# An error from reading, writing or closing is a Windows error code.
 read_error : Nat -> ReadError
 read_error(code) -> Other(code)
 

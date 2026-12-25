@@ -1,11 +1,12 @@
-//! Quotes the reader's own code in a help, fixed.
+//! Help that quotes the reader's own code with a fix applied.
 //!
-//! A pass has no source text, so it says how the code is written around the
-//! spans it quotes, and the text is read when the error is rendered.
+//! A pass has spans but no source text, so it builds a [`Rewrite`] from spans
+//! and the text to put around them. The quoted code is read later, when the
+//! error is turned into a [`Diagnostic`](super::Diagnostic).
 
 use crate::source::Span;
 
-/// Longer code is written `…`.
+/// The most characters of code to quote. Longer code becomes `…`.
 const SHORT: usize = 40;
 
 /// A help that ends in `code`.
@@ -22,7 +23,8 @@ pub enum Piece {
     Source(Span),
     /// The code at the span, in parentheses where a `.` after it needs them.
     Receiver(Span),
-    /// The code at the span, inside a string's `${}`.
+    /// The code at the span, for use inside a string's `${}`. Code that cannot
+    /// be written there becomes `…`.
     Interpolation(Span),
 }
 
@@ -64,8 +66,8 @@ fn is_short(code: &str) -> bool {
     !code.contains('\n') && code.chars().count() <= SHORT
 }
 
-/// Whether a `.` after `code` applies to all of it, as in `f(x)` and not in
-/// `-x` or `a + b`.
+/// Returns whether a `.` after `code` applies to all of it. It does in `f(x)`,
+/// but in `-x` or `a + b` it applies only to the last part.
 fn is_operand(code: &str) -> bool {
     let mut depth = 0_usize;
     let mut characters = code.chars();

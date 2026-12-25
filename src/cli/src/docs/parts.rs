@@ -1,11 +1,12 @@
-//! The parts that a comment and a declaration are shown in, and compared by
-//! where targets differ.
+//! Splits a comment or a declaration into parts. If a definition differs
+//! between targets, the pages compare it part by part.
 
-/// What marks the first line of code in a comment, and alone its last.
+/// The mark at the start of a code block's first line. The last line has only
+/// the mark.
 pub(crate) const FENCE: &str = "```";
 
-/// The paragraphs, lists and blocks of code of a comment. A blank line ends
-/// one, except within code.
+/// Splits a comment into paragraphs, lists and blocks of code. A blank line
+/// ends a part, except inside code.
 pub(crate) fn blocks(comment: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut open: Vec<&str> = Vec::new();
@@ -28,8 +29,9 @@ fn joined(lines: &mut Vec<&str>) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// What opens a declaration, each field or constructor on lines of its own,
-/// with the comments above it, and what closes the declaration.
+/// Splits a declaration into its first line, its fields or constructors, and
+/// its last line. Each field or constructor includes the comments above it. A
+/// declaration of one line is returned whole.
 pub(crate) fn members(declaration: &str) -> Vec<String> {
     let lines: Vec<&str> = declaration.lines().collect();
     let [first, inside @ .., last] = lines.as_slice() else {

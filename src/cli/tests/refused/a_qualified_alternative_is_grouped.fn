@@ -1,0 +1,3 @@
+Shape : [Dot(Nat), Line(Nat)]
+
+f(s) -> s is Shape.Dot(_) | Shape.Line(_)

@@ -1,4 +1,4 @@
-//! What the compiler says, and how it is shown.
+//! The text of every message the compiler prints, and the code that renders it.
 
 pub mod calls;
 pub mod commands;

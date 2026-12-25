@@ -4,6 +4,7 @@ mod support;
 mod accumulated;
 mod barb_recognition;
 mod byte_strings;
+mod byte_totals;
 mod carried_folds;
 mod chained_types;
 mod checked_lengths;

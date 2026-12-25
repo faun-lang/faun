@@ -1,5 +1,5 @@
-# Reading a stream to its end and writing all of what it is given, over any type
-# that reads or writes some.
+# Reading a stream to its end and writing a whole list, for any type that can
+# read or write a part.
 
 import types {Chunk, ReadError, WriteError}
 import reader {Unread, line_of!, part_line}
@@ -19,23 +19,23 @@ export {
   beside,
 }
 
-# What a read returns, from the bytes the target filled and what it said:
-# none is the end, since a read asked for none never reaches the target.
+# Converts the result of a read to a chunk. A read of zero bytes means the end
+# of the stream, because a request for zero bytes doesn't reach the target.
 filled : (List(U8), Result(Nat, e)) -> Result(Chunk, e)
 filled(_, Error(error)) -> Error(error)
 filled([], Ok(_)) -> Ok(End)
 filled(bytes, Ok(_)) -> Ok(Data(bytes))
 
-# Reads every byte to the end of what a target opened, asking for `room`
-# bytes and then for `chunk` at a time past them. `meant` says what the
-# target's result of a read means.
+# Reads every byte to the end of an open file or stream. Requests `room` bytes
+# first, and then `chunk` at a time. `meant` converts the target's result of a
+# read to a count or an error.
 read_everything! : (r, Nat, Nat, Nat -> Result(Nat, ReadError)) =>
   Result(List(U8), ReadError) where
     r.read! : (r, List(U8), Nat) => (List(U8), Nat)
 read_everything!(input, room, chunk, meant) -> read_into!(input, [], room, chunk, meant)
 
-# Reads what is left after `read`. No more room is made until `room` bytes
-# fill, and then room for `chunk`.
+# Reads the rest of the input after `read`. Requests what is left of `room`
+# until that many bytes are read, and then `chunk` at a time.
 read_into! :
   (r, List(U8), Nat, Nat, Nat -> Result(Nat, ReadError)) => Result(List(U8), ReadError)
     where r.read! : (r, List(U8), Nat) => (List(U8), Nat)
@@ -47,7 +47,7 @@ read_into!(input, read, room, chunk, meant) -> (
     read_into!(input, more, if count < room then room - count else chunk, chunk, meant)
 )
 
-# Every byte to the end of what `input` reads, as text.
+# Reads every byte to the end of `input`, as text.
 read_everything_as_text! :
   r => Result(Str, [IsADirectory, Stopped, Other(Nat), NotUtf8])
     where r.read_all! : r => Result(List(U8), ReadError)
@@ -57,8 +57,8 @@ read_everything_as_text!(input) -> (
   Ok(text)
 )
 
-# The next line as text, where `read!` reads onto a list without passing a
-# line's end, so that what follows is left for any other read.
+# Reads the next line as text. `read!` adds bytes to a list without passing a
+# line's end, so other reads can continue after the line.
 read_one_line! : (List(U8) => (List(U8), Nat), Nat -> Result(Nat, ReadError)) =>
   Result([Line(Str), End], [IsADirectory, Stopped, Other(Nat), NotUtf8])
 read_one_line!(read!, meant) -> (
@@ -79,9 +79,9 @@ read_to_line_end!(bytes, read!, meant) -> (
   else read_to_line_end!(more, read!, meant)
 )
 
-# Every line of what `input` reads, without its ending, as `Str.lines`
-# parts text. Each is read a chunk at a time and checked as text, so a line
-# is a view of the chunk it was read in.
+# Reads every line of `input`, without its ending, as `Str.lines` splits text.
+# Each line is checked as text on its own, so it can be a view of the chunk it
+# was read in.
 read_every_line! : r => Result(List(Str), [IsADirectory, Stopped, Other(Nat), NotUtf8])
   where r.read_some! : (r, Nat) => Result(Chunk, ReadError)
 read_every_line!(input) -> lines_after!(input, {bytes: [], ended: False}, [])
@@ -97,19 +97,17 @@ lines_after!(input, unread, texts) -> (
   lines_after!(input, rest, texts.append(text))
 )
 
-# Writes all of `bytes`. A stream that took none of what it was offered would
-# take none of it again, so that is `stalled` rather than a reason to ask again.
+# Writes all of `bytes`. Returns the error `stalled` if the stream accepts no
+# bytes, because trying again would have the same result.
 write_everything! : (w, List(U8), e) => Result({}, e)
   where w.write_some! : (w, List(U8)) => Result(Nat, e)
 write_everything!(output, bytes, stalled) ->
   write_rest!(output, bytes, bytes.size(), stalled)
 
-# Write the last `left` of `bytes` until none are left. Nothing is counted,
-# since a total would be a number the host's returns add up to, wider than
-# any word a target picks: once it ends well, every byte went. The bytes go
-# round unchanged, so bytes known before the program runs are still known on
-# every round, and what is left only falls, so it is never more than there
-# were.
+# Writes the last `left` of `bytes`. This doesn't return a total, because the
+# sum of the host's results could need a wider number than the target's word.
+# `bytes` stays the same in each iteration, so bytes known at compile time stay
+# known. `left` only falls, so it is at most the size of `bytes`.
 write_rest! : (w, List(U8), Nat, e) => Result({}, e)
   where w.write_some! : (w, List(U8)) => Result(Nat, e)
 write_rest!(_, _, 0, _) -> Ok({})
@@ -118,8 +116,8 @@ write_rest!(output, bytes, left, stalled) -> (
   if went == 0 then Error(stalled) else write_rest!(output, bytes, left - went, stalled)
 )
 
-# Write `pieces` until none are left. An empty piece is skipped, so the first
-# a write is passed has a byte.
+# Writes all of `pieces`. Skips an empty piece, so the first piece of each write
+# has at least one byte.
 write_every_piece! : (w, List(List(U8)), e) => Result({}, e)
   where w.write_some_pieces! : (w, List(List(U8))) => Result(Nat, e)
 write_every_piece!(_, [], _) -> Ok({})
@@ -131,7 +129,7 @@ write_every_piece!(output, pieces, stalled) -> (
   else write_every_piece!(output, unwritten(pieces, went), stalled)
 )
 
-# What is left of `pieces` once `went` of their bytes are written.
+# Returns the rest of `pieces` after the first `went` bytes.
 unwritten : (List(List(U8)), Nat) -> List(List(U8))
 unwritten([], _) -> []
 unwritten([piece, *rest], went)
@@ -141,22 +139,23 @@ expect unwritten([[1, 2], [3], [4, 5]], 4) == [[5]]
 expect unwritten([[1, 2], [3]], 1) == [[2], [3]]
 expect unwritten([[1]], 1) == []
 
-# Print what an app returned and a line's end on `output`: the status to finish
-# with, zero where it was written.
+# Prints an app's result and a newline on `output`. Returns the exit status:
+# zero if the write succeeded, and one if it failed.
 finish! : (o, a) => U8
   where o.write! : (o, List(U8)) => Result({}, WriteError) & Printable(a)
 finish!(output, value) ->
   (if output.write!("${value}\n".to_utf8()).is_ok() then 0 else 1)
 
-# Print what an app returned in `Ok` as `finish!` does, or report its error.
+# Prints the value in an app's `Ok` as `finish!` does, or reports its error.
 try_finish! : (o, w, Result(a, e)) => U8
   where o.write! : (o, List(U8)) => Result({}, WriteError) & w.write! :
   (w, List(U8)) => Result({}, WriteError) & Printable(a) & Printable(e)
 try_finish!(output, _, Ok(value)) -> finish!(output, value)
 try_finish!(_, errors, Error(error)) -> report!(errors, error)
 
-# Run `app` on the arguments and all of standard input, as `finish!` does.
-# Input that could not be read is reported on `errors`, and the app is not run.
+# Runs `app` on the arguments and the bytes of standard input, and prints the
+# result as `finish!` does. If the input could not be read, reports that error
+# on `errors` without running the app.
 serve_stdin! : (
   o,
   w,
@@ -170,7 +169,7 @@ serve_stdin!(output, _, Ok(input), args, app) ->
   finish!(output, app({args: args, stdin: input}))
 serve_stdin!(_, errors, Error(error), _, _) -> report!(errors, error)
 
-# Run `app` as `serve_stdin!` does, and finish as `try_finish!` does.
+# Runs `app` as `serve_stdin!` does, and finishes as `try_finish!` does.
 try_serve_stdin! : (
   o,
   w,
@@ -184,15 +183,16 @@ try_serve_stdin!(output, errors, Ok(input), args, app) ->
   try_finish!(output, errors, app({args: args, stdin: input}))
 try_serve_stdin!(_, errors, Error(error), _, _) -> report!(errors, error)
 
-# Write why a program failed: the status to finish with, one, or two where even
-# that could not be written.
+# Writes the error that a program failed with. Returns the exit status: one, or
+# two if the error could not be written.
 report! : (w, e) => U8
   where w.write! : (w, List(U8)) => Result({}, WriteError) & Printable(e)
 report!(errors, error) ->
   (if errors.write!("error: ${error}\n".to_utf8()).is_ok() then 1 else 2)
 
-# What a `dbg` writes after its value: the name and text of each local that it
-# reads. A text over 40 bytes would hide the value, so it is left out.
+# Returns the text that `dbg` writes after its value: the name and value of each
+# local that the expression reads. Leaves out a local whose text is over 40
+# bytes, since it would hide the value.
 beside : List((Str, Str)) -> Str
 beside(locals) -> (
   short = locals.keep_if(|(_, text)| text.size() <= 40)

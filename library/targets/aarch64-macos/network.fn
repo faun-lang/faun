@@ -1,8 +1,8 @@
-# Connections, datagrams, and a watcher that says which of many are ready, over
-# what the system provides. The `poller` library waits on many at once with it.
+# TCP connections, UDP datagrams, and a watcher that reports which of them are
+# ready. The `poller` library uses the watcher to wait for many at once.
 #
-# A socket's type says whether its operations wait. `watch_with!` consumes one
-# whose operations do and returns one whose operations return
+# The type of a socket tells whether its operations wait. `watch_with!` consumes
+# a socket whose operations wait, and returns one whose operations return
 # `Error(WouldWait)` instead.
 
 import shared.types {
@@ -117,7 +117,7 @@ Listeners : [Listeners].(
   )
 )
 
-# A socket once the calls that open it have succeeded.
+# Returns the socket if the calls that open it succeeded, and closes it if not.
 opening! : (Handle, Result(Nat, Nat)) => Result(Handle, BindError)
 opening!(socket, Ok(_)) -> Ok(socket)
 opening!(socket, Error(code)) -> (
@@ -247,7 +247,7 @@ connection_pretended!(socket) -> (
   else Ok(outcome(result).map(|_| {}).map_error(connect_error))
 )
 
-# The address a socket is at.
+# Returns the address that a socket is at.
 address_of! : Handle => Result(Address, [Other(Nat)])
 address_of!(socket) -> (
   (bytes, result) = socket.address!([], 28)
@@ -346,7 +346,8 @@ WatchedTcpListener : [WatchedTcpListener(Handle)].(
   close!(WatchedTcpListener(socket)) -> closing!(socket)
 )
 
-# The next connection, whose operations never wait.
+# Accepts the next connection. Tries again if a connection was aborted before it
+# was accepted or a signal interrupted the call.
 accepted! : Handle => Result(Handle, Nat)
 accepted!(socket) -> accept_next!(socket) is (
   Error(code) if accepts_again(code) then accepted!(socket) else Error(code)
@@ -391,7 +392,7 @@ open_waiting!(address, within) -> (
   )
 )
 
-# A socket that never waits and has started to connect.
+# Opens a socket that never waits and starts to connect it.
 connecting! : Address => Result(Handle, ConnectError)
 connecting!(address) -> open_socket!(Connection, address) is (
   Error(code) then Error(connect_error(code))
@@ -408,7 +409,7 @@ connecting!(address) -> open_socket!(Connection, address) is (
   )
 )
 
-# Waits until the socket has connected.
+# Waits until the socket has connected or the deadline has passed.
 reached! : (Handle, Instant) => Result({}, ConnectError)
 reached!(socket, deadline) -> (
   left = milliseconds(deadline.since(now!({})))
@@ -418,8 +419,8 @@ reached!(socket, deadline) -> (
   )
 )
 
-# Whether the socket has connected, once that is known, waiting some
-# milliseconds at most.
+# Waits, up to a number of milliseconds, until the socket has connected or
+# failed to. Returns `Error(Unknown)` if neither has happened yet.
 connection! : (Handle, Nat) => Result(Result({}, ConnectError), [Unknown])
 connection!(socket, wait) -> outcome(socket.poll!(writable, wait)) is (
   Ok(0) then Error(Unknown)
@@ -442,11 +443,11 @@ forever = 18446744073709551615
 now! : {} => Instant
 now!(_) -> Instant(clock!(1))
 
-# Rounded up, so that a wait never ends early, and no more than a day.
+# Rounds up, so that a wait never ends early. The result is at most a day.
 milliseconds : Duration -> Nat
 milliseconds(duration) -> (nanoseconds(duration) + 999999) / 1000000
 
-# No more than a day, since not every system waits longer.
+# Returns at most a day, because some systems can't wait longer.
 nanoseconds : Duration -> Nat
 nanoseconds(duration) ->
   if duration <= Duration.zero then 0
@@ -551,8 +552,8 @@ TcpStream : [TcpStream(Handle)].(
       where w.write! : (w, List(U8)) => Result({}, f)
   flat_map_lines!(stream, output, step) -> flat_map_every_line!(stream, output, step)
 
-  # Ends what the peer reads, so nothing more can be written. What the peer
-  # sends can still be read.
+  # Finishes writing. The peer's reads then reach the end of the stream. This
+  # stream can still read what the peer sends.
   finish_writing! : TcpStream => Result({}, SendError)
   finish_writing!(TcpStream(socket)) -> finishing!(socket)
 
@@ -577,8 +578,8 @@ TcpStream : [TcpStream(Handle)].(
 finishing! : Handle => Result({}, SendError)
 finishing!(socket) -> outcome(socket.shut!(1)).map(|_| {}).map_error(send_error)
 
-# A read of lines that writes nothing fails only where reading does, or where
-# a line is not UTF-8.
+# Removes `Writing` from the errors of an operation on lines that writes no
+# output.
 without_writing : Result(s, LinesError(ReceiveError, [])) ->
   Result(s, [Reset, TimedOut, Stopped, Other(Nat), NotUtf8])
 without_writing(Ok(state)) -> Ok(state)
@@ -646,8 +647,8 @@ WatchedTcpStream : [WatchedTcpStream(Handle)].(
   write_some_pieces!(WatchedTcpStream(socket), pieces) ->
     sent(outcome(socket.write_pieces!(pieces)))
 
-  # Ends what the peer reads, so nothing more can be written. What the peer
-  # sends can still be read.
+  # Finishes writing. The peer's reads then reach the end of the stream. This
+  # stream can still read what the peer sends.
   finish_writing! : WatchedTcpStream => Result({}, SendError)
   finish_writing!(WatchedTcpStream(socket)) -> finishing!(socket)
 
@@ -770,8 +771,9 @@ send_datagram!(socket, address, bytes) ->
     sent then sent.map(|_| {}).map_error(send_datagram_error)
   )
 
-# The next datagram, after the 28 bytes of its sender's address. A byte more
-# than the longest wanted is asked for, since the system cuts off a longer one.
+# Receives the next datagram. The first 28 bytes are its sender's address. This
+# requests one byte more than the longest datagram wanted, because the system
+# cuts off a longer one without an error.
 datagram! : (Handle, Nat) => Result(Datagram, [TooLong, Other(Nat)])
 datagram!(socket, longest) -> (
   room = longest.min(65535)
@@ -792,8 +794,8 @@ Watchers : [Watchers].(
   open!(_) -> open_watcher!({}).map(Watcher).map_error(Other)
 )
 
-# Reports changes to many things at once: sockets, standard input, requests to
-# stop and windows, each registered by its own `watch_with!`.
+# A watcher of many things at once: sockets, standard input, requests to stop
+# and windows. The `watch_with!` method of each one registers it.
 #
 # Each change is reported once, and one change can stand for several events, such
 # as two connections that arrive together. The next may be reported only after an
@@ -840,7 +842,7 @@ Watcher : [Watcher(Queue)].(
   close!(Watcher(queue)) -> outcome(queue.close!()).map(|_| {}).map_error(close_error)
 )
 
-# The capability to hear requests to stop the program, such as Ctrl-C.
+# The capability to receive requests to stop the program, such as Ctrl-C.
 StopRequests : [StopRequests].(
   # Waits for a request to stop the program. While a task waits for one, none stops the
   # program. Once every task that waited was told of one, the next does.

@@ -839,10 +839,17 @@ const LATE: &[(LateCheck, &str)] = &[
     (LateCheck::UngroupedAlternative, "f(x) -> x is A | B\n"),
     (
         LateCheck::UngroupedAlternative,
+        "f(a, x) -> a | x is A | B\n",
+    ),
+    // `g(x)?` is an error too, but `_` comes first.
+    (LateCheck::PatternAsValue, "f(x) -> _ & g(x)?\n"),
+    (
+        LateCheck::UngroupedAlternative,
         "f(x) -> x.map(|A | B(_)| 1)\n",
     ),
     (LateCheck::SkippedStep, "f(x) -> x | g(x)?\n"),
     (LateCheck::SkippedStep, "f!(x) -> x | g!(x)\n"),
+    (LateCheck::SkippedStep, "f!(x) -> x | g!.{a: 1, b: 2}\n"),
     (LateCheck::SkippedStep, "f!(x) if g!(x) then 1\n"),
     (
         LateCheck::SkippedStep,
