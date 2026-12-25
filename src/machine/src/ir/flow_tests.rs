@@ -217,7 +217,7 @@ fn preserves_branch_break_before_terminal_tail() {
                     digit_runs: false,
                     size_classes: false,
                     word_access: natural::WordAccess::Anywhere,
-                    blocks: block::Native::Nothing,
+                    blocks: block::Native::NOTHING,
                 },
             )
             .unwrap();

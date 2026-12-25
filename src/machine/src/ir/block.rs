@@ -16,27 +16,34 @@ use super::{Binary, Builder, Class, FunctionId, Offset, Op, Program, Relation, V
 /// The block operations that a target selects itself. The rest are written out
 /// as loops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Native {
-    Nothing,
-    /// Copies and fills.
-    Moves(Placement),
-    /// Copies, fills and searches.
-    MovesAndSearches(Placement),
+pub struct Native {
+    /// Where copies and fills go, if the target selects them.
+    pub moves: Option<Placement>,
+    pub searches: bool,
 }
 
 impl Native {
-    /// Returns where copies and fills go, if the target selects them.
+    pub const NOTHING: Self = Self {
+        moves: None,
+        searches: false,
+    };
+
+    /// Copies and fills.
     #[must_use]
-    pub const fn moves(self) -> Option<Placement> {
-        match self {
-            Self::Nothing => None,
-            Self::Moves(placement) | Self::MovesAndSearches(placement) => Some(placement),
+    pub const fn moving(placement: Placement) -> Self {
+        Self {
+            moves: Some(placement),
+            searches: false,
         }
     }
 
+    /// Copies, fills and searches.
     #[must_use]
-    pub const fn searches(self) -> bool {
-        matches!(self, Self::MovesAndSearches(_))
+    pub const fn moves_and_searches(placement: Placement) -> Self {
+        Self {
+            moves: Some(placement),
+            searches: true,
+        }
     }
 }
 
@@ -107,10 +114,10 @@ fn written_out(
         panic!("three block operands")
     };
     let args = [first, second, third];
-    if native.searches() && matches!(block.kind, BlockKind::Find(_)) {
+    if native.searches && matches!(block.kind, BlockKind::Find(_)) {
         return None;
     }
-    let short = if native.moves().is_some() && block.writes() {
+    let short = if native.moves.is_some() && block.writes() {
         let Some(Convertible::Constant(bytes)) = p.convertible[block_count(block, args)] else {
             return None;
         };

@@ -35,7 +35,7 @@ pub(super) fn config(word_bits: u16) -> Config {
         digit_runs: false,
         size_classes: false,
         word_access: WordAccess::Anywhere,
-        blocks: super::block::Native::Nothing,
+        blocks: super::block::Native::NOTHING,
     }
 }
 

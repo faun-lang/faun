@@ -88,7 +88,7 @@ impl Default for Instructions {
             fused: crate::platform::Fused::Software,
             counts: barb::Counts::NONE,
             swaps_bytes: false,
-            blocks: crate::ir::block::Native::Nothing,
+            blocks: crate::ir::block::Native::NOTHING,
             truncates: false,
             integral: false,
         }

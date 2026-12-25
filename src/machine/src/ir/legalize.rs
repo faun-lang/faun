@@ -909,7 +909,7 @@ mod tests {
                 digit_runs: false,
                 size_classes: false,
                 word_access: natural::WordAccess::Anywhere,
-                blocks: crate::ir::block::Native::Nothing,
+                blocks: crate::ir::block::Native::NOTHING,
             }
             .layout(),
         )

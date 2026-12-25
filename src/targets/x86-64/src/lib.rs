@@ -154,8 +154,8 @@ impl Target for X86_64 {
             },
             counts: self.level.counts(),
             blocks: match self.system {
-                OperatingSystem::Linux => Native::MovesAndSearches(Placement::Shared),
-                OperatingSystem::Windows => Native::Nothing,
+                OperatingSystem::Linux => Native::moves_and_searches(Placement::Shared),
+                OperatingSystem::Windows => Native::NOTHING,
             },
             // `cvttss2si` and `cvttsd2si` with a 64-bit destination.
             truncates: true,

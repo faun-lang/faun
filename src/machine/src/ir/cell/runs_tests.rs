@@ -55,7 +55,7 @@ const HEAP: Config = Config {
     digit_runs: false,
     size_classes: true,
     word_access: WordAccess::Anywhere,
-    blocks: block::Native::Nothing,
+    blocks: block::Native::NOTHING,
 };
 
 #[test]

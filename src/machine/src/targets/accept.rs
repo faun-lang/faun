@@ -257,8 +257,8 @@ impl Check<'_> {
     const fn selects(&self, kind: BlockKind) -> bool {
         let blocks = self.instructions.blocks;
         match kind {
-            BlockKind::Copy(_) | BlockKind::Fill => blocks.moves().is_some(),
-            BlockKind::Find(_) => blocks.searches(),
+            BlockKind::Copy(_) | BlockKind::Fill => blocks.moves.is_some(),
+            BlockKind::Find(_) => blocks.searches,
             BlockKind::Difference | BlockKind::Equal => false,
         }
     }
@@ -367,7 +367,7 @@ mod tests {
                     fused: Fused::Native,
                     counts: barb::Counts::ALL,
                     swaps_bytes: true,
-                    blocks: Native::MovesAndSearches(Placement::Inline),
+                    blocks: Native::moves_and_searches(Placement::Inline),
                     truncates: true,
                     integral: true,
                 },

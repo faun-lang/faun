@@ -116,7 +116,7 @@ fn config(bits: u16) -> Config {
         digit_runs: false,
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
-        blocks: crate::ir::block::Native::Nothing,
+        blocks: crate::ir::block::Native::NOTHING,
     }
 }
 
@@ -241,7 +241,7 @@ fn rejects_invalid_runtime_configurations() {
         digit_runs: false,
         size_classes: false,
         word_access: natural::WordAccess::Anywhere,
-        blocks: crate::ir::block::Native::Nothing,
+        blocks: crate::ir::block::Native::NOTHING,
     };
     for conf in [bad(8, 64), bad(16, 7), bad(16, 65536), bad(32, 17)] {
         let (mut p, _) = Program::new("bad");
@@ -722,7 +722,7 @@ fn halts_on_exhaustion_without_heap_corruption() {
             digit_runs: false,
             size_classes: false,
             word_access: natural::WordAccess::Anywhere,
-            blocks: crate::ir::block::Native::Nothing,
+            blocks: crate::ir::block::Native::NOTHING,
         };
         let fixture = program(conf, Needs::from([Helper::FromWord, Helper::Mul]));
         let (mut p, lib) = (fixture.program, fixture.library);
@@ -767,7 +767,7 @@ fn rejects_oversized_results_before_allocation() {
             digit_runs: false,
             size_classes: false,
             word_access: natural::WordAccess::Anywhere,
-            blocks: crate::ir::block::Native::Nothing,
+            blocks: crate::ir::block::Native::NOTHING,
         };
         let RuntimeFixture {
             program: mut p,
@@ -967,7 +967,7 @@ fn preserves_preexisting_and_unaligned_pool_sentinels() {
             digit_runs: false,
             size_classes: false,
             word_access: natural::WordAccess::Anywhere,
-            blocks: crate::ir::block::Native::Nothing,
+            blocks: crate::ir::block::Native::NOTHING,
         };
         let TestProgram {
             program: mut p,
@@ -1101,7 +1101,7 @@ fn reuses_and_coalesces_blocks_before_growth() {
             heap: natural::Heap::Requested { first_bytes: 1024 },
             size_classes: true,
             word_access: natural::WordAccess::Anywhere,
-            blocks: crate::ir::block::Native::Nothing,
+            blocks: crate::ir::block::Native::NOTHING,
             ..config(bits)
         };
         let fixture = program(conf, Needs::from([Helper::Allocate]));
@@ -1151,7 +1151,7 @@ fn splits_blocks_from_one_free_block() {
             heap: natural::Heap::Requested { first_bytes: 1024 },
             size_classes: true,
             word_access: natural::WordAccess::Anywhere,
-            blocks: crate::ir::block::Native::Nothing,
+            blocks: crate::ir::block::Native::NOTHING,
             ..config(bits)
         };
         let fixture = program(conf, Needs::from([Helper::Allocate]));
@@ -1184,7 +1184,7 @@ fn growing_heap(bits: u16) -> Config {
         heap: natural::Heap::Requested { first_bytes: 4096 },
         size_classes: true,
         word_access: natural::WordAccess::Anywhere,
-        blocks: crate::ir::block::Native::Nothing,
+        blocks: crate::ir::block::Native::NOTHING,
         ..config(bits)
     }
 }
@@ -1511,7 +1511,7 @@ fn a_block_joined_by_a_sweep_is_listed_once() {
             heap: natural::Heap::Requested { first_bytes: 4096 },
             size_classes: true,
             word_access: natural::WordAccess::Anywhere,
-            blocks: crate::ir::block::Native::Nothing,
+            blocks: crate::ir::block::Native::NOTHING,
             ..config(bits)
         };
         let RuntimeFixture {

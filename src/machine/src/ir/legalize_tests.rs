@@ -47,7 +47,7 @@ fn encodes_empty_cell_without_allocation() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
-            blocks: block::Native::Nothing,
+            blocks: block::Native::NOTHING,
         };
         let legalized = legalize(&source, config).unwrap();
         let allocations = allocations_in(&legalized, &[main, identity]);
@@ -250,7 +250,7 @@ fn matches_arithmetic_across_immediate_boundary() {
                 digit_runs: false,
                 size_classes: false,
                 word_access: WordAccess::Anywhere,
-                blocks: block::Native::Nothing,
+                blocks: block::Native::NOTHING,
             };
             let scalar = legalize(&p, config).expect("legalized");
             for &x in &values {
@@ -1004,7 +1004,7 @@ const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
         digit_runs: false,
         size_classes: false,
         word_access: WordAccess::Anywhere,
-        blocks: block::Native::Nothing,
+        blocks: block::Native::NOTHING,
     }
 }
 
@@ -1068,7 +1068,7 @@ fn rejects_natural_host_arguments_as_addresses() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
-            blocks: block::Native::Nothing,
+            blocks: block::Native::NOTHING,
         },
     )
     .unwrap_err();
@@ -1119,7 +1119,7 @@ fn halts_on_exhaustion_after_prior_effects() {
                 digit_runs: false,
                 size_classes: false,
                 word_access: WordAccess::Anywhere,
-                blocks: block::Native::Nothing,
+                blocks: block::Native::NOTHING,
             },
         )
         .unwrap();
@@ -1203,7 +1203,7 @@ fn omits_runtime_sections_for_scalar_code() {
             digit_runs: false,
             size_classes: false,
             word_access: WordAccess::Anywhere,
-            blocks: block::Native::Nothing,
+            blocks: block::Native::NOTHING,
         },
     )
     .unwrap();
@@ -1389,7 +1389,7 @@ fn moved_within() -> (Program, FunctionId) {
 fn moves_overlapping_words_by_a_block_copy() {
     let (source, main) = moved_within();
     let config = Config {
-        blocks: block::Native::Moves(block::Placement::Inline),
+        blocks: block::Native::moving(block::Placement::Inline),
         ..fixed_heap(64, 4096)
     };
     let legalized = legalize(&source, config).unwrap();
@@ -1600,7 +1600,7 @@ const GROWING_HEAP: Config = Config {
     digit_runs: false,
     size_classes: false,
     word_access: WordAccess::Anywhere,
-    blocks: block::Native::Nothing,
+    blocks: block::Native::NOTHING,
 };
 
 fn builds_in_a_region(legalized: &Program) -> bool {

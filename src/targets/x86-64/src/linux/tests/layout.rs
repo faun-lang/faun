@@ -190,6 +190,6 @@ fn config(word_bits: u16) -> Config {
         digit_runs: false,
         size_classes: false,
         word_access: faun_machine::ir::natural::WordAccess::Anywhere,
-        blocks: faun_machine::ir::block::Native::Nothing,
+        blocks: faun_machine::ir::block::Native::NOTHING,
     }
 }

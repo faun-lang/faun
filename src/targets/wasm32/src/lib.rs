@@ -64,7 +64,7 @@ impl Target for Wasm32Wasi {
             select: true,
             frame_slots: true,
             counts: barb::Counts::ALL,
-            blocks: faun_machine::ir::block::Native::Moves(
+            blocks: faun_machine::ir::block::Native::moving(
                 faun_machine::ir::block::Placement::Inline,
             ),
             ..Instructions::default()

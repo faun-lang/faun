@@ -706,7 +706,7 @@ pub(super) enum Mover {
 
 impl Mover {
     pub(super) fn of(program: &mut Program, config: crate::ir::natural::Config) -> Self {
-        match config.blocks.moves() {
+        match config.blocks.moves {
             Some(Placement::Inline) => Self::Block,
             Some(Placement::Shared) => Self::Shared {
                 disjoint: define_block_move(program, "seq.move", Overlap::Disjoint),

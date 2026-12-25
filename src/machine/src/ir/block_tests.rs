@@ -31,7 +31,7 @@ fn writes_out_every_case_as_loops_at_each_word() {
     for program in [blocks::checked(), blocks::searched()] {
         for word_bits in [16, 32, 64] {
             for words in [Words::Anywhere { word_bits }, Words::Aligned { word_bits }] {
-                let expanded = expand_blocks(&program, Native::Nothing, words);
+                let expanded = expand_blocks(&program, Native::NOTHING, words);
                 assert!(!has_blocks(&expanded));
                 super::validate(&expanded).expect("a valid expansion");
                 assert_eq!(returned(&expanded, word_bits), BigUint::ZERO, "{words:?}");
@@ -43,7 +43,7 @@ fn writes_out_every_case_as_loops_at_each_word() {
 #[test]
 fn keeps_copies_and_fills_for_a_target_that_selects_them() {
     let words = Words::Anywhere { word_bits: 64 };
-    let expanded = expand_blocks(&blocks::checked(), Native::Moves(Placement::Inline), words);
+    let expanded = expand_blocks(&blocks::checked(), Native::moving(Placement::Inline), words);
     let kept = expanded
         .ops
         .iter()
@@ -62,7 +62,7 @@ fn keeps_copies_and_fills_for_a_target_that_selects_them() {
 fn keeps_searches_and_writes_out_comparisons_for_a_target_that_selects_searches() {
     use super::block::BlockKind;
     let words = Words::Anywhere { word_bits: 64 };
-    let native = Native::MovesAndSearches(Placement::Inline);
+    let native = Native::moves_and_searches(Placement::Inline);
     let expanded = expand_blocks(&blocks::checked(), native, words);
     let kinds: Vec<_> = expanded
         .ops
@@ -126,7 +126,7 @@ fn expanding_a_search_keeps_the_result_and_later_values() {
         b.ret(&[sum]);
     });
     let root = program.function(main).body().unwrap();
-    let expanded = expand_blocks(&program, Native::Nothing, Words::Anywhere { word_bits: 64 });
+    let expanded = expand_blocks(&program, Native::NOTHING, Words::Anywhere { word_bits: 64 });
     super::validate(&expanded).unwrap();
     assert_eq!(expanded.function(main).body(), Some(root));
     assert_eq!(
@@ -161,7 +161,7 @@ fn equal_compares_the_final_partial_word_without_reading_past_the_end() {
             });
             for word_bits in [32, 64] {
                 let expanded =
-                    expand_blocks(&program, Native::Nothing, Words::Anywhere { word_bits });
+                    expand_blocks(&program, Native::NOTHING, Words::Anywhere { word_bits });
                 super::validate(&expanded).unwrap();
                 assert_eq!(
                     returned(&expanded, word_bits),
@@ -191,7 +191,7 @@ fn copies_a_word_in_one_piece() {
             b.ret(&[bytes]);
         });
         let words = Words::Anywhere { word_bits };
-        let expanded = expand_blocks(&program, Native::Moves(Placement::Inline), words);
+        let expanded = expand_blocks(&program, Native::moving(Placement::Inline), words);
         let ops = &expanded.ops;
         assert_eq!(
             ops.iter()
@@ -273,7 +273,7 @@ fn search_result(
     });
     expand_owned(
         &mut p,
-        Native::Nothing,
+        Native::NOTHING,
         Words::Anywhere { word_bits },
         barb::Counts::ALL,
     );
@@ -310,7 +310,7 @@ fn counts_a_copy_of_a_known_count_in_words() {
         Words::Anywhere { word_bits: 64 },
         Words::Aligned { word_bits: 64 },
     ] {
-        let expanded = expand_blocks(&program, Native::Nothing, words);
+        let expanded = expand_blocks(&program, Native::NOTHING, words);
         super::validate(&expanded).unwrap();
         let counted = (0..expanded.values_count())
             .map(super::ValueId::at)
