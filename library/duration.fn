@@ -114,6 +114,13 @@ Duration : [Duration(Int)].(
 
   # Returns the hasher after writing the duration's nanoseconds.
   hash_into : (Duration, h) -> h where Hasher(h)
+
+  # Returns the `Duration.of_nanoseconds` call that builds the duration.
+  #
+  # See also `to_text`, which is easier to read.
+  inspect : Duration -> Str
+  inspect(Duration(count)) -> "Duration.of_nanoseconds(${count})"
+  expect Duration.of_milliseconds(2).inspect() == "Duration.of_nanoseconds(2000000)"
 )
 
 # `nanoseconds` in the largest unit it reaches.

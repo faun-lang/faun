@@ -50,6 +50,9 @@ host_println!(host, text) -> host.println!(text)
 host_print_lines! : (Host, List(Str)) => {}
 host_print_lines!(host, lines) -> host.print_lines!(lines)
 
+host_eprintln! : (Host, Str) => {}
+host_eprintln!(host, text) -> host.eprintln!(text)
+
 host_run! : (Host, {args: List(List(U8))} -> a) => [] where Printable(a)
 host_run!(host, app) -> host.run!(app)
 
