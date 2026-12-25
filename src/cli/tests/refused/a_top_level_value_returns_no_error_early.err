@@ -1,0 +1,7 @@
+error: `?` can return an `Error` early, so this body returns a `Result`
+ --> a_top_level_value_returns_no_error_early.fn:1:5
+  |
+1 | x = Nat.from_str("3")?
+  |     ^^^^^^^^^^^^^^^^^^ expected `Result(_, [Malformed, *])`, found `Nat`
+  |
+  = help: remove the `?` to return the `Result` itself

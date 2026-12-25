@@ -20,6 +20,8 @@ pub(crate) struct Definition {
     pub lines: Lines,
     /// Where its name is first written.
     pub name_span: Span,
+    /// Whether the compiler writes its clauses, as it does for `equals`.
+    pub is_derived: bool,
     pub origin: Origin,
 }
 
@@ -69,6 +71,26 @@ pub(crate) fn module_comment(source: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// The line of the header directly below a comment at the top of a module,
+/// where no blank line makes the comment the module's.
+pub(crate) fn header_below_comment(source: &str) -> Option<Span> {
+    let mut start = 0;
+    let mut has_comment = false;
+    for line in source.split_inclusive('\n') {
+        let text = line.trim();
+        if text.starts_with('#') {
+            has_comment |= !is_layout_marker(line);
+        } else if has_comment || !text.is_empty() {
+            let is_header = ["package ", "export "]
+                .iter()
+                .any(|keyword| line.starts_with(keyword));
+            return (has_comment && is_header).then(|| Span::new(start, start + text.len()));
+        }
+        start += line.len();
+    }
+    None
 }
 
 /// The top-level definition of `module` named `name`, if it has one.
@@ -217,6 +239,7 @@ fn group(parts: impl Iterator<Item = Part>, tree: &Tree, source: &str) -> Vec<De
                 open = Some(start(source, signature.name.0, signature.span));
                 if let Some(open) = &mut open {
                     open.definition.signature = Some(unmarked_lines_of(source, signature.span));
+                    open.definition.is_derived = is_derivable(&open.definition.name);
                 }
             }
             Part::Clause(clause) => {
@@ -228,6 +251,7 @@ fn group(parts: impl Iterator<Item = Part>, tree: &Tree, source: &str) -> Vec<De
                 }
                 let current = open.get_or_insert_with(|| start(source, clause.name.0, clause.span));
                 current.span.end = clause.span.end;
+                current.definition.is_derived = false;
                 for &pattern in &tree[clause.patterns] {
                     collect_parameters(tree, pattern, source, &mut current.definition.parameters);
                 }
@@ -245,6 +269,10 @@ fn group(parts: impl Iterator<Item = Part>, tree: &Tree, source: &str) -> Vec<De
     }
     done.extend(open.map(|open| close(open, source)));
     done
+}
+
+fn is_derivable(name: &str) -> bool {
+    matches!(name, "equals" | "compare" | "inspect" | "hash_into")
 }
 
 fn start(source: &str, name: Span, span: Span) -> Open {
@@ -380,6 +408,7 @@ mod tests {
                 ],
                 lines: Lines { first: 2, last: 3 },
                 name_span: Span::new(13, 19),
+                is_derived: false,
                 origin: Origin::default(),
             })
         );
