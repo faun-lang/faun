@@ -104,6 +104,7 @@ impl Environment {
         let mut identified = |ty: &mut Ty| *ty = with_identities(*ty, unwritten, symbols);
         for scheme in (self.values.values_mut())
             .chain(self.constructors.values_mut())
+            .map(|scheme| &mut **scheme)
             .chain((self.methods.values_mut().flatten()).map(|method| &mut method.scheme))
             .chain((self.fields.values_mut().flatten()).map(|field| &mut field.scheme))
         {
@@ -126,7 +127,7 @@ impl Environment {
         let constructors = labels.identities.iter().map(|&identity| {
             let ty = Ty::named(identity, Vec::new());
             let variables = Vec::new();
-            (identity, Scheme { variables, ty })
+            (identity, Scheme { variables, ty }.into())
         });
         self.constructors.extend(constructors);
         self.infer.labels = Some(Box::new(labels));

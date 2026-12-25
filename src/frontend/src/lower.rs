@@ -54,7 +54,7 @@ fn literals_fit(program: &typed::Program, longest: u64, target: &str) -> Result<
         let typed::Definition::Body(clauses) = &function.definition else {
             continue;
         };
-        if !clauses.are_read() {
+        if !clauses.is_read() {
             continue;
         }
         let mut found = None;

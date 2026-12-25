@@ -18,6 +18,7 @@ use crate::analysis::CheckedProgram;
 use crate::ast::Span;
 use crate::blessed::{self, PreludeIds};
 use crate::check::{self, InferredScheme, Ty, View};
+use crate::deferred::Deferred;
 use crate::expectations::{RECORD, UNIT};
 use crate::hir::{self as h, LocalId};
 use crate::typed as t;
@@ -130,7 +131,7 @@ fn print_records(
 struct Inspected<'a> {
     inspect: Option<Symbol>,
     members: &'a HashMap<(Symbol, Symbol), Symbol>,
-    schemes: HashMap<Symbol, &'a InferredScheme>,
+    schemes: HashMap<Symbol, &'a Deferred<InferredScheme>>,
 }
 
 impl<'a> Inspected<'a> {

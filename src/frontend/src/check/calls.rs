@@ -821,7 +821,7 @@ impl Checker<'_> {
         } else {
             self.env.open.insert(name);
         }
-        self.env.values.insert(name, scheme);
+        self.env.values.insert(name, scheme.into());
     }
 
     /// Leave variables free when definitions outside the current component

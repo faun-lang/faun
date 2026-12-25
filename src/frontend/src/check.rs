@@ -16,6 +16,7 @@ use crate::literal::{Notation, Sign};
 use crate::warnings::VisibleOwner;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use super::blessed::{self, LiteralExpr, PreludeIds};
 use super::context::Context;
@@ -23,6 +24,7 @@ use super::diagnostic::{Diagnostic, PassError};
 use super::hir as h;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
+use crate::deferred::Deferred;
 use crate::diagnostic::ModuleSite;
 use faun_diagnostics::PassErrors;
 use faun_diagnostics::operators::Prefix;
@@ -232,27 +234,28 @@ pub fn type_check(
 
 /// Later inference variables continue numbering after this environment's.
 #[derive(Default, Serialize, Deserialize)]
+#[serde(bound(deserialize = "'de: 'static"))]
 pub(crate) struct Environment {
     infer: Infer,
     #[serde(serialize_with = "crate::sorted::map")]
-    values: HashMap<Symbol, Scheme>,
+    values: HashMap<Symbol, Deferred<Scheme>>,
     /// Generalization only needs to inspect open schemes for free variables.
     #[serde(serialize_with = "crate::sorted::set")]
     open: HashSet<Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
-    constructors: HashMap<Symbol, Scheme>,
+    constructors: HashMap<Symbol, Deferred<Scheme>>,
     #[serde(serialize_with = "crate::sorted::map")]
-    methods: HashMap<Symbol, Vec<MethodImpl>>,
+    methods: HashMap<Symbol, Deferred<Vec<MethodImpl>>>,
     #[serde(serialize_with = "crate::sorted::map")]
-    fields: HashMap<Symbol, Vec<FieldImpl>>,
+    fields: HashMap<Symbol, Deferred<Vec<FieldImpl>>>,
     /// Each type that wraps a record, with its constructor, so an update can
     /// copy the fields of a wrapped record.
     #[serde(serialize_with = "crate::sorted::map")]
     record_wrappers: HashMap<Symbol, Symbol>,
     #[serde(serialize_with = "crate::sorted::map")]
-    bounds: HashMap<Symbol, Vec<Bound>>,
-    #[serde(serialize_with = "crate::sorted::maps")]
-    variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
+    bounds: HashMap<Symbol, Deferred<Vec<Bound>>>,
+    #[serde(serialize_with = "crate::sorted::map")]
+    variable_names: HashMap<Symbol, Deferred<BTreeMap<Symbol, u32>>>,
     /// A partial signature constrains inference while leaving its holes open.
     #[serde(serialize_with = "crate::sorted::map")]
     partial: HashMap<Symbol, h::SignatureDecl>,
@@ -295,8 +298,10 @@ impl Environment {
         assert!(self.open.is_empty(), "a library's types are all known");
         let infer = &self.infer;
         let close = |scheme: &mut Scheme| scheme.ty = infer.resolve(scheme.ty);
-        self.values.values_mut().for_each(close);
-        self.constructors.values_mut().for_each(close);
+        self.values.values_mut().for_each(|scheme| close(scheme));
+        self.constructors
+            .values_mut()
+            .for_each(|scheme| close(scheme));
         for method in self.methods.values_mut().flatten() {
             close(&mut method.scheme);
         }

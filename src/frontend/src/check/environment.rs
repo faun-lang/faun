@@ -2,6 +2,7 @@
 
 use crate::ast::Arrow;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 
 use super::Ty;
 use super::View;
@@ -127,7 +128,8 @@ impl<'a> Checker<'a> {
                 Scheme {
                     variables: free_variables(ty),
                     ty,
-                },
+                }
+                .into(),
             );
         }
         if let Some(wrapper) = &data.wrapper {
@@ -156,7 +158,8 @@ impl<'a> Checker<'a> {
                 Scheme {
                     variables: free_variables(ty),
                     ty,
-                },
+                }
+                .into(),
             );
         }
         Ok(())
@@ -205,17 +208,17 @@ impl<'a> Checker<'a> {
             ty,
         };
         self.set_value(signature.name, scheme.clone());
-        self.env.bounds.insert(signature.name, bounds);
-        self.env.variable_names.insert(
-            signature.name,
-            variables
-                .iter()
-                .filter_map(|(name, ty)| match ty.view() {
-                    View::Var(variable) => Some((*name, variable)),
-                    _ => None,
-                })
-                .collect(),
-        );
+        self.env.bounds.insert(signature.name, bounds.into());
+        let variable_names: BTreeMap<_, _> = variables
+            .iter()
+            .filter_map(|(name, ty)| match ty.view() {
+                View::Var(variable) => Some((*name, variable)),
+                _ => None,
+            })
+            .collect();
+        self.env
+            .variable_names
+            .insert(signature.name, variable_names.into());
         if let Some(owner) = owner {
             self.env
                 .methods

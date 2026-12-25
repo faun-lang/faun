@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::deferred::Deferred;
 use crate::lex::{Kind, lex};
 
 use super::{
@@ -230,8 +231,8 @@ impl Loader {
                 source: syntax.source,
                 syntax,
                 namespace,
-                scope,
-                public: Interface::default(),
+                scope: scope.into(),
+                public: Deferred::default(),
                 import_sources: Vec::new(),
             });
             self.packages_of.push(package);
@@ -248,16 +249,17 @@ impl Loader {
                 return Err(clash);
             }
             let scope = self.module_scope(id, file, links.imports)?;
-            let module = &mut self.pending[id.index()];
+            let standard = self.standard.as_ref();
             let public = exports(
-                &module.syntax,
+                &self.pending[id.index()].syntax,
                 file,
                 &scope,
-                self.prelude.as_ref(),
+                standard.map(|standard| standard.implicit(&self.pending)),
                 &mut self.symbols,
             )?;
-            module.scope = scope;
-            module.public = public;
+            let module = &mut self.pending[id.index()];
+            module.scope = scope.into();
+            module.public = public.into();
             module.import_sources = links.sources;
         }
         Ok(())
@@ -313,7 +315,10 @@ impl Loader {
         imports: Vec<LinkedImport>,
     ) -> Result<Interface, Diagnostic> {
         let module = &self.pending[id.index()];
-        let mut scope = self.prelude.clone().unwrap_or_default();
+        let mut scope = match &self.standard {
+            Some(standard) => standard.implicit(&self.pending).clone(),
+            None => Interface::default(),
+        };
         for LinkedImport {
             item_index,
             dependency,

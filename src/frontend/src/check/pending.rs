@@ -214,7 +214,7 @@ impl Checker<'_> {
             });
             return Ok(());
         };
-        for bound in bounds {
+        for bound in &bounds {
             let bound = bound.substituted(replacements);
             let View::Function(parameters, result) = bound.ty.view() else {
                 continue;

@@ -1376,7 +1376,7 @@ impl Checker<'_> {
             .env
             .methods
             .get(&pending.name)
-            .map_or(&[][..], Vec::as_slice);
+            .map_or(&[][..], |methods| methods);
         let receiver = self.env.infer.resolve(pending.receiver);
         // A bound is a candidate for an unknown receiver because it may resolve
         // to a rigid variable.

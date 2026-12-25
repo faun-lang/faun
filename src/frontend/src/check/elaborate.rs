@@ -7,6 +7,7 @@ use crate::ast::{BinaryOp, Span};
 use crate::blessed::{self, LiteralExpr, PreludeIds};
 use crate::context::Context;
 use crate::debug;
+use crate::deferred::Deferred;
 use crate::hir as h;
 use crate::typed as t;
 use crate::{ModuleId, Symbol};
@@ -71,7 +72,9 @@ pub(super) fn finish(
                 |clause| clause.span,
             );
             let signature = function.signature.as_ref();
-            let signature = signature.and_then(t::WrittenSignature::of);
+            let signature = signature
+                .and_then(t::WrittenSignature::of)
+                .map(Deferred::from);
             let definition = if function.clauses.is_empty() {
                 t::Definition::External(
                     function
@@ -97,7 +100,8 @@ pub(super) fn finish(
                     .facts
                     .values
                     .remove(&function.name)
-                    .expect("every definition has a scheme"),
+                    .expect("every definition has a scheme")
+                    .into(),
                 signature,
                 definition,
             }

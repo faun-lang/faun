@@ -11,6 +11,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::ast::Span;
 use crate::check::{InferredScheme, Ty, View, written, written_scheme};
 use crate::context::Context;
+use crate::deferred::Deferred;
 use crate::diagnostic::ModuleSite;
 use crate::first_order::{Expr, ExprKind};
 use crate::specialize::{FunctionKey, Instance};
@@ -28,7 +29,7 @@ struct Named {
     name: Symbol,
     site: ModuleSite,
     scheme: InferredScheme,
-    signature: Option<WrittenSignature>,
+    signature: Option<Deferred<WrittenSignature>>,
     parameters: Vec<Parameter>,
 }
 
@@ -44,7 +45,7 @@ impl Definitions {
         let named = program.functions.iter().map(|function| Named {
             name: function.name,
             site: function.site(),
-            scheme: function.scheme.clone(),
+            scheme: InferredScheme::clone(&function.scheme),
             signature: function.signature.clone(),
             parameters: parameters(function),
         });

@@ -5,6 +5,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{Bound, MethodImpl, UnsignedMethod};
 use crate::declarations as n;
+use crate::deferred::Deferred;
 use crate::hir as h;
 use crate::{Symbol, Symbols};
 
@@ -36,7 +37,7 @@ pub(super) fn components(
     definitions: &HashMap<Symbol, &n::Function>,
     unsigned: &HashSet<Symbol>,
     methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
-    required: &RequiredMembers,
+    mut required: RequiredMembers<'_>,
     symbols: &Symbols,
 ) -> Vec<Vec<Symbol>> {
     let mut names: Vec<_> = unsigned.iter().copied().collect();
@@ -55,14 +56,11 @@ pub(super) fn components(
     for (from, name) in names.iter().enumerate() {
         let used: Vec<_> = names_used(definitions[name], methods, symbols).collect();
         called[from].extend(used.iter().filter_map(|name| index.get(name).copied()));
-        needed[from].extend(
-            required
-                .from(&used)
-                .iter()
-                .filter_map(|member| methods.get(member))
-                .flatten()
-                .map(|method| index[&method.name]),
-        );
+        if !methods.is_empty() {
+            let members = required.from(&used);
+            let called = members.iter().filter_map(|member| methods.get(member));
+            needed[from].extend(called.flatten().map(|method| index[&method.name]));
+        }
         called[from].sort_unstable();
         needed[from].sort_unstable();
     }
@@ -141,44 +139,45 @@ fn connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 
 /// The members in the bounds of signed definitions, by the name of the
 /// definition and by the spelling of the method.
-#[derive(Default)]
-pub(super) struct RequiredMembers {
+pub(super) struct RequiredMembers<'a> {
+    bounds: &'a HashMap<Symbol, Deferred<Vec<Bound>>>,
+    methods: &'a HashMap<Symbol, Deferred<Vec<MethodImpl>>>,
+    /// Those of each name asked for so far.
     members: HashMap<Symbol, HashSet<Symbol>>,
 }
 
-impl RequiredMembers {
+impl<'a> RequiredMembers<'a> {
     pub(super) fn new(
-        bounds: &HashMap<Symbol, Vec<Bound>>,
-        methods: &HashMap<Symbol, Vec<MethodImpl>>,
+        bounds: &'a HashMap<Symbol, Deferred<Vec<Bound>>>,
+        methods: &'a HashMap<Symbol, Deferred<Vec<MethodImpl>>>,
     ) -> Self {
-        let mut required = Self::default();
-        for (definition, bounds) in bounds {
-            required.add(*definition, bounds);
+        Self {
+            bounds,
+            methods,
+            members: HashMap::default(),
         }
-        for (spelling, implementations) in methods {
-            for bounds in implementations
-                .iter()
-                .filter_map(|it| bounds.get(&it.target))
-            {
-                required.add(*spelling, bounds);
-            }
-        }
-        required
     }
 
-    fn add(&mut self, user: Symbol, bounds: &[Bound]) {
-        if !bounds.is_empty() {
-            let members = self.members.entry(user).or_default();
-            members.extend(bounds.iter().map(|bound| bound.member));
-        }
+    /// The members that `name` needs as a definition, and that the methods of
+    /// that spelling do.
+    fn of(&mut self, name: Symbol) -> &HashSet<Symbol> {
+        self.members.entry(name).or_insert_with(|| {
+            let methods = self.methods.get(&name).into_iter().flatten();
+            let definitions = methods.map(|method| method.target).chain([name]);
+            definitions
+                .filter_map(|definition| self.bounds.get(&definition))
+                .flatten()
+                .map(|bound| bound.member)
+                .collect()
+        })
     }
 
     /// A method that meets a bound has bounds of its own.
-    fn from(&self, used: &[Symbol]) -> HashSet<Symbol> {
+    fn from(&mut self, used: &[Symbol]) -> HashSet<Symbol> {
         let mut reached = HashSet::default();
         let mut waiting = used.to_vec();
         while let Some(name) = waiting.pop() {
-            let members = self.members.get(&name).into_iter().flatten().copied();
+            let members = self.of(name).iter().copied();
             waiting.extend(members.filter(|member| reached.insert(*member)));
         }
         reached

@@ -29,6 +29,7 @@ mod circular_values;
 pub mod context;
 mod debug;
 pub mod declarations;
+pub mod deferred;
 mod derive;
 mod diagram;
 pub mod examples;

@@ -24,6 +24,7 @@ use super::ast::{
     HeaderDecl, HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree,
     Type, TypeId,
 };
+use super::deferred::Deferred;
 use super::diagnostic::Diagnostic;
 use super::packages::{self, DependencySpec, PackageUrl, Packages};
 use super::spelling::closest;
@@ -129,14 +130,15 @@ pub(crate) struct Clash {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(bound(deserialize = "'de: 'static"))]
 pub struct LoadedModule {
     pub id: ModuleId,
     pub path: PathBuf,
     pub source: SourceId,
     pub syntax: Module,
     pub namespace: Symbol,
-    pub scope: Interface,
-    pub public: Interface,
+    pub scope: Deferred<Interface>,
+    pub public: Deferred<Interface>,
     pub import_sources: Vec<ImportSource>,
 }
 
@@ -267,6 +269,13 @@ struct StandardModule {
     path: PathBuf,
 }
 
+impl StandardModule {
+    /// What each of `modules` sees without an import.
+    fn implicit<'a>(&self, modules: &'a [LoadedModule]) -> &'a Interface {
+        &modules[self.prelude.index()].public
+    }
+}
+
 struct ImportPath {
     item_index: usize,
     span: Span,
@@ -342,6 +351,7 @@ impl<'a> ImportItem<'a> {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(bound(deserialize = "'de: 'static"))]
 pub(crate) struct Loader {
     pub(crate) sources: Sources,
     pub(crate) symbols: Symbols,
@@ -349,8 +359,6 @@ pub(crate) struct Loader {
     packages_of: Vec<usize>,
     #[serde(serialize_with = "crate::sorted::map")]
     loaded: HashMap<PathBuf, ModuleId>,
-    /// The prelude's own modules do not see its exports.
-    prelude: Option<Interface>,
     /// The host cannot import itself.
     host: Option<ModuleId>,
     standard_root: Option<PathBuf>,
@@ -358,6 +366,7 @@ pub(crate) struct Loader {
     /// The snapshot excludes URL dependencies because the entry supplies them.
     #[serde(skip)]
     fetched: Packages,
+    /// Absent while its own modules load, which do not see the prelude.
     standard: Option<StandardModule>,
 }
 
@@ -381,7 +390,6 @@ impl Loader {
         let module = loader.load_module(root_path, Loading::Standard(root.clone()))?;
         let prelude_path = root_path.with_file_name("prelude.fn");
         let prelude = loader.load_module(&prelude_path, Loading::Within(&root))?;
-        loader.prelude = Some(loader.pending[prelude.index()].public.clone());
         loader.standard = Some(StandardModule {
             module,
             prelude,

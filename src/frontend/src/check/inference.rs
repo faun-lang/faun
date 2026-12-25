@@ -72,15 +72,12 @@ impl<'a> Checker<'a> {
             unsigned,
             methods,
         } = definitions;
-        let required = if methods.is_empty() {
-            RequiredMembers::default()
-        } else {
-            RequiredMembers::new(&self.env.bounds, &self.env.methods)
-        };
+        let required = RequiredMembers::new(&self.env.bounds, &self.env.methods);
+        let components = components(by_name, unsigned, methods, required, self.symbols);
 
         let mut postponed = Vec::new();
         self.untyped = Untyped::new(methods);
-        for component in components(by_name, unsigned, methods, &required, self.symbols) {
+        for component in components {
             let functions: Vec<_> = component.iter().map(|name| by_name[name]).collect();
             if self.survey.is_none() && functions.iter().any(|it| failures.uses_broken(it)) {
                 failures.add_broken(&component);
@@ -367,7 +364,7 @@ impl<'a> Checker<'a> {
                     scheme.variables.push(variable);
                 }
             }
-            self.env.bounds.insert(name, bounds);
+            self.env.bounds.insert(name, bounds.into());
             self.register_unsigned(methods, name, scheme.clone());
             self.set_value(name, scheme);
         }

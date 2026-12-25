@@ -38,6 +38,7 @@ pub(crate) struct Names {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(bound(deserialize = "'de: 'static"))]
 pub(crate) struct Types {
     pub(crate) environment: check::Environment,
     pub(crate) typed: typed::Program,
@@ -57,6 +58,7 @@ impl Types {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(bound(deserialize = "'de: 'static"))]
 struct Library {
     loader: Loader,
     names: Names,
@@ -86,11 +88,12 @@ static SNAPSHOTS: OnceLock<&'static [Snapshot]> = OnceLock::new();
 pub fn snapshots() -> Result<Vec<(&'static str, Vec<u8>)>, Diagnostic> {
     let root = standard::built_in_root();
     let modules = Loader::standard(&root, &Packages::default())?;
-    let standard = Library::check(modules)?.write();
+    // A library refers to the snapshot it was read from.
+    let standard: &'static [u8] = Library::check(modules)?.write().leak();
     standard::targets()
         .map(|target| {
             let host = standard::host(&root, target);
-            let library = Library::read(&standard)?.check_host(&host)?;
+            let library = Library::read(standard)?.check_host(&host)?;
             Ok((target, library.write()))
         })
         .collect()
@@ -122,7 +125,7 @@ impl Library {
         root: &Path,
         host: &Path,
         entry: &Path,
-        snapshot: Option<&[u8]>,
+        snapshot: Option<&'static [u8]>,
         packages: &Packages,
     ) -> Result<Self, Diagnostic> {
         let library = match snapshot {
@@ -242,11 +245,11 @@ impl Library {
             .expect("a library is written to memory")
     }
 
-    /// Reads snapshots created by [`Self::write`].
+    /// Reads snapshots created by [`Self::write`], but for what is deferred.
     ///
     /// # Errors
     /// Reports an unreadable snapshot.
-    fn read(snapshot: &[u8]) -> Result<Self, Diagnostic> {
+    fn read(snapshot: &'static [u8]) -> Result<Self, Diagnostic> {
         check::Ty::in_snapshot(|| postcard::from_bytes(snapshot)).map_err(unreadable_snapshot)
     }
 
@@ -334,11 +337,8 @@ mod tests {
     #[test]
     fn round_trips_library_snapshots() {
         for (target, written) in snapshots().unwrap() {
-            assert_eq!(
-                Library::read(&written).unwrap().write(),
-                written,
-                "{target}"
-            );
+            let written: &'static [u8] = written.leak();
+            assert_eq!(Library::read(written).unwrap().write(), written, "{target}");
         }
     }
 
@@ -348,7 +348,7 @@ mod tests {
     fn library_lists_fit_every_target() {
         for (target, written) in snapshots().unwrap() {
             let mut lists = 0;
-            for function in &Library::read(&written).unwrap().types.typed.functions {
+            for function in &Library::read(written.leak()).unwrap().types.typed.functions {
                 let typed::Definition::Body(clauses) = &function.definition else {
                     continue;
                 };
@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn snapshot_preserves_compiler_output() {
-        let snapshot = checked_library().write();
+        let snapshot: &'static [u8] = checked_library().write().leak();
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let mut entries = Vec::new();
         programs(&examples, &mut entries);
@@ -382,10 +382,10 @@ mod tests {
         let host = crate::test_host();
         let root = standard::built_in_root();
         let packages = Packages::default();
-        let load = |entry: &Path, bytes: Option<&[u8]>| {
+        let load = |entry: &Path, bytes: Option<&'static [u8]>| {
             Library::load(&root, &host, entry, bytes, &packages)
         };
-        let compile = |entry: &Path, bytes: Option<&[u8]>| match load(entry, bytes)
+        let compile = |entry: &Path, bytes: Option<&'static [u8]>| match load(entry, bytes)
             .and_then(|library| library.load_package(entry, &host, Packages::default()))
             .and_then(|package| crate::analysis::resolve_loaded(package, platform.debug()))
             .and_then(crate::check_resolved)
@@ -401,7 +401,7 @@ mod tests {
             let from_text = compile(entry, None);
             built += usize::from(matches!(from_text, Ok(Some(_))));
             assert!(
-                compile(entry, Some(&snapshot)) == from_text,
+                compile(entry, Some(snapshot)) == from_text,
                 "{} compiles otherwise from the snapshot",
                 entry.display()
             );
