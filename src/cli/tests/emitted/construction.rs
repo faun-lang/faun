@@ -307,41 +307,59 @@ fn a_short_literal_joins_without_the_routine() {
     }
 }
 
-/// A run of appends makes room once. A text nothing else holds goes to the
-/// routine, which may write the list before it instead of copying it.
+/// A run of appends to the text a loop builds makes room once, in an arm too.
+/// A text built outwards goes to the routine, which may write what comes
+/// before it in place instead of copying it.
 #[test]
-fn a_run_of_appends_leaves_an_unshared_text_to_the_routine() {
-    let joined = |piece: &str| {
+fn a_run_of_appends_leaves_a_text_built_outwards_to_the_routine() {
+    let turned = r#"Str.from_utf8(line.to_utf8().reverse()).ok_or("")"#;
+    let inward = |piece: &str| {
         format!(
-            r#"
+            r#"(
+              written = if line.is_empty() then out else out.concat("<").concat({piece}).concat(">")
+              written.concat(";")
+            )"#
+        )
+    };
+    for (row, joins, written) in [
+        (inward("line"), 0, "<ab>;;<cd>;"),
+        (inward(turned), 0, "<ba>;;<dc>;"),
+        (
+            format!(r#"{turned}.concat("<").concat(out).concat(">")"#),
+            1,
+            "dc<<ba<>>>",
+        ),
+    ] {
+        let source = folded(&row);
+        let main = Emitted::of(Stage::Target, &source);
+        assert_eq!(main.count(Pattern::CallPrefix("seq.join.")), joins, "{row}");
+        assert_eq!(written_by(&source), written, "{row}");
+    }
+}
+
+/// A program that prints what folding the lines it reads into `out` makes.
+fn folded(row: &str) -> String {
+    printed(&format!(r#"text.lines().fold("", |out, line| {row})"#))
+}
+
+fn printed(text: &str) -> String {
+    format!(
+        r#"
         main!(host) -> (
           text = host.stdin.read_text!().ok_or("")
-          joined = text.lines().fold("", |out, line| (
-            written = if line.is_empty() then out else out.concat("<").concat({piece}).concat(">")
-            written.concat("
-")
-          ))
-          host.print!(joined)
+          host.print!({text})
           host.exit!(0)
         )
     "#
-        )
-    };
-    let turned = r#"Str.from_utf8(line.to_utf8().reverse()).ok_or("")"#;
-    for (piece, joins, written) in [("line", 0, "<ab>\n\n<cd>\n"), (turned, 1, "<ba>\n\n<dc>\n")] {
-        let source = joined(piece);
-        let main = Emitted::of(Stage::Target, &source);
-        assert_eq!(
-            main.count(Pattern::CallPrefix("seq.join.")),
-            joins,
-            "{piece}"
-        );
-        let run = support::Package::new("runs", &source)
-            .compile()
-            .run(b"ab\n\ncd\n");
-        assert_eq!(run.status, 0);
-        assert_eq!(run.written, written);
-    }
+    )
+}
+
+fn written_by(source: &str) -> String {
+    let run = support::Package::new("rows", source)
+        .compile()
+        .run(b"ab\n\ncd\n");
+    assert_eq!(run.status, 0);
+    run.written
 }
 
 #[test]

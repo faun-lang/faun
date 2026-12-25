@@ -60,6 +60,7 @@
 //! layout is not part of the public API.
 
 mod accumulate;
+mod accumulators;
 mod agreed;
 mod append_arms;
 mod arithmetic;
