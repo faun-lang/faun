@@ -269,7 +269,7 @@ impl Sites {
                 .map(|at| vec![true; program.params(FnId::at(at)).len()])
                 .collect(),
         };
-        let reached = super::sweep::reached(program, entry).functions;
+        let reached = program.graph().reached(entry);
         for (at, &reached) in reached.iter().enumerate() {
             let id = FnId::at(at);
             if let Some(body) = program.function(id).body()

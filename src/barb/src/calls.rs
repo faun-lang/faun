@@ -18,10 +18,11 @@ use super::program::Program;
 /// the others can then be copied into its caller, which is how two
 /// definitions calling each other become one that calls itself, and a call
 /// of itself in tail position becomes a loop below.
-pub(super) fn breakers(calls: &[Vec<FnId>]) -> Vec<bool> {
+pub(super) fn breakers(graph: &Graph) -> Vec<bool> {
+    let calls = &graph.calls;
     let mut breaker = vec![false; calls.len()];
-    for round in rounds(calls) {
-        for &id in &round {
+    for round in &graph.rounds {
+        for &id in round {
             if calls[id.index()].contains(&id) {
                 breaker[id.index()] = true;
             }
@@ -83,6 +84,18 @@ impl Graph {
     /// calling each other, which come together in no particular order.
     pub(super) fn callees_first(&self) -> impl Iterator<Item = FnId> + '_ {
         self.rounds.iter().flatten().copied()
+    }
+
+    /// Which definitions `entry` reaches through calls, itself among them.
+    pub(super) fn reached(&self, entry: FnId) -> Vec<bool> {
+        let mut reached = vec![false; self.calls.len()];
+        let mut waiting = vec![entry];
+        while let Some(id) = waiting.pop() {
+            if !std::mem::replace(&mut reached[id.index()], true) {
+                waiting.extend(&self.calls[id.index()]);
+            }
+        }
+        reached
     }
 
     /// Which definitions can call themselves again before they answer: each

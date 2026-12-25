@@ -21,7 +21,7 @@ const DEPTH: usize = 3;
 pub(super) fn lift(program: &mut Program) {
     periodic::lift(program);
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).functions;
+    let reached = program.graph().reached(entry);
     let once = super::once::find_single_calls(program, entry, &reached);
     let recognised = program.recognised().clone();
     let graph = program.graph();

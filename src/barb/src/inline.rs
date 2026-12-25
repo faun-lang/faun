@@ -69,7 +69,7 @@ impl Inlining {
             return None;
         }
         let graph = program.graph();
-        let breakers = super::calls::breakers(&graph.calls);
+        let breakers = super::calls::breakers(&graph);
         Some(Self {
             moved: moved(program, &graph.calls, &breakers),
             breakers,

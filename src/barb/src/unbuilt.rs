@@ -19,7 +19,7 @@ pub(crate) fn constructions(program: &mut Program) {
         .map(|at| recognised.is_recognised(FnId::at(at)))
         .collect();
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).functions;
+    let reached = program.graph().reached(entry);
     let once = super::once::find_single_calls(program, entry, &reached);
     let mut unbuilt = Unbuilt {
         recognized_functions,
