@@ -37,8 +37,8 @@ use super::contract::{Effects, Passing};
 use super::model::Parameter;
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{
-    Alignment, Builder, Class, Exit, FRAME_LIMIT, FunctionId, Offset, Op, Program, RegionId,
-    Returns, Slot, Terminator, ValueId, Width,
+    Alignment, Builder, Class, Exit, FRAME_LIMIT, FrameLayout, FunctionId, Offset, Op, Program,
+    RegionId, Returns, Slot, Terminator, ValueId, Width,
 };
 
 /// The most words of block one function takes, well inside a frame.
@@ -639,17 +639,10 @@ fn calls(source: &Program, body: Option<RegionId>) -> Vec<FunctionId> {
         .collect()
 }
 
+/// The bytes that the slots take where a block lies before them.
 fn frame_bytes(source: &Program, body: Option<RegionId>) -> u32 {
-    let Some(body) = body else {
-        return 0;
-    };
-    source
-        .walk_within(body)
-        .map(|(op, _)| match *op {
-            Op::Frame { bytes, align } => bytes + align.bytes(),
-            _ => 0,
-        })
-        .sum()
+    let slots = body.map_or(0, |body| FrameLayout::of(source, body).bytes());
+    slots.next_multiple_of(8)
 }
 
 /// The bytes of block each function needs for the calls it makes.
