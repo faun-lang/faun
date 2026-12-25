@@ -8,7 +8,6 @@
 //! ```
 mod support;
 
-// Sockets and the poller, which build for this machine's own target.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "programs/network.rs"]
 mod network;
@@ -30,7 +29,6 @@ fn run(entry: &Path, args: &[&str], input: &[u8]) -> Ran {
     support::faun(&["run", "--target", TARGET], entry, args, input)
 }
 
-/// Starts `faun run` in the package's own directory.
 fn run_within(package: &Package) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_faun"));
     command
@@ -263,7 +261,8 @@ act!(host, ["remove", name, *rest]) -> (
 act!(_, _) -> {}
 "#;
 
-/// Runs each step, as a word and a name, where `package` is.
+/// Passes each step to the program as a word and a name, and returns what the
+/// program prints. It runs in the package's directory.
 fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     let args = steps.iter().flat_map(|&step| <[&str; 2]>::from(step));
     let output = run_within(package).arg("--").args(args).output().unwrap();
@@ -276,7 +275,7 @@ fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     said.lines().map(str::to_owned).collect()
 }
 
-/// Runs each step, as a word and a name, and checks what it writes.
+/// Runs each step and checks what it prints.
 fn check(package: &Package, cases: &[(&str, &str, &str)]) {
     let steps = cases
         .iter()
@@ -284,8 +283,9 @@ fn check(package: &Package, cases: &[(&str, &str, &str)]) {
         .collect::<Vec<_>>();
     let said = act(package, &steps);
     for (&(act, name, expected), said) in cases.iter().zip(&said) {
-        // macOS 15 refuses a name reaching above with `EACCES`, which says
-        // no more than that the file may not be read.
+        // macOS 15 rejects a name that leads out of the directory with
+        // `EACCES`. That error also covers files that can't be read, so the
+        // program prints `Denied`.
         if expected.replace("Escapes", "Denied") == *said {
             continue;
         }
@@ -294,7 +294,7 @@ fn check(package: &Package, cases: &[(&str, &str, &str)]) {
     assert_eq!(said.len(), cases.len());
 }
 
-/// A file's size is what it is read by, so a big one reads whole.
+/// A file is read using its size, so a large file must arrive whole.
 #[test]
 #[cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
@@ -329,7 +329,7 @@ fn files_open_by_mode_and_name() {
     assert!(directory.join(wide).exists());
 }
 
-/// The names of a rename are around a `>`.
+/// A rename step has both names in one argument, separated by `>`.
 #[test]
 #[cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),

@@ -1,6 +1,8 @@
-//! Resources, which a program consumes exactly once: an open file is closed,
-//! or returned to whoever closes it, on every path through a function. What
-//! each function does with a file it is passed is inferred from its body.
+//! Tests of resources, which a program must consume exactly once.
+//!
+//! On every path through a function, an open file is closed, or returned to a
+//! caller that closes it. The compiler infers what a function does with a file
+//! from the function's body.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -68,7 +70,8 @@ fn lent_file_outlives_call() {
     assert_eq!(left["output.txt"], text);
 }
 
-/// Three reads joined to one list each leave it as it was for the others.
+/// Three reads are each joined to the same list. No join may change that list
+/// for the others.
 #[test]
 fn joins_reads_and_writes_pieces() {
     let files = [("input.txt".to_owned(), b"abcdefghijklmnop".to_vec())].into();
@@ -81,8 +84,8 @@ fn joins_reads_and_writes_pieces() {
     assert_eq!(left["output.txt"], b"16abcdeabfghabijklmnop");
 }
 
-/// A branch that never returns is a path by which `main!` ends, so it
-/// closes the file it holds there.
+/// `main!` ends in the branch that never returns, so that branch has to close
+/// the file.
 #[test]
 fn diverging_branch_closes_file() {
     let package = Package::new(
@@ -144,8 +147,9 @@ fn if_closes_file_once() {
     assert_eq!(left.keys().collect::<Vec<_>>(), ["a.txt"]);
 }
 
-/// An empty list contains no file, and neither does a pair whose rows cover
-/// every value but those containing no file.
+/// An empty list contains no file, so the clause for `[]` closes nothing. In
+/// `shut!`, the patterns cover every pair that contains a file, so the `else`
+/// has nothing to close either.
 #[test]
 fn fileless_value_needs_no_close() {
     let package = Package::new(
@@ -190,7 +194,8 @@ fn fileless_value_needs_no_close() {
     assert_eq!(left.keys().collect::<Vec<_>>(), ["a.txt", "b.txt"]);
 }
 
-/// A value that an earlier arm or clause does not match is an `Error`.
+/// If an earlier arm or clause takes every `Ok(file)`, a later one can only get
+/// an `Error`, which contains no file.
 #[test]
 fn value_past_the_files_needs_no_close() {
     let package = Package::new(
@@ -262,8 +267,9 @@ fn consumes_record_fields() {
     assert_eq!(left["b.txt"], b"hi");
 }
 
-/// An update takes only the fields it does not replace, so the file it
-/// replaces is closed first and the file beside it is moved.
+/// `{current: next, *logs}` takes only the fields that it doesn't replace. So
+/// the old `current` has to be closed first, and `errors` moves to the new
+/// record.
 #[test]
 fn update_replaces_a_closed_file() {
     let package = Package::new(
@@ -304,7 +310,8 @@ fn update_replaces_a_closed_file() {
     assert_eq!(left["b.txt"], b"hi");
 }
 
-/// A macOS window opens only on a Mac, and is checked everywhere.
+/// A macOS window can be opened only on a Mac, but the program can be checked
+/// on any machine.
 #[test]
 fn a_macos_window_is_closed_once() {
     let checked = |entry: &std::path::Path| {
@@ -382,9 +389,8 @@ fn lends_fake_to_generic() {
     assert_eq!(left["log.txt"], b"one three");
 }
 
-/// The name is rejected before the target sees it, since the target would
-/// read it as ending at the zero byte, so no file named by its front is
-/// created.
+/// The target would read the name only up to the zero byte, and create a file
+/// with the shorter name. So the name is rejected before the target gets it.
 #[test]
 fn rejects_zero_byte_name() {
     let package = Package::new(
@@ -413,8 +419,8 @@ fn rejects_zero_byte_name() {
     assert_eq!((status, left), (6, Directory::new()));
 }
 
-/// A write of several pieces to a pipe nobody reads returns `BrokenPipe`,
-/// as a write does, rather than ending the program with `SIGPIPE`.
+/// Writing several pieces to a pipe that nobody reads returns `BrokenPipe`, as
+/// a single write does. `SIGPIPE` must not end the program.
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn pieces_into_closed_pipe_return_broken_pipe() {
@@ -437,16 +443,16 @@ fn pieces_into_closed_pipe_return_broken_pipe() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    // The reading end is closed before the program starts, so its write
-    // cannot land in the pipe before it is.
+    // The reading end is closed before the program starts. Otherwise the
+    // program could write to the pipe while it is still open.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let status = Command::new(&image).stdout(writer).status().unwrap();
     assert_eq!(status.code(), Some(0));
 }
 
-/// The function's error comes before the one from closing, and neither keeps
-/// the resource from being closed.
+/// If the function and `close!` both fail, the function's error is returned.
+/// The resource is closed in every case.
 #[test]
 fn close_after_closes_whatever_was_returned() {
     let package = Package::new(
@@ -481,7 +487,8 @@ fn close_after_closes_whatever_was_returned() {
     }
 }
 
-/// A loop that only reads the file lends it, also where its branches meet.
+/// `wait!` is a loop that only reads the file, so it borrows it. This also
+/// holds where its two branches meet.
 #[test]
 fn close_after_closes_what_a_loop_reads() {
     let package = Package::new(

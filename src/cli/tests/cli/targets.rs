@@ -1,5 +1,5 @@
-//! Exercise target selection, runtime argument forwarding and the
-//! representation of a sum carrying a byte sequence through the real CLI.
+//! Tests choosing a target, passing arguments to a program, and how a sum that
+//! holds a byte sequence is represented, all through the real CLI.
 
 use crate::support::{Package, Ran, faun};
 use std::process::Command;
@@ -125,8 +125,8 @@ fn shared_facts_lower() {
     }
 }
 
-/// Fused products, square roots and counts of ones, which some levels give
-/// instructions of their own.
+/// Fused products, square roots and bit counts, which have their own
+/// instructions at some levels.
 const LEVELED: &str = r"sum : (Nat, F64, U64) -> (F64, U64)
         sum(0, total, ones) -> (total, ones)
         sum(n, total, ones) -> (
@@ -141,7 +141,6 @@ const LEVELED: &str = r"sum : (Nat, F64, U64) -> (F64, U64)
           host.exit!(0)
         )";
 
-/// A level changes how fast a program runs, never what it prints.
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn every_level_prints_the_same() {

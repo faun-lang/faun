@@ -1,20 +1,18 @@
-//! Checks that every Faun example in the repository's Markdown and in the
+//! Checks that every Faun example in the repository's Markdown files and the
 //! library's comments passes.
 //!
-//! A ```` ```ruby ```` block in a note or a README is written to a file of
-//! its own and run with `faun test`, so a definition that no longer checks,
-//! or an `expect` that no longer passes, fails here rather than misleading
-//! a reader. A block that is not a whole program (an excerpt, a fragment
-//! that needs names around it, rejected or historical syntax shown on
-//! purpose) says so in its fence, ```` ```ruby ignore ````, as Rust's
-//! documentation tests do.
+//! A ```` ```ruby ```` block in a note or README is written to its own file and
+//! run with `faun test`. The test fails if a definition no longer checks or an
+//! `expect` no longer passes. Some blocks aren't whole programs, such as
+//! excerpts, or show rejected or old syntax. Those are marked
+//! ```` ```ruby ignore ````, as in Rust's documentation tests.
 //!
-//! A ```` ```faun ```` block in a comment of the library is a program that
-//! uses what it is above, and is built for the target whose host it is in, or
-//! for Linux.
+//! A ```` ```faun ```` block in a library comment is a program that uses the
+//! definition below the comment. It is built for the target whose host module
+//! contains it, or for Linux.
 //!
-//! Each block is its own test, named by its file and line, so one can run
-//! alone and one failure does not hide another.
+//! Each block is its own test, named after its file and line, so you can run
+//! one alone and see every failure.
 
 use std::ffi::OsString;
 use std::fs;
@@ -53,7 +51,7 @@ fn name_of(file: &Path, root: &Path, line: usize) -> String {
     format!("{shown}:{line}")
 }
 
-/// The text of a module's comments, on the lines they are on.
+/// Returns the text of a module's comments. Every line keeps its line number.
 fn comments(module: &str) -> String {
     module
         .lines()
@@ -62,8 +60,8 @@ fn comments(module: &str) -> String {
         .collect()
 }
 
-/// The target of a module in `library/targets/<target>/`, and Linux for what
-/// several targets share.
+/// The target that owns a module in `library/targets/<target>/`. For a module
+/// that several targets share, this is Linux.
 fn target_of(module: &Path) -> String {
     let host = module.with_file_name("host.fn").is_file();
     let directory = module.parent().and_then(Path::file_name);
@@ -155,7 +153,7 @@ fn build_block(name: &str, code: &str, target: &str) -> Result<(), Failed> {
     .map_err(Failed::from)
 }
 
-/// Runs `faun` with the `arguments` for a file that holds `code`.
+/// Writes `code` to a file and runs `faun` on it with `arguments`.
 fn run_faun(
     name: &str,
     code: &str,

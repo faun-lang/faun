@@ -1,6 +1,8 @@
-//! `dbg(value)` returns `value`. In `faun run` and `faun test` it also writes
-//! the value to standard error after where the `dbg` is written, on every
-//! target that runs here. A program from `faun build` writes nothing.
+//! Tests `dbg(value)`, which returns `value`. With `faun run` and `faun test`
+//! it also prints its location and the value to standard error, on every target
+//! that runs here.
+//!
+//! A program from `faun build` prints nothing.
 
 use std::process::Command;
 
@@ -26,7 +28,7 @@ const WRITTEN: &str = "[main.fn:4] n = 1\n\
     [main.fn:4] n = 3\n\
     [main.fn:11] total([1, 2, 3], 0) = 14\n";
 
-/// What `dbg` wrote, after the warning of each one.
+/// Returns what `dbg` printed, after the compiler's warnings about each `dbg`.
 fn written(said: &str) -> &str {
     assert!(
         said.starts_with("warning: this `dbg` is left in\n"),
@@ -151,8 +153,9 @@ const LOCALS_WRITTEN: &str = r#"[main.fn:8] sum + x * 2 = 2  (sum = 0, x = 1)
 [main.fn:16] dbg(text.size() + 1) + xs.size() = 40
 "#;
 
-/// The names are those of numbers, short strings and constructors without
-/// fields, which the expression reads and does not bind.
+/// `dbg` also prints the variables that its expression reads, if they hold a
+/// number, a short string or a constructor without fields. It leaves out names
+/// that the expression binds itself.
 #[test]
 fn dbg_writes_the_small_locals_it_reads() {
     let package = Package::new("dbg-locals", LOCALS);
@@ -167,7 +170,8 @@ fn dbg_writes_the_small_locals_it_reads() {
     }
 }
 
-/// What a `dbg` is passed besides its value is not part of the expectation.
+/// The compiler passes `dbg` more than its value, such as the location. The
+/// drawing of a failed expectation must leave that out.
 #[test]
 fn failure_with_dbg_shows_only_what_is_written() {
     let package = Package::new(

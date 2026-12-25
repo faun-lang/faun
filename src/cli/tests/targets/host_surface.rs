@@ -1,13 +1,13 @@
 //! Checks that every host in a tier gives the tier's methods the same types.
 //!
-//! A program that uses only what several hosts share builds for each of
-//! them, so each shared method needs one type everywhere. Each file under
-//! `host-surface/` writes out a tier with every method's type: the streams
-//! every host has, what a host with an operating system adds, and sockets.
-//! Each target in a tier checks its file and each target outside it rejects
-//! it, so a method that drifts on one host, or a host that gains or loses a
-//! tier, fails here rather than in a program that ran elsewhere. What only
-//! one host has, such as its own plumbing, is not checked here.
+//! A program that uses only what several hosts share must build for each of
+//! them. Each file under `host-surface/` lists a tier's methods with their
+//! types. The tiers are the streams that every host has, the additions of an
+//! operating system, and sockets.
+//!
+//! Each target in a tier must accept its file, and each target outside must
+//! reject it. The test fails if a method's type changes on one host, or if a
+//! host gains or loses a tier. It doesn't check methods that only one host has.
 
 use crate::support;
 use crate::support::{Ran, faun};
@@ -17,7 +17,7 @@ fn standard() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library")
 }
 
-/// Every target, by its Faun package.
+/// Returns the name of every target's Faun package.
 fn targets() -> Vec<String> {
     let mut targets: Vec<_> = std::fs::read_dir(standard().join("targets"))
         .unwrap()
@@ -73,9 +73,11 @@ fn hosts_in_tier_agree() {
     }
 }
 
-/// A program may build a `Host`, since each capability inside one keeps its
-/// constructor in the target's package. So a host exports open only `Host`,
-/// records of capabilities, and plain data that grants nothing.
+/// A program may build its own `Host`, because the constructors of the
+/// capabilities inside are private to the target's package.
+///
+/// A host may export the constructors only of `Host`, records of capabilities,
+/// and plain data that grants no access.
 #[test]
 fn no_capability_is_exported_open() {
     const OPEN: [&str; 7] = [
@@ -103,9 +105,11 @@ fn no_capability_is_exported_open() {
     }
 }
 
-/// The standard package's tests do not reach the expectations of what targets
-/// share, such as the poller's bookkeeping, or of how each system lays out what
-/// it reads and writes.
+/// The standard package's own tests don't run the expectations in the modules
+/// that targets share, such as the poller's bookkeeping.
+///
+/// They also miss the ones about how each system lays out the data it reads and
+/// writes.
 #[test]
 fn target_expectations_hold() {
     let standard = standard();
@@ -129,8 +133,8 @@ fn target_expectations_hold() {
     }
 }
 
-/// The library's own expectations try a few shifts of a key and sizes of an
-/// index, which every target can afford. These try every one.
+/// The library's own expectations try only a few key shifts and index sizes, to
+/// stay cheap enough for every target. This tries them all.
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn hash_and_index_hold_at_every_shift_and_size() {
@@ -175,15 +179,16 @@ expect List.range(60).drop(4).all(|bits| (
     }
 }
 
-/// These modules need their own target's `system` and `calls`, so they cannot
-/// be in the package the targets share, and each target has a copy.
+/// These modules import their own target's `system` and `calls`, so they can't
+/// move into the package that targets share. Each target has a copy, and the
+/// copies must match.
 #[test]
 fn copied_target_modules_agree() {
     let packages = standard().join("targets");
     let targets = targets();
-    // sim65 has nothing that reads or writes at a place in a file.
+    // sim65 has no way to read or write at a position in a file.
     let hosted = ["x86_64-windows", "wasm32-wasi"];
-    // Only the hosts with a network can watch standard input.
+    // Only the hosts with a network can wait for standard input.
     let networked = ["x86_64-linux", "aarch64-macos"];
     let everywhere: Vec<_> = targets.iter().map(String::as_str).collect();
     for (module, among) in [
@@ -208,7 +213,8 @@ fn copied_target_modules_agree() {
     }
 }
 
-/// `docs/targets.md` gives the smallest package that runs a program.
+/// Builds the example in `docs/targets.md`, the smallest package that can run a
+/// program.
 #[test]
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn guide_package_runs() {
@@ -239,7 +245,7 @@ fn guide_package_runs() {
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "hello from 42\n");
 }
 
-/// The standard library without its targets.
+/// Copies the standard library without its targets.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn copy_standard(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

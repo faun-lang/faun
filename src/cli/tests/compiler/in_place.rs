@@ -1,7 +1,7 @@
-//! Tests that a buffer with no other owner is written in place, even where
-//! the program reads it around the write.
+//! Tests that the program writes to a buffer in place when nothing else owns
+//! it, even if it also reads the buffer around the write.
 //!
-//! A step then costs what it writes, not the whole list.
+//! Each step then costs only what it writes and doesn't copy the whole list.
 
 use crate::support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
 
@@ -10,7 +10,7 @@ struct Measured {
     fuel: u64,
 }
 
-/// The program takes the length of its input as the number of steps.
+/// The number of steps is the length of the program's input.
 fn measure_fuel(package: &Package, steps: usize) -> Measured {
     let Counted {
         status,
@@ -48,7 +48,8 @@ fn measure_step_cost(package: &Package, len: u64) -> Stepped {
 
 #[test]
 fn self_join_grows_in_place() {
-    // LZ77's copy: three bytes from a distance back.
+    // The copy step of LZ77, which appends three bytes from an earlier
+    // position.
     let package = Package::new(
         "in-place-run",
         r#"
@@ -89,7 +90,8 @@ fn self_join_grows_in_place() {
 
 #[test]
 fn word_run_join_keeps_claims() {
-    // The elements are counted, so each copied word is claimed again.
+    // The elements are reference counted, so each copied word needs its own
+    // claim.
     let package = Package::new(
         "in-place-words",
         r#"
@@ -123,8 +125,8 @@ fn word_run_join_keeps_claims() {
 
 #[test]
 fn reads_before_write() {
-    // Hash chains' insert: the second field reads the head that the first
-    // field writes over, so the read is evaluated first.
+    // The insert step of a hash chain. The second field reads the old head and
+    // the first field overwrites it, so the read must happen first.
     let package = Package::new(
         "in-place-record",
         r#"
@@ -168,8 +170,8 @@ fn reads_before_write() {
 
 #[test]
 fn reads_for_one_branch_before_write() {
-    // A match finder's table: only some steps use the position that the write
-    // replaces, and it is still read first.
+    // The table of a match finder. Only some steps use the position that the
+    // write replaces, but it must still be read first.
     let package = Package::new(
         "in-place-branch",
         r#"
@@ -207,8 +209,9 @@ fn reads_for_one_branch_before_write() {
 
 #[test]
 fn element_write_back_in_place() {
-    // Radix sort's buckets. Every bucket starts as one list shared four
-    // times, so its first append copies it and later appends grow it in place.
+    // The buckets of a radix sort. All four buckets start as the same shared
+    // list. The first append to a bucket copies the list and later appends grow
+    // it in place.
     let package = Package::new(
         "in-place-element",
         r#"
@@ -366,7 +369,8 @@ fn zip_reads_overlapping_slices_before_replacing_elements() {
 
 #[test]
 fn appends_after_a_tail_call_keep_a_shared_list() {
-    // `fill` gets the empty list from one call and a shared one from another.
+    // One call passes `fill` the empty list and another passes it a shared
+    // list.
     let package = Package::new(
         "in-place-tail-call",
         r#"

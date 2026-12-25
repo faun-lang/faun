@@ -20,7 +20,6 @@ fn run(entry: &Path, args: &[&str], input: &[u8]) -> Ran {
     support::faun(&["run", "--target", TARGET], entry, args, input)
 }
 
-/// Starts `faun run` in the package's own directory.
 fn run_within(package: &Package) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_faun"));
     command
@@ -121,8 +120,8 @@ fn stack_overflow_is_reported() {
     );
     let shallow = run(&package.entry(), &["40000"], b"");
     assert_eq!((shallow.status, shallow.stdout.as_str()), (Some(0), "5\n"));
-    // Wine loses the exception where the stack is not aligned when it runs
-    // out, which depends on the program.
+    // Wine loses the exception if the stack isn't aligned when it runs out. The
+    // alignment depends on the program.
     if cfg!(windows) {
         let deep = run(&package.entry(), &["100000000"], b"");
         assert_eq!(
@@ -242,7 +241,8 @@ act!(host, ["remove", name, *rest]) -> (
 act!(_, _) -> {}
 "#;
 
-/// Runs each step, as a word and a name, where `package` is.
+/// Passes each step to the program as a word and a name, and returns what the
+/// program prints. It runs in the package's directory.
 fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     let args = steps.iter().flat_map(|&step| <[&str; 2]>::from(step));
     let output = run_within(package).arg("--").args(args).output().unwrap();
@@ -255,7 +255,7 @@ fn act(package: &Package, steps: &[(&str, &str)]) -> Vec<String> {
     said.lines().map(str::to_owned).collect()
 }
 
-/// Runs each step, as a word and a name, and checks what it writes.
+/// Runs each step and checks what it prints.
 fn check(package: &Package, cases: &[(&str, &str, &str)]) {
     let steps = cases
         .iter()
@@ -298,7 +298,7 @@ fn files_open_by_mode_and_name() {
     assert!(package.entry().with_file_name(wide).exists());
 }
 
-/// The names of a rename are around a `>`.
+/// A rename step has both names in one argument, separated by `>`.
 #[test]
 #[cfg_attr(not(windows), ignore = "runs only on Windows")]
 fn files_are_renamed_and_removed() {
@@ -330,7 +330,8 @@ fn files_are_renamed_and_removed() {
     assert!(directory.join("moved").is_dir());
 }
 
-/// Wine follows a link it was told not to, so only Windows can say.
+/// Wine follows links even when a program asks it not to, so this runs only on
+/// Windows.
 #[cfg(windows)]
 #[test]
 fn links_are_refused() {
@@ -358,7 +359,7 @@ fn links_are_refused() {
     std::fs::remove_dir(link).unwrap();
 }
 
-/// A console of its own, which only Windows gives a test.
+/// The test needs its own console, which only Windows can give it.
 #[cfg(windows)]
 #[test]
 fn typed_text_arrives_whole() {
@@ -417,7 +418,8 @@ fn typed_text_arrives_whole() {
     );
 }
 
-/// Windows's absolute paths have a prefix that nobody writes.
+/// Absolute paths on Windows can have a prefix that nobody types, which error
+/// messages must leave out.
 #[cfg(windows)]
 #[test]
 fn error_shows_plain_path() {

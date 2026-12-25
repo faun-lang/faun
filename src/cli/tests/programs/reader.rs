@@ -1,11 +1,11 @@
-//! Reading standard input through a reader or whole. Lines match
-//! `Str.lines`, wherever the reads cut them.
+//! Tests reading standard input through a reader and all at once. The lines
+//! must match `Str.lines`, even when a read ends in the middle of a line.
 
 use crate::support::{
     Exited, MACHINES, Package, faun, run_counting_calls, run_file, runs_with_baseline,
 };
 
-/// Each line, between `|`s, and then how many there were.
+/// Prints each line between `|`s, then the number of lines.
 const LINES: &str = r#"import faun.host {Host, Reader}
 
     main!(host) -> (
@@ -16,7 +16,7 @@ const LINES: &str = r#"import faun.host {Host, Reader}
       host.exit!(0)
     )"#;
 
-/// What `Str.lines` makes of `text`, as `LINES` prints it.
+/// Returns what `LINES` should print for `text`, by the rules of `Str.lines`.
 fn expected(text: &str) -> String {
     let mut lines: Vec<&str> = text.split('\n').collect();
     if lines.last() == Some(&"") {
@@ -51,7 +51,8 @@ fn lines_match_str_lines() {
     }
 }
 
-/// Lines cut in two by a read of 64 KiB are joined, and no byte is lost.
+/// A read returns at most 64 KiB, which can cut a line in two. The parts must
+/// be joined without losing a byte.
 #[test]
 fn lines_span_reads() {
     let package = Package::new("reader-long-lines", LINES);
@@ -87,7 +88,8 @@ fn chunk_limit_only_bounds_new_reads() {
     assert_eq!((status, written.as_str()), (0, ""));
 }
 
-/// `read_line!` takes nothing after the line, so no other read misses a byte.
+/// `read_line!` must read nothing past the end of the line, so that any other
+/// kind of read can follow it.
 #[test]
 fn line_read_leaves_the_rest_to_any_read() {
     let package = Package::new(
@@ -120,8 +122,8 @@ fn line_read_leaves_the_rest_to_any_read() {
     );
 }
 
-/// Lines end where `Str.lines` ends them, and a line that is not text is
-/// passed over.
+/// Lines end where `Str.lines` ends them. After a line that isn't valid text,
+/// reading continues with the next.
 #[test]
 fn lines_read_one_at_a_time_on_every_machine() {
     let package = Package::new(
@@ -167,8 +169,8 @@ fn lines_read_one_at_a_time_on_every_machine() {
     }
 }
 
-/// Whole input from a file that says its size is read in two reads: one
-/// for all of it and a byte more, and one that finds the end.
+/// When the input is a file of known size, one read asks for all of it and one
+/// more byte. The second read finds the end.
 #[test]
 fn whole_input_reads_twice() {
     let package = Package::new(
@@ -188,8 +190,9 @@ fn whole_input_reads_twice() {
     assert_eq!(called.calls_to("read!"), 2);
 }
 
-/// Each read fills after the list it is joined to, which another list may
-/// still use: `start` keeps its value through three reads joined to it.
+/// A read is stored directly after the list it is joined to. Another list may
+/// still use that list, so `start` must keep its value through three reads
+/// joined to it.
 #[test]
 fn a_read_joined_to_a_list_leaves_the_list_as_it_was() {
     let package = Package::new(
