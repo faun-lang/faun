@@ -42,8 +42,14 @@ pub(super) fn analyze(
         sequence_operation,
         results: vec![Origin::Never; program.functions().len()],
     };
-    for round in &program.graph().rounds {
-        analysis.solve(round);
+    let graph = program.graph();
+    let recursive = graph.recursive();
+    for round in &graph.rounds {
+        if recursive[round[0].index()] {
+            analysis.solve(round);
+        } else {
+            analysis.results[round[0].index()] = analysis.function(round[0]);
+        }
     }
     analysis.results.iter().map(Origin::pieces).collect()
 }
