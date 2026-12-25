@@ -385,6 +385,8 @@ struct Ordered {
     list: TypeId,
     zero: CtorId,
     triple: CtorId,
+    nil: CtorId,
+    prepend: FnId,
     append: FnId,
     drop: FnId,
     length: FnId,
@@ -415,6 +417,8 @@ impl Ordered {
             list,
             zero: program.ctor_at(nat, 0),
             triple: program.ctor_at(triple, 0),
+            nil: program.ctor_at(list, 0),
+            prepend,
             append,
             drop,
             length,
@@ -588,4 +592,17 @@ fn sinks_a_match_ahead_of_what_reads_the_fields_of_its_arm() {
         })
     });
     assert_eq!(order, "[ | [ | ] drop]");
+}
+
+/// Moving `prepend` would save a copy of `list`. It stays because it builds a
+/// list of its own, which can be the start of a longer chain.
+#[test]
+fn keeps_a_write_before_a_read_that_builds_another_list() {
+    let order = Ordered::new().cleaned(|c, b, [list, x, _]| {
+        let longer = b.call(c.append, &[list, x]);
+        let empty = b.con(c.nil, &[]);
+        let other = b.call(c.prepend, &[empty, list]);
+        b.con(c.triple, &[longer, x, other])
+    });
+    assert_eq!(order, "append prepend");
 }

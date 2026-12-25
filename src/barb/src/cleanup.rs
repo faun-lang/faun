@@ -19,7 +19,9 @@
 //! In the second, `append` would have to copy the list, because `length` still
 //! reads the old one afterwards. With `length` first, `append` can add `x` in
 //! place. This is skipped when a read depends on the new list, or when the
-//! body's result still uses the old one.
+//! body's result still uses the old one. It is also skipped when a read builds
+//! another list, as in `concat("<", list)`. Machine IR writes a chain of such
+//! calls into one buffer, and moving part of the chain would split it.
 //!
 //! The two rules can conflict. Suppose the first element of `list` is read before
 //! the `append`, but only one arm after it uses the element. Moving the read into

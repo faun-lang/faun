@@ -186,8 +186,9 @@ impl<'a> Writes<'a> {
 #[derive(Default)]
 struct Use {
     reads: Vec<Local>,
-    /// The lists it changes, as returned by [`BodyAt::whole`].
-    writes: Vec<Local>,
+    /// What it passes to operations that write a list, such as `a` and `b` in
+    /// `concat(a, b)`, as returned by [`BodyAt::whole`].
+    joins: Vec<Local>,
 }
 
 /// The current index of each kept binding in the new order.
@@ -261,8 +262,8 @@ impl<'a> Uses<'a> {
     }
 
     /// The readers of the list that `write` changes, and everything they depend
-    /// on. `None` if one in `later` has an effect, changes the list or uses the
-    /// result of `write`, or if the tail uses the list.
+    /// on. `None` if one in `later` has an effect, joins the list to another or
+    /// uses the result of `write`, or if the tail uses the list.
     fn before_write(
         &self,
         write: &Write,
@@ -280,7 +281,7 @@ impl<'a> Uses<'a> {
                 continue;
             }
             if !inert.is(self.body.binding(position))
-                || self.by_binding[position].writes.contains(&write.list)
+                || self.by_binding[position].joins.contains(&write.list)
             {
                 return None;
             }
@@ -305,16 +306,17 @@ impl<'a> Uses<'a> {
 }
 
 impl Use {
-    /// Add the locals before `level` that `id` uses, and the lists it changes.
+    /// Add the locals before `level` that `id` uses, and those it joins.
     fn add(&mut self, body: BodyAt<'_>, id: ExprId, level: Local) {
         let program = body.lists.program;
         for inner in nested(program, [id]) {
             let reads = operands(program, inner).map(|atom| atom.0);
             self.reads.extend(reads.filter(|&read| read < level));
-            let written = body.lists.written(inner);
-            let written = written.filter(|&written| written < level);
-            self.writes
-                .extend(written.map(|written| body.whole(written)));
+            if body.lists.written(inner).is_some() {
+                let joined = operands(program, inner).map(|atom| atom.0);
+                let joined = joined.filter(|&joined| joined < level);
+                self.joins.extend(joined.map(|joined| body.whole(joined)));
+            }
         }
     }
 }
