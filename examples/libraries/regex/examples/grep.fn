@@ -41,7 +41,7 @@ app(input) -> (
       Str.from_utf8(input.stdin)
         .map(|text| marked(regex, text).join("\n"))
         .ok_or("error: standard input is not UTF-8")
-    Error(BadPattern({at, problem})) then
+    Error(InvalidPattern({at, problem})) then
       "error: ${problem} at byte ${at} of `${pattern}`"
   )
 )

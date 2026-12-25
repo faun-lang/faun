@@ -143,12 +143,13 @@ fn summed() -> (Program, super::FunctionId) {
     (p, sum)
 }
 
-/// A list's own front turned round before its rest, both runs of one
-/// buffer value read nowhere after: the prepend takes the buffer's one
-/// claim for the two, so nothing is claimed, and legalization turns the
-/// front round where nothing else holds the buffer.
-#[test]
-fn shares_claim_for_self_prepend() {
+/// `join` puts a list's own front, `1, 2`, and its rest, `3`, together, both
+/// runs of one buffer value read nowhere after. It takes the buffer's one
+/// claim for the two, so nothing is claimed.
+fn assert_self_join_shares_claim(
+    join: impl Fn(&mut super::Builder, [BufferSlice; 2], super::ShapeId) -> [super::ValueId; 2],
+    expected: u8,
+) {
     let (mut p, main) = test_support::program("main");
     p.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
@@ -164,12 +165,9 @@ fn shares_claim_for_self_prepend() {
         let two = b.constant(Class::Word, 2);
         let one = b.constant(Class::Word, 1);
         let rest = b.binary(Binary::Add, start, two);
-        let turned = b.buffer_prepend(
-            BufferSlice::new(buffer, rest, one),
-            BufferSlice::new(buffer, start, two),
-            word,
-        );
-        let first = b.buffer_field(Class::Word, word, turned.into(), 0);
+        let front = BufferSlice::new(buffer, start, two);
+        let joined = join(b, [front, BufferSlice::new(buffer, rest, one)], word);
+        let first = b.buffer_field(Class::Word, word, joined.into(), 0);
         b.ret(&[first]);
     });
     validate(&p).unwrap();
@@ -180,7 +178,25 @@ fn shares_claim_for_self_prepend() {
     );
     validate(&placed).unwrap();
     assert_eq!(counted(&placed).0, 0);
-    assert_eq!(returned(&placed, placed.entry()), [2u8.into()]);
+    assert_eq!(returned(&placed, placed.entry()), [expected.into()]);
+}
+
+/// Legalization turns the front round where nothing else holds the buffer.
+#[test]
+fn shares_claim_for_self_prepend() {
+    assert_self_join_shares_claim(
+        |b, [front, rest], word| b.buffer_prepend(rest, front, word),
+        2,
+    );
+}
+
+/// Legalization copies the rest from where it lies in the buffer.
+#[test]
+fn shares_claim_for_self_extend() {
+    assert_self_join_shares_claim(
+        |b, [front, rest], word| b.buffer_extend(front, rest, word),
+        1,
+    );
 }
 
 /// A function reading a row of the buffer it borrows on either arm of a

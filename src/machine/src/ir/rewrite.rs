@@ -271,6 +271,11 @@ impl<'a> Rebuild<'a> {
         results.iter().map(|&old| self.source.class(old)).collect()
     }
 
+    /// The classes the loop of `body` holds its parameters at.
+    pub(super) fn held(&self, body: RegionId) -> Vec<Class> {
+        self.classes(self.source.values(self.source.region(body).params))
+    }
+
     /// Write a region's instructions, then how it leaves.
     ///
     /// `params` are what the new region was opened with, standing for the
@@ -327,21 +332,9 @@ impl<'a> Rebuild<'a> {
             Op::Loop { initial, body } => {
                 // A loop iterates at the classes it was written with,
                 // however much narrower what now starts it is.
-                let params = self.source.values(self.source.region(body).params);
-                let initial: Vec<_> = self
-                    .args(initial)
-                    .into_iter()
-                    .zip(params)
-                    .map(|(value, &param)| {
-                        let class = self.source.class(param);
-                        if b.class(value) == class {
-                            value
-                        } else {
-                            b.convert(class, value)
-                        }
-                    })
-                    .collect();
-                b.loop_(&initial, &self.classes(results), |b, params| {
+                let held = self.held(body);
+                let initial = self.args(initial);
+                b.loop_at(&held, &initial, &self.classes(results), |b, params| {
                     self.region(b, body, params, pass);
                 })
             }
