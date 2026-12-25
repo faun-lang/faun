@@ -13,13 +13,15 @@ with_shared!(0, |count| serve!(host, address, |request| (
   text(200, "request ${n}\n")
 )))
 
-# On every processor, where the requests share nothing.
+# On every processor, where the requests share nothing: `parallel`, a package beside this
+# one, for a host with threads.
 serve_in_parallel!(host, address, default_server_settings, route)
 
 fetch!(host, address, request_to(Get, "/health"))
 ```
 
-The API and its `expect` examples are in [`src/`](src).
+The API and its `expect` examples are in [`src/`](src), and
+[`parallel/src/`](parallel/src/parallel.fn) serves on every processor.
 
 ## Decisions
 
@@ -70,7 +72,8 @@ and the program passes the stream's bytes to the other library from then on, as
 - A header's value that is not UTF-8 is read as ISO-8859-1.
 - A route that computes for long, or reads a file, delays the clients on its thread.
   `cores.run!` and `workers.run!` move such work to another.
-- x86-64 Linux only, as tasks are. The protocol itself runs anywhere.
+- The server and the client need a host with tasks: x86-64 Linux or macOS. Only Linux has
+  the threads that `parallel` needs. The protocol itself runs anywhere.
 - On one core the server takes about a quarter fewer requests a second than one over the
   [poller](../poller/README.md), for the reasons in [the notes on
   tasks](../../../docs/tasks.md#what-is-missing).

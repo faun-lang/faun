@@ -7,7 +7,7 @@ import conversation {Conversation, ServerSettings, default_server_settings}
 import request {Request}
 import response {Response}
 
-export {serve!, serve_with!, serve_in_parallel!, serve_client!}
+export {serve!, serve_with!, serve_client!, with_listener!}
 
 # Serves HTTP on an address until the program is asked to stop, by Ctrl-C or by the
 # system. Returns once every response that was begun is sent and every connection closed.
@@ -24,28 +24,17 @@ serve!(host, address, route!) ->
 # Serves as `serve!` does, with other settings.
 serve_with! :
   (Host, Address, ServerSettings, Request => Response) => Result({}, BindError)
-serve_with!(host, address, settings, route!) -> until_stopped!(host, address, |listener|
+serve_with!(host, address, settings, route!) -> with_listener!(host, address, |listener|
   each_at_once!(settings.clients, |_| listener.accept!(), |client|
     serve_client!(host, client, settings, route!)
   )
 )
 
-# Serves as `serve_with!` does, on every processor. `route!` runs on many threads, each
-# with a copy of what it captures, so the requests share nothing.
-serve_in_parallel! :
-  (Host, Address, ServerSettings, Request => Response) => Result({}, BindError)
-serve_in_parallel!(host, address, settings, route!) ->
-  until_stopped!(host, address, |listener|
-    host.workers.each_at_once!(
-      settings.clients,
-      |_| listener.accept!(),
-      |client| serve_client!(host, client, settings, route!),
-    )
-  )
-
-until_stopped! :
+# Listens on an address and passes the listener on. Tells `serve_all!` to stop when the
+# program is asked to, and closes the listener once it has.
+with_listener! :
   (Host, Address, TcpListener => Result({}, AcceptError)) => Result({}, BindError)
-until_stopped!(host, address, serve_all!) -> (
+with_listener!(host, address, serve_all!) -> (
   listener = host.listeners.open!(address)?
   ended = first!(|_| host.stop_requests.wait!(), |_| serve_all!(listener))
   _ = listener.close!()

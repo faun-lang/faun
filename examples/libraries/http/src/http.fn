@@ -22,14 +22,14 @@ import limits {Limits, default_limits}
 import method {Method.*}
 import request {Request, request_to, param, form}
 import response {Response, bytes, text, html, json, not_found, redirect, with_header}
-import server {serve!, serve_with!, serve_in_parallel!, serve_client!}
+import server {serve!, serve_with!, serve_client!, with_listener!}
 import server_connection {ServerConnection, RequestEvent, RequestFailure, rejection}
 
 export {
   serve!,
   serve_with!,
-  serve_in_parallel!,
   serve_client!,
+  with_listener!,
   ServerSettings,
   default_server_settings,
   Conversation,

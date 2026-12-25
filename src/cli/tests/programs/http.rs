@@ -352,13 +352,14 @@ fn server_outlasts_its_descriptors() {
 /// Threads share nothing, and a route in parallel runs on several.
 #[test]
 fn route_in_parallel_has_no_shared_state() {
-    let http = support::library("http").join("src/http");
+    let http = support::library("http");
     let source = format!(
-        "package {{uses: {{http: \"{}\"}}}}
+        "package {{uses: {{http: \"{0}/src/http\", http_parallel: \"{0}/parallel/src/parallel\"}}}}
 
         import faun {{Ip}}
         import faun.host {{with_shared!}}
-        import http {{default_server_settings, serve_in_parallel!, text}}
+        import http {{default_server_settings, text}}
+        import http_parallel {{serve_in_parallel!}}
 
         main!(host) -> (
           _ = with_shared!(0, |count| serve_in_parallel!(

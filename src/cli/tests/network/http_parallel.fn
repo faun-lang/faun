@@ -3,11 +3,13 @@
 package {
   uses: {
     http: "../../../../examples/libraries/http/src/http",
+    http_parallel: "../../../../examples/libraries/http/parallel/src/parallel",
   },
 }
 
 import faun {Ip}
-import http {default_server_settings, serve_in_parallel!, text}
+import http {default_server_settings, text}
+import http_parallel {serve_in_parallel!}
 
 main!(host) -> (
   port = U16.from_utf8(host.args!().get(1).ok_or([])).ok_or(0)
