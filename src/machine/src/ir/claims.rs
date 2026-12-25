@@ -631,21 +631,15 @@ impl Placing<'_> {
             .map(|(&param, _)| param)
             .collect();
         let mut start = Vec::new();
-        for ((&old, &param), &borrowed) in source.values(initial).iter().zip(params).zip(&borrowed)
-        {
+        for (&old, &borrowed) in source.values(initial).iter().zip(&borrowed) {
             if !borrowed {
                 self.take(b, scopes, live, at, old);
             }
-            let value = self.rebuild.value(old);
-            let class = source.class(param);
-            start.push(if b.class(value) == class {
-                value
-            } else {
-                b.convert(class, value)
-            });
+            start.push(self.rebuild.value(old));
         }
         let outer: &[Scope] = scopes;
-        b.loop_(&start, &self.rebuild.classes(results), |b, now| {
+        let held = self.rebuild.held(body);
+        b.loop_at(&held, &start, &self.rebuild.classes(results), |b, now| {
             let mut scopes = outer.to_vec();
             self.region(b, body, &mut scopes, ScopeKind::Loop, now, carried.clone());
         })
