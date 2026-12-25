@@ -1062,7 +1062,7 @@ impl Compiler<'_> {
             return self.natural_pattern(&magnitude);
         }
         if *name == self.prelude.int {
-            let constructors = &self.data[name].constructors;
+            let constructors = self.data[name].representation.sum();
             if constructors.len() != 2 {
                 return Err(defect("`Int` does not have two constructors"));
             }
@@ -1095,7 +1095,7 @@ impl Compiler<'_> {
             .to_usize()
             .filter(|count| *count <= MAX_PATTERN_MAGNITUDE)
             .ok_or_else(|| defect("a numeric pattern is too large to lower structurally"))?;
-        let constructors = &self.data[&self.prelude.nat].constructors;
+        let constructors = self.data[&self.prelude.nat].representation.sum();
         if constructors.len() != 2
             || !constructors[0].fields.is_empty()
             || constructors[1].fields.len() != 1

@@ -111,7 +111,7 @@ fn orders_unpacks_and_locates_errors() {
         [Unpack::Ignore, Unpack::Bind(LocalId(3))]
     ));
     let value = zero(&checked);
-    let constructor = compiler.data[&prelude.nat].constructors[0].name;
+    let constructor = compiler.data[&prelude.nat].representation.sum()[0].name;
     let failure = compiler
         .selected(
             d::Body {

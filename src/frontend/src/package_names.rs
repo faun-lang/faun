@@ -109,15 +109,11 @@ fn item_names(
     match item {
         h::Item::Data(data) => {
             let mut names = Vec::new();
-            for constructor in &data.constructors {
-                owners.insert(constructor.name, data.name);
-                for field in &constructor.fields {
+            for (constructor, fields) in data.representation.constructors() {
+                owners.insert(constructor, data.name);
+                for field in fields {
                     type_names(field, &mut names);
                 }
-            }
-            if let Some(wrapper) = &data.wrapper {
-                owners.insert(wrapper.constructor, data.name);
-                type_names(&wrapper.field, &mut names);
             }
             define(data.name, names);
             for method in &data.methods {

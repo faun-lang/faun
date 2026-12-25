@@ -85,12 +85,8 @@ fn check_regular_recursion(
 ) -> Result<(), PassError> {
     let mut edges = ParameterEdges::default();
     for declared in data.values() {
-        let fields = declared
-            .constructors
-            .iter()
-            .flat_map(|constructor| &constructor.fields)
-            .chain(declared.wrapper.iter().map(|wrapper| &wrapper.field));
-        for field in fields {
+        let constructors = declared.representation.constructors();
+        for field in constructors.flat_map(|(_, fields)| fields) {
             collect_parameter_edges(field, declared, data, &mut edges);
         }
     }
@@ -131,15 +127,9 @@ fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result
     loop {
         let before = built.len();
         for declared in data.values() {
-            let mut field_groups = declared
-                .constructors
-                .iter()
-                .map(|constructor| constructor.fields.iter().collect::<Vec<_>>())
-                .chain(declared.wrapper.iter().map(|wrapper| vec![&wrapper.field]))
-                .peekable();
-            let has_no_fields = field_groups.peek().is_none();
-            if has_no_fields
-                || field_groups.any(|fields| {
+            let mut constructors = declared.representation.constructors();
+            if declared.is_opaque()
+                || constructors.any(|(_, fields)| {
                     fields
                         .iter()
                         .all(|field| can_construct(field, data, &built))

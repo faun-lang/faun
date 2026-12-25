@@ -584,7 +584,13 @@ impl<'l, 'a> Look<'l, 'a> {
         let TypeKind::Named(name, _) = ty.kind() else {
             return None;
         };
-        let wrapper = self.facts.program.data.get(name)?.wrapper.as_ref()?;
+        let wrapper = self
+            .facts
+            .program
+            .data
+            .get(name)?
+            .representation
+            .wrapper()?;
         Some(Step::Part(wrapper.constructor, 0))
     }
 

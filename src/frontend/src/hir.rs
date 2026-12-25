@@ -47,9 +47,55 @@ pub struct DataDecl {
     pub span: Span,
     pub name: Symbol,
     pub parameters: Vec<Symbol>,
-    pub constructors: Vec<ConstructorDecl>,
-    pub wrapper: Option<WrapperDecl>,
+    pub representation: Representation,
     pub methods: Vec<MethodItem>,
+}
+
+/// How a declared type builds its values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Representation {
+    /// `T : [A, B(X)]`. The list is empty for a type that the compiler builds.
+    Sum(Vec<ConstructorDecl>),
+    /// `T : X`, or `T : [T(X)]`, which means the same.
+    Wrapper(WrapperDecl),
+}
+
+impl Representation {
+    /// Returns each constructor with its fields, in declaration order.
+    pub fn constructors(&self) -> impl Iterator<Item = (Symbol, &[Type])> {
+        let sum = self.sum().iter();
+        sum.map(|each| (each.name, each.fields.as_slice())).chain(
+            self.wrapper()
+                .map(|wrapper| (wrapper.constructor, std::slice::from_ref(&wrapper.field))),
+        )
+    }
+
+    /// Returns the constructors of a sum, and none for a wrapper.
+    #[must_use]
+    pub fn sum(&self) -> &[ConstructorDecl] {
+        match self {
+            Self::Sum(constructors) => constructors,
+            Self::Wrapper(_) => &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn wrapper(&self) -> Option<&WrapperDecl> {
+        match self {
+            Self::Sum(_) => None,
+            Self::Wrapper(wrapper) => Some(wrapper),
+        }
+    }
+
+    pub(crate) fn fields_mut(&mut self) -> Vec<&mut Type> {
+        match self {
+            Self::Sum(constructors) => constructors
+                .iter_mut()
+                .flat_map(|constructor| &mut constructor.fields)
+                .collect(),
+            Self::Wrapper(wrapper) => vec![&mut wrapper.field],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

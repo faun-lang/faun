@@ -24,8 +24,10 @@ pub(super) fn finish(
     }
     let prelude = &cx.prelude;
     let printed_enums = (program.data.values())
-        .filter(|data| (data.constructors.iter()).all(|constructor| constructor.fields.is_empty()))
-        .filter(|data| data.wrapper.is_none())
+        .filter(|data| {
+            let mut constructors = data.representation.constructors();
+            constructors.all(|(_, fields)| fields.is_empty())
+        })
         .map(|data| data.name)
         .filter(|&name| {
             (prelude.inspect).is_some_and(|inspect| members.contains_key(&(name, inspect)))

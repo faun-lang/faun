@@ -72,7 +72,7 @@ impl Type {
         let applied = self
             .applied(data)?
             .ok_or_else(|| defect("a matched type has no constructors"))?;
-        let declared = applied.constructors();
+        let declared = applied.data.representation.constructors();
         declared
             .map(|(name, fields)| Ok((name, applied.types(fields, symbols)?)))
             .collect()
@@ -94,6 +94,8 @@ impl Type {
             return Ok(None);
         };
         let declared = applied
+            .data
+            .representation
             .constructors()
             .find(|(name, _)| *name == constructor);
         declared
@@ -110,7 +112,7 @@ impl Type {
         let Some(applied) = self.applied(data)? else {
             return Ok(None);
         };
-        let wrapper = applied.data.wrapper.as_ref();
+        let wrapper = applied.data.representation.wrapper();
         wrapper
             .map(|wrapper| surface_type(&wrapper.field, &applied.variables, symbols))
             .transpose()
@@ -204,15 +206,6 @@ struct Applied<'a> {
 }
 
 impl Applied<'_> {
-    /// Each constructor with its fields as declared, the wrapper's last.
-    fn constructors(&self) -> impl Iterator<Item = (Symbol, &[h::Type])> {
-        let declared = self.data.constructors.iter();
-        let wrapper = self.data.wrapper.iter();
-        declared
-            .map(|each| (each.name, each.fields.as_slice()))
-            .chain(wrapper.map(|each| (each.constructor, std::slice::from_ref(&each.field))))
-    }
-
     fn types(&self, written: &[h::Type], symbols: &Symbols) -> Result<Vec<Type>, Defect> {
         let types = written.iter();
         types

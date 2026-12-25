@@ -69,16 +69,7 @@ impl<'a> Checker<'a> {
     }
 
     fn add_data(&mut self, module: ModuleId, data: &n::Data) -> Result<(), PassError> {
-        let written = data
-            .constructors
-            .iter()
-            .map(|constructor| (constructor.name, constructor.fields.as_slice()))
-            .chain(
-                data.wrapper
-                    .iter()
-                    .map(|wrapper| (wrapper.constructor, std::slice::from_ref(&wrapper.field))),
-            );
-        for (constructor, fields) in written {
+        for (constructor, fields) in data.representation.constructors() {
             if !fields.iter().all(first_order) {
                 let constructor = self.symbols.spelling(constructor);
                 return Err(function_values::in_constructor(constructor).at(module, data.span));
@@ -86,18 +77,14 @@ impl<'a> Checker<'a> {
         }
         // A declared type must list all of its fields and tags, so its rows
         // can't be open. The record directly in a wrapper is checked below.
-        let open_row = data
-            .constructors
-            .iter()
-            .flat_map(|constructor| &constructor.fields)
-            .find(|field| has_open_row(field))
-            .or_else(|| {
-                data.wrapper
-                    .as_ref()
-                    .map(|wrapper| &wrapper.field)
-                    .filter(|field| rest_inside(field))
-            });
-        if open_row.is_some() {
+        let is_open = match &data.representation {
+            h::Representation::Sum(constructors) => constructors
+                .iter()
+                .flat_map(|constructor| &constructor.fields)
+                .any(has_open_row),
+            h::Representation::Wrapper(wrapper) => rest_inside(&wrapper.field),
+        };
+        if is_open {
             return Err(self.open_declaration(data));
         }
         let mut variables = HashMap::default();
@@ -111,7 +98,7 @@ impl<'a> Checker<'a> {
             .map(|parameter| variables[parameter])
             .collect();
         let result = Ty::named(data.name, arguments);
-        for constructor in &data.constructors {
+        for constructor in data.representation.sum() {
             let fields: Vec<_> = constructor
                 .fields
                 .iter()
@@ -130,7 +117,7 @@ impl<'a> Checker<'a> {
                 },
             );
         }
-        if let Some(wrapper) = &data.wrapper {
+        if let Some(wrapper) = data.representation.wrapper() {
             let field = self.surface_type(&wrapper.field, &mut variables);
             if matches!(field.view(), View::Record(_, Some(_))) {
                 return Err(self.open_declaration(data));

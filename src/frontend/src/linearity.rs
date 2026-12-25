@@ -508,11 +508,9 @@ impl<'a> Facts<'a> {
         let Some(data) = self.program.data.get(name) else {
             return Vec::new();
         };
-        data.constructors
-            .iter()
-            .map(|each| each.name)
-            .chain(data.wrapper.as_ref().map(|wrapper| wrapper.constructor))
-            .flat_map(|constructor| self.fields(constructor, ty).unwrap_or_default())
+        data.representation
+            .constructors()
+            .flat_map(|(constructor, _)| self.fields(constructor, ty).unwrap_or_default())
             .collect()
     }
 
@@ -565,7 +563,7 @@ impl<'a> Facts<'a> {
         match ty.kind() {
             TypeKind::Record(fields) => Some(fields.clone()),
             TypeKind::Named(name, _) if !self.resources.contains(name) => {
-                let wrapper = self.program.data.get(name)?.wrapper.as_ref()?;
+                let wrapper = self.program.data.get(name)?.representation.wrapper()?;
                 match self.fields(wrapper.constructor, ty)?.as_slice() {
                     [field] => match field.kind() {
                         TypeKind::Record(fields) => Some(fields.clone()),
@@ -591,13 +589,8 @@ impl<'a> Facts<'a> {
             TypeKind::Variants(tags) => Some(tags.iter().map(|(tag, _)| *tag).collect()),
             TypeKind::Named(name, _) if !self.resources.contains(name) => {
                 let data = self.program.data.get(name)?;
-                Some(
-                    data.constructors
-                        .iter()
-                        .map(|each| each.name)
-                        .chain(data.wrapper.as_ref().map(|wrapper| wrapper.constructor))
-                        .collect(),
-                )
+                let declared = data.representation.constructors();
+                Some(declared.map(|(constructor, _)| constructor).collect())
             }
             _ => None,
         }

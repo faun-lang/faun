@@ -769,12 +769,7 @@ impl Resolution {
                 match item {
                     h::Item::Data(data) => {
                         let span = data.span;
-                        let fields = data
-                            .constructors
-                            .iter_mut()
-                            .flat_map(|constructor| &mut constructor.fields)
-                            .chain(data.wrapper.iter_mut().map(|wrapper| &mut wrapper.field));
-                        for field in fields {
+                        for field in data.representation.fields_mut() {
                             let field_type = expand(field, expanded, symbols, &mut Vec::new())
                                 .map_err(|problem| error(id, span, problem));
                             if let Some(field_type) = errors.collect(field_type) {

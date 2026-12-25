@@ -86,7 +86,7 @@ impl Collector<'_> {
                     self.collect_type(*field)?;
                 }
             }
-            if self.data[name].wrapper.is_some()
+            if self.data[name].representation.wrapper().is_some()
                 && let [(constructor, fields)] = constructors.as_slice()
                 && let [field] = fields.as_slice()
                 && matches!(field.kind(), TypeKind::Record(_))

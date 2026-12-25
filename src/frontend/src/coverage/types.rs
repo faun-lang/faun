@@ -352,10 +352,8 @@ impl<'a> Types<'a> {
     fn variant_names(&self, column: Ty) -> Vec<Symbol> {
         match column.view() {
             View::Named(name, _) => {
-                let data = &self.data[&name];
-                let constructors = data.constructors.iter().map(|declared| declared.name);
-                let wrapper = data.wrapper.as_ref().map(|wrapper| wrapper.constructor);
-                constructors.chain(wrapper).collect()
+                let declared = self.data[&name].representation.constructors();
+                declared.map(|(constructor, _)| constructor).collect()
             }
             View::Variants(tags, _) => tags.iter().map(|(label, _)| *label).collect(),
             _ => Vec::new(),
