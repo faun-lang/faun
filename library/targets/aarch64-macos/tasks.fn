@@ -58,6 +58,7 @@ export {
   emptied!,
   wait_for_number!,
   forget_number!,
+  forget_numbers!,
   wait_for_input!,
   wait_for_stop!,
   # For the system calls that wait, which a test answers in the system's place.
@@ -129,8 +130,9 @@ in_order(Nothing, _, [(notes, above), *left], found) ->
 in_order(Nothing, _, [], found) -> found
 
 # What needs no answer. A place waits for one thing at a time. `Emptied` says that all
-# there was to read was read, and `Closed` that something else may have the number.
-Note : [Await(Wait), Forget(Wait), Emptied(Nat), Closed(Nat)]
+# there was to read was read, `Closed` that something else may have the number, and `Moved`
+# that another thread may close what has any of them.
+Note : [Await(Wait), Forget(Wait), Emptied(Nat), Closed(Nat), Moved]
 
 # What was noted at a place and under it, the last first. It is collected on the way out
 # and goes on when a task waits, so that all of it takes one pause.
@@ -1006,6 +1008,11 @@ wait_for_number!(number) -> wait_for!(Ready(number, 1))
 forget_number! : Nat => {}
 forget_number!(number) -> tell!(Noted(Closed(number), Nothing))
 
+# Says that a value went to another thread. It may hold what was waited for here, whose
+# number something else has once that thread has closed it.
+forget_numbers! : {} => {}
+forget_numbers!(_) -> tell!(Noted(Moved, Nothing))
+
 # Waits for something to read from standard input, once it was found to have nothing.
 wait_for_input! : {} => Result({}, [Stopped])
 wait_for_input!(_) -> or_alone!(wait_for!(Ready(0, 1)), |_| (
@@ -1038,11 +1045,14 @@ Spot : [Nobody, Somebody(Path)]
 # `is_empty` is whether everything was read since it changed, and `is_ending` whether the
 # peer has finished or sent something urgent. Nothing says that again, so a read that
 # stops there does not mean that there is no more.
-Slot = {is_known: Bool, is_empty: Bool, is_ending: Bool, reader: Spot, writer: Spot}
+# `known` is what `moves` was as the number was last registered, or zero.
+Slot = {known: Nat, is_empty: Bool, is_ending: Bool, reader: Spot, writer: Spot}
 Signals : [Unwatched, Watched(Nat)]
 
 World = {
   slots: List(Slot),
+  # How often something went to another thread, and one.
+  moves: Nat,
   # What waits for a time, for a turn after this round and in it, and for a request to
   # stop. Each place has one turn in a round. `stopping` are still to be told of one.
   timers: SortedMap((U64, Path), {}),
@@ -1069,11 +1079,15 @@ in_task!(value, work!) -> pause_task!(Check, NoTask) is (
 
 # Runs a task with the value, and those it starts, where none is running.
 run_all! : (v, v => a) => a
-run_all!(value, work!) -> (
-  queue = watcher!({})
+run_all!(value, work!) -> run_watching!(watcher!({}), value, work!)
+
+# The same, with the queue that says what the tasks wait for, which this closes.
+run_watching! : (Queue, v, v => a) => a
+run_watching!(queue, value, work!) -> (
   step = start_task!(value, |given| packed!(given, work!, |_| False))
   result = running!(queue, step, {
     slots: [],
+    moves: 1,
     timers: SortedMap.empty,
     turns: SortedMap.empty,
     turns_now: SortedMap.empty,
@@ -1096,9 +1110,9 @@ watcher!(_) -> open_watcher!({}) is (
 )
 
 # Runs a task with the value where none is running, which is told to stop once what has the
-# number can be read.
-run_until! : (Nat, v, v => a) => a
-run_until!(number, value, work!) -> run_all!(value, |given| (
+# number can be read. The queue is what `run_watching!` is passed.
+run_until! : (Queue, Nat, v, v => a) => a
+run_until!(queue, number, value, work!) -> run_watching!(queue, value, |given| (
   step = start_task!(given, |given_on| packed!(given_on, work!, |_| False))
   (child, notes) = settled!(step, inherited!({}), 0, Nothing)
   unwrap(until_told!(child, Noted(Await(Ready(number, 1)), notes)))
@@ -1165,11 +1179,12 @@ done!(queue, world, note, above) -> note is (
   Closed(number) if number < world.slots.size() then
     {slots: world.slots.set(number, fresh), *world}
   Closed(_) then world
+  Moved then {moves: world.moves + 1, *world}
 )
 
 fresh : Slot
 fresh = {
-  is_known: False, is_empty: False, is_ending: False, reader: Nobody, writer: Nobody
+  known: 0, is_empty: False, is_ending: False, reader: Nobody, writer: Nobody
 }
 
 awaited! : (Queue, World, Path, Wait) => World
@@ -1177,7 +1192,7 @@ awaited!(queue, world, path, wait) -> wait is (
   Ready(number, way) then (
     slots = sized(world.slots, number)
     (slot, slots) = slots.replace(number, fresh)
-    if !slot.is_known then (
+    if slot.known != world.moves then (
       _ = watch_number!(queue, number)
       {}
     ) else {}
@@ -1185,8 +1200,8 @@ awaited!(queue, world, path, wait) -> wait is (
       if way == 1 then slot.reader is Somebody(_) else slot.writer is Somebody(_)
     if is_taken then ended_by!("two tasks wait for one resource", 247) else {}
     slot =
-      if way == 1 then {is_known: True, reader: Somebody(path), *slot}
-      else {is_known: True, writer: Somebody(path), *slot}
+      if way == 1 then {known: world.moves, reader: Somebody(path), *slot}
+      else {known: world.moves, writer: Somebody(path), *slot}
     {slots: slots.set(number, slot), *world}
   )
   Unread(number) then (

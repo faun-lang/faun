@@ -6,7 +6,7 @@ import shared.types {CloseError, WatchError}
 import environment {Environment.*}
 import files {InputFile.*, OutputFile.*}
 import network {Watcher.*}
-import tasks {take_turn!, wait_readable!}
+import tasks {take_turn!, wait_readable!, forget_number!}
 import pipes {InputPipe.*, OutputPipe.*, new_pipe!}
 import system {clock!, open_null!, probe!, start_program!, poll_any!}
 import calls {
@@ -197,9 +197,9 @@ Programs : [Programs].(
       )
       Error(code) then Error(opening_error(code))
     )
-    input.opened.each!(.close!())
-    output.opened.each!(.close!())
-    errors.opened.each!(.close!())
+    input.opened.each!(given_up!)
+    output.opened.each!(given_up!)
+    errors.opened.each!(given_up!)
     started.map(Process)
   )
 
@@ -545,11 +545,21 @@ signalled!(process, signal) -> outcome(process.signal!(signal)) is (
   Error(code) then Error(Other(code))
 )
 
+# Closes a pipe or file that was passed for a program, which a task may have waited for.
+given_up! : Handle => {}
+given_up!(handle) -> (
+  known = number(handle)
+  handle.close!()
+  forget_number!(known)
+)
+
 end! : Handle => Result({}, CloseError)
 end!(process) -> (
   _ = signalled!(process, 9)
   ended = ended!(process, exited)
+  known = number(process)
   process.close!()
+  forget_number!(known)
   _ = ended?
   Ok({})
 )
