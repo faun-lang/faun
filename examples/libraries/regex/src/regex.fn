@@ -11,7 +11,7 @@ import search {Search, Match, search, first, fold_matches: fold_matches_of, matc
 import groups {Groups, groups, group_matches}
 
 export {
-  Regex, Match, Found, matches, is_match, find, find_all, captures, count, replace_all, split
+  Regex, Match, Found, matches, is_match, find, find_all, capture, count, replace_all, split
 }
 
 # A match in a `Str`: where it lies, as `Match` has it, and its text.
@@ -106,25 +106,25 @@ Regex : {source: Str, search: Search, groups: Groups}.(
   # Groups are in the order they open, and `(?:a)` is not one. Of two parts
   # in sequence, the first matches as much as it can. A group that is
   # repeated has its last round, and one with no part in the match is empty.
-  captures : (Regex, Str) -> Result(List(Str), [Missing])
-  captures(regex, text) -> (
+  capture : (Regex, Str) -> Result(List(Str), [Missing])
+  capture(regex, text) -> (
     bytes = text.to_utf8()
     regex.find_in(bytes).map(|place| group_texts(regex, bytes, place))
   )
-  expect checked("(\\w+)@(\\w+)", |regex| regex.captures("to ada@site"))
+  expect checked("(\\w+)@(\\w+)", |regex| regex.capture("to ada@site"))
     == Ok(Ok(["ada", "site"]))
-  expect checked("(a)|(b)", |regex| regex.captures("b")) == Ok(Ok(["", "b"]))
-  expect checked("(a)", |regex| regex.captures("b")) == Ok(Error(Missing))
+  expect checked("(a)|(b)", |regex| regex.capture("b")) == Ok(Ok(["", "b"]))
+  expect checked("(a)", |regex| regex.capture("b")) == Ok(Error(Missing))
 
-  # Returns what `captures` does, for every match in `text`.
-  captures_all : (Regex, Str) -> List(List(Str))
-  captures_all(regex, text) -> (
+  # Returns what `capture` does, for every match in `text`.
+  capture_all : (Regex, Str) -> List(List(Str))
+  capture_all(regex, text) -> (
     bytes = text.to_utf8()
     regex.fold_matches(bytes, [], |all, place|
       all.append(group_texts(regex, bytes, place))
     )
   )
-  expect checked("(\\w+)=(\\d+)", |regex| regex.captures_all("a=1, b=22"))
+  expect checked("(\\w+)=(\\d+)", |regex| regex.capture_all("a=1, b=22"))
     == Ok([["a", "1"], ["b", "22"]])
 
   # Returns how many matches `find_all` finds.
@@ -264,9 +264,9 @@ find_all(pattern, text) -> Regex.compile(pattern).map(.find_all(text))
 expect find_all("o+", "foo bo").map(|all| all.map(.text)) == Ok(["oo", "o"])
 
 # What each group of `pattern` matched in its first match in `text`.
-captures : (Str, Str) -> Result(List(Str), _)
-captures(pattern, text) -> Regex.compile(pattern)?.captures(text)
-expect captures("(\\d+)-(\\d+)", "in 2026-12") == Ok(["2026", "12"])
+capture : (Str, Str) -> Result(List(Str), _)
+capture(pattern, text) -> Regex.compile(pattern)?.capture(text)
+expect capture("(\\d+)-(\\d+)", "in 2026-12") == Ok(["2026", "12"])
 
 # How many matches of `pattern` `text` holds.
 count : (Str, Str) -> Result(Nat, BadPattern)
@@ -344,10 +344,10 @@ expect matching("(?s).", "\n") & matching("(?is)A.", "a\n")
 expect Regex.compile("a(?i)b").is_error() & Regex.compile("(?)").is_error()
 
 # Groups.
-expect captures("((a)|(b))*", "ab") == Ok(["b", "a", "b"])
-expect captures("(a|ab)(c|bcd)(d*)", "abcd") == Ok(["ab", "c", "d"])
-expect captures("(a+)(a*)", "aaa") == Ok(["aaa", ""])
-expect captures("(a){2,3}(a?)", "aaaa") == Ok(["a", "a"])
-expect captures("(?:(\\w+)=(\\w+),?)+", "a=1,bc=23") == Ok(["bc", "23"])
-expect captures("\\b(\\w)(\\w*)$", "to be") == Ok(["b", "e"])
-expect captures("(a.*&.*b)c", "xaabc") == Ok(["aab"])
+expect capture("((a)|(b))*", "ab") == Ok(["b", "a", "b"])
+expect capture("(a|ab)(c|bcd)(d*)", "abcd") == Ok(["ab", "c", "d"])
+expect capture("(a+)(a*)", "aaa") == Ok(["aaa", ""])
+expect capture("(a){2,3}(a?)", "aaaa") == Ok(["a", "a"])
+expect capture("(?:(\\w+)=(\\w+),?)+", "a=1,bc=23") == Ok(["bc", "23"])
+expect capture("\\b(\\w)(\\w*)$", "to be") == Ok(["b", "e"])
+expect capture("(a.*&.*b)c", "xaabc") == Ok(["aab"])
