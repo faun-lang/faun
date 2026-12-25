@@ -116,35 +116,42 @@ struct Site {
     reversal: ExprId,
 }
 
+/// The calls to rewrite, one site for each. A reversal's readers are counted
+/// by the origin of what they read, since arms beside each other number
+/// their locals alike.
 fn reversed_walks(program: &Program, recognised: &Recognised, id: FnId, body: Body) -> Vec<Site> {
-    let reads = |level: usize| walk::reads(program, walk::within(program, body), level);
     let mut found = Vec::new();
+    let mut reads: HashMap<ExprId, usize> = HashMap::default();
     scoped::visit(
         program,
         body,
         &mut scoped::parameters(program, id),
-        &mut |call, origins: &[Origin]| {
-            let Expr::Call(walked, args) = program.expr(call) else {
+        &mut |expr, origins: &[Origin]| {
+            for atom in walk::operands(program, expr) {
+                if let Origin::Binding(wrote) = origins[atom.0.index()] {
+                    *reads.entry(wrote).or_default() += 1;
+                }
+            }
+            let Expr::Call(walk, args) = program.expr(expr) else {
                 return;
             };
-            if recognised.is_recognised(walked) || walked == id {
+            if recognised.is_recognised(walk) || walk == id {
                 return;
             }
-            let args = program.atoms(args);
-            let Some((list, reversal)) = args.iter().enumerate().find_map(|(at, &arg)| {
+            let sites = program.atoms(args).iter().enumerate();
+            found.extend(sites.filter_map(|(list, &arg)| {
                 let reversal = reversal_onto_nothing(program, recognised, origins, arg)?;
-                (reads(arg.0.index()) == 1).then_some((at, reversal))
-            }) else {
-                return;
-            };
-            found.push(Site {
-                call,
-                walk: walked,
-                list,
-                reversal,
-            });
+                Some(Site {
+                    call: expr,
+                    walk,
+                    list,
+                    reversal,
+                })
+            }));
         },
     );
+    found.retain(|site| reads[&site.reversal] == 1);
+    found.dedup_by_key(|site| site.call);
     found
 }
 

@@ -412,6 +412,43 @@ impl Simplify<'_> {
         true
     }
 
+    /// Numbers taken from a value one after another, where nothing reads what
+    /// is left between them, are taken at once: `(x - 1) - 1` is `x - 2`.
+    pub(super) fn taken_at_once(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+    ) -> bool {
+        let class = rebuild.source().class(result);
+        let Some(mut total) = self.number(right) else {
+            return false;
+        };
+        let mut value = left;
+        while self.uses[value.index()] == 1
+            && let Some(Op::Binary {
+                op: Binary::Sub,
+                left: from,
+                right: by,
+            }) = self.wrote.op(value)
+            && [right, by, value, from].map(|v| rebuild.source().class(v)) == [class; 4]
+            && let Some(sum) = self.number(by).and_then(|by| total.checked_add(by))
+            && Self::holds(class, sum, Some(self.word.bits()))
+        {
+            total = sum;
+            value = from;
+        }
+        if value == left {
+            return false;
+        }
+        let total = b.constant(class, total);
+        let left_over = b.binary_at(class, Binary::Sub, rebuild.value(value), total);
+        rebuild.stands_for(result, left_over);
+        true
+    }
+
     /// Whether a value of `class` can be `number`, in a word `word_bits`
     /// wide.
     fn holds(class: Class, number: u64, word_bits: Option<u16>) -> bool {

@@ -386,6 +386,11 @@ impl rewrite::Pass for Simplify<'_> {
                     || self.regrouped(rebuild, b, right, left, results[0])
             }
             Op::Binary {
+                op: Binary::Sub,
+                left,
+                right,
+            } => self.taken_at_once(rebuild, b, left, right, results[0]),
+            Op::Binary {
                 op: Binary::Mul,
                 left,
                 right,

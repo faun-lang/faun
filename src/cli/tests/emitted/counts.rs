@@ -72,6 +72,38 @@ fn nat_fitting_a_word_is_not_counted() {
     assert_eq!(counts(&mixed), 0, "{mixed:?}");
 }
 
+/// The position goes on only from inside the list, as the length is zero
+/// anywhere else.
+const MATCHES: &str = "
+    matching : (List(U8), Nat, Nat) -> Nat
+    matching(xs, at, count)
+      if at + count < xs.size() & xs.get(count) == xs.get(at + count) then matching(xs, at, count + 1)
+      else count
+
+    matches : (List(U8), Nat, Nat) -> Nat
+    matches(xs, at, total) -> (
+      length = if at + 8 < xs.size() then matching(xs, at, 0) else 0
+      if length == 0 return total
+      matches(xs, at + length, (total + at) % 251)
+    )
+
+    main!(host) -> (
+      xs = List.range(300 + host.args!().size()).map(|i| U8.wrap(i / 70))
+      host.exit!(U8.wrap(matches(xs, 1, 0)))
+    )
+";
+
+#[test]
+fn nat_added_to_only_below_a_bound_is_not_counted() {
+    let releases = |source: &str| {
+        let emitted = Emitted::of(Stage::Claims, source);
+        emitted.function("start main!").count(Pattern::Release)
+    };
+    // A length of one past the end lets the position go on from there.
+    let unbounded = MATCHES.replace("matching(xs, at, 0) else 0", "matching(xs, at, 0) else 1");
+    assert!(releases(MATCHES) < releases(&unbounded));
+}
+
 /// A `Nat` with no bound may be too large for a word, so it has a count.
 #[test]
 fn unbounded_nat_is_counted() {

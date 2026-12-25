@@ -2023,10 +2023,14 @@ impl FunctionWalk<'_> {
         let Some(arms) = self.implied[value].clone() else {
             return true;
         };
-        if !arms.iter().any(|(_, said)| {
-            said.iter()
-                .any(|said| matches!(said, Said::Holds(c) if c.x == value || c.y == value))
-        }) {
+        let stored = self.state.values[value];
+        let is_told = arms.iter().any(|(result, said)| {
+            stored.and(*result).is_nothing()
+                || said
+                    .iter()
+                    .any(|said| matches!(said, Said::Holds(c) if c.x == value || c.y == value))
+        });
+        if !is_told {
             return true;
         }
         let saved = self.state.clone();
