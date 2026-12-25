@@ -133,6 +133,61 @@ impl Type {
         }))
     }
 
+    /// Whether this type has values. `{a: [], b: Nat}` has none, because its
+    /// first field has none.
+    pub(crate) fn has_values(
+        self,
+        data: &HashMap<Symbol, Data>,
+        symbols: &Symbols,
+    ) -> Result<bool, Defect> {
+        self.has_values_within(&mut HashMap::default(), data, symbols)
+    }
+
+    /// `tested` maps a type to true if it has values, and to false while its
+    /// parts are being tested. A type that contains itself has values only if it
+    /// has one without a second value of the type inside.
+    fn has_values_within(
+        self,
+        tested: &mut HashMap<Self, bool>,
+        data: &HashMap<Symbol, Data>,
+        symbols: &Symbols,
+    ) -> Result<bool, Defect> {
+        if let Some(has_values) = tested.get(&self) {
+            return Ok(*has_values);
+        }
+        let shapes = match self.kind() {
+            TypeKind::Record(fields) => vec![fields.iter().map(|(_, ty)| *ty).collect()],
+            TypeKind::Tuple(members) => vec![members.clone()],
+            TypeKind::Variants(tags) => tags.iter().map(|(_, fields)| fields.clone()).collect(),
+            // Only the host creates values of an opaque type.
+            TypeKind::Named(name, _) if data.get(name).is_none_or(Data::is_opaque) => {
+                return Ok(true);
+            }
+            TypeKind::Named(..) => {
+                let constructors = self.constructors(data, symbols)?;
+                constructors.into_iter().map(|(_, fields)| fields).collect()
+            }
+            TypeKind::Function(_) => return Ok(true),
+        };
+        tested.insert(self, false);
+        let mut has_values = false;
+        for parts in shapes {
+            has_values = true;
+            for part in parts {
+                has_values = has_values && part.has_values_within(tested, data, symbols)?;
+            }
+            if has_values {
+                break;
+            }
+        }
+        if has_values {
+            tested.insert(self, true);
+        } else {
+            tested.remove(&self);
+        }
+        Ok(has_values)
+    }
+
     pub(crate) fn members(self) -> Option<Vec<Self>> {
         match self.kind() {
             TypeKind::Record(fields) => Some(fields.iter().map(|(_, ty)| *ty).collect()),
@@ -713,7 +768,7 @@ fn convert_pattern(pattern: &t::Pattern) -> Pattern {
         },
         t::Pattern::Range(..) => Pattern::Range,
         t::Pattern::Ending(..) => Pattern::Ending,
-        // `[*rest]` is the whole list, the one list pattern of a binding.
+        // `[*rest]` matches the whole list.
         t::Pattern::List(elements, Some(rest)) if elements.is_empty() => convert(rest),
         t::Pattern::List(elements, rest) => Pattern::List(
             elements.iter().map(convert).collect(),
