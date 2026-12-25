@@ -3,9 +3,9 @@ error: the argument of `get` has the wrong type
    |
 2  | position(names, at) -> names.get(at)
    |                                  ^^ expected `Nat`, found `Int`
-  ::: faun/list.fn:78:3
+  ::: faun/list.fn:79:3
    |
-78 |   get : (List(a), Nat) -> Result(a, [OutOfBounds])
+79 |   get : (List(a), Nat) -> Result(a, [OutOfBounds])
    |   ------------------------------------------------ method defined here
    |
    = help: convert it, which returns a `Result`: `Nat.from_int(at)`

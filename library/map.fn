@@ -8,14 +8,16 @@ import bounds {Equatable, Printable, Hashable}
 
 export {Map}
 
-# Where a lookup stopped: at the index place naming the key's slot, with the
-# slot's position, or at the place an insert of the key takes.
+# The result of a lookup. `Found` has the key's place in the index and the
+# position of its slot. `Vacant` has the free place where the key would be
+# inserted.
 Probe : [Found(Nat, Nat), Vacant(Nat)]
 
-# One entry's place in insertion order: filled, or removed and left in place
-# so the entries after it keep their positions.
+# An entry, or a gap where an entry was removed. The gap stays so that the
+# entries after it keep their positions.
 Slot(k, v) : [Filled(k, v), Removed].(
-  # One constructor, with equal fields.
+  # Returns whether both slots are removed, or both are filled with equal keys
+  # and values.
   equals : (Slot(k, v), Slot(k, v)) -> Bool where Equatable(k) & Equatable(v)
 )
 
@@ -27,7 +29,7 @@ Slot(k, v) : [Filled(k, v), Removed].(
 Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The empty map.
   #
-  # The same as `with_seed(0)`.
+  # It uses the seed 0, as `with_seed(0)` does.
   empty : Map(k, v)
   empty = with_seed(0)
   expect Map.empty.is_empty()
@@ -139,7 +141,7 @@ Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat
   )
   expect Map.of_list([("a", 1)]).update("a", |n| n + 1).update("b", |n| n + 1).to_list()
     == [("a", 2)]
-  # A map kept from before a change still has what it had.
+  # An update leaves the earlier map unchanged.
   expect (
     before = Map.of_list([("a", [1])])
     after = before.update("a", .append(2))
@@ -199,8 +201,8 @@ Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat
     .to_list()
     == [(5, 1)]
 
-  # Keys coming and going leave the index the size of what is held.
-  # Two batches keep each fold within the constant evaluator’s work budget.
+  # Adding and removing keys repeatedly doesn't enlarge the index. Two batches
+  # keep each fold within the constant evaluator’s work budget.
   expect (
     keys = List.range(25)
     first = keys.fold(Map.empty, |map, n| map.insert(n, n).remove(n))
@@ -260,27 +262,30 @@ Map(k, v) : {hasher: Mixer, slots: List(Slot(k, v)), index: List(U64), size: Nat
   expect Map.counted([0].drop(1)).inspect() == "Map.of_list([])"
 )
 
-# The digest of `key`, fed into the map's starting hasher.
+# Returns the digest of `key`, starting from the map's hasher.
 digest_of : (Mixer, k) -> U64 where k.hash_into : (k, Mixer) -> Mixer
 digest_of(hasher, key) -> mixer_finish(key.hash_into(hasher))
 
-# The index starts at sixteen places and only doubles. A slot's position
-# plus one fits in the low bits even on the insertion that triggers growth.
-# The other bits are the digest's, to reject collisions before reading keys.
+# The index starts with sixteen places and only grows by doubling. The low bits
+# of an entry store its slot's position plus one, which fits even on the
+# insertion that triggers growth. The other bits are from the digest, and a
+# lookup compares them before it reads a key.
 index_mask : Nat -> U64
 index_mask(room) -> U64.wrap(room - 1)
 
-# The entry for the slot at `position`.
+# Returns the index entry for the slot at `position`.
 entry_of : (U64, U64, Nat) -> U64
 entry_of(digest, mask, position) -> (digest & !mask) | U64.wrap(position + 1)
 
-# The place that an entry's digest names: its high half as a fraction of the
-# index. An entry has those bits, so moving one reads no key.
+# Returns an entry's home, the place where a search for it starts. It is the
+# high half of the digest, scaled to the size of the index. The entry stores
+# those bits, so it can be moved without reading its key.
 home_of : (U64, U64) -> U64
 home_of(entry, mask) -> (((entry & !mask) >> 32) * (mask + 1)) >> 32
 
-# Whatever the index's size, an entry names its digest's place, inside the
-# index, and gives up only a bit of the digest to one twice as large.
+# For an index of any size, an entry has the same home as its digest, and that
+# home is inside the index. An index twice as large stores one bit less of the
+# digest.
 expect [4, 32, 33, 59].all(|bits| (
   mask = index_mask(2.pow(bits))
   wide = index_mask(2.pow(bits + 1))
@@ -293,7 +298,7 @@ expect [4, 32, 33, 59].all(|bits| (
   ))
 ))
 
-# Where a lookup of `key` stops.
+# Looks up `key` in the index.
 slot_of : (Mixer, List(U64), List(Slot(k, v)), k) -> Probe where Hashable(k)
 slot_of(hasher, index, slots, key) -> probed(index, slots, digest_of(hasher, key), key)
 
@@ -303,10 +308,10 @@ probed(index, slots, digest, key) -> (
   probed_from(index, mask, home_of(digest, mask), digest & !mask, slots, key)
 )
 
-# A quarter of the index at least is free, so a walk reaches a free place.
-# A place xor the tag is a position plus one exactly where the place names a
-# slot under the same tag, so one less is below the mask only there. Masked,
-# it converts to a small natural, which the 6502 handles far faster.
+# At least a quarter of the index is free, so the search always ends. When an
+# entry has the same tag, `entry ^ tag` is its position plus one. Otherwise it
+# is above the mask, so `candidate < mask` tests the tag. Masking the candidate
+# gives a small natural, which is far faster on the 6502.
 probed_from : (List(U64), U64, U64, U64, List(Slot(k, v)), k) -> Probe
   where Equatable(k)
 probed_from(index, mask, at, tag, slots, key) -> (
@@ -319,8 +324,9 @@ probed_from(index, mask, at, tag, slots, key) -> (
   probed_from(index, mask, (at + 1) & mask, tag, slots, key)
 )
 
-# Start at the last place. Skip a different hash and a different key with
-# the same hash before reaching the matching key, or the free place after.
+# The search starts at the last place and wraps around. It skips an entry with a
+# different hash and one with the same hash but another key. Then it finds the
+# matching key, or continues to the free place after it.
 expect (
   slots = [Filled(1, 0), Removed, Filled(2, 0), Filled(3, 0)]
   index = [0x23, 0x24, 0, 0, 0, 0, 0, 0x11]
@@ -328,9 +334,9 @@ expect (
     & probed_from(index, 7, 7, 0x20, slots, 4) is Vacant(2)
 )
 
-# The index with the place at `hole` freed, and each place from `at` to the
-# next free one that a walk from its entry's own place would not reach past
-# the gap moved back into it.
+# Returns the index with the place at `hole` freed. Entries from `at` to the
+# next free place are moved back into the gap when a search from their home
+# would stop at it.
 closed : (List(U64), U64, U64, U64) -> List(U64)
 closed(index, mask, hole, at) -> (
   entry = index.get(at.to_nat()).ok_or(0)
@@ -341,9 +347,9 @@ closed(index, mask, hole, at) -> (
   closed(index.set(hole.to_nat(), entry), mask, at, (at + 1) & mask)
 )
 
-# Whichever key leaves a run of places, every other key is still found, and all
-# are in an index twice as large. Each run goes past the last of eight places,
-# where a removal keeps the key at that place, or moves it back.
+# After any one key is removed, a lookup still finds each of the others. All of
+# the keys are also found in an index twice as large. Each run of entries wraps
+# past the last of eight places, to test moving entries across the end.
 expect [[6, 7, 7, 0, 6], [6, 6, 7, 0, 6]].all(|homes| (
   hasher = mixer_seeded(0)
   keys = homes.with_index().flat_map(|(at, place)| at_place(hasher, place).slice(at, 1))
@@ -364,12 +370,12 @@ expect [[6, 7, 7, 0, 6], [6, 6, 7, 0, 6]].all(|homes| (
     ))
 ))
 
-# The numbers whose place in an index of eight is this one.
+# Returns the numbers below 64 whose home in an index of eight is `place`.
 at_place : (Mixer, U64) -> List(Nat)
 at_place(hasher, place) ->
   List.range(64).keep_if(|n| home_of(digest_of(hasher, n), 7) == place)
 
-# The first free place from the one the key's hash names.
+# Returns the first free place, searching from `at` and wrapping around.
 free_from : (List(U64), U64, U64) -> Nat
 free_from(index, mask, at) ->
   if index.get(at.to_nat()).ok_or(0) == 0 then at.to_nat()
@@ -379,7 +385,7 @@ holds : (Slot(k, v), k) -> Bool where Equatable(k)
 holds(Filled(found, _), key) -> found == key
 holds(Removed, _) -> False
 
-# How many places `map`'s index has.
+# Returns the number of places in the map's index.
 room : Map(k, v) -> Nat
 room(Map({index, *})) -> index.size()
 
@@ -396,14 +402,15 @@ fold_slots([Filled(key, value), *rest], initial, combine) ->
   fold_slots(rest, combine(initial, key, value), combine)
 fold_slots([Removed, *rest], initial, combine) -> fold_slots(rest, initial, combine)
 
-# The slots with the value at `position` replaced by `change` applied to it.
+# Returns the slots with the key at `position` replaced by `key` and its value
+# by `change(value)`.
 edited : (List(Slot(k, v)), Nat, k, v -> v) -> List(Slot(k, v))
 edited(slots, position, key, change) -> slots.get(position) is (
   Ok(Filled(_, value)) then slots.set(position, Filled(key, change(value)))
   _ then slots
 )
 
-# One slot's value through `change`; a slot holding none has none to change.
+# Applies `change` to the value of a filled slot.
 value_changed : (Slot(k, v), v -> w) -> Slot(k, w)
 value_changed(Filled(key, value), change) -> Filled(key, change(value))
 value_changed(Removed, _) -> Removed
@@ -412,8 +419,9 @@ filled : Slot(k, v) -> List((k, v))
 filled(Filled(key, value)) -> [(key, value)]
 filled(Removed) -> []
 
-# The map with a slot for `key`, which it does not hold, at the end, named
-# at `place`, with the index grown once it is full enough.
+# Adds an entry for `key`, which must be missing from the map. Its slot goes at
+# the end and its index entry at `place`. The index is then resized if it is too
+# full.
 added : (Map(k, v), Nat, U64, k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 added(Map({hasher, slots, index, size}), place, digest, key, value) -> (
   entry = entry_of(digest, index_mask(index.size()), slots.size())
@@ -425,15 +433,13 @@ added(Map({hasher, slots, index, size}), place, digest, key, value) -> (
   }))
 )
 
-# Once more of the index than its share names slots, removed ones among them,
-# every live entry is placed again; removed slots are dropped on the way,
-# so positions are renumbered from the compacted list. Where most of what the
-# index names was removed, it is built again as large as it was, so a map that
-# keys come into and go out of, as a poller's do, stays the size of what it
-# holds rather than of everything it ever held. It doubles where that would
-# leave less than a quarter of its places to fill before the next time. Where
-# none was removed the slots stay as they are, and the entries are placed
-# again without reading a key.
+# Rebuilds the index when there are more slots than `share_of` allows, counting
+# removed ones. Removed slots are dropped, so positions change.
+#
+# The new index is twice as large, unless the old size would leave more than a
+# quarter of its places to fill before the next rebuild. A map that keeps adding
+# and removing keys therefore stays small. When no slot was removed, the entries
+# are moved without reading a key.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 resized(Map({hasher, slots, index, size})) if (
   index.size() * share_of(index.size()) < slots.size() * 16
@@ -451,9 +457,9 @@ resized(Map({hasher, slots, index, size})) if (
 )
 resized(map) -> map
 
-# The most slots an index of `room` places may name, in sixteenths of `room`.
-# Lookups are faster when it's less than half full, and 2^n keys would fill
-# exactly half, so the limit is 7. An index over a megabyte uses 12 to save
+# Returns the most slots allowed for an index of `room` places, in sixteenths of
+# `room`. Lookups are faster when it's less than half full, and 2^n keys would
+# fill exactly half, so the limit is 7. An index over a megabyte uses 12 to save
 # memory, and one of 16 places uses 12 because 7 slowed down small maps.
 share_of : Nat -> Nat
 share_of(room) -> if room > 16 & room <= 0x20000 then 7 else 12
@@ -463,8 +469,8 @@ expect [(12, 16), (14, 32), (15, 64)].all(|(count, places)|
 )
 expect share_of(0x20000) == 7 & share_of(0x40000) == 12
 
-# Each entry of an index placed in `wide`, of twice the places. Each gives one
-# bit of its digest up to the positions: `kept` has the others.
+# Moves each entry of an index to `wide`, which has twice as many places. A
+# position needs one more bit there, so `kept` clears that bit of the digest.
 widened : (List(U64), List(U64), U64, U64) -> List(U64)
 widened([], wide, _, _) -> wide
 widened([entry, *rest], wide, mask, kept) -> (
@@ -476,7 +482,8 @@ is_filled : Slot(k, v) -> Bool
 is_filled(Filled(_, _)) -> True
 is_filled(Removed) -> False
 
-# Each filled slot from `position` on placed in `index`.
+# Adds an entry to `index` for each filled slot. The first slot in the list is
+# at `position`.
 indexed : (List(Slot(k, v)), Nat, List(U64), U64, Mixer) -> List(U64)
   where k.hash_into : (k, Mixer) -> Mixer
 indexed([], _, index, _, _) -> index
@@ -487,12 +494,12 @@ indexed([Filled(key, _), *rest], position, index, mask, hasher) -> (
 indexed([Removed, *rest], position, index, mask, hasher) ->
   indexed(rest, position + 1, index, mask, hasher)
 
-# `index` with `entry` at the first free place from its own.
+# Puts `entry` in the first free place, searching from its home.
 placed : (List(U64), U64, U64) -> List(U64)
 placed(index, mask, entry) ->
   index.set(free_from(index, mask, home_of(entry, mask)), entry)
 
-# Labels with one id are equal, whatever their text.
+# Labels with the same id are equal even when their text differs.
 Label : {id: Nat, text: Str}.(
   equals : (Label, Label) -> Bool
   equals(Label({id: a, *}), Label({id: b, *})) -> a == b
