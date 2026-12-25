@@ -35,14 +35,8 @@ impl Target {
     pub(crate) fn assumed(&self) -> Assumed {
         Assumed {
             routines: self.routines.clone(),
-            length: Some(Bounds {
-                low: 0,
-                high: Some(self.longest),
-            }),
-            forwarded_length_bound: Some(Bounds {
-                low: 0,
-                high: Some(self.longest),
-            }),
+            length: Some(Bounds::new(0, Some(self.longest))),
+            forwarded_length_bound: Some(Bounds::new(0, Some(self.longest))),
             word: Some(self.word),
         }
     }

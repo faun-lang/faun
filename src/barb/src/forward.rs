@@ -35,7 +35,8 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
 use super::recognised::Recognised;
-use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, SequenceOperation, TypeId};
+use super::sequence;
+use super::{Arm, Atom, Body, CtorId, Expr, FnId, Local, Program, TypeId};
 use super::{TypeShape, type_shape};
 
 /// Rewrites every walk that builds a list after its recursive call returns, so
@@ -486,17 +487,11 @@ impl Writer<'_> {
         let list = walk.list;
         let element = self.program.types_of(self.program.ctor(walk.push).fields)
             [usize::from(walk.recursive == 0)];
-        let prepend = self
-            .recognised
-            .sequence_over(self.program, SequenceOperation::Prepend, &[list, list])
-            .unwrap_or_else(|| {
-                let reverse = super::sequence::write_reverse_onto(self.program, list);
-                super::sequence::write_prepend(self.program, list, reverse)
-            });
-        let append = self
-            .recognised
-            .sequence_over(self.program, SequenceOperation::Append, &[list, element])
-            .unwrap_or_else(|| super::sequence::write_append(self.program, list, element, prepend));
+        let mut find_or_write = |definition, params: &[TypeId]| {
+            sequence::find_or_write(self.program, &self.recognised, definition, params)
+        };
+        let prepend = find_or_write(&sequence::PREPEND, &[list, list]);
+        let append = find_or_write(&sequence::APPEND, &[list, element]);
         let helpers = Helpers { append, prepend };
         self.helpers.insert(list, helpers);
         helpers

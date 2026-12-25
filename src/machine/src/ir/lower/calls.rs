@@ -1301,10 +1301,7 @@ impl Steps {
         };
         match (class, high) {
             (Class::Bounded(bounds), Some(high)) if bounds.high.is_some_and(|most| high < most) => {
-                Class::Bounded(barb::Bounds {
-                    low: 0,
-                    high: Some(high),
-                })
+                Class::Bounded(barb::Bounds::new(0, Some(high)))
             }
             _ => class,
         }

@@ -92,45 +92,57 @@ fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> 
         .collect()
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Signature<'a> {
     pub(super) params: &'a [Class],
     pub(super) results: &'a [Class],
 }
 
-/// Checks that `test` returns the same for each of `cases` whether it runs
-/// whole or split into words of 16 or 32 bits.
+/// Checks that `test` returns the same results for each of `cases` before and
+/// after its numbers are split into words of 16 bits, and of 32.
 pub(super) fn same(
+    p: &Program,
+    test: FunctionId,
+    signature: Signature<'_>,
+    cases: &[Vec<BigUint>],
+) {
+    for word_bits in [16, 32] {
+        same_at(word_bits, p, test, signature, cases);
+    }
+}
+
+/// [`same`] for words of one size.
+pub(super) fn same_at(
+    word_bits: u16,
     p: &Program,
     test: FunctionId,
     Signature { params, results }: Signature<'_>,
     cases: &[Vec<BigUint>],
 ) {
-    for word_bits in [16, 32] {
-        let split = split(p, word_bits, word_bits);
-        super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
-        let word = BigUint::from(1u8) << usize::from(word_bits);
-        for case in cases {
-            // On 64 bits, every fixed width is one number. A result of class
-            // `Word` is cut down to what the narrower word holds.
-            let whole: Vec<_> = run(p, test, case, 64)
-                .into_iter()
-                .zip(results)
-                .map(|(value, &class)| {
-                    if class == Class::Word {
-                        value % &word
-                    } else {
-                        value
-                    }
-                })
-                .collect();
-            let args = split_args(case, params, word_bits);
-            let words = run(&split, test, &args, word_bits);
-            assert_eq!(
-                joined(&words, results, word_bits),
-                whole,
-                "{word_bits} bits, {case:?}"
-            );
-        }
+    let split = split(p, word_bits, word_bits);
+    super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
+    let word = BigUint::from(1u8) << usize::from(word_bits);
+    for case in cases {
+        // The unsplit program runs with words of 64 bits. A word it returns
+        // is cut to the narrower size before comparing.
+        let whole: Vec<_> = run(p, test, case, 64)
+            .into_iter()
+            .zip(results)
+            .map(|(value, &class)| {
+                if class == Class::Word {
+                    value % &word
+                } else {
+                    value
+                }
+            })
+            .collect();
+        let args = split_args(case, params, word_bits);
+        let words = run(&split, test, &args, word_bits);
+        assert_eq!(
+            joined(&words, results, word_bits),
+            whole,
+            "{word_bits} bits, {case:?}"
+        );
     }
 }
 
@@ -275,12 +287,7 @@ fn divides_across_word_boundaries_after_word_splitting() {
 /// division starts at the next word and needs no division instruction.
 #[test]
 fn starts_below_top_word_smaller_than_divisor() {
-    let bounded = |low, high| {
-        Class::Bounded(barb::Bounds {
-            low,
-            high: Some(high),
-        })
-    };
+    let bounded = |low, high| Class::Bounded(barb::Bounds::new(low, Some(high)));
     let (a, divisor) = (bounded(0, 2_096_756), bounded(65521, 65535));
     let cases: Vec<_> = [0u32, 1, 65520, 65521, 65535, 65536, 131_042, 2_096_756]
         .into_iter()
@@ -407,10 +414,7 @@ fn divides_low_word_alone_by_a_word_where_high_words_are_clear() {
 #[test]
 fn divides_through_natural_by_divisor_past_a_word() {
     let a = Class::fixed(64);
-    let divisor = Class::Bounded(barb::Bounds {
-        low: 100_000,
-        high: Some(100_000),
-    });
+    let divisor = Class::Bounded(barb::Bounds::new(100_000, Some(100_000)));
     let cases: Vec<_> = [0u64, 99_999, 100_000, 1 << 40, u64::MAX]
         .into_iter()
         .map(|x| vec![BigUint::from(x), BigUint::from(100_000u32)])

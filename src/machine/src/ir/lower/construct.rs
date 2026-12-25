@@ -242,7 +242,7 @@ impl Lowering<'_> {
         let Some(&atom) = self.barb.atoms(args).first() else {
             return b.constant(class, 0);
         };
-        let one = b.constant(class, 1);
+        let one = b.constant(class.down_to_zero(), 1);
         let lowered = Self::scalar(locals, atom);
         self.arithmetic()
             .lower(b, barb::Operation::Add, class, lowered, one)

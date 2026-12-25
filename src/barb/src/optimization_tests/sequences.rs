@@ -1,4 +1,5 @@
 use crate::constructor;
+use crate::sequence::fixture as lists;
 use crate::{Atom, Builder, FnId, Program, TypeId, Value, validate};
 
 use super::{callees, run};
@@ -205,8 +206,7 @@ enum Accumulation {
 fn below(p: &mut Program, w: &Walks, accumulation: Accumulation) -> FnId {
     let (less_than, bool_, true_) = (w.less_than, w.bool_, w.true_);
     let (list, nil, cons, reverse) = (w.list, w.nil, w.cons, w.reverse);
-    let prepend = crate::sequence::write_prepend(p, list, reverse);
-    let append = crate::sequence::write_append(p, list, w.nat, prepend);
+    let append = lists::append(p, list);
     let name = if accumulation == Accumulation::Append {
         "appended"
     } else {
@@ -363,8 +363,7 @@ fn shares_scalar_calls_without_sharing_structures() {
 fn fuses_early_ending_ordered_producer() {
     let (mut p, w) = walks();
     let (list, nil, add) = (w.list, w.nil, w.add);
-    let prepend = crate::sequence::write_prepend(&mut p, list, w.reverse);
-    let append = crate::sequence::write_append(&mut p, list, w.nat, prepend);
+    let append = lists::append(&mut p, list);
     let sums = p.declare("sums", &[list, list, list], list);
     p.define(sums, |b, args| {
         b.match_(args[0], list, |b, ctor, fields| {
@@ -425,8 +424,7 @@ fn fuses_early_ending_ordered_producer() {
 #[test]
 fn forwards_unbuilt_list_length() {
     let (mut p, w) = walks();
-    let prepend = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
-    let append = crate::sequence::write_append(&mut p, w.list, w.nat, prepend);
+    let append = lists::append(&mut p, w.list);
     let upto = p.declare("upto", &[w.nat, w.list], w.list);
     p.define(upto, |b, args| {
         b.match_(args[0], w.nat, |b, ctor, fields| {
@@ -453,7 +451,7 @@ fn forwards_unbuilt_list_length() {
         .map(|&f| p.name(p.function(f).name).to_owned())
         .collect();
     names.sort();
-    assert_eq!(names, [crate::split::AS_LENGTH, "upto+total"]);
+    assert_eq!(names, [crate::Intrinsic::AsLength.symbol(), "upto+total"]);
 }
 
 #[test]
@@ -533,6 +531,47 @@ fn recognizes_reversals_and_prepends() {
     assert_eq!(of(extend), Some(crate::SequenceOperation::Prepend));
     assert_eq!(of(w.bump), None);
     assert_eq!(of(w.total), None);
+}
+
+/// `rev!(xs, onto)` reverses, but it also calls `effect!` for each element.
+#[test]
+fn keeps_a_reversal_or_repetition_that_has_an_effect() {
+    let (mut p, w) = walks();
+    let effect = p.declare("effect!", &[], w.nat);
+    let reverse = p.declare("rev!", &[w.list, w.list], w.list);
+    p.define(reverse, |b, args| {
+        b.match_(args[0], w.list, |b, ctor, fields| {
+            if ctor == w.nil {
+                return args[1];
+            }
+            b.call(effect, &[]);
+            let pushed = b.con(w.cons, &[fields[0], args[1]]);
+            b.call(reverse, &[fields[1], pushed])
+        })
+    });
+    assert_eq!(p.recognised().sequence(reverse), None);
+
+    let repeat = |p: &mut Program, name: &str, with_effect: bool| {
+        let id = p.declare(name, &[w.nat, w.nat, w.list], w.list);
+        p.define(id, |b, args| {
+            b.match_(args[1], w.nat, |b, ctor, fields| {
+                if ctor == w.zero {
+                    return args[2];
+                }
+                if with_effect {
+                    b.call(effect, &[]);
+                }
+                let pushed = b.con(w.cons, &[args[0], args[2]]);
+                b.call(id, &[args[0], fields[0], pushed])
+            })
+        });
+        id
+    };
+    let plain = repeat(&mut p, "repeat", false);
+    let loud = repeat(&mut p, "repeat!", true);
+    let repeated = crate::repeat::analyze(&p);
+    assert_eq!(repeated[plain.index()], Some(crate::Repeated::Parameter));
+    assert_eq!(repeated[loud.index()], None);
 }
 
 /// A walk that rebuilds a list with one element replaced is recognized. One
@@ -639,160 +678,10 @@ fn keeps_walk_changing_swapped_value() {
     assert!(callees(&p, swap).contains(&swap));
 }
 
-/// A list of numbers and `up(x, n, built)`, which appends the `n` numbers from
-/// `x` to `built`. They go up by the constant `step`, or by a parameter if
-/// there is none.
-struct Counting {
-    p: Program,
-    nat: TypeId,
-    list: TypeId,
-    nil: crate::CtorId,
-    reverse: FnId,
-    up: FnId,
-}
-
-fn write_up(
-    p: &mut Program,
-    params: &[TypeId],
-    add: FnId,
-    append: FnId,
-    step: Option<u64>,
-) -> FnId {
-    let (nat, list) = (params[0], params[2]);
-    let up = p.declare("up", params, list);
-    p.define(up, |b, args| {
-        b.match_(args[1], nat, |b, _, fields| {
-            let [left] = fields else {
-                return args[2];
-            };
-            let by = step.map_or_else(
-                || args[3],
-                |step| {
-                    let value = b.number(nat, step).unwrap();
-                    b.known(value)
-                },
-            );
-            let next = b.call(add, &[args[0], by]);
-            let built = b.call(append, &[args[2], args[0]]);
-            let mut again = args.to_vec();
-            again[0] = next;
-            again[1] = *left;
-            again[2] = built;
-            b.call(up, &again)
-        })
-    });
-    up
-}
-
-fn counting(step: Option<u64>) -> Counting {
-    let library = crate::fixture::Library::new();
-    let (nat, add) = (library.nat, library.add);
-    let mut p = library.program;
-    let list = p.declare_type("List");
-    p.define_type(
-        list,
-        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
-    );
-    let nil = p.ctor_at(list, 0);
-    let reverse = crate::sequence::write_reverse_onto(&mut p, list);
-    let prepend = crate::sequence::write_prepend(&mut p, list, reverse);
-    let append = crate::sequence::write_append(&mut p, list, nat, prepend);
-    let params: &[TypeId] = if step.is_some() {
-        &[nat, nat, list]
-    } else {
-        &[nat, nat, list, nat]
-    };
-    let up = write_up(&mut p, params, add, append, step);
-    Counting {
-        p,
-        nat,
-        list,
-        nil,
-        reverse,
-        up,
-    }
-}
-
-/// Declares `down(x, n, onto) = reverse(up(x, n, start), onto)`. `seeded` says
-/// whether `start` and `onto` are `[7]` or empty.
-fn reversed_up(c: &mut Counting, seeded: [bool; 2]) -> FnId {
-    let Counting {
-        nat,
-        list,
-        nil,
-        reverse,
-        up,
-        ..
-    } = *c;
-    let cons = c.p.ctor_at(list, 1);
-    let mut params = c.p.params(up).to_vec();
-    params.remove(2);
-    let down = c.p.declare("down", &params, list);
-    c.p.define(down, |b, args| {
-        let list = |b: &mut Builder, empty: bool| {
-            let nothing = b.con(nil, &[]);
-            if empty {
-                return nothing;
-            }
-            let seven = b.number(nat, 7).unwrap();
-            let seven = b.known(seven);
-            b.con(cons, &[seven, nothing])
-        };
-        let start = list(b, !seeded[0]);
-        let onto = list(b, !seeded[1]);
-        let mut passed = args.to_vec();
-        passed.insert(2, start);
-        let built = b.call(up, &passed);
-        b.call(reverse, &[built, onto])
-    });
-    down
-}
-
 fn calls_named(p: &Program, id: FnId, name: &str) -> bool {
     callees(p, id)
         .into_iter()
         .any(|called| p.name(p.function(called).name) == name)
-}
-
-/// Numbers that are built counting up and then reversed are built counting down
-/// instead, whether the step is a constant or a parameter.
-#[test]
-fn counts_reversed_run_down() {
-    for step in [Some(1), Some(3), None] {
-        let mut c = counting(step);
-        let down = reversed_up(&mut c, [false, false]);
-        crate::fixture::enter(&mut c.p, &[down]);
-        validate(&c.p).unwrap();
-        let original = c.p.clone();
-        crate::downward::downward(&mut c.p);
-        validate(&c.p).unwrap();
-        assert!(calls_named(&c.p, down, "up.down"), "{}", c.p.render());
-        assert!(!callees(&c.p, down).contains(&c.reverse));
-        for (x, n) in [(0, 0), (0, 4), (5, 3)] {
-            let nat = |v| crate::tests::nat(&original, c.nat, v);
-            let mut args = vec![nat(x), nat(n)];
-            if step.is_none() {
-                args.push(nat(2));
-            }
-            let expected = run(&original, down, args.clone(), &mut vec![]);
-            assert_eq!(run(&c.p, down, args, &mut vec![]), expected);
-        }
-    }
-}
-
-/// The rewrite doesn't apply if the numbers are built after a list or reversed
-/// onto one.
-#[test]
-fn keeps_reversal_of_run_after_or_onto_a_list() {
-    for seeded in [[true, false], [false, true]] {
-        let mut c = counting(Some(1));
-        let down = reversed_up(&mut c, seeded);
-        crate::fixture::enter(&mut c.p, &[down]);
-        crate::downward::downward(&mut c.p);
-        validate(&c.p).unwrap();
-        assert!(callees(&c.p, down).contains(&c.reverse), "{}", c.p.render());
-        assert!(!calls_named(&c.p, down, "up.down"));
-    }
 }
 
 /// Declares `outer(xs)`, which reverses `xs` and passes the result to `walk`.
@@ -934,8 +823,8 @@ fn update(
     nat: TypeId,
     change: impl Fn(&mut Builder, [Atom; 3]) -> Atom,
 ) -> FnId {
-    let drop = crate::sequence::write_drop(p, list, nat);
-    let replace = crate::sequence::write_replace(p, list, nat);
+    let drop = lists::drop(p, list, nat);
+    let replace = lists::replace(p, list, nat);
     let nil = p.ctor_at(list, 0);
     let update = p.declare("update", &[list, nat], list);
     p.define(update, |b, args| {
@@ -1028,7 +917,7 @@ fn takes_out_an_element_that_is_changed_and_written_over() {
 fn takes_out_the_first_element() {
     let (mut p, w) = walks();
     let rows = rows(&mut p, &w);
-    let replace = crate::sequence::write_replace(&mut p, rows, w.nat);
+    let replace = lists::replace(&mut p, rows, w.nat);
     let update = p.declare("update", &[rows], rows);
     p.define(update, |b, args| {
         b.match_(args[0], rows, |b, _, fields| {
@@ -1057,8 +946,8 @@ fn takes_out_an_element_that_a_match_returns() {
     for (returned, writes) in [(Returned::Element, 2), (Returned::Grown, 1)] {
         let (mut p, w) = walks();
         let rows = rows(&mut p, &w);
-        let drop = crate::sequence::write_drop(&mut p, rows, w.nat);
-        let replace = crate::sequence::write_replace(&mut p, rows, w.nat);
+        let drop = lists::drop(&mut p, rows, w.nat);
+        let replace = lists::replace(&mut p, rows, w.nat);
         let update = p.declare("update", &[rows, w.nat], rows);
         p.define(update, |b, args| {
             let (xs, at) = (args[0], args[1]);
@@ -1111,8 +1000,8 @@ fn paired_update(p: &mut Program, w: &Walks, case: Beside) -> (TypeId, FnId) {
         let reversed = b.call(w.reverse, &[lists[1], empty]);
         b.con(paired, &[grown, reversed])
     };
-    let drop = crate::sequence::write_drop(p, rows, w.nat);
-    let replace = crate::sequence::write_replace(p, rows, w.nat);
+    let drop = lists::drop(p, rows, w.nat);
+    let replace = lists::replace(p, rows, w.nat);
     let nil = p.ctor_at(rows, 0);
     let update = p.declare("update", &[rows, w.nat], rows);
     p.define(update, |b, args| {
@@ -1184,7 +1073,7 @@ fn leaves_an_element_in_a_list_that_gains_nothing_or_is_read_again() {
 
     let (mut p, w) = walks();
     let rows = self::rows(&mut p, &w);
-    let length = crate::sequence::write_length(&mut p, rows, w.nat);
+    let length = lists::length(&mut p, rows, w.nat);
     let read_again = update(&mut p, rows, w.nat, |b, [xs, at, row]| {
         let grown = b.con(w.cons, &[at, row]);
         let size = b.call(length, &[xs]);
@@ -1194,8 +1083,8 @@ fn leaves_an_element_in_a_list_that_gains_nothing_or_is_read_again() {
 
     let (mut p, w) = walks();
     let rows = self::rows(&mut p, &w);
-    let drop = crate::sequence::write_drop(&mut p, rows, w.nat);
-    let replace = crate::sequence::write_replace(&mut p, rows, w.nat);
+    let drop = lists::drop(&mut p, rows, w.nat);
+    let replace = lists::replace(&mut p, rows, w.nat);
     let (nil, cons) = (p.ctor_at(rows, 0), p.ctor_at(rows, 1));
     let sometimes = p.declare("sometimes", &[rows, w.nat], rows);
     p.define(sometimes, |b, args| {
@@ -1269,7 +1158,7 @@ fn combines_two_reversals_into_prepend() {
 #[test]
 fn combines_reverse_prepend_into_reverse_onto() {
     let (mut p, w) = walks();
-    let join = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
+    let join = lists::prepend(&mut p, w.list);
     let joined = p.declare("joined", &[w.list, w.list], w.nat);
     p.define(joined, |b, args| {
         let empty = b.con(w.nil, &[]);
@@ -1306,7 +1195,7 @@ fn combines_reverse_prepend_into_reverse_onto() {
 ///
 /// If `effect` is given, each leaf is passed to it first.
 fn declare_leaf_list(p: &mut Program, w: &Walks, effect: Option<FnId>) -> FnId {
-    let join = crate::sequence::write_prepend(p, w.list, w.reverse);
+    let join = lists::prepend(p, w.list);
     let tree = p.declare("tree", &[w.nat, w.nat], w.list);
     p.define(tree, |b, args| {
         b.match_(args[0], w.nat, |b, ctor, fields| {
@@ -1379,7 +1268,7 @@ fn builds_only_first_element() {
 #[test]
 fn builds_nothing_after_first_element() {
     let (mut p, w) = walks();
-    let join = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
+    let join = lists::prepend(&mut p, w.list);
     let nodes = p.declare("nodes", &[w.nat, w.nat], w.list);
     p.define(nodes, |b, args| {
         b.match_(args[0], w.nat, |b, ctor, fields| {
@@ -1455,8 +1344,7 @@ fn fold_walk(
     name: &str,
     step: impl Fn(&mut Builder<'_>, Step) -> Atom + Copy,
 ) -> FnId {
-    let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
-    let append = crate::sequence::write_append(p, w.list, w.nat, prepend);
+    let append = lists::append(p, w.list);
     let walk = p.declare(name, &[w.list, w.nat, w.list], w.list);
     p.define(walk, |b, args| {
         b.match_(args[0], w.list, |b, ctor, fields| {
@@ -1703,7 +1591,7 @@ fn stops_joined_list_search_at_match() {
 /// with its own first element appended. The first half of the join is therefore
 /// also read by a match.
 fn declare_grown(p: &mut Program, w: &Walks) -> FnId {
-    let join = crate::sequence::write_prepend(p, w.list, w.reverse);
+    let join = lists::prepend(p, w.list);
     let grown = p.declare("grown", &[w.nat], w.list);
     p.define(grown, |b, args| {
         b.match_(args[0], w.nat, |b, ctor, fields| {
@@ -1804,7 +1692,7 @@ fn short_reversal_preserves_sharing_and_effects() {
 fn two_readers_share_a_filter_only_when_both_finish_it() {
     let (mut p, w) = walks();
     let kept = filter_at_least(&mut p, &w);
-    let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+    let length = lists::length(&mut p, w.list, w.nat);
     let two = p.intern_number(w.nat, 2).unwrap();
     let mut cases = Vec::new();
     for reader in [length, w.total, w.index_over] {
@@ -1833,7 +1721,7 @@ fn two_readers_share_a_filter_only_when_both_finish_it() {
 fn a_branching_fold_can_come_before_a_sum_or_a_length() {
     let (mut p, w) = walks();
     let kept = filter_at_least(&mut p, &w);
-    let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+    let length = lists::length(&mut p, w.list, w.nat);
     let count = p.declare("count_positive", &[w.list, w.nat], w.nat);
     p.define(count, |b, args| {
         b.match_(args[0], w.list, |b, ctor, fields| {
@@ -2101,8 +1989,7 @@ fn evaluates_the_elements_once_before_the_fold_steps() {
 }
 
 fn zip_sum(p: &mut Program, w: &Walks, stop: Option<FnId>) -> FnId {
-    let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
-    let append = crate::sequence::write_append(p, w.list, w.nat, prepend);
+    let append = lists::append(p, w.list);
     let zip = p.declare("zip", &[w.list, w.list, w.list], w.list);
     p.define(zip, |b, args| {
         b.match_(args[0], w.list, |b, ctor, xs| {
@@ -2336,9 +2223,8 @@ fn finishes_one_number_at_a_time_only_for_few_known_rounds() {
 
 fn counted_walk(stop: bool) -> (Program, Walks, FnId, FnId) {
     let (mut p, w) = walks();
-    let prepend = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
-    let append = crate::sequence::write_append(&mut p, w.list, w.nat, prepend);
-    let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+    let append = lists::append(&mut p, w.list);
+    let length = lists::length(&mut p, w.list, w.nat);
     let make = p.declare("build", &[w.nat, w.list], w.list);
     p.define(make, |b, args| {
         b.match_(args[0], w.nat, |b, c, fields| {
@@ -2381,7 +2267,7 @@ fn forwards_only_the_length_of_a_walk_that_always_emits() {
         // The interpreter returns zero for an external. Replace the length
         // check with the identity, which is what it does for small numbers.
         if !stop {
-            let check = super::named(&p, crate::split::AS_LENGTH);
+            let check = super::named(&p, crate::Intrinsic::AsLength.symbol());
             p.define(check, |_, args| args[0]);
         }
         for count in [0, 1, 4] {
@@ -2398,7 +2284,7 @@ fn forwards_only_the_length_of_a_walk_that_always_emits() {
 fn a_group_of_folds_requires_independent_seeds_and_exhaustive_reads() {
     for dependent in [false, true] {
         let (mut p, w) = walks();
-        let length = crate::sequence::write_length(&mut p, w.list, w.nat);
+        let length = lists::length(&mut p, w.list, w.nat);
         let main = p.declare("summary", &[w.list, w.nat], w.nat);
         p.define(main, |b, args| {
             let empty = b.con(w.nil, &[]);
@@ -2452,7 +2338,7 @@ fn a_fold_stays_after_a_write_between_it_and_the_first() {
 fn leaves_only_the_last_write_at_the_same_position() {
     for (second, expected) in [(1, 1), (2, 2)] {
         let (mut p, w) = walks();
-        let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
+        let put = lists::replace(&mut p, w.list, w.nat);
         let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
         p.define(update, |b, args| {
             let cleared = b.call(put, &[args[0], args[1], args[2]]);
@@ -2476,7 +2362,7 @@ fn leaves_only_the_last_write_at_the_same_position() {
 fn leaves_only_the_last_write_across_a_match() {
     for (same, expected) in [(true, 2), (false, 3)] {
         let (mut p, w) = walks();
-        let put = crate::sequence::write_replace(&mut p, w.list, w.nat);
+        let put = lists::replace(&mut p, w.list, w.nat);
         let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
         p.define(update, |b, args| {
             let cleared = b.call(put, &[args[0], args[1], args[2]]);
@@ -2682,7 +2568,7 @@ enum Reading {
 /// as `reading` says.
 fn host_reading(reading: Reading) -> (Program, Walks, FnId, FnId) {
     let (mut p, w) = walks();
-    let prepend = crate::sequence::write_prepend(&mut p, w.list, w.reverse);
+    let prepend = lists::prepend(&mut p, w.list);
     let read_bytes = p.declare_type("ReadBytes");
     p.define_type(read_bytes, &[constructor("ReadBytes", &[w.list, w.nat])]);
     let read = p.declare("read!", &[w.list, w.nat], read_bytes);
@@ -2731,7 +2617,7 @@ fn read_places(p: &Program) -> Vec<crate::ReadPlace> {
 fn play_host(p: &mut Program, w: &Walks, read: FnId) {
     let result = p.function(read).result;
     let filled = p.ctor_at(result, 0);
-    let prepend = crate::sequence::write_prepend(p, w.list, w.reverse);
+    let prepend = lists::prepend(p, w.list);
     p.define(read, |b, args| {
         let empty = b.con(w.nil, &[]);
         let chunk = b.con(w.cons, &[args[1], empty]);

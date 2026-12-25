@@ -18,10 +18,7 @@ fn program() -> Program {
         });
     });
     p.define(main, |b, _| {
-        let digit = Class::Bounded(barb::Bounds {
-            low: 3,
-            high: Some(7),
-        });
+        let digit = Class::Bounded(barb::Bounds::new(3, Some(7)));
         let ten = b.constant(Class::Word, 10);
         let spare = b.constant(digit, 0);
         let left = b.loop_(&[ten], &[Class::Word], |b, state| {

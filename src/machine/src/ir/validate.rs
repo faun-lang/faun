@@ -1125,10 +1125,7 @@ impl Checker<'_> {
         if !matches!(count.bits, 8 | 16 | 32 | 64) {
             return Err(format!("{count} counts at no word's width"));
         }
-        let most = Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(u64::from(count.bits)),
-        });
+        let most = Class::Bounded(barb::Bounds::new(0, Some(u64::from(count.bits))));
         if !most.fits(self.program.class(*result), self.program.word()) {
             return Err(format!("{count} must answer as many as {}", count.bits));
         }

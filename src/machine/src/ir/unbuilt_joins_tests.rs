@@ -15,10 +15,7 @@ fn joined(longest: Option<u64>, reads: bool) -> Program {
         let empty = BufferSlice::new(b.buffer_empty(BUFFERS, shape), zero, zero);
         let [buffer, start] = b.buffer_push(empty, shape, &[zero]);
         let class = longest.map_or(Class::Word, |high| {
-            Class::Bounded(barb::Bounds {
-                high: Some(high),
-                ..barb::Bounds::ANY
-            })
+            Class::Bounded(barb::Bounds::new(0, Some(high)))
         });
         let one = b.constant(class, 1);
         let len = b.loop_(&[one], &[class], |b, state| b.break_(&[state[0]]))[0];

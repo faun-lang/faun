@@ -12,8 +12,8 @@
 //! [`make_child_calls`], which touches no memory but the list and the
 //! error, makes them.
 
-use crate::emitter::Emitter;
 use crate::linux::system::SYS_EXIT;
+use crate::machine::Assembler;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
 use crate::system::Builder;
 use faun_machine::ir::Width;
@@ -254,31 +254,29 @@ impl ChildCalls<'_, '_, '_> {
 /// the calls `r8` lists until one that is needed fails, writes that one's
 /// error and ends. The last starts the program, and so returns only where it
 /// fails. Nothing is written to the stack, which is the parent's too.
-pub(crate) fn make_child_calls(out: &mut Emitter) {
-    let [parent, next] = [(); 2].map(|()| out.asm.label());
-    out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-    out.asm.jump_if(Condition::NotEqual, parent);
-    out.asm.bind(next);
+pub(crate) fn make_child_calls(asm: &mut Assembler) {
+    let [parent, next] = [(); 2].map(|()| asm.label());
+    asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+    asm.jump_if(Condition::NotEqual, parent);
+    asm.bind(next);
     for (offset, register) in
         (0..)
             .step_by(8)
             .zip([Reg::Rax, Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::R10, Reg::R9])
     {
-        out.asm.load(MemoryWidth::Word, register, Reg::R8, offset);
+        asm.load(MemoryWidth::Word, register, Reg::R8, offset);
     }
-    out.asm.alu_immediate(Alu::Add, Reg::R8, 48, 64);
-    out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-    out.asm.jump_if(Condition::Sign, next);
-    out.asm.syscall();
-    out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-    out.asm.jump_if(Condition::NotSign, next);
-    out.asm.alu(Alu::Test, Reg::R9, Reg::R9, 64);
-    out.asm.jump_if(Condition::Equal, next);
-    out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::R9, 0);
-    out.asm.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Word);
-    out.forget_all();
-    out.materialize(Reg::Rax, SYS_EXIT);
-    out.asm.syscall();
-    out.asm.bind(parent);
-    out.forget_all();
+    asm.alu_immediate(Alu::Add, Reg::R8, 48, 64);
+    asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+    asm.jump_if(Condition::Sign, next);
+    asm.syscall();
+    asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+    asm.jump_if(Condition::NotSign, next);
+    asm.alu(Alu::Test, Reg::R9, Reg::R9, 64);
+    asm.jump_if(Condition::Equal, next);
+    asm.store(MemoryWidth::Word, Reg::Rax, Reg::R9, 0);
+    asm.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Word);
+    asm.materialize(Reg::Rax, SYS_EXIT);
+    asm.syscall();
+    asm.bind(parent);
 }

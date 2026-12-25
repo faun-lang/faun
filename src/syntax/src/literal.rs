@@ -1,8 +1,7 @@
-//! Lossless literal decoding and validation.
+//! Reads the values of strings, characters and numbers.
 //!
-//! Parsing stores source spans, not allocated decoded values. Consumers decode
-//! only literals they reach; this module is the single authority on escapes,
-//! character scalars, and arbitrary-size integer magnitudes.
+//! The tree only has their places in the source, so `"a\n"` is decoded when a
+//! later pass needs it.
 
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::literals;
@@ -14,15 +13,14 @@ use super::ast::{Numeral, NumeralKind, Span};
 use super::error::{LateCheck, SyntaxError};
 use super::lex::{Kind, Token};
 
-/// Decode raw string text, allocating only when it contains an escape or a
-/// carriage return.
-///
-/// A line break is `\n` whether the file writes it as LF, CRLF or CR, so a
-/// checkout that changes line endings does not change a program.
+/// Decodes the text of a string, such as `a\tb`. A line break in it is `\n`,
+/// even if the file has CRLF or CR, so that Git can't change what a program
+/// does.
 ///
 /// # Errors
 ///
-/// Rejects an unknown or trailing escape, at its place in `text`.
+/// Returns an error for a wrong escape, such as `\q` or `\u{`. Its span counts
+/// from the start of `text`, not of the file.
 pub fn decode_text(text: &str) -> Result<Cow<'_, str>, SyntaxError> {
     if !text.contains(['\\', '\r']) {
         return Ok(Cow::Borrowed(text));
@@ -40,7 +38,7 @@ pub fn decode_text(text: &str) -> Result<Cow<'_, str>, SyntaxError> {
     Ok(Cow::Owned(out))
 }
 
-/// Decode the escape in `text` whose `\` is the last of `chars` read.
+/// Decodes an escape of `text`, where `chars` is just after its `\`.
 fn escape(text: &str, chars: &mut std::str::Chars<'_>) -> Result<char, SyntaxError> {
     let start = text.len() - chars.as_str().len() - 1;
     let up_to = |end: &str| Span::new(start, text.len() - end.len());
@@ -79,7 +77,7 @@ enum UnicodeError {
 }
 
 impl UnicodeError {
-    /// `after` is what follows the `u`.
+    /// `span` is the escape, and `after` the text after its `\u`.
     fn at(self, span: Span, after: &str) -> SyntaxError {
         let message = match self {
             Self::Malformed => literals::malformed_unicode_escape(meant_code(after)),
@@ -89,7 +87,7 @@ impl UnicodeError {
     }
 }
 
-/// The digits of `\u41`, `\u0041` or `\u{41`, where they are a character's.
+/// Returns the `41` of `\u41` or `\u{41`, if it is a character's code.
 fn meant_code(after: &str) -> Option<&str> {
     let (digits, longest) = after
         .strip_prefix('{')
@@ -105,8 +103,8 @@ fn meant_code(after: &str) -> Option<&str> {
     (is_whole && char::from_u32(value).is_some()).then_some(code)
 }
 
-/// `chars` must start just after the `u`. The escape is written as in Rust:
-/// one to six hexadecimal digits in braces.
+/// Decodes the `{41}` of `\u{41}`, where `chars` starts. It has one to six
+/// digits.
 fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, UnicodeError> {
     if chars.next() != Some('{') {
         return Err(UnicodeError::Malformed);
@@ -127,15 +125,15 @@ fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, UnicodeError> {
     char::from_u32(value).ok_or(UnicodeError::NotScalar(value))
 }
 
-/// Decode a numeral or character literal to its magnitude.
+/// Returns the value of `12` or `0xff`, or the code of `'a'`.
 ///
 /// # Errors
 ///
-/// Rejects a decimal, and a character with a malformed escape.
+/// Returns an error for `1.5`, and for a character with a wrong escape.
 ///
 /// # Panics
 ///
-/// Panics if the numeral did not come from `source`.
+/// Panics if the numeral isn't from `source`.
 pub fn magnitude(numeral: Numeral, source: &str) -> Result<BigUint, SyntaxError> {
     let text = numeral.text(source);
     match numeral.kind {
@@ -153,11 +151,11 @@ pub fn magnitude(numeral: Numeral, source: &str) -> Result<BigUint, SyntaxError>
     }
 }
 
-/// Decode a character literal to its scalar.
+/// Returns the character of `'a'` or `'\n'`.
 ///
 /// # Errors
 ///
-/// Rejects a malformed literal.
+/// Returns an error if it isn't one character, or if its escape is wrong.
 pub fn scalar(numeral: Numeral, source: &str) -> Result<char, SyntaxError> {
     character(numeral.span, numeral.text(source))
 }
@@ -176,14 +174,14 @@ fn character(span: Span, text: &str) -> Result<char, SyntaxError> {
     }
 }
 
-/// Moves an error in a literal's text to its place in the source.
+/// Moves an error in the text of a string that starts at `by`.
 fn shifted(mut error: SyntaxError, by: u32) -> SyntaxError {
     error.span.start += by;
     error.span.end += by;
     error
 }
 
-/// Integers need no check here: the lexer has already checked their digits.
+/// Checks the characters, decimals and strings. The lexer has checked integers.
 pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError> {
     for token in tokens {
         let span = token.span();
@@ -209,20 +207,18 @@ pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError
     Ok(())
 }
 
-/// The limit applies to both signs. It lies well past where every float is
-/// zero or infinite, and short of numbers too long to store.
+/// The largest exponent. `1e10000` is stored with all its 10,001 digits.
 const EXPONENT_LIMIT: u32 = 10_000;
 
-/// Returns `(digits, scale)` for `digits / 10^scale`, so `1.25` gives
-/// `(125, 2)`.
+/// Returns `(125, 2)` for `1.25`, which is `125 / 10^2`.
 ///
 /// # Errors
 ///
-/// Rejects an exponent beyond ten thousand either way.
+/// Returns an error if the exponent is over 10,000 or under -10,000.
 ///
 /// # Panics
 ///
-/// Panics if the numeral did not come from `source`.
+/// Panics if the numeral isn't from `source`.
 pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), SyntaxError> {
     let text = numeral.text(source);
     let (significand, exponent) = text

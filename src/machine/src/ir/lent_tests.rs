@@ -1,12 +1,10 @@
 //! Tests where claims are placed for values read from a cell or buffer that is
 //! still held. A loop can also borrow such a value from another of its
 //! parameters.
-use super::natural::Heap;
-use super::ownership::owned_parameters;
-use super::test_support::{BUFFERS, CELLS, program, settled};
+use super::test_support::{BUFFERS, CELLS, owned_parameters, placed, program, settled};
 use super::{
     Binary, BufferPosition, BufferSlice, Builder, Class, FunctionId, Op, Program, Relation,
-    ValueId, claims::place, validate,
+    ValueId, validate,
 };
 
 const WORD: Class = Class::Word;
@@ -21,8 +19,7 @@ fn word(b: &mut Builder, value: u64) -> ValueId {
 /// `function`, and how many of both are outside all branches.
 fn counted(p: &Program, function: FunctionId) -> ((usize, usize), usize) {
     validate(p).unwrap();
-    let placed = place(p, 64, Heap::Requested { first_bytes: 1024 });
-    validate(&placed).unwrap();
+    let placed = placed(p);
     let body = placed.function(function).body().unwrap();
     let count = |ops: &mut dyn Iterator<Item = &Op>, claim: bool| {
         ops.filter(|op| match op {
@@ -100,7 +97,7 @@ fn claims_a_tested_field_only_in_the_arm_keeping_it() {
         },
         &[7, 8, 7],
     );
-    assert!(owned_parameters(&p)[tested.index()][0]);
+    assert!(owned_parameters(&p)[tested][0]);
     assert_eq!(counted(&p, tested), ((1, 1), 0));
     assert_eq!(settled(&p, |_| {}), [2u8.into()]);
 }
@@ -183,7 +180,7 @@ fn claims_at_the_read_what_its_last_use_takes() {
         let sum = b.binary(Binary::Add, tags[0], tags[1]);
         b.binary(Binary::Add, sum, read)
     });
-    let placed = place(&p, 64, Heap::Requested { first_bytes: 1024 });
+    let placed = placed(&p);
     let body = placed.function(made).body().unwrap();
     let ops = placed.ops(body);
     let read = ops
@@ -217,7 +214,7 @@ fn claims_what_is_read_as_its_holder_is_given_away() {
         let result = b.call(dropping, &[held, outer]);
         b.ret(&result);
     });
-    assert_eq!(owned_parameters(&p)[dropping.index()], [false, true]);
+    assert_eq!(owned_parameters(&p)[dropping], [false, true]);
     assert_eq!(counted(&p, main), ((1, 1), 2));
     assert_eq!(settled(&p, |_| {}), [6u8.into()]);
 }
@@ -285,7 +282,6 @@ fn following(kept: bool) -> (Program, FunctionId) {
         let total = b.call(follow, &[start, table, at, steps]);
         b.ret(&total);
     });
-    p.walks_borrow = true;
     (p, follow)
 }
 
@@ -294,7 +290,7 @@ fn following(kept: bool) -> (Program, FunctionId) {
 #[test]
 fn a_loop_borrows_what_a_place_it_borrows_lends_another() {
     let (p, follow) = following(false);
-    assert_eq!(owned_parameters(&p)[follow.index()][..2], [false, false]);
+    assert_eq!(owned_parameters(&p)[follow][..2], [false, false]);
     assert_eq!(counted(&p, follow), ((0, 0), 0));
     assert_eq!(settled(&p, |_| {}), [2u8.into()]);
 }
@@ -305,7 +301,7 @@ fn a_loop_borrows_what_a_place_it_borrows_lends_another() {
 #[test]
 fn a_loop_owns_what_a_place_it_owns_hands_another() {
     let (p, follow) = following(true);
-    assert_eq!(owned_parameters(&p)[follow.index()][..2], [true, true]);
+    assert_eq!(owned_parameters(&p)[follow][..2], [true, true]);
     let ((claims, releases), _) = counted(&p, follow);
     assert!(
         claims >= 2 && releases >= 2,

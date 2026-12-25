@@ -2,14 +2,13 @@
 //! `Point = {x: Nat, y: Nat}`, and an `expect`.
 
 use super::recovery::Enclosing;
-use super::types::Signature;
 use super::{Parsed, Parser, Spanned, name};
 use crate::ast::{ExprId, ExprKind, Results};
+use crate::code::{Code, is_short, snake_case};
 use crate::error::SyntaxError;
 use crate::lex::Kind;
 use crate::lines::{Head, Line, MethodBlock, Typed};
-use crate::nearby::{is_short, snake_case};
-use crate::unexpected::Unexpected;
+use crate::mistakes::Unexpected;
 use faun_diagnostics::diagnostic::Message;
 use faun_diagnostics::syntax::conditions::{self, Case};
 use faun_diagnostics::syntax::definitions;
@@ -156,7 +155,7 @@ impl Parser<'_> {
         });
         let is_below = self.peek() != Kind::Eof
             && self.breaks_line()
-            && self.unexpected().column(self.at) > self.unexpected().column(self.line);
+            && self.code().column(self.at) > self.code().column(self.line);
         (are_parameters && is_below)
             .then(|| foreign::function_without_arrow(head.span.text(self.source)))
     }
@@ -218,7 +217,7 @@ impl Parser<'_> {
                     written,
                     &snake_case(written),
                     (self.at.checked_sub(1))
-                        .and_then(|equals| self.unexpected().value_after(equals))
+                        .and_then(|equals| self.code().value_after(equals))
                         .as_deref(),
                 ),
             )
@@ -229,12 +228,14 @@ impl Parser<'_> {
         // `f : List Nat -> Nat` is read as the lines `f : List` and `Nat -> Nat`.
         // It should be `List(Nat)`.
         let above = Unexpected {
-            line: self.row_start(self.line),
+            code: Code {
+                line: self.row_start(self.line),
+                ..self.code()
+            },
             at: self.line,
             expected: &["a new line", "`=>`"],
-            ..self.unexpected()
         };
-        let mistake = (above.line < self.line)
+        let mistake = (above.code.line < self.line)
             .then(|| above.likely_mistake())
             .flatten();
         mistake.unwrap_or_else(|| {
@@ -299,7 +300,7 @@ impl Parser<'_> {
         }
         let left = self.tree[condition].span.text(self.source);
         let written = self
-            .unexpected()
+            .code()
             .value_after(self.at)
             .map(|right| format!("{left} == {right}"))
             .filter(|written| is_short(written));
@@ -326,17 +327,13 @@ impl Parser<'_> {
             return Ok(());
         }
         let name = head.span.text(self.source);
-        let value = self.unexpected().value_after(self.at);
+        let value = self.code().value_after(self.at);
         Err(self.here(definitions::signature_with_value(name, value.as_deref())))
     }
 
     fn typed(&mut self) -> Parsed<Typed> {
         let start = self.current.span();
-        let Signature {
-            parameters,
-            arrow,
-            result,
-        } = self.signature()?;
+        let ty = self.signature()?;
         let constraints = match self.peek() {
             Kind::KwWhere => Some(self.constraints()?),
             _ => None,
@@ -358,9 +355,7 @@ impl Parser<'_> {
         };
         Ok(Typed {
             start,
-            parameters,
-            arrow,
-            result,
+            ty,
             constraints,
             methods,
         })

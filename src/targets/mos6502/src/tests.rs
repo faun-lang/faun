@@ -866,10 +866,7 @@ fn read_and_given(op: Binary, whole: bool, byte: u8, given: u64) -> Program {
         let given = b.convert(Class::fixed(8), started[1]);
         let read = b.load_as(Width::Byte, started[0], Offset::Bytes(1), Class::fixed(8));
         let read = if whole {
-            let above = Class::Bounded(barb::Bounds {
-                low: 256,
-                high: Some(511),
-            });
+            let above = Class::Bounded(barb::Bounds::new(256, Some(511)));
             let high = b.constant(Class::fixed(9), 256);
             b.binary_at(above, Binary::Add, read, high)
         } else {
@@ -923,10 +920,7 @@ fn takes_away_a_byte_where_a_pointer_reaches_it() {
         let started = b.call(start, &[]);
         let given = b.convert(Class::fixed(8), started[1]);
         let read = b.load_as(Width::Byte, started[0], Offset::Bytes(1), Class::fixed(8));
-        let above = Class::Bounded(barb::Bounds {
-            low: 256,
-            high: Some(511),
-        });
+        let above = Class::Bounded(barb::Bounds::new(256, Some(511)));
         let high = b.constant(Class::fixed(9), 256);
         let given = b.binary_at(above, Binary::Add, given, high);
         let difference = b.binary_at(Class::fixed(9), Binary::Monus, given, read);
@@ -953,10 +947,7 @@ fn clamped(given: u64) -> Program {
         let n = b.call_one(start, &[]);
         let four = b.constant(Class::Word, 4);
         let over = b.compare(Relation::Less, four, n);
-        let count = Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(4),
-        });
+        let count = Class::Bounded(barb::Bounds::new(0, Some(4)));
         let clamped = b.if_(
             over,
             &[count],

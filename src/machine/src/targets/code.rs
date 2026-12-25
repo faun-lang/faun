@@ -105,6 +105,13 @@ impl<I> Code<I> {
         self.last_bound.is_some_and(|last| last >= at)
     }
 
+    /// The instructions after the last label. A jump can only land on the
+    /// first of them.
+    #[must_use]
+    pub fn since_label(&self) -> &[I] {
+        &self.insts[self.last_bound.unwrap_or(0)..]
+    }
+
     pub fn labels(&self) -> impl ExactSizeIterator<Item = (Label, Option<usize>)> + '_ {
         self.labels
             .iter()

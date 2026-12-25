@@ -7,7 +7,7 @@
 //! threads each address of a global is found through `fs`, which points at a
 //! block of the thread's own. In any other program nothing changes.
 
-use crate::emitter::Emitter;
+use crate::machine::Assembler;
 use crate::machine::{Alu, Condition, MemoryWidth, Reg, RegisterWidth};
 use crate::system::Builder;
 use faun_machine::ir::{DataId, Origin, Program, Width};
@@ -97,15 +97,14 @@ impl Threads {
     }
 
     /// The first thread uses the globals where the image has them.
-    pub(super) fn start_first(&self, out: &mut Emitter) {
+    pub(super) fn start_first(&self, asm: &mut Assembler) {
         let own = i32::try_from(self.own).expect("globals within 2 GiB");
-        out.load_data_address(Reg::Rsi, self.block);
-        out.asm.add3(Reg::Rax, Reg::Rsi, None, -own);
-        out.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsi, 0);
-        out.materialize(Reg::Rdi, ARCH_SET_FS);
-        out.materialize(Reg::Rax, SYS_ARCH_PRCTL);
-        out.asm.syscall();
-        out.forget_all();
+        asm.load_data_address(Reg::Rsi, self.block);
+        asm.add3(Reg::Rax, Reg::Rsi, None, -own);
+        asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rsi, 0);
+        asm.materialize(Reg::Rdi, ARCH_SET_FS);
+        asm.materialize(Reg::Rax, SYS_ARCH_PRCTL);
+        asm.syscall();
     }
 }
 
@@ -295,38 +294,33 @@ pub(super) fn copy_numbers(builder: &mut Builder, args: &[VReg]) -> VReg {
 
 /// The new thread has nothing of the old one's but `r8`, its block, which
 /// `fs` points at too. `rbp` is zero, which ends a chain of frames.
-pub(crate) fn clone_thread(out: &mut Emitter, entry: crate::machine::Label) {
-    let old = out.asm.label();
-    out.materialize(Reg::Rax, SYS_CLONE);
-    out.asm.syscall();
-    out.forget_all();
-    out.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-    out.asm.jump_if(Condition::NotEqual, old);
-    out.asm
-        .add3(Reg::Rdi, Reg::R8, None, i32::from(SIGNAL_STACK));
-    out.materialize(Reg::Rsi, 0);
-    out.materialize(Reg::Rax, SYS_SIGALTSTACK);
-    out.asm.syscall();
-    out.materialize(Reg::Rbp, 0);
-    out.asm.jump(entry);
-    out.asm.bind(old);
-    out.forget_all();
+pub(crate) fn clone_thread(asm: &mut Assembler, entry: crate::machine::Label) {
+    let old = asm.label();
+    asm.materialize(Reg::Rax, SYS_CLONE);
+    asm.syscall();
+    asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+    asm.jump_if(Condition::NotEqual, old);
+    asm.add3(Reg::Rdi, Reg::R8, None, i32::from(SIGNAL_STACK));
+    asm.materialize(Reg::Rsi, 0);
+    asm.materialize(Reg::Rax, SYS_SIGALTSTACK);
+    asm.syscall();
+    asm.materialize(Reg::Rbp, 0);
+    asm.jump(entry);
+    asm.bind(old);
 }
 
 /// The stack starts at `rdi` again.
-pub(crate) fn restart_thread(out: &mut Emitter, entry: crate::machine::Label) {
-    out.asm.mov_reg(Reg::Rsp, Reg::Rdi, RegisterWidth::Word);
-    out.materialize(Reg::Rbp, 0);
-    out.asm.jump(entry);
-    out.forget_all();
+pub(crate) fn restart_thread(asm: &mut Assembler, entry: crate::machine::Label) {
+    asm.mov_reg(Reg::Rsp, Reg::Rdi, RegisterWidth::Word);
+    asm.materialize(Reg::Rbp, 0);
+    asm.jump(entry);
 }
 
 /// Neither call may touch the stack, which the first unmaps.
-pub(crate) fn end_thread(out: &mut Emitter) {
-    out.asm.mov_imm32(Reg::Rax, SYS_MUNMAP.into());
-    out.asm.syscall();
-    out.asm.xor_self(Reg::Rdi);
-    out.asm.mov_imm32(Reg::Rax, SYS_EXIT);
-    out.asm.syscall();
-    out.forget_all();
+pub(crate) fn end_thread(asm: &mut Assembler) {
+    asm.mov_imm32(Reg::Rax, SYS_MUNMAP.into());
+    asm.syscall();
+    asm.xor_self(Reg::Rdi);
+    asm.mov_imm32(Reg::Rax, SYS_EXIT);
+    asm.syscall();
 }

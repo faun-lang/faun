@@ -426,12 +426,7 @@ fn division_follows_an_exact_unit_counter() {
 fn coordinates_start_below_a_divisor_wider_than_the_counter() {
     let (mut source, main) = Program::new("main");
     source.define(main, |b, _| {
-        let counted = |low, high| {
-            Class::Bounded(barb::Bounds {
-                low,
-                high: Some(high),
-            })
-        };
+        let counted = |low, high| Class::Bounded(barb::Bounds::new(low, Some(high)));
         let first = unknown(b, counted(0, 200), 4);
         let width = unknown(b, counted(3, 300), 7);
         let end = b.constant(counted(0, 200), 12);
@@ -638,10 +633,7 @@ fn only_a_clipped_walk_can_skip_the_second_exit() {
 #[test]
 fn a_clip_reads_a_length_through_its_proved_range() {
     use super::counters::prefix::remove;
-    const RANGE: Class = Class::Bounded(barb::Bounds {
-        low: 0,
-        high: Some(1000),
-    });
+    const RANGE: Class = Class::Bounded(barb::Bounds::new(0, Some(1000)));
     let fitted: fn(&mut Builder, ValueId) -> ValueId = |x, b| x.fit_word(RANGE, b);
     for (a, b) in [(0, 3), (4, 0), (2, 4), (4, 2), (3, 3)] {
         let p = prefix_walk(a, b, 1, true, fitted);
@@ -901,10 +893,7 @@ fn keeps_a_counter_a_word_holds_over_a_wider_one() {
     program.define(main, |b, _| {
         let table = b.address_of(table);
         let table = b.convert(Class::Word, table);
-        let wide = Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(1 << 40),
-        });
+        let wide = Class::Bounded(barb::Bounds::new(0, Some(1 << 40)));
         let start = b.constant(wide, 1 << 33);
         let zero = b.constant(Class::Word, 0);
         let result = b.loop_(&[start, zero, zero], &[Class::Word], |b, now| {

@@ -2,7 +2,8 @@
 
 use super::{Empty, Listed, Parsed, Parser, Spanned, finish, name, one_tuple};
 use crate::ast::{
-    Arrow, Constraint, ConstructorDecl, Run, Span, Type, TypeField, TypeId, WrittenArrow,
+    Arrow, Constraint, ConstructorDecl, Run, SignatureType, Span, Type, TypeField, TypeId,
+    WrittenArrow,
 };
 use crate::error::SyntaxError;
 use crate::lex::{Kind, Token};
@@ -72,13 +73,6 @@ enum Operand {
     One(TypeId),
 }
 
-/// `(Nat, Nat) -> Nat`, or only `Nat`, which has no parameters or arrow.
-pub(super) struct Signature {
-    pub(super) parameters: Run<TypeId>,
-    pub(super) arrow: Option<WrittenArrow>,
-    pub(super) result: TypeId,
-}
-
 impl Parser<'_> {
     /// Parses `where a.add : (a, a) -> a & a.zero : a`.
     pub(super) fn constraints(&mut self) -> Parsed<WhereList> {
@@ -128,22 +122,16 @@ impl Parser<'_> {
             }
         };
         self.expect(Kind::Colon, "`:`")?;
-        let Signature {
-            parameters,
-            arrow,
-            result,
-        } = self.signature()?;
+        let ty = self.signature()?;
         Ok(Constraint::Member {
-            span: variable.span().through(self.tree[result].span()),
+            span: variable.span().through(self.tree[ty.result].span()),
             variable: name(variable),
             member: name(member),
-            parameters,
-            arrow,
-            result,
+            ty,
         })
     }
 
-    pub(super) fn signature(&mut self) -> Parsed<Signature> {
+    pub(super) fn signature(&mut self) -> Parsed<SignatureType> {
         let operand = self.type_operand()?;
         let arrow = match self.peek() {
             Kind::Arrow => Arrow::Pure,
@@ -151,7 +139,7 @@ impl Parser<'_> {
             _ => {
                 self.note("`->`");
                 self.note("`=>`");
-                return Ok(Signature {
+                return Ok(SignatureType {
                     parameters: Run::empty(),
                     arrow: None,
                     result: self.alone(operand)?,
@@ -167,7 +155,7 @@ impl Parser<'_> {
             Operand::One(ty) => self.tree.run(&[ty]),
         };
         let result = self.type_operand()?;
-        Ok(Signature {
+        Ok(SignatureType {
             parameters,
             arrow: Some(arrow),
             result: self.alone(result)?,
@@ -176,7 +164,7 @@ impl Parser<'_> {
 
     pub(super) fn ty(&mut self) -> Parsed<TypeId> {
         let start = self.current.span();
-        let Signature {
+        let SignatureType {
             parameters,
             arrow,
             result,

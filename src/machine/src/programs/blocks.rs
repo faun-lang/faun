@@ -37,7 +37,8 @@ pub enum Case {
     Find {
         start: u16,
         bytes: u16,
-        byte: u8,
+        /// The search's operand, which is one byte or a pair of them.
+        key: u16,
         matching: Match,
     },
 }
@@ -76,13 +77,33 @@ pub fn cases() -> Vec<Case> {
         bytes,
         changed,
     }));
-    let equal = [(0, 0), (40, 0xff), (40, 47), (9, 9), (40, 200), (300, 0)];
-    cases.extend(equal.map(|(bytes, byte)| find(3, bytes, byte, Match::Equal)));
-    cases.extend(
-        [(40, 127), (40, 90), (8, 0), (17, 120)]
-            .map(|(bytes, byte)| find(3, bytes, byte, Match::Above)),
-    );
+    cases.extend(a_few_searches());
     cases
+}
+
+fn a_few_searches() -> impl Iterator<Item = Case> {
+    let equal = [(0, 0), (40, 0xff), (40, 47), (9, 9), (40, 200), (300, 0)];
+    let above = [(40, 127), (40, 90), (8, 0), (17, 120)];
+    let pairs = [
+        (0, 3),
+        (1, 3),
+        (2, 3),
+        (9, 10),
+        (9, 11),
+        (40, 41),
+        (300, 17),
+    ]
+    .map(|(bytes, at)| (bytes, pair_at(at)));
+    [
+        (Match::Equal, equal.to_vec()),
+        (Match::Above, above.to_vec()),
+        (Match::Pair, pairs.to_vec()),
+    ]
+    .into_iter()
+    .flat_map(|(matching, runs)| {
+        runs.into_iter()
+            .map(move |(bytes, key)| find(3, bytes, key, matching))
+    })
 }
 
 /// Searches of lengths around a multiple of a vector's 16 or 32 bytes.
@@ -100,8 +121,9 @@ pub fn searches() -> Vec<Case> {
     let mut cases = Vec::new();
     for (start, lengths) in runs {
         for &bytes in lengths {
-            let at = |offset: u16| initial(usize::from(start + offset));
-            let mut equal = vec![0xff, at(bytes), initial(usize::from(start - 1))];
+            let at = |offset: u16| u16::from(initial(usize::from(start + offset)));
+            let before = initial(usize::from(start - 1));
+            let mut equal = vec![0xff, at(bytes), u16::from(before)];
             if bytes > 0 {
                 equal.extend([at(0), at(bytes - 1)]);
             }
@@ -111,7 +133,14 @@ pub fn searches() -> Vec<Case> {
                     .map(|byte| find(start, bytes, byte, Match::Equal)),
             );
             cases.extend([0, 120, 127].map(|byte| find(start, bytes, byte, Match::Above)));
-            let ends = [at(bytes), initial(usize::from(start - 1))];
+            // Pairs that begin before the run, at its first byte, at its last
+            // two bytes and at its last byte, and a pair that is absent.
+            let last = start + bytes;
+            let mut pairs = vec![start - 1, start, last - 1, last];
+            pairs.extend((bytes > 1).then_some(last - 2));
+            let pairs = pairs.into_iter().map(pair_at).chain([0xffff]);
+            cases.extend(pairs.map(|key| find(start, bytes, key, Match::Pair)));
+            let ends = [initial(usize::from(start + bytes)), before];
             cases.extend(sets(ends).map(|set| find(start, bytes, 0, Match::Among(set))));
         }
     }
@@ -135,11 +164,11 @@ fn sets(ends: [u8; 2]) -> impl Iterator<Item = ByteSet> {
     tests.into_iter().filter_map(ByteSet::of).chain(around)
 }
 
-const fn find(start: u16, bytes: u16, byte: u8, matching: Match) -> Case {
+const fn find(start: u16, bytes: u16, key: u16, matching: Match) -> Case {
     Case::Find {
         start,
         bytes,
-        byte,
+        key,
         matching,
     }
 }
@@ -164,6 +193,13 @@ pub fn run_bytes(case: Case) -> usize {
 #[must_use]
 pub fn initial(at: usize) -> u8 {
     u8::try_from(at * 5 % 251).unwrap_or(0)
+}
+
+/// Returns the two bytes at `at`, packed as the operand of a search for a
+/// pair.
+fn pair_at(at: u16) -> u16 {
+    let at = usize::from(at);
+    u16::from_le_bytes([initial(at), initial(at + 1)])
 }
 
 /// Returns the checksum of the bytes after the case, and the index that the
@@ -197,18 +233,27 @@ pub fn expected(case: Case) -> (u64, u64) {
         Case::Find {
             start,
             bytes,
-            byte,
+            key,
             matching,
         } => {
-            let hit = (0..bytes).find(|&i| match matching {
-                Match::Equal => run[at(start + i)] == byte,
-                Match::Above => run[at(start + i)] > byte,
-                Match::Among(set) => set.contains(run[at(start + i)]),
-            });
+            let searched = &run[at(start)..at(start + bytes)];
+            let hit = found(searched, key, matching);
             u64::from(hit.unwrap_or(bytes))
         }
     };
     (checksum(&run), index)
+}
+
+/// Returns the first byte that a search stops at.
+fn found(run: &[u8], key: u16, matching: Match) -> Option<u16> {
+    let stops = (0..run.len()).map(|i| match matching {
+        Match::Equal => u16::from(run[i]) == key,
+        Match::Above => u16::from(run[i]) > key,
+        Match::Among(set) => set.contains(run[i]),
+        Match::Pair => run[i..].starts_with(&key.to_le_bytes()),
+    });
+    let (at, _) = (0..).zip(stops).find(|&(_, stop)| stop)?;
+    Some(at)
 }
 
 fn checksum(run: &[u8]) -> u64 {
@@ -270,7 +315,7 @@ struct PageEnd {
     bytes: u16,
     hit: Option<u16>,
     matching: Match,
-    key: u8,
+    key: u16,
 }
 
 impl PageEnd {
@@ -280,7 +325,7 @@ impl PageEnd {
     /// The lengths are one byte, up to the boundary, one byte past it, and 64.
     /// The hit is at the first byte, on either side of the boundary, at the
     /// last byte or nowhere. Each search looks for an equal byte, a greater
-    /// byte and a byte of a set.
+    /// byte, a byte of a set, and a pair that has the byte first or second.
     fn all() -> Vec<Self> {
         let mut searches = Vec::new();
         for before in [1_u16, 16, 17, 31, 32, 33] {
@@ -295,9 +340,13 @@ impl PageEnd {
                 for hit in hits {
                     let set = ByteSet::of(|byte| byte == PLACED || byte < 32);
                     let among = Match::Among(set.expect("two runs"));
-                    for (matching, key) in
-                        [(Match::Equal, PLACED), (Match::Above, FILLER), (among, 0)]
-                    {
+                    for (matching, key) in [
+                        (Match::Equal, u16::from(PLACED)),
+                        (Match::Above, u16::from(FILLER)),
+                        (among, 0),
+                        (Match::Pair, u16::from_le_bytes([PLACED, FILLER])),
+                        (Match::Pair, u16::from_le_bytes([FILLER, PLACED])),
+                    ] {
                         searches.push(Self {
                             before,
                             bytes,
@@ -325,19 +374,30 @@ impl PageEnd {
             at
         });
         let count = b.constant(Class::Word, u64::from(self.bytes));
-        let key = b.constant(Class::fixed(8), u64::from(self.key));
+        let kind = BlockKind::Find(self.matching);
+        let [_, _, class] = Block::new(kind).operand_classes();
+        let key = b.constant(class, u64::from(self.key));
         let index = b
-            .block(
-                Block::new(BlockKind::Find(self.matching)),
-                &[start, count, key],
-            )
+            .block(Block::new(kind), &[start, count, key])
             .expect("a search returns an index");
         if let Some(at) = placed {
             let filler = b.constant(Class::fixed(8), u64::from(FILLER));
             b.store(Width::Byte, at, Offset::Bytes(0), filler);
         }
-        let wanted = self.hit.filter(|&at| at < self.bytes).unwrap_or(self.bytes);
-        differs(b, index, u64::from(wanted))
+        differs(b, index, u64::from(self.found().unwrap_or(self.bytes)))
+    }
+
+    fn found(self) -> Option<u16> {
+        let hit = self.hit.filter(|&at| at < self.bytes)?;
+        if self.matching != Match::Pair {
+            return Some(hit);
+        }
+        let [first, _] = self.key.to_le_bytes();
+        if first == PLACED {
+            (hit + 1 < self.bytes).then_some(hit)
+        } else {
+            hit.checked_sub(1)
+        }
     }
 }
 
@@ -380,6 +440,7 @@ enum Operand {
     At(u16),
     Bytes(u16),
     Byte(u8),
+    Pair(u16),
 }
 
 /// Runs `case` on the bytes at `start` and returns 1 if the result is wrong.
@@ -419,6 +480,7 @@ fn run(b: &mut Builder<'_>, case: Case, start: ValueId, count: Count) -> ValueId
         Operand::At(offset) => address(b, start, offset),
         Operand::Bytes(bytes) => counted(b, bytes, count),
         Operand::Byte(byte) => b.constant(Class::fixed(8), u64::from(byte)),
+        Operand::Pair(bytes) => b.constant(Class::fixed(16), u64::from(bytes)),
     });
     let index = b.block(Block::new(kind), &values);
     index.unwrap_or_else(|| b.constant(Class::Word, 0))
@@ -448,14 +510,17 @@ const fn operation(case: Case) -> (BlockKind, [Operand; 3]) {
         Case::Find {
             start: from,
             bytes,
-            byte,
+            key,
             matching,
         } => (
             BlockKind::Find(matching),
             [
                 Operand::At(from),
                 Operand::Bytes(bytes),
-                Operand::Byte(byte),
+                match matching {
+                    Match::Pair => Operand::Pair(key),
+                    _ => Operand::Byte(key.to_le_bytes()[0]),
+                },
             ],
         ),
     }

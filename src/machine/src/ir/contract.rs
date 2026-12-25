@@ -8,7 +8,8 @@
 //! Later passes only remove work, so contracts stay true. Validation checks
 //! each function against its own contract, without repeating the analysis.
 
-use super::{Function, Program, Returns};
+use super::ownership::OwnedParameters;
+use super::{Function, FunctionId, Program, Returns};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contract {
@@ -62,9 +63,10 @@ pub enum Passing {
 ///
 /// A function that owns a parameter can't be inert: it must release the claim
 /// even if nothing reads its results.
-pub(super) fn decide_passing(source: &Program, owned: &[Vec<bool>]) -> Program {
+pub(super) fn decide_passing(source: &Program, owned: &OwnedParameters) -> Program {
     let mut decided = source.clone();
-    for (function, owned) in decided.functions.iter_mut().zip(owned) {
+    for id in source.functions.ids() {
+        let (function, owned) = (&mut decided.functions[id], &owned[id]);
         for (parameter, &owned) in decided.parameters[function.parameters.range()]
             .iter_mut()
             .zip(owned)
@@ -82,24 +84,18 @@ pub(super) fn decide_passing(source: &Program, owned: &[Vec<bool>]) -> Program {
     decided
 }
 
-/// Returns whether each parameter is owned, by function and position.
+/// Which parameters `function` owns, as [`decide_passing`] stored it.
 ///
 /// # Panics
-/// If passing has not been decided for a function.
-pub(super) fn owned_parameters(program: &Program) -> Vec<Vec<bool>> {
-    program
-        .functions()
+/// If passing has not been decided for it.
+pub(super) fn owned_by(program: &Program, function: FunctionId) -> Vec<bool> {
+    program.parameters[program.function(function).parameters.range()]
         .iter()
-        .map(|function| {
-            program.parameters[function.parameters.range()]
-                .iter()
-                .map(|parameter| {
-                    parameter
-                        .passing
-                        .expect("passing is decided where claims are placed")
-                        == Passing::Owned
-                })
-                .collect()
+        .map(|parameter| {
+            parameter
+                .passing
+                .expect("passing is decided where claims are placed")
+                == Passing::Owned
         })
         .collect()
 }

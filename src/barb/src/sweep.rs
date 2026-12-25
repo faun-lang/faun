@@ -13,22 +13,19 @@ use crate::index::Pool;
 
 pub(crate) fn sweep(program: &mut Program) {
     let entry = program.entry();
-    let Reachability {
-        functions: reached,
-        calls,
-    } = reached(program, entry);
+    let reached = program.graph().reached(entry);
     if reached.iter().all(|&kept| kept) {
         return;
     }
     let mut renamed = vec![None; reached.len()];
     let mut kept = Pool::default();
-    for (at, function) in program.functions.iter().enumerate() {
-        if reached[at] {
-            renamed[at] = Some(kept.push(function.clone()));
+    for (id, function) in program.functions.iter_enumerated() {
+        if reached[id.index()] {
+            renamed[id.index()] = Some(kept.push(function.clone()));
         }
     }
     let renamed = |id: FnId| renamed[id.index()].expect("a reached definition");
-    for expr in calls {
+    for expr in calls(program, &reached) {
         let Expr::Call(callee, args) = program.expr(expr) else {
             unreachable!("a call found reaching");
         };
@@ -39,36 +36,21 @@ pub(crate) fn sweep(program: &mut Program) {
     program.redefined();
 }
 
-pub(super) struct Reachability {
-    pub(super) functions: Vec<bool>,
-    pub(super) calls: Vec<ExprId>,
-}
-
-/// Returns whether `entry` reaches each definition, and every call in those it
-/// reaches. A call that several bodies share is listed once.
-pub(super) fn reached(program: &Program, entry: FnId) -> Reachability {
-    let mut reached = vec![false; program.functions.len()];
+/// Every call in the functions that are `reached`. Bodies can share an
+/// expression, but it is only listed once.
+fn calls(program: &Program, reached: &[bool]) -> Vec<ExprId> {
     let mut seen = vec![false; program.terms.exprs_count()];
     let mut calls = Vec::new();
-    let mut waiting = vec![entry];
-    while let Some(id) = waiting.pop() {
-        if std::mem::replace(&mut reached[id.index()], true) {
-            continue;
-        }
-        let Some(body) = program.functions[id].body() else {
-            continue;
-        };
-        let mut exprs: Vec<_> = program.bindings(body.bindings).to_vec();
+    let functions = program.function_ids().filter(|id| reached[id.index()]);
+    for body in functions.filter_map(|id| program.function(id).body()) {
+        let mut exprs = program.bindings(body.bindings).to_vec();
         exprs.push(body.tail);
         while let Some(expr) = exprs.pop() {
             if std::mem::replace(&mut seen[expr.index()], true) {
                 continue;
             }
             match program.expr(expr) {
-                Expr::Call(callee, _) => {
-                    waiting.push(callee);
-                    calls.push(expr);
-                }
+                Expr::Call(..) => calls.push(expr),
                 Expr::Match(_, arms) => {
                     for arm in program.arms(arms) {
                         exprs.extend_from_slice(program.bindings(arm.body.bindings));
@@ -79,8 +61,5 @@ pub(super) fn reached(program: &Program, entry: FnId) -> Reachability {
             }
         }
     }
-    Reachability {
-        functions: reached,
-        calls,
-    }
+    calls
 }

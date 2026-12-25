@@ -74,10 +74,7 @@ impl Initial {
         }
         let terms = self.count?.checked_mul(term.high?)?;
         let high = self.total?.checked_add(terms)?;
-        Some(Bounds {
-            low: 0,
-            high: Some(high),
-        })
+        Some(Bounds::new(0, Some(high)))
     }
 }
 

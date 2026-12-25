@@ -1,0 +1,151 @@
+error: this import needs its names in braces
+ --> a_suggestion_keeps_all_of_what_was_written.fn:1:12
+  |
+1 | import a.b hiding (c)
+  |            ^^^^^^
+  |
+  = help: write `import a.b {…}`
+
+error: this import needs its names in braces
+ --> a_suggestion_keeps_all_of_what_was_written.fn:2:10
+  |
+2 | import a.Foo
+  |          ^^^
+  |
+  = help: write `import a {Foo}`
+
+error: this name cannot be changed with `as`
+ --> a_suggestion_keeps_all_of_what_was_written.fn:3:13
+  |
+3 | import b {A as C}
+  |             ^^
+  |
+  = help: write `:` for the `as`: `A: C`
+
+error: unknown keyword `assert`
+ --> a_suggestion_keeps_all_of_what_was_written.fn:4:1
+  |
+4 | assert a and b
+  | ^^^^^^
+  |
+  = help: write a test on a line outside any function: `expect a & b`
+
+error: unknown operator `not`
+ --> a_suggestion_keeps_all_of_what_was_written.fn:5:18
+  |
+5 | f(x) -> c & a is not B
+  |                  ^^^
+  |
+  = help: negate the whole test: `!(a is B)`
+
+error: unknown operator `not in`
+ --> a_suggestion_keeps_all_of_what_was_written.fn:6:11
+  |
+6 | f(x) -> a not in xs
+  |           ^^^^^^
+  |
+  = help: call `contains`: `!xs.contains(a)`
+
+error: this condition needs `==`, not `=`
+ --> a_suggestion_keeps_all_of_what_was_written.fn:7:18
+  |
+7 | f(a) -> if a + b = c then 1 else 2
+  |                  ^
+  |
+  = help: compare with `==`: `a + b == c`
+
+error: this lambda needs its parameters between bars, without an arrow
+ --> a_suggestion_keeps_all_of_what_was_written.fn:8:19
+  |
+8 | f(xs) -> xs.map(x => { return x })
+  |                   ^^
+  |
+  = help: write `|x| x`
+
+error: unknown keyword `throw`
+ --> a_suggestion_keeps_all_of_what_was_written.fn:9:9
+  |
+9 | f(x) -> throw Foo(1)
+  |         ^^^^^
+  |
+  = help: make an `Error` the function's result: `Error(Foo(1))`
+
+error: `--` cannot start a comment
+  --> a_suggestion_keeps_all_of_what_was_written.fn:10:11
+   |
+10 | f(x) -> x -- text here
+   |           ^^
+   |
+   = help: start the comment with `#`
+
+error: unknown keyword `const`
+  --> a_suggestion_keeps_all_of_what_was_written.fn:11:1
+   |
+11 | const f = (x: Nat) => x + 1
+   | ^^^^^
+   |
+   = help: start with the function's name: `f(x) -> x + 1`
+
+error: function `f` needs its parameters beside its name
+  --> a_suggestion_keeps_all_of_what_was_written.fn:12:12
+   |
+12 | f = (x, y) => { x + y }
+   |            ^^
+   |
+   = help: write `f(x, y) -> x + y`
+
+error: unknown keyword `struct`
+  --> a_suggestion_keeps_all_of_what_was_written.fn:13:1
+   |
+13 | struct T {x: List<Nat>}
+   | ^^^^^^
+   |
+   = help: start with the type's name: `T : {x: List(Nat)}`
+
+error: this argument cannot be named `r`
+  --> a_suggestion_keeps_all_of_what_was_written.fn:15:16
+   |
+15 | g(r) -> Circle(r = 1, s = "a = b")
+   |                ^^^
+   |
+   = help: write a record: `Circle({r: 1, s: "a = b"})`
+
+error: this copy needs `*`, not `...`
+  --> a_suggestion_keeps_all_of_what_was_written.fn:16:22
+   |
+16 | g(rs) -> rs.map(|{x, ...s}| x)
+   |                      ^^^
+   |
+   = help: write `{x, *}`
+
+error: this field cannot be named `1`
+  --> a_suggestion_keeps_all_of_what_was_written.fn:17:10
+   |
+17 | g(r) -> {1: 2}
+   |          ^
+   |
+   = help: build a map: `Map.of_list([(1, 2)])`
+
+error: `'a\'b'` is more than one character
+  --> a_suggestion_keeps_all_of_what_was_written.fn:18:9
+   |
+18 | g(x) -> 'a\'b'
+   |         ^^^^^^
+   |
+   = help: write a string in double quotes: `"a\'b"`
+
+error: unknown keyword `enum`
+  --> a_suggestion_keeps_all_of_what_was_written.fn:19:1
+   |
+19 | enum T {
+   | ^^^^
+   |
+   = help: start with the type's name: `T : [A, B]`
+
+error: unknown keyword `let`
+  --> a_suggestion_keeps_all_of_what_was_written.fn:24:3
+   |
+24 |   let y = x + 1 in y * 2
+   |   ^^^
+   |
+   = help: bind the name above the result, in a block: `-> ( y = x + 1 … )`

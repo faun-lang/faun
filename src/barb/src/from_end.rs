@@ -22,6 +22,7 @@ use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Origin, is_empty};
+use super::sequence;
 use super::walk::{self, TopMatch, split_arms, top_match};
 use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape,
@@ -186,17 +187,9 @@ fn write_from_end(
 ) -> Option<FromEnd> {
     let shape = Walk::of(program, walk, list)?;
     let ty = program.params(walk)[list];
-    let length = recognised.sequence_over(program, SequenceOperation::Length, &[ty]);
-    let count = match length {
-        Some(length) => program.function(length).result,
-        None => (0..program.types().len())
-            .map(TypeId::at)
-            .find(|&ty| matches!(type_shape(program, ty), TypeShape::Natural { .. }))?,
-    };
-    let length = length.unwrap_or_else(|| super::sequence::write_length(program, ty, count));
-    let drop = recognised
-        .sequence_over(program, SequenceOperation::Drop, &[ty, count])
-        .unwrap_or_else(|| super::sequence::write_drop(program, ty, count));
+    let count = sequence::count_type(program, recognised, ty)?;
+    let length = sequence::find_or_write_length(program, recognised, ty, count);
+    let drop = sequence::find_or_write(program, recognised, &sequence::DROP, &[ty, count]);
     let from_end = program.declare_variant(walk, "from_end", |params| {
         params.push(parameter("at".to_owned(), count));
     });

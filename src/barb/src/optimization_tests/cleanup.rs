@@ -1,4 +1,5 @@
 use crate::constructor;
+use crate::sequence::fixture as lists;
 use crate::{Atom, Body, Builder, CtorId, Expr, FnId, Program, TypeId, Value, validate};
 
 use super::{calls_to, expressions, named, run};
@@ -403,11 +404,10 @@ impl Ordered {
         );
         let triple = program.declare_type("Triple");
         program.define_type(triple, &[constructor("Triple", &[list, nat, list])]);
-        let reverse = crate::sequence::write_reverse_onto(&mut program, list);
-        let prepend = crate::sequence::write_prepend(&mut program, list, reverse);
-        let append = crate::sequence::write_append(&mut program, list, nat, prepend);
-        let drop = crate::sequence::write_drop(&mut program, list, nat);
-        let length = crate::sequence::write_length(&mut program, list, nat);
+        let prepend = lists::prepend(&mut program, list);
+        let append = lists::append(&mut program, list);
+        let drop = lists::drop(&mut program, list, nat);
+        let length = lists::length(&mut program, list, nat);
         let observe = program.declare("observe!", &[list], nat);
         let f = program.declare("f", &[list, nat, nat], triple);
         program.set_entry(f);

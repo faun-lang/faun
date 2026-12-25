@@ -37,3 +37,11 @@ error: `pair.0` does not read a member of a tuple
   |            ^
   |
   = help: name the members on the line above: `(first, _) = pair`
+
+error: `r.pair.0` does not read a member of a tuple
+  --> a_tuple_s_members_are_named_in_a_parameter_or_a_test.fn:11:26
+   |
+11 | field(pair, r) -> r.pair.0 + pair.1
+   |                          ^
+   |
+   = help: name the members on the line above: `(first, _) = r.pair`

@@ -1533,7 +1533,7 @@ fn joining_private_slices_preserves_empty_fields_and_utf8() {
     for target in ["mos6502-sim65", "wasm32-wasi", "x86_64-linux"] {
         let code = Emitted::of_target(Stage::Claims, target, JOIN_SLICES);
         assert_eq!(
-            code.calls("split_into.counted_runs+join_into"),
+            code.calls("split_at_byte.counted_runs+join_into"),
             4,
             "{target}"
         );
@@ -1559,11 +1559,38 @@ fn joining_slices_keeps_a_list_with_another_reader() {
         1,
     );
     let code = Emitted::of(Stage::Claims, &source);
-    assert_eq!(code.calls("split_into.counted_runs+join_into"), 3);
+    assert_eq!(code.calls("split_at_byte.counted_runs+join_into"), 3);
     let package = support::Package::new("shared", &source);
     let result = support::run_file(&package.entry(), b"aab");
     assert_eq!(result.status, 0);
     assert_eq!(result.written, "____b\n3\naaXY\n____XY\n");
+}
+
+/// A match on a known text goes the way the text says, so splitting at one
+/// keeps only the walk for as many bytes as it has.
+#[test]
+fn splitting_at_a_known_text_keeps_one_walk() {
+    for (separator, byte, pair) in [
+        (r#"",""#, true, false),
+        (r#"", ""#, false, true),
+        (r#""ab""#, false, true),
+        ("x.trim()", true, true),
+    ] {
+        let source = r#"
+            main!(host) -> (
+              x = Str.from_ascii(host.stdin.read_all!().ok_or([])).ok_or("")
+              host.println!(x.split(SEPARATOR).join("-"))
+              host.exit!(0)
+            )
+        "#
+        .replace("SEPARATOR", separator);
+        let package = support::Package::new("known", &source);
+        let barb = support::faun(&["emit", "barb"], &package.entry(), &[], b"");
+        assert_eq!(barb.status, Some(0));
+        for (walk, kept) in [("split_at_byte", byte), ("split_at_pair", pair)] {
+            assert_eq!(barb.stdout.contains(walk), kept, "{separator} {walk}");
+        }
+    }
 }
 
 #[test]
@@ -1620,11 +1647,9 @@ fn barb_fuses_a_private_split_before_machine_lowering() {
             b"",
         );
         assert_eq!(result.status, Some(0));
-        assert_eq!(
-            result.stdout.contains("split_into.counted_runs+join_into("),
-            private
-        );
-        assert_eq!(result.stdout.contains("split_into.counted_runs("), !private);
+        let holds = |name| result.stdout.contains(name);
+        assert_eq!(holds("split_at_byte.counted_runs+join_into("), private);
+        assert_eq!(holds("split_at_byte.counted_runs("), !private);
     }
     let package = support::Package::new("dynamic", source);
     for (separator, expected) in [("", "ababcab\n"), ("ab", "--c-\n")] {

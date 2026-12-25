@@ -153,10 +153,7 @@ fn shift_down(b: &mut Builder, value: ValueId, by: u16) -> ValueId {
         return value;
     }
     let class = match b.class(value) {
-        Class::Bounded(Bounds { low, high }) => Class::Bounded(Bounds {
-            low: low >> by,
-            high,
-        }),
+        Class::Bounded(Bounds { low, high, .. }) => Class::Bounded(Bounds::new(low >> by, high)),
         class => class,
     };
     b.shift(class, Direction::Down, value, by)
@@ -182,10 +179,7 @@ fn high_product(b: &mut Builder, value: ValueId, multiplier: u64, bits: u16) -> 
 }
 
 const fn upto(high: u64) -> Class {
-    Class::Bounded(Bounds {
-        low: 0,
-        high: Some(high),
-    })
+    Class::Bounded(Bounds::new(0, Some(high)))
 }
 
 fn number(b: &mut Builder, number: u64) -> ValueId {
@@ -485,7 +479,7 @@ impl Simplify<'_> {
             .high?
             .checked_add(1)?
             .checked_next_power_of_two()?;
-        (limit <= crate::ir::natural::half(self.immediate_bits?)).then_some(limit)
+        (limit <= crate::ir::natural::half(self.word.bits())).then_some(limit)
     }
 
     /// Divides a bounded number by a natural of unknown size without dividing
@@ -553,9 +547,7 @@ impl Simplify<'_> {
         divisor: ValueId,
         result: ValueId,
     ) -> bool {
-        let Some(word_bits) = self.immediate_bits else {
-            return false;
-        };
+        let word_bits = self.word.bits();
         let Some(Op::Binary {
             op: Binary::Mul,
             left,
@@ -627,10 +619,12 @@ mod tests {
     /// Returns the classes of the conversions in `p` that are narrower than a
     /// word and can drop bits.
     fn masks(p: &Program) -> Vec<Class> {
-        let whole = crate::ir::conversions_taking_nothing(p);
+        let facts = crate::ir::ValueFacts::of(p);
         let body = p.function(p.entry()).body().expect("a body");
         p.walk_within(body)
-            .filter(|&(op, results)| matches!(op, Op::Convert { .. }) && !whole[results[0].index()])
+            .filter(|&(op, results)| {
+                matches!(op, Op::Convert { .. }) && !facts.is_lossless(results[0])
+            })
             .map(|(_, results)| p.class(results[0]))
             .filter(|class| class.width().is_some_and(|bits| bits < 64))
             .collect()
@@ -681,10 +675,7 @@ mod tests {
     /// becomes zero.
     #[test]
     fn halving_a_dividend_lowers_its_least() {
-        let class = Class::Bounded(Bounds {
-            low: 1,
-            high: Some(u64::MAX),
-        });
+        let class = Class::Bounded(Bounds::new(1, Some(u64::MAX)));
         let p = legalized(class, |b, x| {
             let divisor = number(b, 14);
             let quotient = b.binary_at(upto(u64::MAX), Binary::Div, x, divisor);
@@ -864,14 +855,15 @@ mod tests {
         divisor: &BigUint,
         word_bits: u16,
     ) -> (Program, FunctionId) {
-        let (p, test) = split_tests::program(&params, &[Class::fixed(64)], |b, args| {
+        let (mut p, test) = split_tests::program(&params, &[Class::fixed(64)], |b, args| {
             let [x, y] = [args[0], args[1]].map(|value| b.convert(Class::Natural, value));
             let product = b.binary(Binary::Mul, x, y);
             let divisor = b.natural(divisor);
             let quotient = b.binary(Binary::Div, product, divisor);
             vec![b.convert(Class::fixed(64), quotient)]
         });
-        let simplified = super::super::simplify(&p, Optimization::Lowered { word_bits });
+        p.bind_word(crate::ir::WordWidth::new(word_bits)).unwrap();
+        let simplified = super::super::simplify(&p, Optimization::Lowered);
         validate(&simplified).expect("a sound program");
         (simplified, test)
     }
@@ -914,7 +906,7 @@ mod tests {
                         params: &params,
                         results: &[whole],
                     };
-                    split_tests::same(&p, test, signature, &cases);
+                    split_tests::same_at(word_bits, &p, test, signature, &cases);
                 }
             }
         }

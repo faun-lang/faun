@@ -62,13 +62,6 @@ fn purity(facts: &Facts, id: FnId) -> Option<String> {
 }
 
 impl Optimized {
-    /// Returns the optimized program as text, with the facts about each
-    /// definition.
-    #[must_use]
-    pub fn render_annotated(&self) -> String {
-        self.program().rendered(Some(self.facts()), Some(self))
-    }
-
     /// Returns the facts about a definition, before machine IR chooses its
     /// signature.
     #[must_use]

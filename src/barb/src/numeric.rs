@@ -12,7 +12,7 @@ use super::facts::{Operation, SequenceOperation};
 use super::model::{Body, CtorId, Expr, ExprId, FnId, TypeId};
 use super::program::Program;
 use super::recognised::Recognised;
-use super::{Shape, shape, single_field};
+use super::{Intrinsic, Shape, shape, single_field};
 use crate::Bounds;
 
 /// Parameters occupy the first positions in scope.
@@ -32,6 +32,8 @@ pub(super) struct Numeric {
     /// An equality test gives a widening threshold to the parameter it checks.
     pub tested: Vec<ParameterTest>,
     pub length: Option<Bounds>,
+    /// Whether a [counted](Bounds::widened) number has a bound of its own.
+    pub counts: bool,
     pub sequence_params: Vec<(usize, usize)>,
     pub result_length_limits: Vec<Option<u64>>,
     pub slices: Vec<Vec<super::ReturnedPiece>>,
@@ -60,13 +62,19 @@ pub(super) struct Function {
 
 #[derive(Debug)]
 pub(super) enum Evaluation {
-    Body(Block),
+    Body(Box<Block>),
     Known(Bounds),
     /// The first argument, capped at the given bounds: a forwarded list
     /// length, or a natural converted to another natural type.
     Capped(Bounds),
     /// The comparison's true tag comes first.
     Operation(Operation, ComparisonTags),
+}
+
+impl Evaluation {
+    pub(super) fn body(block: Block) -> Self {
+        Self::Body(Box::new(block))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -296,10 +304,10 @@ pub(super) fn extract(
             });
             let evaluation = match program.function(id).body() {
                 // Allocation failure has no result because the program stops.
-                None if super::split::never_returns(program, id) => {
+                None if program.intrinsic(id) == Some(Intrinsic::TooLong) => {
                     Evaluation::Known(Bounds::NOTHING)
                 }
-                None if super::split::as_length(program, id) => {
+                None if program.intrinsic(id) == Some(Intrinsic::AsLength) => {
                     Evaluation::Capped(assumed.forwarded_length_bound.unwrap_or(Bounds::ANY))
                 }
                 None => {
@@ -334,7 +342,7 @@ pub(super) fn extract(
                         params: params.len(),
                         tested: &mut tested,
                     };
-                    Evaluation::Body(reading.block(body))
+                    Evaluation::body(reading.block(body))
                 }
             };
             Function {
@@ -355,6 +363,7 @@ pub(super) fn extract(
         divisors,
         tested,
         length: assumed.length,
+        counts: false,
         sequence_params: Vec::new(),
         result_length_limits: Vec::new(),
         slices: Vec::new(),
@@ -724,10 +733,7 @@ impl Reading<'_> {
         let function = self.program.function(called);
         function.float.and_then(|float| {
             let (wrappers, _) = super::floats::wrapped(self.program, function.result)?;
-            let pattern = Bounds {
-                low: 0,
-                high: Some(float.format.greatest()),
-            };
+            let pattern = Bounds::new(0, Some(float.format.greatest()));
             let slots = wrappers
                 .into_iter()
                 .map(|wrapper| super::ranges::slot(self.program, wrapper, 0))
@@ -798,10 +804,7 @@ impl Elements {
         if let Some(bytes) = spine.to_bytes() {
             let element = usize::from(recursive == 0);
             let (low, high) = (bytes.iter().min()?, bytes.iter().max()?);
-            fields[element] = Some(Bounds {
-                low: u64::from(*low),
-                high: Some(u64::from(*high)),
-            });
+            fields[element] = Some(Bounds::new(u64::from(*low), Some(u64::from(*high))));
             return Some(Self { cons, fields });
         }
         for each in spine.elements() {
@@ -869,10 +872,7 @@ impl Constants<'_> {
         let element = usize::from(recursive == 0);
         self.stores.push(SlotBounds {
             slot: super::ranges::slot(self.program, cons, element),
-            bounds: Bounds {
-                low: u64::from(low),
-                high: Some(u64::from(high)),
-            },
+            bounds: Bounds::new(u64::from(low), Some(u64::from(high))),
         });
     }
 

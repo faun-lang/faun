@@ -28,7 +28,6 @@ mod counting;
 mod decimal;
 mod descent;
 mod domain;
-mod downward;
 mod entered;
 mod evaluate;
 mod external_bounds;
@@ -53,6 +52,7 @@ mod inline;
 mod inplace;
 mod instances;
 mod interchange;
+mod intrinsic;
 mod leaves;
 mod lift;
 mod list_elements;
@@ -113,7 +113,7 @@ pub use constant::{
 };
 pub(crate) use ranges::Assumed;
 
-pub use ascii::{Search, SearchKey};
+pub use ascii::{ByteKey, Search, SearchKey};
 pub use byte_set::{ByteRun, ByteSet};
 pub(crate) use constant::Shape;
 pub use counting::{BitCount, Count, Counts};
@@ -123,11 +123,11 @@ pub use filled::{HostRead, ReadApart, ReadPlace};
 pub use float_compare::FloatComparison;
 pub use float_ranges::{ExactSplit, FloatRanges};
 pub use interchange::ROUNDS_WRITTEN;
+pub use intrinsic::Intrinsic;
 pub use prefix::SequenceEquality;
 pub use repeat::Repeated;
 pub use rotation::Rotation;
 pub(crate) use split::Counted;
-pub use split::{AS_LENGTH, TOO_LONG};
 pub use tags::TagConversion;
 pub use target::{RoutineBounds, Target};
 pub use tree::TreeRole;
@@ -148,6 +148,7 @@ pub(crate) use normalize::structural;
 pub(crate) use optimize::schedule;
 pub use optimize::{Optimized, optimize, optimize_watched, pass_names};
 pub use pieces::{ResultField, ReturnedPiece};
+pub use pretty::{Detail, Rendering};
 pub(crate) use program::shape;
 pub use program::{
     ConstructorDeclaration, NamedParameter, Program, constructor, parameter, peeled, type_shape,
@@ -230,10 +231,7 @@ pub mod test_support {
     #[must_use]
     pub fn unheld_call(optimized: &Optimized, target: &Target) -> Option<String> {
         let (program, facts) = (optimized.program(), optimized.facts());
-        let longest = super::Bounds {
-            low: 0,
-            high: Some(target.longest),
-        };
+        let longest = super::Bounds::new(0, Some(target.longest));
         (0..program.exprs_count()).find_map(|at| {
             let id = super::ExprId::at(at);
             let super::Expr::Call(callee, _) = program.expr(id) else {

@@ -818,10 +818,7 @@ impl Builder<'_> {
     pub fn count(&mut self, count: barb::BitCount, value: ValueId) -> ValueId {
         self.push_one(
             Op::Count { count, value },
-            Class::Bounded(barb::Bounds {
-                low: 0,
-                high: Some(u64::from(count.bits)),
-            }),
+            Class::Bounded(barb::Bounds::new(0, Some(u64::from(count.bits)))),
         )
     }
 

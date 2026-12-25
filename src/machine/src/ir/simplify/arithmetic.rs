@@ -387,17 +387,10 @@ impl Simplify<'_> {
         let Some(equal) = asked.checked_add(taken) else {
             return false;
         };
-        if taken == 0 || !Self::holds(rebuild.source().class(value), equal, Some(self.word.bits()))
-        {
+        if taken == 0 || !Self::holds(rebuild.source().class(value), equal, self.word.bits()) {
             return false;
         }
-        let equal = b.constant(
-            Class::Bounded(Bounds {
-                low: equal,
-                high: Some(equal),
-            }),
-            equal,
-        );
+        let equal = b.constant(Class::Bounded(Bounds::new(equal, Some(equal))), equal);
         let compared = b.compare(Relation::Equal, rebuild.value(value), equal);
         rebuild.stands_for(result, compared);
         true
@@ -426,7 +419,7 @@ impl Simplify<'_> {
             }) = self.wrote.op(value)
             && [right, by, value, from].map(|v| rebuild.source().class(v)) == [class; 4]
             && let Some(sum) = self.number(by).and_then(|by| total.checked_add(by))
-            && Self::holds(class, sum, Some(self.word.bits()))
+            && Self::holds(class, sum, self.word.bits())
         {
             total = sum;
             value = from;
@@ -441,9 +434,9 @@ impl Simplify<'_> {
     }
 
     /// Returns whether a value of `class` can be `number`.
-    fn holds(class: Class, number: u64, word_bits: Option<u16>) -> bool {
+    fn holds(class: Class, number: u64, word_bits: u16) -> bool {
         match class {
-            Class::Word => word_bits.is_some_and(|bits| bits >= 64 || number >> bits == 0),
+            Class::Word => word_bits >= 64 || number >> word_bits == 0,
             class => class
                 .facts()
                 .and_then(|facts| facts.high)
@@ -805,7 +798,7 @@ impl Simplify<'_> {
     fn calculated(&self, op: Binary, x: u64, y: u64, class: Class) -> Option<u64> {
         let result = match class {
             Class::Word => {
-                let bits = self.immediate_bits?;
+                let bits = self.word.bits();
                 let result = match op {
                     Binary::Add => x.wrapping_add(y),
                     Binary::Sub => x.wrapping_sub(y),
@@ -1384,10 +1377,7 @@ fn narrow(b: &mut Builder, op: Binary, p: ValueId, q: ValueId) -> Option<ValueId
     if most >= 1 << 62 {
         return None;
     }
-    let bounded = Class::Bounded(Bounds {
-        low: 0,
-        high: Some(most),
-    });
+    let bounded = Class::Bounded(Bounds::new(0, Some(most)));
     let [p, q] = [p, q].map(|value| {
         if b.class(value) == bounded {
             value

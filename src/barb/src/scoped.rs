@@ -18,6 +18,17 @@ pub(super) enum Origin {
     },
 }
 
+impl Origin {
+    /// The expression that the local is the result of, or `None` for a parameter or
+    /// a field.
+    pub(super) const fn binding(self) -> Option<ExprId> {
+        match self {
+            Self::Binding(expr) => Some(expr),
+            Self::Parameter | Self::Field { .. } => None,
+        }
+    }
+}
+
 /// Returns the origins of the parameters of `id`, with which [`visit`] starts.
 pub(super) fn parameters(program: &Program, id: FnId) -> Vec<Origin> {
     vec![Origin::Parameter; program.params(id).len()]

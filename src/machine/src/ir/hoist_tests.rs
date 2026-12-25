@@ -283,8 +283,8 @@ fn leaves_what_costs_little() {
 #[test]
 fn leaves_the_loops_of_a_small_word() {
     let p = adding(3, Round::Answering);
-    assert_eq!(divided_each_round(&super::optimize_lowered(&p, 16)), 1);
-    assert_eq!(divided_each_round(&super::optimize_lowered(&p, 64)), 0);
+    assert_eq!(divided_each_round(&super::optimize(&p, 16)), 1);
+    assert_eq!(divided_each_round(&super::optimize(&p, 64)), 0);
 }
 
 /// The way a loop takes a remainder. The dividend is the count plus three,
@@ -307,10 +307,7 @@ enum Remainder {
     ByASum,
 }
 
-const SMALL: Class = Class::Bounded(Bounds {
-    low: 0,
-    high: Some(1 << 20),
-});
+const SMALL: Class = Class::Bounded(Bounds::new(0, Some(1 << 20)));
 
 /// Writes a round that takes a remainder and adds it to the result as a decimal
 /// digit.

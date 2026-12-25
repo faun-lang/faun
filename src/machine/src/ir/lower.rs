@@ -585,20 +585,17 @@ fn declare(
                 })
             }
             barb::Definition::External { symbol, .. } => {
+                if let Some(intrinsic) = program.intrinsic(id) {
+                    let mut fail = || *too_long.get_or_insert_with(|| out_of_room(machine));
+                    callees.push(match intrinsic {
+                        barb::Intrinsic::TooLong => Callee::TooLong(fail()),
+                        barb::Intrinsic::AsLength => {
+                            Callee::AsLength(routines.length().high.map(|most| (most, fail())))
+                        }
+                    });
+                    continue;
+                }
                 let outside = program.name(symbol);
-                if outside == barb::TOO_LONG {
-                    let fail = *too_long.get_or_insert_with(|| out_of_room(machine));
-                    callees.push(Callee::TooLong(fail));
-                    continue;
-                }
-                if outside == barb::AS_LENGTH {
-                    let checked = routines
-                        .length()
-                        .high
-                        .map(|most| (most, *too_long.get_or_insert_with(|| out_of_room(machine))));
-                    callees.push(Callee::AsLength(checked));
-                    continue;
-                }
                 let required = contract(program, routines, id)?;
                 // No reachable call gives bounds for this routine's parameters.
                 if !facts.is_called(id) {

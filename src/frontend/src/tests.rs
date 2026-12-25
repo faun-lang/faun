@@ -236,7 +236,7 @@ fn parses_deep_parentheses() {
     let types = parse("f : ((a, b) -> c, (a, b), (a)) -> {x: a, *}\n").unwrap();
     assert!(matches!(
         &types.items[0],
-        Item::Signature(signature) if signature.parameters.len() == 3
+        Item::Signature(signature) if signature.ty.parameters.len() == 3
     ));
 }
 
@@ -245,7 +245,7 @@ fn parses_deep_parentheses() {
 fn rows(source: &str) -> Vec<(usize, bool)> {
     let mut module = parse(source).unwrap();
     match module.items.pop() {
-        Some(Item::Signature(signature)) => module.tree[signature.parameters]
+        Some(Item::Signature(signature)) => module.tree[signature.ty.parameters]
             .iter()
             .map(|&ty| match module.tree[ty] {
                 super::ast::Type::Variants {

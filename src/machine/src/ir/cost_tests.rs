@@ -192,7 +192,7 @@ fn owns_only_consumed_parameters() {
     });
     source.set_entry(twice);
     let machine = lower_built(&source, &Routines::builtin().with_word(64)).unwrap();
-    let owned = ownership::owned_parameters(&machine);
+    let owned = test_support::owned_parameters(&machine);
     let lowered = |name: &str| {
         machine
             .functions
@@ -202,7 +202,7 @@ fn owns_only_consumed_parameters() {
     };
     let of = |name: &str| {
         let id = lowered(name).unwrap_or_else(|| panic!("`{name}` is lowered"));
-        owned[id.index()].clone()
+        owned[id].to_vec()
     };
     // A list has three parameters: its buffer, start and length. Only the
     // buffer has a claim, and `build` owns it because it extends the list.

@@ -14,16 +14,16 @@ use faun_regalloc::registers::{BlockId, Terminator, VReg};
 use faun_regalloc::selection::{Immediate, Selector, append};
 
 use crate::WORD_BITS;
-use crate::emitter::Emitter;
+use crate::machine::Assembler;
 use crate::selected::{Extra, GPRS, Opcode, Selected, X86};
 
 /// How the operating system starts and ends a program.
 pub(crate) trait System {
     /// Writes what runs before the program.
-    fn start(&mut self, uses: ProgramUses, out: &mut Emitter);
+    fn start(&mut self, uses: ProgramUses, asm: &mut Assembler);
 
     /// Ends the program with the low byte of `rdi` as its status.
-    fn exit(&mut self, out: &mut Emitter);
+    fn exit(&mut self, asm: &mut Assembler);
 
     /// The data kept under `id`, which a [`Raw::Kept`] gives the address of.
     /// The target adds it to the program once the program is selected, as
@@ -124,6 +124,8 @@ pub(crate) enum Raw {
 pub(crate) struct Selection {
     pub(crate) selected: Selected,
     pub(crate) entry: faun_regalloc::FunctionId,
+    /// What selection proved about the values of the program.
+    pub(crate) facts: faun_machine::ir::ValueFacts,
 }
 
 impl Selection {

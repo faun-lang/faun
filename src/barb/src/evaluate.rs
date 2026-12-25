@@ -3,7 +3,7 @@
 use super::budget::{Budget, LimitExceeded};
 use super::constant::{ConstantView, ConstructionError, OwnedConstant, natural_size};
 use super::recognised::Recognised;
-use super::{Body, Expr, ExprId, Operation, Program, TypeId};
+use super::{Body, Expr, ExprId, Intrinsic, Operation, Program, TypeId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CannotFold {
@@ -107,7 +107,7 @@ impl Evaluator<'_> {
         budget: &mut Budget,
     ) -> Option<Evaluation> {
         // `faun.as_length` returns the number it is passed.
-        if super::split::as_length(self.program, called) {
+        if self.program.intrinsic(called) == Some(Intrinsic::AsLength) {
             return Some(Ok(fields[0].clone()));
         }
         let function = self.program.function(called);

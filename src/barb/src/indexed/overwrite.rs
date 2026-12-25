@@ -7,11 +7,10 @@
 //! original loop runs.
 
 use super::{
-    Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Local, Operation,
-    Program, Scope, SequenceOperation, TypeShape, copy, countdown, scoped, type_shape, walk,
+    Arm, Atom, Body, Comparison, ConstantView, Expr, ExprId, FnId, Indexed, Local, Program, Scope,
+    SequenceOperation, TypeShape, copy, countdown, scoped, type_shape, walk,
 };
 use crate::inplace::Operations;
-use crate::recognised::Meaning;
 
 struct Map {
     index: usize,
@@ -50,15 +49,6 @@ impl Indexed<'_> {
                 self.program.write(site, Expr::Call(f, args));
             }
         }
-    }
-
-    fn equality(&self, ty: crate::TypeId) -> Option<Comparison> {
-        self.recognised.iter().find_map(|(callee, meaning)| {
-            let Meaning::Arithmetic(Operation::Equals { yes, no }) = meaning else {
-                return None;
-            };
-            (self.program.params(callee) == [ty, ty]).then_some(Comparison { callee, yes, no })
-        })
     }
 
     /// Returns whether `list` is read, and only at `index`.
@@ -102,7 +92,7 @@ impl Indexed<'_> {
         if ty != params[count] {
             return None;
         }
-        let equal = self.equality(ty)?;
+        let equal = self.recognised.equality(self.program, ty)?;
         Some(Map {
             index,
             count,
@@ -126,12 +116,12 @@ fn entries(
         let Some(body) = p.function(id).body() else {
             continue;
         };
-        let mut locals = vec![None; p.params(id).len()];
-        scoped(p, body, &mut locals, &mut |e, bound| {
+        let mut origins = scoped::parameters(p, id);
+        scoped::visit(p, body, &mut origins, &mut |e, origins| {
             let Expr::Call(f, xs) = p.expr(e) else { return };
             let Some(plan) = plans.get(&f) else { return };
             let args = p.atoms(xs);
-            let value = |i: usize| bound[args[i].0.index()].map(|e| p.expr(e));
+            let value = |i: usize| origins[args[i].0.index()].binding().map(|e| p.expr(e));
             // A slice often shares a larger buffer, and its length is unlikely
             // to match the output. Copying the loop for it isn't worthwhile.
             if let Some(Expr::Call(g, _)) = value(plan.list)

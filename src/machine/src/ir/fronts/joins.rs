@@ -6,7 +6,8 @@ use std::num::NonZeroU64;
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::super::ownership::{self, Unclaimed};
+use super::super::natural::ReferenceCounts;
+use super::super::ownership::{self, OwnedParameters, Unclaimed};
 use super::super::rewrite::Rebuild;
 use super::super::{
     Binary, BufferSlice, Builder, Class, Effects, FunctionId, Known, KnownLeaves, Op, Program,
@@ -35,7 +36,7 @@ impl Joins {
     pub(super) fn of(
         source: &Program,
         uses: &[usize],
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         word_bits: u16,
     ) -> Self {
         let mut joins = Self::default();
@@ -263,7 +264,7 @@ impl Joins {
         uses: &[usize],
         fixed: &Fixed<'_>,
         region: RegionId,
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         decimal_words: bool,
     ) {
         if !source.walk(region).any(|(op, results)| match op {
@@ -303,7 +304,7 @@ impl Joins {
         }
     }
 
-    fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: Option<u64>) {
+    fn record(&mut self, scan: &Scan<'_>, end: &Join, joined: Joined, sequence_limit: u64) {
         let mut pieces = scan.coalesced(&joined.parts, end.run);
         keep_repeated_decimals(&mut pieces);
         let concat = Concat {
@@ -470,13 +471,7 @@ impl Short {
         let skip = b.compare(Relation::Less, n, ten);
         let start = b.binary(Binary::Add, offset, skip);
         let len = b.binary(Binary::Sub, two, skip);
-        let len = b.convert(
-            Class::Bounded(barb::Bounds {
-                low: 1,
-                high: Some(2),
-            }),
-            len,
-        );
+        let len = b.convert(Class::Bounded(barb::Bounds::new(1, Some(2))), len);
         BufferSlice::new(table.buffer, start, len)
     }
 }
@@ -846,7 +841,7 @@ impl<'a> Scan<'a> {
     fn maximum(
         &self,
         parts: &[BufferSlice],
-        sequence_limit: Option<u64>,
+        sequence_limit: u64,
         run: usize,
     ) -> Option<NonZeroU64> {
         parts
@@ -855,7 +850,7 @@ impl<'a> Scan<'a> {
                 let maximum = self
                     .number(part.len)
                     .or_else(|| self.decimal(*part, run).and_then(Decimal::maximum))
-                    .or(sequence_limit)?;
+                    .unwrap_or(sequence_limit);
                 sum.checked_add(maximum)
             })
             .and_then(NonZeroU64::new)
@@ -883,7 +878,7 @@ impl<'a> Fixed<'a> {
 
     fn holds(&self, buffer: ValueId) -> bool {
         let unclaimed = self.unclaimed.get_or_init(|| {
-            let owned = ownership::owned_parameters(self.source);
+            let owned = OwnedParameters::of(self.source, ReferenceCounts::Calls);
             let borrows = ownership::Borrows::of(self.source, &owned);
             let immortal = super::super::legalize::immortal(self.source);
             Unclaimed::of(self.source, &owned, &borrows, immortal)

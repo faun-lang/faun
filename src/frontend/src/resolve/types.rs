@@ -196,7 +196,7 @@ pub(super) fn resolve_signature(
     scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::SignatureDecl, PassError> {
-    let parameters = &tree[signature.parameters];
+    let parameters = &tree[signature.ty.parameters];
     let is_alias = |name: &str| {
         symbols
             .find(name)
@@ -207,23 +207,21 @@ pub(super) fn resolve_signature(
         tree[signature.constraints]
             .iter()
             .filter_map(|constraint| match constraint {
-                s::Constraint::Member {
-                    parameters, result, ..
-                } => Some((*parameters, *result)),
+                s::Constraint::Member { ty, .. } => Some(ty),
                 s::Constraint::Alias { .. } => None,
             });
     let rest = parameters
         .iter()
         .find_map(|&ty| handed_out_rest(tree, source, &is_alias, ty, Flow::In))
-        .or_else(|| handed_out_rest(tree, source, &is_alias, signature.result, Flow::Out))
+        .or_else(|| handed_out_rest(tree, source, &is_alias, signature.ty.result, Flow::Out))
         .or_else(|| {
             // The caller supplies the member that a bound requires, as it
             // supplies a callback.
-            constraints.into_iter().find_map(|(parameters, result)| {
-                tree[parameters]
+            constraints.into_iter().find_map(|required| {
+                tree[required.parameters]
                     .iter()
                     .find_map(|&ty| handed_out_rest(tree, source, &is_alias, ty, Flow::Out))
-                    .or_else(|| handed_out_rest(tree, source, &is_alias, result, Flow::In))
+                    .or_else(|| handed_out_rest(tree, source, &is_alias, required.result, Flow::In))
             })
         });
     if let Some(span) = rest {
@@ -241,18 +239,18 @@ pub(super) fn resolve_signature(
             .iter()
             .map(|&ty| resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols))
             .collect::<Result<_, _>>()?,
-        arrow: signature.arrow.map_or(Arrow::Pure, |written| written.arrow),
+        arrow: signature.ty.arrow(),
         result: resolve_type(
             module,
-            signature.result,
+            signature.ty.result,
             ModuleSyntax { source, tree },
             scope,
             symbols,
         )?,
         source: h::SignatureSource::Written {
             parameters: parameters.iter().map(|&ty| tree[ty].span()).collect(),
-            arrow: signature.arrow.map(|written| written.span),
-            result: tree[signature.result].span(),
+            arrow: signature.ty.arrow.map(|written| written.span),
+            result: tree[signature.ty.result].span(),
             constraints: tree[signature.constraints]
                 .iter()
                 .map(s::Constraint::span)
@@ -280,11 +278,8 @@ pub(super) fn resolve_constraint(
     scope: &Scope,
     symbols: &mut Symbols,
 ) -> Result<h::Constraint, PassError> {
-    if let s::Constraint::Member {
-        member,
-        arrow: Some(written),
-        ..
-    } = constraint
+    if let s::Constraint::Member { member, ty, .. } = constraint
+        && let Some(written) = ty.arrow
         && written.arrow != Arrow::of_name(member.text(source))
     {
         return Err(
@@ -295,24 +290,22 @@ pub(super) fn resolve_constraint(
         s::Constraint::Member {
             variable,
             member,
-            parameters,
-            arrow,
-            result,
+            ty: required,
             ..
         } => h::Constraint::Member {
             variable: symbols.intern(variable.text(source)),
             member: symbols.intern(member.text(source)),
             ty: h::Type::Function(
-                tree[*parameters]
+                tree[required.parameters]
                     .iter()
                     .map(|&ty| {
                         written_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
                     })
                     .collect::<Result<_, _>>()?,
-                arrow.map_or(Arrow::Pure, |written| written.arrow),
+                required.arrow(),
                 Box::new(written_type(
                     module,
-                    *result,
+                    required.result,
                     ModuleSyntax { source, tree },
                     scope,
                     symbols,

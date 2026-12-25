@@ -1,0 +1,26 @@
+assert x in xs
+f(x) -> 1 + x in xs
+f(x) -> x in a..b
+f(a) -> a && not b
+f(x) if x > 1 = 2
+f(xs) -> xs.map(lambda x: x if x else y)
+f(x) -> x is (A => b if c else d)
+data T = A | B Nat
+  | C
+f((a, p)) -> p.0
+fn f((a, b)) -> a
+f(xs) -> 1 :: 2 :: xs
+f(xs) -> xs[1..3]
+f(xs) -> xs[-2]
+f(r) -> {|x| x + 1}
+n += 1
+T(a: Nat) : [A]
+f(x: Nat = 1) -> x
+g(xs) -> (
+  xs.each!(|x| (
+    total += x
+  ))
+)
+g(n) -> (
+  for i in 1..=n (g(i))
+)

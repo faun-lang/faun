@@ -8,6 +8,8 @@ use faun_machine::targets::{SymbolTable, Target, prepare};
 use crate::{X86_64, X86_64_LINUX};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod effects;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod floats;
 
 mod abi;
@@ -522,12 +524,7 @@ fn sum_beside_operand_is_one_instruction() {
     use faun_machine::ir::Class;
     // A sum bounded below 2^47 is still computed in the full register, so
     // it gives the same result as a word sum.
-    let bounded = |high| {
-        Class::Bounded(barb::Bounds {
-            low: 0,
-            high: Some(high),
-        })
-    };
+    let bounded = |high| Class::Bounded(barb::Bounds::new(0, Some(high)));
     for (operand, sum) in [
         (Class::Word, Class::Word),
         (bounded(1 << 46), bounded(1 << 47)),

@@ -1,14 +1,12 @@
-//! Parses Faun source text into a tree of what is written.
+//! Parses a Faun file.
 //!
-//! [`lex`] splits a source into tokens, and [`parse`] builds a [`Module`] of
-//! items and a [`Tree`](ast::Tree) of their expressions and patterns. Names
-//! and literals are byte ranges into the source; nothing is resolved or
-//! typed here. The tree keeps the source as written, for a formatter or a
-//! linter as much as for the compiler. Nothing is desugared: the frontend
-//! does that as it resolves names. [`parse_file`] keeps tokens, comments and
-//! diagnostics available to tools even while a file is being written.
+//! [`lex`] splits it into tokens, and [`parse`] makes a [`Module`] of them,
+//! whose [`Tree`](ast::Tree) is what the file says: the argument `.size()`
+//! isn't changed to `|x| x.size()`, and no name is looked up. The frontend does
+//! both. [`parse_file`] also returns the tokens and comments, for tools, and
+//! works for a file with errors.
 
-/// Defines an enum and, for a test to pin, `ALL`: its variants in order.
+/// Defines an enum with a constant `ALL` of its variants, which tests use.
 macro_rules! listed {
     (
         $(#[$meta:meta])*
@@ -31,24 +29,22 @@ macro_rules! listed {
 
 pub mod ast;
 mod block_line;
-mod brackets;
-mod declarations;
+mod code;
 mod discarded;
 mod error;
-mod foreign;
 mod grammar;
 pub mod highlight;
 mod joints;
 pub mod lex;
-mod likely;
 mod lines;
 pub mod literal;
-mod nearby;
+mod mistakes;
 mod patterns;
 mod placement;
 mod reordered;
-mod unexpected;
+mod token;
 pub mod ungrouped;
+mod unpaired;
 pub mod visit;
 
 #[cfg(test)]
@@ -57,7 +53,7 @@ mod tests;
 #[cfg(test)]
 mod ebnf;
 
-/// What a test that pins a grammar invariant says when it fails.
+/// The message of a test that fails because the grammar changed.
 #[cfg(test)]
 const INVARIANT: &str = "this changes a grammar invariant: \
     update the README section and this number on purpose";
@@ -66,11 +62,11 @@ pub use ast::{Module, Span};
 pub use error::{ErrorDetails, LateCheck, SyntaxError};
 pub use grammar::DEEPEST;
 
-/// Parsing skips the rest of a file once it has this many syntax errors.
+/// The number of syntax errors at which parsing stops.
 pub use faun_diagnostics::ERRORS_SHOWN;
 use faun_diagnostics::syntax::tokens::source_too_large;
 
-/// Parse `source` into a module.
+/// Parses a file.
 ///
 /// # Errors
 ///
@@ -84,22 +80,24 @@ pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
     }
 }
 
-/// Parse `source`, making each line that fails an [`ast::Item::Error`].
+/// Parses a file that can have errors.
 ///
-/// It reports up to [`ERRORS_SHOWN`] failed lines, else the first later error.
+/// A line that can't be parsed becomes an [`ast::Item::Error`], but
+/// `f(x) -> "\q"` stays a clause. Returns up to [`ERRORS_SHOWN`] errors.
 #[must_use]
 pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
     recovered(parse_file(source))
 }
 
-/// Parse `source` for a caller that resolves its names.
+/// Parses a file whose names are then resolved.
 ///
-/// The errors of a module that parses are its discarded values, which the
-/// caller reports last: most follow from a name or a method that is wrong.
+/// The errors beside the module are about lines such as `f(x)` whose value
+/// isn't used. Show them only if there are no others, as a wrong name often
+/// causes them.
 ///
 /// # Errors
 ///
-/// Returns the errors that leave no module to resolve.
+/// Returns every other syntax error.
 pub fn parse_to_resolve(source: &str) -> Result<(Module, Vec<SyntaxError>), Vec<SyntaxError>> {
     match parse_file(source) {
         Ok(file) if file.errors.is_empty() => Ok((file.module, file.discarded)),
@@ -122,14 +120,15 @@ fn recovered(file: Result<ParsedFile<'_>, lex::SourceTooLarge>) -> (Module, Vec<
     }
 }
 
-/// A syntax tree and its original text, including trivia between tokens.
+/// A parsed file with its text, tokens and comments.
 #[derive(Debug)]
 pub struct ParsedFile<'a> {
     source: &'a str,
     tokens: Vec<lex::Token>,
     pub module: Module,
     pub errors: Vec<SyntaxError>,
-    /// Lines whose values nothing reads, looked for where nothing else fails.
+    /// The errors of lines such as `f(x)` whose value isn't used. Read them
+    /// only if `errors` is empty.
     pub discarded: Vec<SyntaxError>,
 }
 
@@ -149,10 +148,11 @@ impl<'a> ParsedFile<'a> {
     }
 }
 
-/// Recover the tree and diagnostics without resolving imports or names.
+/// Parses a file and keeps its tokens. Its syntax errors are in the result.
 ///
 /// # Errors
-/// Returns an error only if the source is too large for byte spans.
+///
+/// Returns an error only if the file is too large for a [`Span`].
 pub fn parse_file(source: &str) -> Result<ParsedFile<'_>, lex::SourceTooLarge> {
     let tokens = lex::lex(source)?;
     let syntax = grammar::parse(&tokens, source);
@@ -166,15 +166,15 @@ fn validate(file: grammar::File, tokens: Vec<lex::Token>, source: &str) -> Parse
         mut errors,
         joints,
     } = file;
-    // Broken lines take precedence over errors that need a complete tree.
+    // The other checks need every line to have been parsed.
     if errors.is_empty() {
         errors.extend(first_item_error.or_else(|| validate_module(&module, &tokens, source).err()));
     } else {
-        brackets::blame(&mut errors, &tokens, source);
+        unpaired::correct(&mut errors, &tokens, source);
     }
     let mut discarded = Vec::new();
     if errors.is_empty() {
-        for discard in placement::discarded_values(&module.tree, source) {
+        for discard in discarded::discarded_values(&module.tree, source) {
             let mistake = joints.explain_discarded(&discard.error, &tokens, source);
             if mistake.is_some() || discard.is_certain {
                 errors.push(mistake.unwrap_or(discard.error));

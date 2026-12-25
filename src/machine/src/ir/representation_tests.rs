@@ -342,10 +342,7 @@ fn sizes_tagged_union_slots_for_constructed_values() {
         machine.signature(first.params),
         [
             Class::fixed(1),
-            Class::Bounded(barb::Bounds {
-                low: 0,
-                high: Some(511)
-            }),
+            Class::Bounded(barb::Bounds::new(0, Some(511))),
             Class::fixed(0)
         ],
         "{rendered}"
@@ -721,10 +718,7 @@ fn preserves_cell_field_class_in_projection() {
     assert_eq!(
         built,
         [
-            Class::Bounded(barb::Bounds {
-                low: 0,
-                high: Some(511)
-            }),
+            Class::Bounded(barb::Bounds::new(0, Some(511))),
             Class::fixed(0),
             Class::Cell(CELLS)
         ],

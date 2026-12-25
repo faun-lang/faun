@@ -62,23 +62,12 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn signature(&mut self, signature: &s::SignatureDecl) {
         let tree = self.tree;
-        for &parameter in &tree[signature.parameters] {
-            self.ty(parameter);
-        }
-        self.ty(signature.result);
+        self.signature_type(&signature.ty);
         for constraint in &tree[signature.constraints] {
             match constraint {
-                s::Constraint::Member {
-                    variable,
-                    parameters,
-                    result,
-                    ..
-                } => {
+                s::Constraint::Member { variable, ty, .. } => {
                     self.variables.insert(variable.text(self.source).to_owned());
-                    for &parameter in &tree[*parameters] {
-                        self.ty(parameter);
-                    }
-                    self.ty(*result);
+                    self.signature_type(ty);
                 }
                 s::Constraint::Alias { arguments, .. } => {
                     for &argument in &tree[*arguments] {
@@ -87,6 +76,14 @@ impl Walk<'_> {
                 }
             }
         }
+    }
+
+    fn signature_type(&mut self, ty: &s::SignatureType) {
+        let tree = self.tree;
+        for &parameter in &tree[ty.parameters] {
+            self.ty(parameter);
+        }
+        self.ty(ty.result);
     }
 
     fn ty(&mut self, ty: s::TypeId) {

@@ -10,7 +10,6 @@ use crate::Options;
 use crate::machine::Allocated;
 use crate::system::System;
 use barb::index::Range;
-use faun_regalloc::FunctionId;
 use faun_regalloc::layout;
 use faun_regalloc::registers::{self, Code};
 use lower::COPY_SCRATCH;
@@ -55,12 +54,12 @@ const ALLOCATABLE_REGISTERS: [Reg; 30] = [
 ];
 
 pub(super) fn allocate(
-    selected: &Selected,
+    selection: &crate::system::Selection,
     source: &faun_machine::ir::Program,
-    entry: FunctionId,
     options: Options,
     system: &mut dyn System,
 ) -> Result<Allocated, String> {
+    let selected = &selection.selected;
     let code = code(selected, options.frame_pointers);
     let (liveness, allocation) = registers::allocate(&code)?;
     let order = layout::order(&code);
@@ -69,12 +68,12 @@ pub(super) fn allocate(
             selected,
             chunks: source.byte_chunks(),
             source,
-            nonzero_divisors: &faun_machine::ir::nonzero_divisors(source),
+            facts: &selection.facts,
             liveness: &liveness,
             allocation: &allocation,
             order: &order,
         },
-        entry,
+        selection.entry,
         options,
         system,
     )

@@ -24,7 +24,7 @@ use super::copy::{self, Scope};
 use super::program::FunctionBody;
 use super::recognised::Recognised;
 use super::scoped::{self, Callers, Origin, is_empty};
-use super::sequence::SequenceConstructors;
+use super::sequence::{self, SequenceConstructors};
 use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, Range, SequenceOperation, TypeId,
     TypeShape,
@@ -144,7 +144,7 @@ impl Walk {
                 source != accumulator && params[source] == params[accumulator]
             })
             .find_map(|(source, accumulator)| {
-                let shape = super::sequence::sequence(program, params[source])?;
+                let shape = sequence::sequence(program, params[source])?;
                 let order = Order::of(program, body, accumulator);
                 let mut reader = Reader {
                     order,
@@ -381,13 +381,7 @@ impl Counted {
     /// run, so that it can take the slice at the end of each run.
     fn for_walk(program: &mut Program, recognised: &Recognised, walk: &Walk) -> Option<Self> {
         let list = walk.list;
-        let lengths = recognised.sequence_over(program, SequenceOperation::Length, &[list]);
-        let count = match lengths {
-            Some(length) => program.function(length).result,
-            None => (0..program.types().len())
-                .map(TypeId::at)
-                .find(|&ty| matches!(super::type_shape(program, ty), TypeShape::Natural { .. }))?,
-        };
+        let count = sequence::count_type(program, recognised, list)?;
         let TypeShape::Natural {
             empty: zero,
             push: succ,
@@ -396,16 +390,7 @@ impl Counted {
         else {
             return None;
         };
-        let take = recognised
-            .sequence_over(program, SequenceOperation::Take, &[list, count])
-            .or_else(|| {
-                let reverse = recognised.sequence_over(
-                    program,
-                    SequenceOperation::ReverseOnto,
-                    &[list, list],
-                )?;
-                Some(super::sequence::write_take(program, list, count, reverse))
-            })?;
+        let take = sequence::find_or_write(program, recognised, &sequence::TAKE, &[list, count]);
         let (function, single) = walk.declare(program, count);
         Some(Self {
             single,

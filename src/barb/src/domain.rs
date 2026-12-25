@@ -228,10 +228,7 @@ impl Orders {
         if hi < 0 || hi < Bound::from(low) {
             return Bounds::NOTHING;
         }
-        Bounds {
-            low,
-            high: u64::try_from(hi).ok(),
-        }
+        Bounds::new(low, u64::try_from(hi).ok())
     }
 
     pub(super) fn forget(&mut self, value: usize) {
@@ -360,7 +357,7 @@ mod tests {
     fn settled() -> Orders {
         let mut orders = Orders::top(3);
         for (value, high) in [(0, Some(9)), (1, Some(9)), (2, None)] {
-            orders.introduce(value, Bounds { low: 0, high });
+            orders.introduce(value, Bounds::new(0, high));
         }
         orders.settle();
         orders
@@ -382,13 +379,7 @@ mod tests {
     #[test]
     fn names_every_value_after_joining_what_cannot_be() {
         let (mut orders, mut never) = (settled(), settled());
-        assert!(!never.narrow(
-            0,
-            Bounds {
-                low: 10,
-                high: None
-            }
-        ));
+        assert!(!never.narrow(0, Bounds::new(10, None)));
         orders.join(&never);
         assert_eq!(orders.moved().take(3).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(orders, settled());
