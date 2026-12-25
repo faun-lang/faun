@@ -119,6 +119,10 @@ const REDUCTION: &[Pass<Lowered>] = &[
             super::steady_words::steady_words(p, machine.word?)
         })
     }),
+    // A sum only compared with a number is not added.
+    ("word-sums", |program, machine| {
+        swept(program, |p| super::word_sums::word_sums(p, machine.word?))
+    }),
     // A sum only asked whether it is a small index is one of words.
     ("index-sums", |program, machine| {
         rewritten(program, |p| super::index_sums::index_sums(p, machine.word?))

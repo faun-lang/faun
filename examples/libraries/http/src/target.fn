@@ -1,0 +1,127 @@
+# What a request's target names (RFC 9112, 3.2).
+
+import hex {is_hex_digit, hex_value}
+import header {lowercase}
+import method {Method.*}
+
+export {Target, read_target, target_parts, query_pairs}
+
+# The host is there where the target names one, which then counts and not the
+# header (RFC 9112, 3.2.2).
+Target = {
+  host: Result(Str, [Missing]), path: Str, segments: List(Str), query: List((Str, Str))
+}
+
+# Reads the target of a request, in a form that its method allows.
+read_target : (Method, Str) -> Result(Target, [MalformedRequestLine])
+read_target(method, target) -> (
+  is_allowed = method is (
+    Connect then has_port(target)
+    Options if target == "*" then True
+    _ then target.starts_with("/") | absolute(target).is_ok()
+  )
+  is_allowed & target.to_utf8().all(|byte| byte > ' ' & byte < 127)
+    else return Error(MalformedRequestLine)
+  Ok(target_parts(target))
+)
+expect read_target(Get, "/a").map(.path) == Ok("/a")
+expect read_target(Get, "http://b/a").map(.host) == Ok(Ok("b"))
+expect read_target(Options, "*").is_ok() & read_target(Connect, "a:443").is_ok()
+expect [
+  (Get, "*"),
+  (Get, "a"),
+  (Get, ""),
+  (Get, "/é"),
+  (Get, "/\t"),
+  (Get, "http:/a"),
+  (Connect, "/a"),
+  (Connect, "a:"),
+  (Connect, "a:x"),
+  (Connect, "a:65536"),
+].all(|(method, target)| read_target(method, target).is_error())
+
+has_port : Str -> Bool
+has_port(authority) -> authority.split(":") is [_, *_, port]
+  & U16.from_str(port).is_ok()
+  & !port.starts_with("+")
+
+# The host in a target that is a whole URI, and what follows it.
+absolute : Str -> Result((Str, Str), [NotAbsolute])
+absolute(target) -> (
+  {before: scheme, after} = target.split_once("://").set_error(NotAbsolute)?
+  lowercase(scheme) is ("http" | "https") else return Error(NotAbsolute)
+  rest = after.to_utf8()
+  host = rest.keep_while(|byte| byte != '/' & byte != '?')
+  Result.map2(Str.from_utf8(host), Str.from_utf8(rest.drop(host.size())), |name, local|
+    (name, local)
+  ).set_error(NotAbsolute)
+)
+expect absolute("HTTP://a.b:80/c?d") == Ok(("a.b:80", "/c?d"))
+expect absolute("http://a?b") == Ok(("a", "?b"))
+expect absolute("/a?b=http://c") == Error(NotAbsolute)
+
+# The parts of a target, each decoded once divided, so that an escaped `/` or
+# `&` divides nothing.
+target_parts : Str -> Target
+target_parts(target) if target.starts_with("/") then local_parts(target)
+target_parts(target) -> absolute(target) is (
+  Ok((host, local)) then {
+    host: Ok(host), *local_parts(if local.starts_with("/") then local else "/${local}")
+  }
+  Error(NotAbsolute) then local_parts(target)
+)
+expect target_parts("/users/42%20x/?tab=posts&q=a+b%21&flag") == {
+  host: Error(Missing),
+  path: "/users/42 x/",
+  segments: ["users", "42 x"],
+  query: [("tab", "posts"), ("q", "a b!"), ("flag", "")],
+}
+expect target_parts("http://a/b?c")
+  == {host: Ok("a"), path: "/b", segments: ["b"], query: [("c", "")]}
+expect target_parts("http://a?c").path == "/"
+expect target_parts("/%3F%2F?x%3Dy=%26")
+  == {host: Error(Missing), path: "/?/", segments: ["?/"], query: [("x=y", "&")]}
+
+local_parts : Str -> Target
+local_parts(local) -> (
+  {before: path, after: query} = local.split_once("?").ok_or({before: local, after: ""})
+  segments = path.split("/")
+    .drop_if(.is_empty())
+    .map(|segment| unescape(segment, KeepPlus))
+  {
+    host: Error(Missing),
+    path: unescape(path, KeepPlus),
+    segments,
+    query: query_pairs(query),
+  }
+)
+
+# The pairs of a query, or of a form's body.
+query_pairs : Str -> List((Str, Str))
+query_pairs(query) -> query.split("&").drop_if(.is_empty()).map(|pair| (
+  {before: name, after: value} = pair.split_once("=").ok_or({before: pair, after: ""})
+  (unescape(name, PlusIsSpace), unescape(value, PlusIsSpace))
+))
+expect query_pairs("q=a?b=c&&=x&flag&empty=")
+  == [("q", "a?b=c"), ("", "x"), ("flag", ""), ("empty", "")]
+
+# The text with each `%XX` replaced by the byte it stands for. A `%` without two
+# digits stays, and so does the whole text where the bytes are not UTF-8.
+unescape : (Str, [KeepPlus, PlusIsSpace]) -> Str
+unescape(text, _) if !text.to_utf8().any(|byte| byte == '%' | byte == '+') then text
+unescape(text, plus) ->
+  Str.from_utf8(unescape_onto([], text.to_utf8(), plus)).ok_or(text)
+expect unescape("a%2Fb+c", KeepPlus) == "a/b+c"
+expect unescape("a%2Fb+c", PlusIsSpace) == "a/b c"
+expect ["100%", "%4", "%zz", "%FF"].all(|text| unescape(text, KeepPlus) == text)
+expect unescape("%%41", KeepPlus) == "%A"
+
+unescape_onto : (List(U8), List(U8), [KeepPlus, PlusIsSpace]) -> List(U8)
+unescape_onto(out, [], _) -> out
+unescape_onto(out, ['%', high, low, *rest], plus)
+  if is_hex_digit(high) & is_hex_digit(low) then unescape_onto(
+    out.append(U8.wrap(hex_value(high) * 16 + hex_value(low))), rest, plus
+  )
+unescape_onto(out, ['+', *rest], PlusIsSpace) ->
+  unescape_onto(out.append(' '), rest, PlusIsSpace)
+unescape_onto(out, [byte, *rest], plus) -> unescape_onto(out.append(byte), rest, plus)

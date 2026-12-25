@@ -71,6 +71,12 @@ pub(super) enum Evaluation {
     Operation(Operation, ComparisonTags),
 }
 
+impl Evaluation {
+    pub(super) fn body(block: Block) -> Self {
+        Self::Body(Box::new(block))
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Block {
     pub statements: Vec<Statement>,
@@ -336,7 +342,7 @@ pub(super) fn extract(
                         params: params.len(),
                         tested: &mut tested,
                     };
-                    Evaluation::Body(Box::new(reading.block(body)))
+                    Evaluation::body(reading.block(body))
                 }
             };
             Function {

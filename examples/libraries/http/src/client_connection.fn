@@ -1,0 +1,420 @@
+# The client's side of a connection (RFC 9112), with no input or output.
+
+import body {Body.*, chunked, decode, content_length, transfer_coding}
+import header {
+  Header,
+  Section,
+  new_section,
+  read_section,
+  connection_options,
+  is_token,
+  is_field_value,
+  has_name,
+  write_header,
+  write_headers,
+}
+import limits {Limits, default_limits}
+import line {take_line}
+import method {Method.*}
+import request {Request, request_to}
+import response {Response}
+import target {read_target}
+
+export {ClientConnection, ResponseEvent, ResponseFailure}
+
+# What a server sent. A response comes with its body still empty, and then the
+# pieces of its body and the body's end with its trailers follow. `Interim` is a
+# response such as `100 Continue`, before the one to the request. `Switched` is
+# the last event where the server left HTTP, with the bytes that came after its
+# response. A failure is the last event too.
+ResponseEvent = [
+  Interim(Response),
+  Responded(Response),
+  Data(List(U8)),
+  Finished(List(Header)),
+  Switched(Response, List(U8)),
+  Failed(ResponseFailure),
+]
+
+# Why what a server sent is not a response to read.
+ResponseFailure = [
+  MalformedStatusLine,
+  UnsupportedVersion,
+  MalformedHeader,
+  HeadTooLarge,
+  # The headers contradict each other about where the body ends.
+  InvalidLength,
+  # The body has a transfer coding besides `chunked`.
+  UnsupportedCoding,
+  MalformedChunk,
+  BodyTooLarge,
+  # There was no request to respond to.
+  Unrequested,
+  # The server switched to a protocol that the request did not offer.
+  Unoffered,
+  # The stream ended before the response did.
+  Truncated,
+]
+
+Receiving = [Start, Headers(StatusLine, Section), Content(Body), Nothing]
+
+# A response's first line. `is_1_1` is as in a request's.
+StatusLine = {status: Nat, is_1_1: Bool}
+
+# What a response depends on in its request.
+Sent = {method: Method, offers_upgrade: Bool}
+
+# When the connection ends: never yet, after what was sent is responded to, or
+# after the response that is being read.
+Ending = [Never, AfterSent, AfterResponse]
+
+# The client's side of one connection to a host. `send` returns a request's
+# pieces of bytes, and `receive` takes what the server sends, however it was
+# split. Requests may be sent before earlier ones are responded to, and the
+# responses come in the same order.
+ClientConnection : {
+  host: Str,
+  limits: Limits,
+  receiving: Receiving,
+  # The requests that have no whole response yet.
+  sent: List(Sent),
+  ending: Ending,
+  unread: List(U8),
+  # How many bytes of `unread` were searched for the end of a line.
+  searched: Nat,
+}.(
+  # Returns a connection on which nothing was sent, to a host such as
+  # `"example.org"` or `"127.0.0.1:8080"`, which is the `Host` of a request that
+  # has none.
+  with_limits : (Str, Limits) -> ClientConnection
+  with_limits(host, limits) -> ClientConnection({
+    host, limits, receiving: Start, sent: [], ending: Never, unread: [], searched: 0
+  })
+
+  # Sends a request, by its method, target, headers and body.
+  #
+  # Fails with `Closed` once a request or a response has asked for the
+  # connection to end. A header that the connection writes itself, or whose name
+  # or value would break its line, is `Error(InvalidHeader(name))`.
+  send : (ClientConnection, Request) -> Result(
+    (ClientConnection, List(List(U8))), [Closed, InvalidTarget, InvalidHeader(Str)]
+  )
+  send(connection, request) -> (
+    connection.ending is Never else return Error(Closed)
+    name = request.method.name()
+    is_token(name.to_utf8()) & read_target(request.method, request.target).is_ok()
+      else return Error(InvalidTarget)
+    start = "${name} ${request.target} HTTP/1.1\r\n".to_utf8()
+    hosted =
+      if request.headers.any(|(other, _)| has_name(other, "host")) then start
+      else write_headers(start, [("Host", connection.host)])?
+    head = write_headers(hosted, request.headers)?
+    sized =
+      if request.body.is_empty() & ![Post, Put, Patch].contains(request.method) then
+        head
+      else write_header(head, "Content-Length", request.body.size().inspect())
+    options = connection_options(request.headers)
+    sent = connection.sent.append({
+      method: request.method, offers_upgrade: options.contains("upgrade")
+    })
+    Ok((
+      ClientConnection({
+        sent,
+        ending: if options.contains("close") then AfterSent else Never,
+        *connection,
+      }),
+      [
+        sized.concat("\r\n".to_utf8()),
+        *(if request.body.is_empty() then [] else [request.body]),
+      ],
+    ))
+  )
+  expect ClientConnection.with_limits("a", default_limits)
+    .send(request_to(Get, "/b"))
+    .map(|(_, pieces)| pieces) == Ok(["GET /b HTTP/1.1\r\nHost: a\r\n\r\n".to_utf8()])
+  expect ClientConnection.with_limits("a", default_limits)
+    .send(request_to(Get, "/b c"))
+    .map(|(_, pieces)| pieces) == Error(InvalidTarget)
+
+  # Reads what the server sent, and returns the events it completes.
+  receive : (ClientConnection, List(U8)) -> (ClientConnection, List(ResponseEvent))
+  receive(connection, bytes) -> read_on(
+    ClientConnection({unread: connection.unread.concat(bytes), *connection}), []
+  )
+
+  # Reads the end of the stream, which ends a body whose size the server did not
+  # say, and is a failure within any other response.
+  receive_end : ClientConnection -> (ClientConnection, List(ResponseEvent))
+  receive_end(connection) -> (
+    ended = ClientConnection({
+      receiving: Nothing, sent: [], ending: AfterResponse, unread: [], *connection
+    })
+    (ended, connection.receiving is (
+      Nothing then []
+      Start if connection.sent.is_empty() then []
+      Content(UntilEnd(_)) then [Finished([])]
+      _ then [Failed(Truncated)]
+    ))
+  )
+
+  # Returns whether the server responds to nothing more, so that the stream
+  # should be closed. Requests with no response yet get none.
+  is_over : ClientConnection -> Bool
+  is_over(connection) -> connection.receiving is Nothing
+)
+
+read_on :
+  (ClientConnection, List(ResponseEvent)) -> (ClientConnection, List(ResponseEvent))
+read_on(connection, events) -> connection.receiving is (
+  Start if connection.unread.is_empty() then (connection, events)
+  Start if connection.sent.is_empty() then failed(connection, events, Unrequested)
+  Start then
+    take_line(connection.unread, connection.searched, connection.limits.head) is (
+      Ok((line, rest)) then read_status_line(line) is (
+        Ok(read) then read_on(
+          go_on_with(
+            connection,
+            Headers(read, new_section(connection.limits.head - line.size() - 2)),
+            rest,
+          ),
+          events,
+        )
+        Error(failure) then failed(connection, events, failure)
+      )
+      Error(Incomplete) then (wait_with(connection, Start, connection.unread), events)
+      Error(TooLong) then failed(connection, events, HeadTooLarge)
+      Error(BareLineFeed) then failed(connection, events, MalformedStatusLine)
+    )
+  Headers(line, section) then
+    read_section(section, connection.unread, connection.searched, JoinFolded) is (
+      Ok((headers, rest)) then read_head(connection, events, line, headers, rest)
+      Error(Unfinished(read, left)) then
+        (wait_with(connection, Headers(line, read), left), events)
+      Error(TooLong) then failed(connection, events, HeadTooLarge)
+      Error(MalformedHeader) then failed(connection, events, MalformedHeader)
+    )
+  Content(body) then read_content(connection, events, body)
+  Nothing then (ClientConnection({unread: [], *connection}), events)
+)
+
+# The connection with bytes that were not searched yet.
+go_on_with : (ClientConnection, Receiving, List(U8)) -> ClientConnection
+go_on_with(connection, receiving, unread) ->
+  ClientConnection({receiving, unread, searched: 0, *connection})
+
+# The connection with bytes that end nothing until more come.
+wait_with : (ClientConnection, Receiving, List(U8)) -> ClientConnection
+wait_with(connection, receiving, unread) ->
+  ClientConnection({receiving, unread, searched: unread.size(), *connection})
+
+read_status_line :
+  List(U8) -> Result(StatusLine, [MalformedStatusLine, UnsupportedVersion])
+read_status_line(line) -> line is (
+  ['H', 'T', 'T', 'P', '/', major, '.', minor, ' ', a, b, c, *reason] if [
+    major, minor, a, b, c
+  ].all(.is_ascii_digit())
+    & (reason is [] | reason.first() == Ok(' '))
+    & is_field_value(reason) then (
+    major == '1' else return Error(UnsupportedVersion)
+    Ok({status: Nat.from_utf8([a, b, c]).ok_or(0), is_1_1: minor != '0'})
+  )
+  _ then Error(MalformedStatusLine)
+)
+expect read_status_line("HTTP/1.1 200 OK".to_utf8()) == Ok({status: 200, is_1_1: True})
+expect ["HTTP/1.0 404 ", "HTTP/1.0 404"].all(|line|
+  read_status_line(line.to_utf8()) == Ok({status: 404, is_1_1: False})
+)
+expect [
+  "", "HTTP/1.1 20", "HTTP/1.1  200", "HTTP/1.1 2000", "HTTP/1.1 200 O\rK", "ICY 200 OK"
+].all(|line| read_status_line(line.to_utf8()) == Error(MalformedStatusLine))
+expect read_status_line("HTTP/2.0 200 OK".to_utf8()) == Error(UnsupportedVersion)
+
+read_head : (
+  ClientConnection, List(ResponseEvent), StatusLine, List(Header), List(U8)
+) -> (ClientConnection, List(ResponseEvent))
+read_head(connection, events, {status, is_1_1}, headers, rest) -> (
+  request = connection.sent.first().ok_or({method: Get, offers_upgrade: False})
+  response = {status, headers, body: []}
+  if status == 101 & !request.offers_upgrade return
+    failed(connection, events, Unoffered)
+  if status == 101 | (request.method == Connect & status >= 200 & status < 300) return (
+    (
+      ClientConnection({
+        sent: [], ending: AfterResponse, *go_on_with(connection, Nothing, [])
+      }),
+      events.append(Switched(response, rest)),
+    )
+  )
+  if status < 200 return
+    read_on(go_on_with(connection, Start, rest), events.append(Interim(response)))
+  response_body(request.method, status, headers, connection.limits) is (
+    Ok(body) then (
+      options = connection_options(headers)
+      is_closing = options.contains("close")
+        | body is UntilEnd(_)
+        | (!is_1_1 & (!options.contains("keep-alive") | body is Chunked(_, _, _)))
+      told = ClientConnection({
+        ending: if is_closing then AfterResponse else connection.ending, *connection
+      })
+      read_content(
+        go_on_with(told, Content(body), rest), events.append(Responded(response)), body
+      )
+    )
+    Error(failure) then failed(connection, events, failure)
+  )
+)
+
+# How a response's body is delimited (RFC 9112, 6.3).
+response_body : (Method, Nat, List(Header), Limits) ->
+  Result(Body, [InvalidLength, UnsupportedCoding, BodyTooLarge])
+response_body(method, status, headers, limits)
+  if method == Head | status == 204 | status == 304 then Ok(Sized(0))
+  else (transfer_coding(headers), content_length(headers)) is (
+    (ChunkedCoding, Error(Missing)) then Ok(chunked(limits))
+    (NoCoding, Error(Missing)) then Ok(UntilEnd(limits.body))
+    (NoCoding, Ok(size)) if size <= limits.body then Ok(Sized(size))
+    (NoCoding, Ok(_) | Error(BodyTooLarge)) then Error(BodyTooLarge)
+    (UnsupportedCoding | Undelimited, _) then Error(UnsupportedCoding)
+    _ then Error(InvalidLength)
+  )
+
+read_content : (ClientConnection, List(ResponseEvent), Body) ->
+  (ClientConnection, List(ResponseEvent))
+read_content(connection, events, body) -> (
+  {pieces, state} = decode(body, connection.unread, connection.searched)
+  read = events.concat(pieces.map(|piece| Data(piece)))
+  state is (
+    Ended(trailers, rest) then
+      responded(connection, read.append(Finished(trailers)), rest)
+    Continues(left, unread) then (wait_with(connection, Content(left), unread), read)
+    Broken(error) then failed(connection, read, error)
+  )
+)
+
+responded : (ClientConnection, List(ResponseEvent), List(U8)) ->
+  (ClientConnection, List(ResponseEvent))
+responded(connection, events, rest) -> (
+  sent = connection.sent.drop(1)
+  is_last = connection.ending is (
+    Never then False
+    AfterSent then sent.is_empty()
+    AfterResponse then True
+  )
+  next = ClientConnection({sent, *connection})
+  if is_last then (go_on_with(next, Nothing, []), events)
+  else read_on(go_on_with(next, Start, rest), events)
+)
+
+failed : (ClientConnection, List(ResponseEvent), ResponseFailure) ->
+  (ClientConnection, List(ResponseEvent))
+failed(connection, events, failure) -> (
+  ClientConnection({
+    sent: [], ending: AfterResponse, *go_on_with(connection, Nothing, [])
+  }),
+  events.append(Failed(failure)),
+)
+
+# What a client is told where it sends the requests and then receives the text,
+# the same wherever the text is divided, and byte by byte.
+converse : (List(Request), Str) -> List(Str)
+converse(requests, received) -> (
+  bytes = received.to_utf8()
+  whole = conversation(requests, [bytes])
+  is_same = List.range(bytes.size()).all(|at|
+    conversation(requests, [bytes.keep(at), bytes.drop(at)]) == whole
+  )
+    & conversation(requests, bytes.map(|byte| [byte])) == whole
+  if is_same then whole else ["depends on how it is divided"]
+)
+
+# Each event on a line, with the pieces of a body joined.
+conversation : (List(Request), List(List(U8))) -> List(Str)
+conversation(requests, reads) -> (
+  start = requests.fold(
+    ClientConnection.with_limits("a", {head: 80, body: 8}),
+    |connection, request|
+      connection.send(request).map(|(sent, _)| sent).ok_or(connection),
+  )
+  (connection, events) = reads.fold((start, []), |(connection, events), bytes| (
+    (next, more) = connection.receive(bytes)
+    (next, events.concat(more))
+  ))
+  (_, last) = connection.receive_end()
+  events.concat(last).fold([], add_event)
+)
+
+add_event : (List(Str), ResponseEvent) -> List(Str)
+add_event([*before, line], Data(piece))
+  if !line.ends_with(")") then [*before, line.concat(Str.from_utf8(piece).ok_or("?"))]
+add_event(lines, event) -> event is (
+  Interim(response) then lines.append("Interim(${response.status})")
+  Responded(response) then lines.append("${response.status} ${response.headers} ")
+  Data(_) then lines.append("Data()")
+  Finished(trailers) then lines.append("Finished(${trailers})")
+  Switched(response, rest) then lines.append("Switched(${response.status})")
+  Failed(failure) then lines.append("Failed(${failure})")
+)
+
+get : Request
+get = request_to(Get, "/")
+
+expect converse([get], "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+  == ["200 [(\"content-length\", \"2\")] hi", "Finished([])"]
+expect converse(
+  [get],
+  "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nh\r\n1\r\ni\r\n0\r\nT: 1\r\n\r\n",
+) == [
+  "Interim(100)",
+  "200 [(\"transfer-encoding\", \"chunked\")] hi",
+  "Finished([(\"t\", \"1\")])",
+]
+expect converse([get], "HTTP/1.1 200 OK\r\nA: b\r\n  c\r\n\r\nhi")
+  == ["200 [(\"a\", \"b c\")] hi", "Finished([])"]
+expect converse(
+  [request_to(Head, "/"), get],
+  "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nHTTP/1.1 304\r\n\r\n",
+) == ["200 [(\"content-length\", \"9\")] ", "Finished([])", "304 [] ", "Finished([])"]
+
+# The last request may ask for the connection to end while the first has no
+# response, and a server may end it before the last.
+expect converse(
+  [get, {headers: [("Connection", "close")], *get}],
+  "HTTP/1.1 204\r\n\r\nHTTP/1.1 204\r\n\r\nHTTP/1.1 204\r\n\r\n",
+).size() == 4
+expect converse(
+  [get, get], "HTTP/1.1 204\r\nConnection: close\r\n\r\nHTTP/1.1 204\r\n\r\n"
+).size() == 2
+
+expect converse([], "HTTP/1.1 200 OK\r\n") == ["Failed(Unrequested)"]
+expect converse([get], "HTTP/1.1 101\r\nUpgrade: x\r\n\r\n") == ["Failed(Unoffered)"]
+expect converse(
+  [{headers: [("Connection", "Upgrade"), ("Upgrade", "x")], *get}],
+  "HTTP/1.1 101\r\n\r\n",
+) == ["Switched(101)"]
+expect (
+  (connection, _) = ClientConnection.with_limits("a", default_limits)
+    .send({method: Connect, *request_to(Get, "a:1")})
+    .ok_or((ClientConnection.with_limits("a", default_limits), []))
+  (switched, events) = connection.receive(
+    "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\ntunnel".to_utf8()
+  )
+  switched.is_over()
+    & events == [Switched(
+      {status: 200, headers: [("content-length", "1")], body: []}, "tunnel".to_utf8()
+    )]
+)
+expect converse([get], "") == ["Failed(Truncated)"]
+expect converse([], "") == []
+expect converse([get], "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nh")
+  == ["200 [(\"content-length\", \"2\")] h", "Failed(Truncated)"]
+expect converse([get], "HTTP/1.1 200 OK\r\nA : b\r\n") == ["Failed(MalformedHeader)"]
+expect converse([get], "HTTP/1.1 200 OK\r\n\r\n123456789")
+  == ["200 [] 12345678", "Failed(BodyTooLarge)"]
+expect [
+  ("Content-Length: 1\r\nContent-Length: 2", InvalidLength),
+  ("Content-Length: 1\r\nTransfer-Encoding: chunked", InvalidLength),
+  ("Content-Length: 9", BodyTooLarge),
+  ("Transfer-Encoding: gzip", UnsupportedCoding),
+].all(|(headers, failure)|
+  converse([get], "HTTP/1.1 200 OK\r\n${headers}\r\n\r\n") == ["Failed(${failure})"]
+)

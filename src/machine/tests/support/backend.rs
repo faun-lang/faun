@@ -182,7 +182,8 @@ const EXAMPLES: [&str; 10] = [
 ///
 /// A print that cannot be written ends the program with status 1, so
 /// "hello" checks its write and calls `exit`: 1 byte on x86-64, 11 on the
-/// 6502 and 65 on wasm32.
+/// 6502 and 65 on wasm32. Waiting where standard output is full and never
+/// waits is another 43 on x86-64.
 ///
 /// Two programs are baselines, and the programs that read what they read
 /// are recorded by what they add to them. The rungs that read the count
@@ -195,7 +196,7 @@ const SIZES: &[(&str, [isize; 3])] = &[
     // Targets with ample code space build the argument list with a buffer
     // begun for its first element, managed queue compaction and inline append.
     ("reading the count", [6408, 3378, 4556]),
-    ("an empty write", [179, 64, 203]),
+    ("an empty write", [278, 64, 203]),
     // The ladder, as the compiler builds it: a rise is the compiler getting
     // worse at the one thing small enough to read. Where the count is read,
     // a rung's arm that leaves early now lies past the loop that builds the
@@ -210,7 +211,7 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("the count and more", [8, 29, 29]),
     ("a shared intermediate", [8, 37, 41]),
     ("a count down", [64, 67, 95]),
-    ("a greeting", [178, 51, 137]),
+    ("a greeting", [249, 51, 137]),
     // Built at the tier a target reads, as the rest are.
     ("two and two", [132, 40, 99]),
     ("hello world", [179, 61, 138]),
@@ -236,7 +237,7 @@ const SIZES: &[(&str, [isize; 3])] = &[
     ("width", [12, 35, 15]),
     ("argc", [14, 41, 28]),
     ("expressions", [14, 39, 21]),
-    ("hello", [232, 201, 311]),
+    ("hello", [308, 201, 311]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
     ("runtime Mul", [167, 209, 142]),

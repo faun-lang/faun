@@ -3,11 +3,12 @@
 //! A program that uses only what several hosts share builds for each of
 //! them, so each shared method needs one type everywhere. Each file under
 //! `host-surface/` writes out a tier with every method's type: the streams
-//! every host has, what a host with an operating system adds, and sockets.
-//! Each target in a tier checks its file and each target outside it rejects
-//! it, so a method that drifts on one host, or a host that gains or loses a
-//! tier, fails here rather than in a program that ran elsewhere. What only
-//! one host has, such as its own plumbing, is not checked here.
+//! every host has, what a host with an operating system adds, sockets,
+//! tasks, workers and cores. Each target in a tier checks its file and each target
+//! outside it rejects it, so a method that drifts on one host, or a host that
+//! gains or loses a tier, fails here rather than in a program that ran
+//! elsewhere. What only one host has, such as its own plumbing, is not checked
+//! here.
 
 use crate::support;
 use crate::support::{Ran, faun};
@@ -29,7 +30,7 @@ fn targets() -> Vec<String> {
     targets
 }
 
-const TIERS: [(&str, &[&str]); 3] = [
+const TIERS: [(&str, &[&str]); 6] = [
     (
         "streams",
         &[
@@ -50,6 +51,9 @@ const TIERS: [(&str, &[&str]); 3] = [
         ],
     ),
     ("network", &["x86_64-linux", "aarch64-macos"]),
+    ("tasks", &["x86_64-linux", "aarch64-macos"]),
+    ("workers", &["x86_64-linux"]),
+    ("cores", &["x86_64-linux"]),
 ];
 
 #[test]
@@ -113,6 +117,7 @@ fn target_expectations_hold() {
         "shared/shared.fn",
         "x86_64-linux/host.fn",
         "x86_64-windows/text.fn",
+        "x86_64-windows/environment.fn",
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["test"])
@@ -183,16 +188,27 @@ fn copied_target_modules_agree() {
     let targets = targets();
     // sim65 has nothing that reads or writes at a place in a file.
     let hosted = ["x86_64-windows", "wasm32-wasi"];
-    // Only the hosts with a network can watch standard input.
+    // Only the hosts with a network have tasks, and can watch standard input.
     let networked = ["x86_64-linux", "aarch64-macos"];
     let everywhere: Vec<_> = targets.iter().map(String::as_str).collect();
+    let without_tasks: Vec<_> = everywhere
+        .iter()
+        .copied()
+        .filter(|target| !networked.contains(target))
+        .collect();
     for (module, among) in [
-        ("streams.fn", &networked[..]),
-        ("streams.fn", &[&hosted[..], &["mos6502-sim65"]].concat()),
+        (
+            "streams.fn",
+            &[&hosted[..], &["mos6502-sim65"]].concat()[..],
+        ),
         ("files.fn", &[hosted, networked].concat()),
-        ("clocks.fn", &everywhere),
+        ("streams.fn", &networked),
+        ("clocks.fn", &without_tasks),
+        ("clocks.fn", &networked),
+        ("tasks.fn", &networked),
+        ("orders.fn", &networked),
         ("entropy.fn", &everywhere),
-        ("network.fn", &networked),
+        ("environment.fn", &networked),
         ("paths.fn", &networked),
     ] {
         let copies: Vec<_> = among

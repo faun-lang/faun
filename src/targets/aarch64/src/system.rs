@@ -12,6 +12,7 @@
 
 mod objc;
 
+use crate::ARG_COUNT;
 use crate::import::Import;
 use crate::machine::Reg;
 use crate::select::{Arm64, Counter, Extra, Foreign, Opcode};
@@ -51,12 +52,13 @@ pub(crate) type Body = fn(&mut Builder<'_, '_>, &[VReg]) -> VReg;
 /// Each routine's name, in the target's Faun package or as the compiler
 /// calls it, and what builds it.
 pub(crate) const ROUTINES: &[(&str, Body)] = &[
-    ("write!", checked::<SYS_WRITE>),
+    ("write!", write),
     ("read!", checked::<3>),
     ("close!", checked::<6>),
     ("read_at!", read_at),
-    ("write_at!", checked::<154>),
+    ("write_at!", write_at),
     ("open!", open),
+    ("sync!", checked::<95>),
     ("rename_in!", rename_in),
     ("remove_in!", remove_in),
     ("size!", size),
@@ -68,6 +70,8 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("grow", grow),
     ("argument_count!", argument_count),
     ("argument_byte!", argument_byte),
+    ("has_environment_entry!", has_environment_entry),
+    ("environment_byte!", environment_byte),
     ("socket!", checked::<97>),
     ("accept_from!", checked::<30>),
     ("control!", checked::<92>),
@@ -76,15 +80,20 @@ pub(crate) const ROUTINES: &[(&str, Body)] = &[
     ("listen!", checked::<106>),
     ("connect!", checked::<98>),
     ("shut!", checked::<134>),
-    ("wait_ready!", wait_ready),
+    ("poll!", poll),
+    ("wait_readable!", wait_for::<POLLIN>),
+    ("wait_writable!", wait_for::<POLLOUT>),
     ("connection_error!", connection_error),
-    ("address!", address),
+    ("address!", address::<SYS_GETSOCKNAME>),
+    ("peer_address!", address::<SYS_GETPEERNAME>),
     ("send_to!", send_to),
     ("receive_from!", receive_from),
     ("poller!", checked::<362>),
     ("watch!", watch),
     ("events!", events),
     ("signal_action!", signal_action),
+    ("is_tried!", is_tried),
+    ("set_tried!", set_tried),
     ("class!", objc::class),
     ("selector!", objc::selector),
     ("send!", objc::send),
@@ -148,6 +157,16 @@ impl<'s, 'a> Builder<'s, 'a> {
 
     fn subtract(&mut self, left: VReg, right: VReg) -> VReg {
         self.binary(Opcode::Subtract, left, right)
+    }
+
+    /// The value, or `most` where it is more, which `subs` and `csel` find.
+    fn at_most(&mut self, value: VReg, most: u64) -> VReg {
+        if self.constant(value).is_some_and(|value| value <= most) {
+            return value;
+        }
+        let most = self.word(most);
+        let past = self.binary(Opcode::Monus, value, most);
+        self.subtract(value, past)
     }
 
     fn multiply(&mut self, left: VReg, right: VReg) -> VReg {
@@ -283,6 +302,9 @@ impl<'s, 'a> Builder<'s, 'a> {
 
     /// Calls `import` under the C convention with `integers` in x0 up and
     /// the patterns of `floats` in d0 up, answering in x0.
+    ///
+    /// # Panics
+    /// If there are more than eight of either.
     fn foreign(&mut self, import: Import, integers: &[VReg], floats: &[VReg]) -> VReg {
         self.foreign_storing(import, integers, floats, None)
     }
@@ -296,7 +318,9 @@ impl<'s, 'a> Builder<'s, 'a> {
         floats: &[VReg],
         results: Option<(u8, VReg)>,
     ) -> VReg {
-        let count = |values: &[VReg]| u8::try_from(values.len()).expect("below eight");
+        // C passes the rest on the stack, which no routine needs yet.
+        assert!(integers.len() <= ARG_COUNT && floats.len() <= ARG_COUNT);
+        let count = |values: &[VReg]| u8::try_from(values.len()).expect("at most eight");
         let foreign = Foreign {
             import,
             integers: count(integers),
@@ -329,8 +353,8 @@ impl<'s, 'a> Builder<'s, 'a> {
         )
     }
 
-    /// The address of the words where the start keeps the argument count
-    /// and vector.
+    /// The address of the words where the start keeps the argument count,
+    /// the arguments' addresses and the environment's.
     fn arguments(&mut self) -> VReg {
         self.emit(Opcode::Target(Extra::Arguments), &[], Immediate::None)
     }
@@ -414,6 +438,36 @@ fn argument_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.load_indexed(Width::Byte, argument, args[1], 0)
 }
 
+/// Whether the environment has an entry at the operand's place, as its
+/// address, or the zero after the last entry's.
+fn has_environment_entry(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let kept = builder.arguments();
+    let entries = builder.load(Width::Word, kept, 16);
+    builder.load_indexed(Width::Word, entries, args[0], 3)
+}
+
+/// The byte at the second operand's place in the environment's entry at the
+/// first's.
+fn environment_byte(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let entry = has_environment_entry(builder, args);
+    builder.load_indexed(Width::Byte, entry, args[1], 0)
+}
+
+/// Where, after the words of the arguments, the word is that says whether a test answers in
+/// the system's place.
+const TRIED_AT: i32 = 24;
+
+fn is_tried(builder: &mut Builder, _: &[VReg]) -> VReg {
+    let kept = builder.arguments();
+    builder.load(Width::Word, kept, TRIED_AT)
+}
+
+fn set_tried(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let kept = builder.arguments();
+    builder.store(kept, TRIED_AT, args[0]);
+    args[0]
+}
+
 // Clocks, waiting and random bytes.
 
 const SYS_SELECT: u64 = 93;
@@ -426,11 +480,7 @@ const ENTROPY_MAX_BYTES: u64 = 256;
 /// Fills at most 256 bytes and returns how many, or `-errno`, as
 /// `getentropy` fills all it is asked for and returns zero.
 fn random(builder: &mut Builder, args: &[VReg]) -> VReg {
-    // What is asked for less what it is past the most, which `subs` and
-    // `csel` find.
-    let most = builder.word(ENTROPY_MAX_BYTES);
-    let past = builder.binary(Opcode::Monus, args[1], most);
-    let bytes = builder.subtract(args[1], past);
+    let bytes = builder.at_most(args[1], ENTROPY_MAX_BYTES);
     let answer = builder.checked_call(SYS_GETENTROPY, &[args[0], bytes]);
     builder.select(answer, answer, bytes)
 }
@@ -556,6 +606,7 @@ fn signal_action(builder: &mut Builder, args: &[VReg]) -> VReg {
 // Sockets.
 
 const SYS_RECVFROM: u64 = 29;
+const SYS_GETPEERNAME: u64 = 31;
 const SYS_GETSOCKNAME: u64 = 32;
 const SYS_GETSOCKOPT: u64 = 118;
 const SYS_SENDTO: u64 = 133;
@@ -568,7 +619,7 @@ const ADDRESS_BYTES: u64 = 28;
 /// Waits until the descriptor is ready the ways the second operand says, for
 /// at most the milliseconds of the third. A `struct pollfd` is the descriptor,
 /// then the ways in the half word after it.
-fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
+fn poll(builder: &mut Builder, args: &[VReg]) -> VReg {
     let ways = builder.shift_up(args[1], 32);
     let word = builder.add(args[0], ways);
     let polled = builder.local(8);
@@ -576,6 +627,16 @@ fn wait_ready(builder: &mut Builder, args: &[VReg]) -> VReg {
     let polled = builder.local(8);
     let one = builder.word(1);
     builder.checked_call(SYS_POLL, &[polled, one, args[2]])
+}
+
+const POLLIN: u64 = 1;
+const POLLOUT: u64 = 4;
+
+/// Waits until the descriptor may be ready in one way, however long that takes.
+fn wait_for<const WAY: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let way = builder.word(WAY);
+    let forever = builder.word(u64::MAX);
+    poll(builder, &[args[0], way, forever])
 }
 
 /// The number of the error a connection met, or zero, which reading clears.
@@ -597,14 +658,14 @@ fn connection_error(builder: &mut Builder, args: &[VReg]) -> VReg {
     builder.select(answer, answer, error)
 }
 
-/// Fills the room with the socket's own address, and returns the room's size
-/// or `-errno`.
-fn address(builder: &mut Builder, args: &[VReg]) -> VReg {
+/// Fills the room with the address that the system call `NUMBER` reads, the
+/// socket's own or its peer's, and returns the room's size or `-errno`.
+fn address<const NUMBER: u64>(builder: &mut Builder, args: &[VReg]) -> VReg {
     let (socket, room, size) = (args[0], args[1], args[2]);
     let length = builder.local(8);
     builder.store(length, 0, size);
     let length = builder.local(8);
-    let answer = builder.checked_call(SYS_GETSOCKNAME, &[socket, room, length]);
+    let answer = builder.checked_call(NUMBER, &[socket, room, length]);
     builder.select(answer, answer, size)
 }
 
@@ -665,6 +726,22 @@ fn rename_in(builder: &mut Builder, args: &[VReg]) -> VReg {
 fn remove_in(builder: &mut Builder, args: &[VReg]) -> VReg {
     let flags = builder.word(0);
     builder.checked_call(SYS_UNLINKAT, &[args[0], args[1], flags])
+}
+
+/// The most bytes Darwin writes at once. It rejects a call asking for more,
+/// where Linux writes a part.
+const MOST_BYTES: u64 = 0x7FFF_FFFF;
+
+fn write(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let bytes = builder.at_most(args[2], MOST_BYTES);
+    builder.checked_call(SYS_WRITE, &[args[0], args[1], bytes])
+}
+
+const SYS_PWRITE: u64 = 154;
+
+fn write_at(builder: &mut Builder, args: &[VReg]) -> VReg {
+    let bytes = builder.at_most(args[2], MOST_BYTES);
+    builder.checked_call(SYS_PWRITE, &[args[0], args[1], bytes, args[3]])
 }
 
 const SYS_PREAD: u64 = 153;

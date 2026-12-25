@@ -1,0 +1,68 @@
+# A server that converses with each client in a task of its own.
+
+import faun.host {
+  Host, Address, TcpListener, TcpStream, BindError, AcceptError, first!, each_at_once!
+}
+import conversation {Conversation, ServerSettings, default_server_settings}
+import request {Request}
+import response {Response}
+
+export {serve!, serve_with!, serve_client!, with_listener!}
+
+# Serves HTTP on an address until the program is asked to stop, by Ctrl-C or by the
+# system. Returns once every response that was begun is sent and every connection closed.
+#
+# `route!` is passed a request and returns its response, and may be pure. The other
+# clients go on where it waits, and not while it computes or reads a file. What the
+# requests share is a `Shared` state, from `with_shared!`.
+#
+# Fails where it cannot listen, or can no longer accept clients.
+serve! : (Host, Address, Request => Response) => Result({}, BindError)
+serve!(host, address, route!) ->
+  serve_with!(host, address, default_server_settings, route!)
+
+# Serves as `serve!` does, with other settings.
+serve_with! :
+  (Host, Address, ServerSettings, Request => Response) => Result({}, BindError)
+serve_with!(host, address, settings, route!) -> with_listener!(host, address, |listener|
+  each_at_once!(settings.clients, |_| listener.accept!(), |client|
+    serve_client!(host, client, settings, route!)
+  )
+)
+
+# Listens on an address and passes the listener on. Tells `serve_all!` to stop when the
+# program is asked to, and closes the listener once it has.
+with_listener! :
+  (Host, Address, TcpListener => Result({}, AcceptError)) => Result({}, BindError)
+with_listener!(host, address, serve_all!) -> (
+  listener = host.listeners.open!(address)?
+  ended = first!(|_| host.stop_requests.wait!(), |_| serve_all!(listener))
+  _ = listener.close!()
+  ended is (
+    Ok(_) | Error(Stopped) then Ok({})
+    Error(TooManyOpen) then Error(TooManyOpen)
+    Error(Other(code)) then Error(Other(code))
+  )
+)
+
+# Responds to each request of one client, until it leaves or the task is told to stop,
+# and closes the stream.
+serve_client! : (Host, TcpStream, ServerSettings, Request => Response) => {}
+serve_client!(host, client, settings, route!) -> (
+  _ = respond_to_each!(
+    host, client, settings, Conversation.with_settings(settings), route!
+  )
+  _ = client.close!()
+  {}
+)
+
+respond_to_each! :
+  (Host, TcpStream, ServerSettings, Conversation, Request => Response) => Result({}, _)
+respond_to_each!(host, client, settings, conversation, route!) -> (
+  (conversation, request) = conversation.next_request!(host, client)?
+  response =
+    host.monotonic_clock.finish_within!(settings.respond, |_| Ok(route!(request)))?
+  conversation = conversation.respond!(host, client, response)?
+  if conversation.is_over() then Ok({})
+  else respond_to_each!(host, client, settings, conversation, route!)
+)

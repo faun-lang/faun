@@ -1,0 +1,38 @@
+# What a host with cores provides: how many processors there are, computing on
+# them, and a job that was started, each field's and method's type spelled out.
+
+import faun.host {Host, Cores, Job, Watcher, WatchError}
+
+host_cores : Host -> Cores
+host_cores(host) -> host.cores
+
+count! : Cores => Nat
+count!(cores) -> cores.count!()
+
+run! : (Cores, Nat) => Str
+run!(cores, value) -> cores.run!(value, |n| "${n}")
+
+map! : (Cores, List(Nat)) => List(Str)
+map!(cores, items) -> cores.map!(items, |n| "${n}")
+
+start! : (Cores, Nat) => Job(Str)
+start!(cores, value) -> cores.start!(value, |n| "${n}")
+
+join! : Job(Str) => Str
+join!(job) -> job.join!()
+
+is_done! : Job(Str) => Bool
+is_done!(job) -> (
+  is_done = job.is_done!()
+  _ = job.join!()
+  is_done
+)
+
+watch_job! : (Job(Str), Watcher, U64) => Result({}, WatchError)
+watch_job!(job, watcher, key) -> (
+  watching = job.watch_with!(watcher, key)
+  _ = job.join!()
+  watching
+)
+
+main!(host) -> host.exit!(0)

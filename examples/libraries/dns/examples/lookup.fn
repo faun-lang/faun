@@ -1,0 +1,113 @@
+# Look up the addresses of a name, asking each server twice.
+#
+#     faun run lookup.fn -- example.com 9.9.9.9
+
+package {
+  uses: {
+    dns: "../src/dns",
+    poller: "../../poller/src/poller",
+  },
+}
+
+import faun {Ip.*}
+import faun.host {Address, Host, Instant, UdpSocket}
+import dns {Kind.*, Lookup, Name, Record, Step.*, addresses, longest_response}
+import poller {Event.*, Id, Next.*, Poller, Source.*}
+
+# How long to wait for each server.
+patience : Duration
+patience = Duration.of_seconds(2)
+
+main!(host) -> asked(host.args!()) is (
+  Ok((name, servers)) then found!(host, name, servers) is (
+    Ok(records) then (
+      host.println!(addresses(records, name).map(Ip.to_text).join("\n"))
+      host.exit!(0)
+    )
+    Error(error) then (
+      _ = host.stderr.write!("${name.to_text()}: ${error}\n".to_utf8())
+      host.exit!(1)
+    )
+  )
+  Error(_) then (
+    _ = host.stderr.write!("usage: lookup NAME SERVER...\n".to_utf8())
+    host.exit!(2)
+  )
+)
+
+# The name and the servers that the arguments give.
+asked : List(List(U8)) -> Result((Name, List(Address)), _)
+asked([_, name, server, *others]) -> (
+  servers = [server, *others].try_map(|bytes| Ip.from_str(Str.from_utf8(bytes)?))?
+  Ok((Name.from_str(Str.from_utf8(name)?)?, servers.map(|ip| {ip, port: 53})))
+)
+asked(_) -> Error(Malformed)
+
+Failure = [NoSuchName, Truncated, NoResponse, NoSocket, NoEntropy]
+
+found! : (Host, Name, List(Address)) => Result(List(Record), Failure)
+found!(host, name, servers) -> (
+  host.entropy.bytes!(2) is Ok([high, low]) else return Error(NoEntropy)
+  Lookup.start(
+    name, Ipv4, servers.concat(servers), U16.of_be_bytes(high, low)
+  ) is Ok(lookup) else return Error(NoResponse)
+  Poller.open!(host.watchers, host.monotonic_clock) is Ok(poller)
+    else return Error(NoSocket)
+  host.datagrams.open!({ip: V4(0), port: 0}) is Ok(socket) else return (
+    _ = poller.close!()
+    Error(NoSocket)
+  )
+  (watching, added) = poller.add_socket!(socket)
+  added is Ok(id) else return (
+    _ = watching.close!()
+    Error(NoSocket)
+  )
+  ask!(host, watching, id, lookup)
+)
+
+# Sends the query and waits for the response. A query that cannot be sent has
+# none.
+ask! : (Host, Poller({}), Id(UdpSocket), Lookup) => Result(List(Record), Failure)
+ask!(host, poller, socket, lookup) -> (
+  (server, query) = lookup.query()
+  deadline = host.monotonic_clock.now!().shift(patience)
+  poller.send_datagram!(socket, server, query) is (
+    (sent, Ok(_)) then waited!(host, sent, socket, lookup, deadline)
+    (unsent, Error(_)) then step!(host, unsent, socket, lookup.give_up(), deadline)
+  )
+)
+
+waited! :
+  (Host, Poller({}), Id(UdpSocket), Lookup, Instant) => Result(List(Record), Failure)
+waited!(host, poller, socket, lookup, deadline) -> (
+  left = deadline.since(host.monotonic_clock.now!())
+  poller.add!(ReceiveDatagram(
+    {socket, longest: longest_response, within: left}, {}
+  )).wait!() is (
+    Fired(next, DatagramReceived(_, Ok({from, bytes}), _)) then
+      step!(host, next, socket, lookup.receive(from, bytes), deadline)
+    Fired(next, DatagramReceived(_, Error(TooLong), _)) then
+      step!(host, next, socket, Waiting(lookup), deadline)
+    Fired(next, DatagramReceived(_, Error(_), _)) then
+      step!(host, next, socket, lookup.give_up(), deadline)
+    (Fired(next, _) | Empty(next)) then (
+      _ = next.close!()
+      Error(NoSocket)
+    )
+  )
+)
+
+step! :
+  (Host, Poller({}), Id(UdpSocket), Step, Instant) => Result(List(Record), Failure)
+step!(host, poller, socket, Waiting(lookup), deadline) ->
+  waited!(host, poller, socket, lookup, deadline)
+step!(host, poller, socket, Asked(lookup), _) -> ask!(host, poller, socket, lookup)
+step!(_, poller, _, Done(result), _) -> (
+  _ = poller.close!()
+  result is (
+    Ok(records) then Ok(records)
+    Error(NoSuchName) then Error(NoSuchName)
+    Error(Truncated) then Error(Truncated)
+    Error(NoResponse) then Error(NoResponse)
+  )
+)

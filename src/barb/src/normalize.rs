@@ -10,6 +10,7 @@ mod locals;
 mod matches;
 mod semantic;
 
+use super::pure::Pure;
 use std::rc::Rc;
 
 use self::locals::{Locals, Mark};
@@ -383,7 +384,7 @@ struct Rewrite<'a> {
     /// that repeats one, such as a caller that inlined it, neither pays for
     /// it again nor retries one declined with as much work as it has left.
     evaluations: HashMap<(FnId, Vec<super::ConstId>), Evaluated>,
-    pure: Vec<bool>,
+    pure: Pure,
     /// The matches of the definition being rewritten that are the only
     /// reader of what they take apart, in the passes that read through.
     sole_readers: Vec<ExprId>,
@@ -481,9 +482,9 @@ impl<'a> Rewrite<'a> {
             program.recognised()
         };
         let pure = if rules.simplifies() || rules.reads_through() {
-            program.graph().pure(program, &recognised)
+            Pure::of(program)
         } else {
-            Vec::new()
+            Pure::default()
         };
         let order = order(program, rules, only);
         let rewrite = Self {
@@ -1426,8 +1427,7 @@ impl Rewrite<'_> {
     /// builders separate so each buffer can still grow in place.
     fn shareable(&self, called: FnId) -> bool {
         let result = self.program.function(called).result;
-        self.pure.get(called.index()) == Some(&true)
-            && (!self.is_recursive(result) || self.program.branches(result))
+        self.pure.contains(called) && (!self.is_recursive(result) || self.program.branches(result))
     }
 
     fn is_recursive(&self, ty: super::TypeId) -> bool {

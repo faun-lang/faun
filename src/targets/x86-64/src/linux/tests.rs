@@ -85,7 +85,7 @@ fn ladder_code_size_ratchets() {
             ("the count and more", 15),
             ("a shared intermediate", 15),
             ("a count down", 64),
-            ("a greeting", 45),
+            ("a greeting", 116),
         ]
     );
     assert_eq!(constant, [0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);

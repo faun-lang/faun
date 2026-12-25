@@ -169,7 +169,7 @@ fn counting(most: u64) -> Numeric {
             Function {
                 counts: vec![true, true],
                 entry_inputs: Some(vec![Bounds::new(0, Some(most)), Bounds::at(0)]),
-                evaluation: Evaluation::Body(walk),
+                evaluation: Evaluation::body(walk),
             },
             operation(Operation::Add),
             operation(less()),
@@ -288,7 +288,7 @@ fn bounds_operands_from_sum_guards() {
             Function {
                 counts: vec![true, true],
                 entry_inputs: Some(vec![Bounds::at(0), Bounds::new(0, Some(4096))]),
-                evaluation: Evaluation::Body(body),
+                evaluation: Evaluation::body(body),
             },
             operation(Operation::Add),
             operation(less()),
@@ -392,7 +392,7 @@ fn climbing() -> Numeric {
     let body = |counts: usize, entry_inputs, block| Function {
         counts: vec![true; counts],
         entry_inputs,
-        evaluation: Evaluation::Body(block),
+        evaluation: Evaluation::body(block),
     };
     let operation = |operation| Function {
         counts: vec![true, true],
@@ -495,7 +495,7 @@ fn many_walks(loops: u64) -> Numeric {
         Function {
             counts: Vec::new(),
             entry_inputs: Some(Vec::new()),
-            evaluation: Evaluation::Body(Block {
+            evaluation: Evaluation::body(Block {
                 statements: statements(main, 0),
                 tail,
             }),
@@ -505,7 +505,7 @@ fn many_walks(loops: u64) -> Numeric {
         Function {
             counts: vec![true],
             entry_inputs: None,
-            evaluation: Evaluation::Body(Block {
+            evaluation: Evaluation::body(Block {
                 statements: Vec::new(),
                 tail: terms.term(Kind::Copy(0)),
             }),
@@ -514,7 +514,7 @@ fn many_walks(loops: u64) -> Numeric {
     functions.extend(walks.into_iter().map(|walk| Function {
         counts: vec![true],
         entry_inputs: None,
-        evaluation: Evaluation::Body(walk),
+        evaluation: Evaluation::body(walk),
     }));
     Numeric {
         functions,
@@ -604,12 +604,12 @@ fn counted_down(count: u64, code: u64, step: impl Fn(&mut Terms) -> (Vec<Term>, 
             Function {
                 counts: vec![true],
                 entry_inputs: Some(vec![Bounds::at(0)]),
-                evaluation: Evaluation::Body(main),
+                evaluation: Evaluation::body(main),
             },
             Function {
                 counts: vec![true, true],
                 entry_inputs: None,
-                evaluation: Evaluation::Body(body),
+                evaluation: Evaluation::body(body),
             },
             Function {
                 counts: vec![true, true],
@@ -752,7 +752,7 @@ fn rebuilding_nothing() -> Numeric {
         functions: vec![Function {
             counts: vec![false],
             entry_inputs: Some(vec![Bounds::ANY]),
-            evaluation: Evaluation::Body(main),
+            evaluation: Evaluation::body(main),
         }],
         slots: 1,
         terms: terms.0,
@@ -834,7 +834,7 @@ fn counter(terms: &mut Terms, at: usize) -> Function {
     Function {
         counts: vec![true, true],
         entry_inputs: None,
-        evaluation: Evaluation::Body(body),
+        evaluation: Evaluation::body(body),
     }
 }
 
@@ -865,7 +865,7 @@ fn holds_calls_the_last_walk_joins() {
             Function {
                 counts: vec![true],
                 entry_inputs: Some(vec![Bounds::new(0, Some(1 << 40))]),
-                evaluation: Evaluation::Body(main),
+                evaluation: Evaluation::body(main),
             },
             first,
             second,
@@ -921,7 +921,7 @@ fn counting_three_and_never_five() -> MadeAndNever {
     let main = Function {
         counts: Vec::new(),
         entry_inputs: Some(Vec::new()),
-        evaluation: Evaluation::Body(main),
+        evaluation: Evaluation::body(main),
     };
     MadeAndNever {
         program: Numeric {
@@ -1052,12 +1052,12 @@ fn reversing_lists_never_built() -> Numeric {
     let main = Function {
         counts: vec![true],
         entry_inputs: Some(vec![Bounds::new(0, Some(3))]),
-        evaluation: Evaluation::Body(main),
+        evaluation: Evaluation::body(main),
     };
     let reverse_all = Function {
         counts: vec![true, true],
         entry_inputs: None,
-        evaluation: Evaluation::Body(body),
+        evaluation: Evaluation::body(body),
     };
     let reverse_onto = Function {
         counts: vec![true, true],
@@ -1122,7 +1122,7 @@ fn remainder_check(divisor: Bounds) -> Numeric {
             Function {
                 counts: vec![true, true],
                 entry_inputs: Some(vec![Bounds::ANY, divisor]),
-                evaluation: Evaluation::Body(Block {
+                evaluation: Evaluation::body(Block {
                     statements: statements(vec![modulo], 2),
                     tail: less_than,
                 }),
@@ -1143,7 +1143,7 @@ fn carries_parameter_order_through_copies() {
 
     let mut program = remainder_check(Bounds::ANY);
     let mut terms = Terms(0);
-    program.functions[0].evaluation = Evaluation::Body(Block {
+    program.functions[0].evaluation = Evaluation::body(Block {
         statements: statements(
             vec![terms.term(Kind::Copy(0)), terms.term(Kind::Copy(2))],
             2,
@@ -1227,7 +1227,7 @@ fn midpoint_needs_ordered_endpoints() {
         }),
     };
     let mut program = remainder_check(Bounds::ANY);
-    program.functions[0].evaluation = Evaluation::Body(body);
+    program.functions[0].evaluation = Evaluation::body(body);
     program.functions[1].evaluation =
         Evaluation::Operation(Operation::Add, ComparisonTags::default());
     program.functions.push(Function {
@@ -1274,7 +1274,7 @@ fn external_record(known: Option<Bounds>) -> Numeric {
             Function {
                 counts: Vec::new(),
                 entry_inputs: Some(Vec::new()),
-                evaluation: Evaluation::Body(Block {
+                evaluation: Evaluation::body(Block {
                     statements: statements(vec![call], 0),
                     tail,
                 }),
@@ -1352,7 +1352,7 @@ fn offset_example(amount: Option<u64>) -> Numeric {
         implications: MatchImplications::Ignore,
     });
     let mut program = remainder_check(Bounds::ANY);
-    program.functions[0].evaluation = Evaluation::Body(Block {
+    program.functions[0].evaluation = Evaluation::body(Block {
         statements: statements(vec![offset, sum, five, small], 2),
         tail,
     });
@@ -1424,7 +1424,7 @@ fn only_returning_arms_can_discard_their_state() {
     let bit = Bounds::new(0, Some(1));
     let mut program = remainder_check(bit);
     let matched = tail.expr;
-    program.functions[0].evaluation = Evaluation::Body(Block {
+    program.functions[0].evaluation = Evaluation::body(Block {
         statements: statements(vec![binding], 2),
         tail,
     });
@@ -1610,7 +1610,7 @@ fn multiplying_a_quotient_back_is_bounded_by_the_dividend() {
         let product = terms.call(2, args, Some(Operation::Mul));
         let mut program = remainder_check(Bounds::ANY);
         program.functions[0].entry_inputs = Some(vec![Bounds::new(0, Some(100)), Bounds::ANY]);
-        program.functions[0].evaluation = Evaluation::Body(Block {
+        program.functions[0].evaluation = Evaluation::body(Block {
             statements: statements(vec![quotient, product], 2),
             tail: terms.term(Kind::Copy(3)),
         });
@@ -1634,7 +1634,7 @@ fn scaled_remainder(denominator: Bounds) -> Bounds {
     let mut program = remainder_check(denominator);
     let word = Bounds::new(0, Some(u64::MAX));
     program.functions[0].entry_inputs = Some(vec![word, denominator]);
-    program.functions[0].evaluation = Evaluation::Body(Block {
+    program.functions[0].evaluation = Evaluation::body(Block {
         statements: statements(vec![width, divisor, remainder, product, quotient], 2),
         tail: terms.term(Kind::Copy(6)),
     });

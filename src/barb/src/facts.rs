@@ -3,6 +3,7 @@
 use num_bigint::BigUint;
 use num_traits::Zero;
 
+use super::pure::Pure;
 use std::rc::Rc;
 
 use super::Bounds;
@@ -142,7 +143,7 @@ pub struct Facts {
     affine: Vec<Option<Affine>>,
     trees: Vec<super::TreeRole>,
     comparisons: Vec<Option<super::FloatComparison>>,
-    pure: Vec<bool>,
+    pure: Pure,
     returns: Vec<bool>,
     prefixes: Vec<super::prefix::Prefix>,
     repeats: Vec<Option<super::Repeated>>,
@@ -193,7 +194,7 @@ impl Facts {
     /// Whether calling the function has no visible effect.
     #[must_use]
     pub fn pure(&self, id: FnId) -> bool {
-        self.pure.get(id.index()).copied().unwrap_or(false)
+        self.pure.contains(id)
     }
 
     /// Whether the function is known to return for all arguments, if it is also
@@ -363,7 +364,7 @@ pub(super) fn analyze(
     let ranges = super::ranges::analyze(program, &recognised, assumed);
     let affine = super::affine::analyze(program, &recognised);
     let graph = program.graph();
-    let pure = graph.pure(program, &recognised);
+    let pure = Pure::of(program);
     let returns = graph.returns(&recognised, |id| ranges.counts_down[id.index()]);
     let comparisons = super::float_compare::analyze(program, &recognised);
     let trees = super::tree::analyze(program, &recognised);

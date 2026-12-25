@@ -2,32 +2,31 @@
 
 use rustc_hash::FxHashMap as HashMap;
 
-use super::recognised::Recognised;
+use super::pure::Pure;
 use super::{Expr, ExprId, FnId, Program};
 
 /// Finds inert expressions, which can be removed if nothing uses their result.
 ///
 /// `length(list)` is inert. A call that prints is not, and neither is a match
-/// with such a call in any arm. [`super::calls::Graph::pure`] decides which
-/// calls qualify.
+/// with such a call in any arm. [`Pure`] decides which calls
+/// qualify.
 pub(super) struct Inert<'a> {
     program: &'a Program,
-    /// Indexed by function.
-    pure: Vec<bool>,
+    pure: Pure,
     known: HashMap<ExprId, bool>,
 }
 
 impl<'a> Inert<'a> {
-    pub(super) fn of(program: &'a Program, recognised: &Recognised) -> Self {
+    pub(super) fn of(program: &'a Program) -> Self {
         Self {
             program,
-            pure: program.graph().pure(program, recognised),
+            pure: Pure::of(program),
             known: HashMap::default(),
         }
     }
 
     pub(super) fn is_pure(&self, called: FnId) -> bool {
-        self.pure[called.index()]
+        self.pure.contains(called)
     }
 
     pub(super) fn is(&mut self, id: ExprId) -> bool {

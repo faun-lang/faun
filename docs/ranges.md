@@ -110,9 +110,10 @@ agree.
 - **`F64.product_error(x, y)`** returns the part of `x * y` that was lost to
   rounding. Without an `fma` instruction, it is computed with Dekker's product,
   which is inlined where it is exact.
-- **`sin` and `cos`** are ported from CORE-MATH, whose versions are proved to
-  be correctly rounded. They use `product_error`, and no target has an
-  instruction for them.
+- **`sin`, `cos`, `exp`, `log` and `tanh`** are ported from CORE-MATH, whose
+  versions are correctly rounded. They use `product_error`, and no target has
+  an instruction for them. At `F32` they compute in `F64`, and they were tested
+  on every argument.
 - **A float's exponent** gets a range too, because float code tests it. Barb
   can then remove the paths of `sin` and of `product_error` that can't be
   taken.

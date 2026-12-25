@@ -1,0 +1,45 @@
+# Base64 in its standard alphabet, padded (RFC 4648), as the handshake writes
+# its keys.
+
+export {encode, is_base64_symbol}
+
+encode : List(U8) -> Str
+encode(bytes) -> (
+  {complete, remainder} = bytes.blocks(3)
+  whole = complete.flat_map(|group| symbols(group, 4))
+  last = remainder is (
+    [] then []
+    _ then symbols(remainder, remainder.size() + 1).concat(List.repeat(
+      '=', 3 - remainder.size()
+    ))
+  )
+  Str.from_ascii(whole.concat(last)).ok_or("")
+)
+
+# The first of the four symbols for a group of up to three bytes.
+symbols : (List(U8), Nat) -> List(U8)
+symbols(group, count) -> (
+  bits = [0, 1, 2].fold(0, |bits, at| bits * 256 + group.get(at).ok_or(0).to_nat())
+  [18, 12, 6, 0].keep(count).map(|shift| symbol((bits >> shift) & 63))
+)
+
+symbol : Nat -> U8
+symbol(bits)
+  if bits < 26 then 'A' + U8.wrap(bits)
+  if bits < 52 then 'a' + U8.wrap(bits - 26)
+  if bits < 62 then '0' + U8.wrap(bits - 52)
+  if bits == 62 then '+'
+  else '/'
+
+is_base64_symbol : U8 -> Bool
+is_base64_symbol(byte) ->
+  byte.is_ascii_letter() | byte.is_ascii_digit() | byte == '+' | byte == '/'
+
+# RFC 4648's test vectors.
+expect ["", "f", "fo", "foo", "foob", "fooba", "foobar"].map(|text|
+  encode(text.to_utf8())
+) == ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+expect encode([251, 255, 191]) == "+/+/"
+expect encode(List.range(256).map(U8.wrap))
+  .to_utf8()
+  .all(|byte| byte == '=' | is_base64_symbol(byte))

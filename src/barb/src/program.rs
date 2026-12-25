@@ -413,6 +413,10 @@ impl Program {
         self.types.as_slice()
     }
 
+    pub fn type_ids(&self) -> impl DoubleEndedIterator<Item = TypeId> + ExactSizeIterator + use<> {
+        self.types.ids()
+    }
+
     #[must_use]
     pub fn functions(&self) -> &[Function] {
         self.functions.as_slice()
@@ -470,6 +474,16 @@ impl Program {
         self.types[id].chained = true;
         let constructors = self.types[id].constructors();
         self.types[id].definition = self.type_info().definition(id, constructors);
+    }
+
+    /// Gives a type other constructors than it was declared with.
+    pub(super) fn redefine_type(
+        &mut self,
+        id: TypeId,
+        ctors: &[ConstructorDeclaration<'_, TypeId>],
+    ) {
+        self.types[id].definition = TypeDefinition::Declared;
+        self.define_type(id, ctors);
     }
 
     /// Constructors must appear in tag order.

@@ -9,6 +9,7 @@
 
 mod cells;
 mod digest;
+mod effects;
 mod forests;
 mod helpers;
 mod numbers;
@@ -37,6 +38,10 @@ pub(crate) fn generate(seed: u64) -> Program {
     let mut map = Rng::new(seed ^ 0x004d_4150_5452_4545);
     if map.chance(8) {
         return recursive_map::generate(&mut map);
+    }
+    let mut effect = Rng::new(seed ^ 0x4546_4645_4354);
+    if effect.chance(8) {
+        return effects::generate(&mut effect);
     }
     let mut rng = Rng::new(seed);
     let profile = if rng.chance(12) {

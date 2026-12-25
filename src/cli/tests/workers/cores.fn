@@ -1,0 +1,100 @@
+# What cores compute, one scene to a line.
+
+import faun.host {Host, Cores}
+
+main!(host) -> (
+  host.println!("run: ${values!(host.cores)}")
+  host.println!("map: ${maps!(host.cores)}")
+  host.println!("map of few: ${few!(host.cores).inspect()}")
+  host.println!("numbers: ${numbers!(host.cores, host.args!().size())}")
+  host.println!("many at once: ${many_at_once!(host.cores, 100)}")
+  host.println!("many in turn: ${many_in_turn!(host.cores, 5000, 0)}")
+  host.println!("watched: ${watched!(host)}")
+  host.exit!(0)
+)
+
+agreed : Bool -> Str
+agreed(are_equal) -> if are_equal then "equal" else "differ"
+
+Shape : [Point, Circle({radius: F64}), Group(List(Shape))].(
+  equals : (Shape, Shape) -> Bool
+)
+
+nested : (Nat, Str) -> (Shape, List(List(Str)), List(Nat), Map(Nat, Str))
+nested(n, word) -> (
+  Group([Point, Circle({radius: 2.5}), Group([Group([]), Point])]),
+  [[word, "é"], [], ["${n}", "a text too long to lie in the list itself"]],
+  [n, 2.pow(64), 2.pow(200) + n],
+  Map.of_list([(n, word), (2.pow(70), "large")]),
+)
+
+values! : Cores => Str
+values!(cores) -> (
+  word = "captured ${cores.count!() > 0}"
+  agreed(cores.run!(2.pow(80), |n| nested(n, word)) == nested(2.pow(80), word))
+)
+
+maps! : Cores => Str
+maps!(cores) -> (
+  items = List.range(1000).map(|n| n * 2.pow(56))
+  scale = 2.pow(65) + cores.count!()
+  agreed(
+    cores.map!(items, |n| (n * scale, ["${n}"])) == items.map(|n| (n * scale, ["${n}"]))
+  )
+)
+
+few! : Cores => List(List(Nat))
+few!(cores) -> map_each!(cores, [[], [7], [1, 2, 3], List.range(9)])
+
+map_each! : (Cores, List(List(Nat))) => List(List(Nat))
+map_each!(_, []) -> []
+map_each!(cores, [items, *rest]) -> (
+  mapped = cores.map!(items, |n| n + 1)
+  [mapped, *map_each!(cores, rest)]
+)
+
+# Lists that cross as one block, some known as the program is compiled and some
+# empty, and of numbers that cross in turn.
+numbers! : (Cores, Nat) => Str
+numbers!(cores, extra) -> (
+  words = [U64.wrap(1), U64.wrap(2)]
+  large = List.range(300).map(|n| U64.wrap(2.pow(64) - 1 - n * extra))
+  floats = [[1.5, -2.25, 1.0e300], [], [F64.of_u32(U32.wrap(extra))]]
+  halves = ([U32.wrap(7), U32.wrap(2.pow(32) - extra)], [F32.round_of_nat(extra), 0.1])
+  none = words.drop(extra + 1)
+  others = ([U16.wrap(65535), U16.wrap(extra)], [U8.wrap(extra)], [-5, 2.pow(90)])
+  sent = (words, large, floats, halves, none, others, large.drop(299))
+  agreed(cores.run!(sent, |value| value) == sent)
+)
+
+# More jobs than there are places for threads to wait in.
+many_at_once! : (Cores, Nat) => Nat
+many_at_once!(_, 0) -> 0
+many_at_once!(cores, n) -> (
+  job = cores.start!(n, |k| List.range(k + 1).sum())
+  sum = many_at_once!(cores, n - 1)
+  sum + job.join!()
+)
+
+many_in_turn! : (Cores, Nat, Nat) => Nat
+many_in_turn!(_, 0, sum) -> sum
+many_in_turn!(cores, n, sum) ->
+  many_in_turn!(cores, n - 1, cores.run!((sum, "a"), |(k, text)| k + text.size()))
+
+watched! : Host => Str
+watched!(host) -> (
+  host.watchers.open!() is Ok(watcher) else return "no watcher"
+  job = host.cores.start!(3000000, |n| count_down(n, U64.zero))
+  keys = job.watch_with!(watcher, U64.wrap(4)) is (
+    Ok(_) then watcher.wait!().map(|change| change.key.to_nat())
+    Error(_) then []
+  )
+  is_done = job.is_done!()
+  result = job.join!()
+  _ = watcher.close!()
+  "${keys.inspect()} ${is_done.inspect()} ${result}"
+)
+
+count_down : (Nat, U64) -> Nat
+count_down(0, sum) -> sum.to_nat()
+count_down(n, sum) -> count_down(n - 1, (sum ^ U64.wrap(n)) * U64.wrap(3))

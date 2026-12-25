@@ -1,0 +1,26 @@
+# Each of `n` words added to the next, at most the largest word: a sum that a
+# word may not hold, compared before it is read.
+
+package {}
+
+largest : U64
+largest = 18446744073709551615
+
+saturated : (U64, U64) -> U64
+saturated(left, right) -> U64.from_nat(left.to_nat() + right.to_nat()).ok_or(largest)
+
+mixed : U64 -> U64
+mixed(word) -> U64.wrap(word.to_nat() * 6364136223846793005 + 1442695040888963407)
+
+total : (Nat, U64, U64) -> U64
+total(0, _, folded) -> folded
+total(n, word, folded) -> total(
+  n - 1, mixed(word), U64.wrap(folded.to_nat() + saturated(word, mixed(word)).to_nat())
+)
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(1000)
+  host.println!("${total(n, 1, 0)}")
+  host.exit!(0)
+)

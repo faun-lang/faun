@@ -63,8 +63,8 @@ pub(crate) enum Extra {
     Errno,
     /// `mrs` of a system counter register, which a program may read.
     Counter(Counter),
-    /// The address of the two words where the start keeps the argument
-    /// count and vector.
+    /// The address of the words where the start keeps the argument count and
+    /// vector and the environment, before one that the program sets.
     Arguments,
     /// `blr` of a function of a library, through the table dyld fills.
     ForeignCall(Foreign),
@@ -141,7 +141,7 @@ pub(crate) struct Selected {
 }
 
 impl Selected {
-    /// Whether it reads the words the start keeps the arguments in.
+    /// Whether it uses the words the start keeps the arguments in, or the one after.
     pub(crate) fn reads_arguments(&self) -> bool {
         self.instructions
             .iter()
@@ -754,13 +754,19 @@ mod frame_tests {
 #[cfg(test)]
 mod argument_tests {
     use super::{Constraint, Foreign, Reg};
+    use crate::Aarch64Macos;
     use crate::import::Import;
     use faun_machine::programs::abi;
+    use faun_machine::targets::Accepted;
 
     #[test]
     fn floats_leave_the_general_registers_to_words() {
         for (floats, words, stacked) in [(8, 8, 0), (1, 9, 1), (9, 1, 1), (11, 10, 5)] {
-            let selected = super::select(&abi::floats(floats, words)).unwrap();
+            // A Mac runs it too, and few checks have one.
+            let program = Accepted::by(&Aarch64Macos, abi::floats(floats, words))
+                .unwrap()
+                .into_program();
+            let selected = super::select(&program).unwrap();
             let most = (selected.functions.iter()).map(|function| function.stack_params);
             assert_eq!(most.max(), Some(stacked), "{floats} floats, {words} words");
         }

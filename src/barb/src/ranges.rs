@@ -98,7 +98,16 @@ fn mapped(program: &Program, solution: Solution) -> Ranges {
             .collect()
     };
     let parameters = solution.parameter_bounds;
-    let called = parameters.iter().map(Option::is_some).collect();
+    // A call that is passed a value nothing builds is never made, though the
+    // walk entered the arm it is in, which only the range of tags decides.
+    let called = parameters
+        .iter()
+        .map(|bounds| {
+            bounds
+                .as_ref()
+                .is_some_and(|bounds| !bounds.iter().any(|bounds| bounds.is_nothing()))
+        })
+        .collect();
     let parameter_bounds = parameters
         .into_iter()
         .enumerate()

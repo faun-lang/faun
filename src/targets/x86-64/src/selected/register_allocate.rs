@@ -73,6 +73,7 @@ pub(super) fn allocate(
         lower::Assignment {
             selected,
             chunks: source.byte_chunks(),
+            source,
             nonzero_divisors: &faun_machine::ir::nonzero_divisors(source),
             liveness: &liveness,
             allocation: &allocation,

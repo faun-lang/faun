@@ -11,14 +11,17 @@ source are its examples and tests.
   [orderbook](orderbook/README.md), [random](random/README.md),
   [select](select/README.md) (ranked elements and sorting),
   [strings](strings/README.md) (searching)
-- **Formats:** [roman](roman/README.md)
+- **Formats:** [roman](roman/README.md), [sha1](sha1/README.md)
 - **Text:** [html](html/README.md), [regex](regex/README.md),
   [template](template/README.md)
 - **Programs:** [ansi](ansi/README.md), [clap](clap/README.md) (command
-  lines), [http](http/README.md) and [poller](poller/README.md) (servers),
-  [proptest](proptest/README.md)
+  lines), [dns](dns/README.md) (looking up names), [http](http/README.md) (a
+  server and a client), [poller](poller/README.md) (waiting for several things
+  at once), [proptest](proptest/README.md), [save](save/README.md) (replacing a
+  file), [websocket](websocket/README.md)
 - **Games:** [chess](chess/README.md)
-- **Windows:** [pixels](pixels/README.md) (runs a pure program in a window),
+- **Windows and sound:** [pixels](pixels/README.md) (runs a pure program in a
+  window), [pulse](pulse/README.md) (plays sound on Linux),
   [wayland](wayland/README.md) (opens a window on Linux)
 
 Some libraries have repositories of their own:

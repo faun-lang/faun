@@ -1,0 +1,64 @@
+# What a host with tasks provides, each function's and method's type spelled out.
+
+import faun.host {
+  MonotonicClock,
+  StopRequests,
+  Shared,
+  World,
+  Tried,
+  both!,
+  all!,
+  first!,
+  each_at_once!,
+  with_shared!,
+  try_every_order!,
+}
+
+both_end! : ({} => Result(Nat, Str), {} => Result(U8, Str)) => Result((Nat, U8), Str)
+both_end!(one!, two!) -> both!(one!, two!)
+
+all_end! : (List(Nat), Nat => Result(U8, Str)) => Result(List(U8), Str)
+all_end!(items, run!) -> all!(items, run!)
+
+first_ends! : ({} => Nat, {} => Nat) => Nat
+first_ends!(one!, two!) -> first!(one!, two!)
+
+each! : (Nat, {} => Result(Nat, Str), Nat => {}) => Result(U8, Str)
+each!(limit, next!, run!) -> each_at_once!(limit, next!, run!)
+
+share! : (Nat, Shared(Nat) => Str) => (Str, Nat)
+share!(state, use!) -> with_shared!(state, use!)
+
+change! : (Shared(Nat), Nat -> (Nat, Str)) => Str
+change!(shared, step) -> shared.change!(step)
+
+read! : (Shared(Nat), Nat -> Str) => Str
+read!(shared, look) -> shared.read!(look)
+
+change_when! :
+  (Shared(Nat), Nat -> (Nat, Result(Str, [NotYet, Abandoned, Stopped]))) =>
+    Result(Str, [NotYet, Abandoned, Stopped])
+change_when!(shared, step) -> shared.change_when!(step)
+
+read_when! :
+  (Shared(Nat), Nat -> Result(Str, [NotYet, Abandoned, Stopped])) =>
+    Result(Str, [NotYet, Abandoned, Stopped])
+read_when!(shared, look) -> shared.read_when!(look)
+
+within! :
+  (MonotonicClock, Duration, {} => Result(Nat, [Stopped, TimedOut])) =>
+    Result(Nat, [Stopped, TimedOut])
+within!(clock, limit, work!) -> clock.within!(limit, work!)
+
+finish_within! :
+  (MonotonicClock, Duration, {} => Result(Nat, [Stopped, TimedOut])) =>
+    Result(Nat, [Stopped, TimedOut])
+finish_within!(clock, limit, work!) -> clock.finish_within!(limit, work!)
+
+wait_for_stop! : StopRequests => Result({}, [Stopped])
+wait_for_stop!(requests) -> requests.wait!()
+
+try_orders! : (World, {} => Nat, Nat -> Bool) => Tried
+try_orders!(world, program!, is_right) -> try_every_order!(world, program!, is_right)
+
+main!(host) -> host.exit!(0)

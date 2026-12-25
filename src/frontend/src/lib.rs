@@ -27,12 +27,12 @@ mod callbacks;
 pub mod check;
 mod circular_values;
 pub mod context;
+mod coverage;
 mod debug;
 pub mod declarations;
 mod derive;
 mod diagram;
 pub mod examples;
-mod exhaustive;
 mod expectations;
 mod first_order;
 pub mod hir;
@@ -63,10 +63,12 @@ mod spelling;
 mod standard;
 pub mod survey;
 pub mod symbol;
+mod tasks;
 pub mod typed;
 mod unimported;
 mod unused_definitions;
 mod warnings;
+mod workers;
 
 pub use analysis::{
     CheckedProgram, ResolvedPackage, analyze_package, check_resolved, checked, resolve_package,

@@ -1,0 +1,116 @@
+# What tasks do together, a line for each scene.
+
+import faun.host {Host, both!, all!, first!, each_at_once!, with_shared!}
+
+main!(host) -> (
+  host.println!("both: ${both_end!(host)}")
+  host.println!("an error stops the other: ${stops_other!(host)}")
+  host.println!("all: ${all_end!(host)}")
+  host.println!("first: ${quickest!(host)}")
+  host.println!("limits: ${limits!(host)}")
+  host.println!("a stop waits to finish: ${finishes!(host)}")
+  host.println!("at most: ${at_most!(host)}")
+  host.println!("abandoned: ${abandoned!(host)}")
+  host.exit!(0)
+)
+
+pause! : (Host, Nat) => Result({}, _)
+pause!(host, milliseconds) ->
+  host.monotonic_clock.sleep!(Duration.of_milliseconds(milliseconds.to_int()))
+
+after! : (Host, Nat, a) => Result(a, _)
+after!(host, milliseconds, value) -> (
+  pause!(host, milliseconds)?
+  Ok(value)
+)
+
+both_end! : Host => Str
+both_end!(host) -> (
+  ended = both!(|_| after!(host, 20, 1), |_| after!(host, 1, "two"))
+  "${ended}"
+)
+
+stops_other! : Host => Str
+stops_other!(host) -> (
+  (ended, noted) = with_shared!([], |noted| both!(
+    |_| (
+      pause!(host, 5)?
+      Error(Broken)
+    ),
+    |_| (
+      ended = pause!(host, 60000)
+      noted.change!(|all| (all.append(ended.is_error()), {}))
+      ended
+    ),
+  ).map(|_| {}))
+  "${ended == Error(Broken)} ${noted}"
+)
+
+all_end! : Host => Str
+all_end!(host) -> (
+  ended = all!([30, 10, 20], |n| after!(host, n, n))
+  failed = all!([30, 0, 20], |n| if n == 0 then Error(Zero) else after!(host, n, n))
+  "${ended} ${failed == Error(Zero)}"
+)
+
+quickest! : Host => Str
+quickest!(host) -> (
+  ended = first!(|_| after!(host, 60000, "slow"), |_| after!(host, 1, "quick"))
+  "${ended}"
+)
+
+limits! : Host => Str
+limits!(host) -> (
+  clock = host.monotonic_clock
+  late = clock.within!(Duration.of_milliseconds(5), |_| after!(host, 60000, 1))
+  inner = clock.within!(Duration.of_seconds(60), |_|
+    clock.within!(Duration.of_milliseconds(5), |_| after!(host, 60000, 1))
+  )
+  early = clock.within!(Duration.of_seconds(60), |_| after!(host, 1, 1))
+  "${late == Error(TimedOut)} ${inner == Error(TimedOut)} ${early == Ok(1)}"
+)
+
+finishes! : Host => Str
+finishes!(host) -> (
+  (_, noted) = with_shared!([], |noted| first!(
+    |_| pause!(host, 5),
+    |_| (
+      kept = host.monotonic_clock.finish_within!(Duration.of_seconds(60), |_|
+        after!(host, 20, 1)
+      )
+      then_ = pause!(host, 60000)
+      noted.change!(|_| ([kept == Ok(1), then_ == Error(Stopped)], {}))
+      Ok({})
+    ),
+  ))
+  "${noted}"
+)
+
+# How many tasks run at once, and how many ran.
+at_most! : Host => Str
+at_most!(host) -> (
+  start = {left: 20, open: 0, most: 0, ran: 0}
+  (ended, work) = with_shared!(start, |work|
+    each_at_once!(
+      3,
+      |_| work.change_when!(|w|
+        if w.left == 0 then (w, Error(Finished))
+        else ({left: w.left - 1, *w}, Ok(w.left))
+      ),
+      |_| (
+        work.change!(|w| ({open: w.open + 1, most: w.most.max(w.open + 1), *w}, {}))
+        _ = pause!(host, 1)
+        work.change!(|w| ({open: w.open - 1, ran: w.ran + 1, *w}, {}))
+      ),
+    )
+  )
+  "${ended == Error(Finished)} ${work}"
+)
+
+abandoned! : Host => Str
+abandoned!(_) -> (
+  (ended, _) = with_shared!(0, |count|
+    count.read_when!(|n| if n > 0 then Ok(n) else Error(NotYet))
+  )
+  "${ended == Error(Abandoned)}"
+)

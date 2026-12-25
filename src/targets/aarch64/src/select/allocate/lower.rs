@@ -193,6 +193,8 @@ impl<'a> Lowering<'a> {
             self.asm.data_address(ADDRESS_SCRATCH, slot);
             self.asm.store(MemWidth::B64, Reg::x(0), ADDRESS_SCRATCH, 0);
             self.asm.store(MemWidth::B64, Reg::x(1), ADDRESS_SCRATCH, 8);
+            self.asm
+                .store(MemWidth::B64, Reg::x(2), ADDRESS_SCRATCH, 16);
         }
         self.report_stack_overflow();
         self.ignore_broken_pipes();
